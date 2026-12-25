@@ -6,6 +6,35 @@ import OmnigentPlatform
   import UIKit
 #endif
 
+private struct ChatImageControlSpec {
+  enum Kind { case save, zoomOut, fit, zoomIn }
+  let title: String
+  let symbol: String
+  let id: String
+  let key: String
+  let kind: Kind
+
+  static func viewerControls(canSave: Bool) -> [Self] {
+    let base: [Self] = [
+      .init(
+        title: "Zoom Out", symbol: "minus.magnifyingglass", id: "chat-image-zoom-out", key: "-",
+        kind: .zoomOut),
+      .init(
+        title: "Fit to Window", symbol: "arrow.down.right.and.arrow.up.left", id: "chat-image-fit",
+        key: "0", kind: .fit),
+      .init(
+        title: "Zoom In", symbol: "plus.magnifyingglass", id: "chat-image-zoom-in", key: "=",
+        kind: .zoomIn),
+    ]
+    guard canSave else { return base }
+    return [
+      .init(
+        title: "Save Image…", symbol: "square.and.arrow.down", id: "chat-image-save", key: "",
+        kind: .save)
+    ] + base
+  }
+}
+
 #if os(macOS)
   extension ChatImageThumbnail {
     @MainActor func imageViewSource() -> NSImage { NSImage(cgImage: pixels, size: natural) }
@@ -24,75 +53,47 @@ import OmnigentPlatform
       super.init(
         contentRect: CGRect(
           x: 0, y: 0, width: min(960, max(340, size.width)), height: min(720, max(240, size.height))
-        ),
-        styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-      self.title = title.isEmpty ? "Image" : title
-      isReleasedWhenClosed = false
-      isRestorable = false
-      minSize = CGSize(width: 320, height: 200)
-      scroll.contentView = CenteredClipView()
-      scroll.hasVerticalScroller = true
-      scroll.hasHorizontalScroller = true
-      scroll.autohidesScrollers = true
-      scroll.allowsMagnification = true
-      scroll.minMagnification = ChatImageZoom.minimum
-      scroll.maxMagnification = ChatImageZoom.maximum
+        ), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+      (
+        self.title, isReleasedWhenClosed, isRestorable, minSize, scroll.contentView,
+        scroll.hasVerticalScroller, scroll.hasHorizontalScroller, scroll.autohidesScrollers,
+        scroll.allowsMagnification, scroll.minMagnification, scroll.maxMagnification
+      ) = (
+        title.isEmpty ? "Image" : title, false, false, CGSize(width: 320, height: 200),
+        CenteredClipView(), true, true, true, true, ChatImageZoom.minimum, ChatImageZoom.maximum
+      )
       let photo = NSImageView(image: image)
       photo.imageScaling = .scaleAxesIndependently
       photo.setAccessibilityLabel(self.title)
-      scroll.natural = natural
-      scroll.documentView = photo
-      let controls = makeControls()
-      guard let root = contentView else { return }
-      root.addSubview(scroll)
-      root.addSubview(controls)
-      scroll.translatesAutoresizingMaskIntoConstraints = false
-      controls.translatesAutoresizingMaskIntoConstraints = false
-      NSLayoutConstraint.activate([
-        controls.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
-        controls.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
-        scroll.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 8),
-        scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-        scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-        scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-      ])
+      (scroll.natural, scroll.documentView) = (natural, photo)
+      contentView = PanelLayout(controls: makeControls(), scroll: scroll)
     }
 
     private func makeControls() -> NSStackView {
       let controls = NSStackView()
-      if document != nil {
-        add(
-          "Save Image…", icon: "square.and.arrow.down", action: #selector(saveOriginal),
-          to: controls)
+      for spec in ChatImageControlSpec.viewerControls(canSave: document != nil) {
+        let action: Selector =
+          switch spec.kind {
+          case .save: #selector(saveOriginal)
+          case .zoomOut: #selector(zoomOut)
+          case .fit: #selector(fit)
+          case .zoomIn: #selector(zoomIn)
+          }
+        let button = MacPressButton(title: spec.title, target: self, action: action)
+        button.image = NSImage(systemSymbolName: spec.symbol, accessibilityDescription: nil)
+        (button.imagePosition, button.keyEquivalent, button.keyEquivalentModifierMask) = (
+          .imageOnly, spec.key, spec.key.isEmpty ? [] : .command
+        )
+        button.setToolTip(spec.title)
+        button.configureAccessibility(label: spec.title)
+        controls.addArrangedSubview(button)
       }
-      add(
-        "Zoom Out", icon: "minus.magnifyingglass", key: "-", action: #selector(zoomOut),
-        to: controls)
-      add(
-        "Fit to Window", icon: "arrow.down.right.and.arrow.up.left", key: "0",
-        action: #selector(fit), to: controls)
-      add(
-        "Zoom In", icon: "plus.magnifyingglass", key: "=", action: #selector(zoomIn), to: controls)
       let done = NSButton(title: "Done", target: self, action: #selector(closeSheet))
       done.setAccessibilityIdentifier("chat-image-done")
       done.keyEquivalent = "\r"
       controls.addArrangedSubview(done)
-      defaultButtonCell = done.cell as? NSButtonCell
-      initialFirstResponder = done
+      (defaultButtonCell, initialFirstResponder) = (done.cell as? NSButtonCell, done)
       return controls
-    }
-
-    private func add(
-      _ label: String, icon: String, key: String = "", action: Selector, to controls: NSStackView
-    ) {
-      let button = MacPressButton(title: label, target: self, action: action)
-      button.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
-      button.imagePosition = .imageOnly
-      button.setToolTip(label)
-      button.configureAccessibility(label: label)
-      button.keyEquivalent = key
-      button.keyEquivalentModifierMask = key.isEmpty ? [] : .command
-      controls.addArrangedSubview(button)
     }
 
     @objc private func saveOriginal() {
@@ -101,7 +102,6 @@ import OmnigentPlatform
         document.data, name: document.filename, type: document.type, from: scroll,
         allowsWrite: allowsSave)
     }
-
     @objc private func fit() { scroll.magnification = 1 }
     @objc private func zoomOut() {
       scroll.magnification = ChatImageZoom.clamped(scroll.magnification / 1.5)
@@ -111,6 +111,23 @@ import OmnigentPlatform
     }
     @objc private func closeSheet() { sheetParent?.endSheet(self) }
     override func cancelOperation(_ sender: Any?) { closeSheet() }
+
+    private final class PanelLayout: NativeLayoutView {
+      let controls: NSStackView
+      let scroll: NSScrollView
+      init(controls: NSStackView, scroll: NSScrollView) {
+        (self.controls, self.scroll) = (controls, scroll)
+        super.init(frame: .zero)
+        for child in [scroll, controls] as [NSView] { addSubview(child) }
+      }
+      override func arrange(in rect: CGRect) {
+        let size = controls.fittingSize
+        controls.place(
+          x: rect.maxX - 12 - size.width, y: 8, width: size.width, height: size.height)
+        let top = controls.frame.maxY + 8
+        scroll.place(x: 0, y: top, width: rect.width, height: max(0, rect.height - top))
+      }
+    }
 
     private final class ImageScrollView: NSScrollView {
       var natural = CGSize.zero
@@ -125,8 +142,7 @@ import OmnigentPlatform
     private final class CenteredClipView: NSClipView {
       override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
         var rect = super.constrainBoundsRect(proposedBounds)
-        guard let documentView else { return rect }
-        let size = documentView.frame.size
+        guard let size = documentView?.frame.size else { return rect }
         if size.width < rect.width { rect.origin.x = (size.width - rect.width) / 2 }
         if size.height < rect.height { rect.origin.y = (size.height - rect.height) / 2 }
         return rect
@@ -140,9 +156,9 @@ import OmnigentPlatform
     var document: ChatImageExport?
 
     init(data: Data, image: NSImage, suggestedName: String?) {
-      self.image = image
-      original = data
-      document = ChatImageExport(data: data, suggestedName: suggestedName)
+      (self.image, original, document) = (
+        image, data, ChatImageExport(data: data, suggestedName: suggestedName)
+      )
     }
 
     static func preview(from data: Data) async throws -> NSImage {
@@ -160,7 +176,6 @@ import OmnigentPlatform
       let natural: CGSize
       let canSave: Bool
     }
-
     private static let saveWidth: CGFloat = 28
     private static let gap = Theme.Spacing.extraSmall
     private(set) var photo: MacChatPhoto?
@@ -175,32 +190,27 @@ import OmnigentPlatform
     override init(frame: CGRect) {
       super.init(frame: frame)
       setAccessibilityElement(false)
-      preview.isBordered = false
-      preview.imagePosition = .imageOnly
-      preview.image = nil
-      preview.imageScaling = .scaleProportionallyDown
-      preview.wantsLayer = true
+      (
+        preview.isBordered, preview.imagePosition, preview.imageScaling, preview.wantsLayer,
+        preview.target, preview.action, save.bezelStyle, save.imagePosition, save.target,
+        save.action
+      ) = (
+        false, .imageOnly, .scaleProportionallyDown, true, self, #selector(enlarge),
+        .accessoryBarAction, .imageOnly, self, #selector(saveOriginal)
+      )
       preview.layer?.cornerRadius = Theme.Radius.small
       preview.layer?.masksToBounds = true
-      preview.target = self
-      preview.action = #selector(enlarge)
       preview.setToolTip("Click to enlarge")
       preview.configureAccessibility(id: "chat-image-preview", help: "Opens the image larger")
-      save.bezelStyle = .accessoryBarAction
-      save.imagePosition = .imageOnly
       save.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil)
-      save.target = self
-      save.action = #selector(saveOriginal)
       save.setToolTip("Save the original image")
       save.configureAccessibility(id: "chat-image-save", label: "Save Image…")
-      addSubview(preview)
-      addSubview(save)
-      preview.isHidden = true
-      save.isHidden = true
+      for view in [preview, save] {
+        view.isHidden = true
+        addSubview(view)
+      }
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func show(_ next: MacChatPhoto?, title: String, enabled: Bool) {
       if photo?.image !== next?.image {
@@ -210,30 +220,29 @@ import OmnigentPlatform
         preview.image = next?.image
         needsLayout = true
       }
-      photo = next
-      imageTitle = title
+      (photo, imageTitle, preview.isHidden, preview.isEnabled, save.isHidden, save.isEnabled) = (
+        next, title, next == nil, enabled && next != nil, next?.document == nil,
+        enabled && next?.document != nil
+      )
       preview.setAccessibilityLabel(title.isEmpty ? "Image" : title)
-      preview.isHidden = next == nil
-      preview.isEnabled = enabled && next != nil
-      save.isHidden = next?.document == nil
-      save.isEnabled = enabled && next?.document != nil
     }
 
     static func size(_ geometry: Geometry?, width: CGFloat) -> CGSize {
       let width = max(width, 0)
       guard let geometry else { return CGSize(width: min(160, width), height: 120) }
-      let reserved = geometry.canSave ? min(width, saveWidth + gap) : 0
-      return ChatImageZoom.inlineSize(geometry.natural, width: width, reserved: reserved)
+      return ChatImageZoom.inlineSize(
+        geometry.natural, width: width, reserved: geometry.canSave ? min(width, saveWidth + gap) : 0)
     }
 
     override func layout() {
       super.layout()
       let reserved = photo?.document == nil ? 0 : min(bounds.width, Self.saveWidth + Self.gap)
-      preview.frame = CGRect(
-        x: rightToLeft ? reserved : 0, y: 0, width: bounds.width - reserved, height: bounds.height)
       let saveWidth = min(bounds.width, Self.saveWidth)
-      save.frame = CGRect(
-        x: rightToLeft ? 0 : bounds.width - saveWidth, y: 0, width: saveWidth, height: 28)
+      (preview.frame, save.frame) = (
+        CGRect(
+          x: rightToLeft ? reserved : 0, y: 0, width: bounds.width - reserved, height: bounds.height),
+        CGRect(x: rightToLeft ? 0 : bounds.width - saveWidth, y: 0, width: saveWidth, height: 28)
+      )
     }
 
     func closePreview() {
@@ -264,16 +273,13 @@ import OmnigentPlatform
   struct MacMarkdownImagePreview: NativeControlConfiguration {
     let photo: MacChatPhoto
     let title: String
-
     typealias Coordinator = Void
     typealias Control = MacChatImageView
     func makeControl(context: Context) -> MacChatImageView { MacChatImageView(frame: .zero) }
-
     func refresh(_ view: MacChatImageView, context: Context) {
       view.rightToLeft = context.environment.layoutDirection == .rightToLeft
       view.show(photo, title: title, enabled: context.environment.isEnabled)
     }
-
     func measure(_ proposal: ControlSizeLimit, control nsView: MacChatImageView, context: Context)
       -> CGSize?
     {
@@ -281,7 +287,6 @@ import OmnigentPlatform
         .init(natural: photo.image.size, canSave: photo.document != nil),
         width: proposal.width ?? .greatestFiniteMagnitude)
     }
-
     static func releaseControl(_ view: MacChatImageView, coordinator: Void) {
       view.show(nil, title: "", enabled: false)
     }
@@ -296,61 +301,45 @@ import OmnigentPlatform
     private var establishingViewport = false
 
     init(image: UIImage, natural: CGSize, title: String, document: ChatImageExport?) {
-      imageView = UIImageView(image: image)
-      self.natural = natural
-      self.document = document
+      (imageView, self.natural, self.document) = (UIImageView(image: image), natural, document)
       super.init(nibName: nil, bundle: nil)
       self.title = title
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     override func viewDidLoad() {
       super.viewDidLoad()
-      view.backgroundColor = .systemBackground
-      view.accessibilityViewIsModal = true
-      imageView.contentMode = .scaleAspectFit
-      imageView.isAccessibilityElement = true
-      imageView.accessibilityLabel = title
-      imageView.accessibilityTraits = .image
-      scroll.delegate = self
-      scroll.minimumZoomScale = ChatImageZoom.minimum
-      scroll.maximumZoomScale = ChatImageZoom.maximum
-      scroll.contentInsetAdjustmentBehavior = .never
-      scroll.accessibilityIdentifier = "chat-image-viewport"
+      (
+        view.backgroundColor, view.accessibilityViewIsModal, imageView.contentMode,
+        scroll.delegate, scroll.minimumZoomScale, scroll.maximumZoomScale,
+        scroll.contentInsetAdjustmentBehavior, scroll.accessibilityIdentifier
+      ) = (
+        .systemBackground, true, .scaleAspectFit, self, ChatImageZoom.minimum,
+        ChatImageZoom.maximum, .never, "chat-image-viewport"
+      )
+      imageView.configureAccessibility(label: title, role: .image, isElement: true)
       scroll.addSubview(imageView)
       view.addSubview(scroll)
       let done = UIBarButtonItem(
         systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.close() })
       done.accessibilityIdentifier = "chat-image-done"
       navigationItem.rightBarButtonItem = done
-      var items: [UIBarButtonItem] = []
-      if document != nil {
-        items.append(
-          item("Save Image…", "square.and.arrow.down", "chat-image-save", #selector(save)))
-        items.append(.flexibleSpace())
-      }
-      items.append(
-        item("Zoom Out", "minus.magnifyingglass", "chat-image-zoom-out", #selector(zoomOut)))
-      items.append(.flexibleSpace())
-      items.append(
-        item(
-          "Fit to Window", "arrow.down.right.and.arrow.up.left", "chat-image-fit", #selector(fit)))
-      items.append(.flexibleSpace())
-      items.append(item("Zoom In", "plus.magnifyingglass", "chat-image-zoom-in", #selector(zoomIn)))
-      toolbarItems = items
+      toolbarItems = Array(
+        ChatImageControlSpec.viewerControls(canSave: document != nil).map {
+          spec -> [UIBarButtonItem] in
+          let action: Selector =
+            switch spec.kind {
+            case .save: #selector(save)
+            case .zoomOut: #selector(zoomOut)
+            case .fit: #selector(fit)
+            case .zoomIn: #selector(zoomIn)
+            }
+          let item = UIBarButtonItem(
+            image: UIImage(systemName: spec.symbol), style: .plain, target: self, action: action)
+          (item.accessibilityLabel, item.accessibilityIdentifier) = (spec.title, spec.id)
+          return [item]
+        }.joined(separator: [.flexibleSpace()]))
       navigationController?.setToolbarHidden(false, animated: false)
-    }
-
-    private func item(_ title: String, _ symbol: String, _ id: String, _ action: Selector)
-      -> UIBarButtonItem
-    {
-      let item = UIBarButtonItem(
-        image: UIImage(systemName: symbol), style: .plain, target: self, action: action)
-      item.accessibilityLabel = title
-      item.accessibilityIdentifier = id
-      return item
     }
 
     override func viewDidLayoutSubviews() {
@@ -373,23 +362,25 @@ import OmnigentPlatform
       scroll.frame = frame
       scroll.setZoomScale(1, animated: false)
       let fitted = ChatImageZoom.fitted(natural, in: size)
-      imageView.frame = CGRect(origin: .zero, size: fitted)
-      scroll.contentSize = fitted
-      viewport = size
+      (imageView.frame, scroll.contentSize, viewport) = (
+        CGRect(origin: .zero, size: fitted), fitted, size
+      )
       scroll.setZoomScale(scale, animated: false)
       establishingViewport = false
       centerImage()
-      let inset = scroll.contentInset
-      let content = scroll.contentSize
-      let offsetX = max(
-        -inset.left,
-        min(relative.x * content.width - size.width / 2, content.width - size.width + inset.right))
-      let offsetY = max(
-        -inset.top,
-        min(
-          relative.y * content.height - size.height / 2, content.height - size.height + inset.bottom
-        ))
-      scroll.setContentOffset(CGPoint(x: offsetX, y: offsetY), animated: false)
+      let (inset, content) = (scroll.contentInset, scroll.contentSize)
+      scroll.setContentOffset(
+        CGPoint(
+          x: max(
+            -inset.left,
+            min(relative.x * content.width - size.width / 2, content.width - size.width + inset.right)
+          ),
+          y: max(
+            -inset.top,
+            min(
+              relative.y * content.height - size.height / 2,
+              content.height - size.height + inset.bottom))),
+        animated: false)
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
@@ -414,7 +405,6 @@ import OmnigentPlatform
         UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(close)),
       ]
     }
-
     @objc private func save() { if let document { view.presentImageExport(document) } }
     @objc private func zoomIn() {
       scroll.setZoomScale(ChatImageZoom.clamped(scroll.zoomScale * 1.5), animated: false)
@@ -437,8 +427,7 @@ import OmnigentPlatform
     init(data: Data, suggestedName: String?, scale: CGFloat) throws {
       displayScale = scale
       if let source = Thumbnail(data) {
-        natural = source.natural
-        self.source = source
+        (natural, self.source) = (source.natural, source)
       } else if let image = UIImage(data: data), image.size.width > 0, image.size.height > 0 {
         natural = CGSize(
           width: image.size.width * image.scale, height: image.size.height * image.scale)
@@ -446,20 +435,16 @@ import OmnigentPlatform
       } else {
         throw WorkspaceImageError.notAnImage
       }
-      original = data
-      document = ChatImageExport(data: data, suggestedName: suggestedName)
+      (original, document) = (data, ChatImageExport(data: data, suggestedName: suggestedName))
     }
 
     private actor Thumbnail {
       private let source: ChatImageThumbnail.Source
       let natural: CGSize
-
       init?(_ data: Data) {
         guard let source = ChatImageThumbnail.Source(data) else { return nil }
-        self.source = source
-        natural = source.natural
+        (self.source, natural) = (source, source.natural)
       }
-
       func prepare(displayScale: CGFloat) -> ChatImageThumbnail? {
         source.thumbnail(displayScale: displayScale)
       }
@@ -485,24 +470,21 @@ import OmnigentPlatform
     let photo: MobileChatPhoto?
     let title: String
     let image: UIImage?
-
     typealias Coordinator = Void
     typealias Control = Row
     func makeControl(context: Context) -> Row { Row(frame: .zero) }
-
     func refresh(_ view: Row, context: Context) {
       let environment = context.environment
-      view.semanticContentAttribute =
-        environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
-      view.overrideUserInterfaceStyle = environment.colorScheme == .dark ? .dark : .light
-      view.backgroundColor = photo == nil ? ThemeColor.hover.resolve(in: environment) : .clear
+      (view.semanticContentAttribute, view.overrideUserInterfaceStyle, view.backgroundColor) = (
+        environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight,
+        environment.colorScheme == .dark ? .dark : .light,
+        photo == nil ? ThemeColor.hover.resolve(in: environment) : .clear
+      )
       view.show(photo, image: image, title: title, enabled: environment.isEnabled)
     }
-
     func measure(_ proposal: ControlSizeLimit, control uiView: Row, context: Context) -> CGSize? {
       uiView.size(in: proposal)
     }
-
     static func releaseControl(_ view: Row, coordinator: Void) {
       view.show(nil, image: nil, title: "", enabled: false)
     }
@@ -510,15 +492,16 @@ import OmnigentPlatform
     struct Geometry {
       let natural: CGSize
       let save: CGSize?
-
       static func size(_ geometry: Self?, in proposal: ControlSizeLimit) -> CGSize {
         let width = max(0, proposal.width ?? 640)
         guard let geometry else { return CGSize(width: min(width, 160), height: 120) }
         let reserved = geometry.save.map { min(width, $0.width + Theme.Spacing.extraSmall) } ?? 0
         let fitted = ChatImageZoom.inlineSize(geometry.natural, width: width, reserved: reserved)
-        let height = proposal.height.map { max(28, min($0, 256)) } ?? fitted.height
-        let controlWidth = min(width, max(28, min(geometry.natural.width, 560)) + reserved)
-        return CGSize(width: controlWidth, height: max(height, geometry.save?.height ?? 0))
+        return CGSize(
+          width: min(width, max(28, min(geometry.natural.width, 560)) + reserved),
+          height: max(
+            proposal.height.map { max(28, min($0, 256)) } ?? fitted.height,
+            geometry.save?.height ?? 0))
       }
     }
 
@@ -532,57 +515,48 @@ import OmnigentPlatform
 
       override init(frame: CGRect) {
         super.init(frame: frame)
-        layer.cornerRadius = Theme.Radius.small
-        preview.accessibilityHint = "Opens the image larger"
+        (
+          layer.cornerRadius, preview.accessibilityHint, thumbnail.contentMode,
+          thumbnail.clipsToBounds, thumbnail.layer.cornerRadius
+        ) = (Theme.Radius.small, "Opens the image larger", .scaleAspectFit, true, Theme.Radius.small)
         preview.addTarget(self, action: #selector(enlarge), for: .primaryActionTriggered)
-        thumbnail.contentMode = .scaleAspectFit
-        thumbnail.clipsToBounds = true
-        thumbnail.layer.cornerRadius = Theme.Radius.small
-        thumbnail.isAccessibilityElement = false
-        thumbnail.isUserInteractionEnabled = false
+        for passive in [thumbnail as UIView, loading] {
+          (passive.isAccessibilityElement, passive.isUserInteractionEnabled) = (false, false)
+        }
         preview.addSubview(thumbnail)
-        loading.isAccessibilityElement = false
-        loading.isUserInteractionEnabled = false
-        addSubview(loading)
         var configuration = UIButton.Configuration.gray()
-        configuration.image = UIImage(systemName: "square.and.arrow.down")
-        configuration.buttonSize = .small
-        save.configuration = configuration
-        save.accessibilityLabel = "Save Image…"
+        (configuration.image, configuration.buttonSize) = (
+          UIImage(systemName: "square.and.arrow.down"), .small
+        )
+        (save.configuration, save.accessibilityLabel) = (configuration, "Save Image…")
         save.addTarget(self, action: #selector(saveOriginal), for: .primaryActionTriggered)
-        addSubview(preview)
-        addSubview(save)
+        for view in [loading, preview, save] { addSubview(view) }
       }
-
-      @available(*, unavailable)
-      required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+      @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
       func show(_ next: MobileChatPhoto?, image: UIImage?, title: String, enabled: Bool) {
         if photo !== next {
           closePreview()
           photo = next
         }
-        thumbnail.image = image
-        preview.accessibilityIdentifier = next == nil ? nil : "chat-image-preview"
-        save.accessibilityIdentifier = next?.document == nil ? nil : "chat-image-save"
-        preview.isHidden = next == nil
-        isAccessibilityElement = next == nil
-        accessibilityLabel = next == nil ? "Loading image \(title)" : nil
+        (
+          thumbnail.image, preview.accessibilityIdentifier, save.accessibilityIdentifier,
+          preview.isHidden, isAccessibilityElement, accessibilityLabel,
+          preview.accessibilityLabel, preview.isEnabled, save.isEnabled, save.isHidden
+        ) = (
+          image, next == nil ? nil : "chat-image-preview",
+          next?.document == nil ? nil : "chat-image-save", next == nil, next == nil,
+          next == nil ? "Loading image \(title)" : nil, title.isEmpty ? "Image" : title,
+          enabled && next != nil, enabled && next?.document != nil, next?.document == nil
+        )
         if image == nil { loading.startAnimating() } else { loading.stopAnimating() }
         viewer?.overrideUserInterfaceStyle = overrideUserInterfaceStyle
-        preview.accessibilityLabel = title.isEmpty ? "Image" : title
-        preview.isEnabled = enabled && next != nil
-        save.isEnabled = enabled && next?.document != nil
-        save.isHidden = next?.document == nil
         accessibilityElements = next == nil ? nil : (save.isHidden ? [preview] : [preview, save])
         setNeedsLayout()
       }
 
       private var saveSize: CGSize {
         save.isHidden ? .zero : save.sizeThatFits(UIView.layoutFittingCompressedSize)
-      }
-      private func reservation(_ width: CGFloat) -> CGFloat {
-        save.isHidden ? 0 : min(width, saveSize.width + Theme.Spacing.extraSmall)
       }
       var geometry: Geometry? {
         photo.map { Geometry(natural: $0.natural, save: save.isHidden ? nil : saveSize) }
@@ -591,20 +565,22 @@ import OmnigentPlatform
 
       override func layoutSubviews() {
         super.layoutSubviews()
-        let reserved = reservation(bounds.width)
-        let available = bounds.width - reserved
-        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let reserved =
+          save.isHidden ? 0 : min(bounds.width, saveSize.width + Theme.Spacing.extraSmall)
+        let (available, rtl) = (
+          bounds.width - reserved, effectiveUserInterfaceLayoutDirection == .rightToLeft
+        )
         let fitted = ChatImageZoom.fitted(
           photo?.natural ?? .zero,
           in: CGSize(width: min(available, 560), height: min(bounds.height, 256)))
-        preview.frame = CGRect(x: rtl ? reserved : 0, y: 0, width: available, height: bounds.height)
-        loading.center = CGPoint(x: preview.frame.midX, y: preview.frame.midY)
-        thumbnail.bounds = CGRect(origin: .zero, size: fitted)
-        thumbnail.center = CGPoint(
-          x: rtl ? available - fitted.width / 2 : fitted.width / 2, y: preview.bounds.midY)
         let width = min(bounds.width, saveSize.width)
-        save.frame = CGRect(
-          x: rtl ? 0 : bounds.width - width, y: 0, width: width, height: saveSize.height)
+        (preview.frame, loading.center, thumbnail.bounds, thumbnail.center, save.frame) = (
+          CGRect(x: rtl ? reserved : 0, y: 0, width: available, height: bounds.height),
+          CGPoint(x: (rtl ? reserved : 0) + available / 2, y: bounds.midY),
+          CGRect(origin: .zero, size: fitted),
+          CGPoint(x: rtl ? available - fitted.width / 2 : fitted.width / 2, y: bounds.midY),
+          CGRect(x: rtl ? 0 : bounds.width - width, y: 0, width: width, height: saveSize.height)
+        )
       }
 
       func closePreview() {
@@ -616,13 +592,13 @@ import OmnigentPlatform
         guard let photo, let image = UIImage(data: photo.original),
           viewer?.presentingViewController == nil
         else { return }
-        let detail = MobileChatImageViewer(
-          image: image, natural: photo.natural, title: preview.accessibilityLabel ?? "Image",
-          document: photo.document)
-        let navigation = UINavigationController(rootViewController: detail)
-        navigation.overrideUserInterfaceStyle = overrideUserInterfaceStyle
-        navigation.modalPresentationStyle = .pageSheet
-        viewer = navigation
+        let navigation = UINavigationController(
+          rootViewController: MobileChatImageViewer(
+            image: image, natural: photo.natural, title: preview.accessibilityLabel ?? "Image",
+            document: photo.document))
+        (navigation.overrideUserInterfaceStyle, navigation.modalPresentationStyle, viewer) = (
+          overrideUserInterfaceStyle, .pageSheet, navigation
+        )
         presentFromFront(navigation)
       }
 

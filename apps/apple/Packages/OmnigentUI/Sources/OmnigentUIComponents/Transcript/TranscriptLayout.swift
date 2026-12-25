@@ -104,8 +104,8 @@ nonisolated enum TranscriptLayout {
 nonisolated enum JournalWrite {
   static let marked: Set<String> = ["sys_journal_write_status", "sys_journal_write_plan"]
   static func repeatsMarker(_ entry: ToolEntry) -> Bool {
-    guard let call = entry.call, call.activity?.kind == .toolCall,
-      let name = call.activity?.title, let tool = ownTool(name), marked.contains(tool)
+    guard let call = entry.call, call.activity?.kind == .toolCall, let name = call.activity?.title,
+      let tool = ownTool(name), marked.contains(tool)
     else { return false }
     guard let result = entry.result else { return entry.isRunning }
     if entry.isFailure { return false }
@@ -165,9 +165,7 @@ nonisolated struct DiffSummary: Hashable, Sendable {
     case let string as String: [string]
     case let array as [Any]: array.flatMap(strings)
     case let dictionary as [String: Any]:
-      dictionary.keys.sorted().flatMap { key in
-        dictionary[key].map(strings) ?? []
-      }
+      dictionary.keys.sorted().flatMap { key in dictionary[key].map(strings) ?? [] }
     default: []
     }
   }
@@ -187,10 +185,8 @@ nonisolated struct DiffSummary: Hashable, Sendable {
         files.append(path)
         lines.append(Line(kind: .header, text: line))
       } else if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("diff --git")
-        || line.hasPrefix("index ") || line.hasPrefix("*** ")
+        || line.hasPrefix("index ") || line.hasPrefix("*** ") || line.hasPrefix("@@")
       {
-        lines.append(Line(kind: .header, text: line))
-      } else if line.hasPrefix("@@") {
         lines.append(Line(kind: .header, text: line))
       } else if line.hasPrefix("+") {
         added += 1
@@ -224,9 +220,9 @@ nonisolated enum TurnSegment: Hashable, Sendable, Identifiable {
 }
 
 nonisolated enum TurnLayout {
-  static func segments(
-    _ items: [TranscriptItem], isRunning: Bool, closesLastTurn: Bool = false
-  ) -> [TurnSegment] {
+  static func segments(_ items: [TranscriptItem], isRunning: Bool, closesLastTurn: Bool = false)
+    -> [TurnSegment]
+  {
     var result: [TurnSegment] = []
     var turn: [TranscriptItem] = []
     func flush(isLast: Bool) {
@@ -264,9 +260,9 @@ nonisolated enum TurnLayout {
     }
     return result + foldStretch(Array(turn[start...]), isLive: isLive)
   }
-  private static func foldStretch(
-    _ turn: [TranscriptItem], isLive: Bool, showsLatest: Bool = true
-  ) -> [TurnSegment] {
+  private static func foldStretch(_ turn: [TranscriptItem], isLive: Bool, showsLatest: Bool = true)
+    -> [TurnSegment]
+  {
     let latest = showsLatest ? latestNewsStart(turn) : turn.count
     var pieces: [Piece] = []
     for item in turn[..<latest] {
@@ -366,19 +362,15 @@ nonisolated enum ToolRunSummary {
     let name = tool.lowercased()
     let shell = [
       "bash", "shell", "local_shell", "exec", "exec_command", "shell_command", "sys_os_shell",
-      "run_command",
-      "terminal",
+      "run_command", "terminal",
     ]
     let list = ["ls", "list", "glob", "list_dir", "list_files"]
     let read = ["read", "view", "cat", "read_file", "sys_os_read", "open"]
     let edit = [
       "edit", "write", "apply_patch", "patch", "notebookedit", "multiedit", "str_replace",
-      "sys_os_edit", "sys_os_write",
-      "update",
+      "sys_os_edit", "sys_os_write", "update",
     ]
-    let search = [
-      "grep", "search", "find", "web_search", "websearch", "rg", "codebase_search",
-    ]
+    let search = ["grep", "search", "find", "web_search", "websearch", "rg", "codebase_search"]
     if shell.contains(where: { name == $0 || name.hasPrefix("\($0)(") }) { return .shell }
     if list.contains(name) { return .list }
     if read.contains(name) { return .read }
@@ -407,11 +399,7 @@ nonisolated enum ToolRunSummary {
     var counts: [Category: Int] = [:]
     var other = 0
     for category in categories {
-      if let category {
-        counts[category, default: 0] += 1
-      } else {
-        other += 1
-      }
+      if let category { counts[category, default: 0] += 1 } else { other += 1 }
     }
     var phrases: [String] = []
     for category in Category.allCases {
@@ -514,9 +502,7 @@ extension TurnLayout {
       if turn.contains(where: { $0.taskMarkerRow != nil }) {
         timeTaskStretches(turn, timestamps: timestamps, into: &result)
       } else {
-        for case .worked(let id, let response?, _, _) in turn {
-          result[id] = byResponse[response]
-        }
+        for case .worked(let id, let response?, _, _) in turn { result[id] = byResponse[response] }
       }
     }
     return result
@@ -565,16 +551,13 @@ nonisolated struct TranscriptSends: Equatable {
   init(_ state: ConversationViewState) {
     self.init(sessionID: state.header.id, count: state.sendCount)
   }
-  init(sessionID: String, count: Int) {
-    (self.sessionID, self.count) = (sessionID, count)
-  }
+  init(sessionID: String, count: Int) { (self.sessionID, self.count) = (sessionID, count) }
   func hasNewSend(since previous: Self) -> Bool {
     sessionID == previous.sessionID && count > previous.count
   }
 }
 
-@MainActor
-enum AssistiveClientNotice {
+@MainActor enum AssistiveClientNotice {
   private(set) static var isWritten = false
   static func write(usesTable: Bool = false) {
     guard !isWritten else { return }
@@ -583,20 +566,6 @@ enum AssistiveClientNotice {
       usesTable
         ? "transcript table: assistive access uses text for offscreen rows"
         : "transcript: an assistive client reads the window, every row is built")
-  }
-}
-
-struct TurnSegmentView: Equatable {
-  let entry: SegmentEntry
-  func makeView(in context: NativeViewContext) -> NativeView {
-    switch entry.segment {
-    case .item(let item):
-      TranscriptItemView(item: item, decorations: entry.decorations).makeView(in: context)
-    case .worked(_, _, let items, let isLive):
-      WorkedFold(
-        items: items, isLive: isLive, duration: entry.duration, decorations: entry.decorations
-      ).makeView(in: context)
-    }
   }
 }
 
@@ -639,8 +608,7 @@ struct TurnSegmentView: Equatable {
   }
 }
 
-@MainActor
-final class TranscriptEnvironmentRelay {
+@MainActor final class TranscriptEnvironmentRelay {
   private let relay = FocusedActionsRelay<ConversationActions>()
   private var openLink: (@MainActor (URL) -> Void)?
   private(set) lazy var openURL: @MainActor (URL) -> Void = { [weak self] url in

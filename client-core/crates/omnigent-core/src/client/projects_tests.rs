@@ -1,19 +1,16 @@
 //! Projects: dual-read list and membership, create, rename (with promotion), order, and delete.
 
-use serde_json::Value;
-
 use super::super::SessionError as E;
 use super::super::sessions::{SessionChange, SessionSummary};
 use super::super::test_support::{
     RouteTransport, connected, core_ok, json_str, lines_after_connect, query_value, record, run,
 };
 use super::{ProjectSummary, project_members};
-
+use serde_json::Value;
 const SESS: &str = "/v1/sessions";
 const PROJ: &str = "/v1/projects";
 const ONE: &str = r#"{"data":[{"id":"m1","status":"idle","created_at":1}],"has_more":false}"#;
 const M1: &str = r#"{"id":"m1","status":"idle","created_at":1}"#;
-
 fn project(id: Option<&str>, name: &str) -> ProjectSummary {
     ProjectSummary {
         id: id.map(str::to_owned),
@@ -70,7 +67,6 @@ fn list_membership_move_and_create() {
         project_members(&ps, &rows, Some("me")),
         [vec!["child", "root", "b"], vec![]]
     );
-
     let t = RouteTransport::local();
     let sess_row = r#"{"data":[{"id":"a","status":"idle","created_at":7,"owner":"me","project_id":"p1","labels":{"omni_project":"Old"}}],"has_more":false}"#;
     t.ok(SESS, sess_row)
@@ -121,7 +117,6 @@ fn rename_working_pages_delete_and_save_order() {
         run(connected(cycling).rename_project(&project(None, "Old"), "New")),
         Err(E::InvalidPagination)
     );
-
     let t = RouteTransport::local();
     let pages = [
         r#"{"data":[{"id":"run","status":"running","created_at":1},{"id":"ask","status":"idle","created_at":2,"pending_elicitations_count":1},{"id":"bg","status":"failed","created_at":3,"background_work_running":true}],"has_more":true,"last_id":"bg"}"#,
@@ -141,7 +136,6 @@ fn rename_working_pages_delete_and_save_order() {
     );
     let req = c.transport().taken().pop().unwrap();
     assert_eq!(query_value(&req, "project").as_deref(), Some("Alpha"));
-
     let t = RouteTransport::local();
     t.on_ok("GET", SESS, ONE)
         .on_ok("PATCH", "/v1/sessions/m1", M1)

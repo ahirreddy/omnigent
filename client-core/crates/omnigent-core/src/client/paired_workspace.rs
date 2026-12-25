@@ -8,22 +8,18 @@ use crate::auth::endpoint::{ADMIN_VIEW_OFF_COOKIE, ServerEndpoint};
 use crate::auth::hosted::{ConnectedServer, HostedConnection};
 use crate::deeplink::percent_decoded;
 use crate::http::{HttpHeader, HttpRequest, HttpTransport};
+use crate::macros::pub_enums;
 
-/// The transport that will execute an authorized request on the Mac.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum PairedRequestKind {
-    /// A finite HTTP response.
-    Http,
-    /// A session event stream.
-    EventStream,
-    /// Session updates, a terminal, or a session's Chrome stream.
-    WebSocket,
+pub_enums! {
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PairedRequestKind => "The transport that will execute an authorized request on the Mac." {
+        Http => "A finite HTTP response.",
+        EventStream => "A session event stream.",
+        WebSocket => "Session updates, a terminal, or a session's Chrome stream.",
+    }
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Confirms the paired account with the server through the Mac's transport.
-    ///
     /// # Errors
     /// Returns the same identity and transport failures as a direct connection.
     pub async fn connect_paired_workspace(
@@ -39,7 +35,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Pins an invitation to this live connection.
-    ///
     /// # Errors
     /// Returns an error if this direct connection no longer belongs to the selected account.
     pub fn paired_workspace_generation(&self, account_id: &str) -> Result<u64, SessionError> {
@@ -49,7 +44,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Builds an upstream request for the Mac transport, with this generation's live credential.
-    ///
     /// # Errors
     /// Rejects a replaced connection or a request outside the paired workspace contract.
     pub fn prepare_paired_workspace_request(

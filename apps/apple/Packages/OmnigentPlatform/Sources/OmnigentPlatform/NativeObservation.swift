@@ -1,19 +1,16 @@
 public import Foundation
 import Observation
 
-/// Keeps one native control in sync with the observable properties it reads.
+/// Keeps one native control synchronized with observable properties it reads.
 @MainActor
 public final class NativeObservation {
   private var generation: UInt64 = 0
   private var refresh: (@MainActor () -> Void)?
-
   /// Creates an idle observer.
   public init() {}
-
-  /// Reads and delivers the initial value immediately, then only delivers changed values.
+  /// Delivers the initial value immediately and subsequent values only when changed.
   public func bind<Value: Equatable>(
-    _ read: @escaping @MainActor () -> Value,
-    update: @escaping @MainActor (Value) -> Void
+    _ read: @escaping @MainActor () -> Value, update: @escaping @MainActor (Value) -> Void
   ) {
     var previous: Value?
     start(read) { value in
@@ -22,22 +19,16 @@ public final class NativeObservation {
       update(value)
     }
   }
-
-  /// Runs immediately and again on the main actor after any observed property changes.
-  public func observe(_ update: @escaping @MainActor () -> Void) {
-    start(update) {}
-  }
-
-  /// Discards the current callbacks, including any change pending on the main actor.
+  /// Runs `update` immediately and again on the main actor after any observed read changes.
+  public func observe(_ update: @escaping @MainActor () -> Void) { start(update) {} }
+  /// Cancels active and pending observation callbacks.
   public func cancel() {
     generation &+= 1
     refresh = nil
   }
-
-  /// Tracks a snapshot, then applies it without observing reads made by the receiving control.
+  /// Tracks reads inside `read` and delivers each snapshot to `deliver` without tracking writes.
   public func start<Value>(
-    _ read: @escaping @MainActor () -> Value,
-    deliver: @escaping @MainActor (Value) -> Void
+    _ read: @escaping @MainActor () -> Value, deliver: @escaping @MainActor (Value) -> Void
   ) {
     cancel()
     let revision = generation
@@ -45,7 +36,7 @@ public final class NativeObservation {
       let value = withObservationTracking {
         read()
       } onChange: { [weak self] in
-        // Observation fires once, before mutation. Reading on the next turn coalesces a burst.
+        // Observation fires once before mutation; reading on the next turn coalesces bursts.
         Task { @MainActor in
           guard let self, self.generation == revision else { return }
           self.refresh?()
@@ -58,16 +49,14 @@ public final class NativeObservation {
   }
 }
 
-/// Delivers preference changes to UI owners without blocking the posting thread.
+/// Observes `UserDefaults` changes and forwards them to the main actor without blocking posters.
 @MainActor
 public final class NativeDefaultsObservation {
   private let changed: @MainActor () -> Void
   private var token: (any NSObjectProtocol)?
-
-  /// Retain for the lifetime of the binding. Capture the owner weakly in the callback.
+  /// Subscribes to `defaults` changes until this observer is deallocated.
   public init(_ defaults: UserDefaults, changed: @escaping @MainActor () -> Void) {
     self.changed = changed
-    // TextKit may register defaults while holding a lock needed by main-thread layout.
     token = NotificationCenter.default.addObserver(
       forName: UserDefaults.didChangeNotification, object: defaults, queue: nil
     ) { @Sendable [weak self] _ in
@@ -78,8 +67,62 @@ public final class NativeDefaultsObservation {
       }
     }
   }
-
   isolated deinit {
     if let token { NotificationCenter.default.removeObserver(token) }
+  }
+}
+
+/// Observable wrapper around a single `UserDefaults` key.
+@MainActor
+@Observable
+public final class StoredPreference<Value: Equatable> {
+  @ObservationIgnored private var changes: NativeDefaultsObservation?
+  private let read: () -> Value
+  private let write: (Value) -> Void
+  private var stored: Value
+  /// Current value mirrored to and from the backing `UserDefaults`.
+  public var value: Value {
+    get { stored }
+    set {
+      if stored != newValue { stored = newValue }
+      if read() != newValue { write(newValue) }
+    }
+  }
+  /// Creates a Boolean preference backed by `store`.
+  public convenience init(_ key: String, default fallback: Bool, store: UserDefaults = .standard)
+  where Value == Bool {
+    self.init(
+      store: store, read: { store.object(forKey: key) == nil ? fallback : store.bool(forKey: key) },
+      write: { store.set($0, forKey: key) })
+  }
+  /// Creates a string preference backed by `store`.
+  public convenience init(_ key: String, default fallback: String, store: UserDefaults = .standard)
+  where Value == String {
+    self.init(
+      store: store, read: { store.string(forKey: key) ?? fallback },
+      write: { store.set($0, forKey: key) })
+  }
+  /// Creates a string-backed `RawRepresentable` preference backed by `store`.
+  public convenience init(_ key: String, default fallback: Value, store: UserDefaults = .standard)
+  where Value: RawRepresentable, Value.RawValue == String {
+    self.init(
+      store: store, read: { store.choice(key, default: fallback) },
+      write: { store.set($0.rawValue, forKey: key) })
+  }
+  private init(store: UserDefaults, read: @escaping () -> Value, write: @escaping (Value) -> Void) {
+    (self.read, self.write, stored) = (read, write, read())
+    changes = NativeDefaultsObservation(store) { [weak self] in
+      guard let self else { return }
+      let updated = self.read()
+      if self.stored != updated { self.stored = updated }
+    }
+  }
+}
+
+extension UserDefaults {
+  /// Reads a saved `RawRepresentable` string choice or returns `fallback`.
+  public func choice<Value: RawRepresentable>(_ key: String, default fallback: Value) -> Value
+  where Value.RawValue == String {
+    string(forKey: key).flatMap(Value.init(rawValue:)) ?? fallback
   }
 }

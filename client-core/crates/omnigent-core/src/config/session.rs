@@ -9,20 +9,12 @@ use crate::creation::{HarnessReadiness, needs_authentication_reason};
 use crate::macros::{pub_enums, pub_structs};
 use crate::sandbox_state::SandboxLaunch;
 
-/// A reasoning effort a model supports.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ReasoningChoice {
-    /// The effort value, for example `high`.
-    pub reasoning_effort: String,
-    /// Description.
-    pub description: Option<String>,
-}
-
 pub_structs! {
-    /// One model-picker row (`model_options` and the host model-options route share this shape).
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct ModelChoice {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReasoningChoice => "A reasoning effort a model supports." {
+        pub reasoning_effort: String => "The effort value, for example `high`.",
+        pub description: Option<String> => "Description.",
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ModelChoice => "One model-picker row (`model_options` and the host model-options route share this shape)." {
         pub id: String => "Option id.",
         pub model: Option<String> => "Provider model name; the wire value when present.",
         pub display_name: Option<String> => "Display name.",
@@ -131,9 +123,7 @@ impl ModelChoice {
 }
 
 pub_structs! {
-    /// How one session runs, as last reported.
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct SessionConfiguration {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SessionConfiguration => "How one session runs, as last reported." {
         pub agent_id: Option<String> => "Bound agent id.",
         pub harness: Option<String> => "Harness as sent.",
         pub wrapper: Option<String> => "`omnigent.wrapper` label.",
@@ -169,9 +159,7 @@ const MODEL_HARNESSES: &str =
 
 const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-const STEERING_HARNESSES: &str = "\
-    claude-native codex-native cursor-native hermes-native qwen-native pi-native devin-native \
-    antigravity-native kimi-native kiro-native goose-native codex pi";
+const STEERING_HARNESSES: &str = "claude-native codex-native cursor-native hermes-native qwen-native pi-native devin-native antigravity-native kimi-native kiro-native goose-native codex pi";
 
 fn listed(words: &str, candidate: &str) -> bool {
     words.split(' ').any(|word| word == candidate)
@@ -597,18 +585,14 @@ pub fn provider_family(harness: Option<&str>) -> Option<&'static str> {
 }
 
 pub_enums! {
-    /// Why a configuration change cannot be applied.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum ConfigurationError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ConfigurationError => "Why a configuration change cannot be applied." {
         #[error("Settings changed elsewhere. Review the current settings before applying your choices.")] ChangedElsewhere => "The session's settings changed after the edit started; review them first.",
         #[error("{0}")] Unavailable(String) => "The choice is not available now.",
     }
 }
 
 pub_structs! {
-    /// A pending model and effort choice against the configuration it started from.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct ConfigurationEdit {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConfigurationEdit => "A pending model and effort choice against the configuration it started from." {
         pub model_selected: bool => "The user explicitly chose a model, including reselecting an unapplied request.",
         pub effort_selected: bool => "The user explicitly chose an effort in this edit.",
         pub baseline: SessionConfiguration => "The configuration the edit started from.",
@@ -727,9 +711,7 @@ impl ConfigurationEdit {
 }
 
 pub_structs! {
-    /// A built-in agent a session may switch to (`GET /v1/agents` row).
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct HarnessChoice {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HarnessChoice => "A built-in agent a session may switch to (`GET /v1/agents` row)." {
         pub id: String => "Agent id.",
         pub name: String => "Display name.",
         pub harness: Option<String> => "Harness as sent.",
@@ -737,9 +719,7 @@ pub_structs! {
     }
 }
 
-const HISTORY_HARNESSES: &str = "\
-    codex-native claude-native pi-native hermes-native qwen-native claude-sdk openai-agents \
-    codex antigravity";
+const HISTORY_HARNESSES: &str = "codex-native claude-native pi-native hermes-native qwen-native claude-sdk openai-agents codex antigravity";
 
 impl HarnessChoice {
     /// Decodes one agent row.
@@ -772,9 +752,7 @@ impl HarnessChoice {
 }
 
 pub_structs! {
-    /// The session's host, as `GET /v1/hosts` reports it.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct ConfigurationHost {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConfigurationHost => "The session's host, as `GET /v1/hosts` reports it." {
         pub host_id: String => "Host id.",
         pub name: String => "Display name.",
         pub status: String => "`online`, `offline`, ...",
@@ -798,9 +776,7 @@ impl ConfigurationHost {
 }
 
 pub_structs! {
-    /// What a session's settings sheet can offer: switch targets, the host, and the host's model preview when the runner reported none.
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct ConfigurationCatalog {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ConfigurationCatalog => "What a session's settings sheet can offer: switch targets, the host, and the host's model preview when the runner reported none." {
         pub agents: Vec<HarnessChoice> => "Built-in agents, de-duplicated by id.",
         pub host: Option<ConfigurationHost> => "The session's host, when the inventory lists it.",
         pub model_options: Vec<ModelChoice> => "The host's model preview for the session's harness.",

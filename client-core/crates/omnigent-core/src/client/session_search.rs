@@ -7,14 +7,13 @@ use super::requests::page_query;
 use super::sessions::{SessionProjection, SessionSummary};
 use super::{ClientCore, SessionError, lock};
 use crate::http::HttpTransport;
+use crate::macros::{pub_enums, pub_structs};
 
-/// Which matches a search returns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SearchScope {
-    /// Title matches.
-    Title,
-    /// Message content matches; the preview is the matching snippet.
-    Content,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum SearchScope => "Which matches a search returns." {
+        Title => "Title matches.",
+        Content => "Message content matches; the preview is the matching snippet.",
+    }
 }
 
 impl SearchScope {
@@ -28,7 +27,6 @@ impl SearchScope {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The first `limit` sessions matching `query` in `scope`, archived included, most recent first.
-    ///
     /// # Errors
     /// [`SessionError::InvalidPageLimit`] before any request; the read errors; [`SessionError::MalformedResponse`].
     pub async fn search_sessions(
@@ -43,7 +41,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The latest sessions for the palette, including archived sessions, without changing the sidebar.
-    ///
     /// # Errors
     /// Returns page validation, transport, or projection errors.
     pub async fn recent_palette_sessions(
@@ -56,7 +53,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The page after `after` (the first when `None`) of up to `limit` sessions matching `query` in `scope`, archived ones only when `include_archived`, most recent first.
-    ///
     /// # Errors
     /// [`SessionError::InvalidPageLimit`] and [`SessionError::InvalidPagination`] before any request; the read errors; [`SessionError::MalformedResponse`].
     pub async fn search_session_page(
@@ -120,22 +116,19 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 }
 
-/// One page of a session search.
-#[derive(Debug, Clone, Default)]
-pub struct SessionSearchPage {
-    /// The matches, most recent first.
-    pub sessions: Vec<SessionSummary>,
-    /// The `after` cursor of the next page; `None` on the last.
-    pub next_cursor: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, Default)] pub struct SessionSearchPage => "One page of a session search." {
+        pub sessions: Vec<SessionSummary> => "The matches, most recent first.",
+        pub next_cursor: Option<String> => "The `after` cursor of the next page; `None` on the last.",
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-
     use super::SearchScope;
     use crate::client::SessionError;
     use crate::client::test_support::{RouteTransport, connected, path_of, query_value};
+    use futures::executor::block_on;
 
     #[test]
     fn search_scopes_recents_paging_and_validation() {
@@ -153,7 +146,6 @@ mod tests {
             ),
             ("/v1/sessions", Some("title"))
         );
-
         c.transport().ok("/v1/sessions", r#"{"data":[{"id":"a","title":"Archived","archived":true,"status":"idle","created_at":1,"pull_requests_synced":true}],"has_more":false}"#);
         let rec = block_on(c.recent_palette_sessions(5)).unwrap();
         assert!(rec[0].is_archived && rec[0].pull_requests_synced);
@@ -162,7 +154,6 @@ mod tests {
         assert_eq!(query_value(&r, "limit").as_deref(), Some("5"));
         assert_eq!(query_value(&r, "sort_by").as_deref(), Some("updated_at"));
         assert_eq!(query_value(&r, "search_query"), None);
-
         c.transport().ok("/v1/sessions", r#"{"data":[{"id":"a","status":"idle","created_at":1,"title":"Deploy","search_snippet":"...the rollout..."}],"has_more":false}"#);
         let found = block_on(c.search_sessions(" rollout ", SearchScope::Content, 10)).unwrap();
         assert_eq!(found[0].preview, "...the rollout...");
@@ -175,7 +166,6 @@ mod tests {
             Ok(vec![])
         );
         assert_eq!(c.transport().taken().len(), before);
-
         c.transport().ok("/v1/sessions", r#"{"data":[{"id":"a","status":"idle","created_at":1,"title":"Lead"}],"has_more":true,"last_id":"a"}"#);
         let page =
             block_on(c.search_session_page("lead", SearchScope::Title, false, Some("z"), 20))

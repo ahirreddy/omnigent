@@ -1,7 +1,6 @@
 //! `/rewind`: picker prompts, rewind request/decoding, composer restoration, and safety guards.
 
-use serde_json::json;
-
+#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::super::SessionError as E;
 use super::super::test_support::{
     LOCAL, MOUNT, Reply, RouteTransport, body_json, cache_row, connected, connected_hosted,
@@ -12,14 +11,13 @@ use crate::attachments::UploadState;
 use crate::attachments::policy::MAX_UNCOMPRESSED_IMAGE_BYTES;
 use crate::auth::endpoint::ServerEndpoint;
 use crate::http::HttpHeader;
-
+use crate::testing::{asserts, chk, eqs};
+use serde_json::json;
 type Core = ClientCore<RouteTransport>;
-
 const SCRIPT: &str = "sessions/ComposerParity--RewindPromptsAndRewind.jsonl";
 const ITEMS: &str = "/v1/sessions/conv_a/items";
 const REWIND: &str = "/v1/sessions/conv_a/rewind";
 const FILE_NEW: &str = "/v1/sessions/conv_rewound/resources/files/file_new/content";
-
 fn opt(s: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_owned())
 }
@@ -42,12 +40,16 @@ fn file(fid: &str, data: &str, filename: &str) -> RewindAttachment {
     }
 }
 fn get_typed(t: &RouteTransport, path: &str, ct: &str, body: &[u8]) {
-    let reply = Reply::Typed {
-        status: 200,
-        content_type: ct.into(),
-        body: body.to_vec(),
-    };
-    t.respond(Some("GET"), path, None, reply);
+    t.respond(
+        Some("GET"),
+        path,
+        None,
+        Reply::Typed {
+            status: 200,
+            content_type: ct.into(),
+            body: body.to_vec(),
+        },
+    );
 }
 
 #[test]
@@ -56,65 +58,44 @@ fn rewind_prompts_and_session_contract() {
     t.load(SCRIPT);
     let c = connected(t);
     let page = run(c.rewind_prompts("conv_a", None)).unwrap();
-    let listed: Vec<_> = page
-        .prompts
-        .iter()
-        .map(|p| (p.item_id.as_str(), p.text.as_str()))
-        .collect();
-    let want = [
-        ("msg_3", "Add a test for the parser"),
-        ("msg_2", ""),
-        ("msg_1", "Fix the parser\nand its tests"),
-    ];
-    assert_eq!(listed, want);
-    assert!(page.prompts[0].created_at == Some(1_763_460_003.0) && page.older_cursor.is_none());
     let reqs = c.transport().taken().split_off(2);
-    assert_eq!(query_value(&reqs[0], "order").as_deref(), Some("desc"));
-    assert_eq!(query_value(&reqs[1], "after").as_deref(), Some("msg_skill"));
     let r = run(c.rewind_session("conv_a", "msg_3")).unwrap();
-    assert!(r.session_id == "conv_rewound" && r.prompt == "Add a test for the parser");
-    assert!(r.attachments[0].is_image && r.attachments[0].file_id.as_deref() == Some("file_new"));
-    assert_eq!(
-        c.transport().last_body(),
-        json_str(r#"{"item_id":"msg_3"}"#)
-    );
-    let t = RouteTransport::local();
-    let pages = (0..=REWIND_PROMPT_PAGES).map(|i| {
-        let more = i < REWIND_PROMPT_PAGES;
-        format!(r#"{{"object":"list","data":[{{"id":"msg_{i}","type":"message","role":"user","content":[{{"type":"input_text","text":"p{i}"}}]}}],"last_id":"msg_{i}","has_more":{more}}}"#)
-    });
-    t.queue_ok("GET", ITEMS, pages);
-    let busy = r#"{"error":{"code":"invalid_input","message":"Stop the current turn first."}}"#;
-    t.queue(
+    let t2 = RouteTransport::local();
+    let pages = (0..=REWIND_PROMPT_PAGES).map(|i| format!(r#"{{"object":"list","data":[{{"id":"msg_{i}","type":"message","role":"user","content":[{{"type":"input_text","text":"p{i}"}}]}}],"last_id":"msg_{i}","has_more":{}}}"#, i < REWIND_PROMPT_PAGES));
+    t2.queue_ok("GET", ITEMS, pages);
+    t2.queue(
         "POST",
         REWIND,
-        [(400, busy), (200, r#"{"prompt":"no id"}"#)],
+        [
+            (
+                400,
+                r#"{"error":{"code":"invalid_input","message":"Stop the current turn first."}}"#,
+            ),
+            (200, r#"{"prompt":"no id"}"#),
+        ],
     );
-    let c = connected(t);
-    let first = run(c.rewind_prompts("conv_a", None)).unwrap();
-    assert_eq!(
-        (first.prompts.len(), first.older_cursor.as_deref()),
-        (REWIND_PROMPT_PAGES, Some("msg_4"))
-    );
-    let older = run(c.rewind_prompts("conv_a", first.older_cursor.as_deref())).unwrap();
-    assert!(older.prompts[0].item_id == "msg_5" && older.older_cursor.is_none());
-    c.transport()
+    let c2 = connected(t2);
+    let first = run(c2.rewind_prompts("conv_a", None)).unwrap();
+    let older = run(c2.rewind_prompts("conv_a", first.older_cursor.as_deref())).unwrap();
+    c2.transport()
         .ok(ITEMS, r#"{"data":[],"last_id":"msg_1","has_more":true}"#);
-    assert_eq!(
-        run(c.rewind_prompts("conv_a", Some("msg_1"))),
-        Err(E::InvalidPagination)
+    let (bad_pg, r400, r_unc) = (
+        run(c2.rewind_prompts("conv_a", Some("msg_1"))),
+        run(c2.rewind_session("conv_a", "msg_3")),
+        run(c2.rewind_session("conv_a", "msg_3")),
     );
-    let r400 = run(c.rewind_session("conv_a", "msg_3"));
-    assert!(matches!(r400, Err(E::Rejected { status: 400, message }) if message.contains("Stop")));
-    assert!(matches!(
-        run(c.rewind_session("conv_a", "msg_3")),
-        Err(E::DeliveryUncertain { .. })
-    ));
     cache_row(
-        &c,
+        &c2,
         r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":1}"#,
     );
-    assert_eq!(run(c.rewind_session("conv_a", "msg_3")), Err(E::ReadOnly));
+    asserts! { page.older_cursor.is_none(); r.attachments[0].is_image; older.older_cursor.is_none(); }
+    chk! { r400 => Err(E::Rejected { status: 400, message }) if message.contains("Stop"); r_unc => Err(E::DeliveryUncertain { .. }); }
+    eqs! {
+        page.prompts.iter().map(|p| (p.item_id.as_str(), p.text.as_str())).collect::<Vec<_>>() => [("msg_3", "Add a test for the parser"), ("msg_2", ""), ("msg_1", "Fix the parser\nand its tests")];
+        (page.prompts[0].created_at, query_value(&reqs[0], "order").as_deref(), query_value(&reqs[1], "after").as_deref()) => (Some(1_763_460_003.0), Some("desc"), Some("msg_skill"));
+        (r.session_id.as_str(), r.prompt.as_str(), r.attachments[0].file_id.as_deref(), c.transport().last_body()) => ("conv_rewound", "Add a test for the parser", Some("file_new"), json_str(r#"{"item_id":"msg_3"}"#));
+        (first.prompts.len(), first.older_cursor.as_deref(), older.prompts[0].item_id.as_str(), bad_pg, run(c2.rewind_session("conv_a", "msg_3"))) => (REWIND_PROMPT_PAGES, Some("msg_4"), "msg_5", Err(E::InvalidPagination), Err(E::ReadOnly));
+    }
 }
 
 #[test]
@@ -124,59 +105,62 @@ fn restore_rewound_prompt_and_copied_files_retry() {
     let c = connected(t);
     c.update_composer("conv_rewound", "my own words").unwrap();
     let inline = file("", "data:text/plain;base64,aGVsbG8=", "notes.txt");
-    let skip_r = rewound(&c, "conv_rewound", vec![inline.clone()]);
-    assert_eq!(
-        run(c.restore_rewound_prompt(&skip_r)).unwrap(),
-        RestoredPrompt::default()
-    );
+    let skipped =
+        run(c.restore_rewound_prompt(&rewound(&c, "conv_rewound", vec![inline.clone()]))).unwrap();
     c.update_composer("conv_rewound", "").unwrap();
     let img = RewindAttachment {
         is_image: true,
         ..file("file_new", "", "diagram.png")
     };
-    let atts = vec![img, inline, file("file_gone", "", "gone.pdf")];
-    let res = run(c.restore_rewound_prompt(&rewound(&c, "conv_rewound", atts))).unwrap();
-    assert!(
-        res.text_restored && res.unrestored.len() == 1 && res.unrestored[0].filename == "gone.pdf"
-    );
-    assert_eq!(
-        c.composer_text("conv_rewound").unwrap(),
-        "Add a test for the parser"
-    );
+    let res = run(c.restore_rewound_prompt(&rewound(
+        &c,
+        "conv_rewound",
+        vec![img, inline, file("file_gone", "", "gone.pdf")],
+    )))
+    .unwrap();
     let draft = c.attachment_draft("conv_rewound").unwrap();
-    assert_eq!(draft.items()[0].file().filename(), "diagram.png");
-    assert_eq!(draft.items()[1].file().data(), b"hello");
-
-    let dl = "/v1/sessions/conv_a/resources/files/file_copy/content";
-    let up = "/v1/sessions/conv_a/resources/files";
-    let ev = "/v1/sessions/conv_a/events";
-    let t = RouteTransport::local();
-    t.writable_session("[]");
-    get_typed(&t, dl, "application/octet-stream", &[0xff, 0x00]);
-    t.on(
+    let t2 = RouteTransport::local();
+    t2.writable_session("[]");
+    get_typed(
+        &t2,
+        "/v1/sessions/conv_a/resources/files/file_copy/content",
+        "application/octet-stream",
+        &[0xff, 0x00],
+    );
+    t2.on(
         "POST",
-        up,
+        "/v1/sessions/conv_a/resources/files",
         201,
         r#"{"id":"file_inline","session_id":"conv_a"}"#,
+    )
+    .queue(
+        "POST",
+        "/v1/sessions/conv_a/events",
+        [(400, "{}"), (200, r#"{"queued":true}"#)],
     );
-    t.queue("POST", ev, [(400, "{}"), (200, r#"{"queued":true}"#)]);
-    let c = live(t);
-    let f1 = file("file_copy", "", "archive.zip");
-    let f2 = file("unused", "data:text/plain;base64,YQ==", "inline.txt");
-    let fork = rewound(&c, "conv_a", vec![f1, f2]);
-    assert_eq!(run(c.restore_rewound_prompt(&fork)).unwrap().unrestored, []);
-    let draft = c.attachment_draft("conv_a").unwrap();
-    assert!(matches!(draft.items()[0].state(), UploadState::Uploaded(r) if r.id == "file_copy"));
-    run(c.upload_attachment("conv_a", draft.items()[1].id(), "boundary")).unwrap();
-    assert!(matches!(
-        run(c.send_message("conv_a", &fork.prompt)),
-        Err(E::Rejected { status: 400, .. })
-    ));
-    run(c.send_message("conv_a", &fork.prompt)).unwrap();
+    let c2 = live(t2);
+    let fork = rewound(
+        &c2,
+        "conv_a",
+        vec![
+            file("file_copy", "", "archive.zip"),
+            file("unused", "data:text/plain;base64,YQ==", "inline.txt"),
+        ],
+    );
+    let res2 = run(c2.restore_rewound_prompt(&fork)).unwrap();
+    let d2 = c2.attachment_draft("conv_a").unwrap();
+    run(c2.upload_attachment("conv_a", d2.items()[1].id(), "boundary")).unwrap();
+    let s400 = run(c2.send_message("conv_a", &fork.prompt));
+    run(c2.send_message("conv_a", &fork.prompt)).unwrap();
     let want = json!([{"type":"input_file","file_id":"file_copy","filename":"archive.zip"},{"type":"input_file","file_id":"file_inline","filename":"inline.txt"},{"type":"input_text","text":fork.prompt}]);
-    let w = c.transport().writes();
-    assert_eq!(body_json(&w[1])["data"]["content"], want);
-    assert_eq!(body_json(&w[2])["data"]["content"], want);
+    let w = c2.transport().writes();
+    asserts! { res.text_restored; res2.unrestored.is_empty(); }
+    chk! { d2.items()[0].state() => UploadState::Uploaded(r) if r.id == "file_copy"; s400 => Err(E::Rejected { status: 400, .. }); }
+    eqs! {
+        (skipped, res.unrestored.len(), res.unrestored[0].filename.as_str(), c.composer_text("conv_rewound").unwrap().as_str()) => (RestoredPrompt::default(), 1, "gone.pdf", "Add a test for the parser");
+        (draft.items()[0].file().filename(), draft.items()[1].file().data()) => ("diagram.png", &b"hello"[..]);
+        (body_json(&w[1])["data"]["content"].clone(), body_json(&w[2])["data"]["content"].clone()) => (want.clone(), want);
+    }
 }
 
 #[test]
@@ -193,27 +177,20 @@ fn copied_content_policy_and_restore_guards() {
         ],
         body: vec![0; size],
     };
-    assert!(copied_file(resp(200, 1, "1"), "model.sample", &pol).is_ok());
-    assert!(copied_file(resp(200, 1, "1"), "excluded.zip", &pol).is_err());
-    let over = MAX_UNCOMPRESSED_IMAGE_BYTES + 1;
-    let err_sz = copied_file(resp(200, 1, &over.to_string()), "image.tiff", &pol).unwrap_err();
-    assert!(err_sz.contains("5 MB"));
     let t = RouteTransport::local();
     t.load(SCRIPT).ok(FILE_NEW, "data");
     let gate = t.gate("GET", FILE_NEW);
     let c = connected(t);
     let fork = run(c.rewind_session("conv_a", "msg_3")).unwrap();
-    let wrong = Rewound {
+    let wrong_res = run(c.restore_rewound_prompt(&Rewound {
         session_id: "conv_other".into(),
         ..fork.clone()
-    };
-    assert_eq!(run(c.restore_rewound_prompt(&wrong)), Err(E::NotConnected));
+    }));
     let mut pending = Box::pin(c.restore_rewound_prompt(&fork));
     assert!(still_pending(pending.as_mut()));
     c.disconnect();
     run(c.connect(ServerEndpoint::new(LOCAL).unwrap(), None, None)).unwrap();
     gate.open();
-    assert_eq!(run(pending), Err(E::NotConnected));
     let owner = connected_hosted(RouteTransport::with_prefix(MOUNT, false));
     let hosted_fork = rewound(&owner, "conv_rewound", vec![file("file_copy", "", "a.zip")]);
     let other_t = RouteTransport::with_prefix(MOUNT, false);
@@ -223,9 +200,11 @@ fn copied_content_policy_and_restore_guards() {
         [r#"{"user_id":"other","is_admin":false}"#],
     );
     let other = connected_hosted(other_t);
-    assert_eq!(
-        run(other.restore_rewound_prompt(&hosted_fork)),
-        Err(E::NotConnected)
-    );
-    assert_eq!(lines_after_connect(&other).len(), 0);
+    let other_res = run(other.restore_rewound_prompt(&hosted_fork));
+    asserts! {
+        copied_file(resp(200, 1, "1"), "model.sample", &pol).is_ok(); copied_file(resp(200, 1, "1"), "excluded.zip", &pol).is_err();
+        copied_file(resp(200, 1, &(MAX_UNCOMPRESSED_IMAGE_BYTES + 1).to_string()), "image.tiff", &pol).unwrap_err().contains("5 MB");
+        lines_after_connect(&other).is_empty();
+    }
+    eqs! { (wrong_res, run(pending), other_res) => (Err(E::NotConnected), Err(E::NotConnected), Err(E::NotConnected)); }
 }

@@ -13,6 +13,7 @@ use super::json::{
 use super::requests::{invalid_identifier, uncertain_ack};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::{pub_enums, pub_structs};
 
 const ITEMS_PATH: &str = "/v1/inbox/items";
 const AUTOMATION_INBOX_PATH: &str = "/v1/scheduled-tasks/inbox";
@@ -24,24 +25,19 @@ const MAX_CHART_SERIES: usize = 4;
 const MAX_CHART_LABELS: usize = 60;
 const MAX_CHART_MARKERS: usize = 3;
 
-/// A reference an agent attached to an item.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InboxLink {
-    /// What the link opens; `None` for a reference this client cannot open.
-    pub target: Option<InboxLinkTarget>,
-    /// The agent's label.
-    pub label: Option<String>,
-    /// The reference as written.
-    pub reference: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct InboxLink => "A reference an agent attached to an item." {
+        pub target: Option<InboxLinkTarget> => "What the link opens; `None` for a reference this client cannot open.",
+        pub label: Option<String> => "The agent's label.",
+        pub reference: String => "The reference as written.",
+    }
 }
 
-/// Where an item's link goes.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum InboxLinkTarget {
-    /// A session on this server, by id.
-    Session(String),
-    /// A plain web page (`pr` and `url` links).
-    Web(String),
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)] pub enum InboxLinkTarget => "Where an item's link goes." {
+        Session(String) => "A session on this server, by id.",
+        Web(String) => "A plain web page (`pr` and `url` links).",
+    }
 }
 
 impl InboxLink {
@@ -56,82 +52,39 @@ impl InboxLink {
     }
 }
 
-/// A button an agent offers on its item: it opens a new session with `prompt` as the draft.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    feature = "uniffi",
-    derive(uniffi::Record),
-    uniffi(name = "InboxActionRecord")
-)]
-pub struct InboxAction {
-    /// The button's label.
-    pub label: String,
-    /// The new session's draft.
-    pub prompt: String,
-}
-
-/// A line or bar chart an agent attached (the server's `InboxChartV1`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct InboxChart {
-    /// Bars rather than lines.
-    pub is_bar: bool,
-    /// The caption.
-    pub title: String,
-    /// The values' unit, such as `ms` or `%`.
-    pub unit: Option<String>,
-    /// The x-axis labels, in order.
-    pub labels: Vec<String>,
-    /// One to four series, each with one value (or a gap) per label.
-    pub series: Vec<InboxChartSeries>,
-    /// A shaded band from one label to another.
-    pub highlight: Option<(String, String)>,
-    /// Labelled vertical lines at a label.
-    pub markers: Vec<(String, String)>,
-    /// Where the numbers come from: a label and a safe web link.
-    pub source: Option<(String, Option<String>)>,
-}
-
-/// One series of an [`InboxChart`].
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(
-    feature = "uniffi",
-    derive(uniffi::Record),
-    uniffi(name = "InboxChartSeriesRecord")
-)]
-pub struct InboxChartSeries {
-    /// The legend's name.
-    pub name: String,
-    /// One value per label; `None` is a gap.
-    pub values: Vec<Option<f64>>,
-    /// Drawn heavier than the others.
-    pub emphasis: bool,
-}
-
-/// An item an agent posted to its owner's Inbox.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AgentInboxItem {
-    /// Id.
-    pub id: String,
-    /// The session whose agent posted it.
-    pub source_session_id: String,
-    /// That session's agent.
-    pub agent_id: String,
-    /// `followup`, `info` or `reminder`.
-    pub kind: String,
-    /// Title.
-    pub title: String,
-    /// The body, as Markdown.
-    pub body_md: String,
-    /// References, de-duplicated by where they go.
-    pub links: Vec<InboxLink>,
-    /// At most three actions, the first the primary one.
-    pub actions: Vec<InboxAction>,
-    /// Charts this client can draw.
-    pub charts: Vec<InboxChart>,
-    /// `unread`, `read`, `done` or `dismissed`.
-    pub status: String,
-    /// Posted, Unix seconds.
-    pub created_at: i64,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "InboxActionRecord"))] pub struct InboxAction => "A button an agent offers on its item: it opens a new session with `prompt` as the draft." {
+        pub label: String => "The button's label.",
+        pub prompt: String => "The new session's draft.",
+    }
+    #[derive(Debug, Clone, PartialEq)] pub struct InboxChart => "A line or bar chart an agent attached (the server's `InboxChartV1`)." {
+        pub is_bar: bool => "Bars rather than lines.",
+        pub title: String => "The caption.",
+        pub unit: Option<String> => "The values' unit, such as `ms` or `%`.",
+        pub labels: Vec<String> => "The x-axis labels, in order.",
+        pub series: Vec<InboxChartSeries> => "One to four series, each with one value (or a gap) per label.",
+        pub highlight: Option<(String, String)> => "A shaded band from one label to another.",
+        pub markers: Vec<(String, String)> => "Labelled vertical lines at a label.",
+        pub source: Option<(String, Option<String>)> => "Where the numbers come from: a label and a safe web link.",
+    }
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "InboxChartSeriesRecord"))] pub struct InboxChartSeries => "One series of an [`InboxChart`]." {
+        pub name: String => "The legend's name.",
+        pub values: Vec<Option<f64>> => "One value per label; `None` is a gap.",
+        pub emphasis: bool => "Drawn heavier than the others.",
+    }
+    #[derive(Debug, Clone, PartialEq)] pub struct AgentInboxItem => "An item an agent posted to its owner's Inbox." {
+        pub id: String => "Id.",
+        pub source_session_id: String => "The session whose agent posted it.",
+        pub agent_id: String => "That session's agent.",
+        pub kind: String => "`followup`, `info` or `reminder`.",
+        pub title: String => "Title.",
+        pub body_md: String => "The body, as Markdown.",
+        pub links: Vec<InboxLink> => "References, de-duplicated by where they go.",
+        pub actions: Vec<InboxAction> => "At most three actions, the first the primary one.",
+        pub charts: Vec<InboxChart> => "Charts this client can draw.",
+        pub status: String => "`unread`, `read`, `done` or `dismissed`.",
+        pub created_at: i64 => "Posted, Unix seconds.",
+    }
 }
 
 impl AgentInboxItem {
@@ -148,64 +101,35 @@ impl AgentInboxItem {
     }
 }
 
-/// One page of the caller's items, with the server's unread total.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AgentInboxPage {
-    /// Items, newest first.
-    pub items: Vec<AgentInboxItem>,
-    /// The next page's cursor.
-    pub next_cursor: Option<String>,
-    /// Every unread item the caller has, up to the server's cap.
-    pub unread_count: u64,
-    /// The server stopped counting at its cap: show "N+".
-    pub unread_count_capped: bool,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq)] pub struct AgentInboxPage => "One page of the caller's items, with the server's unread total." {
+        pub items: Vec<AgentInboxItem> => "Items, newest first.",
+        pub next_cursor: Option<String> => "The next page's cursor.",
+        pub unread_count: u64 => "Every unread item the caller has, up to the server's cap.",
+        pub unread_count_capped: bool => "The server stopped counting at its cap: show \"N+\".",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "InboxReadBatchRecord"))] pub struct InboxReadBatch => "The exact changes made in one caller-scoped mark-read batch." {
+        pub marked_ids: Vec<String> => "Only the items the transaction changed from unread to read.",
+        pub next_cursor: Option<String> => "A cursor past the rows the server scanned, including nonmatching agents.",
+        pub unread_count: u64 => "The caller's unread total across all agents.",
+        #[serde(default)] pub unread_count_capped: bool => "Whether the server stopped counting at its cap.",
+    }
+    #[derive(Debug, Clone, PartialEq)] pub struct AgentInboxUpdate => "The item after a change, with the server's new unread total." {
+        pub item: AgentInboxItem => "The item as the server now has it.",
+        pub unread_count: u64 => "Every unread item the caller has, up to the server's cap.",
+        pub unread_count_capped: bool => "The server stopped counting at its cap.",
+    }
 }
 
-/// The exact changes made in one caller-scoped mark-read batch.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[cfg_attr(
-    feature = "uniffi",
-    derive(uniffi::Record),
-    uniffi(name = "InboxReadBatchRecord")
-)]
-pub struct InboxReadBatch {
-    /// Only the items the transaction changed from unread to read.
-    pub marked_ids: Vec<String>,
-    /// A cursor past the rows the server scanned, including nonmatching agents.
-    pub next_cursor: Option<String>,
-    /// The caller's unread total across all agents.
-    pub unread_count: u64,
-    /// Whether the server stopped counting at its cap.
-    #[serde(default)]
-    pub unread_count_capped: bool,
-}
-
-/// The item after a change, with the server's new unread total.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AgentInboxUpdate {
-    /// The item as the server now has it.
-    pub item: AgentInboxItem,
-    /// Every unread item the caller has, up to the server's cap.
-    pub unread_count: u64,
-    /// The server stopped counting at its cap.
-    pub unread_count_capped: bool,
-}
-
-/// How an item is resolved: an action taken, or one of the Dismiss menu's reasons.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InboxResolution {
-    /// The action at this index was taken.
-    ActionTaken(u32),
-    /// "Already done".
-    AlreadyDone,
-    /// "Useful, no action needed".
-    Useful,
-    /// "Not relevant".
-    NotRelevant,
-    /// "Incorrect".
-    Incorrect,
-    /// "Not now".
-    NotNow,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum InboxResolution => "How an item is resolved: an action taken, or one of the Dismiss menu's reasons." {
+        ActionTaken(u32) => "The action at this index was taken.",
+        AlreadyDone => "\"Already done\".",
+        Useful => "\"Useful, no action needed\".",
+        NotRelevant => "\"Not relevant\".",
+        Incorrect => "\"Incorrect\".",
+        NotNow => "\"Not now\".",
+    }
 }
 
 impl InboxResolution {
@@ -245,21 +169,15 @@ impl InboxResolution {
     }
 }
 
-/// The latest run of an automation that failed before it made a session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AutomationFailure {
-    /// The automation.
-    pub task_id: String,
-    /// Its name.
-    pub task_name: String,
-    /// The failed run, to mark it read.
-    pub run_id: String,
-    /// When it was due, Unix seconds.
-    pub scheduled_at: i64,
-    /// When it ended, Unix seconds.
-    pub finished_at: Option<i64>,
-    /// Why, from the scheduler.
-    pub error_code: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AutomationFailure => "The latest run of an automation that failed before it made a session." {
+        pub task_id: String => "The automation.",
+        pub task_name: String => "Its name.",
+        pub run_id: String => "The failed run, to mark it read.",
+        pub scheduled_at: i64 => "When it was due, Unix seconds.",
+        pub finished_at: Option<i64> => "When it ended, Unix seconds.",
+        pub error_code: Option<String> => "Why, from the scheduler.",
+    }
 }
 
 impl AutomationFailure {
@@ -279,13 +197,11 @@ impl AutomationFailure {
     }
 }
 
-/// One page of automation failures.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AutomationFailurePage {
-    /// Failures, one per automation.
-    pub failures: Vec<AutomationFailure>,
-    /// The next page's cursor.
-    pub next_cursor: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AutomationFailurePage => "One page of automation failures." {
+        pub failures: Vec<AutomationFailure> => "Failures, one per automation.",
+        pub next_cursor: Option<String> => "The next page's cursor.",
+    }
 }
 
 /// An item kind's label (`suggestionKindLabel`).
@@ -559,7 +475,6 @@ fn counts(object: &Map<String, Value>) -> Result<(u64, bool), String> {
 
 impl AgentInboxPage {
     /// Decodes `GET /v1/inbox/items`.
-    ///
     /// # Errors
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
@@ -580,7 +495,6 @@ impl AgentInboxPage {
 
 impl AgentInboxUpdate {
     /// Decodes a `PATCH /v1/inbox/items/{id}` answer: the item's fields with the counts.
-    ///
     /// # Errors
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
@@ -596,7 +510,6 @@ impl AgentInboxUpdate {
 
 impl AutomationFailurePage {
     /// Decodes `GET /v1/scheduled-tasks/inbox`.
-    ///
     /// # Errors
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
@@ -633,7 +546,6 @@ fn validate_item_id(item_id: &str) -> Result<(), SessionError> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// A page of the caller's open items (`GET /v1/inbox/items`, unread and read).
-    ///
     /// # Errors
     /// The read errors (404 where the server does not offer them); [`SessionError::MalformedResponse`].
     pub async fn agent_inbox_items(
@@ -654,7 +566,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Marks one bounded batch for the account whose Inbox initiated the action.
-    ///
     /// # Errors
     /// Invalid agent id, a changed account, the write errors, or an unreadable receipt.
     pub async fn mark_inbox_read_batch(
@@ -700,7 +611,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Marks an open item read or unread (`PATCH /v1/inbox/items/{id}` with `status`).
-    ///
     /// # Errors
     /// `InvalidIdentifier` before any request; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn mark_agent_inbox_item(
@@ -713,7 +623,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Resolves an item: an action taken, or dismissed for a reason (`PATCH` with `resolution`).
-    ///
     /// # Errors
     /// `InvalidIdentifier` before any request; the write errors (400 for an action the item lacks); `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn resolve_agent_inbox_item(
@@ -746,7 +655,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// A page of the latest failed runs of automations that made no session (`GET /v1/scheduled-tasks/inbox`).
-    ///
     /// # Errors
     /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn automation_failures(

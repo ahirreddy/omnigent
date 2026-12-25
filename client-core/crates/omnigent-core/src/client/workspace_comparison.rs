@@ -7,59 +7,35 @@ use serde_json::{Value, json};
 use super::workspace_connect::{malformed, refused};
 use super::{ClientCore, SessionError, lock};
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 use crate::workspace::{
     ChangeStatus, ChangedFileEntry, ChangesList, FileDiffContent, WorkspacePath,
 };
 
-/// Which comparisons and suggestions the session host serves.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceComparisonCapabilities"))]
-pub struct ComparisonCapabilities {
-    /// The host can list and read comparisons.
-    pub branch_point: bool,
-    /// The host understands explicit base and head revisions.
-    pub revisions: bool,
-    /// Sources offered by the host's revision picker.
-    pub suggestions: RevisionSources,
-}
-
-/// Optional sources of Git revision names.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceRevisionSources"))]
-pub struct RevisionSources {
-    /// Suggestions can include branches and tags.
-    pub refs: bool,
-    /// Suggestions can include individual commits.
-    pub commits: bool,
-}
-
-/// A branch, tag or commit offered to the native revision picker.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceRevisionSuggestion"))]
-pub struct RevisionSuggestion {
-    /// Text to send to the host when selected.
-    pub revision: String,
-    /// Commit subject; empty for a ref.
-    pub subject: String,
-}
-
-/// The host's immutable listing.
-#[derive(Debug)]
-pub struct ComparisonSnapshot {
-    epoch: u64,
-    session: String,
-    base: String,
-    head: String,
-    /// Human-readable base and head, as resolved by the host.
-    pub title: String,
-    /// Whether deleted files are gone from the current working copy.
-    pub working_copy: bool,
-    /// File list and counts in the ordinary workspace presentation.
-    pub changes: ChangesList,
-    files: BTreeMap<String, ComparedFile>,
+pub_structs! {
+    #[derive(Clone, Debug, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceComparisonCapabilities"))] pub struct ComparisonCapabilities => "Which comparisons and suggestions the session host serves." {
+        pub branch_point: bool => "The host can list and read comparisons.",
+        pub revisions: bool => "The host understands explicit base and head revisions.",
+        pub suggestions: RevisionSources => "Sources offered by the host's revision picker.",
+    }
+    #[derive(Clone, Debug, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceRevisionSources"))] pub struct RevisionSources => "Optional sources of Git revision names." {
+        pub refs: bool => "Suggestions can include branches and tags.",
+        pub commits: bool => "Suggestions can include individual commits.",
+    }
+    #[derive(Clone, Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceRevisionSuggestion"))] pub struct RevisionSuggestion => "A branch, tag or commit offered to the native revision picker." {
+        pub revision: String => "Text to send to the host when selected.",
+        pub subject: String => "Commit subject; empty for a ref.",
+    }
+    #[derive(Debug)] pub struct ComparisonSnapshot => "The host's immutable listing." {
+        epoch: u64,
+        session: String,
+        base: String,
+        head: String,
+        pub title: String => "Human-readable base and head, as resolved by the host.",
+        pub working_copy: bool => "Whether deleted files are gone from the current working copy.",
+        pub changes: ChangesList => "File list and counts in the ordinary workspace presentation.",
+        files: BTreeMap<String, ComparedFile>,
+    }
 }
 
 #[derive(Debug)]
@@ -262,7 +238,6 @@ impl ComparisonSnapshot {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Methods this user's session is authorized to use.
-    ///
     /// # Errors
     /// Returns the host, access, connection or decoding error.
     pub async fn comparison_capabilities(
@@ -313,7 +288,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// A comparison at the default branch point, or an explicitly chosen base and head.
-    ///
     /// # Errors
     /// Returns a validation error, the host's reason it cannot compare, or a transport error.
     pub async fn workspace_comparison(
@@ -347,7 +321,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Branches, tags and optionally commits available from this session's host.
-    ///
     /// # Errors
     /// Returns the host, connection or response error.
     pub async fn comparison_suggestions(
@@ -390,7 +363,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The before/after text from the exact snapshot, never from an unrelated session diff.
-    ///
     /// # Errors
     /// Returns the file's refusal or a connection, decoding or host error.
     pub async fn comparison_file(

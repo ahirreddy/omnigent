@@ -6,8 +6,7 @@ import OmnigentStores
 public import OmnigentUIComponents
 
 #if !os(iOS)
-  @MainActor
-  final class TabPreviewCapture {
+  @MainActor final class TabPreviewCapture {
     init(enabled: Bool = false) {}
     func capture(_ id: String) {}
     func forget(_ id: String) {}
@@ -16,10 +15,8 @@ public import OmnigentUIComponents
     func removePictures() {}
   }
 #endif
-
 /// A window's tabs, scoped per session.
-@Observable
-public final class SessionTabGroups {
+@Observable public final class SessionTabGroups {
   /// How many recently shown sessions stay open unless a window says otherwise.
   public static let liveLimit = AppPlatform.isMac ? 6 : 3
   var previews = TabPreviewCapture(enabled: false)
@@ -96,8 +93,8 @@ public final class SessionTabGroups {
   /// Sessions to keep open.
   public var liveSessionIDs: Set<String> {
     let recent = recentSessions.prefix(liveLimit)
-    var live = recent.reduce(into: Set(recent)) { live, sessionID in
-      live.formUnion(groups[sessionID]?.liveSessionIDs ?? [])
+    var live = recent.reduce(into: Set(recent)) { live, id in
+      live.formUnion(groups[id]?.liveSessionIDs ?? [])
     }
     if let quickViewSessionID { live.insert(quickViewSessionID) }
     return live.union(agentHeldSessions).union(currentGrid?.sessions ?? [])
@@ -116,7 +113,6 @@ public final class SessionTabGroups {
   public func goForward() { if let target = history.goForward(from: page) { present(target) } }
   private func present(_ destination: SidebarDestination?) {
     if let sessionID = destination?.sessionID { _ = group(sessionID) }
-    // A quick view belongs to the board it opened on.
     if destination != page, let id = current?.selectedID { previews.capture(id) }
     (quickViewSessionID, page) = (nil, destination)
     gridFocus = currentGrid?.lastActive
@@ -125,8 +121,7 @@ public final class SessionTabGroups {
     onChange?(nil)
   }
   /// Leaves the shown session for the most recently shown other one, keeping its tabs.
-  @discardableResult
-  public func showAway(from sessionIDs: Set<String>) -> Bool {
+  @discardableResult public func showAway(from sessionIDs: Set<String>) -> Bool {
     guard let shown = currentSessionID, sessionIDs.contains(shown) else { return false }
     show(recentSessions.first { !sessionIDs.contains($0) }.map(SidebarDestination.session))
     return true
@@ -137,10 +132,9 @@ public final class SessionTabGroups {
     show(.session(sessionID))
   }
   /// Opens content in its session. Browser and new-tab pages use the currently shown session.
-  @discardableResult
-  public func open(
-    _ content: AppTabContent, select: Bool = true, title: String? = nil,
-    browserState: Data? = nil, browserLinkSessionID: String? = nil
+  @discardableResult public func open(
+    _ content: AppTabContent, select: Bool = true, title: String? = nil, browserState: Data? = nil,
+    browserLinkSessionID: String? = nil
   ) -> AppTab? {
     if !Self.belongsInGroup(content), let destination = content.destination {
       show(destination)
@@ -161,19 +155,16 @@ public final class SessionTabGroups {
   }
   /// Shows other content in a tab of any session, in place.
   public func replace(_ id: String, with content: AppTabContent) {
-    guard let (sessionID, _) = tab(id) else { return }
-    groups[sessionID]?.replace(id, with: content)
+    if let (sessionID, _) = tab(id) { groups[sessionID]?.replace(id, with: content) }
   }
   /// Closes a tab of any session.
   public func close(_ id: String) {
-    guard let (sessionID, _) = tab(id) else { return }
-    groups[sessionID]?.close(id)
+    if let (sessionID, _) = tab(id) { groups[sessionID]?.close(id) }
   }
   /// A session's group, made from its saved tabs when it has none yet.
   public func group(_ sessionID: String) -> TabStore {
     if let group = groups[sessionID] { return group }
     let loaded = loadSaved?(sessionID)
-    // Tabs saved on the agent's terminal, when it had a tab of its own: the chat shows it.
     if let loaded, Self.selectsHarness(loaded) { setViewMode(.terminal, for: sessionID) }
     var saved = Self.normalized(loaded ?? TabWindowSnapshot(), for: sessionID)
     if let pageInUse { saved = Self.reassigningPages(saved, inUse: pageInUse) }
@@ -211,9 +202,8 @@ public final class SessionTabGroups {
   /// Drops every group and the page, closing their pages, when the window moves to another server.
   public func reset() {
     previews.clear()
-    displacedSession = nil
     let previous = groups
-    groups = [:]
+    (displacedSession, groups) = (nil, [:])
     for group in previous.values { releaseGroup(group) }
     (recentSessions, readingPlaces, recentTabs) = ([], [:], [])
     (viewChoices, chromes, gridFocus) = ([:], [:], nil)
@@ -224,23 +214,23 @@ public final class SessionTabGroups {
     onChange?(sessionID)
   }
   private func noteShownTabs(of group: TabStore, in sessionID: String) {
-    for tab in group.shownTabs.reversed() { noteTab(tab.id, in: sessionID) }
+    for tab in group.shownTabs.reversed() {
+      guard recentTabs.first?.id != tab.id || recentTabs.first?.sessionID != sessionID else {
+        continue
+      }
+      recentTabs.removeAll { $0.id == tab.id }
+      recentTabs.insert((tab.id, sessionID), at: 0)
+      if recentTabs.count > 32 { recentTabs.removeLast(recentTabs.count - 32) }
+    }
   }
   private func noteShown(_ sessionID: String) {
     let group = group(sessionID)
     if recentSessions.first != sessionID {
-      // A session that closed has nothing built: its hidden tabs wait until they show.
       if !liveSessionIDs.contains(sessionID) { recentTabs.removeAll { $0.sessionID == sessionID } }
       recentSessions.removeAll { $0 == sessionID }
       recentSessions.insert(sessionID, at: 0)
     }
     noteShownTabs(of: group, in: sessionID)
-  }
-  private func noteTab(_ id: String, in sessionID: String) {
-    guard recentTabs.first?.id != id || recentTabs.first?.sessionID != sessionID else { return }
-    recentTabs.removeAll { $0.id == id }
-    recentTabs.insert((id, sessionID), at: 0)
-    if recentTabs.count > 32 { recentTabs.removeLast(recentTabs.count - 32) }
   }
   nonisolated static func belongsInGroup(_ content: AppTabContent) -> Bool {
     switch content {
@@ -253,10 +243,9 @@ public final class SessionTabGroups {
   nonisolated static func normalized(_ snapshot: TabWindowSnapshot, for sessionID: String)
     -> TabWindowSnapshot
   {
-    // A side chat's or sub-agent's own tabs (its terminals) stay beside its tab.
     let children = Set(
-      snapshot.tabs.filter { $0.content.sessionID == sessionID }
-        .compactMap(\.content.conversationID))
+      snapshot.tabs.filter { $0.content.sessionID == sessionID }.compactMap(
+        \.content.conversationID))
     let fits = { (content: AppTabContent) in
       guard belongsInGroup(content) else { return false }
       guard let owner = content.sessionID, owner != sessionID else { return true }
@@ -286,7 +275,6 @@ public final class SessionTabGroups {
   }
   /// A tab of any session, with its session.
   public func tab(_ id: String) -> (sessionID: String, tab: AppTab)? {
-    // A titlebar status reader for the shown group need only observe that group's tabs.
     let shownID = recentSessions.first
     if let shownID, let tab = groups[shownID]?.tab(id) { return (shownID, tab) }
     for (sessionID, group) in groups where sessionID != shownID {
@@ -304,8 +292,7 @@ public final class SessionTabGroups {
   /// The tabs whose content stays built.
   public func keptAlive(limit: Int = TabStore.keptAliveLimit) -> [AppTab] {
     var places = KeptPlaces(conversations: limit)
-    var kept: Set<String> = []
-    var owners: Set<String> = []
+    var (kept, owners) = (Set<String>(), Set<String>())
     if let sessionID = currentSessionID, let group = groups[sessionID] {
       owners.insert(sessionID)
       for tab in group.shownTabs {
@@ -368,12 +355,7 @@ public final class SessionTabGroups {
     if page == nil, !archived { show(.session(id)) }
   }
 }
-
-@Observable
-final class SessionViewChoice {
-  var mode: SessionViewMode?
-}
-
+@Observable final class SessionViewChoice { var mode: SessionViewMode? }
 struct SessionTabsLifecycle {
   let session: ServerSession
   func reconcile(_ latest: SessionPresence, known: inout SessionPresence) {
@@ -408,19 +390,18 @@ struct SessionTabsLifecycle {
   var missingSessions: Set<String> {
     let list = session.connection.sessionList
     let answers = session.openSessionIDs.compactMap { id in
-      session.connection.openConversation(id).map { conversation in
+      session.connection.openConversation(id).map {
         SessionAnswer(
-          id: id, isClosed: conversation.isClosed,
-          answeredNotFound: conversation.answeredNotFoundBeforeLoading)
+          id: id, isClosed: $0.isClosed, answeredNotFound: $0.answeredNotFoundBeforeLoading)
       }
     }
     let listed = Set(
       answers.lazy.filter(\.answeredNotFound).map(\.id).filter { list.archivedByID[$0] != nil })
     return Self.missing(answers, isListLoaded: list.isLoaded, listed: listed)
   }
-  static func missing(
-    _ answers: [SessionAnswer], isListLoaded: Bool, listed: Set<String>
-  ) -> Set<String> {
+  static func missing(_ answers: [SessionAnswer], isListLoaded: Bool, listed: Set<String>) -> Set<
+    String
+  > {
     Set(
       answers.filter {
         $0.isClosed || ($0.answeredNotFound && isListLoaded && !listed.contains($0.id))
@@ -430,13 +411,11 @@ struct SessionTabsLifecycle {
     let list = session.connection.sessionList
     guard list.isLoaded else { return SessionPresence() }
     let connection = session.connection
-    let account = connection.connectedServer.map {
-      SessionPresence.Account(server: $0.baseUrl, viewer: $0.userId)
-    }
     return SessionPresence(
-      account: account, live: !connection.isShowingSavedList && !connection.isOffline,
-      isLoaded: true, loadRevision: list.loadRevision, archivedByID: list.archivedByID,
-      departing: list.departing)
+      account: connection.connectedServer.map {
+        SessionPresence.Account(server: $0.baseUrl, viewer: $0.userId)
+      }, live: !connection.isShowingSavedList && !connection.isOffline, isLoaded: true,
+      loadRevision: list.loadRevision, archivedByID: list.archivedByID, departing: list.departing)
   }
   static func departed(previous: [String: Bool], current: [String: Bool]) -> Set<String> {
     Set(
@@ -446,13 +425,11 @@ struct SessionTabsLifecycle {
       })
   }
 }
-
 struct SessionAnswer: Equatable {
   var id: String
   var isClosed: Bool
   var answeredNotFound: Bool
 }
-
 struct SessionPresence: Equatable {
   struct Account: Equatable {
     var server: String
@@ -470,7 +447,6 @@ struct SessionPresence: Equatable {
     return held
   }
 }
-
 nonisolated struct SessionGrid: Codable, Equatable, Identifiable {
   let id: String
   var name: String?
@@ -483,9 +459,7 @@ nonisolated struct SessionGrid: Codable, Equatable, Identifiable {
     name ?? sessions.map { sessionTitle($0) ?? $0 }.joined(separator: " + ")
   }
 }
-
-@Observable
-final class SessionGridLibrary {
+@Observable final class SessionGridLibrary {
   static let shared = SessionGridLibrary()
   private let defaults: UserDefaults
   private var accounts: [String: [SessionGrid]] = [:]
@@ -525,12 +499,9 @@ final class SessionGridLibrary {
     }
   }
 }
-
 extension SessionTabGroups {
   var savedGrids: [SessionGrid] { gridLibrary.grids(gridAccount) }
-  var currentGrid: SessionGrid? {
-    currentGridID.flatMap { id in savedGrids.first { $0.id == id } }
-  }
+  var currentGrid: SessionGrid? { currentGridID.flatMap { id in savedGrids.first { $0.id == id } } }
   func useGrids(account: String?) {
     if let account { gridLibrary.load(account) }
     guard gridAccount != account else { return }
@@ -567,14 +538,13 @@ extension SessionTabGroups {
     } else {
       guard currentSessionID == target else { return }
       let id = UUID().uuidString
-      let terminals = Set([target, added].filter { viewMode($0) == .terminal })
       gridLibrary.add(
         SessionGrid(
           id: id,
           layout: PaneLayout.pane(target).splitting(
             target, with: added, axis: edge.axis, before: edge.isBefore),
-          terminalSessions: terminals, showsWorkspace: chrome(target).panel.isShown,
-          lastActive: added), to: account)
+          terminalSessions: Set([target, added].filter { viewMode($0) == .terminal }),
+          showsWorkspace: chrome(target).panel.isShown, lastActive: added), to: account)
       show(.grid(id))
     }
   }
@@ -584,10 +554,7 @@ extension SessionTabGroups {
     }
     let shows = inheritGridWorkspace(
       to: id, shown: currentSessionID.map { chrome($0).panel.isShown } ?? grid.showsWorkspace)
-    gridLibrary.update(grid.id, in: account) {
-      $0.lastActive = id
-      $0.showsWorkspace = shows
-    }
+    gridLibrary.update(grid.id, in: account) { ($0.lastActive, $0.showsWorkspace) = (id, shows) }
   }
   private func inheritGridWorkspace(to id: String, shown: Bool) -> Bool {
     gridFocus = id
@@ -600,15 +567,13 @@ extension SessionTabGroups {
     arrangeGrid(grid.id, layout: grid.layout.moving(source, to: target, edge: edge), focus: source)
   }
   func arrangeGrid(_ id: String, layout: PaneLayout<String>, focus: String) {
-    guard let grid = currentGrid, grid.id == id, let account = gridAccount,
-      layout.isValid, Set(layout.keys) == Set(grid.sessions), grid.sessions.contains(focus)
+    guard let grid = currentGrid, grid.id == id, let account = gridAccount, layout.isValid,
+      Set(layout.keys) == Set(grid.sessions), grid.sessions.contains(focus)
     else { return }
     gridLibrary.update(id, in: account) { $0.layout = layout }
     focusGridCell(focus)
   }
-  func removeGridCell(_ id: String) {
-    if let grid = currentGrid { trimGrid(grid, removing: [id]) }
-  }
+  func removeGridCell(_ id: String) { if let grid = currentGrid { trimGrid(grid, removing: [id]) } }
   func trimGrids(removing ids: Set<String>) {
     for grid in savedGrids where !ids.isDisjoint(with: grid.sessions) {
       trimGrid(grid, removing: ids)
@@ -639,7 +604,24 @@ extension SessionTabGroups {
     forgetGrid(id, from: account)
   }
   func renameGrid(_ id: String, to name: String) {
-    guard let account = gridAccount else { return }
-    gridLibrary.update(id, in: account) { $0.name = name.trimmedNonEmpty }
+    if let account = gridAccount {
+      gridLibrary.update(id, in: account) { $0.name = name.trimmedNonEmpty }
+    }
+  }
+}
+
+struct KeptPlaces {
+  private var conversations: Int
+  init(conversations: Int) { self.conversations = conversations }
+  var isFull: Bool { conversations <= 0 }
+  @discardableResult
+  mutating func take(_ content: AppTabContent) -> Bool {
+    switch content {
+    case .chat, .sideChat, .sideChatSession, .subagent:
+      guard conversations > 0 else { return false }
+      conversations -= 1
+      return true
+    default: return false
+    }
   }
 }

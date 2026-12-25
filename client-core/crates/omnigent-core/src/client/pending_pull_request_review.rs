@@ -9,43 +9,24 @@ use super::pull_request_detail::{github_resource, pr_query};
 use super::workspace_pull_requests::method_missing;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::{pub_enums, pub_structs};
 
-/// A viewer-owned draft, placed on a thread or shown separately if its anchor was lost.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewDraft"))]
-pub struct Draft {
-    /// Provider's opaque comment ID.
-    pub id: String,
-    /// Original Markdown.
-    pub body: String,
-    /// Repository path, when known.
-    pub path: Option<String>,
-    /// Line in the current patch, when known.
-    pub line: Option<u32>,
-    /// The provider allows edits to this draft.
-    #[serde(default)]
-    pub can_update: bool,
-    /// The provider allows deleting this draft.
-    #[serde(default)]
-    pub can_delete: bool,
-}
-
-/// The review the provider currently attributes to this account.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewSummary"))]
-pub struct Review {
-    /// Provider review ID that every mutation is bound to.
-    pub id: String,
-    /// Review summary Markdown.
-    pub body: String,
-    /// Commit on which the review began.
-    pub commit_oid: Option<String>,
-    /// Total provider draft count.
-    pub comment_count: u32,
-    /// Drafts represented in this read.
-    pub read_count: u32,
+pub_structs! {
+    #[derive(Clone, Debug, Deserialize, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewDraft"))] pub struct Draft => "A viewer-owned draft, placed on a thread or shown separately if its anchor was lost." {
+        pub id: String => "Provider's opaque comment ID.",
+        pub body: String => "Original Markdown.",
+        pub path: Option<String> => "Repository path, when known.",
+        pub line: Option<u32> => "Line in the current patch, when known.",
+        #[serde(default)] pub can_update: bool => "The provider allows edits to this draft.",
+        #[serde(default)] pub can_delete: bool => "The provider allows deleting this draft.",
+    }
+    #[derive(Clone, Debug, Deserialize, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewSummary"))] pub struct Review => "The review the provider currently attributes to this account." {
+        pub id: String => "Provider review ID that every mutation is bound to.",
+        pub body: String => "Review summary Markdown.",
+        pub commit_oid: Option<String> => "Commit on which the review began.",
+        pub comment_count: u32 => "Total provider draft count.",
+        pub read_count: u32 => "Drafts represented in this read.",
+    }
 }
 
 #[derive(Deserialize)]
@@ -69,19 +50,13 @@ struct Read {
     complete: bool,
 }
 
-/// A scoped provider read, including incomplete draft listings.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewPage"))]
-pub struct Page {
-    /// Head shown when the read was made.
-    pub head_sha: String,
-    /// The viewer's pending review, if any.
-    pub review: Option<Review>,
-    /// Drafts the provider returned.
-    pub drafts: Vec<Draft>,
-    /// All provider drafts are represented.
-    pub complete: bool,
+pub_structs! {
+    #[derive(Clone, Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewPage"))] pub struct Page => "A scoped provider read, including incomplete draft listings." {
+        pub head_sha: String => "Head shown when the read was made.",
+        pub review: Option<Review> => "The viewer's pending review, if any.",
+        pub drafts: Vec<Draft> => "Drafts the provider returned.",
+        pub complete: bool => "All provider drafts are represented.",
+    }
 }
 
 fn malformed() -> SessionError {
@@ -129,85 +104,21 @@ fn page(payload: Value) -> Result<Page, SessionError> {
     })
 }
 
-/// A typed native pending-review operation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewChange"))]
-pub enum Change {
-    /// Start a review on the displayed head.
-    Start {
-        /// Reviewed commit.
-        commit: String,
-    },
-    /// Submit the viewer's existing review on its original commit.
-    Submit {
-        /// Existing review ID.
-        review: String,
-        /// Original commit.
-        commit: String,
-        /// Provider review event.
-        event: Event,
-        /// Review summary.
-        body: String,
-    },
-    /// Discard the named viewer-owned review.
-    Discard {
-        /// Review ID confirmed by the user.
-        review: String,
-    },
-    /// Add a draft on a diff line or range.
-    Add {
-        /// Existing review ID.
-        review: String,
-        /// Shown head.
-        head: String,
-        /// A typed and revision-pinned anchor.
-        anchor: super::pull_request_detail::reviews::ReviewAnchor,
-        /// Markdown.
-        body: String,
-    },
-    /// Add a draft reply to an existing thread.
-    Reply {
-        /// Existing review ID.
-        review: String,
-        /// Shown head.
-        head: String,
-        /// Thread ID.
-        thread: String,
-        /// Markdown.
-        body: String,
-    },
-    /// Edit an existing draft only while its original text still matches.
-    Edit {
-        /// Existing review ID.
-        review: String,
-        /// Draft comment ID.
-        comment: String,
-        /// Original body digest in provider format.
-        digest: String,
-        /// Replacement Markdown.
-        body: String,
-    },
-    /// Delete a draft still belonging to this review.
-    Delete {
-        /// Existing review ID.
-        review: String,
-        /// Draft comment ID.
-        comment: String,
-    },
-}
-
-/// The provider disposition chosen when submitting a review.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewEvent"))]
-pub enum Event {
-    /// Post a review with a comment.
-    Comment,
-    /// Approve the change.
-    Approve,
-    /// Request changes.
-    RequestChanges,
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewChange"))] pub enum Change => "A typed native pending-review operation." {
+        Start { commit: String => "Reviewed commit." } => "Start a review on the displayed head.",
+        Submit { review: String => "Existing review ID.", commit: String => "Original commit.", event: Event => "Provider review event.", body: String => "Review summary." } => "Submit the viewer's existing review on its original commit.",
+        Discard { review: String => "Review ID confirmed by the user." } => "Discard the named viewer-owned review.",
+        Add { review: String => "Existing review ID.", head: String => "Shown head.", anchor: super::pull_request_detail::reviews::ReviewAnchor => "A typed and revision-pinned anchor.", body: String => "Markdown." } => "Add a draft on a diff line or range.",
+        Reply { review: String => "Existing review ID.", head: String => "Shown head.", thread: String => "Thread ID.", body: String => "Markdown." } => "Add a draft reply to an existing thread.",
+        Edit { review: String => "Existing review ID.", comment: String => "Draft comment ID.", digest: String => "Original body digest in provider format.", body: String => "Replacement Markdown." } => "Edit an existing draft only while its original text still matches.",
+        Delete { review: String => "Existing review ID.", comment: String => "Draft comment ID." } => "Delete a draft still belonging to this review.",
+    }
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewEvent"))] pub enum Event => "The provider disposition chosen when submitting a review." {
+        Comment => "Post a review with a comment.",
+        Approve => "Approve the change.",
+        RequestChanges => "Request changes.",
+    }
 }
 
 impl Event {
@@ -336,7 +247,6 @@ fn confirms_add(request: &Value, payload: &Value) -> bool {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Reads this viewer's pending review through the current authenticated host route.
-    ///
     /// # Errors
     /// A missing method, host failure or inconsistent draft listing.
     pub async fn pending_pull_request_review(
@@ -352,7 +262,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Changes an existing review, or starts one.
-    ///
     /// # Errors
     /// An unavailable method, definite provider refusal, or an uncertain result to reconcile.
     pub async fn change_pending_pull_request_review(

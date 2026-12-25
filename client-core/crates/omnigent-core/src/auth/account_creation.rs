@@ -11,9 +11,7 @@ use crate::http::{HttpHeader, HttpRequest, HttpResponse};
 use crate::macros::pub_enums;
 
 pub_enums! {
-    /// The account to create.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum AccountCreation {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum AccountCreation => "The account to create." {
         FirstAdmin => "The first administrator, on a server that reported `needs_setup`.",
         Invited { invite: String => "The token from the invite link (`/register?invite=<token>`)." } => "An invited user, with the invite token.",
     }
@@ -86,11 +84,10 @@ fn is_token(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
-
     use super::*;
     use crate::auth::accounts::credential_from_login;
     use crate::auth::testing::{body_text, header};
+    use serde_json::Value;
 
     #[test]
     fn setup_and_register_requests_responses_and_invite_tokens() {
@@ -106,7 +103,6 @@ mod tests {
         assert_eq!(header(&setup, "Authorization"), None);
         let sb: Value = serde_json::from_str(&body_text(&setup)).unwrap();
         assert_eq!(sb, json!({"username": "admin", "password": "pw"}));
-
         let inv = AccountCreation::Invited {
             invite: "abc_1".into(),
         };
@@ -117,7 +113,6 @@ mod tests {
             rb,
             json!({"invite": "abc_1", "username": "bob", "password": "pw"})
         );
-
         let ok = resp(
             200,
             r#"{"token":"tok","expires_in":60,"user":{"id":"admin"}}"#,
@@ -141,7 +136,6 @@ mod tests {
             check_creation_response(&resp(500, "{}")),
             Err(HostedAuthError::HttpStatus { status: 500 })
         );
-
         let tok = "Zm9v_YmFy-0123456789abcdefghijklmnopqrstuvw";
         assert_eq!(invite_token(&format!("  {tok}\n")).as_deref(), Some(tok));
         let link = format!("https://h.example.com/omnigent/register?invite={tok}");

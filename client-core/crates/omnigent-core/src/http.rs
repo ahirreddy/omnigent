@@ -1,17 +1,14 @@
 //! Host HTTP transport contract.
 
-use crate::macros::pub_structs;
+use crate::macros::{pub_enums, pub_structs};
 use std::fmt;
 use std::future::Future;
 
-/// One HTTP header. Names compare case-insensitively.
-#[derive(Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct HttpHeader {
-    /// Header name as sent or received.
-    pub name: String,
-    /// Header value.
-    pub value: String,
+pub_structs! {
+    #[derive(Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HttpHeader => "One HTTP header. Names compare case-insensitively." {
+        pub name: String => "Header name as sent or received.",
+        pub value: String => "Header value.",
+    }
 }
 
 impl HttpHeader {
@@ -25,19 +22,13 @@ impl HttpHeader {
 }
 
 pub_structs! {
-    /// A request the core asks the host to send.
-    #[derive(Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct HttpRequest {
+    #[derive(Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HttpRequest => "A request the core asks the host to send." {
         pub method: String => "HTTP method, upper case.",
         pub url: String => "Absolute URL.",
         pub headers: Vec<HttpHeader> => "Headers to send, in order.",
         pub body: Option<Vec<u8>> => "Request body, if any.",
     }
-    /// The final response to an [`HttpRequest`], whatever its status.
-    #[derive(Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct HttpResponse {
+    #[derive(Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HttpResponse => "The final response to an [`HttpRequest`], whatever its status." {
         pub status: u16 => "HTTP status code.",
         pub headers: Vec<HttpHeader> => "Response headers, in order.",
         pub body: Vec<u8> => "Response body.",
@@ -137,32 +128,14 @@ impl fmt::Debug for HttpResponse {
     }
 }
 
-/// Why the host could not produce an HTTP response.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
-pub enum TransportError {
-    /// No connection to the server was made, so nothing was sent: no network path, or the server refused the connection or could not be found.
-    Offline {
-        /// Host-provided detail.
-        message: String,
-    },
-    /// The request did not finish in time.
-    Timeout {
-        /// Host-provided detail.
-        message: String,
-    },
-    /// The request was cancelled.
-    Cancelled,
-    /// TLS negotiation or certificate validation failed.
-    Tls {
-        /// Host-provided detail.
-        message: String,
-    },
-    /// Any other transport failure.
-    Other {
-        /// Host-provided detail.
-        message: String,
-    },
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Error))] pub enum TransportError => "Why the host could not produce an HTTP response." {
+        Offline { message: String => "Host-provided detail." } => "No connection to the server was made, so nothing was sent: no network path, or the server refused the connection or could not be found.",
+        Timeout { message: String => "Host-provided detail." } => "The request did not finish in time.",
+        Cancelled => "The request was cancelled.",
+        Tls { message: String => "Host-provided detail." } => "TLS negotiation or certificate validation failed.",
+        Other { message: String => "Host-provided detail." } => "Any other transport failure.",
+    }
 }
 
 impl TransportError {

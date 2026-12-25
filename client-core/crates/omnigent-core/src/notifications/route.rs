@@ -20,9 +20,7 @@ const LOCAL_USER: &str = "local";
 const DEFAULT_WORKSPACE: &str = "0";
 
 pub_enums! {
-    /// A push payload, ledger or scope that cannot be used.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum NotificationError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum NotificationError => "A push payload, ledger or scope that cannot be used." {
         #[error("invalid notification server URL: {0}")] InvalidServerUrl(HostedAuthError) => "The server URL is not an accepted API root.",
         #[error("the notification scope has an empty {field}")] EmptyIdentity { field: &'static str => "`user_id` or `workspace_id`." } => "An empty user or workspace id.",
         #[error("the notification has no omnigent payload")] MissingPayload => "No `omnigent` object in the payload: not an Omnigent notification.",
@@ -122,10 +120,7 @@ impl NotificationScope {
 }
 
 pub_enums! {
-    /// What a notification is about.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum NotificationKind {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum NotificationKind => "What a notification is about." {
         Approval => "`approval`: a session is waiting for a decision.",
         Completed => "`completed`: a turn finished.",
         Failed => "`failed`: a turn failed.",
@@ -156,9 +151,7 @@ impl NotificationKind {
 }
 
 pub_structs! {
-    /// A scoped push notification: where tapping it leads.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct NotificationRoute {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct NotificationRoute => "A scoped push notification: where tapping it leads." {
         pub scope: NotificationScope => "The account.",
         pub session_id: String => "The session to open.",
         pub event_id: String => "The event, for dedupe.",
@@ -317,9 +310,7 @@ impl NotificationLedger {
 }
 
 pub_enums! {
-    /// What to do with a push that arrived while the app runs.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum PushPresentation {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum PushPresentation => "What to do with a push that arrived while the app runs." {
         Present => "Show the banner.",
         Duplicate => "Already shown once.",
         SuppressViewed => "The user is looking at that session in that account right now.",

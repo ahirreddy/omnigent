@@ -14,23 +14,21 @@
     let expansion: NativeValue<Bool>?
     let paste: (NSPasteboard) -> Bool
     let shortcut: (ShortcutKey, ShortcutModifiers, Bool, UndoManager?) -> ShortcutResult
-
     var accent = NativeColor.systemAccent
     var references: ComposerPasteReferences?
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
 
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
     typealias Control = NSScrollView
+
     func makeControl(context: Context) -> NSScrollView {
       let scroll = Input.scrollableTextView()
       guard let input = scroll.documentView as? Input else { return scroll }
-      scroll.drawsBackground = false
-      scroll.borderType = .noBorder
-      scroll.hasHorizontalScroller = false
-      scroll.autohidesScrollers = true
-      input.drawsBackground = false
-      input.isRichText = false
-      input.importsGraphics = false
-      input.allowsUndo = true
+      (scroll.drawsBackground, scroll.borderType, scroll.hasHorizontalScroller, scroll.autohidesScrollers) = (
+        false, .noBorder, false, true
+      )
+      (input.drawsBackground, input.isRichText, input.importsGraphics, input.allowsUndo) = (
+        false, false, false, true
+      )
       input.textContainerInset = .zero
       unsafe input.textContainer?.lineFragmentPadding = ComposerDraftStyle.horizontalPadding
       input.setAccessibilityIdentifier("composer-input")
@@ -42,10 +40,9 @@
     func measure(_ proposal: ControlSizeLimit, control nsView: NSScrollView, context: Context)
       -> CGSize?
     {
-      guard let input = nsView.documentView as? Input else { return nil }
-      return input.measurement.size(
-        of: text, proposedWidth: proposal.width, style: style,
-        minLines: minLines, maxLines: maxLines)
+      (nsView.documentView as? Input)?.measurement.size(
+        of: text, proposedWidth: proposal.width, style: style, minLines: minLines,
+        maxLines: maxLines)
     }
 
     func refresh(_ scroll: NSScrollView, context: Context) {
@@ -72,16 +69,15 @@
       private var lastModel: String?
       private var replacing = false
       private var focusScheduled = false
-      private var shortcuts = MacComposerShortcuts()
+      private let shortcuts = MacComposerShortcuts()
       private var lastFocus = false
-      private var styler = ComposerTextStyler()
+      private let styler = ComposerTextStyler()
 
       init(_ parent: MacComposerTextEditor) { self.parent = parent }
 
       func attach(_ input: Input) {
         self.input = input
-        input.delegate = self
-        input.owner = self
+        (input.delegate, input.owner) = (self, self)
         for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
           NotificationCenter.default.addObserver(
             self, selector: #selector(undoChanged), name: name, object: undo)
@@ -98,7 +94,6 @@
       }
 
       func undoManager(for view: NSTextView) -> UndoManager? { undo }
-
       @objc private func undoChanged() { edited(isUndoOrRedo: true) }
 
       func update(enabled: Bool) {
@@ -134,8 +129,7 @@
         shouldChangeTypingAttributes oldTypingAttributes: [String: Any],
         toAttributes newTypingAttributes: [NSAttributedString.Key: Any]
       ) -> [NSAttributedString.Key: Any] {
-        guard let baseColor = styler.baseColor else { return newTypingAttributes }
-        guard
+        guard let baseColor = styler.baseColor,
           newTypingAttributes[.backgroundColor] != nil
             || newTypingAttributes[.foregroundColor] as? NSColor != baseColor
         else { return newTypingAttributes }
@@ -178,32 +172,25 @@
         }
       }
 
-      private func updatePlaceholder(_ input: Input, typographyChanged: Bool, empty: Bool) {
-        if typographyChanged || input.placeholder?.string != parent.placeholder
+      private func style(_ input: Input, draft: String) {
+        guard !input.hasMarkedText() else { return }
+        let style = parent.style
+        if styler.typographyChanged(for: style) || input.placeholder?.string != parent.placeholder
           || input.compactPlaceholder?.string != parent.compactPlaceholder
         {
           input.setAccessibilityPlaceholderValue(parent.placeholder)
-          let attributes = parent.style.placeholderAttributes
+          let attributes = style.placeholderAttributes
           input.placeholder = NSAttributedString(string: parent.placeholder, attributes: attributes)
           input.compactPlaceholder = parent.compactPlaceholder.map {
             NSAttributedString(string: $0, attributes: attributes)
           }
-          if empty { input.needsDisplay = true }
+          if draft.isEmpty { input.needsDisplay = true }
         }
-      }
-
-      private func style(_ input: Input, draft: String) {
-        guard !input.hasMarkedText() else { return }
-        let style = parent.style
-        updatePlaceholder(
-          input, typographyChanged: styler.typographyChanged(for: style), empty: draft.isEmpty)
         guard let storage = unsafe input.textStorage else { return }
         styler.apply(
           draft: draft, style: style, source: parent.source, accent: parent.accent, storage: storage
         ) { font, color, paragraph in
-          input.font = font
-          input.textColor = color
-          input.defaultParagraphStyle = paragraph
+          (input.font, input.textColor, input.defaultParagraphStyle) = (font, color, paragraph)
           input.typingAttributes = [
             .font: font, .foregroundColor: color, .paragraphStyle: paragraph,
           ]
@@ -224,8 +211,9 @@
           let atBoundary: Bool
           if key == .upArrow || key == .downArrow {
             let selection = input.selectedRange()
-            let edge = key == .upArrow ? 0 : input.string.utf16.count
-            atBoundary = selection.length == 0 && selection.location == edge
+            atBoundary =
+              selection.length == 0
+              && selection.location == (key == .upArrow ? 0 : input.string.utf16.count)
           } else {
             atBoundary = false
           }
@@ -233,9 +221,7 @@
         }
       }
     }
-  }
 
-  extension MacComposerTextEditor {
     final class Input: NSTextView {
       let measurement = ComposerDraftMeasurement()
       private var hintWidth: CGFloat = 0
@@ -252,8 +238,7 @@
       }
 
       func prompt(fitting width: CGFloat) -> NSAttributedString? {
-        if width < hintWidth, let compactPlaceholder { return compactPlaceholder }
-        return placeholder
+        width < hintWidth ? (compactPlaceholder ?? placeholder) : placeholder
       }
 
       override func draw(_ dirtyRect: NSRect) {
@@ -286,8 +271,9 @@
         guard let expansion = owner?.parent.expansion else {
           return super.accessibilityCustomActions() ?? []
         }
-        let title = expansion.wrappedValue ? "Collapse Editor" : "Expand Editor"
-        let action = NSAccessibilityCustomAction(name: title) { [weak self] in
+        let action = NSAccessibilityCustomAction(
+          name: expansion.wrappedValue ? "Collapse Editor" : "Expand Editor"
+        ) { [weak self] in
           MainActor.assumeIsolated {
             guard let current = self?.owner?.parent.expansion else { return false }
             current.wrappedValue.toggle()
@@ -338,14 +324,13 @@
   }
 
   /// Routes the first key-down for a composer command and consumes its subsequent repeats.
-  struct MacComposerShortcuts {
+  final class MacComposerShortcuts {
     private static let keys: [UInt16: ShortcutKey] = [
-      36: .return, 76: .return, 48: .tab, 51: .delete, 53: .escape,
-      125: .downArrow, 126: .upArrow,
+      36: .return, 76: .return, 48: .tab, 51: .delete, 53: .escape, 125: .downArrow, 126: .upArrow,
     ]
     private var handledKey: UInt16?
 
-    mutating func handle(
+    func handle(
       code: UInt16, flags: NSEvent.ModifierFlags, isRepeat: Bool, acceptsCommands: Bool,
       perform: (ShortcutKey, ShortcutModifiers) -> ShortcutResult
     ) -> Bool {
@@ -386,20 +371,14 @@
       init(
         _ input: NSTextView, window: NSWindow, owner: AnyObject, host: MacComposerHost, tab: String?
       ) {
-        self.input = input
-        self.window = window
-        self.owner = owner
-        self.host = host
-        self.tab = tab
-        text = input.string
-        ranges = input.selectedRanges
+        (self.input, self.window, self.owner, self.host, self.tab, text, ranges) = (
+          input, window, owner, host, tab, input.string, input.selectedRanges
+        )
       }
     }
   }
 
-  private final class MacComposerHost {
-    var disappeared = false
-  }
+  private final class MacComposerHost { var disappeared = false }
 
   struct MacComposerFocusBinding {
     let focus: MacWorkspaceComposerFocus
@@ -422,17 +401,6 @@
       }
     }
 
-    private func finishOffering(_ saved: MacWorkspaceComposerFocus.Selection) {
-      guard !saved.awaitingOtherPanes else { return }
-      saved.awaitingOtherPanes = true
-      // Sibling editors already mounting in this pass may still claim the selection.
-      RunLoop.main.perform(inModes: [.common]) { [weak focus, weak saved] in
-        MainActor.assumeIsolated {
-          if let saved, focus?.saved === saved { focus?.saved = nil }
-        }
-      }
-    }
-
     func restore(_ input: NSTextView, in window: NSWindow) -> Bool {
       guard let saved = focus.saved, saved.host !== host, saved.host.disappeared,
         saved.window === window, let owner
@@ -442,17 +410,23 @@
         return false
       }
       guard saved.owner === owner else {
-        finishOffering(saved)
+        if !saved.awaitingOtherPanes {
+          saved.awaitingOtherPanes = true
+          // Sibling editors already mounting in this pass may still claim the selection.
+          RunLoop.main.perform(inModes: [.common]) { [weak focus, weak saved] in
+            MainActor.assumeIsolated {
+              if let saved, focus?.saved === saved { focus?.saved = nil }
+            }
+          }
+        }
         return false
       }
       focus.saved = nil
       let responder = window.firstResponder
-      guard input.isEditable, !input.hasMarkedText(),
-        window.attachedSheet == nil,
+      guard input.isEditable, !input.hasMarkedText(), window.attachedSheet == nil,
         responder == nil || responder === window || responder === window.contentView
           || responder === saved.input || responder === input,
-        input.string.utf16.elementsEqual(saved.text.utf16),
-        window.makeFirstResponder(input)
+        input.string.utf16.elementsEqual(saved.text.utf16), window.makeFirstResponder(input)
       else { return false }
       input.selectedRanges = saved.ranges
       input.scrollRangeToVisible(input.selectedRange())
@@ -465,7 +439,6 @@
       get { self[WorkspaceComposerFocusOption.self] }
       set { self[WorkspaceComposerFocusOption.self] = newValue }
     }
-
     private enum WorkspaceComposerFocusOption: NativeContextKey {
       static let defaultValue: MacComposerFocusBinding? = nil
     }
@@ -474,7 +447,6 @@
       get { self[WorkspaceComposerOwnerOption.self] }
       set { self[WorkspaceComposerOwnerOption.self] = newValue }
     }
-
     private enum WorkspaceComposerOwnerOption: NativeContextKey {
       static let defaultValue: AnyObject? = nil
     }

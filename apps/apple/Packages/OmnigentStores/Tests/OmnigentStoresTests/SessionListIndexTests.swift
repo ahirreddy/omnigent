@@ -6,65 +6,58 @@ import Testing
 
 @testable import OmnigentStores
 
-private nonisolated final class BoolFlag: Sendable {
-  let lock = Mutex(false)
-}
+private nonisolated final class BoolFlag: Sendable { let lock = Mutex(false) }
 
-@MainActor
 @Suite("Session list index, notifications, and writes", .timeLimit(.minutes(1)))
 struct SessionListIndexTests {
   private static let writeIDs = ["conv_a", "conv_b", "conv_c"]
   private func row(
-    _ id: String, _ time: Int64, status: SessionListStatus = .idle, requests: UInt32 = 0,
-    pinned: Bool = false, archived: Bool = false
+    _ id: String, _ time: Int64, status: SessionListStatus = .idle, reqs: UInt32 = 0,
+    pin: Bool = false, arch: Bool = false
   ) -> SessionSummary {
-    makeSummary(
-      id, time, title: "Session \(id)", status: status, requests: requests, pinned: pinned,
-      archived: archived)
+    rowSum(id, time, title: "Session \(id)", status: status, reqs: reqs, pin: pin, arch: arch)
   }
-  private func notifies(_ read: () -> Void, _ change: () -> Void) -> Bool {
+  private func obs(_ read: () -> Void, _ change: () -> Void) -> Bool {
     observationNotifies(read, when: change)
   }
   private func expectMatchesCore(_ store: SessionListStore, _ step: String) {
     let all = Array(store.sessionsByID.values)
-    let visible = filterSessions(sessions: all, text: store.searchText, filter: store.filter)
-    let totals = attentionTotals(sessions: all, unreadIds: Array(store.unreadIDs))
+    let vis = filterSessions(sessions: all, text: store.searchText, filter: store.filter)
+    let tot = attentionTotals(sessions: all, unreadIds: Array(store.unreadIDs))
     let attn = Dictionary(
       uniqueKeysWithValues: all.map {
         ($0.id, sessionAttention(session: $0, isUnread: store.unreadIDs.contains($0.id)))
       })
-    let needing = all.filter { attn[$0.id]?.state == .needsYou }
-    let needsResp = filterSessions(sessions: needing, text: "", filter: .needsResponse)
-    #expect(store.archivedByID == store.sessionsByID.mapValues(\.isArchived), "\(step)")
-    #expect(store.visible == visible && store.hasSeveralVisible == (visible.count > 1), "\(step)")
-    #expect(store.attentionTotals == totals && store.attentionByID == attn, "\(step)")
-    #expect(store.needsResponse == needsResp && store.contents.visible == visible, "\(step)")
-    #expect(store.contents.attention == attn && store.contents.totals == totals, "\(step)")
+    let need = filterSessions(
+      sessions: all.filter { attn[$0.id]?.state == .needsYou }, text: "", filter: .needsResponse)
+    #expect(
+      store.archivedByID == store.sessionsByID.mapValues(\.isArchived) && store.visible == vis,
+      "\(step)")
+    #expect(store.hasSeveralVisible == (vis.count > 1) && store.attentionTotals == tot, "\(step)")
+    #expect(store.attentionByID == attn && store.needsResponse == need, "\(step)")
+    #expect(
+      store.contents.visible == vis && store.contents.attention == attn
+        && store.contents.totals == tot, "\(step)")
   }
-
   @Test func keptValuesMatchTheCore() {
-    let store = SessionListStore()
-    let put: (SessionSummary...) -> Void = { store.apply(.upsert(sessions: $0)) }
+    let (store, reload) = (SessionListStore(), [row("b", 2), row("f", 7, status: .running)])
     let initRows = [
-      row("a", 1), row("b", 2, status: .running), row("c", 3, requests: 2),
-      row("d", 4, archived: true),
+      row("a", 1), row("b", 2, status: .running), row("c", 3, reqs: 2), row("d", 4, arch: true),
     ]
-    let reload = [row("b", 2), row("f", 7, status: .running)]
     let steps: [(String, () -> Void)] = [
-      ("init", { store.apply(.reset(sessions: initRows)) }),
-      ("in place", { put(self.row("c", 3)) }), ("move", { put(self.row("a", 9)) }),
-      ("asking", { put(self.row("b", 2, requests: 1), self.row("e", 5, requests: 3)) }),
-      ("answered", { put(self.row("e", 5, requests: 1)) }),
+      ("init", { store.reset(initRows) }), ("in place", { store.put(self.row("c", 3)) }),
+      ("move", { store.put(self.row("a", 9)) }),
+      ("asking", { store.put(self.row("b", 2, reqs: 1), self.row("e", 5, reqs: 3)) }),
+      ("answered", { store.put(self.row("e", 5, reqs: 1)) }),
       ("expected", { store.expect(.running, for: "b") }),
       ("unread", { store.unreadIDs = ["a", "d", "gone"] }),
-      ("pin", { put(self.row("c", 3, pinned: true)) }),
+      ("pin", { store.put(self.row("c", 3, pin: true)) }),
       ("search", { store.searchText = "session b" }), ("filter", { store.filter = .archived }),
-      ("archive", { put(self.row("b", 2, archived: true)) }),
-      ("filtered", { put(self.row("d", 8, archived: true)) }),
+      ("archive", { store.put(self.row("b", 2, arch: true)) }),
+      ("filtered", { store.put(self.row("d", 8, arch: true)) }),
       ("unsearch", { store.searchText = "" }), ("all", { store.filter = .all }),
-      ("remove", { store.apply(.remove(ids: ["a", "unknown"])) }),
-      ("reload", { store.apply(.reset(sessions: reload)) }),
-      ("same", { store.apply(.reset(sessions: reload)) }), ("clear", { store.clear() }),
+      ("remove", { store.drop("a", "unknown") }), ("reload", { store.reset(reload) }),
+      ("same", { store.reset(reload) }), ("clear", { store.clear() }),
     ]
     for (step, change) in steps {
       change()
@@ -72,198 +65,185 @@ struct SessionListIndexTests {
     }
     #expect(store.visible.isEmpty && store.contents.unreadIDs.isEmpty)
   }
-
   @Test func placementMovesAndLiveness() {
     let store = SessionListStore()
-    let put: (SessionSummary) -> Void = { store.apply(.upsert(sessions: [$0])) }
-    var liveRow = row("a", 1)
-    liveRow.configuration = makeConfig(agentID: "agent", harness: "claude-sdk", host: "host")
-    store.apply(.reset(sessions: [liveRow]))
-    let livenessRev = store.placementRevision
-    liveRow.configuration = makeConfig(
-      agentID: "agent", harness: "claude-sdk", host: "host", online: true)
-    put(liveRow)
+    func mut(_ base: SessionSummary, _ edit: (inout SessionSummary) -> Void) -> SessionSummary {
+      var copy = base
+      edit(&copy)
+      return copy
+    }
+    let cfg = { makeConfig(agent: "agent", harness: "claude-sdk", host: "host", online: $0) }
+    store.reset([mut(row("a", 1)) { $0.configuration = cfg(false) }])
+    let lRev = store.placementRevision
+    store.put(mut(row("a", 1)) { $0.configuration = cfg(true) })
     #expect(
-      store.placementRevision == livenessRev
-        && store.session("a")?.configuration?.runnerOnline == true)
-    store.apply(.reset(sessions: [row("a", 1), row("b", 2), row("c", 3)]))
+      store.placementRevision == lRev && store.session("a")?.configuration?.runnerOnline == true)
+    store.reset([row("a", 1), row("b", 2), row("c", 3)])
     #expect(store.visible.map(\.id) == ["c", "b", "a"])
     var rev = store.placementRevision
-    let step: (Bool, String, () -> Void) -> Void = { moved, label, change in
-      change()
-      #expect(store.placementRevision == (moved ? rev + 1 : rev), "\(label)")
+    let first = mut(row("c", 6, status: .running)) {
+      ($0.title, $0.preview, $0.canStop) = ("Renamed", "A new message", true)
+      ($0.backgroundWorkRunning, $0.blockedOn) = (true, "permission prompt")
+    }
+    let (asked, pin) = (row("b", 2, reqs: 1), row("a", 9))
+    let asked2 = mut(asked) { $0.preview = "Approve?" }
+    let pin2 = mut(pin) { $0.isPinned = true }
+    let steps: [(Bool, String, () -> Void, () -> Bool)] = [
+      (false, "text", { store.put(first) }, { store.visible.first == first }),
+      (false, "same", { store.put(first) }, { true }),
+      (false, "unread", { store.unreadIDs = ["a"] }, { true }),
+      (false, "draft", { store.setDraft("a", true) }, { true }),
+      (
+        false, "expected", { store.expect(.needsResponse, for: "b") },
+        { store.visible[1].status == .needsResponse }
+      ),
+      (false, "request", { store.put(asked) }, { true }),
+      (false, "waiting", { store.put(asked2) }, { store.needsResponse == [asked2] }),
+      (true, "order", { store.put(pin) }, { store.visible.map(\.id) == ["a", "c", "b"] }),
+      (true, "pin", { store.put(pin2) }, { true }),
+      (true, "workspace", { store.put(mut(pin2) { $0.workspace = "/work/a" }) }, { true }),
+      (true, "search", { store.searchText = "renamed" }, { store.visible.map(\.id) == ["c"] }),
+      (false, "same search", { store.searchText = "Renamed" }, { true }),
+      (true, "filter", { store.filter = .archived }, { true }),
+      (true, "arrive", { store.put(self.row("d", 4, arch: true)) }, { true }),
+      (true, "leave", { store.drop("d") }, { true }),
+      (false, "hidden", { store.put(self.row("b", 3)) }, { true }),
+    ]
+    for (moved, label, act, chk) in steps {
+      act()
+      #expect(store.placementRevision == (moved ? rev + 1 : rev) && chk(), "\(label)")
       rev = store.placementRevision
     }
-    var first = row("c", 6, status: .running)
-    first.title = "Renamed"
-    first.preview = "A new message"
-    first.canStop = true
-    first.backgroundWorkRunning = true
-    first.blockedOn = "permission prompt"
-    step(false, "text") { put(first) }
-    #expect(store.visible.first == first)
-    step(false, "same") { put(first) }
-    step(false, "unread") { store.unreadIDs = ["a"] }
-    step(false, "draft") { store.setDraft("a", true) }
-    step(false, "expected") { store.expect(.needsResponse, for: "b") }
-    #expect(store.visible[1].status == .needsResponse)
-    var asked = row("b", 2, requests: 1)
-    step(false, "request") { put(asked) }
-    asked.preview = "Approve?"
-    step(false, "waiting") { put(asked) }
-    #expect(store.needsResponse == [asked])
-    var pinned = row("a", 9)
-    step(true, "order") { put(pinned) }
-    #expect(store.visible.map(\.id) == ["a", "c", "b"])
-    pinned.isPinned = true
-    step(true, "pin") { put(pinned) }
-    pinned.workspace = "/work/a"
-    step(true, "workspace") { put(pinned) }
-    step(true, "search") { store.searchText = "renamed" }
-    #expect(store.visible.map(\.id) == ["c"])
-    step(false, "same search") { store.searchText = "Renamed" }
-    step(true, "filter") { store.filter = .archived }
-    step(true, "arrive") { put(self.row("d", 4, archived: true)) }
-    step(true, "leave") { store.apply(.remove(ids: ["d"])) }
-    step(false, "hidden") { put(self.row("b", 3)) }
   }
-
   private final class Follower: SessionListFollower {
     var told = 0
     func sessionListChanged(_ list: SessionListStore) { told += 1 }
   }
-
   @Test func marksContentsFollowersAndTabMembership() {
     let store = SessionListStore()
-    let put: (SessionSummary) -> Void = { store.apply(.upsert(sessions: [$0])) }
-    let arch = { _ = store.archivedByID }
-    let archSteps: [(Bool, () -> Void)] = [
-      (true, { store.apply(.reset(sessions: [self.row("a", 1)])) }),
-      (false, { put(self.row("a", 2, status: .running)) }),
-      (true, { put(self.row("a", 3, archived: true)) }),
-      (true, { store.apply(.remove(ids: ["a"])) }),
-    ]
-    for (fired, change) in archSteps { #expect(notifies(arch, change) == fired) }
-    store.apply(.reset(sessions: [row("a", 1), row("b", 2)]))
-    let unreadA = { _ = store.isUnread("a") }
-    #expect(!notifies(unreadA) { store.unreadIDs = ["b"] } && !store.isUnread("a"))
-    #expect(notifies(unreadA) { store.unreadIDs = ["a", "b"] } && store.isUnread("a"))
-    #expect(notifies(unreadA) { store.unreadIDs = ["b"] })
-    let draftA = { _ = store.hasDraft("a") }
-    #expect(!notifies(draftA) { store.setDraft("b", true) } && !store.hasDraft("a"))
-    #expect(notifies(draftA) { store.setDraft("a", true) } && store.hasDraft("a"))
-    #expect(store.contents.draftSessionIDs == ["a", "b"])
-    #expect(notifies(draftA) { store.clear() } && !store.hasDraft("a"))
-    store.apply(.reset(sessions: [row("a", 1), row("b", 2)]))
-    let contents = { _ = (store.contents, store.placementRevision) }
+    let (arch, unreadA, draftA, contents) = (
+      { _ = store.archivedByID }, { _ = store.isUnread("a") }, { _ = store.hasDraft("a") },
+      { _ = (store.contents, store.placementRevision) }
+    )
+    for (read, fired, chg, chk) in [
+      (arch, true, { store.reset([self.row("a", 1)]) }, { true }),
+      (arch, false, { store.put(self.row("a", 2, status: .running)) }, { true }),
+      (arch, true, { store.put(self.row("a", 3, arch: true)) }, { true }),
+      (arch, true, { store.drop("a") }, { true }),
+      (arch, true, { store.reset([self.row("a", 1), self.row("b", 2)]) }, { true }),
+      (unreadA, false, { store.unreadIDs = ["b"] }, { !store.isUnread("a") }),
+      (unreadA, true, { store.unreadIDs = ["a", "b"] }, { store.isUnread("a") }),
+      (unreadA, true, { store.unreadIDs = ["b"] }, { true }),
+      (draftA, false, { store.setDraft("b", true) }, { !store.hasDraft("a") }),
+      (
+        draftA, true, { store.setDraft("a", true) },
+        { store.hasDraft("a") && store.contents.draftSessionIDs == ["a", "b"] }
+      ),
+      (draftA, true, { store.clear() }, { !store.hasDraft("a") }),
+    ] { #expect(obs(read, chg) == fired && chk()) }
+    store.reset([row("a", 1), row("b", 2)])
     #expect(
-      !notifies(contents) { put(row("b", 3)) } && store.contents.visible.first?.updatedAt == 3)
-    #expect(!notifies(contents) { store.unreadIDs = ["a"] } && store.contents.unreadIDs == ["a"])
-    #expect(notifies(contents) { put(row("a", 4)) })
-    let followed = SessionListStore()
-    let follower = Follower()
-    followed.follow(follower)
-    followed.follow(follower)
-    followed.apply(.reset(sessions: [row("a", 1), row("b", 2)]))
-    followed.apply(.upsert(sessions: [row("a", 1)]))
+      !obs(contents) { store.put(row("b", 3)) } && store.contents.visible.first?.updatedAt == 3)
+    #expect(!obs(contents) { store.unreadIDs = ["a"] } && store.contents.unreadIDs == ["a"])
+    #expect(obs(contents) { store.put(row("a", 4)) })
+    let (followed, follower) = (SessionListStore(), Follower())
+    for _ in 0..<2 { followed.follow(follower) }
+    followed.reset([row("a", 1), row("b", 2)])
+    followed.put(row("a", 1))
     #expect(follower.told == 1)
-    followed.unreadIDs = ["a"]
+    (followed.unreadIDs, followed.searchText) = (["a"], "a")
     followed.setDraft("b", true)
-    followed.searchText = "a"
     #expect(follower.told == 4)
     var dropped: Follower? = Follower()
     weak let held = dropped
     if let dropped { followed.follow(dropped) }
     dropped = nil
-    #expect(held == nil)
     followed.filter = .archived
-    #expect(follower.told == 5)
+    #expect(held == nil && follower.told == 5)
   }
-
   @Test func targetedRowAndAggregateNotifications() {
-    let store = SessionListStore()
-    let put: (SessionSummary) -> Void = { store.apply(.upsert(sessions: [$0])) }
-    let rem: ([String]) -> Void = { store.apply(.remove(ids: $0)) }
-    let initial = [makeSummary("a", 1), makeSummary("b", 2, status: .running)]
-    store.apply(.reset(sessions: initial))
+    let (store, initRows) = (
+      SessionListStore(), [rowSum("a", 1), rowSum("b", 2, status: .running)]
+    )
+    store.reset(initRows)
     store.unreadIDs = ["a"]
     let all = {
       _ = (store.sessionsByID, store.visible, store.attentionByID, store.attentionTotals)
     }
-    let noop = {
-      put(initial[1])
-      store.unreadIDs = ["a"]
-      store.searchText = ""
-    }
-    #expect(!notifies(all, noop) && notifies(all) { put(makeSummary("b", 3)) })
+    #expect(
+      !obs(
+        all,
+        {
+          store.put(initRows[1])
+          (store.unreadIDs, store.searchText) = (["a"], "")
+        }))
+    #expect(obs(all) { store.put(rowSum("b", 3)) })
     #expect(store.attention(of: "b").state == .idle && store.attention(of: "a").state == .unread)
-    store.apply(.reset(sessions: [makeSummary("a", 1), makeSummary("b", 2)]))
+    store.reset([rowSum("a", 1), rowSum("b", 2)])
     let readsA = { _ = (store.session("a"), store.attention(of: "a"), store.parent(of: "a")) }
-    let quietA: [() -> Void] = [
-      { put(makeSummary("b", 3)) }, { put(makeSummary("c", 4)) },
-      { rem(["c"]) }, { store.unreadIDs = ["b"] },
-    ]
-    for action in quietA { #expect(!notifies(readsA, action)) }
-    #expect(notifies(readsA) { put(makeSummary("a", 5)) } && store.session("a")?.updatedAt == 5)
-    #expect(notifies({ _ = store.attention(of: "a") }, { store.unreadIDs = ["a", "b"] }))
-    #expect(store.attention(of: "a").state == .unread)
-    #expect(!notifies({ _ = store.attention(of: "b") }, { put(makeSummary("b", 6)) }))
-    #expect(notifies(readsA) { rem(["a"]) } && store.session("a") == nil)
-    #expect(notifies({ _ = store.session("d") }, { put(makeSummary("d", 7)) }))
-    store.apply(.reset(sessions: [makeSummary("a", 1), makeSummary("b", 2)]))
-    let noAct = { _ = store.sessionWithoutActivity("a") }
-    var changed = makeSummary("a", 9)
-    changed.preview = "A new message"
-    #expect(!notifies(noAct) { put(changed) } && store.session("a")?.preview == "A new message")
-    #expect(
-      store.sessionWithoutActivity("a")?.preview.isEmpty == true
-        && store.sessionWithoutActivity("a")?.updatedAt == 0)
-    changed.title = "Renamed"
-    #expect(
-      notifies(noAct) { put(changed) } && store.sessionWithoutActivity("a")?.title == "Renamed")
-    #expect(!notifies(noAct) { put(makeSummary("b", 3)) })
-    #expect(notifies(noAct) { rem(["a"]) } && store.sessionWithoutActivity("a") == nil)
-    #expect(notifies(noAct) { put(changed) })
+    let (attnA, attnB, noAct, sev, needs) = (
+      { _ = store.attention(of: "a") }, { _ = store.attention(of: "b") },
+      { _ = store.sessionWithoutActivity("a") }, { _ = store.hasSeveralVisible },
+      { _ = store.needsResponse }
+    )
+    var chg = rowSum("a", 9)
+    chg.preview = "A new message"
+    var ren = chg
+    ren.title = "Renamed"
+    for (read, fired, act, chk) in [
+      (readsA, false, { store.put(rowSum("b", 3)) }, { true }),
+      (readsA, false, { store.put(rowSum("c", 4)) }, { true }),
+      (readsA, false, { store.drop("c") }, { true }),
+      (readsA, false, { store.unreadIDs = ["b"] }, { true }),
+      (readsA, true, { store.put(rowSum("a", 5)) }, { store.session("a")?.updatedAt == 5 }),
+      (
+        attnA, true, { store.unreadIDs = ["a", "b"] }, { store.attention(of: "a").state == .unread }
+      ),
+      (attnB, false, { store.put(rowSum("b", 6)) }, { true }),
+      (readsA, true, { store.drop("a") }, { store.session("a") == nil }),
+      ({ _ = store.session("d") }, true, { store.put(rowSum("d", 7)) }, { true }),
+    ] { #expect(obs(read, act) == fired && chk()) }
+    store.reset([rowSum("a", 1), rowSum("b", 2)])
+    for (read, fired, act, chk) in [
+      (noAct, false, { store.put(chg) }, { store.session("a")?.preview == "A new message" }),
+      (noAct, true, { store.put(ren) }, { store.sessionWithoutActivity("a")?.title == "Renamed" }),
+      (noAct, false, { store.put(rowSum("b", 3)) }, { true }),
+      (noAct, true, { store.drop("a") }, { store.sessionWithoutActivity("a") == nil }),
+      (noAct, true, { store.put(ren) }, { true }),
+    ] { #expect(obs(read, act) == fired && chk()) }
+    let snapA = store.sessionWithoutActivity("a")
+    #expect(snapA?.preview.isEmpty == true && snapA?.updatedAt == 0)
     store.clear()
-    let sev = { _ = store.hasSeveralVisible }
-    let sevSteps: [(Bool, Bool, () -> Void)] = [
-      (false, false, { store.apply(.reset(sessions: [makeSummary("a", 1)])) }),
-      (true, true, { put(makeSummary("b", 2)) }), (false, true, { put(makeSummary("a", 3)) }),
-      (false, true, { put(makeSummary("c", 4)) }), (true, false, { rem(["b", "c"]) }),
-    ]
     #expect(!store.hasSeveralVisible)
-    for (fired, multi, change) in sevSteps {
-      #expect(notifies(sev, change) == fired && store.hasSeveralVisible == multi)
-    }
-    store.apply(.reset(sessions: [makeSummary("a", 1, requests: 1), makeSummary("b", 2)]))
-    let needs = { _ = store.needsResponse }
-    #expect(store.needsResponse.map(\.id) == ["a"])
-    #expect(!notifies(needs) { put(makeSummary("b", 3, status: .running)) })
-    #expect(notifies(needs) { put(makeSummary("c", 4, requests: 2)) })
-    #expect(store.needsResponse.map(\.id) == ["c", "a"])
+    for (fired, multi, act) in [
+      (false, false, { store.reset([rowSum("a", 1)]) }),
+      (true, true, { store.put(rowSum("b", 2)) }),
+      (false, true, { store.put(rowSum("a", 3)) }), (false, true, { store.put(rowSum("c", 4)) }),
+      (true, false, { store.drop("b", "c") }),
+    ] { #expect(obs(sev, act) == fired && store.hasSeveralVisible == multi) }
+    store.reset([rowSum("a", 1, reqs: 1), rowSum("b", 2)])
+    #expect(
+      store.needsResponse.map(\.id) == ["a"]
+        && !obs(needs) { store.put(rowSum("b", 3, status: .running)) })
+    #expect(
+      obs(needs) { store.put(rowSum("c", 4, reqs: 2)) }
+        && store.needsResponse.map(\.id) == ["c", "a"])
   }
-
   @Test func optimisticWritesBatchArchiveAndSavedFolders() async throws {
-    let rowJSON: (String, String) -> String = { id, fields in
-      #"{"id":"\#(id)","title":"Title of \#(id)","status":"idle","created_at":1,\#(fields)"permission_level":4}"#
+    let rowJSON: (String, String) -> String = { id, add in
+      #"{"id":"\#(id)","title":"Title of \#(id)","status":"idle","created_at":1,\#(add)"permission_level":4}"#
     }
-    let srv = RouteServer()
-    let listJSON = Self.writeIDs.map { rowJSON($0, "") }.joined(separator: ",")
-    srv.route("/v1/sessions", .json(#"{"object":"list","data":[\#(listJSON)],"has_more":false}"#))
-    for id in Self.writeIDs {
-      srv.route("/v1/sessions/\(id)", method: "GET", .json(rowJSON(id, "")))
-    }
-    let store = try await connectedStore(srv)
-    let list = store.sessionList
-    try await eventually("loaded") { list.isLoaded && list.visible.count == Self.writeIDs.count }
-    srv.fail(sessionPath, method: "PATCH", status: 409, detail: "Not yours")
-    let refused = try await whileHeld(srv) {
-      await list.rename("conv_a", to: "Renamed")
-    } during: {
-      try await eventually("optimistic") { list.session("conv_a")?.title == "Renamed" }
-    }
+    let srv = Server()
+    srv.route("/v1/sessions", listJSON(Self.writeIDs.map { rowJSON($0, "") }))
+    for id in Self.writeIDs { srv.get("/v1/sessions/\(id)", .json(rowJSON(id, ""))) }
+    let list = (try await liveStore(srv)).sessionList
+    try await waitFor { list.isLoaded && list.visible.count == Self.writeIDs.count }
+    srv.fail(convA, "PATCH", status: 409, detail: "Not yours")
+    let refused = try await held(
+      srv, { await list.rename("conv_a", to: "Renamed") },
+      { try await waitFor { list.session("conv_a")?.title == "Renamed" } })
     #expect(!refused)
-    try await eventually("reverted") { list.session("conv_a")?.title == "Title of conv_a" }
+    try await waitFor { list.session("conv_a")?.title == "Title of conv_a" }
     #expect(list.editError?.message.contains("Not yours") == true)
     list.dismissEditError()
     let watch: (() -> Void) -> () -> Bool = { read in
@@ -271,49 +251,45 @@ struct SessionListIndexTests {
       withObservationTracking(read) { flag.lock.withLock { $0 = true } }
       return { flag.lock.withLock { $0 } }
     }
-    srv.route(sessionPath, method: "PATCH", .json(rowJSON("conv_a", #""title":"Renamed","#)))
+    srv.patch(convA, .json(rowJSON("conv_a", #""title":"Renamed","#)))
     let otherHeard = watch { _ = (list.session("conv_b"), list.attention(of: "conv_b")) }
     let ownHeard = watch { _ = list.session("conv_a") }
-    let renamed = try await whileHeld(srv) {
-      await list.rename("conv_a", to: "Renamed")
-    } during: {
-      try await eventually("held") { list.session("conv_a")?.title == "Renamed" }
-      #expect(list.editError == nil)
-    }
-    #expect(renamed && list.session("conv_a")?.title == "Renamed")
-    #expect(ownHeard() && !otherHeard())
-    let gates = Self.writeIDs.map { srv.hold("/v1/sessions/\($0)", method: "PATCH") }
-    srv.route(sessionPath, method: "PATCH", .json(rowJSON("conv_a", #""archived":true,"#)))
-    srv.fail("/v1/sessions/conv_b", method: "PATCH", status: 409, detail: "Not yours")
-    srv.route(
-      "/v1/sessions/conv_c", method: "PATCH", .json(rowJSON("conv_c", #""archived":true,"#)))
-    let archiving = Task { await list.setArchived(Self.writeIDs, true) }
-    try await eventually("departing") {
-      list.visible.isEmpty && gates.allSatisfy { $0.arrivals == 1 }
-    }
+    let renamed = try await held(
+      srv, { await list.rename("conv_a", to: "Renamed") },
+      {
+        try await waitFor { list.session("conv_a")?.title == "Renamed" }
+        #expect(list.editError == nil)
+      })
+    #expect(renamed && list.session("conv_a")?.title == "Renamed" && ownHeard() && !otherHeard())
+    let gates = Self.writeIDs.map { srv.hold("/v1/sessions/\($0)", "PATCH") }
+    srv.patch(convA, .json(rowJSON("conv_a", #""archived":true,"#)))
+    srv.fail("/v1/sessions/conv_b", "PATCH", status: 409, detail: "Not yours")
+    srv.patch("/v1/sessions/conv_c", .json(rowJSON("conv_c", #""archived":true,"#)))
+    let arch = Task { await list.setArchived(Self.writeIDs, true) }
+    try await waitFor { list.visible.isEmpty && gates.allSatisfy { $0.arrivals == 1 } }
     #expect(list.departing == Set(Self.writeIDs))
     for gate in gates { gate.release() }
-    let failed = await archiving.value
+    let failed = await arch.value
     #expect(
       failed == ["conv_b"] && list.departing.isEmpty
         && list.editError?.message.contains("Not yours") == true)
-    try await eventually("refused returns") { list.visible.map(\.id) == ["conv_b"] }
-    let savedStore = try disconnectedStore(RouteServer())
-    let paging = savedStore.sessionList.paging
-    let url = "https://example.test"
+    try await waitFor { list.visible.map(\.id) == ["conv_b"] }
+    let saved = try offlineStore(Server())
+    let (paging, url) = (saved.sessionList.paging, "https://example.test")
     let acct = "\(url)\nviewer"
     paging.savedOpenFolders = { $0 == acct ? ["runs"] : [] }
-    savedStore.apply(.savedListShown(serverUrl: url, viewerId: nil))
-    #expect(savedStore.sessionListAccountID == nil)
-    savedStore.apply(.savedListShown(serverUrl: url, viewerId: "viewer"))
+    saved.apply(.savedListShown(serverUrl: url, viewerId: nil))
+    #expect(saved.sessionListAccountID == nil)
+    saved.apply(.savedListShown(serverUrl: url, viewerId: "viewer"))
     #expect(paging.openFolderIDs == ["runs"])
     paging.setOpenFolders(["work"])
-    let conn = ConnectedServer(
-      baseUrl: url, serverName: nil, userId: "viewer", accountId: acct, mode: .accounts)
-    savedStore.apply(.connectionChanged(phase: .connected(server: conn)))
+    saved.setPhase(
+      .connected(
+        server: .init(
+          baseUrl: url, serverName: nil, userId: "viewer", accountId: acct, mode: .accounts)))
     #expect(paging.openFolderIDs == ["work"])
-    savedStore.apply(.savedListShown(serverUrl: nil, viewerId: nil))
-    savedStore.apply(.connectionChanged(phase: .disconnected))
+    saved.applyAll(
+      .savedListShown(serverUrl: nil, viewerId: nil), .connectionChanged(phase: .disconnected))
     #expect(paging.openFolderIDs.isEmpty)
   }
 }

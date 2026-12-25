@@ -61,7 +61,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// A fresh summary of `session_id` for the settings sheet.
-    ///
     /// # Errors
     /// The read errors, and [`ConfigurationError::ChangedElsewhere`] when the session's metadata changed while the read was in flight (the newer cached state is kept).
     pub async fn configuration_snapshot(
@@ -96,7 +95,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// What `session_id` may switch to, its host, and (when the runner reported no models) the host's model preview.
-    ///
     /// # Errors
     /// The snapshot, hosts and agents read errors; a `401` on the preview.
     pub async fn configuration_catalog(
@@ -191,7 +189,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Applies `edit` to `session_id`: model first, then effort, one `PATCH` each.
-    ///
     /// # Errors
     /// [`SessionError::Busy`] while another change for the session is in flight; the guards ([`SessionError::ReadOnly`], [`SessionError::Archived`], [`SessionError::Busy`], [`SessionError::StreamNotReady`], [`ConfigurationError::Unavailable`]); the validation errors; [`SessionError::DeliveryUncertain`] (see the [module docs](self)); the read and write errors.
     pub async fn apply_configuration(
@@ -340,7 +337,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Turns Smart Routing (the session's `cost_control_mode_override`) on or off with one `PATCH`.
-    ///
     /// # Errors
     /// [`SessionError::Busy`] while another change is in flight; the guards (see [`Self::apply_configuration`]) against the session's cached row, when there is one; [`SessionError::StreamNotReady`]; [`SessionError::ReadOnly`] for the server's `403` and [`SessionError::SessionNotFound`] for its `404`; [`SessionError::DeliveryUncertain`] when the acknowledgement does not show the mode; the write errors.
     pub async fn set_smart_routing(
@@ -368,7 +364,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Switches `session_id` in place to the built-in agent `target_id`, keeping the session and its history.
-    ///
     /// # Errors
     /// [`SessionError::Busy`], the guards, [`ConfigurationError::ChangedElsewhere`] when the selection moved, [`ConfigurationError::Unavailable`] for a target that cannot be switched to, and [`SessionError::DeliveryUncertain`] when the acknowledgement does not show the target.
     pub async fn switch_harness(
@@ -437,7 +432,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Switches `session_id`'s live approval mode to `value`, through the harness's own field.
-    ///
     /// # Errors
     /// [`SessionError::Busy`] while another change is in flight; [`SessionError::ReadOnly`] below owner level; [`SessionError::Archived`]; [`SessionError::StreamNotReady`]; [`ConfigurationError::Unavailable`] when the host is offline, the harness has no live switch, `value` is not switchable, or the harness landed on another mode (that mode is kept); [`SessionError::DeliveryUncertain`] when the acknowledgement shows no mode.
     pub async fn set_approval_mode(

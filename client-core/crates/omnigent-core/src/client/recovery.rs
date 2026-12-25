@@ -8,7 +8,6 @@ use crate::recovery::{CONTINUE_PROMPT, FailureRecovery};
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Recovers `session_id`'s failed turn as `recovery` says.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`]; [`SessionError::ReadOnly`] from the cached row or the server's `403`; [`SessionError::SessionNotFound`] for its `404`; [`SessionError::MessageDenied`] when a policy blocks the continuation; the write errors; and [`SessionError::DeliveryUncertain`] for an unreadable acknowledgement.
     pub async fn recover_turn(

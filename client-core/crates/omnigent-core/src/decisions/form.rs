@@ -15,9 +15,7 @@ pub const MAX_FORM_FIELDS: usize = 100;
 pub const MAX_FIELD_OPTIONS: usize = 1000;
 
 const SCHEMA_KEYS: &str = "type properties required title description $schema additionalProperties";
-const PROPERTY_KEYS: &str = "\
-    type title description enum enumNames oneOf const format default minimum maximum minLength \
-    maxLength minItems maxItems items uniqueItems";
+const PROPERTY_KEYS: &str = "type title description enum enumNames oneOf const format default minimum maximum minLength maxLength minItems maxItems items uniqueItems";
 const ITEMS_KEYS: [&str; 5] = ["type", "enum", "enumNames", "anyOf", "oneOf"];
 const CONST_OPTION_KEYS: [&str; 3] = ["const", "title", "description"];
 
@@ -26,10 +24,7 @@ fn has_key(keys: &str, name: &str) -> bool {
 }
 
 pub_structs! {
-    /// One choice a field offers.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct FormOption {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct FormOption => "One choice a field offers." {
         pub value: String => "The value posted when chosen.",
         pub label: String => "What to show; the value unless the schema named it.",
         pub detail: String => "Extra description (a question option's `description`).",
@@ -49,10 +44,7 @@ impl FormOption {
 }
 
 pub_enums! {
-    /// The native control a field needs, and the answer type it takes.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum FieldKind {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum FieldKind => "The native control a field needs, and the answer type it takes." {
         Text => "Free text: [`ElicitationValue::Text`].",
         Number => "Any finite number: [`ElicitationValue::Integer`] or [`ElicitationValue::Number`].",
         Integer => "A whole number: [`ElicitationValue::Integer`] only.",
@@ -63,10 +55,7 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// One field of a [`DecisionForm`].
-    #[derive(Debug, Clone, PartialEq)]
-    #[allow(clippy::struct_excessive_bools, reason = "independent answer rules a schema or question sets one by one")]
-    pub struct FormField {
+    #[derive(Debug, Clone, PartialEq)] #[allow(clippy::struct_excessive_bools, reason = "independent answer rules a schema or question sets one by one")] pub struct FormField => "One field of a [`DecisionForm`]." {
         pub key: String => "The `content` key the answer is posted under.",
         pub title: String => "What to show as the field's label.",
         pub detail: String => "Description or question header.",
@@ -226,55 +215,31 @@ impl FormField {
 }
 
 pub_enums! {
-    /// Why an answer set does not satisfy a form. The display text is user-facing.
-    #[derive(Debug, Clone, PartialEq, thiserror::Error)]
-    pub enum AnswerError {
+    #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum AnswerError => "Why an answer set does not satisfy a form. The display text is user-facing." {
         #[error("This response contains an unknown field.")] UnknownField { key: String => "The key as given." } => "A key the form does not have.",
         #[error("Answer {field}.")] Missing { field: String => "The field title." } => "A required field has no answer.",
-        #[error("{field} needs at least {min} characters.")] TooShort {
-            field: String => "The field title.",
-            min: usize => "The minimum.",
-        } => "Shorter than `minLength`.",
-        #[error("{field} allows at most {max} characters.")] TooLong {
-            field: String => "The field title.",
-            max: usize => "The maximum.",
-        } => "Longer than `maxLength`.",
+        #[error("{field} needs at least {min} characters.")] TooShort { field: String => "The field title.", min: usize => "The minimum.", } => "Shorter than `minLength`.",
+        #[error("{field} allows at most {max} characters.")] TooLong { field: String => "The field title.", max: usize => "The maximum.", } => "Longer than `maxLength`.",
         #[error("Choose an available answer for {field}.")] NotAnOption { field: String => "The field title." } => "A single choice outside the offered options.",
         #[error("Enter a valid number for {field}.")] NotANumber { field: String => "The field title." } => "Not a finite number.",
         #[error("Enter a valid whole number for {field}.")] NotAWholeNumber { field: String => "The field title." } => "A non-integer value for an integer field (including `2.0`: no coercion).",
-        #[error("{field} must be at least {min}.")] BelowMinimum {
-            field: String => "The field title.",
-            min: f64 => "The minimum.",
-        } => "Below `minimum`.",
-        #[error("{field} must be at most {max}.")] AboveMaximum {
-            field: String => "The field title.",
-            max: f64 => "The maximum.",
-        } => "Above `maximum`.",
+        #[error("{field} must be at least {min}.")] BelowMinimum { field: String => "The field title.", min: f64 => "The minimum.", } => "Below `minimum`.",
+        #[error("{field} must be at most {max}.")] AboveMaximum { field: String => "The field title.", max: f64 => "The maximum.", } => "Above `maximum`.",
         #[error("Choose an answer for {field}.")] TooFewChoices { field: String => "The field title." } => "Fewer choices than `minItems` (or none for a required field).",
-        #[error("Choose at most {max} answers for {field}.")] TooManyChoices {
-            field: String => "The field title.",
-            max: usize => "The maximum.",
-        } => "More choices than `maxItems`.",
+        #[error("Choose at most {max} answers for {field}.")] TooManyChoices { field: String => "The field title.", max: usize => "The maximum.", } => "More choices than `maxItems`.",
         #[error("Choose distinct, nonempty answers for {field}.")] DuplicateOrEmptyChoices { field: String => "The field title." } => "Repeated or blank choices.",
         #[error("Choose available answers for {field}.")] ChoicesNotOffered { field: String => "The field title." } => "Choices outside the offered options.",
         #[error("Enter a valid answer for {field}.")] WrongType { field: String => "The field title." } => "The answer has the wrong JSON type (for example the string `\"2\"` for a number).",
-        #[error("Enter {} for {field}.", format.expected())] WrongFormat {
-            field: String => "The field title.",
-            format: TextFormat => "The format it must match.",
-        } => "Text that is not in the field's `format`.",
+        #[error("Enter {} for {field}.", format.expected())] WrongFormat { field: String => "The field title.", format: TextFormat => "The format it must match.", } => "Text that is not in the field's `format`.",
     }
 }
 
 pub_structs! {
-    /// The first problem with an answer set, and the field it is about.
-    #[derive(Debug, Clone, PartialEq)]
-    pub struct FormProblem {
+    #[derive(Debug, Clone, PartialEq)] pub struct FormProblem => "The first problem with an answer set, and the field it is about." {
         pub field_key: Option<String> => "The key of the field the problem is about; `None` when it concerns no form field (an unknown key).",
         pub error: AnswerError => "What is wrong.",
     }
-    /// A native form: fields in display order.
-    #[derive(Debug, Clone, PartialEq)]
-    pub struct DecisionForm {
+    #[derive(Debug, Clone, PartialEq)] pub struct DecisionForm => "A native form: fields in display order." {
         pub fields: Vec<FormField> => "The fields. Keys are unique.",
     }
 }
@@ -404,36 +369,19 @@ impl DecisionForm {
 }
 
 pub_enums! {
-    /// Why a schema or question payload cannot become a native form.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum FormError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum FormError => "Why a schema or question payload cannot become a native form." {
         #[error("the schema is not a flat object schema")] NotAnObjectSchema => "Not an object schema with a `properties` object.",
         #[error("the form has no fields")] NoFields => "No properties or questions.",
         #[error("the form has {count} fields, over the {MAX_FORM_FIELDS}-field limit")] TooManyFields { count: usize => "Fields offered." } => "More than [`MAX_FORM_FIELDS`].",
         #[error("the schema uses the unsupported keyword {keyword:?}")] UnsupportedSchemaKeyword { keyword: String => "The keyword." } => "A top-level schema keyword the form cannot honour (for example `oneOf`).",
         #[error("the schema keyword {keyword:?} is malformed")] MalformedSchemaKeyword { keyword: String => "The keyword." } => "A top-level keyword with the wrong JSON type.",
         #[error("the schema requires the undefined field {field:?}")] RequiredFieldMissing { field: String => "The field key." } => "`required` names a field that does not exist.",
-        #[error("field {field:?} uses the unsupported keyword {keyword:?}")] UnsupportedKeyword {
-            field: String => "The field key.",
-            keyword: String => "The keyword.",
-        } => "A property keyword the form cannot honour (for example `pattern`).",
-        #[error("field {field:?} has a malformed {keyword:?} constraint")] MalformedConstraint {
-            field: String => "The field key.",
-            keyword: String => "The keyword.",
-        } => "A constraint with a bad value, or a minimum above its maximum.",
-        #[error("field {field:?} uses {keyword:?}, which does not apply to its type")] ConstraintNotApplicable {
-            field: String => "The field key.",
-            keyword: String => "The keyword.",
-        } => "A constraint that does not apply to the field's type.",
-        #[error("field {field:?} has the unsupported type {type_name:?}")] UnsupportedType {
-            field: String => "The field key.",
-            type_name: String => "The type as sent.",
-        } => "A type the native form has no control for (for example a nested object).",
+        #[error("field {field:?} uses the unsupported keyword {keyword:?}")] UnsupportedKeyword { field: String => "The field key.", keyword: String => "The keyword.", } => "A property keyword the form cannot honour (for example `pattern`).",
+        #[error("field {field:?} has a malformed {keyword:?} constraint")] MalformedConstraint { field: String => "The field key.", keyword: String => "The keyword.", } => "A constraint with a bad value, or a minimum above its maximum.",
+        #[error("field {field:?} uses {keyword:?}, which does not apply to its type")] ConstraintNotApplicable { field: String => "The field key.", keyword: String => "The keyword.", } => "A constraint that does not apply to the field's type.",
+        #[error("field {field:?} has the unsupported type {type_name:?}")] UnsupportedType { field: String => "The field key.", type_name: String => "The type as sent.", } => "A type the native form has no control for (for example a nested object).",
         #[error("field {field:?} has malformed options")] MalformedOptions { field: String => "The field key or question text." } => "Empty, oversized, non-string or duplicate options.",
-        #[error("field {field:?} needs the format {format:?}, which the app cannot check")] UnsupportedFormat {
-            field: String => "The field key.",
-            format: String => "The format as sent.",
-        } => "A `format` other than `email`, `uri`, `date` and `date-time`.",
+        #[error("field {field:?} needs the format {format:?}, which the app cannot check")] UnsupportedFormat { field: String => "The field key.", format: String => "The format as sent.", } => "A `format` other than `email`, `uri`, `date` and `date-time`.",
         #[error("question {index} is malformed")] MalformedQuestion { index: usize => "Zero-based question index." } => "A question without text, or that is not an object.",
     }
 }

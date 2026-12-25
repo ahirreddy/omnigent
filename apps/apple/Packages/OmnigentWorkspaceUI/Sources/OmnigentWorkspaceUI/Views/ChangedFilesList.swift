@@ -6,7 +6,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// The session's changed files with their status and line counts. Selecting one opens its diff.
 public struct ChangedFilesList: WorkspaceScreen {
   fileprivate let model: ChangesModel
@@ -14,17 +13,12 @@ public struct ChangedFilesList: WorkspaceScreen {
   fileprivate let actions: WorkspaceActions
   fileprivate let sandbox: WorkspaceListSandbox
   fileprivate let onOpen: (ChangedFile) -> Void
-
   /// Creates a changed-files list screen.
-  public init(
-    model: ChangesModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
-    sandbox: WorkspaceListSandbox = .available, onOpen: @escaping (ChangedFile) -> Void
-  ) {
+  public init(model: ChangesModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
+    sandbox: WorkspaceListSandbox = .available, onOpen: @escaping (ChangedFile) -> Void) {
     (self.model, self.source, self.actions, self.sandbox, self.onOpen) = (
-      model, source, actions, sandbox, onOpen
-    )
+      model, source, actions, sandbox, onOpen)
   }
-
   /// Creates the native changed-files list.
   public func makeView() -> NativeView { makeBoundView(ChangedFilesPane(frame: .zero)) }
   /// Updates an existing changed-files list in place.
@@ -32,7 +26,6 @@ public struct ChangedFilesList: WorkspaceScreen {
     updateBoundView(view, as: ChangedFilesPane.self, context: context) { $0.show(self) }
   }
 }
-
 private final class ChangedFilesPane: WorkspaceSurface {
   private let picker = WorkspaceComparisonPicker(frame: .zero)
   private let fallback = WorkspaceNotice(frame: .zero)
@@ -49,29 +42,22 @@ private final class ChangedFilesPane: WorkspaceSurface {
   private var hasMore = false
   private weak var listed: ChangesModel?
   private var selection: String?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     identify("workspace.changes")
   }
-
   override func attached(_ visible: Bool) {
     self.visible = visible
-    if visible {
-      refresh()
-    } else {
+    if visible { refresh() } else {
       load.cancel()
       listed = nil
     }
   }
-
   func show(_ settings: ChangedFilesList) {
     let model = settings.model
     if visible {
       load.update(settings.sandbox, model: model) { resumed in
-        if resumed || model.state.failure?.kind == .runnerOffline {
-          await model.reload()
-        } else if case .idle = model.state {
+        if resumed || model.state.failure?.kind == .runnerOffline || model.state == .idle {
           await model.reload()
         }
       }
@@ -97,8 +83,7 @@ private final class ChangedFilesPane: WorkspaceSurface {
           show(list, settings: settings)
           return
         }
-        status.show(
-          "No Changes", symbol: "checkmark.circle",
+        status.show("No Changes", symbol: "checkmark.circle",
           detail: "Files the agent creates, edits or deletes appear here.")
       }
     }
@@ -108,7 +93,6 @@ private final class ChangedFilesPane: WorkspaceSurface {
       child.removeFromSuperview()
     }
   }
-
   private func show(_ list: ChangesList, settings: ChangedFilesList) {
     let model = settings.model
     let changed = listed === model && selection != model.selection
@@ -118,21 +102,17 @@ private final class ChangedFilesPane: WorkspaceSurface {
     summary.show(list.totals, context: context)
     display(summaryDivider, when: true)
     if list.hasMore {
-      more.show(
-        model.snapshot == nil
-          ? "The server listed the first \(list.files.count)."
+      more.show(model.snapshot == nil ? "The server listed the first \(list.files.count)."
           : "Some file names could not be displayed.", symbol: "ellipsis")
     }
     display(more, when: list.hasMore)
     display(table, when: true)
-    table.update(
-      files: list.files, selection: selection, select: { model.selection = $0 },
+    table.update(files: list.files, selection: selection, select: { model.selection = $0 },
       move: model.moveSelection(by:), source: settings.source, actions: settings.actions)
     if visible, changed, let file = list.files.first(where: { $0.path == selection }) {
       settings.onOpen(file)
     }
   }
-
   override func placeContents() {
     let width = bounds.width
     var top: CGFloat = 0
@@ -156,7 +136,6 @@ private final class ChangedFilesPane: WorkspaceSurface {
     if hasMore { place(more, foot) }
   }
 }
-
 final class ChangedFilesTable: NativeLayoutView {
   let list = NativeListView<Int, Int>(style: .plain, scrolls: true)
   private var files: [ChangedFile] = []
@@ -169,14 +148,13 @@ final class ChangedFilesTable: NativeLayoutView {
   private var actions = WorkspaceActions.none
   private var minimumHeight: CGFloat = 44
   private var rowHeights: (base: CGFloat, nested: CGFloat) = (26, 34)
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(list)
-    list.selectionMode = .single(allowsEmpty: true)
-    (list.allowsInnerControlFocus, list.preserveScrollAnchor) = (true, true)
-    list.showsSeparators = platformValue(mac: false, touch: true)
-    list.activationPolicy = platformValue(mac: .none, touch: .singleClick)
+    (list.selectionMode, list.allowsInnerControlFocus, list.preserveScrollAnchor) = (
+      .single(allowsEmpty: true), true, true)
+    (list.showsSeparators, list.activationPolicy) = (
+      platformValue(mac: false, touch: true), platformValue(mac: .none, touch: .singleClick))
     list.disableTouchEstimates(sectionHeaderHeight: 0)
     list.reuseID = { _ in "changed-file" }
     list.tableView.configureAccessibility(
@@ -226,7 +204,6 @@ final class ChangedFilesTable: NativeLayoutView {
       return true
     }
   }
-
   private func activateTouchRow(_ row: Int) -> Bool {
     guard files.indices.contains(row) else { return false }
     list.requestFocus()
@@ -234,26 +211,21 @@ final class ChangedFilesTable: NativeLayoutView {
     select?(files[row].path)
     return true
   }
-
   func update(
     files nextFiles: [ChangedFile], selection: String?, select: @escaping (String?) -> Void,
     move: @escaping (Int) -> Void, source: any WorkspaceDataSource, actions: WorkspaceActions,
-    minimumHeight: CGFloat = 44
-  ) {
+    minimumHeight: CGFloat = 44) {
     updating = true
     defer { updating = false }
     let old = files
-    let moved = !hasUpdated || currentSelection != selection
-    let changed = old != nextFiles
+    let (moved, changed) = (!hasUpdated || currentSelection != selection, old != nextFiles)
     (hasUpdated, currentSelection, self.select, self.move, self.source, self.actions) = (
-      true, selection, select, move, source, actions
-    )
+      true, selection, select, move, source, actions)
     if self.minimumHeight != minimumHeight {
       self.minimumHeight = minimumHeight
       rowHeights = changedFileRowHeights(minimum: minimumHeight)
     }
-    let heightsChanged =
-      changed && old.count == nextFiles.count
+    let heightsChanged = changed && old.count == nextFiles.count
       && !zip(old, nextFiles).allSatisfy {
         $0.path == $1.path || $0.path.contains("/") == $1.path.contains("/")
       }
@@ -265,7 +237,6 @@ final class ChangedFilesTable: NativeLayoutView {
       selection.flatMap { path in files.firstIndex { $0.path == path } }, moved: moved)
   }
 }
-
 final class ChangeSummary: WorkspaceMeasuredSurface {
   private let title = WorkspaceLabel(style: .small, secondary: true, lines: 1)
   private let badges = ["plus.square", "pencil.line", "minus.square"].map {
@@ -273,24 +244,21 @@ final class ChangeSummary: WorkspaceMeasuredSurface {
   }
   private let added = WorkspaceLabel(style: .caption, lines: 1)
   private let removed = WorkspaceLabel(style: .caption, lines: 1)
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     (added.textColor, removed.textColor) = (.systemGreen, .systemRed)
     addSubviews([title, added, removed])
-    title.font = platformValue(
-      mac: .systemFont(ofSize: 12, weight: .semibold),
+    title.font = platformValue(mac: .systemFont(ofSize: 12, weight: .semibold),
       touch: .preferredFont(forTextStyle: .subheadline))
     let countFont = platformValue(
       mac: NativeFont.monospaced(size: 11), touch: WorkspaceTextStyle.caption.font)
     (added.font, removed.font) = (countFont, countFont)
   }
-
   func show(_ totals: ChangeTotals, context: NativeViewContext) {
     use(context)
     title.value = "\(totals.files) changed"
-    let counts = [totals.created, totals.modified, totals.deleted]
-    let names = ["created", "modified", "deleted"]
+    let (counts, names) = (
+      [totals.created, totals.modified, totals.deleted], ["created", "modified", "deleted"])
     for (index, (icon, label)) in badges.enumerated() {
       let value = counts[index]
       label.value = value == 0 ? "" : String(value)
@@ -300,9 +268,7 @@ final class ChangeSummary: WorkspaceMeasuredSurface {
     }
     (added.value, removed.value) = ("+\(totals.linesAdded)", "-\(totals.linesRemoved)")
   }
-
   func height(for width: CGFloat) -> CGFloat { measure(width, place: false).height }
-
   override func measure(_ width: CGFloat, place: Bool) -> CGSize {
     let height = max(16, ceil(title.intrinsicContentSize.height))
     let end = width - 10
@@ -335,7 +301,6 @@ final class ChangeSummary: WorkspaceMeasuredSurface {
     return CGSize(width: width, height: top + height + 6)
   }
 }
-
 final class ChangedFileRowView: WorkspaceInteractiveRow {
   private let badge = WorkspaceLabel(lines: 1)
   private let name = WorkspaceLabel(lines: 1)
@@ -346,7 +311,6 @@ final class ChangedFileRowView: WorkspaceInteractiveRow {
   private var download: ((String) -> Void)?
   var pathMenu: ((ChangedFile) -> PathMenu?)?
   var press: (() -> Bool)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     badge.align(.center)
@@ -354,9 +318,9 @@ final class ChangedFileRowView: WorkspaceInteractiveRow {
     badge.font = .caption2Scaled(.monospaced(size: 10, weight: .bold))
     name.font = platformValue(
       mac: .systemFont(ofSize: 12), touch: .preferredFont(forTextStyle: .caption1))
-    folder.font = .caption2Scaled(.systemFont(ofSize: 10))
-    folder.lineBreakMode = .byTruncatingHead
-    counts.font = .caption2Scaled(.monospaced(size: 11))
+    (folder.font, folder.lineBreakMode, counts.font) = (
+      .caption2Scaled(.systemFont(ofSize: 10)), .byTruncatingHead,
+      .caption2Scaled(.monospaced(size: 11)))
     onAppearanceChange { [weak self] in self?.updateBadge() }
     setMobileAccessibilityActions { [weak self] in
       guard let self, let file else { return [] }
@@ -369,7 +333,6 @@ final class ChangedFileRowView: WorkspaceInteractiveRow {
     }
     configureAccessibility(role: .group, isElement: true)
   }
-
   func show(_ file: ChangedFile, download: ((String) -> Void)?, isSelected: Bool) {
     self.download = download
     let hidesDownload = file.status == .deleted || download == nil
@@ -384,14 +347,12 @@ final class ChangedFileRowView: WorkspaceInteractiveRow {
     badge.value = file.status.badge
     updateBadge()
     var attrs: [NSAttributedString.Key: Any] = [
-      .font: name.font ?? NativeFont.systemFont(ofSize: 12)
-    ]
+      .font: name.font ?? NativeFont.systemFont(ofSize: 12)]
     if file.status == .deleted { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
     name.attributedText = NSAttributedString(string: title, attributes: attrs)
     folder.value = WorkspacePaths.directory(of: file.path)
     folder.isHidden = folder.value.isEmpty
-    let changes = diffCountsText(
-      added: file.linesAdded, removed: file.linesRemoved,
+    let changes = diffCountsText(added: file.linesAdded, removed: file.linesRemoved,
       font: counts.font ?? .monospaced(size: 11))
     counts.attributedText = changes
     configureAccessibility(
@@ -402,16 +363,13 @@ final class ChangedFileRowView: WorkspaceInteractiveRow {
     downloadButton.setToolTip(downloadTitle)
     requestLayout()
   }
-
   override func performAccessibilityActivate() -> Bool { press?() ?? false }
-
   private func updateBadge() {
     guard let file else { return }
     let color = WorkspaceTheme.statusColor(file.status)
     badge.textColor = color
     badge.setSurface(background: color.withAlphaComponent(0.14), cornerRadius: 4)
   }
-
   override func arrange(in rect: CGRect) {
     let start: CGFloat = 8
     let badgeSide = max(16, ceil(badge.font?.lineHeight ?? 13) + 3)

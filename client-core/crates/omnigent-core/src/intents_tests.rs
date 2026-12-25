@@ -1,20 +1,15 @@
+use super::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Wake, Waker};
-
-use super::*;
-
 const SCOPE: &str = "https://omni.example|user_a";
-
 #[derive(Default)]
 struct Wakes(AtomicUsize);
-
 impl Wake for Wakes {
     fn wake(self: Arc<Self>) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
-
 fn waker() -> (Arc<Wakes>, Waker) {
     let wakes = Arc::new(Wakes::default());
     (Arc::clone(&wakes), Waker::from(wakes))
@@ -107,14 +102,12 @@ fn unclear_holds_reindex_timers_and_disagreement_control_lane() {
     };
     assert_eq!(l.timer_elapsed(unc), Some((SCOPE.into(), "a".into())));
     assert_eq!(l.turn(SCOPE, "a", q, &w), Turn::Left(Departure::GaveUp));
-
     let ren = go(&mut l, title("New"));
     assert!(l.confirm(SCOPE, "a", ren, &agreed(&title("New"))));
     l.settle(SCOPE, &row("a"));
     assert_eq!(l.project(SCOPE, &row("a")).unwrap().title, "New");
     l.settle(SCOPE, &agreed(&title("New")));
     assert_eq!(l.state(SCOPE, "a", ren), None);
-
     let mute = SessionPatch::Muted(true);
     let mid = go(&mut l, mute.clone());
     assert!(l.confirm(SCOPE, "a", mid, &agreed(&mute)));
@@ -126,7 +119,6 @@ fn unclear_holds_reindex_timers_and_disagreement_control_lane() {
     };
     assert_eq!(l.timer_elapsed(re), Some((SCOPE.into(), "a".into())));
     assert!(l.is_empty());
-
     let older = go(&mut l, title("One"));
     assert!(l.confirm(SCOPE, "a", older, &agreed(&title("One"))));
     let (second, behind) = (

@@ -7,7 +7,6 @@ use crate::slash::{SkillCatalog, SlashOptions};
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The skills `session_id`'s host offers it, for the composer's `/` menu.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; the read errors (409 while the session's host is not ready, 503 while it is offline); [`SessionError::MalformedResponse`].
     pub async fn session_skills(&self, session_id: &str) -> Result<SkillCatalog, SessionError> {
@@ -21,7 +20,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The skills `harness` would see in `path` on `host_id` (`GET /v1/skills?host_id=`), for the new-session composer before a session exists.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; the read errors (503 while the host is offline); [`SessionError::MalformedResponse`].
     pub async fn host_skills(
@@ -45,7 +43,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Which server-backed commands the composer may offer (`GET /v1/info`).
-    ///
     /// # Errors
     /// The read errors and [`SessionError::MalformedResponse`].
     pub async fn slash_options(&self) -> Result<SlashOptions, SessionError> {
@@ -58,7 +55,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Runs `/clear` (`clear` event).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::ReadOnly`] when the cached row is below edit permission or the server answers `403`; [`SessionError::SessionNotFound`] for its `404`; the write errors.
     pub async fn clear_context(&self, session_id: &str) -> Result<Option<String>, SessionError> {

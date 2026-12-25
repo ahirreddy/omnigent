@@ -2,16 +2,13 @@
 //! (`fixtures/decisions/Claude--*.json`).
 
 #![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use std::collections::BTreeMap;
-
-use serde_json::{Value, json};
-
 use super::tests::{card, no_opt, ok_fix, ok_fix_form, ok_post, vals, values};
 use super::*;
 use crate::client::test_support::{fixture_json, json_str};
 use DecisionKind as Kind;
 use DecisionResponse as Resp;
-
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 fn c_fix(name: &str, resp: &Resp) -> Decision {
     ok_fix(&format!("Claude--{name}"), resp)
 }
@@ -40,7 +37,6 @@ fn ask_user_question_and_permission_fixtures() {
         c_fix("AskUserQuestion--NoUsableQuestion", &Resp::Approve).kind,
         Kind::Approval
     );
-
     let f = fixture_json("decisions/Claude--AskUserQuestion--PreviewWithNotes.json");
     let (item, ans) = (card(&f["elicitation"], "conv_a"), &f["answer"]);
     let q = &item.form().unwrap().fields[0];
@@ -65,7 +61,6 @@ fn ask_user_question_and_permission_fixtures() {
             "Pin it.",
         ),
     );
-
     let perm = |sub: &str, r: &Resp| c_fix(&format!("PermissionRequest--{sub}"), r);
     let bash = perm("Bash--AlwaysAllowSuggestion", &Resp::ApproveSuggestions);
     assert_eq!(

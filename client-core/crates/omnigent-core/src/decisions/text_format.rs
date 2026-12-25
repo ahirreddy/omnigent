@@ -3,10 +3,7 @@
 use crate::macros::{enum_table, pub_enums};
 
 pub_enums! {
-    /// A format a text answer must match.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum TextFormat {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TextFormat => "A format a text answer must match." {
         Email => "`email`: an address such as `name@example.com`.",
         Uri => "`uri`: an absolute URI such as `https://example.com/path`.",
         Date => "`date`: an RFC 3339 full date, `YYYY-MM-DD`.",
@@ -204,7 +201,6 @@ mod tests {
     #[test]
     fn formats_parse_and_validate_inputs() {
         use TextFormat as F;
-
         for f in [F::Email, F::Uri, F::Date, F::DateTime] {
             assert_eq!(
                 (F::parse(f.as_str()), f.to_string().as_str()),
@@ -215,7 +211,6 @@ mod tests {
         for bad in ["time", "uuid", "hostname", "ipv4", "Email", ""] {
             assert_eq!(F::parse(bad), None, "{bad}");
         }
-
         let check = |f: F, ok: &str, bad: &str, extra_bad: &[&str]| {
             for v in ok.split(' ') {
                 assert!(f.matches(v), "{v}");

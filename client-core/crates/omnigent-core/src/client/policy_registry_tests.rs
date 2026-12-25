@@ -1,22 +1,17 @@
 //! The policy registry, adding a default policy from it, and member invites.
 
-use std::collections::BTreeMap;
-
-use serde_json::Value;
-
 use super::super::SessionError as E;
 use super::super::test_support::{RouteTransport, connected, core_ok, json_str, run};
 use super::{PolicyRegistryEntry, coerce_policy_params, invite_from, suggested_policy_name};
-
+use serde_json::Value;
+use std::collections::BTreeMap;
 const REGISTRY: &str = r#"{"object":"list","data":[{"handler":"p.loop","kind":"factory","name":"Detect Loop","description":"Stops loops","params_schema":{"type":"object","required":["window"],"properties":{"window":{"type":"integer","default":10},"strict":{"type":"boolean","default":true},"mode":{"type":"string","enum":["ask","deny"]},"pii":{"type":"array","items":{"type":"string","enum":["ssn","email"]},"default":["ssn"]},"repos":{"type":"array","items":{"type":"string"}},"points":{"type":"object"},"ratio":{"type":"number"},"note":{"type":"string","default":"hi"}}}},{"handler":"p.os","kind":"callable","name":"Ask On OS Tools","description":"","params_schema":null}]}"#;
-
 fn vals(spec: &str) -> BTreeMap<String, String> {
     spec.split('|')
         .map(|p| p.split_once('=').unwrap())
         .map(|(k, v)| (k.into(), v.into()))
         .collect()
 }
-
 fn registry() -> Vec<PolicyRegistryEntry> {
     run(core_ok("/v1/policy-registry", REGISTRY).policy_registry()).unwrap()
 }
@@ -37,7 +32,6 @@ fn registry_parses_param_kinds_defaults_and_coerces_values() {
     let p = |k: &str| f.params.iter().find(|p| p.key == k).unwrap();
     assert!(p("window").required && p("window").default_value == "10");
     assert!(p("mode").options == ["ask", "deny"] && suggested_policy_name(f) == "detect_loop");
-
     let spec =
         r#"window= 20 |strict=false|mode=deny|pii=ssn, email,|points={"web": 2}|ratio=0.5|note="#;
     let coerced = coerce_policy_params(&f.params, &vals(spec)).unwrap();
@@ -66,7 +60,6 @@ fn add_default_policy_and_member_invites() {
     add(1, "os", "5").unwrap();
     let bad = add(0, "x", "a");
     assert!(matches!(bad, Err(E::Rejected { status: 400, .. })));
-
     let invite = run(c.invite_member(true)).unwrap();
     let base = c.connected_server().unwrap().base_url;
     let want_url = format!("{}/register?invite=a%2Bb", base.trim_end_matches('/'));

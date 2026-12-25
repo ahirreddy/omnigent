@@ -2,14 +2,6 @@
 //! HTTP resolution mapping tests.
 
 #![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use std::collections::BTreeMap;
-use std::fmt::Debug;
-
-use omnigent_protocol::{
-    ElicitationAction, ElicitationRequest, ElicitationValue, FromWire, ServerStreamEvent,
-};
-use serde_json::{Value, json};
-
 use super::form::{MAX_FIELD_OPTIONS, MAX_FORM_FIELDS};
 use super::*;
 use crate::auth::SecretString;
@@ -17,10 +9,16 @@ use crate::auth::endpoint::ServerEndpoint;
 use crate::auth::testing::WORKSPACE_DOMAIN;
 use crate::client::test_support::{fixture_json, fixture_lines, header, json_str};
 use crate::http::{HttpResponse, TransportError};
+use crate::testing::{asserts, eqs, for_cases};
 use DecisionKind as Kind;
 use DecisionResponse as Resp;
 use FieldKind as FK;
-
+use omnigent_protocol::{
+    ElicitationAction, ElicitationRequest, ElicitationValue, FromWire, ServerStreamEvent,
+};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fmt::Debug;
 pub(super) fn req(value: Value) -> ElicitationRequest {
     ElicitationRequest::from_value(value).unwrap()
 }
@@ -46,8 +44,10 @@ pub(super) fn form_resp(answer: &Value) -> Resp {
     Resp::Form(values(answer["content"].clone()))
 }
 pub(super) fn ok_post(d: &Decision, r: &Resp, want: &Value) {
-    let body = serde_json::to_value(d.result_for(r).unwrap()).unwrap();
-    assert_eq!(body, *want);
+    assert_eq!(
+        serde_json::to_value(d.result_for(r).unwrap()).unwrap(),
+        *want
+    );
 }
 pub(super) fn ok_form(d: &Decision, ans: &Value) {
     ok_post(d, &form_resp(ans), ans);
@@ -76,7 +76,6 @@ pub(super) fn chk(actual: &impl Debug, wants: &str) {
 pub(super) fn kinds(d: &Decision) -> Vec<FK> {
     d.form().unwrap().fields.iter().map(|f| f.kind).collect()
 }
-
 fn dec(name: &str) -> Decision {
     card(&fixture_json(&format!("decisions/{name}.json")), "session")
 }
@@ -88,28 +87,14 @@ fn ev(v: Value) -> ServerStreamEvent {
 fn typed_schema_defaults_and_array_choices() {
     let typed = dec("DecisionForm--TypedSchemaHasNativeFieldsAndValidatesWithoutCoercion");
     let form = typed.form().unwrap();
-    assert_eq!(kinds(&typed), [FK::Integer, FK::Text, FK::Boolean]);
-    assert_eq!(
-        form.validate(&vals(r#"{"name":"Omni","count":2,"ready":false}"#)),
-        Ok(())
-    );
-    for (want, raw) in [
-        ("TooShort", r#"{"name":"O","count":2,"ready":false}"#),
-        (
-            "NotAWholeNumber",
-            r#"{"name":"Omni","count":2.5,"ready":false}"#,
-        ),
-        ("WrongType", r#"{"name":"Omni","count":"2","ready":false}"#),
-        (
-            "UnknownField",
-            r#"{"name":"Omni","count":2,"ready":false,"extra":true}"#,
-        ),
-    ] {
-        chk(&form.validate(&vals(raw)).unwrap_err(), want);
-    }
-    let af = dec("DecisionForm--ArrayChoicesValidateCountAndMembership");
-    let af = af.form().unwrap();
-    assert_eq!(af.validate(&vals(r#"{"tags":["One","Two"]}"#)), Ok(()));
+    for_cases! { (want, raw) in {
+        ("TooShort", r#"{"name":"O","count":2,"ready":false}"#);
+        ("NotAWholeNumber", r#"{"name":"Omni","count":2.5,"ready":false}"#);
+        ("WrongType", r#"{"name":"Omni","count":"2","ready":false}"#);
+        ("UnknownField", r#"{"name":"Omni","count":2,"ready":false,"extra":true}"#);
+    } { chk(&form.validate(&vals(raw)).unwrap_err(), want); }}
+    let af_d = dec("DecisionForm--ArrayChoicesValidateCountAndMembership");
+    let af = af_d.form().unwrap();
     for tags in [r#""Other""#, r#""One","One""#, ""] {
         assert!(
             af.validate(&vals(&format!(r#"{{"tags":[{tags}]}}"#)))
@@ -118,48 +103,38 @@ fn typed_schema_defaults_and_array_choices() {
     }
     let def_of = |raw: &str| {
         let s = json!({"type": "object", "properties": {"f": json_str(raw)}, "required": ["f"]});
-        let f = DecisionForm::from_schema(s.as_object().unwrap()).unwrap();
-        f.fields[0].default_value.clone()
+        DecisionForm::from_schema(s.as_object().unwrap())
+            .unwrap()
+            .fields[0]
+            .default_value
+            .clone()
     };
-    assert_eq!(
-        def_of(r#"{"type":"integer","minimum":1,"default":3.0}"#),
-        Some(ElicitationValue::Integer(3))
-    );
-    assert_eq!(
-        def_of(r#"{"type":"string","enum":["a"],"default":"z"}"#),
-        None
-    );
     let s = json_str(r#"{"properties":{"f":{"enum":["a","b"],"enumNames":["Alpha",7]}}}"#);
     let f = DecisionForm::from_schema(s.as_object().unwrap()).unwrap();
-    assert_eq!(
-        (
-            f.fields[0].options[0].label.as_str(),
-            f.fields[0].options[1].label.as_str()
-        ),
-        ("Alpha", "b")
-    );
     let fix = fixture_json("decisions/DecisionForm--DecisionValuesEncodeAsFlatMCPScalars.json");
-    assert_eq!(serde_json::to_value(values(fix.clone())).unwrap(), fix);
     let mut num = FormField::new("k", "Title", FK::Number);
     (num.minimum, num.maximum) = (Some(0.0), Some(10.0));
     chk(
         &num.validate(Some(&ElicitationValue::Number(f64::NAN))),
         "NotANumber|Title",
     );
+    eqs! {
+        kinds(&typed) => [FK::Integer, FK::Text, FK::Boolean];
+        form.validate(&vals(r#"{"name":"Omni","count":2,"ready":false}"#)) => Ok(());
+        af.validate(&vals(r#"{"tags":["One","Two"]}"#)) => Ok(());
+        def_of(r#"{"type":"integer","minimum":1,"default":3.0}"#) => Some(ElicitationValue::Integer(3));
+        def_of(r#"{"type":"string","enum":["a"],"default":"z"}"#) => None;
+        (f.fields[0].options[0].label.as_str(), f.fields[0].options[1].label.as_str()) => ("Alpha", "b");
+        serde_json::to_value(values(fix.clone())).unwrap() => fix;
+    }
 }
 
 #[test]
 fn unsupported_schemas_and_question_limits_fail_closed() {
     let nested = dec("DecisionForm--UnsupportedNestedSchemaNeverBecomesApproval");
     chk(&nested.unsupported_reason(), "Schema(UnsupportedKeyword");
-    assert!(nested.result_for(&Resp::Approve).is_err());
     let pat = dec("DecisionForm--UnsupportedPatternNeverSilentlyDisappears");
-    assert!(
-        pat.unsupported_reason()
-            .unwrap()
-            .to_string()
-            .contains("\"pattern\"")
-    );
+    asserts! { nested.result_for(&Resp::Approve).is_err(); pat.unsupported_reason().unwrap().to_string().contains("\"pattern\""); }
     for path in [
         "decisions/DecisionForm--SchemaWithoutPropertiesAndMissingURLNeverBecomeApproval.jsonl",
         "decisions/DecisionForm--MalformedConstraintsFailClosed.jsonl",
@@ -180,10 +155,6 @@ fn unsupported_schemas_and_question_limits_fail_closed() {
         &pstr(r#"{"requestedSchema":"bad"}"#).kind,
         "NonObjectSchema",
     );
-    assert_eq!(
-        pstr(r#"{"requestedSchema":{"type":"object","title":"Ok?"}}"#).kind,
-        Kind::Approval
-    );
     let check = |s: &Value, w: &str| {
         chk(
             &DecisionForm::from_schema(s.as_object().unwrap()).unwrap_err(),
@@ -193,40 +164,40 @@ fn unsupported_schemas_and_question_limits_fail_closed() {
     let many: Map<String, Value> = (0..=MAX_FORM_FIELDS)
         .map(|i| (format!("f{i}"), json!({"type": "string"})))
         .collect();
-    check(&json!({"properties": many}), "TooManyFields");
     let opts: Vec<String> = (0..=MAX_FIELD_OPTIONS).map(|i| format!("o{i}")).collect();
-    let too_o = json!({"type": "object", "properties": {"f": {"enum": opts}}});
-    check(&too_o, "MalformedOptions");
-    let bad_p = json!({"type": "object", "properties": {"f": {"type": "string", "minimum": 1}}});
-    check(&bad_p, "ConstraintNotApplicable|minimum");
+    check(&json!({"properties": many}), "TooManyFields");
+    check(
+        &json!({"type": "object", "properties": {"f": {"enum": opts}}}),
+        "MalformedOptions",
+    );
+    check(
+        &json!({"type": "object", "properties": {"f": {"type": "string", "minimum": 1}}}),
+        "ConstraintNotApplicable|minimum",
+    );
     let ask = dec("DecisionForm--AskUserQuestionPreservesIDsAndSupportsCustomAndMultiAnswers");
     let form = ask.form().unwrap();
-    let ok = vals(r#"{"scope":"Custom","What next?":["Tests","Accessibility"]}"#);
-    assert_eq!(form.validate(&ok), Ok(()));
     chk(&form.validate(&vals(r#"{"scope":"Native"}"#)), "Missing");
     let prev = dec("DecisionForm--QuestionPreviewFallbackProducesForm");
-    assert_eq!(prev.form().unwrap().fields[0].key, "Continue?");
     let bad = dec("DecisionForm--MalformedQuestionCannotBecomeApproval");
-    assert_eq!(bad.form().unwrap().fields[0].kind, FK::Text);
     no_opt(&bad, &Resp::Approve);
     let q = json_str(
         r#"{"questions":[{"id":"0","question":"Name","options":[],"isOther":true,"textInput":{"default":"Draft"}}]}"#,
     );
     let ed = DecisionForm::from_questions(&q).unwrap().fields.remove(0);
-    assert_eq!(ed.kind, FK::Text);
     chk(&ed.default_value, "Some(Text(\"Draft\"))");
+    eqs! {
+        pstr(r#"{"requestedSchema":{"type":"object","title":"Ok?"}}"#).kind => Kind::Approval;
+        form.validate(&vals(r#"{"scope":"Custom","What next?":["Tests","Accessibility"]}"#)) => Ok(());
+        (prev.form().unwrap().fields[0].key.as_str(), bad.form().unwrap().fields[0].kind, ed.kind) => ("Continue?", FK::Text, FK::Text);
+    }
 }
 
 #[test]
 fn external_handoff_permissions_and_feedback() {
-    let ext_p = "decisions/DecisionForm--ExternalRequestOnlyExposesSafeExplicitHandoff.jsonl";
-    let lines = fixture_lines(ext_p);
-    let safe = card(&lines[0], "session");
-    assert_eq!(safe.external_url(), Some("https://example.invalid/confirm"));
-    assert_eq!(
-        safe.result_for(&Resp::Approve).map(|r| r.action),
-        Ok(ElicitationAction::Accept)
+    let lines = fixture_lines(
+        "decisions/DecisionForm--ExternalRequestOnlyExposesSafeExplicitHandoff.jsonl",
     );
+    let safe = card(&lines[0], "session");
     no_opt(&safe, &Resp::Answer("done".into()));
     chk(
         &card(&lines[1], "session").unsupported_reason(),
@@ -238,125 +209,129 @@ fn external_handoff_permissions_and_feedback() {
             None
         );
     }
-    let bh =
-        r#"{"phase":"browser_handoff","browser_handoff":{"tab_id":"tab_a","backend":"remote"}}"#;
-    chk(&pstr(bh).browser_handoff, "remote: true|tab_id: \"tab_a\"");
+    chk(&pstr(r#"{"phase":"browser_handoff","browser_handoff":{"tab_id":"tab_a","backend":"remote"}}"#).browser_handoff, "remote: true|tab_id: \"tab_a\"");
     let cmd = dec("DecisionForm--CommandPolicyAndMetadataRemainExplicit");
     let pol = vec!["swift".to_owned(), "test".to_owned()];
-    let pol_ok =
-        json_str(r#"{"action":"accept","content":{"execpolicy_amendment":["swift","test"]}}"#);
-    ok_post(&cmd, &Resp::ApproveCommandPolicy(pol), &pol_ok);
+    ok_post(
+        &cmd,
+        &Resp::ApproveCommandPolicy(pol),
+        &json_str(r#"{"action":"accept","content":{"execpolicy_amendment":["swift","test"]}}"#),
+    );
     let plans =
         fixture_lines("decisions/DecisionForm--PlanAndRememberCapabilitiesAreExplicit.jsonl");
     assert!(card(&plans[0], "session").is_plan_review());
-    assert_eq!(
-        card(&plans[1], "session").remember_label(),
-        Some("example.invalid")
+    ok_post(
+        &pstr(
+            r#"{"_meta":{"codex_approval_kind":"mcp_tool_call","persist":["session","always"]}}"#,
+        ),
+        &Resp::ApprovePersist(PersistMode::Always),
+        &json_str(r#"{"action":"accept","_meta":{"persist":"always"}}"#),
     );
-    let cx = r#"{"_meta":{"codex_approval_kind":"mcp_tool_call","persist":["session","always"]}}"#;
-    let alw = json_str(r#"{"action":"accept","_meta":{"persist":"always"}}"#);
-    ok_post(&pstr(cx), &Resp::ApprovePersist(PersistMode::Always), &alw);
-    let sc = r#"{"allow_auto_mode":true,"permission_directories":["/workspace"]}"#;
-    let auto_ok = json_str(r#"{"action":"accept","content":{"allow_auto_mode":true}}"#);
-    let dirs_ok = json_str(r#"{"action":"accept","content":{"allow_directories":true}}"#);
-    ok_post(&pstr(sc), &Resp::ApproveAutoMode, &auto_ok);
-    ok_post(&pstr(sc), &Resp::ApproveDirectories, &dirs_ok);
+    let sc = pstr(r#"{"allow_auto_mode":true,"permission_directories":["/workspace"]}"#);
+    ok_post(
+        &sc,
+        &Resp::ApproveAutoMode,
+        &json_str(r#"{"action":"accept","content":{"allow_auto_mode":true}}"#),
+    );
+    ok_post(
+        &sc,
+        &Resp::ApproveDirectories,
+        &json_str(r#"{"action":"accept","content":{"allow_directories":true}}"#),
+    );
     let fb = Resp::DeclineWithFeedback("  Run tests  ".into());
-    let fb_ok = json_str(r#"{"action":"decline","content":{"feedback":"Run tests"}}"#);
     let cl = pstr(r#"{"phase":"pre_tool_use","policy_name":"claude_native_permission"}"#);
-    ok_post(&cl, &fb, &fb_ok);
-    no_opt(&cl, &Resp::DeclineWithFeedback(" ".into()));
-    let no_fb = pstr(
-        r#"{"phase":"pre_tool_use","policy_name":"claude_native_permission","accepts_feedback":false}"#,
+    ok_post(
+        &cl,
+        &fb,
+        &json_str(r#"{"action":"decline","content":{"feedback":"Run tests"}}"#),
     );
-    no_opt(&no_fb, &fb);
+    no_opt(&cl, &Resp::DeclineWithFeedback(" ".into()));
+    no_opt(
+        &pstr(
+            r#"{"phase":"pre_tool_use","policy_name":"claude_native_permission","accepts_feedback":false}"#,
+        ),
+        &fb,
+    );
+    eqs! {
+        (safe.external_url(), safe.result_for(&Resp::Approve).map(|r| r.action)) => (Some("https://example.invalid/confirm"), Ok(ElicitationAction::Accept));
+        card(&plans[1], "session").remember_label() => Some("example.invalid");
+    }
 }
 
 #[test]
 fn ledger_reconciliation_aging_routes_and_status_mapping() {
-    let p_ex = "events/EventParity--ElicitationResolutionRequiresExactIDAndToolOutputCannotResolveIt.jsonl";
     let mut d = SessionDecisions::new("fixture-session");
-    let out: Vec<_> = fixture_lines(p_ex)
-        .into_iter()
-        .map(|l| d.apply_event(&ev(l)))
-        .collect();
+    let out: Vec<_> = fixture_lines("events/EventParity--ElicitationResolutionRequiresExactIDAndToolOutputCannotResolveIt.jsonl").into_iter().map(|l| d.apply_event(&ev(l))).collect();
     chk(
         &out,
         "[Some(Request(Added)), None, Some(Resolved(Unknown)), Some(Resolved(Retired(AnsweredElsewhere)))]",
     );
-    let p_rep = "events/LiveEventReconciliation--ResolvedElicitationReplayCannotReappearAndUnknownResolutionDoesNotStopResponse.jsonl";
-    let replay = fixture_lines(p_rep);
+    let replay = fixture_lines(
+        "events/LiveEventReconciliation--ResolvedElicitationReplayCannotReappearAndUnknownResolutionDoesNotStopResponse.jsonl",
+    );
     let mut rep = SessionDecisions::new("fixture-session");
     for l in &replay {
         rep.apply_event(&ev(l.clone()));
     }
     rep.reconcile(&[req(replay[4].clone())]);
-    assert_eq!(rep.entries().len(), 0);
     chk(
         &rep.prepare_resolve("ask1", &Resp::Approve, false),
         "AlreadyResolved",
     );
-    let p_ch =
-        "events/LiveConversationReducer--ApprovalAndSingleFieldQuestionUseOriginatingSession.jsonl";
-    let child = fixture_lines(p_ch);
+    let child = fixture_lines(
+        "events/LiveConversationReducer--ApprovalAndSingleFieldQuestionUseOriginatingSession.jsonl",
+    );
     let mut par = SessionDecisions::new("parent");
     par.apply_event(&ev(child[0].clone()));
-    let rr = par
-        .prepare_resolve("ask1", &Resp::Answer("Yes".into()), false)
-        .unwrap();
     let ep = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
-    let http = rr.http_request(&ep, None, ResolveRoute::Dedicated).unwrap();
-    assert_eq!(
-        http.url,
-        "http://127.0.0.1:6767/v1/sessions/child1/elicitations/ask1/resolve"
-    );
+    let http1 = par
+        .prepare_resolve("ask1", &Resp::Answer("Yes".into()), false)
+        .unwrap()
+        .http_request(&ep, None, ResolveRoute::Dedicated)
+        .unwrap();
     par.apply_event(&ev(child[1].clone()));
-    assert_eq!(par.pending().count(), 0);
     let mut l = SessionDecisions::new("conv_a");
     let ask = |id: &str| req(json!({"elicitation_id": id, "params": {"message": "Ok?"}}));
     l.apply_request(&ask("ask1"));
-    assert_eq!(
-        l.prepare_resolve("ask1", &Resp::Approve, true),
-        Err(DecisionError::ReadOnly)
-    );
+    let ro_err = l.prepare_resolve("ask1", &Resp::Approve, true);
     l.record_answered("ask1", Resp::Approve).unwrap();
-    assert_eq!(l.apply_request(&ask("ask1")), RequestOutcome::Stale);
+    let stale = l.apply_request(&ask("ask1"));
     for i in 0..=MAX_RETIRED_IDS {
-        let v = json!({"elicitation_id": format!("gone-{i}")});
-        l.apply_resolved(&serde_json::from_value(v).unwrap());
+        l.apply_resolved(
+            &serde_json::from_value(json!({"elicitation_id": format!("gone-{i}")})).unwrap(),
+        );
     }
-    assert!(!l.is_retired("gone-0") && l.is_retired(&format!("gone-{MAX_RETIRED_IDS}")));
-    let raw = r#"{"elicitation_id":"elicit_1","params":{"target_session_id":"child"}}"#;
-    let resolve = card(&json_str(raw), "parent")
-        .resolve_request(&Resp::Approve)
-        .unwrap();
+    let resolve = card(
+        &json_str(r#"{"elicitation_id":"elicit_1","params":{"target_session_id":"child"}}"#),
+        "parent",
+    )
+    .resolve_request(&Resp::Approve)
+    .unwrap();
     let root = format!("https://example.cloud.{WORKSPACE_DOMAIN}/api/2.0/omnigent");
     let dep = ServerEndpoint::new(&format!("{root}?o=123")).unwrap();
-    let tok = SecretString::new("fixture-token");
-    let http = resolve
-        .http_request(&dep, Some(&tok), ResolveRoute::ApprovalEvent)
+    let http2 = resolve
+        .http_request(
+            &dep,
+            Some(&SecretString::new("fixture-token")),
+            ResolveRoute::ApprovalEvent,
+        )
         .unwrap();
-    assert_eq!(http.url, format!("{root}/v1/sessions/child/events"));
-    assert_eq!(header(&http, "X-Databricks-Org-Id"), Some("123"));
-    assert_eq!(header(&http, "Authorization"), Some("Bearer fixture-token"));
-    for (code, want) in [
-        (202, "Ok(ResolveAcknowledgement { status: 202 })"),
-        (401, "Unauthorized"),
-        (404, "SessionNotFound"),
-        (422, "Rejected"),
-        (500, "Uncertain"),
-    ] {
-        let r = HttpResponse {
-            status: code,
-            headers: Vec::new(),
-            body: b"no".to_vec(),
-        };
-        chk(&resolve_response(Ok(r)), want);
+    for_cases! { (code, want) in {
+        (202, "Ok(ResolveAcknowledgement { status: 202 })"); (401, "Unauthorized");
+        (404, "SessionNotFound"); (422, "Rejected"); (500, "Uncertain");
+    } { chk(&resolve_response(Ok(HttpResponse { status: code, headers: Vec::new(), body: b"no".to_vec() })), want); }}
+    chk(
+        &resolve_response(Err(TransportError::Timeout {
+            message: "slow".into(),
+        })),
+        "Uncertain|slow",
+    );
+    asserts! { rep.entries().is_empty(); !l.is_retired("gone-0"); l.is_retired(&format!("gone-{MAX_RETIRED_IDS}")); }
+    eqs! {
+        (http1.url.as_str(), par.pending().count()) => ("http://127.0.0.1:6767/v1/sessions/child1/elicitations/ask1/resolve", 0);
+        (ro_err, stale) => (Err(DecisionError::ReadOnly), RequestOutcome::Stale);
+        (http2.url.as_str(), header(&http2, "X-Databricks-Org-Id"), header(&http2, "Authorization")) => (format!("{root}/v1/sessions/child/events").as_str(), Some("123"), Some("Bearer fixture-token"));
     }
-    let tout = TransportError::Timeout {
-        message: "slow".into(),
-    };
-    chk(&resolve_response(Err(tout)), "Uncertain|slow");
 }
 
 #[test]
@@ -384,37 +359,31 @@ fn server_client_wire_parity_for_forms_questions_and_permissions() {
     let posts = |name: &str, resp: &Resp| {
         let (res, exp) = run_fix(name, resp);
         let ((path, body), exp) = (res.unwrap(), exp.unwrap());
-        assert_eq!(path, exp["path"].as_str().unwrap(), "{name}");
-        assert_eq!(body, exp["body"], "{name}");
+        assert_eq!(
+            (path.as_str(), &body),
+            (exp["path"].as_str().unwrap(), &exp["body"]),
+            "{name}"
+        );
     };
-    let form = vals(r#"{"name":"Exact answer","count":2,"enabled":false,"scope":["A","B"]}"#);
-    let f_fix = "LocalServerSessionClient--StructuredFormPostsTypedContentWithoutCoercion.jsonl";
-    posts(f_fix, &Resp::Form(form));
+    posts(
+        "LocalServerSessionClient--StructuredFormPostsTypedContentWithoutCoercion.jsonl",
+        &Resp::Form(vals(
+            r#"{"name":"Exact answer","count":2,"enabled":false,"scope":["A","B"]}"#,
+        )),
+    );
     let pfx = "LocalServerSessionClient--ExplicitPermissionResponsesMatchMainAppWire";
-    let pol = vec!["swift".into(), "test".into()];
-    let fb = Resp::DeclineWithFeedback("Use a smaller change".into());
-    for (label, resp) in [
-        ("allow-all-edits", Resp::ApproveAllEdits),
-        ("remember-scope", Resp::ApproveRemembering),
-        ("exit-plan-mode", fb),
-        ("command-policy", Resp::ApproveCommandPolicy(pol)),
-    ] {
-        posts(&format!("{pfx}--{label}.jsonl"), &resp);
-    }
+    for_cases! { (label, resp) in {
+        ("allow-all-edits", Resp::ApproveAllEdits);
+        ("remember-scope", Resp::ApproveRemembering);
+        ("exit-plan-mode", Resp::DeclineWithFeedback("Use a smaller change".into()));
+        ("command-policy", Resp::ApproveCommandPolicy(vec!["swift".into(), "test".into()]));
+    } { posts(&format!("{pfx}--{label}.jsonl"), &resp); }}
     let key_fix = "LocalServerSessionClient--QuestionResolutionUsesRequestedAnswerKey.jsonl";
     posts(key_fix, &Resp::Answer("B".into()));
     let unadv = "LocalServerSessionClient--UnadvertisedPermissionOptionsNeverPost.jsonl";
     let typed = "LocalServerSessionClient--TypedQuestionNeverPostsBinaryApproval.jsonl";
-    for (name, resp) in [
-        (key_fix, Resp::Answer("C".into())),
-        (typed, Resp::Approve),
-        (unadv, Resp::ApproveAllEdits),
-        (unadv, Resp::ApprovePersist(PersistMode::Always)),
-    ] {
-        assert_eq!(
-            run_fix(name, &resp).0,
-            Err(DecisionError::NotOffered),
-            "{name}"
-        );
-    }
+    for_cases! { (name, resp) in {
+        (key_fix, Resp::Answer("C".into())); (typed, Resp::Approve);
+        (unadv, Resp::ApproveAllEdits); (unadv, Resp::ApprovePersist(PersistMode::Always));
+    } { assert_eq!(run_fix(name, &resp).0, Err(DecisionError::NotOffered), "{name}"); }}
 }

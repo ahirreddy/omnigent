@@ -4,8 +4,7 @@ public import Observation
 internal import os
 
 /// Find-in-page state for one tab.
-@Observable
-public final class BrowserFindModel {
+@Observable public final class BrowserFindModel {
   /// Whether the find bar shows.
   public var isVisible = false
   /// The text searched for.
@@ -28,10 +27,8 @@ public final class BrowserFindModel {
   /// Creates hidden find state.
   public init() {}
 }
-
 /// Observable browser tab model managing profile, state, lazy engine tab, and restore.
-@Observable
-public final class BrowserTabModel: Identifiable {
+@Observable public final class BrowserTabModel: Identifiable {
   /// Stable identity, kept across restore.
   public let id: UUID
   /// The tab's profile.
@@ -85,13 +82,10 @@ public final class BrowserTabModel: Identifiable {
     case rebuilding(BrowserNavigationHistory)
     case done
   }
-  init(
-    environment: BrowserEnvironment, id: UUID, profileID: UUID, url: URL?,
-    restoring state: BrowserTabRestoreState?, engine: BrowserEngineKind? = nil
-  ) {
+  init(environment: BrowserEnvironment, id: UUID, profileID: UUID, url: URL?,
+    restoring state: BrowserTabRestoreState?, engine: BrowserEngineKind? = nil) {
     (self.environment, self.id, self.profileID) = (environment, id, profileID)
-    browserProfile =
-      environment.profiles.profile(id: profileID)?.browserProfile
+    browserProfile = environment.profiles.profile(id: profileID)?.browserProfile
       ?? BrowserUserProfile(id: profileID, name: "", color: .gray).browserProfile
     isPinned = state?.isPinned ?? false
     isMuted = state?.isMuted ?? false
@@ -106,8 +100,7 @@ public final class BrowserTabModel: Identifiable {
   }
   init(environment: BrowserEnvironment, profileID: UUID, adopting tab: any BrowserTab) {
     (self.environment, id, self.profileID, browserProfile) = (
-      environment, UUID(), profileID, tab.profile
-    )
+      environment, UUID(), profileID, tab.profile)
     (isPinned, isMuted, isActivated, restore) = (false, false, true, .done)
     controller = BrowserController(
       adopting: tab, preferences: environment.preferences, provider: environment.provider,
@@ -199,8 +192,7 @@ public final class BrowserTabModel: Identifiable {
     controller.activate()
   }
   /// Closes the engine tab, records it in `recentlyClosed`, and returns restore state.
-  @discardableResult
-  public func close() -> BrowserTabRestoreState {
+  @discardableResult public func close() -> BrowserTabRestoreState {
     let state = snapshotForRestore()
     guard !isClosed else { return state }
     isClosed = true
@@ -217,9 +209,7 @@ public final class BrowserTabModel: Identifiable {
       state = saved
     } else {
       let url = controller.requestedURL
-      state = BrowserTabRestoreState(
-        id: id, profileID: profileID, url: url,
-        history: url.map {
+      state = BrowserTabRestoreState(id: id, profileID: profileID, url: url, history: url.map {
           BrowserNavigationHistory(
             entries: [BrowserNavigationEntry(url: $0, title: "")], currentIndex: 0)
         } ?? .empty)
@@ -252,23 +242,19 @@ public final class BrowserTabModel: Identifiable {
     Task { do throws(BrowserError) { try await work() } catch { lastError = error } }
   }
 }
-
 extension Logger { static let tabs = Logger(subsystem: "ai.omnigent.browser", category: "tabs") }
-
 /// What an agent driving a page over Chrome DevTools is doing to it.
 nonisolated public enum BrowserAgentControl: Hashable, Sendable {
   case active
   case idle
   case user
 }
-
 /// The agent strip's buttons.
 nonisolated public enum BrowserAgentControlAction: Hashable, Sendable {
   case takeOver
   case handBack
   case stop
 }
-
 extension BrowserTabModel {
   /// Records what the agent is doing, keeping the page active while held (`nil` releases it).
   public func setAgentControl(_ control: BrowserAgentControl?) {
@@ -397,10 +383,7 @@ extension BrowserTabModel {
     guard let tab else { return }
     do {
       if case .string(let text) = try await tab.evaluateJavaScript(
-        "window.getSelection().toString()"), !text.isEmpty
-      {
-        find.query = text
-      }
+        "window.getSelection().toString()"), !text.isEmpty { find.query = text }
     } catch { lastError = error }
   }
   /// Hides the find bar and clears highlights.
@@ -446,12 +429,10 @@ extension BrowserTabModel {
         guard let tab = self?.tab else { throw .tabNotReady }
         guard let script = BrowserDesignPicker.script(at: point) else { return nil }
         return try BrowserDesignPicker.hit(from: try await tab.evaluateIsolatedJavaScript(script))
-      },
-      snapshot: { [weak self] () async throws(BrowserError) -> CGImage in
+      }, snapshot: { [weak self] () async throws(BrowserError) -> CGImage in
         guard let tab = self?.tab else { throw .tabNotReady }
         return try BrowserDesignCapture.image(fromPNG: try await tab.takeSnapshotPNG())
-      },
-      viewport: { [weak self] () async throws(BrowserError) -> BrowserDesignViewport in
+      }, viewport: { [weak self] () async throws(BrowserError) -> BrowserDesignViewport in
         guard let tab = self?.tab else { throw .tabNotReady }
         return try BrowserDesignViewport.viewport(
           from: try await tab.evaluateIsolatedJavaScript(BrowserDesignViewport.script))
@@ -474,8 +455,7 @@ extension BrowserTabModel {
       return
     }
     if tab.engineKind == .system, let data = state.webKitInteractionState,
-      tab.restoreEngineState(data)
-    {
+      tab.restoreEngineState(data) {
       restore = .done
       return
     }
@@ -497,8 +477,7 @@ extension BrowserTabModel {
     switch restore {
     case .loadingStart(let history), .rebuilding(let history):
       restore = .done
-      lastError = .navigationFailed(
-        url: history.current?.url, code: 0,
+      lastError = .navigationFailed(url: history.current?.url, code: 0,
         message: "Restoring the tab's history timed out; only the current page was loaded.")
       if let url = history.current?.url { tab.load(url) }
     case .idle, .done: break
@@ -508,10 +487,8 @@ extension BrowserTabModel {
     let tabID = ObjectIdentifier(tab)
     withObservationTracking {
       let state = tab.state
-      _ = (
-        state.url, state.title, state.isLoading, state.faviconURL, state.canGoBack,
-        state.canGoForward, state.isMuted, state.isClosed
-      )
+      _ = (state.url, state.title, state.isLoading, state.faviconURL, state.canGoBack,
+        state.canGoForward, state.isMuted, state.isClosed)
     } onChange: { [weak self] in
       Task { @MainActor in
         guard let self, !self.isClosed, let current = self.tab, ObjectIdentifier(current) == tabID
@@ -568,8 +545,7 @@ extension BrowserTabModel {
   }
   func replacePlaceholder(_ url: URL, in tab: any BrowserTab) {
     guard !tab.state.isLoading, url != lastReplacedPlaceholder,
-      BrowserRestorePlaceholder.entry(from: url) != nil
-    else { return }
+      BrowserRestorePlaceholder.entry(from: url) != nil else { return }
     lastReplacedPlaceholder = url
     Task { [weak self] in
       do throws(BrowserError) {
@@ -586,9 +562,7 @@ extension BrowserTabModel {
       lastRecordedURL = url
       history.recordVisit(url: url, title: title, typed: nextVisitTyped)
       nextVisitTyped = false
-    } else {
-      history.updateTitle(title, for: url)
-    }
+    } else { history.updateTitle(title, for: url) }
   }
   private func applySiteZoom(_ url: URL, tab: any BrowserTab) {
     let host = url.host(percentEncoded: false)?.lowercased()
@@ -620,7 +594,6 @@ extension BrowserTabModel {
     restoreRevision += 1
   }
 }
-
 /// A request to open an extension's toolbar popup; `serial` tells repeated requests apart.
 nonisolated public struct BrowserExtensionPopupRequest: Equatable, Sendable {
   /// The extension.
@@ -628,7 +601,6 @@ nonisolated public struct BrowserExtensionPopupRequest: Equatable, Sendable {
   /// Increases with every request.
   public let serial: Int
 }
-
 /// One extension's keyboard command, for the menu bar.
 nonisolated public struct BrowserExtensionCommandEntry: Identifiable, Sendable {
   /// The extension.
@@ -638,12 +610,10 @@ nonisolated public struct BrowserExtensionCommandEntry: Identifiable, Sendable {
   /// Unique across extensions.
   public var id: String { "\(item.id)/\(command.name)" }
 }
-
 extension BrowserTabModel {
   private var loadedExtensions: [BrowserExtension] {
     guard engineKind == .chromium, let store = environment.extensions,
-      let engine = environment.provider.runningExtensionEngine
-    else { return [] }
+      let engine = environment.provider.runningExtensionEngine else { return [] }
     let loaded = Set(engine.loadedExtensionFolders.map(\.path))
     return store.extensions.filter { $0.loads && loaded.contains($0.folder.path) }
   }

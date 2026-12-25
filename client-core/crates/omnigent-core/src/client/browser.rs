@@ -6,41 +6,21 @@ use super::json::{as_object, opt_bool, opt_str};
 use super::requests::{session_path, uncertain, validate_identifier};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::pub_enums;
 
-/// How a claim went.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum BrowserActionClaim {
-    /// This client holds the lease: run the action, then post its result with the token.
-    Claimed {
-        /// The lease token the result must carry.
-        claim_token: String,
-    },
-    /// Another client won, or the action is unknown or expired.
-    NotClaimed,
-}
-
-/// Why a browser-action call failed beyond the session client's own errors.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum BrowserActionError {
-    /// The claim token is empty; nothing was sent.
-    #[error("The browser action has no claim token. Claim it before posting a result.")]
-    MissingClaimToken,
-    /// The result was refused (HTTP 403): the lease is not this client's, the action belongs to another session, or it already timed out on the server.
-    #[error(
-        "The server refused the browser action result: the claim expired or belongs to another client."
-    )]
-    ClaimRejected,
-}
-
-/// What a result post achieved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum BrowserActionDelivery {
-    /// The server handed the result to the waiting tool call.
-    Resolved,
-    /// The server had already given up on the action (it timed out), so the result was dropped.
-    Expired,
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum BrowserActionClaim => "How a claim went." {
+        Claimed { claim_token: String => "The lease token the result must carry." } => "This client holds the lease: run the action, then post its result with the token.",
+        NotClaimed => "Another client won, or the action is unknown or expired.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum BrowserActionError => "Why a browser-action call failed beyond the session client's own errors." {
+        #[error("The browser action has no claim token. Claim it before posting a result.")] MissingClaimToken => "The claim token is empty; nothing was sent.",
+        #[error("The server refused the browser action result: the claim expired or belongs to another client.")] ClaimRejected => "The result was refused (HTTP 403): the lease is not this client's, the action belongs to another session, or it already timed out on the server.",
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum BrowserActionDelivery => "What a result post achieved." {
+        Resolved => "The server handed the result to the waiting tool call.",
+        Expired => "The server had already given up on the action (it timed out), so the result was dropped.",
+    }
 }
 
 fn claim_from(value: &Value) -> Result<BrowserActionClaim, String> {
@@ -57,7 +37,6 @@ fn claim_from(value: &Value) -> Result<BrowserActionClaim, String> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Claims `action_id` of `session_id` (the session whose stream delivered the request).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::DeliveryUncertain`] when the outcome is unclear (do not run the action); [`SessionError::Forbidden`] without edit access; the other write errors.
     pub async fn claim_browser_action(
@@ -76,7 +55,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Posts the `result` object (`{ok, error?, data?, data_url?}`) of a claimed action.
-    ///
     /// # Errors
     /// [`SessionError::BrowserAction`] with [`BrowserActionError::MissingClaimToken`] before any request, or [`BrowserActionError::ClaimRejected`] for a 403; [`SessionError::InvalidIdentifier`]; [`SessionError::DeliveryUncertain`] when the post may or may not have landed; the other write errors.
     pub async fn post_browser_action_result(
@@ -111,12 +89,10 @@ impl<T: HttpTransport> ClientCore<T> {
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-    use serde_json::json;
-
     use super::*;
     use crate::client::test_support::{RouteTransport, connected};
-
+    use futures::executor::block_on;
+    use serde_json::json;
     const CLAIM: &str = "/v1/sessions/conv_a/browser/action_claim/baction_1";
     const RESULT: &str = "/v1/sessions/conv_a/browser/action_result/baction_1";
 
@@ -124,7 +100,6 @@ mod tests {
     fn claim_result_and_errors() {
         use BrowserActionError as BE;
         use SessionError as E;
-
         let t = RouteTransport::local();
         t.queue(
             "POST",
@@ -151,7 +126,6 @@ mod tests {
         let claim = |id| block_on(c.claim_browser_action("conv_a", id));
         let post =
             |tok, val| block_on(c.post_browser_action_result("conv_a", "baction_1", tok, val));
-
         let payload = json!({"ok": true});
         assert_eq!(
             claim("baction_1"),
@@ -192,7 +166,6 @@ mod tests {
             post("x", json!({})),
             Err(E::BrowserAction(BE::ClaimRejected))
         );
-
         let sent = c.transport().writes().len();
         assert_eq!(
             post("", json!({})),

@@ -1,15 +1,13 @@
 //! How a failed turn recovers (the web's error card Retry): a turn the runner survived continues in place; one whose runner or terminal died resumes the session.
 
+use crate::macros::pub_enums;
 use crate::reducer::{Activity, ActivityKind};
 
-/// What Retry does for a failed turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum FailureRecovery {
-    /// The runner is healthy and only the model call failed: ask it to continue.
-    Continue,
-    /// The runner or terminal went away: relaunch it (`retry_session`).
-    Resume,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum FailureRecovery => "What Retry does for a failed turn." {
+        Continue => "The runner is healthy and only the model call failed: ask it to continue.",
+        Resume => "The runner or terminal went away: relaunch it (`retry_session`).",
+    }
 }
 
 /// The text a continuation sends.

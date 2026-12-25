@@ -9,82 +9,42 @@ use super::json::{
 };
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 use crate::schedule::{MAX_DATE_YEAR, days_from_civil, number as number_in};
 
-/// Spend on one UTC day.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct DailyCost {
-    /// `YYYY-MM-DD`.
-    pub day: String,
-    /// US dollars.
-    pub cost_usd: f64,
-}
-
-/// A model's recorded cost in one session.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ModelCost {
-    /// The model id.
-    pub model: String,
-    /// US dollars.
-    pub cost_usd: f64,
-}
-
-/// One session's spend, its sub-agents included.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct SessionUsage {
-    /// Session id.
-    pub id: String,
-    /// Title, when it has one.
-    pub title: Option<String>,
-    /// Created, Unix seconds.
-    pub created_at: i64,
-    /// Last activity, Unix seconds.
-    pub updated_at: i64,
-    /// US dollars.
-    pub cost_usd: f64,
-    /// Recorded cost per model, highest first; it need not add up to `cost_usd`.
-    pub models: Vec<ModelCost>,
-    /// The main harness.
-    pub harness: Option<String>,
-}
-
-/// The report.
-#[derive(Debug, Clone, PartialEq, Default)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct UsageReport {
-    /// Spend per day, oldest first.
-    pub daily_costs: Vec<DailyCost>,
-    /// Sessions, newest activity first.
-    pub sessions: Vec<SessionUsage>,
-}
-
-/// A name and its cost, for the breakdowns.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct CostShare {
-    /// Harness or model, or "Unknown".
-    pub name: String,
-    /// US dollars.
-    pub cost_usd: f64,
-}
-
-/// The report narrowed to a window of days.
-#[derive(Debug, Clone, PartialEq, Default)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct UsageWindow {
-    /// The window's total: its daily spend, or its sessions' when no day recorded any.
-    pub total_cost_usd: f64,
-    /// Days in the window.
-    pub daily_costs: Vec<DailyCost>,
-    /// Sessions active in the window.
-    pub sessions: Vec<SessionUsage>,
-    /// Cost by harness, highest first.
-    pub by_harness: Vec<CostShare>,
-    /// Cost by model, highest first.
-    pub by_model: Vec<CostShare>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct DailyCost => "Spend on one UTC day." {
+        pub day: String => "`YYYY-MM-DD`.",
+        pub cost_usd: f64 => "US dollars.",
+    }
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ModelCost => "A model's recorded cost in one session." {
+        pub model: String => "The model id.",
+        pub cost_usd: f64 => "US dollars.",
+    }
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionUsage => "One session's spend, its sub-agents included." {
+        pub id: String => "Session id.",
+        pub title: Option<String> => "Title, when it has one.",
+        pub created_at: i64 => "Created, Unix seconds.",
+        pub updated_at: i64 => "Last activity, Unix seconds.",
+        pub cost_usd: f64 => "US dollars.",
+        pub models: Vec<ModelCost> => "Recorded cost per model, highest first; it need not add up to `cost_usd`.",
+        pub harness: Option<String> => "The main harness.",
+    }
+    #[derive(Debug, Clone, PartialEq, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct UsageReport => "The report." {
+        pub daily_costs: Vec<DailyCost> => "Spend per day, oldest first.",
+        pub sessions: Vec<SessionUsage> => "Sessions, newest activity first.",
+    }
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CostShare => "A name and its cost, for the breakdowns." {
+        pub name: String => "Harness or model, or \"Unknown\".",
+        pub cost_usd: f64 => "US dollars.",
+    }
+    #[derive(Debug, Clone, PartialEq, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct UsageWindow => "The report narrowed to a window of days." {
+        pub total_cost_usd: f64 => "The window's total: its daily spend, or its sessions' when no day recorded any.",
+        pub daily_costs: Vec<DailyCost> => "Days in the window.",
+        pub sessions: Vec<SessionUsage> => "Sessions active in the window.",
+        pub by_harness: Vec<CostShare> => "Cost by harness, highest first.",
+        pub by_model: Vec<CostShare> => "Cost by model, highest first.",
+    }
 }
 
 /// The `YYYY-MM-DD` UTC day of Unix second `now`.
@@ -247,7 +207,6 @@ fn report_from(value: &Value) -> Result<UsageReport, String> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The caller's spend (`GET /v1/usage`).
-    ///
     /// # Errors
     /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn usage_report(&self) -> Result<UsageReport, SessionError> {

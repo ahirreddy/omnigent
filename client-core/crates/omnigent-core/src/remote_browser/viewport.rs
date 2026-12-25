@@ -6,10 +6,7 @@ use super::input::{MAX_DPR, MAX_VIEWPORT_EDGE, MIN_DPR, MIN_VIEWPORT_EDGE};
 use crate::macros::pub_structs;
 
 pub_structs! {
-    /// Where the video sits inside a local view, in the view's points.
-    #[derive(Debug, Clone, Copy, PartialEq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemotePlacement"))]
-    pub struct Placement {
+    #[derive(Debug, Clone, Copy, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemotePlacement"))] pub struct Placement => "Where the video sits inside a local view, in the view's points." {
         pub x: f64 => "Left edge.",
         pub y: f64 => "Top edge.",
         pub width: f64 => "Width.",
@@ -127,7 +124,6 @@ mod tests {
         );
         assert_eq!(p.to_viewport_clamped(320.0, 50.0), (640.0, 0.0));
         assert!(place(&vp, 0.0, 10.0).is_none());
-
         assert_eq!(
             fit_to_window(1440.4, 899.6, true),
             Some(Viewport {
@@ -140,7 +136,6 @@ mod tests {
         assert_eq!((clamped.w, clamped.h), (200, 3840));
         assert!(fit_to_window(f64::NAN, 1.0, false).is_none());
         assert_eq!(video_pixels(&vp, 0.5), (640.0, 400.0));
-
         assert_eq!(
             match_view(393.0, 659.6, 3.0),
             Some(Viewport {

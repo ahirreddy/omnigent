@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 use super::PullRequestDetail;
 use crate::client::json::{opt_bool, opt_object, opt_str};
 use crate::client::pull_requests::{PullRequestStatus, SessionPullRequest};
+use crate::macros::pub_structs;
 
 /// While setup can still change outside the app, or checks run.
 pub const PULL_REQUEST_POLL_MS: u64 = 5_000;
@@ -16,16 +17,12 @@ pub const PULL_REQUEST_LIST_POLL_MS: u64 = 30_000;
 pub const HOST_OFFLINE_RETRIES: u32 = 12;
 const HOST_OFFLINE_MAX_DELAY_MS: u64 = 15_000;
 
-/// The poll intervals for one `session.github.info`, in milliseconds.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct PullRequestPolling {
-    /// The open panel showing this PR's detail.
-    pub panel_ms: Option<u64>,
-    /// A list row watching this PR.
-    pub list_ms: Option<u64>,
-    /// The composer watching the session's linked PRs (this info's selected PR among them).
-    pub linked_ms: Option<u64>,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestPolling => "The poll intervals for one `session.github.info`, in milliseconds." {
+        pub panel_ms: Option<u64> => "The open panel showing this PR's detail.",
+        pub list_ms: Option<u64> => "A list row watching this PR.",
+        pub linked_ms: Option<u64> => "The composer watching the session's linked PRs (this info's selected PR among them).",
+    }
 }
 
 impl PullRequestPolling {

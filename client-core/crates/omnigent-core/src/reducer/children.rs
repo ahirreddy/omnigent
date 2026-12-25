@@ -139,11 +139,9 @@ fn task_error(fields: &Map<String, Value>) -> Option<(String, String)> {
 mod tests {
     use super::*;
     use crate::agent_tree::AgentActivity;
-
     fn fields(raw: &str) -> Map<String, Value> {
         serde_json::from_str(raw).unwrap()
     }
-
     fn detail<'a>(s: &'a EventSection, id: &str) -> Option<&'a str> {
         s.details
             .iter()
@@ -154,7 +152,6 @@ mod tests {
     #[test]
     fn classification_errors_and_ordering() {
         use AgentActivity as A;
-
         let f = fields(r#"{"last_task_error":"boom"}"#);
         let st = child_status("conv_c", &f);
         assert_eq!((st.activity, st.label.as_str()), (A::Failed, "Failed"));
@@ -164,7 +161,6 @@ mod tests {
         );
         let num = fields(r#"{"last_task_error":5}"#);
         assert_eq!((error_message(&num), task_error(&num)), (None, None));
-
         for (raw, want) in [
             (
                 r#"{"last_task_error":{"code":"required_terminal_exited"}}"#,
@@ -199,7 +195,6 @@ mod tests {
         }
         let c = child_status("c", &fields(r#"{"current_task_status":"cancelled"}"#));
         assert_eq!((c.activity, c.label.as_str()), (A::Other, "cancelled"));
-
         let (a, b, c) = ("a".to_owned(), "b".to_owned(), "c".to_owned());
         let (early, late, unk) = (
             fields(r#"{"created_at":10}"#),
@@ -242,7 +237,6 @@ mod tests {
         ] {
             assert_eq!(detail(&sec, k), want, "{k}");
         }
-
         let created = cs("conv_c2", r#"{"agent_name":"Codex"}"#);
         assert_eq!(
             (created.title.as_str(), created.summary.as_str()),
@@ -253,7 +247,6 @@ mod tests {
             (detail(&created, "state"), detail(&created, "goal")),
             (Some("idle"), None)
         );
-
         let side_raw = r#"{"tool":"Side chat","labels":{"omnigent.wrapper":"codex-native-ui-subagent","omnigent.codex_native.agent_nickname":"Side chat"}}"#;
         let side = cs("conv_s", side_raw);
         assert_eq!(detail(&side, "child-name"), Some("Side chat"));

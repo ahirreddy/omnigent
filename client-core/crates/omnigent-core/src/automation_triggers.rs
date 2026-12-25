@@ -6,10 +6,7 @@ use crate::macros::{enum_table, pub_enums, pub_structs};
 use serde_json::{Map, Value};
 
 pub_enums! {
-    /// The service a trigger watches.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum TriggerSource {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TriggerSource => "The service a trigger watches." {
         Jira => "Jira tickets.",
         Slack => "Slack messages.",
         Github => "GitHub issues and pull requests.",
@@ -37,14 +34,11 @@ enum_table! {
     }
 }
 
-/// Where the manager starts each worker: next to itself, or in a new sandbox.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum WorkerPlacement {
-    /// On the manager's host, sharing its workspace.
-    SameHost,
-    /// Each in its own managed sandbox.
-    Managed,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum WorkerPlacement => "Where the manager starts each worker: next to itself, or in a new sandbox." {
+        SameHost => "On the manager's host, sharing its workspace.",
+        Managed => "Each in its own managed sandbox.",
+    }
 }
 
 impl WorkerPlacement {
@@ -57,10 +51,7 @@ impl WorkerPlacement {
 }
 
 pub_enums! {
-    /// How a condition row compares its field with its value.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum TriggerOperator {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TriggerOperator => "How a condition row compares its field with its value." {
         Is => "Equals.",
         IsNot => "Doesn't equal.",
         Contains => "Contains.",
@@ -104,10 +95,7 @@ impl TriggerOperator {
 }
 
 pub_enums! {
-    /// How the scope matches: one value, any listed value, or names containing some text.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum TriggerScopeOperator {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TriggerScopeOperator => "How the scope matches: one value, any listed value, or names containing some text." {
         Is => "One value.",
         In => "Any listed value.",
         Contains => "Names containing the text.",
@@ -129,19 +117,13 @@ enum_table! {
 }
 
 pub_structs! {
-    /// One "and <field> <operator> <value>" row.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct TriggerCondition {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TriggerCondition => "One \"and <field> <operator> <value>\" row." {
         pub field: String => "A field id of the source's template, e.g. `label`.",
         pub operator: TriggerOperator => "The comparison.",
         pub value: String => "The value; unused for valueless operators.",
         #[cfg_attr(feature = "uniffi", uniffi(default))] pub name: Option<String> => "The field a custom-field row compares, e.g. Jira's `ES Component` or `cf[10010]`.",
     }
-    /// What the trigger editor holds.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct TriggerFields {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TriggerFields => "What the trigger editor holds." {
         pub event: String => "One of the template's event ids, e.g. GitHub's `issue`.",
         pub scope: String => "Projects, channels or people, repositories, teams or services, comma-separated.",
         #[cfg_attr(feature = "uniffi", uniffi(default))] pub scope_operator: Option<TriggerScopeOperator> => "How the scope matches; `None` (older forms) infers membership from the values.",
@@ -151,37 +133,27 @@ pub_structs! {
         pub link_back: bool => "Post the session link on the ticket, thread or issue.",
         #[cfg_attr(feature = "uniffi", uniffi(default))] pub link_back_touched: Option<bool> => "The owner set link-back, so switching events keeps it.",
     }
-    /// Who each worker session is and where it starts.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct TriggerWorker {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TriggerWorker => "Who each worker session is and where it starts." {
         pub placement: WorkerPlacement => "Where workers run.",
         pub agent_id: Option<String> => "The workers' agent; `None` keeps the polling session's.",
         pub model: String => "The workers' model; empty is the agent's.",
         pub effort: String => "The workers' reasoning effort; empty is the agent's.",
         pub permission_mode: String => "The workers' permission mode; empty is the agent's.",
     }
-    /// Everything the trigger form edits; saved as the prompt's first line.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct TriggerConfig {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TriggerConfig => "Everything the trigger form edits; saved as the prompt's first line." {
         pub source: TriggerSource => "The service.",
         pub fields: TriggerFields => "The form's fields.",
         pub task_session: bool => "Every match goes to one task session instead of a session each.",
         pub worker: TriggerWorker => "The workers.",
     }
-    /// The inline value an event names, e.g. "Review requested from [me]".
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct TriggerEventTarget {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct TriggerEventTarget => "The inline value an event names, e.g. \"Review requested from [me]\"." {
         pub word: &'static str => "Shown before the input, e.g. \"from\".",
         pub label: &'static str => "Label.",
         pub placeholder: &'static str => "Placeholder.",
         pub hint: Option<&'static str> => "Shown when a required value is missing or invalid.",
         pub required: bool => "An empty value can't render a prompt; otherwise empty means anyone.",
     }
-    /// An event a template can fire on.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct TriggerEvent {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct TriggerEvent => "An event a template can fire on." {
         pub id: &'static str => "Id.",
         pub label: &'static str => "Label, e.g. \"Ticket created\".",
         pub author_action: &'static str => "Who can write what it watches, e.g. \"create a ticket in this project\".",
@@ -195,9 +167,7 @@ pub_structs! {
         pub item_plural: Option<&'static str> => "The help text's item noun when it differs from the template's.",
         pub link_back_default: bool => "Whether link-back starts checked.",
     }
-    /// A field a condition row can test.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct TriggerConditionField {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct TriggerConditionField => "A field a condition row can test." {
         pub id: &'static str => "Id.",
         pub label: &'static str => "Label.",
         pub operators: &'static [TriggerOperator] => "Its operators, the default first.",
@@ -219,9 +189,7 @@ impl TriggerConditionField {
 }
 
 pub_structs! {
-    /// A source's editor template.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct TriggerTemplate {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct TriggerTemplate => "A source's editor template." {
         pub source: TriggerSource => "The source.",
         pub title: &'static str => "The gallery card's title.",
         pub description: &'static str => "The gallery card's description.",
@@ -276,6 +244,16 @@ const fn field(
     }
 }
 
+macro_rules! event_list {
+    (@one $id:expr, $label:expr, $act:expr) => { event($id, $label, $act) };
+    (@one $id:expr, $label:expr, $act:expr, { $($rest:tt)+ }) => {
+        TriggerEvent { $($rest)+, ..event($id, $label, $act) }
+    };
+    ($($id:expr, $label:expr, $act:expr $(, { $($rest:tt)+ })?;)+) => {
+        &[$(event_list!(@one $id, $label, $act $(, { $($rest)+ })?)),+]
+    };
+}
+
 macro_rules! field_list {
     (@one $id:expr, $label:expr, $ops:expr, $ph:expr) => { field($id, $label, $ops, $ph) };
     (@one $id:expr, $label:expr, $ops:expr, $ph:expr, { $($rest:tt)+ }) => {
@@ -291,31 +269,14 @@ const JIRA: TriggerTemplate = TriggerTemplate {
     title: "Jira tickets",
     description: "Watch for matching tickets and start a session to investigate or work on each one.",
     name: "Jira tickets",
-    events: &[
-        event(
-            "created",
-            "Ticket created",
-            "create a ticket in this project",
-        ),
-        TriggerEvent {
+    events: event_list! {
+        "created", "Ticket created", "create a ticket in this project";
+        "assigned", "Assignee changed", "create or edit a ticket in this project", {
             hidden_fields: &["assignee"],
-            target: Some(TriggerEventTarget {
-                word: "to",
-                label: "Assignee",
-                placeholder: "me or email",
-                hint: None,
-                required: false,
-            }),
-            description: Some(
-                "Runs your automation each time a matching ticket is assigned, including when it is assigned again later. Assignments made before this automation existed are skipped.",
-            ),
-            ..event(
-                "assigned",
-                "Assignee changed",
-                "create or edit a ticket in this project",
-            )
-        },
-    ],
+            target: Some(TriggerEventTarget { word: "to", label: "Assignee", placeholder: "me or email", hint: None, required: false }),
+            description: Some("Runs your automation each time a matching ticket is assigned, including when it is assigned again later. Assignments made before this automation existed are skipped.")
+        };
+    },
     scope_label: "project",
     scope_placeholder: "ES, OPS",
     scope_operators: IS_OR_IN,
@@ -339,38 +300,11 @@ const SLACK: TriggerTemplate = TriggerTemplate {
     title: "Slack messages",
     description: "Watch channels or DMs for matching messages and start a session to respond or investigate.",
     name: "Slack messages",
-    events: &[
-        TriggerEvent {
-            scope_prefix: "#",
-            ..event(
-                "posted",
-                "Message posted in a channel",
-                "post in this channel",
-            )
-        },
-        TriggerEvent {
-            scope_label: Some("sender"),
-            scope_placeholder: Some("alice, bob"),
-            scope_prefix: "@",
-            hidden_fields: &["author"],
-            ..event(
-                "dm",
-                "Direct message received",
-                "send you a direct message from one of these accounts",
-            )
-        },
-        TriggerEvent {
-            scope_label: Some("group DM with"),
-            scope_placeholder: Some("alice, bob"),
-            scope_prefix: "@",
-            scope_is_group: true,
-            ..event(
-                "group_dm",
-                "Group DM message received",
-                "post in this group DM",
-            )
-        },
-    ],
+    events: event_list! {
+        "posted", "Message posted in a channel", "post in this channel", { scope_prefix: "#" };
+        "dm", "Direct message received", "send you a direct message from one of these accounts", { scope_label: Some("sender"), scope_placeholder: Some("alice, bob"), scope_prefix: "@", hidden_fields: &["author"] };
+        "group_dm", "Group DM message received", "post in this group DM", { scope_label: Some("group DM with"), scope_placeholder: Some("alice, bob"), scope_prefix: "@", scope_is_group: true };
+    },
     scope_label: "channel",
     scope_placeholder: "eng-support, bugs",
     scope_operators: IS_OR_IN,
@@ -390,49 +324,18 @@ const GITHUB: TriggerTemplate = TriggerTemplate {
     title: "GitHub",
     description: "Watch for new issues or pull requests and start a session to work on matching items.",
     name: "GitHub",
-    events: &[
-        TriggerEvent {
-            hidden_fields: &["reviewer"],
-            ..event("issue", "Issue opened", "open an issue in this repository")
-        },
-        TriggerEvent {
-            item_plural: Some("pull requests"),
-            ..event(
-                "pr",
-                "Pull request opened",
-                "open a pull request in this repository",
-            )
-        },
-        TriggerEvent {
-            hidden_fields: &["reviewer"],
-            item_plural: Some("issues and pull requests"),
-            ..event(
-                "any",
-                "Issue or pull request opened",
-                "open an issue or pull request in this repository",
-            )
-        },
-        TriggerEvent {
+    events: event_list! {
+        "issue", "Issue opened", "open an issue in this repository", { hidden_fields: &["reviewer"] };
+        "pr", "Pull request opened", "open a pull request in this repository", { item_plural: Some("pull requests") };
+        "any", "Issue or pull request opened", "open an issue or pull request in this repository", { hidden_fields: &["reviewer"], item_plural: Some("issues and pull requests") };
+        "review", "Review requested", "open a pull request in this repository", {
             hidden_fields: &["assignee", "reviewer"],
-            target: Some(TriggerEventTarget {
-                word: "from",
-                label: "Reviewer",
-                placeholder: "username or org/team",
-                hint: Some("Enter a reviewer: me, a username, or an org/team."),
-                required: true,
-            }),
-            description: Some(
-                "Runs your automation each time a matching review is requested on an open pull request that isn't a draft, including re-requests. Requests made before this automation existed are skipped.",
-            ),
+            target: Some(TriggerEventTarget { word: "from", label: "Reviewer", placeholder: "username or org/team", hint: Some("Enter a reviewer: me, a username, or an org/team."), required: true }),
+            description: Some("Runs your automation each time a matching review is requested on an open pull request that isn't a draft, including re-requests. Requests made before this automation existed are skipped."),
             // Commenting a session link on every review request is noisy on others' pull requests.
-            link_back_default: false,
-            ..event(
-                "review",
-                "Review requested",
-                "open a pull request in this repository",
-            )
-        },
-    ],
+            link_back_default: false
+        };
+    },
     scope_label: "repo",
     scope_placeholder: "owner/repo, owner/other",
     scope_operators: IS_OR_IN,
@@ -455,11 +358,7 @@ const LINEAR: TriggerTemplate = TriggerTemplate {
     title: "Linear issues",
     description: "Watch teams for matching new issues and start a session to work on each one.",
     name: "Linear issues",
-    events: &[event(
-        "created",
-        "Issue created",
-        "create an issue in this team",
-    )],
+    events: event_list! { "created", "Issue created", "create an issue in this team"; },
     scope_label: "team",
     scope_placeholder: "ENG, OPS",
     scope_operators: IS_OR_IN,
@@ -483,11 +382,7 @@ const PAGERDUTY: TriggerTemplate = TriggerTemplate {
     title: "PagerDuty incidents",
     description: "Watch services for new incidents and start a session to investigate each one.",
     name: "PagerDuty incidents",
-    events: &[event(
-        "triggered",
-        "Incident triggered",
-        "trigger an incident on this service",
-    )],
+    events: event_list! { "triggered", "Incident triggered", "trigger an incident on this service"; },
     scope_label: "service",
     scope_placeholder: "Checkout API, Payments",
     // Services often share a team or product prefix, so one rule can cover them all.
@@ -554,9 +449,7 @@ pub fn trigger_event(source: TriggerSource, event_id: &str) -> &'static TriggerE
 }
 
 pub_structs! {
-    /// The scope's label, placeholder and prefix for an event, and whether it names a group.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub struct TriggerScope {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct TriggerScope => "The scope's label, placeholder and prefix for an event, and whether it names a group." {
         pub label: &'static str => "Label, e.g. \"channel\".",
         pub placeholder: &'static str => "Placeholder.",
         pub prefix: &'static str => "`#`, `@` or empty.",
@@ -694,10 +587,7 @@ pub const LEGACY_SESSION_MESSAGE_MAX_CHARS: u32 = 8_000;
 pub const LEGACY_MAX_INSTRUCTIONS_CHARS: u32 = 2_000;
 
 pub_structs! {
-    /// How long trigger messages and instructions may be.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct TriggerMessageBudget {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TriggerMessageBudget => "How long trigger messages and instructions may be." {
         pub message_max_chars: u32 => "The longest worker or task message the prompt asks for.",
         pub instructions_max_chars: u32 => "The longest instructions.",
         pub upgrade_hint: Option<String> => "What to update for the full budget; `None` when it applies.",
@@ -705,16 +595,10 @@ pub_structs! {
 }
 
 pub_enums! {
-    /// Where the polling session runs.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum TriggerPollingTarget {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TriggerPollingTarget => "Where the polling session runs." {
         Unknown => "No host picked yet.",
         ManagedSandbox => "A new managed sandbox.",
-        Host {
-            name: String => "Its name.",
-            long_messages: bool => "It reports `long_session_messages_supported`.",
-        } => "A connected host.",
+        Host { name: String => "Its name.", long_messages: bool => "It reports `long_session_messages_supported`.", } => "A connected host.",
     }
 }
 
@@ -1087,9 +971,7 @@ fn without_at(value: &str) -> &str {
 }
 
 pub_enums! {
-    /// A requested reviewer: the owner, a user login, or an `org/team`.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub enum GithubReviewer {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub enum GithubReviewer => "A requested reviewer: the owner, a user login, or an `org/team`." {
         Me => "The owner.",
         User(String) => "A user.",
         Team(String, String) => "A team: org and slug.",
@@ -1378,9 +1260,7 @@ pub fn describe_pagerduty_filter(fields: &TriggerFields) -> String {
 }
 
 pub_structs! {
-    /// Placement, link and model settings for the workers a trigger starts.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct TriggerPromptContext {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct TriggerPromptContext => "Placement, link and model settings for the workers a trigger starts." {
         pub placement: WorkerPlacement => "Where workers run.",
         pub session_link: String => "A session URL with [`SESSION_LINK_ID_PLACEHOLDER`] as its id.",
         pub agent_id: Option<String> => "The workers' agent; `None` uses the polling session's.",
@@ -1393,10 +1273,7 @@ pub_structs! {
         pub message_max_chars: Option<u32> => "The longest message to send; 32,000 when `None`.",
         pub workflow_ids: bool => "A match's session can start as a run of the saved workflow its instructions run (`sys_session_create`'s `workflow_id`).",
     }
-    /// What a saved config doesn't hold.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct TriggerConfigContext {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TriggerConfigContext => "What a saved config doesn't hold." {
         pub session_link: String => "A session URL with [`SESSION_LINK_ID_PLACEHOLDER`] as its id.",
         pub polling_interval_minutes: Option<u32> => "The polling interval.",
         pub task_session_title: Option<String> => "The task session's title.",
@@ -2242,14 +2119,11 @@ fn prompt_headings(prompt: &str) -> &'static Headings {
     }
 }
 
-/// A saved template prompt split into the owner's instructions and the generated text.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct TriggerPromptParts {
-    /// The owner's instructions, or the whole prompt when it doesn't split.
-    pub user_prompt: String,
-    /// The generated text around them; `None` when the prompt doesn't split.
-    pub system_prompt: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TriggerPromptParts => "A saved template prompt split into the owner's instructions and the generated text." {
+        pub user_prompt: String => "The owner's instructions, or the whole prompt when it doesn't split.",
+        pub system_prompt: Option<String> => "The generated text around them; `None` when the prompt doesn't split.",
+    }
 }
 
 fn starts_like_template(prompt: &str) -> bool {
@@ -2327,14 +2201,11 @@ pub fn combine_trigger_prompt(user_prompt: &str, system_prompt: Option<&str>) ->
     )
 }
 
-/// What an automation's page shows of its prompt: the instructions alone where the generated text can be told apart from them, else the prompt the model runs.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct TriggerPromptDisplay {
-    /// The text to show.
-    pub text: String,
-    /// It is a trigger's instructions, so the page calls it "Instructions".
-    pub instructions_only: bool,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TriggerPromptDisplay => "What an automation's page shows of its prompt: the instructions alone where the generated text can be told apart from them, else the prompt the model runs." {
+        pub text: String => "The text to show.",
+        pub instructions_only: bool => "It is a trigger's instructions, so the page calls it \"Instructions\".",
+    }
 }
 
 /// How the detail page shows `prompt` of an automation that is a trigger (`is_trigger`).

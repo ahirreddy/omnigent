@@ -13,9 +13,7 @@ use crate::macros::pub_structs;
 pub const LOCAL_USER_ID: &str = "local";
 
 pub_structs! {
-    /// What a successful connect confirmed.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct ConnectedServer {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConnectedServer => "What a successful connect confirmed." {
         pub base_url: String => "The canonical API root.",
         pub user_id: String => "The confirmed user id.",
         pub scope: ServerIdentityScope => "The account scope for per-account state.",
@@ -23,9 +21,7 @@ pub_structs! {
         pub sidebar_read: SidebarRead => "The server can return the initial sidebar in one read.",
         pub queue_message_event: bool => "The server protocol accepts queue events; each session still advertises its own modes.",
     }
-    /// A connection to one server with fixed credentials.
-    #[derive(Debug)]
-    pub struct HostedConnection {
+    #[derive(Debug)] pub struct HostedConnection => "A connection to one server with fixed credentials." {
         endpoint: ServerEndpoint,
         bearer: Option<SecretString>,
         expected_user_id: Option<String>,
@@ -328,17 +324,14 @@ impl HostedConnection {
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-
     use super::*;
     use crate::auth::endpoint::DATABRICKS_ORG_HEADER;
     use crate::auth::testing::{ScriptedTransport, WORKSPACE_DOMAIN, header};
-
+    use futures::executor::block_on;
     const MOUNT: &str = "/api/2.0/omnigent";
     const TOKEN: &str = "fixture-token-not-a-real-credential";
     const HOSTED_INFO: &str = r#"{"single_user":false,"accounts_enabled":false}"#;
     const LOCAL_INFO: &str = r#"{"single_user":true,"accounts_enabled":false}"#;
-
     fn hosted() -> ServerEndpoint {
         ServerEndpoint::new(&format!("https://127.0.0.1:8443{MOUNT}")).unwrap()
     }
@@ -346,7 +339,6 @@ mod tests {
     #[test]
     fn connect_rotation_revocation_pinning_and_org_routing() {
         use HostedAuthError as E;
-
         let t = ScriptedTransport::new();
         t.json(200, LOCAL_INFO).json(200, r#"{"user_id":"local"}"#);
         let ep = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
@@ -356,7 +348,6 @@ mod tests {
             local.rotate_bearer(SecretString::new("t")),
             Err(E::UnsupportedAuthentication)
         );
-
         let t_bad = ScriptedTransport::new();
         t_bad.json(200, HOSTED_INFO);
         let mut c_bad = HostedConnection::new(ep, None, None).unwrap();
@@ -364,7 +355,6 @@ mod tests {
             block_on(c_bad.connect(&t_bad)),
             Err(E::UnsupportedAuthentication)
         );
-
         let t = ScriptedTransport::new();
         t.json(200, HOSTED_INFO)
             .json(200, r#"{"user_id":"alice"}"#)
@@ -385,7 +375,6 @@ mod tests {
         );
         assert!(!conn.is_connected());
         assert_eq!(block_on(conn.connect(&t)), Err(E::IdentityMismatch));
-
         let ep_org = ServerEndpoint::new(&format!(
             "https://fixture.cloud.{WORKSPACE_DOMAIN}:8443{MOUNT}?o=123"
         ))

@@ -1,11 +1,9 @@
 //! Add nested agent rules: destination policy matrix, composer host choices, and request bodies.
 
-use serde_json::{Value, json};
-
 use super::*;
 use crate::creation::{CreationCapabilities, CreationHost, HarnessReadiness};
 use crate::session_families::SiblingDestinations;
-
+use serde_json::{Value, json};
 fn host(id: &str, sandbox: Option<&str>) -> CreationHost {
     let map = std::iter::once(("codex-native".into(), HarnessReadiness::Ready)).collect();
     CreationHost {

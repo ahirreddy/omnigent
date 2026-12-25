@@ -29,12 +29,10 @@ struct ComposerIndicatorsView {
     init(wraps: Bool) {
       super.init(frame: .zero)
       let regions = [tasks, agents, goal]
-      if wraps {
-        content = FlowLayout(spacing: Theme.Spacing.small, views: regions)
-      } else {
-        content = NativeStack(
-          .horizontal, spacing: Theme.Spacing.small, alignment: .center, views: regions)
-      }
+      content =
+        wraps
+        ? FlowLayout(spacing: Theme.Spacing.small, views: regions)
+        : NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center, views: regions)
     }
 
     @available(*, unavailable)
@@ -46,10 +44,8 @@ struct ComposerIndicatorsView {
         old == nil || context.dynamicTypeSize != values.dynamicTypeSize
         || context.isDark != values.isDark || context.isRightToLeft != values.isRightToLeft
         || context.isEnabled != values.isEnabled || context.locale != values.locale
-      context = values
-      source = next
-      let previous = old?.indicators
-      let current = next.indicators
+      (context, source) = (values, next)
+      let (previous, current) = (old?.indicators, next.indicators)
       if restyle || previous?.backgroundTasks != current.backgroundTasks
         || previous?.agentWorking != current.agentWorking
         || previous?.backgroundTaskList != current.backgroundTaskList
@@ -66,10 +62,10 @@ struct ComposerIndicatorsView {
         || (old?.actions.openGoal == nil) != (next.actions.openGoal == nil)
       {
         goal.content = current.goal.map { goal in
-          var open: (@MainActor () -> Void)?
-          if next.actions.openGoal != nil {
-            open = { [weak self] in self?.source?.actions.openGoal?() }
-          }
+          let open: (@MainActor () -> Void)? =
+            if next.actions.openGoal != nil {
+              { [weak self] in self?.source?.actions.openGoal?() }
+            } else { nil }
           return ComposerGoalButton(goal: goal, open: open).makeView(in: values)
         }
         goal.isHidden = goal.content == nil
@@ -90,8 +86,8 @@ struct ComposerIndicatorsView {
         ? LiveIndicator.makeView(in: context).named("composer-background-tasks-working")
         : contentIcon("apple.terminal", size: 13)
       tasks.apply(status, count: count, icon: icon, in: context) { [context] body in
-        let rows = BackgroundTaskRows(indicators: items).makeView(in: context)
-        body.content = NativeScrollPane(content: rows, maximumHeight: 380)
+        body.content = NativeScrollPane(
+          content: Self.backgroundTaskRows(items, in: context), maximumHeight: 380)
       }
     }
 
@@ -106,21 +102,70 @@ struct ComposerIndicatorsView {
         case .needsYou: Theme.attention
         default: .secondary
         }
-      let icon = contentIcon(SubagentRows.symbol, size: 13, color: tint.resolve(in: context))
+      let icon = contentIcon(ComposerSubagentList.symbol, size: 13, color: tint.resolve(in: context))
       let label = items.subagentSummary
-      let count = items.subagents.count
-      agents.apply(label, count: count, icon: icon, in: context) { [weak self] body in
+      agents.apply(label, count: items.subagents.count, icon: icon, in: context) {
+        [weak self] body in
         guard let self else { return }
-        var open: (@MainActor (String) -> Void)?
+        let open: (@MainActor (String) -> Void)?
         if source?.actions.openSubagent != nil {
           open = { [weak self] id in
             self?.agents.dismiss()
             self?.source?.actions.openSubagent?(id)
           }
-        }
+        } else { open = nil }
         body.mount(
           ComposerSubagentList(children: items.subagents, label: label, open: open), in: context)
       }
+    }
+
+    private static func backgroundTaskRows(
+      _ indicators: ComposerTaskIndicators, in context: NativeViewContext
+    ) -> NativeView {
+      let rows = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.medium))
+      for task in indicators.backgroundTaskList {
+        let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .start)
+        row.append(contentIcon("apple.terminal", size: 15))
+        let column = NativeStack(spacing: Theme.Spacing.tiny)
+        column.append(contentLabel(task.title, font: context.font(.callout)))
+        if let command = task.command { column.append(commandView(command, in: context)) }
+        row.append(column, share: 1)
+        row.append(
+          NativeStack(
+            .horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center,
+            views: [LiveIndicator.makeView(in: context), context.formDetail("Running")]))
+        rows.append(row)
+      }
+      if let note = indicators.backgroundTaskNote {
+        if !indicators.backgroundTaskList.isEmpty { rows.append(contentDivider()) }
+        rows.append(context.formDetail(note))
+      }
+      return rows
+    }
+
+    private static func commandView(_ command: String, in context: NativeViewContext) -> NativeView
+    {
+      let expanded = NativeValue.local(false)
+      let font = NativeFont.monospacedSystemFont(
+        ofSize: context.font(.caption1).pointSize, weight: .regular)
+      let text = contentLabel(command, font: font, color: .secondaryText, selectable: true)
+      guard text.contentSizeThatFits(width: 210).height > (font.lineHeight + 1) * 2
+      else { return text }
+      return ObservedContent(
+        reading: { expanded.value },
+        render: { opened in
+          let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .start)
+          line.append(
+            contentLabel(
+              command, font: font, color: .secondaryText, lines: opened ? 0 : 2, selectable: true),
+            share: 1)
+          line.append(
+            ContentAction(
+              opened ? "Collapse command" : "Expand command",
+              symbol: opened ? "chevron.down" : "chevron.right", iconOnly: true, in: context
+            ) { expanded.value.toggle() }.named("background-task-command-toggle"))
+          return line
+        })
     }
   }
 }
@@ -213,75 +258,12 @@ struct ComposerGoalButton {
       goal.objective, font: context.font(.caption1), color: .secondaryText, lines: 1)
     line.append(title, fixed: min(Theme.Control.serverNameWidth, title.contentSizeThatFits().width))
     let goalButton = PressableContent(
-      line, label: "Goal, \(goal.statusLabel), \(goal.objective)",
-      in: context
+      line, label: "Goal, \(goal.statusLabel), \(goal.objective)", in: context
     ) { open?() }
     goalButton.button.explain(goal.detail)
     goalButton.button.identify("composer-goal")
     goalButton.button.isEnabled = open != nil
     return goalButton
-  }
-}
-
-struct BackgroundTaskRows {
-  let indicators: ComposerTaskIndicators
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let rows = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.medium))
-    for task in indicators.backgroundTaskList {
-      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .start)
-      row.append(contentIcon("apple.terminal", size: 15))
-      let column = NativeStack(spacing: Theme.Spacing.tiny)
-      column.append(contentLabel(task.title, font: context.font(.callout)))
-      if let command = task.command { column.append(commandView(command, in: context)) }
-      row.append(column, share: 1)
-      let status = NativeStack(
-        .horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center,
-        views: [LiveIndicator.makeView(in: context), context.formDetail("Running")])
-      row.append(status)
-      rows.append(row)
-    }
-    if let note = indicators.backgroundTaskNote {
-      if !indicators.backgroundTaskList.isEmpty { rows.append(contentDivider()) }
-      rows.append(context.formDetail(note))
-    }
-    return rows
-  }
-
-  private func commandView(_ command: String, in context: NativeViewContext) -> NativeView {
-    let expanded = NativeValue.local(false)
-    let font = NativeFont.monospacedSystemFont(
-      ofSize: context.font(.caption1).pointSize, weight: .regular)
-    let text = contentLabel(command, font: font, color: .secondaryText, selectable: true)
-    guard text.contentSizeThatFits(width: 210).height > (font.lineHeight + 1) * 2
-    else { return text }
-    return ObservedContent(
-      reading: { expanded.value },
-      render: { opened in
-        let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .start)
-        line.append(
-          contentLabel(
-            command, font: font, color: .secondaryText,
-            lines: opened ? 0 : 2, selectable: true), share: 1)
-        line.append(
-          ContentAction(
-            opened ? "Collapse command" : "Expand command",
-            symbol: opened ? "chevron.down" : "chevron.right", iconOnly: true, in: context
-          ) {
-            expanded.value.toggle()
-          }.named("background-task-command-toggle"))
-        return line
-      })
-  }
-}
-
-struct SubagentRows {
-  static let symbol = "person.2"
-  let children: [SubagentChild]
-  let open: (@MainActor (String) -> Void)?
-
-  func makeView(in context: NativeViewContext, label: String = "Subagents") -> NativeView {
-    ComposerSubagentList(children: children, label: label, open: open).makeView(in: context)
   }
 }
 
@@ -352,9 +334,7 @@ nonisolated public struct ComposerQuickAnswer: Hashable, Sendable {
 
   /// Creates a quick answer payload.
   public init(question: String, answer: String, isTruncated: Bool = false) {
-    self.question = question
-    self.answer = answer
-    self.isTruncated = isTruncated
+    (self.question, self.answer, self.isTruncated) = (question, answer, isTruncated)
   }
 }
 
@@ -377,15 +357,13 @@ struct QuickAnswerView {
         ContentAction("Close", symbol: "xmark", iconOnly: true, in: context, action: dismiss)
           .named("quick-answer-close"))
     }
-    card.append(header)
-    card.append(context.formDetail("Question"))
-    card.append(contentLabel(answer.question, font: context.font(.body), selectable: true))
-    card.append(context.formDetail("Answer"))
-    card.append(SideAnswerMarkdown(answer: answer.answer).makeView(in: context))
+    for view in [
+      header, context.formDetail("Question"),
+      contentLabel(answer.question, font: context.font(.body), selectable: true),
+      context.formDetail("Answer"), SideAnswerMarkdown(answer: answer.answer).makeView(in: context),
+    ] as [NativeView] { card.append(view) }
     if answer.isTruncated { card.append(context.formDetail("Answer was truncated")) }
-    if context.composerLayoutStyle != .touch {
-      card.append(context.formDetail("Press Esc to close"))
-    }
+    if context.composerLayoutStyle != .touch { card.append(context.formDetail("Press Esc to close")) }
     return card.named("quick-answer")
   }
 }

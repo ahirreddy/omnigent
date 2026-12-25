@@ -7,11 +7,7 @@ use super::partial_json::{self, Json};
 use crate::macros::{pub_enums, pub_structs};
 
 pub_enums! {
-    /// What happens to a file.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "EditKind"))]
-    #[serde(rename_all = "lowercase")]
-    pub enum FileChangeKind {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "EditKind"))] #[serde(rename_all = "lowercase")] pub enum FileChangeKind => "What happens to a file." {
         Create => "The file is created.",
         Modify => "Parts of the file change.",
         Delete => "The file is deleted.",
@@ -20,10 +16,7 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// One file an edit approval would change.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "EditedFile"))]
-    pub struct FileChange {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "EditedFile"))] pub struct FileChange => "One file an edit approval would change." {
         pub path: String => "The path as the agent reported it.",
         pub kind: Option<FileChangeKind> => "What happens to it; `None` when the request does not say.",
         pub lines_added: Option<u32> => "Lines added; `None` when unknown.",

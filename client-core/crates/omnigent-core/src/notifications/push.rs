@@ -21,9 +21,7 @@ pub enum PushSupport<T> {
 }
 
 pub_enums! {
-    /// Why a push registration call failed.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum PushError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum PushError => "Why a push registration call failed." {
         #[error("{0}")] Endpoint(HostedAuthError) => "The request could not be built (bad path, bad bearer, or a bearer for a local server).",
         #[error("invalid push identifier {value:?}")] InvalidIdentifier { value: String => "The value." } => "An installation or session id that is not a plain identifier. Nothing was sent.",
         #[error("the push registration has an empty {field}")] EmptyField { field: &'static str => "The field." } => "An empty device token, environment or topic. Nothing was sent.",
@@ -31,18 +29,13 @@ pub_enums! {
         #[error("the server redirected the push request (HTTP {status})")] Redirect { status: u16 => "The 3xx status." } => "A redirect, which is never followed.",
         #[error("not signed in")] Unauthorized => "HTTP 401: the caller must drop the connection and ask for sign-in again.",
         #[error("not allowed to manage push notifications")] Forbidden => "HTTP 403.",
-        #[error("push request failed with HTTP {status}: {body}")] HttpStatus {
-            status: u16 => "The status.",
-            body: String => "Response body, decoded lossily.",
-        } => "Any other non-2xx status.",
+        #[error("push request failed with HTTP {status}: {body}")] HttpStatus { status: u16 => "The status.", body: String => "Response body, decoded lossily.", } => "Any other non-2xx status.",
         #[error("malformed push capabilities: {message}")] Decode { message: String => "What was wrong." } => "A capabilities body that does not decode.",
     }
 }
 
 pub_structs! {
-    /// `GET /v1/notifications/capabilities`.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct PushCapabilities {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PushCapabilities => "`GET /v1/notifications/capabilities`." {
         pub available: bool => "Push is configured.",
         pub missing_configuration: Vec<String> => "What the server lacks when it is not.",
         pub server_url: Option<String> => "The server's own idea of its URL.",

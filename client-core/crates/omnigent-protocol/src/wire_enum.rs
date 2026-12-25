@@ -2,8 +2,9 @@
 
 /// Declares one or more string wire enums with an `Unknown { value }` variant, plus `parse`, `as_str`, `Display`, `Serialize` and `Deserialize`.
 macro_rules! wire_enum {
-    ($( $(#[$meta:meta])* pub enum $name:ident { $( $(#[$vm:meta])* $v:ident = $w:literal $(=> $doc:literal)?, )+ } )+) => {
+    ($( $(#[$meta:meta])* pub enum $name:ident $(=> $ed:literal)? { $( $(#[$vm:meta])* $v:ident = $w:literal $(=> $doc:literal)?, )+ } )+) => {
         $(
+            $(#[doc = $ed])?
             $(#[$meta])*
             #[derive(Debug, Clone, PartialEq, Eq, Hash)]
             pub enum $name {
@@ -80,29 +81,29 @@ macro_rules! wire_struct {
     (@fields $(#[$m:meta])* pub struct $n:ident { $($a:tt)* } #[$fm0:meta] $(#[$fm:meta])* $f:ident : $t:ty, $($r:tt)*) => {
         $crate::wire_enum::wire_struct! { @fields $(#[$m])* pub struct $n { $($a)* #[$fm0] $(#[$fm])* pub $f: $t, } $($r)* }
     };
-    ($(#[$m:meta])* pub struct $n:ident { $($body:tt)* }) => {
-        $crate::wire_enum::wire_struct! { @fields $(#[$m])* pub struct $n {} $($body)* }
+    ($(#[$m:meta])* pub struct $n:ident $(=> $sd:literal)? { $($body:tt)* }) => {
+        $crate::wire_enum::wire_struct! { @fields $(#[doc = $sd])? $(#[$m])* pub struct $n {} $($body)* }
     };
 }
 
 /// Declares multiple wire structs in one block.
 macro_rules! wire_structs {
-    ($( $(#[$m:meta])* pub struct $n:ident { $($body:tt)* } )+) => {
-        $($crate::wire_enum::wire_struct! { $(#[$m])* pub struct $n { $($body)* } })+
+    ($( $(#[$m:meta])* pub struct $n:ident $(=> $sd:literal)? { $($body:tt)* } )+) => {
+        $($crate::wire_enum::wire_struct! { $(#[$m])* pub struct $n $(=> $sd)? { $($body)* } })+
     };
 }
 
 /// Declares multiple `#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]` wire structs.
 macro_rules! eq_structs {
-    ($( $(#[$m:meta])* pub struct $n:ident { $($body:tt)* } )+) => {
-        $($crate::wire_enum::wire_struct! { $(#[$m])* #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] pub struct $n { $($body)* } })+
+    ($( $(#[$m:meta])* pub struct $n:ident $(=> $sd:literal)? { $($body:tt)* } )+) => {
+        $($crate::wire_enum::wire_struct! { $(#[$m])* #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] pub struct $n $(=> $sd)? { $($body)* } })+
     };
 }
 
 /// Declares one or more public structs with inline field documentation.
 macro_rules! pub_structs {
-    ($( $(#[$m:meta])* pub struct $n:ident { $( $(#[$fm:meta])* $v:vis $f:ident : $t:ty $(=> $d:literal)? ),* $(,)? } )+) => {
-        $($(#[$m])* pub struct $n { $($(#[doc = $d])? $(#[$fm])* $v $f: $t,)* })+
+    ($( $(#[$m:meta])* pub struct $n:ident $(=> $sd:literal)? { $( $(#[$fm:meta])* $v:vis $f:ident : $t:ty $(=> $d:literal)? ),* $(,)? } )+) => {
+        $($(#[doc = $sd])? $(#[$m])* pub struct $n { $($(#[doc = $d])? $(#[$fm])* $v $f: $t,)* })+
     };
 }
 
@@ -118,15 +119,15 @@ macro_rules! pub_enum {
     (@v $(#[$m:meta])* pub enum $n:ident { $($a:tt)* } $(#[$vm:meta])* $v:ident => $d:literal, $($r:tt)*) => {
         $crate::wire_enum::pub_enum! { @v $(#[$m])* pub enum $n { $($a)* #[doc = $d] $(#[$vm])* $v, } $($r)* }
     };
-    ($(#[$m:meta])* pub enum $n:ident { $($body:tt)* }) => {
-        $crate::wire_enum::pub_enum! { @v $(#[$m])* pub enum $n {} $($body)* }
+    ($(#[$m:meta])* pub enum $n:ident $(=> $ed:literal)? { $($body:tt)* }) => {
+        $crate::wire_enum::pub_enum! { @v $(#[doc = $ed])? $(#[$m])* pub enum $n {} $($body)* }
     };
 }
 
 /// Declares one or more public enums with inline variant and field documentation.
 macro_rules! pub_enums {
-    ($( $(#[$m:meta])* pub enum $n:ident { $($body:tt)* } )+) => {
-        $($crate::wire_enum::pub_enum! { $(#[$m])* pub enum $n { $($body)* } })+
+    ($( $(#[$m:meta])* pub enum $n:ident $(=> $ed:literal)? { $($body:tt)* } )+) => {
+        $($crate::wire_enum::pub_enum! { $(#[$m])* pub enum $n $(=> $ed)? { $($body)* } })+
     };
 }
 

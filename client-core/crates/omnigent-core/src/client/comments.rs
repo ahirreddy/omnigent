@@ -12,35 +12,22 @@ use super::pull_request_detail::reviews::ReviewSide;
 use super::requests::{invalid_input, malformed, session_path, validate_identifier};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 
-/// One comment anchored to a range of a workspace file.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct FileComment {
-    /// Id.
-    pub id: String,
-    /// The session it belongs to.
-    pub session_id: String,
-    /// File path relative to the workspace root.
-    pub path: String,
-    /// The comment.
-    pub body: String,
-    /// Open (`draft`), not yet addressed.
-    pub is_open: bool,
-    /// The commented text when it was left.
-    pub anchor: Option<String>,
-    /// Where the commented range starts: a 0-based character (code point) offset in the file.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub start_index: Option<u64>,
-    /// The exclusive end of the commented range, in code points.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub end_index: Option<u64>,
-    /// Who left it; `None` in single-user mode and for legacy comments.
-    pub author: Option<String>,
-    /// Created, Unix seconds.
-    pub created_at: i64,
-    /// Last change, Unix microseconds; orders comments left in the same second.
-    pub updated_at_micros: u64,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct FileComment => "One comment anchored to a range of a workspace file." {
+        pub id: String => "Id.",
+        pub session_id: String => "The session it belongs to.",
+        pub path: String => "File path relative to the workspace root.",
+        pub body: String => "The comment.",
+        pub is_open: bool => "Open (`draft`), not yet addressed.",
+        pub anchor: Option<String> => "The commented text when it was left.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub start_index: Option<u64> => "Where the commented range starts: a 0-based character (code point) offset in the file.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub end_index: Option<u64> => "The exclusive end of the commented range, in code points.",
+        pub author: Option<String> => "Who left it; `None` in single-user mode and for legacy comments.",
+        pub created_at: i64 => "Created, Unix seconds.",
+        pub updated_at_micros: u64 => "Last change, Unix microseconds; orders comments left in the same second.",
+    }
 }
 
 /// The comments the Inbox lists: open, by someone other than `viewer_id`, unseen; newest first.
@@ -98,19 +85,14 @@ pub fn line_character_range(text: &str, line: u64) -> Option<(u64, u64)> {
     None
 }
 
-/// A new comment on a range of a workspace file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewFileComment {
-    /// File path relative to the workspace root.
-    pub path: String,
-    /// The comment.
-    pub body: String,
-    /// Where the range starts: a 0-based character (code point) offset in the file.
-    pub start_index: u64,
-    /// Where it ends, exclusive.
-    pub end_index: u64,
-    /// The commented text.
-    pub anchor: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct NewFileComment => "A new comment on a range of a workspace file." {
+        pub path: String => "File path relative to the workspace root.",
+        pub body: String => "The comment.",
+        pub start_index: u64 => "Where the range starts: a 0-based character (code point) offset in the file.",
+        pub end_index: u64 => "Where it ends, exclusive.",
+        pub anchor: Option<String> => "The commented text.",
+    }
 }
 
 /// The comments on `path`, open and sent, in file order, each with the 1-based line it starts on.
@@ -207,7 +189,6 @@ fn comment_from(value: &Value) -> Result<FileComment, String> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Every comment on `session_id`'s files.
-    ///
     /// # Errors
     /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`].
     pub async fn session_comments(
@@ -227,7 +208,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Leaves `comment` on `session_id`'s file.
-    ///
     /// # Errors
     /// `InvalidIdentifier`; `InvalidInput` for an empty comment or a reversed range; the write errors; [`SessionError::MalformedResponse`].
     pub async fn add_session_comment(
@@ -258,21 +238,17 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 }
 
-/// A change to a comment: its text, its state, or both.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct CommentUpdate {
-    /// The new comment.
-    pub body: Option<String>,
-    /// Reopen (`true`, `draft`) or resolve (`false`, `addressed`) it.
-    pub open: Option<bool>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct CommentUpdate => "A change to a comment: its text, its state, or both." {
+        pub body: Option<String> => "The new comment.",
+        pub open: Option<bool> => "Reopen (`true`, `draft`) or resolve (`false`, `addressed`) it.",
+    }
 }
 
-const HOST_OFFLINE_COMMENTS: &str = "The host for this session is offline, so the comments \
-                                     weren\u{2019}t sent. Try again once it reconnects.";
+const HOST_OFFLINE_COMMENTS: &str = "The host for this session is offline, so the comments weren\u{2019}t sent. Try again once it reconnects.";
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Edits, resolves or reopens a comment on `session_id`'s files.
-    ///
     /// # Errors
     /// `InvalidIdentifier`; `InvalidInput` for an empty comment or an empty update; the write errors (the server lets only the author edit a comment's text); [`SessionError::MalformedResponse`].
     pub async fn update_session_comment(
@@ -304,7 +280,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Deletes a comment on `session_id`'s files.
-    ///
     /// # Errors
     /// `InvalidIdentifier`; the write errors (the server lets only the author delete it).
     pub async fn delete_session_comment(
@@ -318,7 +293,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Sends comments to the agent, as the web's "Address All": the server marks them sent and formats them into one message, which goes to the session as the user's message.
-    ///
     /// # Errors
     /// `InvalidIdentifier`; `InvalidInput` without comments; the write errors; [`SessionError::MalformedResponse`]; the send's errors (a host offline says the comments were not sent).
     pub async fn send_comments_to_agent(
@@ -370,22 +344,15 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 }
 
-/// The immutable diff coordinates of a session-only review comment on a pull request (`anchor_metadata`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ReviewCommentAnchor {
-    /// The pull request.
-    pub pr_url: String,
-    /// The side of the diff.
-    pub side: ReviewSide,
-    /// The last line.
-    pub line: u64,
-    /// The first line of a range.
-    pub start_line: Option<u64>,
-    /// The head the comment was written at.
-    pub head_sha: String,
-    /// The base the comment was written at.
-    pub base_sha: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewCommentAnchor => "The immutable diff coordinates of a session-only review comment on a pull request (`anchor_metadata`)." {
+        pub pr_url: String => "The pull request.",
+        pub side: ReviewSide => "The side of the diff.",
+        pub line: u64 => "The last line.",
+        pub start_line: Option<u64> => "The first line of a range.",
+        pub head_sha: String => "The head the comment was written at.",
+        pub base_sha: String => "The base the comment was written at.",
+    }
 }
 
 impl ReviewCommentAnchor {
@@ -401,34 +368,21 @@ impl ReviewCommentAnchor {
     }
 }
 
-/// A comment for the session's agent on lines of a pull request's diff.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct LocalReviewComment {
-    /// Id.
-    pub id: String,
-    /// The session it belongs to.
-    pub session_id: String,
-    /// The file.
-    pub path: String,
-    /// The server's character range, unused for diff comments.
-    pub start_index: u64,
-    /// The end of that range.
-    pub end_index: u64,
-    /// The comment.
-    pub body: String,
-    /// `draft` (open) or `addressed`.
-    pub status: String,
-    /// Created, Unix seconds.
-    pub created_at: i64,
-    /// Last change, Unix microseconds.
-    pub updated_at: u64,
-    /// The commented text; unused for diff comments.
-    pub anchor_content: Option<String>,
-    /// Who left it; `None` in single-user mode.
-    pub author: Option<String>,
-    /// Where it is on the diff.
-    pub anchor: ReviewCommentAnchor,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct LocalReviewComment => "A comment for the session's agent on lines of a pull request's diff." {
+        pub id: String => "Id.",
+        pub session_id: String => "The session it belongs to.",
+        pub path: String => "The file.",
+        pub start_index: u64 => "The server's character range, unused for diff comments.",
+        pub end_index: u64 => "The end of that range.",
+        pub body: String => "The comment.",
+        pub status: String => "`draft` (open) or `addressed`.",
+        pub created_at: i64 => "Created, Unix seconds.",
+        pub updated_at: u64 => "Last change, Unix microseconds.",
+        pub anchor_content: Option<String> => "The commented text; unused for diff comments.",
+        pub author: Option<String> => "Who left it; `None` in single-user mode.",
+        pub anchor: ReviewCommentAnchor => "Where it is on the diff.",
+    }
 }
 
 impl LocalReviewComment {
@@ -557,7 +511,6 @@ const ANCHOR_LOST: &str = "This server did not preserve the review location. You
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The session's review comments on pull request diffs, oldest first.
-    ///
     /// # Errors
     /// `InvalidIdentifier`; the read errors; [`SessionError::InvalidPagination`] for a cursor that does not advance; [`SessionError::MalformedResponse`].
     pub async fn session_review_comments(
@@ -618,7 +571,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Leaves a comment for the session's agent on lines of a pull request's diff.
-    ///
     /// # Errors
     /// `InvalidIdentifier`; `InvalidInput` for an empty comment or path; the write errors; [`SessionError::Rejected`] when the server lost the place.
     pub async fn add_review_comment(
@@ -681,21 +633,14 @@ mod review_tests;
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-
     use super::super::test_support::{
         Reply, RouteTransport, body_json, connected, lines_after_connect,
     };
     use super::*;
+    use crate::testing::{chk, eqs, for_cases};
+    use futures::executor::block_on;
 
-    const COMMENTS: &str = r#"[
-      {"id":"c1","conversation_id":"s1","path":"a.rs","start_index":0,"end_index":3,"body":"old","status":"draft","created_at":10,"updated_at":10000000,"anchor_content":"fn ","created_by":"bob@x"},
-      {"id":"c2","conversation_id":"s1","path":"a.rs","start_index":0,"end_index":3,"body":"new","status":"draft","created_at":20,"updated_at":20000001,"anchor_content":null,"created_by":"bob@x"},
-      {"id":"c3","conversation_id":"s1","path":"b.rs","start_index":0,"end_index":1,"body":"done","status":"addressed","created_at":30,"updated_at":30000000,"created_by":"bob@x"},
-      {"id":"c4","conversation_id":"s1","path":"b.rs","start_index":0,"end_index":1,"body":"mine","status":"draft","created_at":40,"updated_at":40000000,"created_by":"me@x"},
-      {"id":"c5","conversation_id":"s1","path":"b.rs","start_index":0,"end_index":1,"body":"anon","status":"draft","created_at":50,"updated_at":50000000,"created_by":null},
-      {"id":"c6","conversation_id":"s1","path":"b.rs","start_index":0,"end_index":1,"body":"same","status":"draft","created_at":20,"updated_at":20000009,"created_by":"carol@x"}
-    ]"#;
+    const COMMENTS: &str = r#"[{"id":"c1","conversation_id":"s1","path":"a.rs","start_index":0,"end_index":3,"body":"old","status":"draft","created_at":10,"updated_at":10000000,"anchor_content":"fn ","created_by":"bob@x"},{"id":"c2","conversation_id":"s1","path":"a.rs","start_index":0,"end_index":3,"body":"new","status":"draft","created_at":20,"updated_at":20000001,"anchor_content":null,"created_by":"bob@x"},{"id":"c3","conversation_id":"s1","path":"b.rs","start_index":0,"end_index":1,"body":"done","status":"addressed","created_at":30,"updated_at":30000000,"created_by":"bob@x"},{"id":"c4","conversation_id":"s1","path":"b.rs","start_index":0,"end_index":1,"body":"mine","status":"draft","created_at":40,"updated_at":40000000,"created_by":"me@x"},{"id":"c5","conversation_id":"s1","path":"b.rs","start_index":0,"end_index":1,"body":"anon","status":"draft","created_at":50,"updated_at":50000000,"created_by":null},{"id":"c6","conversation_id":"s1","path":"b.rs","start_index":0,"end_index":1,"body":"same","status":"draft","created_at":20,"updated_at":20000009,"created_by":"carol@x"}]"#;
 
     fn comment_at(start: u64, anchor: Option<&str>) -> FileComment {
         FileComment {
@@ -715,33 +660,20 @@ mod tests {
 
     #[test]
     fn line_ranges_anchors_and_inbox() {
-        for (text, line, want) in [
-            ("ab\ncd\n", 1, Some((0, 2))),
-            ("é\nñx", 2, Some((2, 4))),
-            ("", 1, Some((0, 0))),
-            ("ab\ncd", 3, None),
-            ("ab", 0, None),
-        ] {
-            assert_eq!(line_character_range(text, line), want);
-        }
-        for (text, ch, want) in [
-            ("a\nb\nc", 2, Some(2)),
-            ("é\nñ\nc", 4, Some(3)),
-            ("ab", 3, None),
-        ] {
+        for_cases! { (text, line, want) in {
+            ("ab\ncd\n", 1, Some((0, 2))); ("é\nñx", 2, Some((2, 4)));
+            ("", 1, Some((0, 0))); ("ab\ncd", 3, None); ("ab", 0, None);
+        } { assert_eq!(line_character_range(text, line), want); }}
+        for_cases! { (text, ch, want) in { ("a\nb\nc", 2, Some(2)); ("é\nñ\nc", 4, Some(3)); ("ab", 3, None); } {
             assert_eq!(line_at_character(text, ch), want);
-        }
+        }}
         let text = format!("x = 1\n{}x = 1\n", "y\n".repeat(150));
         let far = format!("{}aaa", "z".repeat(900));
-        for (start, anchor, src, want) in [
-            (2, Some("cd"), "é\nabcd", Some(4)),
-            (306, Some("x = 1"), text.as_str(), Some(306)),
-            (3, Some("gone"), "abcd", Some(3)),
-            (u64::MAX, Some("cd"), "abcd", Some(2)),
-            (0, Some("aa"), far.as_str(), Some(900)),
-        ] {
-            assert_eq!(anchored_start(&comment_at(start, anchor), src), want);
-        }
+        for_cases! { (start, anchor, src, want) in {
+            (2, Some("cd"), "é\nabcd", Some(4)); (306, Some("x = 1"), text.as_str(), Some(306));
+            (3, Some("gone"), "abcd", Some(3)); (u64::MAX, Some("cd"), "abcd", Some(2));
+            (0, Some("aa"), far.as_str(), Some(900));
+        } { assert_eq!(anchored_start(&comment_at(start, anchor), src), want); }}
         let t = RouteTransport::local();
         t.ok("/v1/sessions/s1/comments", COMMENTS);
         t.ok("/v1/sessions", r#"{"data":[{"id":"a","status":"idle","created_at":1,"comments_count":3},{"id":"b","status":"idle","created_at":1}],"has_more":false}"#);
@@ -751,17 +683,7 @@ mod tests {
             .into_iter()
             .map(|x| x.id)
             .collect();
-        assert_eq!(
-            (inb, comment_inbox(&all, &BTreeSet::new(), None).len()),
-            (vec!["c6".into(), "c2".into()], 4)
-        );
         let sess = block_on(c.sessions()).unwrap();
-        assert_eq!((sess[0].comments_count, sess[1].comments_count), (3, 0));
-        assert!(matches!(
-            block_on(c.session_comments("a/b")),
-            Err(SessionError::InvalidIdentifier { .. })
-        ));
-
         let mut moved = comment_at(0, Some("é🙂"));
         moved.end_index = Some(2);
         let mut unanchored = comment_at(4, None);
@@ -776,21 +698,17 @@ mod tests {
         .into_iter()
         .map(|(l, x)| (l, x.start_index, x.end_index))
         .collect();
-        assert_eq!(
-            pos,
-            [
-                (Some(1), Some(0), Some(2)),
-                (Some(2), Some(3), Some(5)),
-                (Some(2), Some(4), Some(7)),
-                (Some(2), Some(3), Some(5))
-            ]
-        );
+        eqs! {
+            (inb, comment_inbox(&all, &BTreeSet::new(), None).len()) => (vec!["c6".into(), "c2".into()], 4);
+            (sess[0].comments_count, sess[1].comments_count) => (3, 0);
+            pos => [(Some(1), Some(0), Some(2)), (Some(2), Some(3), Some(5)), (Some(2), Some(4), Some(7)), (Some(2), Some(3), Some(5))];
+        }
+        chk! { block_on(c.session_comments("a/b")) => Err(SessionError::InvalidIdentifier { .. }); }
     }
 
     #[test]
     fn comment_crud_and_malformed() {
         use SessionError as E;
-
         let wt = RouteTransport::local();
         wt.ok("/v1/sessions/s1/comments", r#"{"id":"c9","conversation_id":"s1","path":"a.rs","start_index":3,"end_index":5,"body":"why?","status":"draft","created_at":10,"updated_at":10,"anchor_content":"cd","created_by":null}"#);
         wt.ok("/v1/sessions/s1/comments/c1", r#"{"id":"c1","conversation_id":"s1","path":"a.rs","start_index":0,"end_index":1,"body":"new","status":"addressed","created_at":1,"updated_at":2}"#);
@@ -802,18 +720,8 @@ mod tests {
             end_index: 5,
             anchor: Some("cd".into()),
         };
-        assert_eq!(
-            block_on(c.add_session_comment("s1", &draft)).unwrap().id,
-            "c9"
-        );
         let (mut blank, mut rev) = (draft.clone(), draft.clone());
         (blank.body, rev.start_index) = ("  ".into(), 6);
-        for bad in [blank, rev] {
-            assert!(matches!(
-                block_on(c.add_session_comment("s1", &bad)),
-                Err(E::InvalidInput { .. })
-            ));
-        }
         let upd = CommentUpdate {
             body: Some(" new ".into()),
             open: Some(false),
@@ -822,6 +730,10 @@ mod tests {
             body: None,
             open: Some(true),
         };
+        assert_eq!(
+            block_on(c.add_session_comment("s1", &draft)).unwrap().id,
+            "c9"
+        );
         assert!(
             !block_on(c.update_session_comment("s1", "c1", &upd))
                 .unwrap()
@@ -830,24 +742,6 @@ mod tests {
         block_on(c.update_session_comment("s1", "c1", &reopen)).unwrap();
         block_on(c.delete_session_comment("s1", "c1")).unwrap();
         let w = c.transport().writes();
-        assert_eq!(
-            (w[1].method.as_str(), w[3].method.as_str()),
-            ("PATCH", "DELETE")
-        );
-        assert_eq!(
-            body_json(&w[1]),
-            json!({"body": "new", "status": "addressed"})
-        );
-        let empty = CommentUpdate::default();
-        assert!(matches!(
-            block_on(c.update_session_comment("s1", "c1", &empty)),
-            Err(E::InvalidInput { .. })
-        ));
-        assert!(matches!(
-            block_on(c.delete_session_comment("s1", "a/b")),
-            Err(E::InvalidIdentifier { .. })
-        ));
-
         let mt = RouteTransport::local();
         for p in [
             "/v1/sessions/conv_a/comments",
@@ -857,26 +751,28 @@ mod tests {
             mt.ok(p, r#"{"id":5,"formatted_message":5}"#);
         }
         let mc = connected(mt);
-        assert!(matches!(
-            block_on(mc.add_session_comment("conv_a", &draft)),
-            Err(E::MalformedResponse { .. })
-        ));
-        assert!(matches!(
-            block_on(mc.update_session_comment("conv_a", "c1", &reopen)),
-            Err(E::MalformedResponse { .. })
-        ));
-        assert!(matches!(
-            block_on(mc.send_comments_to_agent("conv_a", &["c1".into()])),
-            Err(E::MalformedResponse { .. })
-        ));
+        eqs! {
+            (w[1].method.as_str(), w[3].method.as_str()) => ("PATCH", "DELETE");
+            body_json(&w[1]) => json!({"body": "new", "status": "addressed"});
+        }
+        chk! {
+            block_on(c.add_session_comment("s1", &blank)) => Err(E::InvalidInput { .. });
+            block_on(c.add_session_comment("s1", &rev)) => Err(E::InvalidInput { .. });
+            block_on(c.update_session_comment("s1", "c1", &CommentUpdate::default())) => Err(E::InvalidInput { .. });
+            block_on(c.delete_session_comment("s1", "a/b")) => Err(E::InvalidIdentifier { .. });
+            block_on(mc.add_session_comment("conv_a", &draft)) => Err(E::MalformedResponse { .. });
+            block_on(mc.update_session_comment("conv_a", "c1", &reopen)) => Err(E::MalformedResponse { .. });
+            block_on(mc.send_comments_to_agent("conv_a", &["c1".into()])) => Err(E::MalformedResponse { .. });
+        }
     }
 
     #[test]
     fn comment_send_and_rollback() {
         use SessionError as E;
-
-        let send_p = "/v1/sessions/conv_a/comments/send";
-        let ev_p = "/v1/sessions/conv_a/events";
+        let (send_p, ev_p) = (
+            "/v1/sessions/conv_a/comments/send",
+            "/v1/sessions/conv_a/events",
+        );
         let t = RouteTransport::local();
         t.ok(
             send_p,
@@ -886,15 +782,6 @@ mod tests {
         let sc = connected(t);
         let ids = ["c1".to_owned(), "c2".to_owned()];
         block_on(sc.send_comments_to_agent("conv_a", &ids)).unwrap();
-        assert_eq!(
-            lines_after_connect(&sc),
-            [format!("POST {send_p}"), format!("POST {ev_p}")]
-        );
-        assert!(matches!(
-            block_on(sc.send_comments_to_agent("conv_a", &[])),
-            Err(E::InvalidInput { .. })
-        ));
-
         let mk = |ev: Reply, patch: Reply| {
             let ft = RouteTransport::local();
             ft.ok(
@@ -915,30 +802,23 @@ mod tests {
         );
         let r1 = mk(Reply::json(400, r#"{"detail":"no"}"#), draft_rep.clone());
         assert!(block_on(r1.send_comments_to_agent("conv_a", &ids[..1])).is_err());
-        assert_eq!(
-            body_json(r1.transport().writes().last().unwrap()),
-            json!({"status": "draft"})
-        );
         let r2 = mk(
             Reply::json(400, r#"{"detail":"no"}"#),
             Reply::json(500, "{}"),
         );
-        assert!(matches!(
-            block_on(r2.send_comments_to_agent("conv_a", &ids)),
-            Err(E::Rejected { .. })
-        ));
-        assert_eq!(
-            r2.transport()
-                .writes()
-                .iter()
-                .filter(|x| x.method == "PATCH")
-                .count(),
-            1
+        let r3 = mk(
+            Reply::json(503, r#"{"error":{"code":"host_offline","message":"Off"}}"#),
+            draft_rep,
         );
-        let offline = Reply::json(503, r#"{"error":{"code":"host_offline","message":"Off"}}"#);
-        let r3 = mk(offline, draft_rep);
-        assert!(
-            matches!(block_on(r3.send_comments_to_agent("conv_a", &ids[..1])), Err(E::HostOffline { message }) if message == HOST_OFFLINE_COMMENTS)
-        );
+        chk! {
+            block_on(sc.send_comments_to_agent("conv_a", &[])) => Err(E::InvalidInput { .. });
+            block_on(r2.send_comments_to_agent("conv_a", &ids)) => Err(E::Rejected { .. });
+            block_on(r3.send_comments_to_agent("conv_a", &ids[..1])) => Err(E::HostOffline { message }) if message == HOST_OFFLINE_COMMENTS;
+        }
+        eqs! {
+            lines_after_connect(&sc) => [format!("POST {send_p}"), format!("POST {ev_p}")];
+            body_json(r1.transport().writes().last().unwrap()) => json!({"status": "draft"});
+            r2.transport().writes().iter().filter(|x| x.method == "PATCH").count() => 1;
+        }
     }
 }

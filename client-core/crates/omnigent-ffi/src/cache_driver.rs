@@ -8,6 +8,7 @@ use omnigent_core::message_cache::{
     self as cache, CacheError, CacheScope, SavedProjects, SavedSessionList,
 };
 use omnigent_core::realtime::ConnectionState;
+use omnigent_core::reconcile::ConversationSync;
 use omnigent_core::sessions::SessionSummary;
 use omnigent_protocol::{ConversationItem, ServerStreamEvent, SessionListItem, SessionSnapshot};
 
@@ -15,8 +16,7 @@ use crate::engine::{Engine, Msg};
 use crate::events::{ConnectedServer, ConnectionPhase, CoreEvent, ErrorScope};
 use crate::message_cache::{CacheFailureScope, MessageCache};
 use crate::runtime::abort_opt;
-use crate::stream_driver::DriverInstance;
-use crate::sync::{Applied, ConversationSync};
+use crate::stream_driver::{Applied, DriverInstance};
 
 pub(crate) const STREAM_SAVE_DELAY_MS: u64 = 1_000;
 
@@ -40,66 +40,45 @@ pub(crate) struct DriverSaved {
 }
 
 pub(crate) enum SavedMsg {
-    Connecting {
-        server_url: String,
-        expected_user_id: Option<String>,
-    },
-    Unreachable {
-        server_url: String,
-        expected_user_id: Option<String>,
-    },
-    Save {
-        session_id: String,
-        driver: DriverInstance,
-    },
+    Connecting(String, Option<String>),
+    Unreachable(String, Option<String>),
+    Save(String, DriverInstance),
     ForgetAccount,
     ForgetServer(String),
-    Failed {
-        failure: CacheFailureScope,
-        error: CacheError,
-    },
+    Failed(CacheFailureScope, CacheError),
 }
 
-fn corrupt_conversation() -> CacheError {
+fn corrupt(what: &str, cause: &str) -> CacheError {
     CacheError::Corrupt {
-        what: cache::CONVERSATION_ROLE.to_owned(),
-        cause: "it holds an item this app cannot show".to_owned(),
+        what: what.to_owned(),
+        cause: cause.to_owned(),
     }
 }
 
 impl Engine {
     pub(crate) fn saved_message(&mut self, message: SavedMsg) {
         match message {
-            SavedMsg::Connecting {
-                server_url,
-                expected_user_id,
-            } => self.saved_connecting(&server_url, expected_user_id.as_deref()),
-            SavedMsg::Unreachable {
-                server_url,
-                expected_user_id,
-            } => self.server_unreachable(&server_url, expected_user_id.as_deref()),
-            SavedMsg::Save { session_id, driver } => {
-                if self.is_current_driver(&session_id, driver) {
-                    self.save_conversation(&session_id);
-                }
+            SavedMsg::Connecting(url, user) => self.enter_saved(&url, user.as_deref(), false),
+            SavedMsg::Unreachable(url, user) => self.enter_saved(&url, user.as_deref(), true),
+            SavedMsg::Save(id, driver) if self.is_current_driver(&id, driver) => {
+                self.save_conversation(&id);
             }
+            SavedMsg::Save(..) => {}
             SavedMsg::ForgetAccount => self.forget_saved_account(),
-            SavedMsg::ForgetServer(server_url) => self.forget_saved_server(&server_url),
-            SavedMsg::Failed { failure, error } => self.cache_failed(failure, error),
+            SavedMsg::ForgetServer(url) => self.forget_saved_server(&url),
+            SavedMsg::Failed(failure, error) => self.error(
+                match failure {
+                    CacheFailureScope::Session(session_id) => ErrorScope::Session { session_id },
+                    CacheFailureScope::List => ErrorScope::SessionList,
+                    CacheFailureScope::Connection => ErrorScope::Connection,
+                },
+                error.into(),
+            ),
         }
     }
 
     pub(crate) fn cached(&self) -> Option<(Arc<MessageCache>, CacheScope)> {
         Some((Arc::clone(self.cache.as_ref()?), self.saved.scope.clone()?))
-    }
-
-    fn cache_failed(&self, failure: CacheFailureScope, error: CacheError) {
-        let scope = match failure {
-            CacheFailureScope::Session(session_id) => ErrorScope::Session { session_id },
-            CacheFailureScope::List => ErrorScope::SessionList,
-            CacheFailureScope::Connection => ErrorScope::Connection,
-        };
-        self.error(scope, error.into());
     }
 
     fn report_all_offline(&mut self) {
@@ -109,10 +88,11 @@ impl Engine {
     }
 
     fn clear_saved_cache(&mut self) {
-        self.cancel_saves();
-        self.saved.scope = None;
-        self.saved.list = None;
-        self.saved.projects = None;
+        for driver in self.drivers.values_mut() {
+            abort_opt(&mut driver.saved.save_timer);
+            driver.saved.streamed.clear();
+        }
+        (self.saved.scope, self.saved.list, self.saved.projects) = (None, None, None);
         self.leave_offline();
         self.leave_early();
     }
@@ -134,40 +114,56 @@ impl Engine {
             self.read_reset();
         }
         if matches!(self.phase, ConnectionPhase::Disconnected) {
-            self.flush_saves();
-            self.saved.scope = None;
-            self.saved.list = None;
-            self.saved.projects = None;
+            for id in self.open_ids() {
+                self.save_pending(&id);
+            }
+            (self.saved.scope, self.saved.list, self.saved.projects) = (None, None, None);
         }
     }
 
-    fn saved_connecting(&mut self, server_url: &str, expected_user_id: Option<&str>) {
-        if self.saved.offline.is_some() {
+    fn enter_saved(&mut self, server_url: &str, expected_user_id: Option<&str>, offline: bool) {
+        if !offline && self.saved.offline.is_some() {
             return;
         }
         let Some(cache) = self.cache.clone() else {
             return;
         };
         let scope = self.offline_scope(&cache, server_url, expected_user_id);
-        if self.saved.early.is_some() {
+        let shown = self.saved.early.is_some() || (offline && self.saved.offline.is_some());
+        if shown {
             if scope.is_some() && self.saved.scope == scope {
+                if offline && self.saved.early.is_some() {
+                    self.saved.offline = Some(server_url.to_owned());
+                    self.emit(CoreEvent::OfflineChanged {
+                        server_url: Some(server_url.to_owned()),
+                    });
+                    self.leave_early();
+                    self.report_all_offline();
+                }
                 return;
             }
+            if offline {
+                self.leave_offline();
+            }
             self.leave_early();
-            self.saved.scope = None;
-            self.saved.list = None;
+            (self.saved.scope, self.saved.list) = (None, None);
         }
-        let Some(scope) = scope else {
-            return;
-        };
+        let Some(scope) = scope else { return };
         let Some((list, summaries)) = self.read_saved_list(&cache, &scope) else {
             return;
         };
-        self.saved.early = Some(server_url.to_owned());
-        self.emit(CoreEvent::SavedListShown {
-            server_url: Some(server_url.to_owned()),
-            viewer_id: list.viewer_id.clone(),
-        });
+        if offline {
+            self.saved.offline = Some(server_url.to_owned());
+            self.emit(CoreEvent::OfflineChanged {
+                server_url: Some(server_url.to_owned()),
+            });
+        } else {
+            self.saved.early = Some(server_url.to_owned());
+            self.emit(CoreEvent::SavedListShown {
+                server_url: Some(server_url.to_owned()),
+                viewer_id: list.viewer_id.clone(),
+            });
+        }
         self.show_saved(scope, list, &summaries);
     }
 
@@ -185,11 +181,10 @@ impl Engine {
         };
         let Ok(summaries) = omnigent_core::sessions::saved_summaries(&list.rows) else {
             cache.discard(scope.list_path(), CacheFailureScope::List, cache::LIST_ROLE);
-            let error = CacheError::Corrupt {
-                what: cache::LIST_ROLE.to_owned(),
-                cause: "it holds a row this app cannot show".to_owned(),
-            };
-            self.error(ErrorScope::SessionList, error.into());
+            self.error(
+                ErrorScope::SessionList,
+                corrupt(cache::LIST_ROLE, "it holds a row this app cannot show").into(),
+            );
             return None;
         };
         Some((list, summaries))
@@ -226,49 +221,6 @@ impl Engine {
         }
     }
 
-    fn drop_saved_list(&mut self) {
-        self.list.holds_for_saved = false;
-        self.list.folders.forget_known();
-        self.emit_sessions_reset(&[]);
-        self.leave_early();
-    }
-
-    fn server_unreachable(&mut self, server_url: &str, expected_user_id: Option<&str>) {
-        let Some(cache) = self.cache.clone() else {
-            return;
-        };
-        let scope = self.offline_scope(&cache, server_url, expected_user_id);
-        let shown = self.saved.offline.is_some() || self.saved.early.is_some();
-        if shown && scope.is_some() && self.saved.scope == scope {
-            if self.saved.early.is_some() {
-                self.saved.offline = Some(server_url.to_owned());
-                self.emit(CoreEvent::OfflineChanged {
-                    server_url: Some(server_url.to_owned()),
-                });
-                self.leave_early();
-                self.report_all_offline();
-            }
-            return;
-        }
-        if shown {
-            self.leave_offline();
-            self.leave_early();
-            self.saved.scope = None;
-            self.saved.list = None;
-        }
-        let Some(scope) = scope else {
-            return;
-        };
-        let Some((list, summaries)) = self.read_saved_list(&cache, &scope) else {
-            return;
-        };
-        self.saved.offline = Some(server_url.to_owned());
-        self.emit(CoreEvent::OfflineChanged {
-            server_url: Some(server_url.to_owned()),
-        });
-        self.show_saved(scope, list, &summaries);
-    }
-
     fn offline_scope(
         &self,
         cache: &MessageCache,
@@ -303,8 +255,8 @@ impl Engine {
         self.leave_offline();
         let scope = CacheScope::new(&server.base_url, &server.user_id);
         self.list.folders.use_scope(scope.as_ref());
-        let same_saved_account = shown.is_some() && shown == scope;
-        if !same_saved_account {
+        let same = shown.is_some() && shown == scope;
+        if !same {
             self.saved.list = None;
             self.read_reset();
         }
@@ -320,11 +272,14 @@ impl Engine {
             Some(shown) if shown == scope => self.list.holds_for_saved = true,
             Some(_) => {
                 self.drop_saved_rows();
-                self.drop_saved_list();
+                self.list.holds_for_saved = false;
+                self.list.folders.forget_known();
+                self.emit_sessions_reset(&[]);
+                self.leave_early();
             }
             None => {}
         }
-        if !same_saved_account {
+        if !same {
             self.restore_read_marks();
         }
         cache.save_last_account(&scope, self.host.unix_ms());
@@ -337,14 +292,11 @@ impl Engine {
 
     fn drop_saved_rows(&mut self) {
         for id in self.open_ids() {
-            let Some(driver) = self.drivers.get_mut(&id) else {
+            let Some(driver) = self.drivers.get_mut(&id).filter(|d| d.saved.showing_saved) else {
                 continue;
             };
-            if !driver.saved.showing_saved {
-                continue;
-            }
             driver.sync.stop();
-            driver.sync = ConversationSync::create(&id);
+            driver.sync = ConversationSync::new(&id);
             driver.saved = DriverSaved::default();
             driver.paging = None;
             self.emit_transcript_reset(&id);
@@ -354,8 +306,7 @@ impl Engine {
 
     pub(crate) fn restore_saved(&mut self, session_id: &str) -> Option<Applied> {
         let (cache, scope) = self.cached()?;
-        let driver = self.drivers.get(session_id)?;
-        if driver.sync.with(|s| s.published().is_some()) {
+        if self.drivers.get(session_id)?.sync.published().is_some() {
             return None;
         }
         let saved = match cache.read_conversation(&scope, session_id) {
@@ -365,13 +316,24 @@ impl Engine {
                 return None;
             }
         };
-        let Ok(applied) = driver.sync.try_apply(|s| s.restore_saved(&saved)) else {
+        let Ok(applied) = self
+            .drivers
+            .get_mut(session_id)?
+            .try_apply(|s| s.restore_saved(&saved))
+        else {
             cache.discard(
                 scope.conversation_path(session_id),
                 CacheFailureScope::Session(session_id.to_owned()),
                 cache::CONVERSATION_ROLE,
             );
-            self.session_error(session_id, corrupt_conversation().into());
+            self.session_error(
+                session_id,
+                corrupt(
+                    cache::CONVERSATION_ROLE,
+                    "it holds an item this app cannot show",
+                )
+                .into(),
+            );
             return None;
         };
         cache.touch_conversation(&scope, session_id, self.host.unix_ms());
@@ -383,30 +345,28 @@ impl Engine {
     }
 
     pub(crate) fn report_session_offline(&mut self, session_id: &str) {
-        let connection_offline = self.saved.offline.is_some();
+        let conn_offline = self.saved.offline.is_some();
         let Some(driver) = self.drivers.get_mut(session_id) else {
             return;
         };
-        let offline = connection_offline || (driver.saved.showing_saved && driver.saved.link_down);
-        if offline == driver.saved.offline_reported {
-            return;
+        let offline = conn_offline || (driver.saved.showing_saved && driver.saved.link_down);
+        if offline != driver.saved.offline_reported {
+            driver.saved.offline_reported = offline;
+            self.emit(CoreEvent::SessionOfflineChanged {
+                session_id: session_id.to_owned(),
+                offline,
+            });
         }
-        driver.saved.offline_reported = offline;
-        self.emit(CoreEvent::SessionOfflineChanged {
-            session_id: session_id.to_owned(),
-            offline,
-        });
     }
 
     pub(crate) fn saved_link(&mut self, session_id: &str, state: &ConnectionState) {
-        let down = matches!(
-            state,
-            ConnectionState::Reconnecting { .. }
-                | ConnectionState::Failed { .. }
-                | ConnectionState::Closed
-        );
         if let Some(driver) = self.drivers.get_mut(session_id) {
-            driver.saved.link_down = down;
+            driver.saved.link_down = matches!(
+                state,
+                ConnectionState::Reconnecting { .. }
+                    | ConnectionState::Failed { .. }
+                    | ConnectionState::Closed
+            );
         }
         self.report_session_offline(session_id);
     }
@@ -422,10 +382,9 @@ impl Engine {
     }
 
     pub(crate) fn save_conversation(&mut self, session_id: &str) {
-        let Some((cache, scope)) = self.cached() else {
+        let (Some((cache, scope)), now) = (self.cached(), self.host.unix_ms()) else {
             return;
         };
-        let now = self.host.unix_ms();
         let Some(driver) = self.drivers.get_mut(session_id) else {
             return;
         };
@@ -435,14 +394,14 @@ impl Engine {
         };
         let saved = driver
             .sync
-            .with(|s| s.saved_conversation(now, session, &driver.saved.streamed));
+            .saved_conversation(now, session, &driver.saved.streamed);
         cache.save_conversation(&scope, session_id, saved);
     }
 
     pub(crate) fn saved_streamed(&mut self, session_id: &str, event: &ServerStreamEvent) {
         let item = match event {
             ServerStreamEvent::OutputItemDone(done) => done.item.clone(),
-            ServerStreamEvent::SessionInputConsumed(consumed) => match consumed.data.item() {
+            ServerStreamEvent::SessionInputConsumed(c) => match c.data.item() {
                 Ok(item) => item,
                 Err(_) => return,
             },
@@ -454,48 +413,37 @@ impl Engine {
         let Some(driver) = self.drivers.get_mut(session_id) else {
             return;
         };
-        match driver
-            .saved
-            .streamed
-            .iter_mut()
-            .find(|known| known.id == item.id)
-        {
+        match driver.saved.streamed.iter_mut().find(|k| k.id == item.id) {
             Some(slot) => *slot = item,
             None => driver.saved.streamed.push(item),
         }
-        if driver.saved.save_timer.is_some() {
-            return;
+        if driver.saved.save_timer.is_none() {
+            driver.saved.save_timer = Some(self.host.post_after(
+                STREAM_SAVE_DELAY_MS,
+                &self.tx,
+                Msg::Saved(SavedMsg::Save(session_id.to_owned(), driver.instance)),
+            ));
         }
-        driver.saved.save_timer = Some(self.host.post_after(
-            STREAM_SAVE_DELAY_MS,
-            &self.tx,
-            Msg::Saved(SavedMsg::Save {
-                session_id: session_id.to_owned(),
-                driver: driver.instance,
-            }),
-        ));
     }
 
     pub(crate) fn save_pending(&mut self, session_id: &str) {
         if self
             .drivers
             .get(session_id)
-            .is_some_and(|driver| driver.saved.save_timer.is_some())
+            .is_some_and(|d| d.saved.save_timer.is_some())
         {
             self.save_conversation(session_id);
         }
     }
 
-    fn flush_saves(&mut self) {
-        for id in self.open_ids() {
-            self.save_pending(&id);
-        }
-    }
-
-    fn cancel_saves(&mut self) {
-        for driver in self.drivers.values_mut() {
-            abort_opt(&mut driver.saved.save_timer);
-            driver.saved.streamed.clear();
+    fn update_saved_list(&mut self, f: impl FnOnce(&mut SavedSessionList) -> bool) {
+        let Some((cache, scope)) = self.cached() else {
+            return;
+        };
+        if let Some(list) = self.saved.list.as_mut()
+            && f(list)
+        {
+            cache.save_list(&scope, list.clone());
         }
     }
 
@@ -503,12 +451,12 @@ impl Engine {
         let Some((cache, scope)) = self.cached() else {
             return;
         };
-        let mut ids: BTreeSet<String> = rows.iter().map(|row| row.id.clone()).collect();
-        let folders: Vec<SessionListItem> = self
+        let mut ids: BTreeSet<_> = rows.iter().map(|r| r.id.clone()).collect();
+        let folders: Vec<_> = self
             .list
             .folders
             .saved_rows()
-            .filter(|row| ids.insert(row.id.clone()))
+            .filter(|r| ids.insert(r.id.clone()))
             .cloned()
             .collect();
         rows.extend(folders);
@@ -523,42 +471,29 @@ impl Engine {
     }
 
     pub(crate) fn saved_projects(&mut self, projects: SavedProjects) {
-        if self.saved.projects.as_ref() == Some(&projects) {
-            return;
+        if self.saved.projects.as_ref() != Some(&projects) {
+            self.saved.projects = Some(projects.clone());
+            self.update_saved_list(|list| {
+                list.projects = Some(projects);
+                true
+            });
         }
-        self.saved.projects = Some(projects);
-        let Some((cache, scope)) = self.cached() else {
-            return;
-        };
-        let Some(list) = self.saved.list.as_mut() else {
-            return;
-        };
-        list.projects.clone_from(&self.saved.projects);
-        cache.save_list(&scope, list.clone());
     }
 
     pub(crate) fn saved_list_more(&mut self, rows: &[SessionListItem]) {
-        let Some((cache, scope)) = self.cached() else {
-            return;
-        };
         let now = self.host.unix_ms();
-        let Some(list) = self.saved.list.as_mut() else {
-            return;
-        };
-        list.upsert(rows);
-        list.saved_at_ms = now;
-        cache.save_list(&scope, list.clone());
+        self.update_saved_list(|list| {
+            list.upsert(rows);
+            list.saved_at_ms = now;
+            true
+        });
     }
 
     pub(crate) fn saved_list_removed(&mut self, ids: &[String]) {
         let Some((cache, scope)) = self.cached() else {
             return;
         };
-        if let Some(list) = self.saved.list.as_mut()
-            && list.remove(ids)
-        {
-            cache.save_list(&scope, list.clone());
-        }
+        self.update_saved_list(|list| list.remove(ids));
         for id in ids {
             cache.discard(
                 scope.conversation_path(id),
@@ -577,17 +512,15 @@ impl Engine {
     }
 
     fn forget_saved_server(&mut self, server_url: &str) {
-        let Some(cache) = self.cache.clone() else {
-            return;
-        };
-        let Some(server) = cache::server_key(server_url) else {
+        let (Some(cache), Some(server)) = (self.cache.clone(), cache::server_key(server_url))
+        else {
             return;
         };
         if self
             .saved
             .scope
             .as_ref()
-            .is_some_and(|scope| scope.server_key() == server)
+            .is_some_and(|s| s.server_key() == server)
         {
             self.clear_saved_cache();
         }

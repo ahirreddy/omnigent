@@ -15,28 +15,17 @@ pub const MAX_TERMINAL_PAGE: u32 = 1000;
 pub const MAX_TERMINAL_NAME_LEN: usize = 128;
 
 pub_enums! {
-    /// Why a terminal REST call failed.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum TerminalError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum TerminalError => "Why a terminal REST call failed." {
         #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String => "The rejected value." } => "A session id, terminal id or session key that cannot be a path segment or key.",
         #[error("invalid terminal request: {detail}")] InvalidRequest { detail: String => "What was wrong." } => "Request parameters that cannot be sent (an out-of-range limit, an empty cursor or name).",
         #[error("Connect to the server before using terminals.")] NotConnected => "The client is not connected to a server; nothing was sent.",
         #[error("not signed in: {reason}")] Unauthorized { reason: String => "The server's explanation." } => "HTTP 401: drop the connection and sign in again.",
         #[error("not allowed: {reason}")] Forbidden { reason: String => "The server's explanation." } => "HTTP 403: the caller lacks read (list/get) or edit (create/delete) access.",
         #[error("not found: {reason}")] NotFound { reason: String => "The server's explanation." } => "HTTP 404: the session, or the terminal on a get, does not exist (or the runner is not yet bound, which the server cannot tell apart).",
-        #[error("the session's runner is unavailable (HTTP {status}): {reason}")] RunnerUnavailable {
-            status: u16 => "The status.",
-            reason: String => "The server's explanation.",
-        } => "HTTP 409, 502 or 503: the session's runner is not reachable right now.",
-        #[error("{message}")] Rejected {
-            status: u16 => "The status.",
-            message: String => "The server's explanation.",
-        } => "Another 4xx: the server refused the request, for example a create for a terminal the agent does not declare (400) or a validation failure (422).",
+        #[error("the session's runner is unavailable (HTTP {status}): {reason}")] RunnerUnavailable { status: u16 => "The status.", reason: String => "The server's explanation.", } => "HTTP 409, 502 or 503: the session's runner is not reachable right now.",
+        #[error("{message}")] Rejected { status: u16 => "The status.", message: String => "The server's explanation.", } => "Another 4xx: the server refused the request, for example a create for a terminal the agent does not declare (400) or a validation failure (422).",
         #[error("the server redirected the terminal request (HTTP {status})")] Redirected { status: u16 => "The status." } => "A 3xx. Redirects are never followed.",
-        #[error("terminal request failed with HTTP {status}: {reason}")] HttpStatus {
-            status: u16 => "The status.",
-            reason: String => "The server's explanation.",
-        } => "A 5xx other than 502/503, or an unexpected 2xx.",
+        #[error("terminal request failed with HTTP {status}: {reason}")] HttpStatus { status: u16 => "The status.", reason: String => "The server's explanation.", } => "A 5xx other than 502/503, or an unexpected 2xx.",
         #[error("could not reach the server: {0}")] Transport(TransportError) => "No response.",
         #[error("terminal response is malformed: {detail}")] MalformedResponse { detail: String => "What was wrong." } => "A success body that is not the documented shape.",
     }
@@ -50,19 +39,15 @@ impl TerminalError {
     }
 }
 
-/// Order of the terminal list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListOrder {
-    /// Oldest first: the agent's own terminal, created first, leads.
-    Ascending,
-    /// Newest first (the runner's default).
-    Descending,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum ListOrder => "Order of the terminal list." {
+        Ascending => "Oldest first: the agent's own terminal, created first, leads.",
+        Descending => "Newest first (the runner's default).",
+    }
 }
 
 pub_structs! {
-    /// Query for one page of the terminal list.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct ListTerminals {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ListTerminals => "Query for one page of the terminal list." {
         pub limit: u32 => "Rows per page, `1..=1000`.",
         pub after: Option<String> => "Resume after this terminal id.",
         pub order: ListOrder => "Sort order.",
@@ -79,13 +64,11 @@ impl Default for ListTerminals {
     }
 }
 
-/// A terminal to launch: a declared terminal name plus a session key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CreateTerminal {
-    /// The terminal name the agent declares (or a host shell basename such as `zsh` for native sessions).
-    pub terminal: String,
-    /// The per-launch key. A new key launches a new shell; the same key returns the running one.
-    pub session_key: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct CreateTerminal => "A terminal to launch: a declared terminal name plus a session key." {
+        pub terminal: String => "The terminal name the agent declares (or a host shell basename such as `zsh` for native sessions).",
+        pub session_key: String => "The per-launch key. A new key launches a new shell; the same key returns the running one.",
+    }
 }
 
 impl CreateTerminal {
@@ -113,25 +96,19 @@ pub fn user_session_key(entropy: u64) -> String {
     format!("u-{}", String::from_utf8_lossy(&key))
 }
 
-/// What a delete achieved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeleteOutcome {
-    /// The server closed the terminal.
-    Deleted,
-    /// The terminal was already gone (404).
-    AlreadyGone,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum DeleteOutcome => "What a delete achieved." {
+        Deleted => "The server closed the terminal.",
+        AlreadyGone => "The terminal was already gone (404).",
+    }
 }
 
 pub_structs! {
-    /// Options for the attach WebSocket.
-    #[derive(Debug, Clone, PartialEq, Eq, Default)]
-    pub struct AttachOptions {
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct AttachOptions => "Options for the attach WebSocket." {
         pub read_only: bool => "Attach view-only (`?read_only=true`). Interactive attach needs session owner access.",
         pub slice_key: Option<String> => "The session's host id, sent as `omnigent_slice_key` so a sharded deployment routes the socket to the replica holding the runner tunnel.",
     }
-    /// The server and session terminal requests go to.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct TerminalEndpoint {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalEndpoint => "The server and session terminal requests go to." {
         pub server_url: Url => "Server base URL including any mount path, `http` or `https`.",
         pub session_id: String => "The session.",
     }
@@ -411,15 +388,9 @@ pub fn resource_response(
 }
 
 pub_enums! {
-    /// What the runner could establish about the shell when asked.
-    #[derive(Debug, PartialEq, Eq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum ShellActivity {
+    #[derive(Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ShellActivity => "What the runner could establish about the shell when asked." {
         Idle => "No jobs remain.",
-        Busy {
-            foreground: Option<String> => "Printable foreground command, when available.",
-            background_jobs: Option<u32> => "Other jobs known to the runner.",
-        } => "One or more jobs are running.",
+        Busy { foreground: Option<String> => "Printable foreground command, when available.", background_jobs: Option<u32> => "Other jobs known to the runner.", } => "One or more jobs are running.",
         Unknown => "The runner could not classify the shell.",
     }
 }
@@ -477,14 +448,11 @@ pub fn delete_response(
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-
+    use serde_json::json;
     fn ep(base: &str) -> TerminalEndpoint {
         TerminalEndpoint::new(Url::parse(base).unwrap(), "conv_1").unwrap()
     }
-
     #[allow(clippy::unnecessary_wraps, reason = "mirrors transport result")]
     fn resp(status: u16, body: &str) -> Result<HttpResponse, TransportError> {
         Ok(HttpResponse {
@@ -497,7 +465,6 @@ mod tests {
     #[test]
     fn requests_responses_activity_and_errors() {
         use TerminalError as E;
-
         let m = ep("https://ws.example/api/2.0/omnigent/");
         let def = ListTerminals::default();
         assert!(
@@ -536,7 +503,6 @@ mod tests {
         );
         assert!(TerminalEndpoint::new(Url::parse("ftp://x").unwrap(), "s").is_err());
         assert!(m.list_request(&ListTerminals { limit: 0, ..def }).is_err());
-
         let act = |b: &str| shell_activity_response(resp(200, b)).unwrap();
         assert_eq!(act(r#"{"state":"idle"}"#), ShellActivity::Idle);
         assert_eq!(
@@ -547,7 +513,6 @@ mod tests {
             }
         );
         assert_eq!(act("{}"), ShellActivity::Unknown);
-
         let err = |s: u16, b: &str| list_response(resp(s, b)).unwrap_err();
         assert!(matches!(err(302, "{}"), E::Redirected { status: 302 }));
         assert!(matches!(err(401, "{}"), E::Unauthorized { .. }));

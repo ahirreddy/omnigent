@@ -1,7 +1,5 @@
 //! Switch host, resume on a host, live sign-in link, and managed sandbox moves.
 
-use serde_json::json;
-
 use super::super::SessionError as E;
 use super::super::fork::RunnerLaunch;
 use super::super::test_support::{
@@ -9,14 +7,13 @@ use super::super::test_support::{
 };
 use super::{SandboxMove, SandboxMoveTarget, SignInLink};
 use crate::creation::{CreationError as CE, CreationGit};
-
+use serde_json::json;
 const SESSION: &str = "/v1/sessions/conv_a";
 const RUNNERS: &str = "/v1/hosts/host_b/runners";
 const MOVE: &str = "/v1/sessions/conv_a/managed-host";
 const HOST_ID: &str = "0123456789abcdef0123456789abcdef";
 const OWNED: &str =
     r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":4,"host_id":"host_a"}"#;
-
 fn err<T>(r: Result<T, E>) -> E {
     r.err().unwrap()
 }
@@ -86,7 +83,6 @@ fn switch_and_resume_release_runner_and_enforce_guards() {
         run(c.switch_session_host("conv_a", "host_b", "/work/app")),
         Err(E::ReadOnly)
     );
-
     let rc = connected(switching(201, r#"{"runner_id":"runner_new"}"#));
     let git = CreationGit {
         branch_name: "fix/login".into(),

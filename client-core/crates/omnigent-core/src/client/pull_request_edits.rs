@@ -13,6 +13,7 @@ use super::pull_request_detail::{
 use super::requests::{acknowledgement, invalid_input, malformed, uncertain};
 use super::{ClientCore, SessionError, lock};
 use crate::http::HttpTransport;
+use crate::macros::{enum_table, pub_enums, pub_structs};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
@@ -21,25 +22,16 @@ pub const MAX_IMAGE_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
 /// The largest video the provider takes as a description attachment.
 pub const MAX_VIDEO_ATTACHMENT_BYTES: u64 = 70 * 1024 * 1024;
 
-/// The PR's title and description after an edit, as the provider stored them.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct PullRequestText {
-    /// The title.
-    pub title: String,
-    /// The Markdown description; `None` when empty.
-    pub body: Option<String>,
-}
-
-/// An uploaded description attachment.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PullRequestAttachment {
-    /// The address to embed.
-    pub url: String,
-    /// The file name the provider stored.
-    pub name: String,
-    /// Its media type.
-    pub content_type: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestText => "The PR's title and description after an edit, as the provider stored them." {
+        pub title: String => "The title.",
+        pub body: Option<String> => "The Markdown description; `None` when empty.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PullRequestAttachment => "An uploaded description attachment." {
+        pub url: String => "The address to embed.",
+        pub name: String => "The file name the provider stored.",
+        pub content_type: String => "Its media type.",
+    }
 }
 
 impl PullRequestAttachment {
@@ -87,77 +79,43 @@ pub fn attachment_problem(file_name: &str, content_type: &str, size: u64) -> Opt
     })
 }
 
-/// How a PR is merged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum MergeMethod {
-    /// A merge commit.
-    Merge,
-    /// One squashed commit.
-    Squash,
-    /// The commits rebased onto the base.
-    Rebase,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum MergeMethod => "How a PR is merged." {
+        Merge => "A merge commit.",
+        Squash => "One squashed commit.",
+        Rebase => "The commits rebased onto the base.",
+    }
 }
 
-impl MergeMethod {
+enum_table! {
+    impl MergeMethod;
     /// The wire name.
-    #[must_use]
-    pub const fn wire(self) -> &'static str {
-        match self {
-            Self::Merge => "merge",
-            Self::Squash => "squash",
-            Self::Rebase => "rebase",
-        }
-    }
-
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "merge" => Some(Self::Merge),
-            "squash" => Some(Self::Squash),
-            "rebase" => Some(Self::Rebase),
-            _ => None,
-        }
-    }
+    #[must_use] pub const fn wire;
+    fn parse;
+    { Merge => "merge", Squash => "squash", Rebase => "rebase", }
 }
 
 /// What a merge as a chosen account says when the server or host has no `merge-as` route.
-pub const MERGE_AS_UNSUPPORTED: &str = "This Omnigent server or host can\u{2019}t merge as a chosen \
-     account. Update them, or merge on GitHub.";
+pub const MERGE_AS_UNSUPPORTED: &str = "This Omnigent server or host can\u{2019}t merge as a chosen account. Update them, or merge on GitHub.";
 
 fn merge_as_unsupported(status: u16, message: &str) -> bool {
     (status == 404 && message == "Not Found") || message.starts_with("unknown fs write op")
 }
 
-/// The merge methods the PR's repository allows.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct MergeOptions {
-    /// Allowed methods, in the provider's order.
-    pub methods: Vec<MergeMethod>,
-    /// The one to preselect.
-    pub default_method: Option<MergeMethod>,
-}
-
-/// Someone a review can be requested from.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ReviewCandidate {
-    /// Login or team slug.
-    pub login: String,
-    /// User or team.
-    pub kind: ReviewerKind,
-    /// The display name.
-    pub name: Option<String>,
-}
-
-/// A reviewer named in a request or withdrawal.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ReviewerTarget {
-    /// Login or team slug.
-    pub login: String,
-    /// User or team.
-    pub kind: ReviewerKind,
+pub_structs! {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct MergeOptions => "The merge methods the PR's repository allows." {
+        pub methods: Vec<MergeMethod> => "Allowed methods, in the provider's order.",
+        pub default_method: Option<MergeMethod> => "The one to preselect.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewCandidate => "Someone a review can be requested from." {
+        pub login: String => "Login or team slug.",
+        pub kind: ReviewerKind => "User or team.",
+        pub name: Option<String> => "The display name.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewerTarget => "A reviewer named in a request or withdrawal." {
+        pub login: String => "Login or team slug.",
+        pub kind: ReviewerKind => "User or team.",
+    }
 }
 
 /// A list the host may have cut short.
@@ -232,7 +190,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Links the PR at `url` to the session; the host checks that its provider account can read it.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`]; the write errors, with the host's reason in [`SessionError::Rejected`]; [`SessionError::DeliveryUncertain`] for an unreadable answer.
     pub async fn link_pull_request(
@@ -247,7 +204,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Unlinks the PR at `url` from the session.
-    ///
     /// # Errors
     /// As [`ClientCore::link_pull_request`].
     pub async fn unlink_pull_request(
@@ -259,7 +215,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The labels `pr_url`'s repository offers, sorted by name.
-    ///
     /// # Errors
     /// The host read errors (see [`ClientCore::pull_request_info`]).
     pub async fn pull_request_repository_labels(
@@ -278,7 +233,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Adds and removes labels on `pr_url`; answers its labels afterwards.
-    ///
     /// # Errors
     /// As [`ClientCore::link_pull_request`].
     pub async fn update_pull_request_labels(
@@ -296,7 +250,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The users and teams a review of `pr_url` can be requested from: users, then teams.
-    ///
     /// # Errors
     /// The host read errors.
     pub async fn pull_request_review_candidates(
@@ -309,7 +262,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Requests reviews from `add` and withdraws pending requests from `remove`; answers the PR's reviewers afterwards.
-    ///
     /// # Errors
     /// As [`ClientCore::link_pull_request`].
     pub async fn update_pull_request_reviewers(
@@ -327,7 +279,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The merge methods `pr_url`'s repository allows.
-    ///
     /// # Errors
     /// The host read errors.
     pub async fn pull_request_merge_options(
@@ -355,7 +306,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Merges `pr_url` with `method`, only while its head is still `expected_head` (the commit the user saw).
-    ///
     /// # Errors
     /// [`SessionError::InvalidInput`] without a head; as [`ClientCore::link_pull_request`].
     pub async fn merge_pull_request(
@@ -370,7 +320,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Merges `pr_url` as [`ClientCore::merge_pull_request`] does; with `account`, through the host's `merge-as` route, which runs the merge as that account.
-    ///
     /// # Errors
     /// As [`ClientCore::merge_pull_request`]; a server or host without `merge-as` is [`SessionError::Rejected`] with [`MERGE_AS_UNSUPPORTED`].
     pub async fn merge_pull_request_as(
@@ -410,7 +359,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Saves the provider account the host reads and writes the session's PRs as, for the repository of `pr_url` (the host's default PR when `None`); answers the info read as that account.
-    ///
     /// # Errors
     /// As [`ClientCore::link_pull_request`].
     pub async fn set_pull_request_account(
@@ -432,7 +380,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Changes the workspace's base to a remote the host currently offers to this viewer.
-    ///
     /// # Errors
     /// Refuses stale choices before writing.
     pub async fn set_pull_request_base_remote(
@@ -476,7 +423,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Turns off `pr_url`'s auto-merge.
-    ///
     /// # Errors
     /// As [`ClientCore::link_pull_request`].
     pub async fn disable_pull_request_auto_merge(
@@ -494,7 +440,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Posts a conversation comment on `pr_url`; answers the comment as the provider stored it.
-    ///
     /// # Errors
     /// [`SessionError::InvalidInput`] for a blank comment; as [`ClientCore::link_pull_request`].
     pub async fn post_pull_request_comment(
@@ -516,7 +461,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Replaces `pr_url`'s title and/or description; `None` keeps one as it is.
-    ///
     /// # Errors
     /// [`SessionError::InvalidInput`] for a blank title or nothing to change; as [`ClientCore::link_pull_request`].
     pub async fn update_pull_request_details(
@@ -556,7 +500,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Uploads an image or video for `pr_url`'s description; the PR is unchanged until a description that embeds it is saved.
-    ///
     /// # Errors
     /// [`SessionError::InvalidInput`] for a file of the wrong type or size; as [`ClientCore::link_pull_request`].
     pub async fn upload_pull_request_attachment(

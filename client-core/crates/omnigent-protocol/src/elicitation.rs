@@ -41,9 +41,7 @@ const fn default_mode() -> ElicitationMode {
 }
 
 wire_structs! {
-    /// `ElicitationRequestParams` (extra fields allowed).
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ElicitationParams {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] pub struct ElicitationParams => "`ElicitationRequestParams` (extra fields allowed)." {
         /// `form` when absent.
         #[serde(default = "default_mode")]
         mode: ElicitationMode,
@@ -59,26 +57,23 @@ wire_structs! {
         /// Every other key, as sent.
         #[serde(flatten)]
         extra: Map<String, Value>,
+
     }
-    /// `response.elicitation_resolved`.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ElicitationResolved {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] pub struct ElicitationResolved => "`response.elicitation_resolved`." {
         req elicitation_id: String => "The exact id of the request this retires.",
         opt action: ElicitationAction => "The answer, when one was given.",
         opt reason: ResolvedReason => "Why it ended without an answer.",
+
     }
-    /// The body of `POST /v1/sessions/{id}/elicitations/{eid}/resolve` (`ElicitationResult`).
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct ElicitationResult {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct ElicitationResult => "The body of `POST /v1/sessions/{id}/elicitations/{eid}/resolve` (`ElicitationResult`)." {
         req action: ElicitationAction => "The answer.",
         opt content: BTreeMap<String, ElicitationValue> => "Flat answers keyed by question or field id.",
         /// MCP `_meta`.
         #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
         meta: Option<Map<String, Value>>,
+
     }
-    /// `GET /v1/sessions/{id}/elicitations/{eid}`.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ElicitationLookup {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] pub struct ElicitationLookup => "`GET /v1/sessions/{id}/elicitations/{eid}`." {
         req status: ElicitationLookupStatus => "Pending or resolved.",
         opt message: String => "Prompt (pending only).",
         opt phase: String => "Policy phase (pending only).",
@@ -88,13 +83,12 @@ wire_structs! {
         /// Other keys, for example `native_delivery`, `permission_directories`.
         #[serde(flatten)]
         extra: Map<String, Value>,
+
     }
 }
 
 pub_structs! {
-    /// A pending decision: `response.elicitation_request`, or one `SessionResponse.pending_elicitations` entry.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-    pub struct ElicitationRequest {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)] pub struct ElicitationRequest => "A pending decision: `response.elicitation_request`, or one `SessionResponse.pending_elicitations` entry." {
         pub elicitation_id: String => "Correlation id.",
         #[serde(skip_serializing_if = "Option::is_none")] pub method: Option<String> => "`elicitation/create`.",
         pub params: ElicitationParams => "The request.",
@@ -153,9 +147,7 @@ impl<'de> Deserialize<'de> for ElicitationRequest {
 }
 
 pub_enums! {
-    /// How a resolved elicitation ended.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub enum ElicitationResolution {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub enum ElicitationResolution => "How a resolved elicitation ended." {
         Answered(ElicitationAction) => "Answered with this action.",
         Unanswered => "Ended without an answer (`reason: \"unanswered\"`).",
         AnsweredElsewhere => "Neither field: answered outside this client.",
@@ -179,11 +171,7 @@ impl ElicitationResolved {
 }
 
 pub_enums! {
-    /// One answer value: MCP's flat `str | int | float | bool | list[str] | null`.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    #[serde(untagged)]
-    pub enum ElicitationValue {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[serde(untagged)] pub enum ElicitationValue => "One answer value: MCP's flat `str | int | float | bool | list[str] | null`." {
         Null => "`null`.",
         Bool(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] bool) => "A boolean.",
         Integer(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] i64) => "An integer.",
@@ -195,10 +183,9 @@ pub_enums! {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
     use crate::test_support::all_fixtures;
+    use serde_json::json;
 
     #[test]
     fn fixtures_and_resolution_round_trip() {
@@ -221,7 +208,6 @@ mod tests {
             }
         }
         assert!(count >= 40);
-
         let raw = json!({"elicitation_id": "p1", "params": {"command": "c", "requestedSchema": "r", "target_session_id": "ch"}});
         let req = ElicitationRequest::from_value(raw).unwrap();
         assert_eq!(

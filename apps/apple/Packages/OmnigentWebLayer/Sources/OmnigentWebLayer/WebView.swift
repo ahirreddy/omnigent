@@ -5,8 +5,7 @@ public import Observation
 internal import os
 
 /// One browsing context in the host: embed, navigate, zoom, evaluate, capture, and forward input.
-@Observable
-public final class WebView {
+@Observable public final class WebView {
   /// Lifecycle of the view's browser in the host.
   public enum Status: Sendable, Hashable {
     /// Waiting for the host to be ready.
@@ -20,7 +19,6 @@ public final class WebView {
     /// Closed for good.
     case closed
   }
-
   /// Session-unique ID used on the wire.
   public let id: UInt64
   /// The profile whose storage the view uses.
@@ -56,20 +54,13 @@ public final class WebView {
   /// The back/forward list as the host last reported it (protocol 1.2); nil until then.
   public internal(set) var navigationHistory: WebNavigationHistory?
   /// Which page-opened windows are allowed. Applied in the host before the first navigation.
-  public var popupPolicy = WebPopupPolicy.requireUserGesture {
-    didSet { sendPolicies() }
-  }
+  public var popupPolicy = WebPopupPolicy.requireUserGesture { didSet { sendPolicies() } }
   /// Navigation rules enforced in the host (including redirects and popups); nil allows all.
-  public var navigationRules: WebNavigationRules? {
-    didSet { sendPolicies() }
-  }
+  public var navigationRules: WebNavigationRules? { didSet { sendPolicies() } }
   /// The view that opened this one, for popups.
   public internal(set) weak var opener: WebView?
   /// Keeps the page rendering and taking input while off-screen; overrides hosting view visibility.
-  public var rendersOffscreen = false {
-    didSet { setVisible(reportedVisible) }
-  }
-
+  public var rendersOffscreen = false { didSet { setVisible(reportedVisible) } }
   /// Input forwarding for the user and for agents.
   @ObservationIgnored public private(set) lazy var renderer = WebContentRenderer(webView: self)
   /// The layers to embed.
@@ -90,9 +81,7 @@ public final class WebView {
   @ObservationIgnored public var onStateChange: (() -> Void)?
   /// Frame counters.
   @ObservationIgnored public internal(set) var statistics = FrameStatistics()
-  /// Isolated-world execution contexts in the current document, keyed by world name.
   @ObservationIgnored var isolatedContexts: [String: Int] = [:]
-
   @ObservationIgnored var requestedURL: URL?
   @ObservationIgnored var navigationPendingCreation = false
   @ObservationIgnored var size = CGSize(width: 800, height: 600)
@@ -109,76 +98,52 @@ public final class WebView {
   @ObservationIgnored var freeze = FreezeDetector()
   @ObservationIgnored var lastHostReport: HostHealthReport?
   @ObservationIgnored var surfaceState: (() -> WebSurfaceState)?
-
-  /// net::ERR_ABORTED, reported when a navigation is stopped or superseded.
   static let netErrorAborted = -3
-
   var session: Session { profile.session }
-
   init(profile: Profile, id: UInt64, initialURL: URL?) {
-    self.profile = profile
-    self.id = id
-    requestedURL = initialURL
-    url = initialURL
+    (self.profile, self.id, requestedURL, url) = (profile, id, initialURL, initialURL)
   }
-
-  // MARK: Navigation
-
   /// Starts a main-frame navigation, or remembers it until the view exists.
   public func load(_ url: URL) {
     guard status != .closed else { return }
-    requestedURL = url
-    lastError = nil
+    (requestedURL, lastError) = (url, nil)
     if status == .live {
       send(.navigate, WireEncoder().string(.URL, url.absoluteString))
-    } else {
-      navigationPendingCreation = status == .creating
-    }
+    } else { navigationPendingCreation = status == .creating }
     changed()
   }
-
   /// Navigates back.
   public func goBack() { sendIfLive(.goBack) }
   /// Navigates forward.
   public func goForward() { sendIfLive(.goForward) }
   /// Stops the current load.
   public func stopLoading() { sendIfLive(.stop) }
-
   /// Reloads the page, or restarts an unavailable host; `ignoringCache` requires protocol 1.2+.
   public func reload(ignoringCache: Bool = false) {
     switch status {
-    case .live:
-      send(.reload, WireEncoder().bool(.ignoreCache, ignoringCache))
+    case .live: send(.reload, WireEncoder().bool(.ignoreCache, ignoringCache))
     case .unavailable:
-      status = .waitingForHost
-      lastError = nil
+      (status, lastError) = (.waitingForHost, nil)
       changed()
       session.recover()
-    case .waitingForHost, .creating, .closed:
-      break
+    case .waitingForHost, .creating, .closed: break
     }
   }
-
   /// Sets the zoom level (0 is 100%).
   public func setZoomLevel(_ level: Double) {
     zoomLevel = level
     sendIfLive(.setZoom, WireEncoder().double(.zoomLevel, level))
     changed()
   }
-
-  // MARK: Agent-facing calls
-
   /// Evaluates `script` in the main frame and returns its completion value without awaiting promises.
   public func evaluateJavaScript(_ script: String) async throws(WebLayerError) -> WebScriptValue {
     let reply = try await liveRequest(.evaluate, WireEncoder().string(.script, script))
     let json = reply.string(.JSON) ?? ""
     guard reply.bool(.success) else {
-      throw .devToolsFailed(
-        method: "Runtime.evaluate", message: DevToolsJSON.failureMessage(json))
+      throw .devToolsFailed(method: "Runtime.evaluate", message: DevToolsJSON.failureMessage(json))
     }
     return try WebScriptValue.fromEvaluateResult(json: json)
   }
-
   /// Captures what the user sees, including an open popup such as a `<select>` menu, as PNG.
   public func snapshotPNG() async throws(WebLayerError) -> Data {
     let reply = try await liveRequest(.snapshot)
@@ -187,11 +152,9 @@ public final class WebView {
     }
     return png
   }
-
   /// Runs a Chrome DevTools Protocol method and returns its JSON result.
   public func callDevToolsMethod(_ method: String, paramsJSON: String? = nil)
-    async throws(WebLayerError) -> String
-  {
+    async throws(WebLayerError) -> String {
     var fields = WireEncoder().string(.method, method)
     if let paramsJSON { fields = fields.string(.JSON, paramsJSON) }
     let reply = try await liveRequest(.devToolsMethod, fields)
@@ -201,45 +164,36 @@ public final class WebView {
     }
     return json
   }
-
   /// Highlights the next match for `text`.
   public func find(_ text: String, forward: Bool = true, caseSensitive: Bool = false)
-    async throws(WebLayerError) -> FindResult
-  {
+    async throws(WebLayerError) -> FindResult {
     guard status == .live else { throw status == .closed ? .viewClosed : .notReady }
     finishFind(FindResult(matchCount: 0, activeMatch: nil))
-    try session.post(
-      .find, target: id,
+    try session.post(.find, target: id,
       WireEncoder().string(.text, text).bool(.forward, forward).bool(.matchCase, caseSensitive)
         .bool(.findNext, true))
     return await withCheckedContinuation { pendingFind = $0 }
   }
-
   /// Clears find highlights.
   public func stopFinding() {
     finishFind(FindResult(matchCount: 0, activeMatch: nil))
     sendIfLive(.stopFind)
   }
-
   /// Opens Chromium DevTools for this view in a host window.
   public func showDevTools() throws(WebLayerError) {
     guard status == .live else { throw .notReady }
     try session.post(.showDevTools, target: id)
   }
-
   /// Closes the view and its browser. Idempotent.
   public func close() {
     guard status != .closed else { return }
     let wasLive = status == .live || status == .creating
-    status = .closed
-    isLoading = false
+    (status, isLoading) = (.closed, false)
     finishFind(FindResult(matchCount: 0, activeMatch: nil))
     withdrawPrompts(reason: "The view was closed.")
     layerHost.reset()
     if wasLive {
-      do {
-        try session.post(.viewClose, target: id)
-      } catch {
+      do { try session.post(.viewClose, target: id) } catch {
         Logger.view.error(
           "ViewClose for \(self.id) failed: \(error.localizedDescription, privacy: .public)")
       }
@@ -247,30 +201,21 @@ public final class WebView {
     session.unregister(self)
     changed()
   }
-
-  // MARK: Geometry and focus, from the hosting view
-
   /// Reports the view's size in points, backing scale and screen origin (top-left).
   public func updateGeometry(size: CGSize, scale: Double, screenOrigin: CGPoint) {
-    guard size != self.size || scale != self.scale || screenOrigin != self.screenOrigin else {
-      return
-    }
-    self.size = size
-    self.scale = scale
-    self.screenOrigin = screenOrigin
+    guard size != self.size || scale != self.scale || screenOrigin != self.screenOrigin else { return }
+    (self.size, self.scale, self.screenOrigin) = (size, scale, screenOrigin)
     sendIfLive(.viewResize, geometryFields())
   }
-
   /// Reports whether the view is on screen; hidden views stop rendering.
   public func setVisible(_ visible: Bool) {
     reportedVisible = visible
-    let visible = visible || rendersOffscreen
-    guard visible != isVisible else { return }
-    isVisible = visible
-    sendIfLive(.viewVisibility, WireEncoder().bool(.visible, visible))
-    logFreezeTransition(visible ? "shown" : "hidden")
+    let next = visible || rendersOffscreen
+    guard next != isVisible else { return }
+    isVisible = next
+    sendIfLive(.viewVisibility, WireEncoder().bool(.visible, next))
+    logFreezeTransition(next ? "shown" : "hidden")
   }
-
   /// Reports keyboard focus.
   public func setFocused(_ focused: Bool) {
     guard focused != isFocused else { return }
@@ -278,18 +223,10 @@ public final class WebView {
     sendIfLive(.viewFocus, WireEncoder().bool(.focused, focused))
     logFreezeTransition(focused ? "focused" : "blurred")
   }
-
-  // MARK: Helpers
-
   func geometryFields() -> WireEncoder {
-    WireEncoder()
-      .double(.width, max(1, size.width))
-      .double(.height, max(1, size.height))
-      .double(.scale, scale)
-      .double(.screenX, screenOrigin.x)
-      .double(.screenY, screenOrigin.y)
+    WireEncoder().double(.width, max(1, size.width)).double(.height, max(1, size.height))
+      .double(.scale, scale).double(.screenX, screenOrigin.x).double(.screenY, screenOrigin.y)
   }
-
   func requireLive() throws(WebLayerError) {
     switch status {
     case .live: return
@@ -298,52 +235,37 @@ public final class WebView {
     case .waitingForHost, .creating: throw .notReady
     }
   }
-
   private func liveRequest(_ kind: OWLMessageKind, _ fields: WireEncoder = WireEncoder())
-    async throws(WebLayerError) -> WireDecoder
-  {
+    async throws(WebLayerError) -> WireDecoder {
     try requireLive()
     return try await session.request(kind, target: id, fields)
   }
-
   func sendIfLive(_ kind: OWLMessageKind, _ fields: WireEncoder = WireEncoder()) {
-    guard status == .live else { return }
-    send(kind, fields)
+    if status == .live { send(kind, fields) }
   }
-
   func send(_ kind: OWLMessageKind, _ fields: WireEncoder = WireEncoder()) {
-    do {
-      try session.post(kind, target: id, fields)
-    } catch {
+    do { try session.post(kind, target: id, fields) } catch {
       Logger.view.error(
-        "Message \(kind.rawValue) for view \(self.id) failed: \(error.localizedDescription, privacy: .public)"
-      )
+        "Message \(kind.rawValue) for view \(self.id) failed: \(error.localizedDescription, privacy: .public)")
       lastError = error
       changed()
     }
   }
-
   func finishFind(_ result: FindResult) {
     pendingFind?.resume(returning: result)
     pendingFind = nil
   }
-
-  func changed() {
-    onStateChange?()
-  }
+  func changed() { onStateChange?() }
 }
-
 /// Result of a find-in-page request.
 nonisolated public struct FindResult: Hashable, Sendable {
   /// Total matches.
   public let matchCount: Int
   /// One-based index of the highlighted match, or nil when there is none.
   public let activeMatch: Int?
-
   /// Whether at least one match exists.
   public var matchFound: Bool { matchCount > 0 }
 }
-
 /// Things a view reports besides state changes.
 nonisolated public enum WebViewEvent: Sendable, Hashable {
   /// The page asked for UI the web layer does not project yet; it was denied.
@@ -361,7 +283,6 @@ nonisolated public enum WebViewEvent: Sendable, Hashable {
   /// The page started dragging content out (protocol 1.1).
   case dragStarted(WebDragData)
 }
-
 /// Mouse cursor the page asks for.
 nonisolated public enum WebCursor: Sendable, Hashable {
   /// Arrow.
@@ -388,31 +309,23 @@ nonisolated public enum WebCursor: Sendable, Hashable {
   case grabbing
   /// Hidden.
   case none
-
   private static let wireValues: [OWLCursor: Self] = [
     .hand: .hand, .iBeam: .iBeam, .cross: .crosshair, .wait: .wait, .help: .help,
     .resizeEastWest: .resizeLeftRight, .resizeNorthSouth: .resizeUpDown,
-    .notAllowed: .notAllowed, .grab: .grab, .grabbing: .grabbing, .none: .none,
-  ]
-
-  init(wire value: UInt64) {
-    self = OWLCursor(rawValue: value).flatMap { Self.wireValues[$0] } ?? .pointer
-  }
+    .notAllowed: .notAllowed, .grab: .grab, .grabbing: .grabbing, .none: .none]
+  init(wire value: UInt64) { self = OWLCursor(rawValue: value).flatMap { Self.wireValues[$0] } ?? .pointer }
 }
-
 /// Frame delivery counters for one view, for diagnostics and the rendering spike.
 nonisolated public struct FrameStatistics: Sendable, Hashable {
   /// Frames shown.
   public var framesPresented = 0
   /// Frames the host dropped because every buffer was busy.
   public var framesDropped: UInt64 = 0
-  /// When dropped frames were last logged, in uptime nanoseconds: at most one line a second.
   var droppedFramesLoggedAt: UInt64 = 0
   /// Host paint callback to presentation latency per frame, in microseconds.
   public var latencyMicroseconds: [Double] = []
   /// Host GPU copy time per frame, in microseconds.
   public var copyMicroseconds: [Double] = []
-
   mutating func record(latency: Double, copy: Double) {
     framesPresented += 1
     latencyMicroseconds.append(latency)
@@ -423,41 +336,37 @@ nonisolated public struct FrameStatistics: Sendable, Hashable {
     }
   }
 }
-
 /// One entry of a view's back/forward list.
 nonisolated public struct WebNavigationEntry: Sendable, Hashable, Codable {
   /// The entry's URL.
   public let url: URL
   /// The entry's title, empty when unknown.
   public let title: String
-
   /// Creates an entry.
-  public init(url: URL, title: String) {
-    self.url = url
-    self.title = title
-  }
+  public init(url: URL, title: String) { (self.url, self.title) = (url, title) }
 }
-
 /// A view's back/forward list (protocol 1.2).
 nonisolated public struct WebNavigationHistory: Sendable, Hashable, Codable {
   /// Every entry, oldest first.
   public let entries: [WebNavigationEntry]
   /// The current entry's index in `entries`.
   public let currentIndex: Int
-
   /// Creates a list; `currentIndex` is clamped to the entries.
   public init(entries: [WebNavigationEntry], currentIndex: Int) {
     self.entries = entries
     self.currentIndex = entries.isEmpty ? 0 : min(max(0, currentIndex), entries.count - 1)
   }
-
-  /// Parses the NavigationHistory JSON (owl_protocol.h). Entries whose URL does not parse are
-  /// dropped and the index adjusted.
   static func parse(json: String) throws(WebLayerError) -> Self {
-    let wire: WireNavigationHistory
-    do {
-      wire = try JSONDecoder().decode(WireNavigationHistory.self, from: Data(json.utf8))
-    } catch {
+    struct WireEntry: Decodable {
+      let url: String
+      let title: String?
+    }
+    struct WireHistory: Decodable {
+      let index: Int
+      let entries: [WireEntry]
+    }
+    let wire: WireHistory
+    do { wire = try JSONDecoder().decode(WireHistory.self, from: Data(json.utf8)) } catch {
       throw .invalidArgument("NavigationHistory JSON is malformed: \(error.localizedDescription)")
     }
     var entries: [WebNavigationEntry] = []
@@ -470,19 +379,6 @@ nonisolated public struct WebNavigationHistory: Sendable, Hashable, Codable {
     return Self(entries: entries, currentIndex: current)
   }
 }
-
-/// The NavigationHistory JSON (owl_protocol.h).
-nonisolated private struct WireNavigationHistory: Decodable {
-  let index: Int
-  let entries: [WireNavigationEntry]
-}
-
-nonisolated private struct WireNavigationEntry: Decodable {
-  let url: String
-  let title: String?
-}
-
-/// Browsing state from 1.2 hosts: favicons, history, audio.
 extension WebView {
   /// Mutes or unmutes audio; ignored by hosts before protocol 1.2 (reported as `featureBlocked`).
   public func setAudioMuted(_ muted: Bool) {
@@ -491,7 +387,6 @@ extension WebView {
     if status == .live { sendMuted() }
     changed()
   }
-
   func sendMuted() {
     guard session.supportsBrowsing else {
       reportFeatureBlocked(
@@ -501,15 +396,13 @@ extension WebView {
     }
     send(.setAudioMuted, WireEncoder().bool(.muted, isAudioMuted))
   }
-
-  /// Handles 1.2 view events; false for anything else.
   func handleBrowsing(_ kind: OWLMessageKind, _ fields: WireDecoder) -> Bool {
     switch kind {
     case .faviconURLChanged:
       do {
-        let strings = try JSONDecoder().decode(
-          [String].self, from: Data((fields.string(.JSON) ?? "[]").utf8))
-        faviconURLs = strings.compactMap(URL.init(string:))
+        faviconURLs = try JSONDecoder().decode(
+          [String].self, from: Data((fields.string(.JSON) ?? "[]").utf8)
+        ).compactMap(URL.init(string:))
       } catch {
         Logger.view.error("View \(self.id) got malformed favicon URLs.")
         lastError = .invalidArgument(
@@ -523,30 +416,21 @@ extension WebView {
           "View \(self.id) got bad history: \(error.localizedDescription, privacy: .public)")
         lastError = error
       }
-    case .audioStateChanged:
-      isAudible = fields.bool(.audible)
-      isAudioMuted = fields.bool(.muted)
-    default:
-      return false
+    case .audioStateChanged: (isAudible, isAudioMuted) = (fields.bool(.audible), fields.bool(.muted))
+    default: return false
     }
     return true
   }
 }
-
-/// An Edit menu action the page runs in its focused frame (protocol 1.6). See DESIGN.md,
-/// "Editing commands".
 nonisolated enum WebEditingCommand: Sendable, Hashable, CaseIterable {
   case undo
   case redo
   case cut
   case copy
   case paste
-  /// Pastes the pasteboard's text without its formatting.
   case pasteAndMatchStyle
-  /// Deletes the selection and leaves the pasteboard alone.
   case delete
   case selectAll
-
   var wire: OWLEditCommand {
     switch self {
     case .undo: .undo
@@ -560,20 +444,14 @@ nonisolated enum WebEditingCommand: Sendable, Hashable, CaseIterable {
     }
   }
 }
-
 extension Session {
   /// Whether the running host supports editing commands (protocol 1.6 or later).
   public var supportsEditingCommands: Bool {
     isReady && hostMinor >= UInt64(OWL_PROTOCOL_MINOR_EDITING)
   }
 }
-
-/// User-path editing commands (protocol 1.6) and isolated-world script evaluation.
 extension WebView {
-  var canPerformEditingCommands: Bool {
-    status == .live && session.supportsEditingCommands
-  }
-
+  var canPerformEditingCommands: Bool { status == .live && session.supportsEditingCommands }
   func performEditingCommand(_ command: WebEditingCommand) {
     guard status == .live else { return }
     guard session.supportsEditingCommands else {
@@ -584,17 +462,11 @@ extension WebView {
     }
     send(.editCommand, WireEncoder().u64(.editCommand, command.wire.rawValue))
   }
-
-  // MARK: Isolated worlds
-
   /// Evaluates `script` in an isolated world `worldName` of the main frame without awaiting promises.
   public func evaluateIsolatedJavaScript(_ script: String, worldName: String)
-    async throws(WebLayerError) -> WebScriptValue
-  {
+    async throws(WebLayerError) -> WebScriptValue {
     if let context = isolatedContexts[worldName] {
-      do {
-        return try await evaluate(script, inContext: context)
-      } catch WebLayerError.devToolsFailed {
+      do { return try await evaluate(script, inContext: context) } catch WebLayerError.devToolsFailed {
         if isolatedContexts[worldName] == context { isolatedContexts[worldName] = nil }
       }
     }
@@ -602,93 +474,69 @@ extension WebView {
     isolatedContexts[worldName] = context
     return try await evaluate(script, inContext: context)
   }
-
-  private struct IsolatedWorldParams: Encodable {
-    let frameId: String
-    let worldName: String
-    // DevTools' own spelling.
-    let grantUniveralAccess = false
-  }
-
-  private struct EvaluateParams: Encodable {
-    let expression: String
-    let contextId: Int
-    let returnByValue = true
-  }
-
   private func makeIsolatedWorld(_ worldName: String) async throws(WebLayerError) -> Int {
-    let treeMethod = "Page.getFrameTree"
-    let tree = try DevToolsJSON.object(try await callDevToolsMethod(treeMethod), method: treeMethod)
-    guard let frameTree = tree["frameTree"] as? [String: Any],
-      let frame = frameTree["frame"] as? [String: Any], let frameID = frame["id"] as? String
-    else { throw .devToolsFailed(method: treeMethod, message: "The page has no main frame.") }
-    let worldMethod = "Page.createIsolatedWorld"
-    let params = try WireJSON.encoded(IsolatedWorldParams(frameId: frameID, worldName: worldName))
+    struct WorldParams: Encodable {
+      let frameId: String
+      let worldName: String
+      let grantUniveralAccess = false
+    }
+    let tree = try DevToolsJSON.object(
+      try await callDevToolsMethod("Page.getFrameTree"), method: "Page.getFrameTree")
+    guard let frameID = ((tree["frameTree"] as? [String: Any])?["frame"] as? [String: Any])?["id"]
+      as? String
+    else { throw .devToolsFailed(method: "Page.getFrameTree", message: "The page has no main frame.") }
+    let params = try WireJSON.encoded(WorldParams(frameId: frameID, worldName: worldName))
     let reply = try DevToolsJSON.object(
-      try await callDevToolsMethod(worldMethod, paramsJSON: params), method: worldMethod)
+      try await callDevToolsMethod("Page.createIsolatedWorld", paramsJSON: params),
+      method: "Page.createIsolatedWorld")
     guard let context = reply["executionContextId"] as? Int else {
-      throw .devToolsFailed(method: worldMethod, message: "No execution context was made.")
+      throw .devToolsFailed(method: "Page.createIsolatedWorld", message: "No execution context was made.")
     }
     return context
   }
-
   private func evaluate(_ script: String, inContext context: Int)
-    async throws(WebLayerError) -> WebScriptValue
-  {
-    let params = try WireJSON.encoded(EvaluateParams(expression: script, contextId: context))
-    let json = try await callDevToolsMethod("Runtime.evaluate", paramsJSON: params)
-    return try WebScriptValue.fromEvaluateResult(json: json)
+    async throws(WebLayerError) -> WebScriptValue {
+    struct EvalParams: Encodable {
+      let expression: String
+      let contextId: Int
+      let returnByValue = true
+    }
+    let params = try WireJSON.encoded(EvalParams(expression: script, contextId: context))
+    return try WebScriptValue.fromEvaluateResult(
+      json: try await callDevToolsMethod("Runtime.evaluate", paramsJSON: params))
   }
 }
-
 /// A navigation to an external URL scheme the engine does not handle (protocol 1.3).
 nonisolated public struct WebExternalURLRequest: Sendable, Hashable {
   /// The URL to hand to the OS.
   public let url: URL
   /// The frame that navigated, when known.
   public let origin: URL?
-
   /// Creates a request.
-  public init(url: URL, origin: URL?) {
-    self.url = url
-    self.origin = origin
-  }
+  public init(url: URL, origin: URL?) { (self.url, self.origin) = (url, origin) }
 }
-
-/// Protocol 1.3 external-scheme sign-in plumbing.
 extension WebView {
   func handleSignIn(_ kind: OWLMessageKind, _ fields: WireDecoder) -> Bool {
     guard kind == .externalProtocol else { return false }
     guard let url = fields.url(.URL) else {
-      reportFeatureBlocked(
-        "Opening an external application",
+      reportFeatureBlocked("Opening an external application",
         detail: "The host sent an external URL that does not parse.")
       return true
     }
     let request = WebExternalURLRequest(url: url, origin: fields.url(.origin))
     if let uiDelegate {
       uiDelegate.webView(self, wantsToOpenExternally: request)
-    } else {
-      reportUnhandledExternalURL(request)
-    }
+    } else { reportUnhandledExternalURL(request) }
     return true
   }
-
   func reportUnhandledExternalURL(_ request: WebExternalURLRequest) {
-    reportFeatureBlocked(
-      "Opening an external application",
+    reportFeatureBlocked("Opening an external application",
       detail: "Nothing handled \(request.url.scheme ?? "the"): link in view \(id).")
   }
 }
-
-struct AgentDragData {
-  let fields: [String: Any]
-}
-
-/// Captures only the active gesture's event on its own view.
+struct AgentDragData { let fields: [String: Any] }
 final class AgentDragCapture {
   var event: String?
-
   func data() throws(WebLayerError) -> AgentDragData? {
     guard let event else { return nil }
     guard let object = try? JSONSerialization.jsonObject(with: Data(event.utf8)) as? [String: Any],
@@ -698,35 +546,47 @@ final class AgentDragCapture {
     return AgentDragData(fields: data)
   }
 }
-
 extension WebView {
   /// Drags inside this page and reports whether Chromium recognized an HTML drag.
-  public func agentDrag(
-    from start: CGPoint, to end: CGPoint, remeasure: () async throws -> CGPoint
+  public func agentDrag(from start: CGPoint, to end: CGPoint, remeasure: () async throws -> CGPoint
   ) async throws(WebLayerError) -> Bool {
     guard session.hostMinor >= UInt64(OWL_PROTOCOL_MINOR_AGENT_DRAG) else {
-      throw .featureBlocked(
-        feature: "Drag", detail: "Update the bundled Chromium host to use drag.")
+      throw .featureBlocked(feature: "Drag", detail: "Update the bundled Chromium host to use drag.")
     }
     guard agentDragCapture == nil else { throw .invalidArgument("A drag is already in progress.") }
     let capture = AgentDragCapture()
     agentDragCapture = capture
     defer { agentDragCapture = nil }
     try await dragCommand("Input.setInterceptDrags", ["enabled": true])
-    var point = start
-    var pressed = false
-    var dropped = false
+    var (point, pressed, dropped) = (start, false, false)
     do {
       try await mouse("mouseMoved", start, held: false)
       try await mouse("mousePressed", start, held: true)
       pressed = true
-      point = try await moveToDrop(from: start, to: end, remeasure: remeasure)
+      var destination = end
+      for step in 1...8 {
+        let progress = CGFloat(step) / 8
+        point = CGPoint(x: start.x + (destination.x - start.x) * progress,
+          y: start.y + (destination.y - start.y) * progress)
+        try await mouse("mouseMoved", point, held: true)
+        if step == 1 { destination = try await remeasure() }
+      }
       let data = try capture.data()
       if let data {
         try await dragEvent("dragEnter", point, data)
         try await dragEvent("dragOver", point, data)
       }
-      point = try await settleDrop(at: point, data: data, remeasure: remeasure)
+      for _ in 0..<3 {
+        let next = try await remeasure()
+        if hypot(point.x - next.x, point.y - next.y) <= 1 { break }
+        point = next
+        try await mouse("mouseMoved", point, held: true)
+        if let data { try await dragEvent("dragOver", point, data) }
+      }
+      let check = try await remeasure()
+      guard hypot(point.x - check.x, point.y - check.y) <= 1 else {
+        throw WebLayerError.invalidArgument("The drop target is still moving.")
+      }
       if let data {
         try await dragEvent("drop", point, data)
         dropped = true
@@ -736,86 +596,33 @@ extension WebView {
       try await dragCommand("Input.setInterceptDrags", ["enabled": false])
       return data != nil
     } catch {
-      await cancelAgentDrag(capture, at: point, pressed: pressed, dropped: dropped)
+      if capture.event != nil && !dropped {
+        let empty = AgentDragData(fields: ["items": [], "dragOperationsMask": 0])
+        try? await dragEvent("dragCancel", point, (try? capture.data()) ?? empty)
+      }
+      if pressed { try? await mouse("mouseReleased", point, held: false) }
+      try? await dragCommand("Input.setInterceptDrags", ["enabled": false])
       throw (error as? WebLayerError) ?? .invalidArgument(error.localizedDescription)
     }
   }
-
-  private func cancelAgentDrag(
-    _ capture: AgentDragCapture, at point: CGPoint, pressed: Bool, dropped: Bool
-  ) async {
-    if capture.event != nil && !dropped {
-      let empty = AgentDragData(fields: ["items": [], "dragOperationsMask": 0])
-      try? await dragEvent("dragCancel", point, (try? capture.data()) ?? empty)
-    }
-    if pressed { try? await mouse("mouseReleased", point, held: false) }
-    try? await dragCommand("Input.setInterceptDrags", ["enabled": false])
-  }
-
-  private func moveToDrop(
-    from start: CGPoint, to end: CGPoint, remeasure: () async throws -> CGPoint
-  ) async throws -> CGPoint {
-    var point = start
-    var destination = end
-    for step in 1...8 {
-      let progress = CGFloat(step) / 8
-      point = CGPoint(
-        x: start.x + (destination.x - start.x) * progress,
-        y: start.y + (destination.y - start.y) * progress)
-      try await mouse("mouseMoved", point, held: true)
-      if step == 1 { destination = try await remeasure() }
-    }
-    return point
-  }
-
-  private func settleDrop(
-    at initial: CGPoint, data: AgentDragData?, remeasure: () async throws -> CGPoint
-  ) async throws -> CGPoint {
-    var point = initial
-    for _ in 0..<3 {
-      let destination = try await remeasure()
-      if point.distance(to: destination) <= 1 { break }
-      point = destination
-      try await mouse("mouseMoved", point, held: true)
-      if let data { try await dragEvent("dragOver", point, data) }
-    }
-    guard point.distance(to: try await remeasure()) <= 1 else {
-      throw WebLayerError.invalidArgument("The drop target is still moving.")
-    }
-    return point
-  }
-
   private func mouse(_ type: String, _ point: CGPoint, held: Bool) async throws(WebLayerError) {
-    var params: [String: Any] = [
-      "type": type, "x": point.x, "y": point.y,
-      "button": type == "mouseMoved" && !held ? "none" : "left",
-      "buttons": held ? 1 : 0,
-    ]
+    var params: [String: Any] = ["type": type, "x": point.x, "y": point.y,
+      "button": type == "mouseMoved" && !held ? "none" : "left", "buttons": held ? 1 : 0]
     if type != "mouseMoved" { params["clickCount"] = 1 }
     try await dragCommand("Input.dispatchMouseEvent", params)
   }
-
   private func dragEvent(_ type: String, _ point: CGPoint, _ data: AgentDragData)
-    async throws(WebLayerError)
-  {
+    async throws(WebLayerError) {
     try await dragCommand(
       "Input.dispatchDragEvent", ["type": type, "x": point.x, "y": point.y, "data": data.fields])
   }
-
   private func dragCommand(_ method: String, _ params: [String: Any]) async throws(WebLayerError) {
     guard let bytes = try? JSONSerialization.data(withJSONObject: params),
       let json = String(data: bytes, encoding: .utf8)
-    else {
-      throw .invalidArgument("The page returned invalid drag data.")
-    }
+    else { throw .invalidArgument("The page returned invalid drag data.") }
     _ = try await callDevToolsMethod(method, paramsJSON: json)
   }
 }
-
-extension CGPoint {
-  fileprivate func distance(to point: Self) -> CGFloat { hypot(x - point.x, y - point.y) }
-}
-
 /// A JavaScript value returned from evaluation.
 nonisolated public enum WebScriptValue: Hashable, Sendable {
   /// `undefined`.
@@ -832,48 +639,33 @@ nonisolated public enum WebScriptValue: Hashable, Sendable {
   case array([Self])
   /// A plain object.
   case object([String: Self])
-
   /// The string payload, if this is a string.
-  public var stringValue: String? {
-    if case .string(let value) = self { return value }
-    return nil
-  }
-
-  /// Converts a `JSONSerialization` object graph.
+  public var stringValue: String? { if case .string(let value) = self { value } else { nil } }
   init(json object: Any) throws(WebLayerError) {
     if CFGetTypeID(object as CFTypeRef) == CFBooleanGetTypeID(), let bool = object as? Bool {
       self = .bool(bool)
       return
     }
     switch object {
-    case is NSNull:
-      self = .null
-    case let string as String:
-      self = .string(string)
-    case let number as Double:
-      self = .number(number)
-    case let integer as Int:
-      self = .number(Double(integer))
+    case is NSNull: self = .null
+    case let string as String: self = .string(string)
+    case let number as Double: self = .number(number)
+    case let integer as Int: self = .number(Double(integer))
     case let array as [Any]:
       self = .array(try array.map { element throws(WebLayerError) in try Self(json: element) })
     case let dictionary as [String: Any]:
       var values: [String: Self] = [:]
-      for (key, element) in dictionary {
-        values[key] = try Self(json: element)
-      }
+      for (key, element) in dictionary { values[key] = try Self(json: element) }
       self = .object(values)
-    default:
-      throw .unsupportedScriptResult(String(describing: type(of: object)))
+    default: throw .unsupportedScriptResult(String(describing: type(of: object)))
     }
   }
-
   static func fromEvaluateResult(json: String) throws(WebLayerError) -> Self {
     let root = try DevToolsJSON.object(json, method: "Runtime.evaluate")
     if let details = root["exceptionDetails"] as? [String: Any] {
       let exception = details["exception"] as? [String: Any]
       throw .scriptFailed(
-        exception?["description"] as? String ?? details["text"] as? String
-          ?? "Uncaught exception")
+        exception?["description"] as? String ?? details["text"] as? String ?? "Uncaught exception")
     }
     guard let result = root["result"] as? [String: Any] else {
       throw .devToolsFailed(method: "Runtime.evaluate", message: "Missing result: \(json)")
@@ -887,9 +679,7 @@ nonisolated public enum WebScriptValue: Hashable, Sendable {
       default: return .string(unserializable)
       }
     }
-    if result["type"] as? String == "undefined" {
-      return .undefined
-    }
+    if result["type"] as? String == "undefined" { return .undefined }
     guard let value = result["value"] else {
       throw .unsupportedScriptResult(
         result["className"] as? String ?? result["type"] as? String ?? "unknown")
@@ -897,8 +687,6 @@ nonisolated public enum WebScriptValue: Hashable, Sendable {
     return try Self(json: value)
   }
 }
-
-/// JSON helpers for DevTools Protocol replies.
 nonisolated enum DevToolsJSON {
   static func object(_ json: String, method: String) throws(WebLayerError) -> [String: Any] {
     let parsed: Any
@@ -912,15 +700,9 @@ nonisolated enum DevToolsJSON {
     }
     return object
   }
-
-  /// The error message of a failed call, as CEF reports it. Text that is not a JSON object with
-  /// a `message` is returned whole, so nothing is lost.
   static func failureMessage(_ json: String) -> String {
     guard let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)),
-      let message = (object as? [String: Any])?["message"] as? String
-    else {
-      return json
-    }
+      let message = (object as? [String: Any])?["message"] as? String else { return json }
     return message
   }
 }

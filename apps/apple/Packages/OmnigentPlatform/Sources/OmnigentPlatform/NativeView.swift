@@ -3,68 +3,103 @@ import Observation
 
 #if os(macOS)
   public import AppKit
-  /// The view a shared component inserts in its platform's control hierarchy.
+  /// Platform view inserted into native control hierarchies.
   public typealias NativeView = NSView
-  /// The controller that presents a shared component.
+  /// Platform view controller hosting a shared component.
   public typealias NativeViewController = NSViewController
-  /// The system color used to draw text and backgrounds.
+  /// Platform color for semantic text and surface drawing.
   public typealias NativeColor = NSColor
-  /// The current typeface for a native text control.
+  /// Platform font for native text controls.
   public typealias NativeFont = NSFont
-  /// An image suitable for a platform image view.
+  /// Platform image for native image views and menus.
   public typealias NativeImage = NSImage
+  /// Platform text layout direction.
+  public typealias InterfaceDirection = NSUserInterfaceLayoutDirection
 #else
   public import UIKit
-  /// The view a shared component inserts in its platform's control hierarchy.
+  /// Platform view inserted into native control hierarchies.
   public typealias NativeView = UIView
-  /// The controller that presents a shared component.
+  /// Platform view controller hosting a shared component.
   public typealias NativeViewController = UIViewController
-  /// The system color used to draw text and backgrounds.
+  /// Platform color for semantic text and surface drawing.
   public typealias NativeColor = UIColor
-  /// The current typeface for a native text control.
+  /// Platform font for native text controls.
   public typealias NativeFont = UIFont
-  /// An image suitable for a platform image view.
+  /// Platform image for native image views and menus.
   public typealias NativeImage = UIImage
+  /// Platform text layout direction.
+  public typealias InterfaceDirection = UIUserInterfaceLayoutDirection
 #endif
 
-/// A connection between a native control and its owner's state.
+/// Window appearance scheme for palette selection.
+public enum InterfaceScheme: String, Sendable, Hashable, CaseIterable { case light, dark }
+/// System contrast preference.
+public enum InterfaceContrast: Sendable, Hashable { case standard, increased }
+/// Preferred text legibility weight.
+public enum InterfaceTextWeight: Sendable, Hashable { case regular, bold }
+
+/// Dynamic Type text scale across macOS and iOS.
+public struct InterfaceTextSize: Sendable, Hashable, Comparable {
+  #if os(iOS)
+    /// Controlling window's content size category.
+    public let category: UIContentSizeCategory
+    /// Captures a UIKit content size category.
+    public init(_ category: UIContentSizeCategory) { self.category = category }
+    /// Default text size.
+    public static let large = Self(.large)
+    /// Whether the category is in the accessibility range.
+    public var isAccessibilitySize: Bool { category.isAccessibilityCategory }
+    /// Compares content size categories in scaling order.
+    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.category < rhs.category }
+  #else
+    /// Relative scale multiplier for desktop text previews.
+    public let scale: CGFloat
+    /// Creates a desktop text scale, falling back to `1` for invalid values.
+    public init(scale: CGFloat = 1) { self.scale = scale > 0 && scale.isFinite ? scale : 1 }
+    /// Default desktop text scale.
+    public static let large = Self()
+    /// Whether the effective desktop text scale is in the accessibility range.
+    public var isAccessibilitySize: Bool { scale >= 28.0 / 17.0 }
+    /// Compares desktop text scales.
+    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.scale < rhs.scale }
+  #endif
+}
+
+/// Two-way binding between a native control and its owner's state.
 @MainActor @propertyWrapper @dynamicMemberLookup
 public struct NativeValue<Value> {
   private let read: () -> Value
   private let write: (Value) -> Void
-
-  /// Reads the latest value on refresh and writes changes from the control's action.
+  /// Creates a binding from getter and setter closures.
   public init(get: @escaping @MainActor () -> Value, set: @escaping @MainActor (Value) -> Void) {
-    read = get
-    write = set
+    (read, write) = (get, set)
   }
-
-  /// The owner's current value.
+  /// Current underlying value.
   public var value: Value {
     get { read() }
     nonmutating set { write(newValue) }
   }
-
-  /// Access through a stored control property.
+  /// Wrapped value for property-wrapper usage.
   public var wrappedValue: Value {
     get { value }
     nonmutating set { value = newValue }
   }
-
-  /// Passes the same connection to a child editor.
+  /// Projects this binding to pass to child controls.
   public var projectedValue: Self { self }
-
-  /// Allows child editors to update one field of the owning form.
+  /// Projects a child binding for a writable field.
   public subscript<Field>(dynamicMember path: WritableKeyPath<Value, Field>) -> NativeValue<Field> {
     field(path)
   }
-
-  /// A read-only value for control previews and disabled fields.
+  /// Creates a read-only constant binding.
   public static func constant(_ value: Value) -> Self { Self(get: { value }, set: { _ in }) }
-
-  /// Connects a subfield while preserving changes made to the rest of the record.
+  /// Creates a child binding addressing `path`.
   public func field<Field>(_ path: WritableKeyPath<Value, Field>) -> NativeValue<Field> {
     NativeValue<Field>(get: { value[keyPath: path] }, set: { value[keyPath: path] = $0 })
+  }
+  /// Creates an observable local binding initialized to `initial`.
+  public static func local(_ initial: Value) -> Self {
+    let storage = LocalControlValue(initial)
+    return Self(get: { storage.value }, set: { storage.value = $0 })
   }
 }
 
@@ -74,78 +109,64 @@ private final class LocalControlValue<Value> {
   init(_ value: Value) { self.value = value }
 }
 
-extension NativeValue {
-  /// Shared, observable storage for an edit or selection local to a group of controls.
-  public static func local(_ initial: Value) -> Self {
-    let storage = LocalControlValue(initial)
-    return Self(get: { storage.value }, set: { storage.value = $0 })
-  }
-}
-
-/// A typed option supplied by a parent when it configures native controls.
+/// Typed key stored in ``NativeViewContext``.
 @MainActor
 public protocol NativeContextKey {
+  /// Value type stored for this key.
   associatedtype Value
+  /// Fallback value returned when unset.
   static var defaultValue: Value { get }
 }
 
-/// Appearance and actions resolved for a particular window or subtree.
+/// Appearance traits, environment options, and actions resolved for a view subtree.
 @MainActor
 public struct NativeViewContext {
   private var options: [ObjectIdentifier: Any] = [:]
-
-  /// The root view of this window or presentation. Never retains the hierarchy.
+  /// Root view anchoring presentations; held weakly.
   public weak var presentationAnchor: NativeView?
-
-  /// Closes the innermost presentation, when there is one.
+  /// Dismisses the innermost active presentation, if any.
   public var dismiss: @MainActor () -> Void = {}
-
-  /// Whether the parent allows interaction.
+  /// Whether user interaction is enabled.
   public var isEnabled = true
   #if os(macOS)
-    /// AppKit control sizing for compact toolbars and settings panels.
+    /// AppKit control sizing for compact toolbars and panels.
     public var controlSize: NSControl.ControlSize = .regular
   #endif
-  /// Whether to use the dark palette for custom drawing.
+  /// Whether the current appearance is dark.
   public var isDark = false
-  /// Pixels per point on the containing display.
+  /// Display scale factor in pixels per point.
   public var displayScale: CGFloat = 1
-  /// Whether inline controls are arranged from right to left.
+  /// Whether layout direction is right-to-left.
   public var isRightToLeft = false
-  /// Locale for date, count and label formatting.
+  /// Locale for formatting dates, counts, and labels.
   public var locale = Locale.autoupdatingCurrent
-  /// Contrast of the current drawing surface.
+  /// System contrast setting.
   public var colorSchemeContrast: InterfaceContrast = .standard
-  /// The category used by controls that support Dynamic Type.
+  /// Dynamic Type size category or desktop scale.
   public var dynamicTypeSize: InterfaceTextSize = .large
-  /// Preferred text weight.
+  /// Preferred text legibility weight.
   public var legibilityWeight: InterfaceTextWeight?
-  /// Respect the system's request for reduced animation.
+  /// Whether reduced motion is enabled.
   public var accessibilityReduceMotion = false
-  /// Whether controls should use opaque backgrounds.
+  /// Whether reduced transparency is enabled.
   public var accessibilityReduceTransparency = false
-  /// Whether to expose the full accessible history.
+  /// Whether VoiceOver is active.
   public var accessibilityVoiceOverEnabled = false
-  /// Whether Switch Control is navigating this window.
+  /// Whether Switch Control is active.
   public var accessibilitySwitchControlEnabled = false
-  /// Whether the control's window currently accepts input.
+  /// Whether the owning window is currently active.
   public var windowIsActive = true
-  /// Whether to show the active appearance while another window is key.
+  /// Whether controls should render in active appearance.
   public var appearsActive = true
-  /// The control that should receive focus after a Settings search.
+  /// Settings search row currently requested for focus/reveal.
   public var requestedSettingsRow: SettingsRowRequest?
-  /// The control currently highlighted in Settings.
+  /// Settings search row currently highlighted.
   public var markedSettingsRow: SettingsRowRequest?
-  /// Reports the first mounted matching control.
+  /// Reports the first mounted control matching a Settings search request.
   public var foundSettingsRow: NativeValue<SettingsRowRequest?>?
-  #if os(macOS)
-    /// The fill for the selected Settings search result.
-    public var settingsMarkColor = NSColor.controlAccentColor.withAlphaComponent(0.18)
-  #else
-    /// The fill for the selected Settings search result.
-    public var settingsMarkColor = UIColor.tintColor.withAlphaComponent(0.18)
-  #endif
-  /// The URL handler for the enclosing tab.
+  /// Highlight fill color for a matched Settings search row.
+  public var settingsMarkColor = NativeColor.controlAccent.withAlphaComponent(0.18)
+  /// Handler invoked to open external URLs.
   public var openURL: @MainActor (URL) -> Void = { url in
     #if os(macOS)
       NSWorkspace.shared.open(url)
@@ -153,20 +174,17 @@ public struct NativeViewContext {
       UIApplication.shared.open(url)
     #endif
   }
-
-  /// Creates a standalone context or reads the traits of an attached view.
+  /// Creates a standalone context or resolves traits from `view`.
   public init(view: NativeView? = nil) {
     presentationAnchor = view
     if let view { resolveAppearance(of: view) }
   }
-
-  /// Refreshes traits when moving between screens or changing system appearance.
+  /// Updates traits from `view` and its current window/environment.
   public mutating func resolveAppearance(of view: NativeView) {
+    displayScale = view.displayScale
+    isRightToLeft = view.isLayoutRightToLeft
     #if os(macOS)
       isDark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-      displayScale =
-        unsafe view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
-      isRightToLeft = view.userInterfaceLayoutDirection == .rightToLeft
       let workspace = NSWorkspace.shared
       colorSchemeContrast =
         workspace.accessibilityDisplayShouldIncreaseContrast ? .increased : .standard
@@ -175,10 +193,8 @@ public struct NativeViewContext {
       accessibilityVoiceOverEnabled = workspace.isVoiceOverEnabled
       windowIsActive = unsafe view.window?.isKeyWindow ?? true
     #else
-      isDark = view.traitCollection.userInterfaceStyle == .dark
-      displayScale = view.traitCollection.displayScale
-      isRightToLeft = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
       let traits = view.traitCollection
+      isDark = traits.userInterfaceStyle == .dark
       colorSchemeContrast = traits.accessibilityContrast == .high ? .increased : .standard
       dynamicTypeSize = InterfaceTextSize(traits.preferredContentSizeCategory)
       legibilityWeight = traits.legibilityWeight == .bold ? .bold : .regular
@@ -189,17 +205,86 @@ public struct NativeViewContext {
       windowIsActive = view.window?.windowScene?.activationState == .foregroundActive
     #endif
   }
-
-  /// Returns a copy scoped to one child control.
+  /// Returns a copy with `key` set to `value`.
   public func setting<Value>(_ key: WritableKeyPath<Self, Value>, _ value: Value) -> Self {
     var context = self
     context[keyPath: key] = value
     return context
   }
-
-  /// Accesses a package-specific setting without a dependency on the owning package.
+  /// Accesses a typed extension value keyed by `key`.
   public subscript<Key: NativeContextKey>(_ key: Key.Type) -> Key.Value {
     get { options[ObjectIdentifier(key)] as? Key.Value ?? Key.defaultValue }
     set { options[ObjectIdentifier(key)] = newValue as Any }
   }
+  /// Light or dark color scheme derived from ``isDark``.
+  public var colorScheme: InterfaceScheme {
+    get { isDark ? .dark : .light }
+    set { isDark = newValue == .dark }
+  }
+  /// Reading direction derived from ``isRightToLeft``.
+  public var layoutDirection: InterfaceDirection {
+    get { isRightToLeft ? .rightToLeft : .leftToRight }
+    set { isRightToLeft = newValue == .rightToLeft }
+  }
+  /// Resolves a preferred system font for `style` and optional `weight`.
+  public func font(_ style: NativeFont.TextStyle, weight: NativeFont.Weight? = nil) -> NativeFont {
+    #if os(macOS)
+      let preferred = NSFont.preferredFont(forTextStyle: style)
+      let base =
+        dynamicTypeSize == .large
+        ? preferred
+        : NSFontManager.shared.convert(
+          preferred, toSize: preferred.pointSize * dynamicTypeSize.scale)
+    #else
+      let traits = UITraitCollection { traits in
+        traits.preferredContentSizeCategory = dynamicTypeSize.category
+        traits.legibilityWeight = legibilityWeight == .bold ? .bold : .regular
+      }
+      let base = UIFont.preferredFont(forTextStyle: style, compatibleWith: traits)
+    #endif
+    guard var weight else { return base }
+    if legibilityWeight == .bold {
+      switch weight {
+      case .regular: weight = .semibold
+      case .medium, .semibold: weight = .bold
+      default: break
+      }
+    }
+    return .systemFont(ofSize: base.pointSize, weight: weight)
+  }
+  private enum WorkspaceCommands: NativeContextKey {
+    static let defaultValue: (@MainActor (NativeViewContext?) -> Void)? = nil
+  }
+  /// Callback publishing the selected workspace's command values.
+  public var workspaceCommands: (@MainActor (NativeViewContext?) -> Void)? {
+    get { self[WorkspaceCommands.self] }
+    set { self[WorkspaceCommands.self] = newValue }
+  }
 }
+
+#if os(macOS)
+  /// Window controller providing command values for the active workspace pane.
+  @MainActor public protocol MacWorkspaceCommandProvider: AnyObject {
+    /// Current command values published by the focused workspace pane.
+    var workspaceCommandValues: NativeViewContext? { get }
+  }
+
+  extension NativeViewContext {
+    /// Active key workspace context when no sheet or panel is covering the window.
+    public static var activeWorkspace: NativeViewContext? {
+      guard let window = NSApp?.keyWindow, window.attachedSheet == nil, window.sheetParent == nil,
+        let owner = window.windowController as? any MacWorkspaceCommandProvider
+      else { return nil }
+      return owner.workspaceCommandValues
+    }
+  }
+
+  /// Property wrapper reading a command value dynamically from ``NativeViewContext/activeWorkspace``.
+  @propertyWrapper @MainActor public struct WindowCommandValue<Value> {
+    private let key: KeyPath<NativeViewContext, Value?>
+    /// Selects a command key path on ``NativeViewContext``.
+    public init(_ key: KeyPath<NativeViewContext, Value?>) { self.key = key }
+    /// Current value for the focused workspace pane, if available.
+    public var wrappedValue: Value? { NativeViewContext.activeWorkspace?[keyPath: key] }
+  }
+#endif

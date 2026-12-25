@@ -10,41 +10,30 @@ use super::sessions::{DEFAULT_PAGE_LIMIT, SessionSummary};
 use super::{ClientCore, ClientEvent, SessionError, lock};
 use crate::decisions::Decision;
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 use crate::sandbox_state::SandboxLaunch;
 
 fn launch_of(summary: Option<&SessionSummary>) -> Option<SandboxLaunch> {
     summary?.configuration.as_ref()?.sandbox_launch.clone()
 }
 
-/// One page of history.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HistoryPage {
-    /// Items, oldest first, repeated ids dropped.
-    pub items: Vec<ConversationItem>,
-    /// The `after` cursor for the next (older) page.
-    pub next_cursor: Option<String>,
-}
-
-/// A session's metadata plus its newest history.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ConversationPage {
-    /// Increases with every conversation page this core returns.
-    pub revision: u64,
-    /// The session's summary.
-    pub summary: SessionSummary,
-    /// The snapshot as read (`include_items=false`, so its own `items` are empty).
-    pub snapshot: SessionSnapshot,
-    /// The newest history, oldest first.
-    pub items: Vec<ConversationItem>,
-    /// The cursor for older history.
-    pub next_cursor: Option<String>,
-    /// Pending decision cards, carried by this session (a card may target a child).
-    pub decisions: Vec<Decision>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HistoryPage => "One page of history." {
+        pub items: Vec<ConversationItem> => "Items, oldest first, repeated ids dropped.",
+        pub next_cursor: Option<String> => "The `after` cursor for the next (older) page.",
+    }
+    #[derive(Debug, Clone, PartialEq)] pub struct ConversationPage => "A session's metadata plus its newest history." {
+        pub revision: u64 => "Increases with every conversation page this core returns.",
+        pub summary: SessionSummary => "The session's summary.",
+        pub snapshot: SessionSnapshot => "The snapshot as read (`include_items=false`, so its own `items` are empty).",
+        pub items: Vec<ConversationItem> => "The newest history, oldest first.",
+        pub next_cursor: Option<String> => "The cursor for older history.",
+        pub decisions: Vec<Decision> => "Pending decision cards, carried by this session (a card may target a child).",
+    }
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// One page of history, newest first on the wire and returned oldest first.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`], [`SessionError::InvalidPageLimit`] and [`SessionError::InvalidPagination`] before any request; the read errors; [`SessionError::MalformedResponse`] for an item that does not decode (it is never reported as an empty page); [`SessionError::InvalidPagination`].
     pub async fn history_page(
@@ -95,7 +84,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The conversation's metadata (`include_items=false`) and its newest `limit` items.
-    ///
     /// # Errors
     /// As [`Self::history_page`], plus the snapshot read's errors.
     pub async fn conversation_page(
@@ -109,7 +97,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// [`Self::conversation_page`] with the default page size.
-    ///
     /// # Errors
     /// As [`Self::conversation_page`].
     pub async fn conversation_snapshot(

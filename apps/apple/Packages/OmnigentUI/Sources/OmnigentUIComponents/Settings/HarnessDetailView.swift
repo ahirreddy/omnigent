@@ -50,13 +50,11 @@ public struct HarnessStartupState: Equatable, Sendable {
     )
   }
 }
-
 /// One harness on one host: Settings > Harnesses > a harness.
 public struct HarnessDetailState: Equatable, Sendable {
   /// Availability state of the startup command section.
   public enum Startup: Equatable, Sendable {
-    case hidden
-    case loading
+    case hidden, loading
     case unavailable(String)
     case loaded(HarnessStartupState)
   }
@@ -106,18 +104,14 @@ public struct HarnessDetailState: Equatable, Sendable {
     credentialWarning: Bool = false, credentialAction: String? = nil, notice: String? = nil,
     startup: Startup = .hidden
   ) {
-    (self.harness, self.name, self.hostName, self.status, self.isReady, self.warning) = (
-      harness, name, hostName, status, isReady, warning
+    (self.harness, self.name, self.hostName) = (harness, name, hostName)
+    (self.status, self.isReady, self.warning) = (status, isReady, warning)
+    (self.credentialLabel, self.credentialDescription, self.credentialWarning) = (
+      credentialLabel, credentialDescription, credentialWarning
     )
-    (
-      self.credentialLabel, self.credentialDescription, self.credentialWarning,
-      self.credentialAction, self.notice, self.startup
-    ) = (
-      credentialLabel, credentialDescription, credentialWarning, credentialAction, notice, startup
-    )
+    (self.credentialAction, self.notice, self.startup) = (credentialAction, notice, startup)
   }
 }
-
 /// Actions exposed by the harness detail view.
 public struct HarnessDetailActions {
   /// Returns to the harness list.
@@ -140,7 +134,6 @@ public struct HarnessDetailActions {
     fixCredential: @escaping @MainActor () -> Void
   ) { (self.back, self.fixWarning, self.fixCredential) = (back, fixWarning, fixCredential) }
 }
-
 /// Harness status, credential actions, catalog tabs, and startup configuration.
 public struct HarnessDetailView: SettingsContent {
   private let state: HarnessDetailState
@@ -158,14 +151,12 @@ public struct HarnessDetailView: SettingsContent {
   }
   /// Refreshes harness details while preserving the current setup route.
   public func update(_ view: NativeView, in context: NativeViewContext) { refreshForm(view) }
-
   private struct Route {
     let tab = NativeValue<HarnessCatalogState.Tab?>.local(nil)
     let plugin = NativeValue<String?>.local(nil)
     let servers = NativeValue.local(false)
     let expanded = NativeValue<Set<String>>.local([])
   }
-
   private func page(_ route: Route, in ctx: NativeViewContext) -> NativeView {
     if let page = state.skillPage, let close = actions.closeSkill {
       return harnessSkillPage(page, back: close, in: ctx)
@@ -201,7 +192,6 @@ public struct HarnessDetailView: SettingsContent {
           }),
       ])
   }
-
   private func header(in ctx: NativeViewContext) -> NativeView {
     let title = vStack(2, [ctx.formHeading(state.name)])
     if let status = state.status {
@@ -210,8 +200,7 @@ public struct HarnessDetailView: SettingsContent {
     var rows: [NativeView] = [
       settingsRow(
         leading: HarnessGlyph(harness: state.harness, size: 28).makeView(in: ctx), title,
-        spacing: 10),
-      ContentPair(ctx.caption("Machine"), ctx.caption(state.hostName)),
+        spacing: 10), ContentPair(ctx.caption("Machine"), ctx.caption(state.hostName)),
     ]
     if let notice = state.notice {
       rows.append(ctx.noticeView(notice).named("harness-detail-notice"))
@@ -231,7 +220,6 @@ public struct HarnessDetailView: SettingsContent {
         ctx.group(rows),
       ])
   }
-
   private func settings(in ctx: NativeViewContext) -> NativeView {
     let trailing: [NativeView] =
       state.credentialAction.map {
@@ -244,8 +232,8 @@ public struct HarnessDetailView: SettingsContent {
       leading: contentIcon(
         state.credentialWarning ? "exclamationmark.triangle" : "key",
         color: state.credentialWarning ? .systemOrange : .secondaryText),
-      ctx.caption(state.credentialLabel, detail: state.credentialDescription),
-      trailing: trailing, spacing: 10
+      ctx.caption(state.credentialLabel, detail: state.credentialDescription), trailing: trailing,
+      spacing: 10
     ).named("harness-detail-credential")
     let startupView: NativeView? =
       switch state.startup {
@@ -256,7 +244,6 @@ public struct HarnessDetailView: SettingsContent {
       }
     return vStack(16, [ctx.group("Credential", [line])] + (startupView.map { [$0] } ?? []))
   }
-
   private func startupSections(_ startup: HarnessStartupState, in ctx: NativeViewContext)
     -> NativeView
   {
@@ -285,14 +272,12 @@ public struct HarnessDetailView: SettingsContent {
         ctx.group(
           "Startup Configuration",
           footer:
-            "\(startup.source) Read-only host defaults, not a running session’s full command or "
-            + "environment. Sessions and workspaces may override these.", command),
-        ctx.group("Environment", footer: startup.environmentNote, environment),
+            "\(startup.source) Read-only host defaults, not a running session’s full command or environment. Sessions and workspaces may override these.",
+          command), ctx.group("Environment", footer: startup.environmentNote, environment),
         ctx.group("Arguments", arguments),
       ])
   }
 }
-
 /// State for the harness repair sheet.
 public struct HarnessFixSheetState: Equatable, Sendable {
   /// Step currently shown by the repair sheet.
@@ -319,7 +304,6 @@ public struct HarnessFixSheetState: Equatable, Sendable {
     (self.title, self.hostName, self.phase, self.isChecking) = (title, hostName, phase, isChecking)
   }
 }
-
 /// Actions exposed by the harness repair sheet.
 public struct HarnessFixActions {
   /// Confirms signing out and switching accounts, optionally with an email hint.
@@ -335,15 +319,14 @@ public struct HarnessFixActions {
   /// Creates the actions.
   public init(
     confirmSwitch: @escaping @MainActor (String?) -> Void,
-    checkAgain: @escaping @MainActor () -> Void, retry: @escaping @MainActor () -> Void,
-    continueSetup: @escaping @MainActor () -> Void, close: @escaping @MainActor () -> Void
+    checkAgain: @escaping @MainActor () -> Void,
+    retry: @escaping @MainActor () -> Void, continueSetup: @escaping @MainActor () -> Void,
+    close: @escaping @MainActor () -> Void
   ) {
-    (self.confirmSwitch, self.checkAgain, self.retry, self.continueSetup, self.close) = (
-      confirmSwitch, checkAgain, retry, continueSetup, close
-    )
+    (self.confirmSwitch, self.checkAgain, self.retry) = (confirmSwitch, checkAgain, retry)
+    (self.continueSetup, self.close) = (continueSetup, close)
   }
 }
-
 /// Repair sheet for switching accounts, device sign-in, updates, or setup commands.
 public struct HarnessFixSheet: SettingsContent {
   private let state: HarnessFixSheetState
@@ -366,7 +349,6 @@ public struct HarnessFixSheet: SettingsContent {
   }
   /// Applies the latest repair state without clearing the email field.
   public func update(_ view: NativeView, in context: NativeViewContext) { refreshForm(view) }
-
   private func content(_ email: NativeValue<String>, in ctx: NativeViewContext) -> NativeView {
     let host = state.hostName
     var rows: [NativeView] = []
@@ -375,8 +357,7 @@ public struct HarnessFixSheet: SettingsContent {
       rows = [
         ctx.caption("\(host) is signed in as \(account ?? "the current account")."),
         ctx.warningView(
-          "Switching signs this machine out of that account. Every session on \(host) that uses "
-            + "this harness will use the new account. Running sessions keep working until their token expires."
+          "Switching signs this machine out of that account. Every session on \(host) that uses this harness will use the new account. Running sessions keep working until their token expires."
         ),
       ]
       if asksForEmail {
@@ -415,7 +396,6 @@ public struct HarnessFixSheet: SettingsContent {
     }
     return ctx.group(rows)
   }
-
   private func toolbar(_ email: NativeValue<String>, in ctx: NativeViewContext) -> NativeView {
     func footer(_ closeTitle: String, _ extra: NativeView? = nil) -> NativeView {
       let cancel = ctx.cancelButton(closeTitle, action: actions.close)
@@ -444,7 +424,6 @@ public struct HarnessFixSheet: SettingsContent {
     case .working, .deviceCode, .waitingForOtherSignIn: return footer("Cancel")
     }
   }
-
   private func deviceCodeSection(
     link: URL?, code: String, expiresAt: Date, in ctx: NativeViewContext
   ) -> NativeView {
@@ -480,7 +459,6 @@ public struct HarnessFixSheet: SettingsContent {
     return ctx.group([first, second, DeviceSignInTimer(expiresAt: expiresAt)])
   }
 }
-
 private final class DeviceSignInTimer: NativeSlot {
   private var task: Task<Void, Never>?
   init(expiresAt: Date) {
@@ -505,5 +483,342 @@ private final class DeviceSignInTimer: NativeSlot {
     let rem = date.timeIntervalSince(now).rounded(.up)
     let sec = rem > 0 ? Int(min(rem, TimeInterval(Int32.max))) : 0
     return "\(sec / 60):\(sec % 60 < 10 ? "0" : "")\(sec % 60)"
+  }
+}
+/// One step of the harness setup checklist.
+public struct HarnessSetupStepState: Identifiable, Equatable, Sendable {
+  /// Step completion state.
+  public enum Status: Equatable, Sendable {
+    case done, todo, unknown
+  }
+  /// Interactive control offered by a step.
+  public enum Control: Equatable, Sendable {
+    case none, install
+    case credential(enabled: Bool)
+    case command(String)
+  }
+  /// Step kind unique within the checklist.
+  public let id: String
+  /// Step title.
+  public let title: String
+  /// Step detail text.
+  public let detail: String
+  /// Step completion status.
+  public let status: Status
+  /// Control rendered alongside the step.
+  public let control: Control
+  /// Optional subscription login command for the credential form.
+  public let loginCommand: String?
+  /// Creates a step.
+  public init(
+    id: String, title: String, detail: String, status: Status, control: Control,
+    loginCommand: String?
+  ) {
+    (self.id, self.title, self.detail) = (id, title, detail)
+    (self.status, self.control, self.loginCommand) = (status, control, loginCommand)
+  }
+}
+/// The "Set up <harness> on <host>" sheet.
+public struct HarnessSetupSheetState: Equatable, Sendable {
+  /// Harness display name.
+  public var name: String
+  /// Host display name.
+  public var hostName: String
+  /// Setup checklist steps.
+  public var steps: [HarnessSetupStepState]
+  /// Whether every step is complete.
+  public var allDone: Bool
+  /// Whether manual `omni setup` on the host is required.
+  public var needsOmniSetup: Bool
+  /// Whether installation is in progress.
+  public var isInstalling: Bool
+  /// Whether a credential is being saved.
+  public var isSavingCredential: Bool
+  /// Adoptable host credential source, if detected.
+  public var adoptableSource: String?
+  /// Whether steps are still loading.
+  public var isLoading: Bool
+  /// Notice describing the last completed action.
+  public var notice: String?
+  /// Error message from the last failed action or load.
+  public var errorMessage: String?
+  /// Creates the state.
+  public init(
+    name: String, hostName: String, steps: [HarnessSetupStepState] = [], allDone: Bool = false,
+    needsOmniSetup: Bool = false, isInstalling: Bool = false, isSavingCredential: Bool = false,
+    adoptableSource: String? = nil, isLoading: Bool = false, notice: String? = nil,
+    errorMessage: String? = nil
+  ) {
+    (self.name, self.hostName, self.steps) = (name, hostName, steps)
+    (self.allDone, self.needsOmniSetup, self.isInstalling) = (allDone, needsOmniSetup, isInstalling)
+    (self.isSavingCredential, self.adoptableSource, self.isLoading) = (
+      isSavingCredential, adoptableSource, isLoading
+    )
+    (self.notice, self.errorMessage) = (notice, errorMessage)
+  }
+}
+/// A credential to save from the sheet.
+public enum HarnessCredentialChoice: Equatable, Sendable {
+  case apiKey(String)
+  case gateway(baseURL: String, apiKey: String)
+  case adopt
+}
+/// Actions exposed by the harness setup sheet.
+public struct HarnessSetupActions {
+  /// Installs the harness.
+  public var install: @MainActor () -> Void
+  /// Saves a credential choice.
+  public var saveCredential: @MainActor (HarnessCredentialChoice) -> Void
+  /// Opens host-specific authentication choices when available.
+  public var authenticate: (@MainActor () -> Void)?
+  /// Called when the credential form opens to scan for host credentials.
+  public var credentialFormOpened: @MainActor () -> Void
+  /// Closes the sheet.
+  public var close: @MainActor () -> Void
+  /// Creates the actions.
+  public init(
+    install: @escaping @MainActor () -> Void,
+    saveCredential: @escaping @MainActor (HarnessCredentialChoice) -> Void,
+    credentialFormOpened: @escaping @MainActor () -> Void = {},
+    close: @escaping @MainActor () -> Void
+  ) {
+    (self.install, self.saveCredential) = (install, saveCredential)
+    (self.credentialFormOpened, self.close) = (credentialFormOpened, close)
+  }
+}
+/// Checklist sheet for installing a harness and configuring its credentials.
+public struct HarnessSetupSheet: SettingsContent {
+  private let state: HarnessSetupSheetState
+  private let actions: HarnessSetupActions
+  /// Creates the harness setup sheet.
+  public init(state: HarnessSetupSheetState, actions: HarnessSetupActions) {
+    (self.state, self.actions) = (state, actions)
+  }
+  /// Builds the setup form and credential selection for this harness.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    hostForm { input in
+      let credential = NativeValue<String?>.local(nil)
+      let steps = ObservedContent(
+        { Checklist(input.value.state) },
+        { checklist in
+          switch checklist {
+          case .loading: LoadingCaptionView(title: "Loading…")
+          case .manual(let name, let host):
+            context.group(
+              footer: "\(name) needs a bit more setup on \(host).",
+              [
+                context.caption("Run omni setup on \(host) to finish setting up \(name).").named(
+                  "harness-setup-omni")
+              ])
+          case .steps(let items):
+            context.group(
+              items.map { Self.row($0, input: input, credential: credential, in: context) })
+          }
+        })
+      let footer = ObservedContent(
+        { input.value.state.allDone },
+        { ready in
+          let close = context.cancelButton(ready ? "Done" : "Close") { input.value.actions.close() }
+          close.identify("harness-setup-close")
+          return context.bar([close])
+        })
+      return context.sheetLayout(
+        heading: ObservedContent {
+          context.formHeading("Set Up \(input.value.state.name) on \(input.value.state.hostName)")
+        }, id: "harness-setup-sheet",
+        body: vStack(12, [steps, ObservedContent { input.value.messages(in: context) }]),
+        footer: footer)
+    }
+  }
+  /// Refreshes the form while keeping its current credential selection.
+  public func update(_ view: NativeView, in context: NativeViewContext) { refreshForm(view) }
+  private enum Checklist: Equatable {
+    case loading
+    case manual(String, String)
+    case steps([HarnessSetupStepState])
+    init(_ state: HarnessSetupSheetState) {
+      self =
+        state.isLoading
+        ? .loading
+        : state.needsOmniSetup ? .manual(state.name, state.hostName) : .steps(state.steps)
+    }
+  }
+  private func messages(in ctx: NativeViewContext) -> NativeView {
+    var views: [NativeView] = []
+    if state.allDone && !state.isLoading && !state.needsOmniSetup {
+      views.append(ctx.formDetail("\(state.name) is ready on \(state.hostName)."))
+    }
+    if let notice = state.notice {
+      views.append(ctx.noticeView(notice).named("harness-setup-notice"))
+    }
+    if let error = state.errorMessage {
+      views.append(ctx.errorView(error).named("harness-setup-error"))
+    }
+    return vStack(8, views)
+  }
+  private static func row(
+    _ step: HarnessSetupStepState, input: NativeValue<Self>,
+    credential: NativeValue<String?>, in ctx: NativeViewContext
+  ) -> NativeView {
+    let stack = vStack(
+      10,
+      [
+        ObservedContent {
+          let src = input.value
+          let installing = step.control == .install && src.state.isInstalling
+          let detail =
+            installing
+            ? "Installing on \(src.state.hostName). This can take a few minutes." : step.detail
+          let trailing = src.action(step, credential: credential, in: ctx).map { [$0] } ?? []
+          return settingsRow(
+            leading: icon(step.status), ctx.caption(step.title, detail: detail.nilIfEmpty),
+            trailing: trailing, spacing: 10)
+        }
+      ])
+    stack.identify("harness-setup-step-\(step.id)")
+    if step.control == .credential(enabled: true) {
+      stack.append(
+        ObservedContent(
+          { credential.value == step.id },
+          { expanded in
+            guard expanded else { return nil }
+            return HarnessCredentialForm.controls(
+              .readOnly {
+                let sheet = input.value
+                return HarnessCredentialForm(
+                  hostName: sheet.state.hostName, loginCommand: step.loginCommand,
+                  adoptableSource: sheet.state.adoptableSource,
+                  isSaving: sheet.state.isSavingCredential, save: sheet.actions.saveCredential)
+              }, in: ctx)
+          }))
+    }
+    return stack
+  }
+  private func action(
+    _ step: HarnessSetupStepState, credential: NativeValue<String?>, in ctx: NativeViewContext
+  ) -> NativeView? {
+    switch step.control {
+    case .none: return nil
+    case .command(let command): return CopyCommandButton(command: command).makeView(in: ctx)
+    case .install:
+      let install = ctx.actionButton(
+        "Install", id: "harness-setup-install", enabled: !state.isInstalling,
+        action: actions.install)
+      return state.isInstalling ? hStack(5, [ctx.spinner(.constant(true)), install]) : install
+    case .credential(let enabled):
+      return ctx.actionButton(
+        credential.value == step.id ? "Cancel" : "Set Up Sign-In",
+        id: "harness-setup-add-credential", enabled: enabled,
+        help: enabled ? nil : "Install first, then set up sign-in."
+      ) {
+        if let authenticate = actions.authenticate {
+          authenticate()
+        } else if credential.value == step.id {
+          credential.value = nil
+        } else {
+          credential.value = step.id
+          actions.credentialFormOpened()
+        }
+      }
+    }
+  }
+  private static func icon(_ status: HarnessSetupStepState.Status) -> NativeView {
+    let icon: NativeView =
+      switch status {
+      case .done: contentIcon("checkmark.circle.fill", color: .systemGreen)
+      case .todo: contentIcon("circle.dashed", color: .systemOrange)
+      case .unknown: contentIcon("info.circle")
+      }
+    icon.describeContent(status == .done ? "Done" : status == .todo ? "To do" : "Instruction")
+    return icon
+  }
+}
+/// Credential entry options: host adoption, subscription command, API key, or gateway.
+public struct HarnessCredentialForm: SettingsContent {
+  let hostName: String
+  let loginCommand: String?
+  let adoptableSource: String?
+  let isSaving: Bool
+  let save: @MainActor (HarnessCredentialChoice) -> Void
+  /// Shows the explicit API-key, gateway URL and detected credential inputs for this host.
+  public init(
+    hostName: String, loginCommand: String?, adoptableSource: String?, isSaving: Bool,
+    save: @escaping @MainActor (HarnessCredentialChoice) -> Void
+  ) {
+    (self.hostName, self.loginCommand, self.adoptableSource) = (
+      hostName, loginCommand, adoptableSource
+    )
+    (self.isSaving, self.save) = (isSaving, save)
+  }
+  /// Builds credential entry controls for the selected harness.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    hostForm { Self.controls($0, in: context) }
+  }
+  /// Updates the current credential form with the latest state and actions.
+  public func update(_ view: NativeView, in context: NativeViewContext) { refreshForm(view) }
+  static func controls(_ input: NativeValue<Self>, in ctx: NativeViewContext) -> NativeView {
+    let adopt = ObservedContent {
+      guard let source = input.value.adoptableSource else { return nil }
+      let button = ctx.submitButton(
+        "Use It", id: "harness-credential-adopt", enabled: { !input.value.isSaving },
+        action: { input.value.save(.adopt) })
+      return option(
+        "Use a credential found on this host", symbol: "key", in: ctx,
+        content: ContentPair(ctx.caption("Found \(source) on \(input.value.hostName)."), button))
+    }
+    let login = ObservedContent {
+      guard let command = input.value.loginCommand else { return nil }
+      return option(
+        "Sign in with your subscription", symbol: "person.crop.circle", in: ctx,
+        content: ContentPair(
+          ctx.caption("Run on \(input.value.hostName):"),
+          CopyCommandButton(command: command).makeView(in: ctx)))
+    }
+    return vStack(
+      14,
+      [
+        adopt, login, keyRow(input, gateway: false, in: ctx), keyRow(input, gateway: true, in: ctx),
+        ctx.spinner(.readOnly { input.value.isSaving }),
+      ]
+    ).named("harness-credential-form")
+  }
+  private static func keyRow(_ input: NativeValue<Self>, gateway: Bool, in ctx: NativeViewContext)
+    -> NativeView
+  {
+    let (key, address) = (NativeValue.local(""), NativeValue.local(""))
+    let field = ContentField(
+      gateway ? "Gateway API key" : "Paste an API key", text: key, secure: true, in: ctx)
+    field.setFont(Theme.codeFont)
+    field.field.identify(gateway ? "harness-credential-gateway-key" : "harness-credential-key")
+    let save = ctx.submitButton(
+      "Save", id: gateway ? "harness-credential-gateway-save" : "harness-credential-save",
+      enabled: {
+        !input.value.isSaving && !key.value.trimmed.isEmpty
+          && (!gateway || !address.value.trimmed.isEmpty)
+      },
+      action: {
+        let secret = key.value.trimmed
+        input.value.save(
+          gateway ? .gateway(baseURL: address.value.trimmed, apiKey: secret) : .apiKey(secret))
+        key.value = ""
+      })
+    field.onSubmit = save.submit
+    let row = ctx.bar([save], leading: field)
+    guard gateway else { return option("Use an API key", symbol: "key", in: ctx, content: row) }
+    let url = ContentField("Gateway base URL", text: address, in: ctx)
+    url.field.identify("harness-credential-gateway-url")
+    return option(
+      "Connect a gateway", symbol: "point.3.connected.trianglepath.dotted", in: ctx,
+      content: vStack(
+        6,
+        [
+          ctx.formDetail("Route through an OpenAI-compatible proxy (for example OpenRouter)."), url,
+          row,
+        ]))
+  }
+  private static func option(
+    _ title: String, symbol: String, in ctx: NativeViewContext, content: NativeView
+  ) -> NativeView {
+    vStack(6, [contentCaption(title, symbol: symbol, in: ctx, color: .primaryText), content])
   }
 }

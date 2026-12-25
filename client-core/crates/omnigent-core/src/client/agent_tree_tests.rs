@@ -4,7 +4,6 @@ use super::AgentActivity::{Disconnected, Done, Failed, Idle, Launching, NeedsYou
 use super::AgentRole::Explore;
 use super::*;
 use crate::client::test_support::{RouteTransport, connected, json_str, merge, path_of, run};
-
 fn row(extra: &str) -> ChildSessionRow {
     decode_child(&merge(
         json_str(r#"{"id":"conv_c","busy":false}"#),
@@ -66,7 +65,6 @@ fn status_names_roles_and_tree_walk() {
     assert!(row(side_j).is_side_chat());
     let cut = preview(&"é".repeat(PREVIEW_CHARS + 5)).unwrap();
     assert!(cut.chars().count() == PREVIEW_CHARS + 1 && cut.ends_with('\u{2026}'));
-
     let core = connected(RouteTransport::local());
     let api = core.transport();
     set_snap(
@@ -124,7 +122,6 @@ fn legacy_parent_cycles_and_native_harnesses() {
     set_kids(lapi, "conv_p", "[]");
     let tree = run(legacy.agent_tree("conv_c")).unwrap();
     assert!(tree.root_id == "conv_p" && tree.nodes[0].status.activity == Disconnected);
-
     let root_kids = r#"{"object":"list","data":[{"id":"conv_a"},{"id":"conv_a"},{"id":"conv_b"}]}"#;
     let http = lone_root(root_kids);
     set_kids(
@@ -144,7 +141,6 @@ fn legacy_parent_cycles_and_native_harnesses() {
         .count();
     let want = "conv_r/-/0/2 conv_a/conv_r/1/1 conv_leaf/conv_a/2/0 conv_b/conv_r/1/0";
     assert!(tree.nodes[0].preview.is_none() && reads == 1 && shape(&tree) == want);
-
     let kids = r#"{"object":"list","data":[{"id":"claude","labels":{"omnigent.wrapper":"claude-code-native-ui-subagent"}},{"id":"codex","labels":{"omnigent.wrapper":"codex-native-ui"}},{"id":"pi","tool":"pi"},{"id":"side","tool":"Side chat","labels":{"omnigent.wrapper":"codex-native-ui-subagent","omnigent.codex_native.agent_nickname":"Side chat"}}]}"#;
     let http = lone_root(kids);
     for id in ["claude", "codex", "pi", "side"] {

@@ -2,7 +2,6 @@
 
 #![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::*;
-
 fn receipt(ev: &str, ty: &str, id: &str, raw: &str) -> ResourceEventData {
     let resource = serde_json::from_str::<Value>(raw)
         .unwrap()

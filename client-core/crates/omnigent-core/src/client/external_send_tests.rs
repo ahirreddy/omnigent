@@ -6,10 +6,8 @@ use super::test_support::{
     RouteTransport, cache_row, connected, json_str, lines_after_connect, live, run,
 };
 use crate::attachments::UploadFile;
-
 const UPLOAD: &str = "/v1/sessions/conv_a/resources/files";
 const EVENTS: &str = "/v1/sessions/conv_a/events";
-
 fn transport() -> RouteTransport {
     let http = RouteTransport::local();
     let up = r#"{"id":"file_1","session_id":"conv_a"}"#;
@@ -17,12 +15,10 @@ fn transport() -> RouteTransport {
         .on("POST", UPLOAD, 201, up);
     http
 }
-
 fn pic() -> [UploadFile; 1] {
     let b = b"\x89PNG-bytes".to_vec();
     [UploadFile::new("design-element.png", Some("image/png"), b).unwrap()]
 }
-
 fn send(c: &ClientCore<RouteTransport>, t: &str, f: &[UploadFile]) -> Result<bool, SessionError> {
     run(c.send_external_message("conv_a", t, f, "boundary")).map(|r| r.queued)
 }

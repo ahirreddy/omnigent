@@ -1,4 +1,5 @@
 import Foundation
+import OmnigentAuthUI
 import OmnigentCoreFFI
 public import OmnigentPlatform
 import OmnigentWorkspaceUI
@@ -16,7 +17,10 @@ public struct SidebarView {
   @NativeValue var selection: SidebarDestination?
   @NativeValue var searchText: String
   let actions: SidebarActions
-  fileprivate var platform = SidebarPlatformState()
+  #if os(iOS)
+    var phoneSection: NativeValue<PhoneSidebarSection>?
+    var closePhoneSidebar: (() -> Void)?
+  #endif
   var memory: SidebarMemory
   var openCommandPalette: OpenCommandPaletteAction?
   var openGadgets: OpenGadgetsAction?
@@ -34,12 +38,11 @@ public struct SidebarView {
     state: SidebarViewState, selection: NativeValue<SidebarDestination?>,
     searchText: NativeValue<String>, actions: SidebarActions
   ) {
-    self.state = state
-    self.memory = SidebarMemory(account: state.disclosureAccount)
-    pinLimitReached = state.pinnedCount >= state.pinLimit
-    _selection = selection
-    _searchText = searchText
-    self.actions = actions
+    (self.state, memory, pinLimitReached, self.actions) = (
+      state, SidebarMemory(account: state.disclosureAccount), state.pinnedCount >= state.pinLimit,
+      actions
+    )
+    (_selection, _searchText) = (selection, searchText)
   }
 
   /// Builds the native list and its controls.
@@ -62,9 +65,8 @@ public struct SidebarView {
 
   func presentDialogs(in context: NativeViewContext, presenter: ProjectFormPresenter) {
     memory.dialogs.show(
-      in: context, presenter: presenter, rowInfo: state.rowInfo,
-      sessions: actions.sessions, projects: actions, choices: state.projectRunChoices,
-      deletedMany: { memory.bulk.clear() })
+      in: context, presenter: presenter, rowInfo: state.rowInfo, sessions: actions.sessions,
+      projects: actions, choices: state.projectRunChoices, deletedMany: { memory.bulk.clear() })
   }
 
   func pagingControls(_ sections: [SidebarSections.Section]) -> SidebarPagingControls {
@@ -80,7 +82,6 @@ public struct SidebarView {
     var account: String?
     var sessions: [SessionSummary]
   }
-
   var livePins: PinSnapshot {
     let live = state.list.phase == .loaded && state.savedListNotice == nil
     return PinSnapshot(account: state.disclosureAccount, sessions: live ? state.list.sessions : [])
@@ -95,7 +96,9 @@ public struct SidebarView {
   }
 
   func select(_ destination: SidebarDestination?) {
-    if ignoresEmptySelection(destination) { return }
+    #if os(iOS)
+      if phoneSection != nil && destination == nil { return }
+    #endif
     guard memory.bulk.isActive else {
       selection = destination
       return
@@ -113,7 +116,6 @@ public struct SidebarView {
       memory.behavior.holding(state), collapsed: collapsedTitles,
       expandedProjects: expandedProjects, shownInProject: memory.shownInProject)
   }
-
   func beginSessionSelection() { memory.bulk.begin() }
 
   var paletteControls: SidebarPaletteControls {
@@ -122,8 +124,8 @@ public struct SidebarView {
       projectName: memory.dialogs.value(\.projectName),
       projectPrompt: memory.dialogs.value(\.projectPrompt),
       confirmingProjectDelete: memory.dialogs.value(\.confirmingProjectDelete),
-      visibleSessionIDs: { visibleSessionIDs },
-      expandedProjects: expandedProjects, setExpandedProjects: setExpandedProjects)
+      visibleSessionIDs: { visibleSessionIDs }, expandedProjects: expandedProjects,
+      setExpandedProjects: setExpandedProjects)
   }
 
   private var collapsedTitles: Set<String> {
@@ -185,9 +187,8 @@ public struct SidebarView {
     let layout = familyLayout(
       expanded ? sessions : [], listedCount: pages.visibleCount, scope: .project(project.id))
     return ProjectFolder(
-      project: project, sessions: sessions, expansion: projectExpansion(project.id),
-      pages: pages, menu: paletteControls.projectMenu(project),
-      drop: { drop($0, on: .project(project)) },
+      project: project, sessions: sessions, expansion: projectExpansion(project.id), pages: pages,
+      menu: paletteControls.projectMenu(project), drop: { drop($0, on: .project(project)) },
       folderMarker: expanded ? nil : marker(sessions[...]),
       moreMarker: expanded && pages.visibleCount < sessions.count
         ? marker(sessions.dropFirst(pages.visibleCount)) : nil,
@@ -195,8 +196,9 @@ public struct SidebarView {
   }
 
   func rowIsSelected(_ session: SessionSummary) -> Bool {
-    if memory.bulk.isActive { return memory.bulk.ids.contains(session.id) }
-    return selection == state.destination(of: session) || state.gridSessions.contains(session.id)
+    memory.bulk.isActive
+      ? memory.bulk.ids.contains(session.id)
+      : selection == state.destination(of: session) || state.gridSessions.contains(session.id)
   }
 
   func sessionRow(_ row: SidebarRowContent, place: SidebarRowPlace) -> SessionRow {
@@ -212,24 +214,18 @@ public struct SidebarView {
         if let project { setExpandedProjects(expandedProjects.union([project.id])) }
       }
     }
-    var newProjectAction: (() -> Void)?
-    if actions.createProject != nil {
-      newProjectAction = {
-        memory.dialogs.projectName = ""
-        memory.dialogs.projectPrompt = .create(moving: session)
+    let newProjectAction: (() -> Void)? =
+      actions.createProject == nil
+      ? nil
+      : {
+        (memory.dialogs.projectName, memory.dialogs.projectPrompt) = ("", .create(moving: session))
       }
-    }
-    var beginRename: (() -> Void)?
-    if canRenameInline(session, info: row.info) {
-      beginRename = { memory.inlineEdit.begin(session) }
-    }
+    let beginRename: (() -> Void)? =
+      canRenameInline(session, info: row.info) ? { memory.inlineEdit.begin(session) } : nil
     let menu = SessionRowMenu(
       session: session, isUnread: row.isUnread, isShared: row.info.isShared,
       pinLimitReached: pinLimitReached, projects: state.filingProjects, actions: sessionActions,
-      rename: {
-        memory.dialogs.renameText = session.title
-        memory.dialogs.renaming = session
-      },
+      rename: { (memory.dialogs.renameText, memory.dialogs.renaming) = (session.title, session) },
       confirmDelete: { memory.dialogs.confirmingDelete = session },
       confirmLeave: { memory.dialogs.confirmingLeave = session },
       confirmStop: { memory.dialogs.confirmingStop = session },
@@ -250,8 +246,7 @@ public struct SidebarView {
   }
 
   func renameOnDoubleClick(_ destinations: Set<SidebarDestination>) {
-    guard destinations.count == 1, let id = destinations.first?.sessionID,
-      let session = current(id),
+    guard destinations.count == 1, let id = destinations.first?.sessionID, let session = current(id),
       canRenameInline(session, info: state.rowInfo[id] ?? SessionRowInfo())
     else { return }
     memory.inlineEdit.begin(session)
@@ -296,26 +291,20 @@ public struct SidebarView {
       sessions: section.isProjects ? loadedProjectSessions : section.sessions, state: state,
       live: actions.live)
   }
-
   var loadedProjectSessions: [SessionSummary] {
     let index = SidebarFamilies.Index(state.list.sessions)
     return state.projects.flatMap { $0.sessionIds.compactMap { index.loaded[$0] } }
   }
-
   func summary(_ id: String) -> SessionSummary? { state.list.sessions.first { $0.id == id } }
   func current(_ id: String) -> SessionSummary? {
     actions.live?.row(id, false)?.session ?? summary(id)
   }
-
   func drop(_ item: SidebarDragItem, on target: SidebarDropTarget?) -> Bool {
-    guard let target, !isBulkSelecting else { return false }
-    return dropHandler.drop(item, on: target)
+    target.map { !isBulkSelecting && dropHandler.drop(item, on: $0) } ?? false
   }
-
   func rowDrag(_ session: SessionSummary, family: SessionRowFamily) -> SidebarRowDrag {
     dropHandler.rowDrag(session, movesWithFamily: family.movesWithFamily(session))
   }
-
   func nestDestinations(for session: SessionSummary) -> @MainActor () -> [SessionSummary] {
     let state = state
     return {
@@ -324,18 +313,15 @@ public struct SidebarView {
       }
     }
   }
-
   func deleteSelection() {
     guard !isBulkSelecting, let id = selection?.sessionID, let session = current(id),
       session.canArchive, let setArchived = actions.sessions.setArchived
     else { return }
     setArchived(session, !session.isArchived)
   }
-
   func composing(in project: SessionProject) -> Bool {
     selection == .newSession && state.composingFolderID == project.id
   }
-
   func opensBoard(_ project: SessionProject) -> Bool {
     allowsProjectBoards && !project.isPlaceholder
   }
@@ -346,20 +332,15 @@ struct SidebarRowPlace {
   let target: SidebarDropTarget?
   let detail: String?
   var enclosingProject: SessionProject?
-
   func projectLabel(for info: SessionRowInfo, in state: SidebarViewState) -> SessionProject? {
-    guard state.display.details.contains(.project) else { return nil }
-    return SessionProject.rowLabel(
-      info: info, projectsByID: state.projectsByID, enclosing: enclosingProject)
+    state.display.details.contains(.project)
+      ? SessionProject.rowLabel(
+        info: info, projectsByID: state.projectsByID, enclosing: enclosingProject) : nil
   }
 }
 
 #if os(macOS)
-  private struct SidebarPlatformState {}
-
   extension SidebarView {
-    func ignoresEmptySelection(_ destination: SidebarDestination?) -> Bool { false }
-
     var table: MacSidebarTable {
       var value = sidebarTable(
         behavior: memory.behavior,
@@ -406,15 +387,16 @@ struct SidebarRowPlace {
           continue
         }
         let layout = layouts.layout(section, state: state)
-        rows.append(layout.visible, id: { .session($0.id) }, destination: state.destination(of:)) {
-          session in
-          .init(
-            id: .session(session.id), destination: state.destination(of: session),
-            title: session.title,
-            session: {
-              tableSession(session, place: rowPlace(session, in: section, layout: layout))
-            })
-        }
+        rows.append(
+          layout.visible, id: { .session($0.id) }, destination: state.destination(of:),
+          row: { session in
+            .init(
+              id: .session(session.id), destination: state.destination(of: session),
+              title: session.title,
+              session: {
+                tableSession(session, place: rowPlace(session, in: section, layout: layout))
+              })
+          })
       }
       let commands = pagingControls(groups.sections).commands(palette: openCommandPalette)
       if commands.search != nil || commands.nextPage != nil {
@@ -423,20 +405,16 @@ struct SidebarRowPlace {
       if let placeholder = MacSidebarPlaceholder(
         SidebarEmptyState.content(state: state, searchText: searchText),
         setQuickFilter: actions.setQuickFilter)
-      {
-        rows.append([.init(id: .empty, placeholder: placeholder)])
-      }
+      { rows.append([.init(id: .empty, placeholder: placeholder)]) }
       return rows
     }
 
     private func projectTableRows(index: SidebarFamilies.Index) -> [MacSidebarTable.Row] {
       guard !state.projects.isEmpty else { return [.init(id: .noProjects, notice: .noProjects)] }
-      let expanded = expandedProjects
-      let selected = selection
+      let (expanded, selected) = (expandedProjects, selection)
       return state.projects.flatMap { project in
         let listed = listedProject(project, index: index, expanded: expanded.contains(project.id))
-        let opensBoard = self.opensBoard(project)
-        let folder = listed.folder
+        let (opensBoard, folder) = (self.opensBoard(project), listed.folder)
         return listed.entries.map { entry in
           var row = entry.tableRow(
             project: project, opensBoard: opensBoard, destination: state.destination(of:))
@@ -448,8 +426,7 @@ struct SidebarRowPlace {
               folder == nil
               ? .init(
                 id: project.id, composes: composing(in: project), opensBoard: opensBoard,
-                selected: selected == .project(project.id))
-              : nil
+                selected: selected == .project(project.id)) : nil
             row.projectFolder = .init(closed: closed) { listed.resolve().nativeHeader }
           case .notice:
             if let folder {
@@ -478,12 +455,14 @@ struct SidebarRowPlace {
           heading: { MacSidebarHeadingSource(title: "Grids", expansion: expanded) })
       ])
       guard expanded.wrappedValue else { return }
-      rows.append(state.grids, id: { .grid($0.id) }, destination: { .grid($0.id) }) { grid in
-        .init(
-          id: .grid(grid.id), destination: .grid(grid.id), title: grid.title,
-          navigation: SidebarNavigationSource(
-            .grid(grid), state: state, selection: selection, actions: actions))
-      }
+      rows.append(
+        state.grids, id: { .grid($0.id) }, destination: { .grid($0.id) },
+        row: { grid in
+          .init(
+            id: .grid(grid.id), destination: .grid(grid.id), title: grid.title,
+            navigation: SidebarNavigationSource(
+              .grid(grid), state: state, selection: selection, actions: actions))
+        })
     }
 
     private var navigationTableRows: [MacSidebarTable.Row] {
@@ -502,11 +481,6 @@ struct SidebarRowPlace {
     }
   }
 #else
-  private struct SidebarPlatformState {
-    var phoneSection: NativeValue<PhoneSidebarSection>?
-    var closePhoneSidebar: (() -> Void)?
-  }
-
   enum PhoneSidebarSection { case home, projects, allSessions }
 
   extension NativeViewContext {
@@ -519,8 +493,7 @@ struct SidebarRowPlace {
 
   enum PhoneSidebarStyle {
     static let surface = UIColor {
-      $0.userInterfaceStyle == .dark
-        ? .secondarySystemBackground : UIColor(white: 246 / 255, alpha: 1)
+      $0.userInterfaceStyle == .dark ? .secondarySystemBackground : UIColor(white: 246 / 255, alpha: 1)
     }
     static let divider = UIColor.separator.withAlphaComponent(0.45)
     static let ink = UIColor {
@@ -534,18 +507,6 @@ struct SidebarRowPlace {
   }
 
   extension SidebarView {
-    var phoneSection: NativeValue<PhoneSidebarSection>? {
-      get { platform.phoneSection }
-      set { platform.phoneSection = newValue }
-    }
-    var closePhoneSidebar: (() -> Void)? {
-      get { platform.closePhoneSidebar }
-      set { platform.closePhoneSidebar = newValue }
-    }
-    func ignoresEmptySelection(_ destination: SidebarDestination?) -> Bool {
-      phoneSection != nil && destination == nil
-    }
-
     var mobileSessionList: MobileAllSessions {
       _ = (
         selection, memory.bulk, memory.harnessIcon.value, memory.boardsEnabled.value,
@@ -554,7 +515,6 @@ struct SidebarRowPlace {
       return MobileAllSessions(
         sidebar: self, behavior: memory.behavior, layouts: memory.mobileLayouts)
     }
-
     func phoneNavigation(_ section: NativeValue<PhoneSidebarSection>, close: (() -> Void)? = nil)
       -> Self
     {
@@ -563,7 +523,6 @@ struct SidebarRowPlace {
       view.closePhoneSidebar = close
       return view
     }
-
     func phoneHeader(section: NativeValue<PhoneSidebarSection>) -> MobilePhoneSidebarHeader {
       MobilePhoneSidebarHeader(
         sidebar: self, page: section.wrappedValue,
@@ -613,7 +572,10 @@ struct SidebarRowPlace {
 
 enum SidebarEmptyState {
   enum Content: Equatable {
-    case filteredOut(String), loading, noMatches(String), empty(String), nothing
+    case filteredOut(String)
+    case loading, nothing
+    case noMatches(String)
+    case empty(String)
   }
 
   static func content(state: SidebarViewState, searchText: String) -> Content {
@@ -635,8 +597,8 @@ enum SidebarEmptyState {
     let showsArchived = state.display.show == .archived
     guard state.projects.isEmpty || !searchText.isEmpty || showsArchived else { return .nothing }
     if case .loading = state.list.phase { return .loading }
-    if !searchText.isEmpty { return .noMatches(searchText) }
-    return .empty(showsArchived ? "No archived sessions" : "No sessions")
+    return searchText.isEmpty
+      ? .empty(showsArchived ? "No archived sessions" : "No sessions") : .noMatches(searchText)
   }
 }
 
@@ -655,10 +617,12 @@ nonisolated enum SessionRowTooltip {
     _ session: SessionSummary, info: SessionRowInfo, now: Date, family: String? = nil,
     creatorTitle: String? = nil
   ) -> String {
-    var lines = [session.title, "Updated \(RelativeTime.short(session.updatedDate, now: now)) ago"]
-    if let goal = info.goal { lines.append(goal.detail) }
-    if let harness = info.harness { lines.append(HarnessAppearance(harness: harness).label) }
-    if let environment = info.environment { lines.append(environment) }
+    var lines =
+      [
+        session.title, "Updated \(RelativeTime.short(session.updatedDate, now: now)) ago",
+        info.goal?.detail, info.harness.map { HarnessAppearance(harness: $0).label },
+        info.environment,
+      ].compactMap(\.self)
     let creator = info.creatorSessionID
     let duplicatesCreator =
       creator != nil && session.family?.representativeID == creator && session.id != creator
@@ -669,7 +633,7 @@ nonisolated enum SessionRowTooltip {
       info.repo.map { "Repo: \($0)" },
       info.pullRequest.map { "PR: \(pullRequest($0, now: now))" },
       info.branch.map { "Branch: \($0)" },
-    ].compactMap { $0 }
+    ].compactMap(\.self)
     if !details.isEmpty { lines += [""] + details }
     return lines.joined(separator: "\n")
   }
@@ -685,8 +649,7 @@ nonisolated enum SessionRowTooltip {
   }
 }
 
-@MainActor
-final class SearchTextRelay {
+@MainActor final class SearchTextRelay {
   var latest: NativeValue<String>
   init(_ latest: NativeValue<String>) { self.latest = latest }
   var binding: NativeValue<String> {
@@ -700,4 +663,288 @@ extension NativeViewContext {
     set { self[IsSidebarPeekOption.self] = newValue }
   }
   private enum IsSidebarPeekOption: NativeContextKey { static let defaultValue = false }
+}
+
+private struct SidebarInputs: Equatable {
+  let selection: SidebarDestination?
+  let search: String
+  let bulk: SidebarBulkSelection
+  let editing: String?
+  let pages: [String: Int]
+  let held: [String: Int]
+  let searchCollapsed: Set<String>
+  let projects: String
+  let collapsed: String
+  let harnessIcon: HarnessIconStyle
+  let boardsEnabled: Bool
+  let pins: SidebarGadgets.Snapshot
+  let platform: SidebarPane.PlatformInputs
+
+  init(_ sidebar: SidebarView) {
+    let memory = sidebar.memory
+    (
+      selection, search, bulk, editing, pages, held, searchCollapsed, projects, collapsed,
+      harnessIcon, boardsEnabled, pins, platform
+    ) = (
+      sidebar.selection, sidebar.searchText, memory.bulk, memory.inlineEdit.session?.id,
+      memory.shownInProject, memory.behavior.heldOrder, memory.behavior.searchCollapsed,
+      memory.expandedProjectIDs.value, memory.collapsedSections.value, memory.harnessIcon.value,
+      memory.boardsEnabled.value, memory.pins, SidebarPane.PlatformInputs(sidebar)
+    )
+  }
+}
+
+final class SidebarPane: NativeLayoutView {
+  private let observation = NativeObservation()
+  private let stack = NativeStack()
+  private let header = NativeSlot(frame: .zero)
+  private let headerArea = NativeStack()
+  private let search = NativeSlot(frame: .zero)
+  private let list = NativeSlot(frame: .zero)
+  private let selection = NativeSlot(frame: .zero)
+  private let undo = NativeSlot(frame: .zero)
+  private let notice = NativeSlot(frame: .zero)
+  private let footer = NativeSlot(frame: .zero)
+  var titlebarInset: CGFloat = 0 { didSet { if titlebarInset != oldValue { requestLayout() } } }
+  private let backdrop = ThemeBackdrop(.sidebar, in: .init())
+  private let forms = ProjectFormPresenter()
+  private let relay = SearchTextRelay(.constant(""))
+  private var context = NativeViewContext()
+  private var current: SidebarView?
+  private var wasSearching = false
+  private var lastExpansion: String?
+  private var shelf: OpenGadgetsAction.ShelfID?
+  private var load: Task<Void, Never>?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(backdrop)
+    addSubview(stack)
+    headerArea.append(header)
+    stack.append(headerArea)
+    configurePlatformSearch()
+    stack.append(list, share: 1)
+    for slot in [selection, undo, notice, footer] { stack.append(slot) }
+  }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
+  isolated deinit { load?.cancel() }
+
+  func apply(_ source: SidebarView, in environment: NativeViewContext) {
+    let previous = current
+    var next = source
+    if let previous, previous.memory.account == next.memory.account,
+      previous.memory.store === environment.settingsDefaults
+    {
+      next.memory = previous.memory
+      if previous.state.display.show != next.state.display.show { next.memory.bulk.end() }
+      next.expandNewPins(from: previous.livePins, to: next.livePins)
+    } else {
+      previous?.memory.dialogs.present = {}
+      next.memory = SidebarMemory(
+        account: source.state.disclosureAccount, store: environment.settingsDefaults)
+      (lastExpansion, shelf) = (nil, nil)
+      load?.cancel()
+    }
+    if !context.windowIsActive, environment.windowIsActive { environment.openGadgets?.refresh() }
+    (context, context.presentationAnchor) = (environment, self)
+    (next.openCommandPalette, next.openGadgets, current) = (
+      environment.openCommandPalette, environment.openGadgets, next
+    )
+    next.memory.dialogs.present = { [weak self] in
+      if let self { current?.presentDialogs(in: context, presenter: forms) }
+    }
+    context.pagePaletteActions(on: self) { [weak self] in
+      self?.current?.paletteControls.sidebarCommands ?? []
+    }
+    refreshGadgets(next)
+    forms.update(next.state.projectRunChoices)
+    updateChrome(next)
+    observation.bind { SidebarInputs(next) } update: { [weak self] in self?.refresh(next, inputs: $0) }
+  }
+
+  private func refreshGadgets(_ next: SidebarView) {
+    guard shelf != next.openGadgets?.shelfID else { return }
+    shelf = next.openGadgets?.shelfID
+    load?.cancel()
+    let memory = next.memory
+    guard let action = next.openGadgets else {
+      memory.pins = .init()
+      return
+    }
+    load = Task { [weak memory, snapshot = memory.pins] in
+      let updated = await snapshot.refreshed(using: action)
+      if !Task.isCancelled, memory?.pins != updated { memory?.pins = updated }
+    }
+  }
+
+  private func updateChrome(_ sidebar: SidebarView) {
+    backdrop.isHidden = context.isSidebarPeek
+    backdrop.configure(.sidebar, in: context)
+    relay.latest = sidebar.$searchText
+    if let account = sidebar.state.account {
+      let view = (footer.content as? SidebarAccountFooter) ?? SidebarAccountFooter(frame: .zero)
+      footer.content = view
+      view.show(
+        AccountChip(account: account, style: .sidebarFooter, signOut: sidebar.actions.signOut),
+        in: context)
+    } else {
+      footer.content = nil
+    }
+    undo.show(
+      sidebar.state.undo.map { UndoBar(banner: $0, actions: sidebar.actions).bar }, in: context)
+    notice.show(sidebar.bottomBars.notice, in: context)
+  }
+
+  private func refresh(_ sidebar: SidebarView, inputs: SidebarInputs) {
+    let searching = !inputs.search.isEmpty
+    if searching, !wasSearching { sidebar.memory.behavior.searchCollapsed = [] }
+    wasSearching = searching
+    if inputs.projects != lastExpansion {
+      lastExpansion = inputs.projects
+      sidebar.actions.setOpenProjects?(sidebar.expandedProjects)
+    }
+    refreshPlatformContent(
+      sidebar, inputs: inputs,
+      standard: SidebarHeader(state: sidebar.state, actions: sidebar.actions))
+    selection.show(sidebar.bottomBars.selection?.bar, in: context)
+    context.pagePaletteActions(on: selection) { [weak self] in
+      self?.current?.bottomBars.selection?.paletteActions ?? []
+    }
+    stack.invalidateMeasurement()
+  }
+
+  #if os(macOS)
+    fileprivate struct PlatformInputs: Equatable {
+      let quickActions: Bool
+      init(_ sidebar: SidebarView) { quickActions = sidebar.memory.quickActions.value }
+    }
+
+    private func configurePlatformSearch() {
+      stack.append(
+        NativeStack(
+          insets: .init(
+            leading: Theme.Spacing.medium, bottom: Theme.Spacing.small,
+            trailing: Theme.Spacing.medium), views: [search]))
+      addTrackingArea(
+        NSTrackingArea(
+          rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited],
+          owner: self, userInfo: nil))
+    }
+
+    private func refreshPlatformContent(
+      _ sidebar: SidebarView, inputs: SidebarInputs, standard: SidebarHeader
+    ) {
+      headerArea.insets = standard.insets
+      header.mount(standard, in: context)
+      search.mount(SidebarSearchBox(text: relay.binding), in: context)
+      list.mount(sidebar.table, in: context)
+    }
+
+    override func arrange(in rect: CGRect) {
+      backdrop.place(in: rect)
+      stack.place(in: ContentInsets(top: titlebarInset).inset(rect, rtl: isLayoutRightToLeft))
+    }
+    override func mouseEntered(with event: NSEvent) { pointer(inside: true) }
+    override func mouseExited(with event: NSEvent) { pointer(inside: false) }
+    private func pointer(inside: Bool) {
+      if let current {
+        current.memory.behavior.pointer(inside: inside, sessions: current.state.list.sessions)
+      }
+    }
+  #else
+    fileprivate struct PlatformInputs: Equatable {
+      let section: PhoneSidebarSection?
+      init(_ sidebar: SidebarView) { section = sidebar.phoneSection?.value }
+    }
+    private func configurePlatformSearch() { stack.append(search) }
+    override func arrange(in rect: CGRect) {
+      backdrop.place(in: rect)
+      stack.place(in: rect.inset(by: safeAreaInsets))
+    }
+    override func safeAreaInsetsDidChange() {
+      super.safeAreaInsetsDidChange()
+      setNeedsLayout()
+    }
+
+    private func refreshPlatformContent(
+      _ sidebar: SidebarView, inputs: SidebarInputs, standard: SidebarHeader
+    ) {
+      if let section = sidebar.phoneSection {
+        headerArea.insets = .init(top: 12, bottom: 8, trailing: 20)
+        header.mount(sidebar.phoneHeader(section: section), in: context)
+      } else {
+        headerArea.insets = standard.insets
+        header.mount(standard, in: context)
+      }
+      if sidebar.openCommandPalette == nil, inputs.platform.section != .projects {
+        search.mount(MobileSidebarSearchBar(text: inputs.search, relay: relay), in: context)
+      } else {
+        search.content = nil
+      }
+      switch inputs.platform.section {
+      case .home:
+        if let section = sidebar.phoneSection {
+          list.mount(MobileSidebarHome(sidebar: sidebar, section: section), in: context)
+        }
+      case .projects: list.mount(MobileProjectDirectory(sidebar: sidebar), in: context)
+      case .allSessions, nil: list.mount(sidebar.mobileSessionList, in: context)
+      }
+    }
+  #endif
+}
+
+extension NativeSlot {
+  func mount<Model: NativeControlConfiguration>(_ model: Model, in context: NativeViewContext) {
+    if let existing = content as? BoundControl<Model> {
+      existing.apply(model, in: context)
+    } else {
+      content = model.makeView(in: context)
+    }
+  }
+  fileprivate func show(_ bar: SidebarNativeBar?, in context: NativeViewContext) {
+    if let bar, let existing = content as? SidebarBarView {
+      existing.show(bar, in: context)
+    } else {
+      content = bar?.makeView(in: context)
+    }
+  }
+}
+
+private final class SidebarAccountFooter: NativeLayoutView {
+  private let divider = contentDivider()
+  private let padding = ContentInsets(
+    horizontal: Theme.Spacing.small, vertical: Theme.Spacing.extraSmall)
+  private var chip: AuthView?
+
+  func show(_ model: AccountChip, in context: NativeViewContext) {
+    var options = AuthViewOptions()
+    (options.isEnabled, options.direction, options.locale) = (
+      context.isEnabled, context.isRightToLeft ? .rightToLeft : .leftToRight, context.locale
+    )
+    options.openURL = context.openURL
+    if let chip {
+      chip.options = options
+      model.update(chip)
+    } else {
+      let view = model.makeView(options: options)
+      chip = view
+      addSubview(divider)
+      addSubview(view)
+    }
+    invalidateMeasurement()
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let size =
+      chip?.sizeThatFits(width: limit.width.map { max(0, $0 - padding.horizontal) }) ?? .zero
+    return CGSize(
+      width: limit.width ?? size.width + padding.horizontal,
+      height: size.height + padding.vertical + 1)
+  }
+
+  override func arrange(in rect: CGRect) {
+    let (rule, body) = rect.divided(atDistance: 1, from: .minYEdge)
+    divider.place(in: rule)
+    chip?.place(in: padding.inset(body, rtl: isLayoutRightToLeft))
+  }
 }

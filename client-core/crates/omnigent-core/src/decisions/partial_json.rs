@@ -359,7 +359,6 @@ mod tests {
         );
         assert_eq!(parse("[1e999]"), Ok(Json::Array(vec![n("1e999")], false)));
         assert_eq!(parse("[7]").unwrap().get("a"), None);
-
         for bad in [
             "[] x",
             "Edit({})",
@@ -403,7 +402,6 @@ mod tests {
         };
         let ed = Json::Object(vec![("old_string".into(), Json::String("a".into()))], true);
         assert_eq!(edits, &[ed]);
-
         assert_eq!(
             parse(r#"{"file_path": "/repo/sr"#),
             Ok(Json::Object(Vec::new(), true))

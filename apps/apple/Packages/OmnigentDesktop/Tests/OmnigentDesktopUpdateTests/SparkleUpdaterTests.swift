@@ -5,13 +5,12 @@
 
   @testable import OmnigentDesktopUpdate
 
-  @MainActor
-  private final class FakeSparkleDriver: SparkleUpdaterDriver {
-    var automaticallyChecksForUpdates = true
-    var automaticallyDownloadsUpdates = false
-    var canCheckForUpdates = true
-    var allowsAutomaticUpdates = true
-    var lastUpdateCheckDate: Date?
+  @MainActor private final class FakeSparkleDriver: SparkleUpdaterDriver {
+    var automaticallyChecksForUpdates = false
+    var automaticallyDownloadsUpdates = true
+    var canCheckForUpdates = false
+    var allowsAutomaticUpdates = false
+    var lastUpdateCheckDate: Date? = Date(timeIntervalSince1970: 1_800_000_000)
     var startError: (any Error)?
     var startCount = 0
     var checkCount = 0
@@ -21,50 +20,40 @@
     }
     func checkForUpdates() { checkCount += 1 }
   }
-
   @MainActor @Suite struct SparkleUpdaterTests {
-    private func desc(_ issue: SparkleUpdaterIssue) -> String {
-      switch issue {
-      case .startFailed(let err): "s:\((err as NSError).domain):\((err as NSError).code)"
-      case .updateAborted(let err): "a:\((err as NSError).domain):\((err as NSError).code)"
-      }
-    }
-
     @Test func updaterLifecycleAndForwarding() throws {
+      func desc(_ issue: SparkleUpdaterIssue) -> String {
+        switch issue {
+        case .startFailed(let err): "s:\((err as NSError).domain):\((err as NSError).code)"
+        case .updateAborted(let err): "a:\((err as NSError).domain):\((err as NSError).code)"
+        }
+      }
       var issues: [SparkleUpdaterIssue] = []
       let app = SparkleUpdater(reportIssue: { issues.append($0) })
       let spu = try #require(app.updater as? SPUUpdater)
-      let noUpd = NSError(domain: SUSparkleErrorDomain, code: Int(SUError.noUpdateError.rawValue))
-      let dlErr = NSError(domain: SUSparkleErrorDomain, code: Int(SUError.downloadError.rawValue))
+      let dom = SUSparkleErrorDomain
+      let noUpd = NSError(domain: dom, code: Int(SUError.noUpdateError.rawValue))
+      let dlErr = NSError(domain: dom, code: Int(SUError.downloadError.rawValue))
+      let ref = NSError(domain: dom, code: Int(SUError.invalidFeedURLError.rawValue))
       let urlErr = NSError(domain: NSURLErrorDomain, code: noUpd.code)
       for err in [noUpd, dlErr, urlErr] { app.callbacks.updater(spu, didAbortWithError: err) }
-      #expect(spu.hostBundle == Bundle.main && !spu.sessionInProgress && !app.canCheckForUpdates)
-      #expect(
-        issues.map(desc) == [
-          "a:\(dlErr.domain):\(dlErr.code)", "a:\(urlErr.domain):\(urlErr.code)",
-        ])
       let drv = FakeSparkleDriver()
-      var startIssues: [SparkleUpdaterIssue] = []
-      let upd = SparkleUpdater(reportIssue: { startIssues.append($0) }, makeUpdater: { _ in drv })
+      let upd = SparkleUpdater(reportIssue: { issues.append($0) }, makeUpdater: { _ in drv })
       try upd.start()
-      let ref = NSError(
-        domain: SUSparkleErrorDomain, code: Int(SUError.invalidFeedURLError.rawValue))
       drv.startError = ref
       let thrown = #expect(throws: SparkleUpdaterIssue.self) { try upd.start() }
-      let expStart = "s:\(ref.domain):\(ref.code)"
-      let checked = Date(timeIntervalSince1970: 1_800_000_000)
-      (drv.automaticallyChecksForUpdates, drv.automaticallyDownloadsUpdates) = (false, true)
-      (drv.canCheckForUpdates, drv.allowsAutomaticUpdates, drv.lastUpdateCheckDate) = (
-        false, false, checked
-      )
+      let expStart = "s:\(dom):\(ref.code)"
       let fwdRead =
-        !upd.canCheckForUpdates && !upd.allowsAutomaticUpdates && upd.lastUpdateCheckDate == checked
+        !upd.canCheckForUpdates && !upd.allowsAutomaticUpdates
+        && upd.lastUpdateCheckDate == drv.lastUpdateCheckDate
         && !upd.automaticallyChecksForUpdates && upd.automaticallyDownloadsUpdates
       (upd.automaticallyChecksForUpdates, upd.automaticallyDownloadsUpdates) = (true, false)
       upd.checkForUpdates()
-      #expect(drv.startCount == 2 && thrown.map(desc) == expStart)
-      #expect(startIssues.map(desc) == [expStart] && fwdRead && drv.checkCount == 1)
-      #expect(drv.automaticallyChecksForUpdates && !drv.automaticallyDownloadsUpdates)
+      let expIssues = ["a:\(dom):\(dlErr.code)", "a:\(urlErr.domain):\(urlErr.code)", expStart]
+      #expect(spu.hostBundle == Bundle.main && !spu.sessionInProgress && !app.canCheckForUpdates)
+      #expect(issues.map(desc) == expIssues && drv.startCount == 2 && thrown.map(desc) == expStart)
+      #expect(fwdRead && drv.checkCount == 1 && drv.automaticallyChecksForUpdates)
+      #expect(!drv.automaticallyDownloadsUpdates)
     }
   }
 #endif

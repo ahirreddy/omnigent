@@ -7,38 +7,23 @@ use super::{ClientCore, SessionError, lock};
 use crate::http::{HttpHeader, HttpTransport};
 
 fn write_method(resource: &str) -> Option<&'static str> {
-    Some(match resource {
-        "publication/upload" => "UploadAttachment",
-        "publication/auto-merge" => "EnableAutoMerge",
-        "publication/resolve" => "SetReviewThreadResolved",
-        "publication/edit" => "EditComment",
-        "publication/delete" => "DeleteComment",
-        "publication/react" => "AddReaction",
-        "publication/unreact" => "RemoveReaction",
-        "publication/review" => "SubmitReview",
-        "publication/verdict" => "SubmitReviewVerdict",
-        "merge-queue/add" => "EnqueuePullRequest",
-        "merge-queue/remove" => "DequeuePullRequest",
-        "lifecycle/state" => "SetPullRequestState",
-        "lifecycle/draft" => "SetPullRequestDraft",
-        "pending-review/start" => "StartPendingReview",
-        "pending-review/submit" => "SubmitPendingReview",
-        "pending-review/discard" => "DiscardPendingReview",
-        "pending-review/add" => "AddPendingReviewComment",
-        "pending-review/edit" => "UpdatePendingReviewComment",
-        "pending-review/delete" => "DeletePendingReviewComment",
-        "labels" => "UpdateLabels",
-        "reviewers" => "UpdateReviewers",
-        "merge" => "MergePullRequest",
-        "merge-as" => "MergePullRequestAsAccount",
-        "preferences" => "SetPullRequestAccount",
-        "disable-auto-merge" => "DisableAutoMerge",
-        "comments" => "CreateComment",
-        "details" => "UpdatePullRequestDetails",
-        "review-threads" => "CreateReviewThread",
-        _ if reply_thread(resource).is_some() => "ReplyToReviewThread",
-        _ => return None,
-    })
+    crate::macros::str_table! { resource;
+        "publication/upload" => "UploadAttachment", "publication/auto-merge" => "EnableAutoMerge",
+        "publication/resolve" => "SetReviewThreadResolved", "publication/edit" => "EditComment",
+        "publication/delete" => "DeleteComment", "publication/react" => "AddReaction",
+        "publication/unreact" => "RemoveReaction", "publication/review" => "SubmitReview",
+        "publication/verdict" => "SubmitReviewVerdict", "merge-queue/add" => "EnqueuePullRequest",
+        "merge-queue/remove" => "DequeuePullRequest", "lifecycle/state" => "SetPullRequestState",
+        "lifecycle/draft" => "SetPullRequestDraft", "pending-review/start" => "StartPendingReview",
+        "pending-review/submit" => "SubmitPendingReview", "pending-review/discard" => "DiscardPendingReview",
+        "pending-review/add" => "AddPendingReviewComment", "pending-review/edit" => "UpdatePendingReviewComment",
+        "pending-review/delete" => "DeletePendingReviewComment", "labels" => "UpdateLabels",
+        "reviewers" => "UpdateReviewers", "merge" => "MergePullRequest",
+        "merge-as" => "MergePullRequestAsAccount", "preferences" => "SetPullRequestAccount",
+        "disable-auto-merge" => "DisableAutoMerge", "comments" => "CreateComment",
+        "details" => "UpdatePullRequestDetails", "review-threads" => "CreateReviewThread",
+    }
+    .or_else(|| reply_thread(resource).map(|_| "ReplyToReviewThread"))
 }
 
 fn reply_thread(resource: &str) -> Option<&str> {

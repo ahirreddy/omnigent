@@ -10,10 +10,7 @@ use crate::session_journal::{
 };
 
 pub_structs! {
-    /// The latest plan one automation run wrote within its invocation, with each step's newest status.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct AutomationRunSteps {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AutomationRunSteps => "The latest plan one automation run wrote within its invocation, with each step's newest status." {
         pub run_id: String => "The automation run.",
         pub plan_id: Option<String> => "The plan entry that started the run; `None` on older servers, which take no actions.",
         pub plan_graph_revision: Option<GraphRevision> => "The graph's id or legacy position; `None` on older servers.",
@@ -91,13 +88,11 @@ impl AutomationRunSteps {
     }
 }
 
-/// What a run's agent last wrote about its work: the status and the few words it gave.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StatusText {
-    /// The status it wrote.
-    pub status: StepStatus,
-    /// Its words, e.g. "Opened 2 PRs".
-    pub text: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct StatusText => "What a run's agent last wrote about its work: the status and the few words it gave." {
+        pub status: StepStatus => "The status it wrote.",
+        pub text: String => "Its words, e.g. \"Opened 2 PRs\".",
+    }
 }
 
 impl StatusText {

@@ -2,8 +2,7 @@
   import AppKit
   import OmnigentPlatform
 
-  @MainActor
-  final class TranscriptDragSelection {
+  @MainActor final class TranscriptDragSelection {
     private weak var origin: MessageTextKitView?
     private weak var document: NSView?
     private(set) weak var watcher: SelectionWatcher.WatcherView?
@@ -23,9 +22,7 @@
         let document = origin.enclosingScrollView?.documentView,
         let watcher = SelectionWatcher.WatcherView.containing(origin, at: event.locationInWindow)
       else { return nil }
-      self.watcher = watcher
-      self.origin = origin
-      self.document = document
+      (self.watcher, self.origin, self.document) = (watcher, origin, document)
       table = document as? TranscriptTableNSView
       session = table?.owner?.sessionID
       anchor = Self.insertion(in: origin, at: event.locationInWindow)
@@ -39,15 +36,14 @@
         return
       }
       if let history, let origin, let window = unsafe table?.window, event.window === window,
-        event.type == .leftMouseDragged,
-        isInOwnPane(event.locationInWindow, window: window),
+        event.type == .leftMouseDragged, isInOwnPane(event.locationInWindow, window: window),
         let end = history.visibleEnd(at: event.locationInWindow)
       {
         highlight(end, event: event, origin: origin)
         return
       }
-      guard let origin, let document, let window = unsafe origin.window,
-        event.window === window, event.type == .leftMouseUp || event.locationInWindow != lastPoint,
+      guard let origin, let document, let window = unsafe origin.window, event.window === window,
+        event.type == .leftMouseUp || event.locationInWindow != lastPoint,
         [.leftMouseDragged, .leftMouseUp].contains(event.type)
       else { return }
       let point = event.locationInWindow
@@ -59,8 +55,7 @@
       guard let watcher, watcher.bounds.contains(watcher.convert(point, from: nil)),
         let content = window.contentView,
         let hit = content.hitTest(unsafe content.superview?.convert(point, from: nil) ?? point),
-        hit.isDescendant(of: document),
-        let viewport = origin.enclosingScrollView?.contentView,
+        hit.isDescendant(of: document), let viewport = origin.enclosingScrollView?.contentView,
         viewport.bounds.intersects(origin.convert(origin.bounds, to: viewport))
       else {
         clear()
@@ -146,10 +141,8 @@
       selected.removeAll()
       for highlight in highlights { highlight.removeFromSuperview() }
       highlights.removeAll()
-      rect = .null
-      text = ""
+      (rect, text) = (.null, "")
     }
-
     struct EditorSelection {
       let content: MessageTextContentView
       let serial: UInt64
@@ -166,7 +159,6 @@
         editor.characterIndexForInsertion(at: editor.convert(point, from: nil)),
         editor.string.utf16.count)
     }
-
     struct Piece {
       let view: NSView
       var frame: CGRect { view.convert(view.bounds, to: nil) }
@@ -215,7 +207,6 @@
         for child in view.subviews { collect(in: child, into: &result) }
       }
     }
-
     private final class SelectionTint: NSView {
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
       override func draw(_ dirtyRect: NSRect) {
@@ -227,9 +218,8 @@
 
   extension TranscriptDragSelection {
     func autoscroll(with event: NSEvent, otherwise native: () -> Bool) -> Bool {
-      guard let origin, let table, let controller = table.owner,
-        let window = unsafe table.window, event.window === window,
-        let watcher, unsafe watcher.window === window
+      guard let origin, let table, let controller = table.owner, let window = unsafe table.window,
+        event.window === window, let watcher, unsafe watcher.window === window
       else { return native() }
       guard controller.sessionID == session else { return false }
       let viewport = controller.clipView.convert(controller.clipView.bounds, to: nil)
@@ -255,9 +245,7 @@
       if moved {
         table.layoutSubtreeIfNeeded()
         history.rememberViewport()
-        if let end = history.visibleEnd(at: point) {
-          highlight(end, event: event, origin: origin)
-        }
+        if let end = history.visibleEnd(at: point) { highlight(end, event: event, origin: origin) }
       }
       return moved
     }
@@ -268,9 +256,8 @@
         return
       }
       clear()
-      guard let table, let window = unsafe table.window, event.window === window,
-        let watcher, unsafe watcher.window === window,
-        isInOwnPane(event.locationInWindow, window: window),
+      guard let table, let window = unsafe table.window, event.window === window, let watcher,
+        unsafe watcher.window === window, isInOwnPane(event.locationInWindow, window: window),
         let end = history.visibleEnd(at: event.locationInWindow)
       else { return }
       history.rememberViewport()
@@ -280,8 +267,7 @@
         end.piece.document == nil
         ? (end.down
           ? visible[...index].last { $0.document != nil }
-          : visible[index...].first { $0.document != nil })
-        : end.piece
+          : visible[index...].first { $0.document != nil }) : end.piece
       guard let owner, let entry = owner.activeEditor() else { return }
       let editor = entry.content.textView
       guard
@@ -307,8 +293,8 @@
       _ end: TranscriptQuoteHistory.End, event: NSEvent, origin: MessageTextKitView
     ) {
       select(
-        end.pieces, from: end.down ? -1 : end.pieces.count, to: end.index,
-        event: event, origin: origin, endpoint: end.point)
+        end.pieces, from: end.down ? -1 : end.pieces.count, to: end.index, event: event,
+        origin: origin, endpoint: end.point)
     }
   }
 
@@ -344,8 +330,7 @@
         return
       }
       let row = NativeStack(
-        .horizontal, spacing: Theme.Spacing.extraSmall,
-        insets: ContentInsets(Theme.Spacing.small))
+        .horizontal, spacing: Theme.Spacing.extraSmall, insets: ContentInsets(Theme.Spacing.small))
       row.backdrop = ThemeBackdrop(.glass(interactive: true), in: context, radius: 18)
       func button(
         _ title: String, symbol: String, id: String, action: @escaping @MainActor (String) -> Void
@@ -361,8 +346,8 @@
       button("Reply", symbol: "arrowshape.turn.up.left", id: "selection-reply", action: reply)
       if let ask = context.conversationActions.askInSideChat {
         button(
-          "Ask in side chat", symbol: "bubble.left.and.bubble.right",
-          id: "selection-side-chat", action: ask)
+          "Ask in side chat", symbol: "bubble.left.and.bubble.right", id: "selection-side-chat",
+          action: ask)
       }
       popup = row
       addSubview(row)
@@ -396,7 +381,6 @@
   enum SelectionWatcher {
     final class WatcherView: NSView {
       var changed: (@MainActor (TranscriptSelection?) -> Void)?
-      var clearRequest = 0
       private static let mounted = NSHashTable<WatcherView>.weakObjects()
       static func containing(_ text: NSTextView, at windowPoint: CGPoint) -> WatcherView? {
         guard let window = unsafe text.window else { return nil }
@@ -429,8 +413,8 @@
         ) { [weak self] note in
           let sender = note.object.map { ObjectIdentifier($0 as AnyObject) }
           MainActor.assumeIsolated {
-            guard let self, let window = unsafe self.window,
-              let responder = window.firstResponder, ObjectIdentifier(responder) == sender
+            guard let self, let window = unsafe self.window, let responder = window.firstResponder,
+              ObjectIdentifier(responder) == sender
             else { return }
             if let text = responder as? MessageTextKitView, let event = NSApp.currentEvent,
               event.type == .leftMouseDragged
@@ -444,9 +428,8 @@
       func stop() {
         Self.mounted.remove(self)
         if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
         if let selectionObserver { NotificationCenter.default.removeObserver(selectionObserver) }
-        selectionObserver = nil
+        (monitor, selectionObserver) = (nil, nil)
       }
       func clearSelection() {
         if let window = unsafe window, selectionEditor(in: window) != nil {

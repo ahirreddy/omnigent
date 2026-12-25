@@ -1,9 +1,7 @@
 //! Codex async question reply parsing, whitespace handling, and question-ID validation tests.
 
 use super::*;
-
 const ID0: &str = r#""[\"request_user_input_async\",\"call_abc\",0]""#;
-
 fn wrap(body: &str) -> String {
     format!("{OPEN}\n{body}\n{CLOSE}")
 }

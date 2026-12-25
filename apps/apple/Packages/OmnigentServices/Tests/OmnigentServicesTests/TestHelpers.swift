@@ -8,9 +8,13 @@ import Testing
 @testable import OmnigentServices
 
 func testURL(_ raw: String) throws -> URL { try #require(URL(string: raw)) }
+func utf8Data(_ str: String) -> Data { Data(str.utf8) }
 func httpReq(
-  _ method: String = "GET", _ url: String, headers: [HttpHeader] = [], body: Data? = nil
+  _ url: String, _ method: String = "GET", headers: [HttpHeader] = [], body: Data? = nil
 ) -> HttpRequest { HttpRequest(method: method, url: url, headers: headers, body: body) }
+func mockResp(_ status: Int, _ body: String = "", _ hdrs: [String: String] = [:])
+  -> MockHTTPServer.Response
+{ .complete(status: status, headers: hdrs, body: Data(body.utf8)) }
 func withDefaults(_ body: (UserDefaults) async throws -> Void) async throws {
   let suite = "omnigent-svc-\(UUID().uuidString)"
   let defs = try #require(UserDefaults(suiteName: suite))
@@ -20,8 +24,7 @@ func withDefaults(_ body: (UserDefaults) async throws -> Void) async throws {
 @discardableResult
 func eventually(timeout: Duration = .seconds(5), _ cond: @Sendable () -> Bool) async -> Bool {
   let end = ContinuousClock.now + timeout
-  while ContinuousClock.now < end {
-    if cond() { return true }
+  while !cond(), ContinuousClock.now < end {
     guard (try? await Task.sleep(for: .milliseconds(10))) != nil else { break }
   }
   return cond()

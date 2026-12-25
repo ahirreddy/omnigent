@@ -9,6 +9,8 @@
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
+  extension UIControl { func tap() { sendActions(for: .primaryActionTriggered) } }
+
   @MainActor @Observable final class CollectionSurroundings {
     var locale: Locale = .current
     var dock: CGFloat = 80
@@ -16,31 +18,27 @@
     var layoutWidth: LayoutWidth = .compact
     var appearance = TranscriptAppearance()
     var voiceOver = false
-    let focus = TranscriptFocus()
+    let focus = TFocus()
   }
 
   final class CollectionHost: UIViewController {
-    private let observation = NativeObservation()
-    init(
-      conversation: LiveConversation, surroundings: CollectionSurroundings,
-      actions: ConversationActions, context: NativeViewContext = .init()
-    ) {
+    private let obs = NativeObservation()
+    init(live: Live, env: CollectionSurroundings, acts: Acts, base: Ctx = .init()) {
       super.init(nibName: nil, bundle: nil)
       let list = TableTranscriptView(frame: .zero)
       view = list
-      observation.start {
-        var vals = context
+      obs.start {
+        var vals = base
         (
           vals.locale, vals.dynamicTypeSize, vals.transcriptFocus, vals.layoutWidth,
           vals.transcriptAppearance, vals.accessibilityVoiceOverEnabled
         ) = (
-          surroundings.locale, surroundings.typeSize, surroundings.focus, surroundings.layoutWidth,
-          surroundings.appearance, surroundings.voiceOver
+          env.locale, env.typeSize, env.focus, env.layoutWidth, env.appearance, env.voiceOver
         )
         return (
           TranscriptView(
-            state: conversation.state, actions: actions,
-            scrollToLatestRequest: conversation.scrollRequest), vals, surroundings.dock
+            state: live.state, actions: acts, scrollToLatestRequest: live.scrollRequest), vals,
+          env.dock
         )
       } deliver: { [weak self, weak list] snap in
         guard let self, let list else { return }
@@ -54,400 +52,356 @@
   struct CollectionScreen {
     let window: InProcessWindow
     let list: UICollectionView
-    let controller: TranscriptCollectionController
-    let surroundings: CollectionSurroundings
+    let ctrl: TranscriptCollectionController
+    let env: CollectionSurroundings
     var offset: CGFloat { list.contentOffset.y }
-    var isAtEnd: Bool { abs(offset - controller.maximumOffset) < 1 }
-    func settle(_ duration: Duration = .milliseconds(120)) async { await window.settle(duration) }
-    func drag(to offset: CGFloat) async {
-      controller.scrollViewWillBeginDragging(list)
-      list.contentOffset.y = offset
-      list.layoutIfNeeded()
-      controller.scrollViewDidEndDragging(list, willDecelerate: false)
+    var isAtEnd: Bool { abs(offset - ctrl.maximumOffset) < 1 }
+    func settle(_ dur: Duration = .milliseconds(120)) async { await window.settle(dur) }
+    func drag(to off: CGFloat) async {
+      ctrl.scrollViewWillBeginDragging(list)
+      list.contentOffset.y = off
+      _ = (list.layoutIfNeeded(), ctrl.scrollViewDidEndDragging(list, willDecelerate: false))
       await settle()
     }
     func restUntilMeasured() async {
       await settle(.milliseconds(Int(TranscriptCollectionController.prefetchDelay * 1000) + 400))
       for _ in 0..<10 {
-        let measured = controller.measurements
+        let meas = ctrl.measurements
         await settle(.milliseconds(300))
-        if controller.measurements == measured { return }
+        if ctrl.measurements == meas { return }
       }
     }
     func isReading(_ anchor: TranscriptCollectionController.ReadingAnchor) -> Bool {
-      controller.readingAnchor().map { $0.id == anchor.id && abs($0.offset - anchor.offset) < 1 }
-        ?? false
+      ctrl.readingAnchor().map { $0.id == anchor.id && abs($0.offset - anchor.offset) < 1 } ?? false
     }
   }
 
-  @MainActor func collectionScreen(
-    _ conversation: LiveConversation, actions: ConversationActions = .init(),
-    size: CGSize = CGSize(width: 393, height: 852), layoutWidth: LayoutWidth = .compact,
-    readingPlace: TranscriptReadingPlace? = nil, imageLinks: WorkspaceFileLinks? = nil
-  ) async throws -> CollectionScreen {
-    let surroundings = CollectionSurroundings()
-    surroundings.layoutWidth = layoutWidth
-    let context = NativeViewContext().setting(\.displayScale, 1)
-      .setting(\.transcriptReadingPlace, readingPlace).setting(\.workspaceFileLinks, imageLinks)
-      .setting(\.workspaceImageLinks, imageLinks)
-    let window = try InProcessWindow(
+  @MainActor func withCollection(
+    _ live: Live, acts: Acts = .init(), size: CGSize = CGSize(width: 393, height: 852),
+    env: Ctx = .init(),
+    _ body: (CollectionScreen, TranscriptCollectionController) async throws -> Void
+  ) async throws {
+    let surr = CollectionSurroundings()
+    surr.layoutWidth = env.layoutWidth
+    let win = try InProcessWindow(
       controller: CollectionHost(
-        conversation: conversation, surroundings: surroundings, actions: actions, context: context),
+        live: live, env: surr, acts: acts, base: env.setting(\.displayScale, 1)),
       width: size.width, height: size.height,
-      horizontalSizeClass: layoutWidth == .regular ? .regular : .compact)
-    await window.settle(.milliseconds(300))
-    let list = try #require(
-      window.views(UICollectionView.self).first { $0.delegate is TranscriptCollectionController })
-    return CollectionScreen(
-      window: window, list: list,
-      controller: try #require(list.delegate as? TranscriptCollectionController),
-      surroundings: surroundings)
+      horizontalSizeClass: env.layoutWidth == .regular ? .regular : .compact)
+    defer { win.close() }
+    await win.settle(.milliseconds(300))
+    let list = try req(
+      win.views(UICollectionView.self).first { $0.delegate is TranscriptCollectionController })
+    let ctrl = try req(list.delegate as? TranscriptCollectionController)
+    try await body(CollectionScreen(window: win, list: list, ctrl: ctrl, env: surr), ctrl)
   }
 
   @MainActor @Suite("Transcript collection scrolling and mobile tools", .serialized)
   struct TranscriptCollectionScrollingTests {
-    private typealias Fix = TranscriptFixture
     private let log = HostLog()
-    private var pagingActions: ConversationActions {
-      var actions = ConversationActions()
-      actions.loadOlder = log.tap("older")
-      return actions
+    private var pagingActs: Acts {
+      var acts = Acts()
+      acts.loadOlder = log.tap("older")
+      return acts
     }
-    private func prepend(
-      _ conv: LiveConversation, _ rows: [Row], clearMore: Bool = false, on screen: CollectionScreen
-    ) async {
-      conv.prependPage(rows, hasMore: clearMore ? false : nil)
-      await screen.settle()
+    private func prepend(_ live: Live, _ rows: [Row], clear: Bool = false, on scr: CollectionScreen)
+      async
+    {
+      live.prependPage(rows, hasMore: clear ? false : nil)
+      await scr.settle()
     }
-
     @Test func streamingStayPutJumpAndMeasureOnce() async throws {
       let detached = TranscriptCollectionController()
       detached.itemCount = 1
       detached.offsets.rebuild(count: 3) { _ in 44 }
-      #expect(
-        detached.layout.layoutAttributesForElements(
-          in: CGRect(x: 0, y: 0, width: 320, height: 400)
-        ).map(\.indexPath.item) == [0]
-          && detached.layout.layoutAttributesForItem(at: IndexPath(item: 1, section: 0)) == nil)
-      let conv = LiveConversation.session(turns: 24)
-      let screen = try await collectionScreen(conv)
-      defer { screen.window.close() }
-      #expect(screen.isAtEnd && screen.controller.follow.follows)
-      await screen.restUntilMeasured()
-      let (ctrl, end) = (screen.controller, screen.offset)
-      let heights = ctrl.model.rows.map { ctrl.model.heights.measurement(of: $0.id) }
-      for step in 1...6 { await screen.drag(to: end - CGFloat(step) * 150) }
-      for step in 1...6 { await screen.drag(to: end - 900 + CGFloat(step) * 150) }
-      #expect(
-        ctrl.model.rows.indices.allSatisfy {
+      let detOK =
+        detached.layout.layoutAttributesForElements(in: CGRect(x: 0, y: 0, width: 320, height: 400))
+        .map(\.indexPath.item) == [0]
+        && detached.layout.layoutAttributesForItem(at: IndexPath(item: 1, section: 0)) == nil
+      let live = Live.session(turns: 24)
+      try await withCollection(live) { scr, ctrl in
+        let startOK = detOK && scr.isAtEnd && ctrl.follow.follows
+        await scr.restUntilMeasured()
+        let (end, heights) = (
+          scr.offset, ctrl.model.rows.map { ctrl.model.heights.measurement(of: $0.id) }
+        )
+        for step in 1...6 { await scr.drag(to: end - CGFloat(step) * 150) }
+        for step in 1...6 { await scr.drag(to: end - 900 + CGFloat(step) * 150) }
+        let hOK = ctrl.model.rows.indices.allSatisfy {
           heights[$0] == nil
             || ctrl.model.heights.measurement(of: ctrl.model.rows[$0].id) == heights[$0]
-        })
-      await screen.drag(to: end - 600)
-      let anchor = try #require(ctrl.readingAnchor())
-      conv.stream("streamed", "A reply\n\nwith\n\nseveral\n\nparagraphs")
-      await screen.window.settle(.milliseconds(20))
-      let stayedStream = screen.isReading(anchor)
-      conv.append(Fix.user("u-next", "And then?"))
-      await screen.settle()
-      #expect(
-        !ctrl.follow.follows && stayedStream && screen.isReading(anchor) && ctrl.follow.pill.isShown
-      )
-      let jumpBtn = try #require(
-        screen.window.views(UIButton.self).first { $0.accessibilityIdentifier == "jump-to-latest" })
-      jumpBtn.sendActions(for: .primaryActionTriggered)
-      for _ in 0..<20 where !screen.isAtEnd { await screen.settle(.milliseconds(100)) }
-      #expect(screen.isAtEnd && ctrl.follow.follows)
-      let measured = ctrl.measurements
-      var reply = "First"
-      for step in 0..<4 {
-        reply += "\n\nParagraph \(step) growing while streaming."
-        conv.stream("streamed-2", reply)
-        await screen.settle(.milliseconds(60))
-        #expect(screen.isAtEnd)
+        }
+        await scr.drag(to: end - 600)
+        let anchor = try req(ctrl.readingAnchor())
+        live.stream("streamed", "A reply\n\nwith\n\nseveral\n\nparagraphs")
+        await scr.settle(.milliseconds(20))
+        let stayed = scr.isReading(anchor)
+        live.append(usr("u-next", "And then?"))
+        await scr.settle()
+        let awayOK =
+          !ctrl.follow.follows && stayed && scr.isReading(anchor) && ctrl.follow.pill.isShown
+        try req(
+          scr.window.views(UIButton.self).first { $0.accessibilityIdentifier == "jump-to-latest" }
+        ).tap()
+        for _ in 0..<20 where !scr.isAtEnd { await scr.settle(.milliseconds(100)) }
+        let (jumpOK, meas) = (scr.isAtEnd && ctrl.follow.follows, ctrl.measurements)
+        var reply = "First"
+        for step in 0..<4 {
+          reply += "\n\nParagraph \(step) growing while streaming."
+          live.stream("streamed-2", reply)
+          await scr.settle(.milliseconds(60))
+          #expect(scr.isAtEnd)
+        }
+        let streamOK =
+          ctrl.measurements - meas <= 8
+          && !ctrl.model.needsMeasure(at: try req(ctrl.model.index(of: "streamed-2")))
+        await scr.drag(to: scr.offset - 600)
+        await scr.restUntilMeasured()
+        ctrl.jumpToLatest()
+        let jumping = ctrl.isJumpingToEnd
+        scr.env.dock = 60
+        await scr.settle(.milliseconds(100))
+        let dockOK = jumping && scr.isAtEnd && ctrl.follow.follows
+        await scr.drag(to: scr.offset - 600)
+        let start = scr.offset
+        _ = (ctrl.jumpToLatest(), scr.list.setContentOffset(pos(0, start), animated: false))
+        let midJump = !scr.isAtEnd
+        await scr.settle(
+          .milliseconds(Int(TranscriptCollectionController.jumpLanding * 1000) + 200))
+        #expect(startOK && hOK && awayOK && jumpOK && streamOK && dockOK && midJump && scr.isAtEnd)
       }
-      let streamedIdx = try #require(ctrl.model.index(of: "streamed-2"))
-      #expect(ctrl.measurements - measured <= 8 && !ctrl.model.needsMeasure(at: streamedIdx))
-      await screen.drag(to: screen.offset - 600)
-      await screen.restUntilMeasured()
-      ctrl.jumpToLatest()
-      let jumping = ctrl.isJumpingToEnd
-      screen.surroundings.dock = 60
-      await screen.settle(.milliseconds(100))
-      #expect(jumping && screen.isAtEnd && ctrl.follow.follows)
-      await screen.drag(to: screen.offset - 600)
-      let start = screen.offset
-      ctrl.jumpToLatest()
-      screen.list.setContentOffset(CGPoint(x: 0, y: start), animated: false)
-      let midJump = !screen.isAtEnd
-      await screen.settle(
-        .milliseconds(Int(TranscriptCollectionController.jumpLanding * 1000) + 200))
-      #expect(midJump && screen.isAtEnd)
     }
-
     @Test func pagingReopenLinksAndJumpToTop() async throws {
-      for layoutWidth in [LayoutWidth.compact, .regular] {
-        let conv = LiveConversation.session(hasMore: true)
-        let screen = try await collectionScreen(
-          conv, actions: pagingActions,
-          size: CGSize(width: layoutWidth == .compact ? 393 : 1024, height: 852),
-          layoutWidth: layoutWidth)
-        defer { screen.window.close() }
-        await screen.drag(to: 120)
-        let loaded = log.take().contains("older")
-        let anchor = try #require(screen.controller.readingAnchor())
-        conv.state.isLoadingHistory = true
-        await screen.settle()
-        let stayed = screen.isReading(anchor)
-        await prepend(conv, Fix.turns(4), on: screen)
-        #expect(loaded && stayed && screen.isReading(anchor) && screen.offset > 400)
+      for width in [LayoutWidth.compact, .regular] {
+        let live = Live.session(hasMore: true)
+        try await withCollection(
+          live, acts: pagingActs, size: CGSize(width: width == .compact ? 393 : 1024, height: 852),
+          env: Ctx().setting(\.layoutWidth, width)
+        ) { scr, ctrl in
+          await scr.drag(to: 120)
+          let (loaded, anchor) = (log.take().contains("older"), try req(ctrl.readingAnchor()))
+          live.state.isLoadingHistory = true
+          await scr.settle()
+          let stayed = scr.isReading(anchor)
+          await prepend(live, turns(4), on: scr)
+          #expect(loaded && stayed && scr.isReading(anchor) && scr.offset > 400)
+        }
       }
-      let (place, reopenConv) = (TranscriptReadingPlace(), LiveConversation.session(turns: 24))
-      let first = try await collectionScreen(reopenConv, readingPlace: place)
-      await first.drag(to: first.offset - 1_400)
-      let savedAnchor = try #require(first.controller.readingAnchor())
-      first.controller.setShown(false)
-      first.window.close()
-      let reopened = try await collectionScreen(reopenConv, readingPlace: place)
-      defer { reopened.window.close() }
-      #expect(
-        reopened.controller !== first.controller && reopened.isReading(savedAnchor)
-          && !reopened.controller.follow.follows)
-      reopened.surroundings.focus.focus("u12", in: Fix.header.id)
-      await reopened.settle(.milliseconds(500))
-      #expect(
-        reopened.controller.visibleRowIDs.contains("u12")
-          && reopened.surroundings.focus.flashedRowID == "u12")
-      let topConv = LiveConversation.session(turns: 35, hasMore: true)
-      let topScreen = try await collectionScreen(topConv, actions: pagingActions)
-      defer { topScreen.window.close() }
-      topScreen.controller.jumpToTop()
-      await topScreen.drag(to: topScreen.offset - 300)
-      let before = try #require(topScreen.controller.readingAnchor())
-      await prepend(topConv, Fix.turns(2, startingAt: 5), on: topScreen)
-      #expect(
-        topScreen.isReading(before) && !topScreen.controller.position.seeksTop
-          && log.take() == ["older"])
-      topScreen.controller.jumpToTop()
-      await prepend(topConv, Fix.turns(2, startingAt: 1), clearMore: true, on: topScreen)
-      #expect(
-        abs(topScreen.offset - topScreen.controller.minimumOffset) <= 1
-          && !topScreen.controller.position.seeksTop)
+      let (place, reopenConv) = (TranscriptReadingPlace(), Live.session(turns: 24))
+      var (firstCtrl, saved):
+        (TranscriptCollectionController?, TranscriptCollectionController.ReadingAnchor?) = (
+          nil, nil
+        )
+      try await withCollection(reopenConv, env: Ctx().setting(\.transcriptReadingPlace, place)) {
+        scr, ctrl in
+        await scr.drag(to: scr.offset - 1_400)
+        (firstCtrl, saved) = (ctrl, try req(ctrl.readingAnchor()))
+        ctrl.setShown(false)
+      }
+      try await withCollection(reopenConv, env: Ctx().setting(\.transcriptReadingPlace, place)) {
+        scr, ctrl in
+        let reopenOK = ctrl !== firstCtrl && scr.isReading(try req(saved)) && !ctrl.follow.follows
+        scr.env.focus.focus("u12", in: Fix.header.id)
+        await scr.settle(.milliseconds(500))
+        #expect(
+          reopenOK && ctrl.visibleRowIDs.contains("u12") && scr.env.focus.flashedRowID == "u12")
+      }
+      let topConv = Live.session(turns: 35, hasMore: true)
+      try await withCollection(topConv, acts: pagingActs) { scr, ctrl in
+        ctrl.jumpToTop()
+        await scr.drag(to: scr.offset - 300)
+        let before = try req(ctrl.readingAnchor())
+        await prepend(topConv, turns(2, from: 5), on: scr)
+        let cancelTop = scr.isReading(before) && !ctrl.position.seeksTop && log.take() == ["older"]
+        ctrl.jumpToTop()
+        await prepend(topConv, turns(2, from: 1), clear: true, on: scr)
+        #expect(cancelTop && abs(scr.offset - ctrl.minimumOffset) <= 1 && !ctrl.position.seeksTop)
+      }
     }
-
     @Test func recycledTablesAndRowEnvironment() async throws {
-      let conv = LiveConversation.session(turns: 20)
-      conv.state.rows.insert(
-        Fix.answer(
+      let live = Live.session(turns: 20)
+      live.state.rows.insert(
+        ans(
           "grid",
           "## Step 6\n\n| Step | Owner | ms |\n| --- | :---: | ---: |\n| 6 | [team](https://example.test/item/6) | 37 |"
         ), at: 0)
-      let gridScreen = try await collectionScreen(conv)
-      defer { gridScreen.window.close() }
-      let gridCtrl = gridScreen.controller
-      let gridIdx = try #require(gridCtrl.model.index(of: "grid"))
-      _ = gridCtrl.measureKeeping(gridIdx)
-      gridCtrl.rebuildOffsets()
-      gridScreen.list.contentOffset.y = gridCtrl.frame(ofRow: gridIdx).maxY + 10
-      let (recycled, measurements) = (
-        try #require(gridCtrl.pool.take(id: "grid", kind: .text(.answer))), gridCtrl.measurements
-      )
-      gridCtrl.prepareNextTable(above: true, until: .infinity)
-      let parked = try #require(
-        gridCtrl.pool.parkedCell(for: "grid") as? TranscriptCollectionTextView)
-      let figures = try #require(parked.figures)
-      gridCtrl.prepareNextTable(above: true, until: .infinity)
-      let cell = TranscriptCollectionCell(frame: .zero)
-      gridCtrl.configure(cell, at: gridIdx)
-      #expect(
-        parked !== recycled && !figures.layer.needsLayout() && figures.height > 0
-          && cell.host === parked && gridCtrl.measurements == measurements)
-      let (heldSrc, heldCtrl, pacer) = (
-        LiveConversation.session(turns: 0), TranscriptCollectionController(),
+      try await withCollection(live) { scr, ctrl in
+        let idx = try req(ctrl.model.index(of: "grid"))
+        _ = (ctrl.measureKeeping(idx), ctrl.rebuildOffsets())
+        scr.list.contentOffset.y = ctrl.frame(ofRow: idx).maxY + 10
+        let (rec, meas) = (
+          try req(ctrl.pool.take(id: "grid", kind: .text(.answer))), ctrl.measurements
+        )
+        ctrl.prepareNextTable(above: true, until: .infinity)
+        let parked = try req(ctrl.pool.parkedCell(for: "grid") as? TranscriptCollectionTextView)
+        let figs = try req(parked.figures)
+        let cell = TranscriptCollectionCell(frame: .zero)
+        _ = (ctrl.prepareNextTable(above: true, until: .infinity), ctrl.configure(cell, at: idx))
+        #expect(
+          parked !== rec && !figs.layer.needsLayout() && figs.height > 0 && cell.host === parked
+            && ctrl.measurements == meas)
+      }
+      let (src, ctrl, pacer) = (
+        Live.session(turns: 0), TranscriptCollectionController(),
         TranscriptRowsPacer(interval: .zero)
       )
       let content = TranscriptTableInputs(
-        state: Fix.conv([]),
-        liveRows: LiveTranscriptRows {
-          (rows: heldSrc.state.rows, revision: heldSrc.state.revision)
-        }, pacer: pacer, layout: TranscriptLayoutMemo(), controller: heldCtrl, actions: .init(),
-        rail: TurnRailModel(), keys: TranscriptTableKeys(), isCLI: false)
-      let updates = TranscriptTableUpdates(controller: heldCtrl)
-      let heldWin = try InProcessWindow(view: heldCtrl.collectionView)
-      defer { heldWin.close() }
-      updates.update(content, environment: .init())
-      pacer.hold()
-      heldSrc.append(Fix.user("second"))
-      await heldWin.settle()
-      let heldOut = heldCtrl.model.index(of: "second") == nil
-      pacer.release()
-      content.setShown(false)
-      await heldWin.settle()
-      content.setShown(true)
-      let shownIn = heldCtrl.model.index(of: "second") != nil
-      updates.detach()
-      heldSrc.append(Fix.user("detached"))
-      await heldWin.settle()
-      let (envSource, events) = (TranscriptTableEnvironment(), HostLog())
-      var vals = NativeViewContext()
-      envSource.values = vals
-      let rowEnv = TranscriptCollectionRowEnvironment(envSource)
-      func observe(_ name: String) {
+        state: conv([]),
+        liveRows: LiveTranscriptRows { (rows: src.state.rows, revision: src.state.revision) },
+        pacer: pacer, layout: Memo(), controller: ctrl, actions: .init(), rail: RailM(),
+        keys: .init(), isCLI: false)
+      let (updates, win) = (
+        TranscriptTableUpdates(controller: ctrl), try InProcessWindow(view: ctrl.collectionView)
+      )
+      defer { win.close() }
+      _ = (updates.update(content, environment: .init()), pacer.hold(), src.append(usr("second")))
+      await win.settle()
+      let heldOut = ctrl.model.index(of: "second") == nil
+      _ = (pacer.release(), content.setShown(false))
+      await win.settle()
+      let shownIn = also({ content.setShown(true) }, ctrl.model.index(of: "second") != nil)
+      _ = (updates.detach(), src.append(usr("detached")))
+      await win.settle()
+      let (envSrc, events) = (TranscriptTableEnvironment(), HostLog())
+      var vals = Ctx()
+      envSrc.values = vals
+      let rowEnv = TranscriptCollectionRowEnvironment(envSrc)
+      func obs(_ name: String) {
         withObservationTracking {
           _ = rowEnv.values
         } onChange: {
           MainActor.assumeIsolated { events.add(name) }
         }
       }
-      rowEnv.setMounted(true)
-      observe("visible")
-      rowEnv.setMounted(false)
-      vals.layoutWidth = .regular
-      envSource.values = vals
-      observe("cached")
-      vals.locale = Locale(identifier: "ja")
-      envSource.values = vals
+      _ = (rowEnv.setMounted(true), obs("visible"), rowEnv.setMounted(false))
+      (vals.layoutWidth, envSrc.values) = (.regular, vals)
+      obs("cached")
+      (vals.locale, envSrc.values) = (Locale(identifier: "ja"), vals)
       rowEnv.prepare()
       #expect(
-        heldOut && shownIn && heldCtrl.model.index(of: "detached") == nil
+        heldOut && shownIn && ctrl.model.index(of: "detached") == nil
           && events.entries == ["visible", "cached"] && rowEnv.values?.locale == vals.locale)
     }
-
     @Test func insetsStepperAndControls() async throws {
-      let rotScreen = try await collectionScreen(LiveConversation.session(turns: 40))
-      defer { rotScreen.window.close() }
-      let startEnd = rotScreen.isAtEnd
-      for dock in [420.0, 80.0] {
-        rotScreen.surroundings.dock = dock
-        await rotScreen.settle()
+      try await withCollection(Live.session(turns: 40)) { scr, ctrl in
+        let startEnd = scr.isAtEnd
+        for dock in [420.0, 80.0] {
+          scr.env.dock = dock
+          await scr.settle()
+        }
+        let endDock = startEnd && scr.isAtEnd
+        await scr.drag(to: ctrl.maximumOffset / 2)
+        let stepper = try req(
+          scr.window.views(UIView.self).first {
+            $0.accessibilityIdentifier == "transcript-message-stepper"
+          })
+        let btns = try req(stepper.accessibilityElements as? [UIButton])
+        let before = scr.offset
+        btns.first?.tap()
+        await scr.settle()
+        let earlier = scr.offset
+        btns.last?.tap()
+        await scr.settle()
+        let anchor = try req(ctrl.readingAnchor())
+        scr.env.dock = 420
+        await scr.settle()
+        let stayed = scr.isReading(anchor)
+        scr.env.dock = 80
+        await scr.settle()
+        #expect(endDock && earlier < before - 10 && scr.offset > earlier + 10 && stayed)
+        for frame in [
+          CGRect(x: 0, y: 0, width: 852, height: 393), CGRect(x: 0, y: 0, width: 393, height: 852),
+        ] {
+          scr.window.window.frame = frame
+          await scr.settle()
+          #expect(ctrl.readingAnchor()?.id == anchor.id)
+        }
+        let rowIdx = try req(ctrl.model.index(of: anchor.id))
+        let beforeH = ctrl.model.height(at: rowIdx)
+        scr.env.typeSize = .init(.accessibilityLarge)
+        await scr.settle(.milliseconds(300))
+        #expect(
+          ctrl.model.height(at: rowIdx) > beforeH * 1.2 && ctrl.readingAnchor()?.id == anchor.id)
       }
-      #expect(startEnd && rotScreen.isAtEnd)
-      await rotScreen.drag(to: rotScreen.controller.maximumOffset / 2)
-      let stepper = try #require(
-        rotScreen.window.views(UIView.self).first {
-          $0.accessibilityIdentifier == "transcript-message-stepper"
-        })
-      let stepButtons = try #require(stepper.accessibilityElements as? [UIButton])
-      let beforeStep = rotScreen.offset
-      stepButtons.first?.sendActions(for: .primaryActionTriggered)
-      await rotScreen.settle()
-      let afterEarlier = rotScreen.offset
-      stepButtons.last?.sendActions(for: .primaryActionTriggered)
-      await rotScreen.settle()
-      let anchor = try #require(rotScreen.controller.readingAnchor())
-      rotScreen.surroundings.dock = 420
-      await rotScreen.settle()
-      let dockStayed = rotScreen.isReading(anchor)
-      rotScreen.surroundings.dock = 80
-      await rotScreen.settle()
-      #expect(
-        afterEarlier < beforeStep - 10 && rotScreen.offset > afterEarlier + 10 && dockStayed)
-      for frame in [
-        CGRect(x: 0, y: 0, width: 852, height: 393), CGRect(x: 0, y: 0, width: 393, height: 852),
-      ] {
-        rotScreen.window.window.frame = frame
-        await rotScreen.settle()
-        #expect(rotScreen.controller.readingAnchor()?.id == anchor.id)
+      let foot = Live.session(turns: 1, hasMore: true)
+      foot.state.header.status = .running
+      try await withCollection(foot, acts: pagingActs) { scr, ctrl in
+        let fIdx = try req(ctrl.model.index(of: TRow.footerID))
+        let workID = (ctrl.realizedHost(at: fIdx) as? TranscriptWorkingFooterView)?
+          .accessibilityIdentifier
+        (foot.state.rows[foot.state.rows.count - 1].isStreaming, foot.state.revision) = (
+          true, foot.state.revision + 1
+        )
+        await scr.settle()
+        let spacer = try req(ctrl.realizedHost(at: fIdx) as? TranscriptWorkingFooterView)
+        let olderBtn = try req(try scr.window.element("load-older-messages") as? UIButton)
+        olderBtn.tap()
+        let olderLog = log.take()
+        foot.state.isLoadingHistory = true
+        await scr.settle()
+        let spinner = try scr.window.element("history-loading") is UIStackView
+        (foot.state.hasMoreHistory, foot.state.isLoadingHistory) = (false, false)
+        await scr.settle()
+        #expect(
+          workID == "transcript-working" && spacer.idealHeight == 1
+            && spacer.accessibilityIdentifier == nil && olderLog == ["older"] && spinner
+            && olderBtn.superview == nil)
       }
-      let rowIdx = try #require(rotScreen.controller.model.index(of: anchor.id))
-      let beforeHeight = rotScreen.controller.model.height(at: rowIdx)
-      rotScreen.surroundings.typeSize = .init(.accessibilityLarge)
-      await rotScreen.settle(.milliseconds(300))
-      #expect(
-        rotScreen.controller.model.height(at: rowIdx) > beforeHeight * 1.2
-          && rotScreen.controller.readingAnchor()?.id == anchor.id)
-      let footConv = LiveConversation.session(turns: 1, hasMore: true)
-      footConv.state.header.status = .running
-      let footScreen = try await collectionScreen(footConv, actions: pagingActions)
-      defer { footScreen.window.close() }
-      let footIdx = try #require(footScreen.controller.model.index(of: TranscriptTableRow.footerID))
-      let workingID =
-        (footScreen.controller.realizedHost(at: footIdx) as? TranscriptWorkingFooterView)?
-        .accessibilityIdentifier
-      footConv.state.rows[footConv.state.rows.count - 1].isStreaming = true
-      footConv.state.revision += 1
-      await footScreen.settle()
-      let spacer = try #require(
-        footScreen.controller.realizedHost(at: footIdx) as? TranscriptWorkingFooterView)
-      let olderBtn = try #require(
-        try footScreen.window.element("load-older-messages") as? UIButton)
-      olderBtn.sendActions(for: .primaryActionTriggered)
-      let olderLog = log.take()
-      footConv.state.isLoadingHistory = true
-      await footScreen.settle()
-      let hasSpinner = try footScreen.window.element("history-loading") is UIStackView
-      (footConv.state.hasMoreHistory, footConv.state.isLoadingHistory) = (false, false)
-      await footScreen.settle()
-      #expect(
-        workingID == "transcript-working" && spacer.idealHeight == 1
-          && spacer.accessibilityIdentifier == nil && olderLog == ["older"] && hasSpinner
-          && olderBtn.superview == nil)
     }
-
     @Test func mobileShellAndToolSummary() async throws {
-      let (start, liveConv, args) = (
-        Date(timeIntervalSince1970: 1_700_000_000), LiveConversation.session(turns: 0),
-        #"{"command":"printf hello\npwd"}"#
+      let (start, live, args) = (
+        epoch(1_700_000_000), Live.session(turns: 0), #"{"command":"printf hello\npwd"}"#
       )
-      var live = Fix.toolCall(
-        "last", summary: args, status: "in_progress",
-        details: [DetailSection(id: "arguments", title: "Input", text: args, isCode: true)])
-      (live.createdAt, live.isStreaming) = (start, true)
-      liveConv.state.rows =
-        ["first", "second", "third", "fourth"].flatMap {
-          [Fix.toolCall($0), Fix.toolResult("\($0)-result", callID: $0)]
-        } + [live]
-      liveConv.state.header.status = .running
-      let liveScreen = try await collectionScreen(liveConv)
-      defer { liveScreen.window.close() }
-      let lastIdx = try #require(liveScreen.controller.model.index(of: "tool:last"))
-      let shellView = try #require(
-        liveScreen.controller.realizedHost(at: lastIdx) as? TranscriptCollectionShellView)
-      let closed = liveScreen.controller.model.height(at: lastIdx)
-      shellView.header.toggle.sendActions(for: .primaryActionTriggered)
-      await liveScreen.settle()
-      let openedShell =
-        liveScreen.controller.disclosures.madeChoice("tool-last") == true
-        && liveScreen.controller.model.height(at: lastIdx) > closed
-      var done = Fix.toolResult("last-result", callID: "last")
-      (done.createdAt, done.text) = (start.addingTimeInterval(13), "hello")
-      liveConv.append(done)
-      await liveScreen.settle()
-      let copy = try #require(shellView.header.toggle.accessibilityCustomActions?.last)
-      #expect(
-        openedShell && copy.actionHandler?(copy) == true && UIPasteboard.general.string == "hello")
-      let (sumConv, opened) = (LiveConversation.session(turns: 0), HostLog())
-      let readCall = Fix.toolCall(
-        "read-one", title: "Read",
-        details: [
-          DetailSection(
-            id: "arguments", title: "Arguments",
-            text: #"{"file_path":"/work/sample/App.swift"}"#, isCode: true)
-        ])
-      sumConv.state.rows = [
-        Fix.user("question"), Fix.toolCall("first"), Fix.toolResult("first-r", callID: "first"),
-        Fix.toolCall("second"), Fix.toolResult("second-r", callID: "second"), readCall,
-        Fix.toolResult("read-one-r", callID: "read-one"),
-      ]
-      sumConv.state.header.status = .idle
+      var running = Fix.toolCall(
+        "last", summary: args, status: "in_progress", details: [det("arguments", args, code: true)])
+      (running.createdAt, running.isStreaming) = (start, true)
+      (live.state.rows, live.state.header.status) = (
+        ["first", "second", "third", "fourth"].flatMap { toolPair($0) } + [running], .running
+      )
+      try await withCollection(live) { scr, ctrl in
+        let idx = try req(ctrl.model.index(of: "tool:last"))
+        let shell = try req(ctrl.realizedHost(at: idx) as? TranscriptCollectionShellView)
+        let closed = ctrl.model.height(at: idx)
+        shell.header.toggle.tap()
+        await scr.settle()
+        let opened =
+          ctrl.disclosures.madeChoice("tool-last") == true && ctrl.model.height(at: idx) > closed
+        var done = tRes("last-result", "last")
+        (done.createdAt, done.text) = (start.addingTimeInterval(13), "hello")
+        live.append(done)
+        await scr.settle()
+        let copy = try req(shell.header.toggle.accessibilityCustomActions?.last)
+        #expect(
+          opened && copy.actionHandler?(copy) == true && UIPasteboard.general.string == "hello")
+      }
+      let (sumConv, opened) = (Live.session(turns: 0), HostLog())
+      let readCall = tCall(
+        "read-one", "Read",
+        dets: [det("arguments", #"{"file_path":"/work/sample/App.swift"}"#, code: true)])
+      (sumConv.state.rows, sumConv.state.header.status) = (
+        [usr("question")] + toolPair("first") + toolPair("second") + [
+          readCall, tRes("read-one-r", "read-one"),
+        ], .idle
+      )
       let links = WorkspaceFileLinks(
         root: { "/work/sample" }, home: { nil }, listFolder: { _ in .init(files: []) },
         open: { opened.add($0.path) })
-      let sumScreen = try await collectionScreen(sumConv, imageLinks: links)
-      defer { sumScreen.window.close() }
-      let sumIdx = try #require(sumScreen.controller.model.rows.firstIndex { $0.toolGroup != nil })
-      let summary = try #require(
-        sumScreen.controller.realizedHost(at: sumIdx) as? TranscriptToolSummaryCell)
-      let sumClosed = sumScreen.controller.model.height(at: sumIdx)
-      summary.header.toggle.sendActions(for: .primaryActionTriggered)
-      await sumScreen.settle()
-      let children = try #require(
-        summary.subviews.compactMap { $0 as? TranscriptToolGroupChildren }.first)
-      let readCard = try #require(children.cards.compactMap { $0 as? TranscriptToolChildCard }.last)
-      readCard.header.fileButton.sendActions(for: .primaryActionTriggered)
-      #expect(
-        sumScreen.controller.model.height(at: sumIdx) > sumClosed && opened.entries == ["App.swift"]
-          && sumScreen.controller.disclosures.madeChoice("tool-read-one") == nil)
+      try await withCollection(
+        sumConv,
+        env: Ctx().setting(\.workspaceFileLinks, links).setting(\.workspaceImageLinks, links)
+      ) { scr, ctrl in
+        let idx = try req(ctrl.model.rows.firstIndex { $0.toolGroup != nil })
+        let sum = try req(ctrl.realizedHost(at: idx) as? TranscriptToolSummaryCell)
+        let closed = ctrl.model.height(at: idx)
+        sum.header.toggle.tap()
+        await scr.settle()
+        let kids = try req(sum.subviews.compactMap { $0 as? TranscriptToolGroupChildren }.first)
+        try req(kids.cards.compactMap { $0 as? TranscriptToolChildCard }.last).header.fileButton
+          .tap()
+        #expect(
+          ctrl.model.height(at: idx) > closed && opened.entries == ["App.swift"]
+            && ctrl.disclosures.madeChoice("tool-read-one") == nil)
+      }
     }
   }
 #endif

@@ -9,13 +9,11 @@ public enum ReplyState: Equatable, Sendable {
   case sent(since: Int64)
   case failed(CoreError)
 }
-
 enum OfferedPagesRead: Equatable {
   case read
   case failed(CoreError)
   case superseded
 }
-
 /// The top-level pages beside the sessions.
 @Observable public final class PagesStore: CoreBackedStore {
   private(set) var advertisedPages: ServerPages?
@@ -109,8 +107,7 @@ enum OfferedPagesRead: Equatable {
     do {
       let pages = try await core.serverPages()
       guard read == offeredReads else { return .superseded }
-      advertisedPages = pages
-      offeredError = nil
+      (advertisedPages, offeredError) = (pages, nil)
       Task { await reportAutomationTimezone(TimeZone.current.identifier) }
       return .read
     } catch {
@@ -177,9 +174,9 @@ enum OfferedPagesRead: Equatable {
   public func loadAutomationCatalog() async {
     await loadSlot(\.automationCatalog, options: .skipIfLoaded) { try await $0.creationCatalog() }
   }
-  private func writeAutomation(
-    _ id: String?, _ operation: (ClientCore) async throws -> Void
-  ) async -> Bool { await writeAutomationValue(id, operation) != nil }
+  private func writeAutomation(_ id: String?, _ operation: (ClientCore) async throws -> Void) async
+    -> Bool
+  { await writeAutomationValue(id, operation) != nil }
   private func writeAutomationValue<Value>(
     _ id: String?, _ operation: (ClientCore) async throws -> Value
   ) async -> Value? {
@@ -227,8 +224,7 @@ enum OfferedPagesRead: Equatable {
     for (id, stamp) in stale {
       self[keyPath: stamps][id] = stamp
       do {
-        self[keyPath: values][id] = try await fetch(id)
-        self[keyPath: errors][id] = nil
+        (self[keyPath: values][id], self[keyPath: errors][id]) = (try await fetch(id), nil)
       } catch { self[keyPath: errors][id] = coreError(error) }
     }
   }
@@ -240,8 +236,7 @@ enum OfferedPagesRead: Equatable {
   /// Loads the comments already seen on this device for `key` (one server and user).
   public func bindSeenComments(key: String) {
     guard seenKey != key else { return }
-    seenKey = key
-    seenCommentIDs = Set(defaults.stringArray(forKey: key) ?? [])
+    (seenKey, seenCommentIDs) = (key, Set(defaults.stringArray(forKey: key) ?? []))
   }
   /// Marks a comment seen on this device, which takes it out of the Inbox.
   public func markCommentSeen(_ id: String) {
@@ -433,7 +428,6 @@ enum OfferedPagesRead: Equatable {
     if let featureServer { deviceFeatures.save([:], for: featureServer) }
   }
 }
-
 /// The session an automation is created from: each run starts from a copy of it.
 public struct AutomationSource: Hashable, Sendable {
   /// The session.
@@ -459,9 +453,7 @@ public struct AutomationSource: Hashable, Sendable {
     (self.workspace, self.model, self.effort) = (workspace, model, effort)
   }
 }
-
 private let automationTimezoneLogger = Logger(subsystem: "ai.omnigent", category: "automations")
-
 /// Device-local presentation choices for features the connected server advertises.
 nonisolated public enum LocalUIFeature: String, CaseIterable, Identifiable, Sendable {
   case quickPick = "quick_pick_palette"
@@ -507,7 +499,6 @@ nonisolated public enum LocalUIFeature: String, CaseIterable, Identifiable, Send
     }
   }
 }
-
 @Observable final class DeviceUIFeaturePreferences {
   static let shared = DeviceUIFeaturePreferences(.standard)
   private let defaults: UserDefaults
@@ -528,11 +519,321 @@ nonisolated public enum LocalUIFeature: String, CaseIterable, Identifiable, Send
     }
   }
 }
-
 /// How a device uses an advertised UI feature.
 nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sendable {
-  case automatic
-  case enabled
-  case disabled
+  case automatic, enabled, disabled
   func resolved(_ server: Bool) -> Bool { self == .automatic ? server : self == .enabled }
+}
+/// The Inbox's server-side feeds beside the sessions.
+@Observable public final class InboxFeedsStore {
+  /// Open agent-posted items loaded so far, newest first.
+  public private(set) var items: [AgentInboxItemRecord] = []
+  /// The first page has been read.
+  public private(set) var itemsLoaded = false
+  /// More items are on the server.
+  public var hasMoreItems: Bool { itemsCursor != nil }
+  /// A page of items is being read.
+  public private(set) var isLoadingItems = false
+  /// Why the last read of items failed.
+  public private(set) var itemsError: CoreError?
+  /// Every unread item the caller has, as the server last counted it.
+  public private(set) var unreadCount: UInt64 = 0
+  /// The server stopped counting at its cap.
+  public private(set) var unreadCountCapped = false
+  /// The last change the server refused.
+  public private(set) var itemWriteError: CoreError?
+  /// Automation failures loaded so far, one per automation.
+  public private(set) var failures: [AutomationFailureRecord] = []
+  /// More automations remain to check.
+  public var hasMoreFailures: Bool { failuresCursor != nil }
+  /// A page of failures is being read.
+  public private(set) var isLoadingFailures = false
+  /// Why the last read of failures failed.
+  public private(set) var failuresError: CoreError?
+  /// Failed runs marked read on this device.
+  public private(set) var readRunIDs: Set<String> = []
+  /// Omni Advisor: whether it runs for the caller, its switches and admin controls.
+  public let advisor: AdvisorStore
+  static let readRunLimit = 1000
+  private let core: ClientCore
+  private let defaults: UserDefaults
+  private var itemsCursor: String?
+  private var failuresCursor: String?
+  private var readRunsKey: String?
+  private var readRunOrder: [String] = []
+  private var itemOperations = InboxItemOperations()
+  private var readCursors: [String?: String?] = [:]
+  private var failureReads = 0
+  init(core: ClientCore, defaults: UserDefaults = .standard) {
+    (self.core, self.defaults, advisor) = (core, defaults, AdvisorStore(core: core))
+    advisor.refreshItems = { [weak self] in await self?.refreshItems() }
+  }
+  /// The failures to show: each automation once, without runs marked read.
+  public var unreadFailures: [AutomationFailureRecord] {
+    var seen = Set<String>()
+    return failures.filter { !readRunIDs.contains($0.runId) && seen.insert($0.taskId).inserted }
+  }
+  func reset() {
+    (itemOperations, readCursors, failureReads) = (InboxItemOperations(), [:], failureReads + 1)
+    (items, itemsLoaded, itemsCursor, itemsError, isLoadingItems) = ([], false, nil, nil, false)
+    (unreadCount, unreadCountCapped, itemWriteError) = (0, false, nil)
+    (failures, failuresCursor, failuresError, isLoadingFailures) = ([], nil, nil, false)
+    advisor.reset()
+  }
+  /// Reads the first page of items again, replacing what was loaded.
+  public func refreshItems() async { await readItems(after: nil) }
+  /// Reads the page after the loaded items.
+  public func loadMoreItems() async {
+    if let cursor = itemsCursor, !isLoadingItems { await readItems(after: cursor) }
+  }
+  /// Load additional suggestion pages for one bulk read.
+  public func loadPagesForBulkRead() async {
+    let scope = itemOperations
+    for _ in 0..<20 {
+      guard scope === itemOperations, let cursor = itemsCursor, !isLoadingItems else { return }
+      await loadMoreItems()
+      guard itemsError == nil, itemsCursor != cursor else { return }
+    }
+  }
+  private func serialized<Value>(_ fallback: Value, _ body: (InboxItemOperations) async -> Value)
+    async -> Value
+  {
+    let scope = itemOperations
+    await scope.enter()
+    defer { scope.leave() }
+    return scope === itemOperations ? await body(scope) : fallback
+  }
+  private func readItems(after cursor: String?) async {
+    await serialized(()) { scope in
+      guard cursor == nil || cursor == itemsCursor else { return }
+      isLoadingItems = true
+      do {
+        let page = try await core.agentInboxItems(after: cursor)
+        guard scope === itemOperations else { return }
+        let open = page.items.filter(\.isOpen)
+        items = cursor == nil ? open : items.appendingUnseen(open, by: \.id)
+        (itemsCursor, unreadCount, unreadCountCapped, itemsLoaded, itemsError) = (
+          page.nextCursor, page.unreadCount, page.unreadCountCapped, true, nil
+        )
+      } catch {
+        guard scope === itemOperations else { return }
+        itemsError = coreError(error)
+      }
+      isLoadingItems = false
+    }
+  }
+  /// An earlier mark-all stopped before this filter completed a full scan.
+  public func hasReadContinuation(for agentID: String?) -> Bool { readCursors[agentID] != nil }
+  /// Mark up to twenty server batches, retaining an agent's continuation across clicks.
+  public func markSuggestionsRead(accountID: String, agentID: String?) async -> InboxReadOutcome {
+    await serialized(.failed) { scope in
+      var cursor = agentID.flatMap { readCursors[$0] ?? nil }
+      var resumed = cursor != nil
+      for _ in 0..<20 {
+        do {
+          let batch = try await core.markInboxReadBatch(
+            accountId: accountID, agentId: agentID, after: cursor)
+          guard scope === itemOperations else { return .failed }
+          let marked = Set(batch.markedIds)
+          for index in items.indices where items[index].isUnread && marked.contains(items[index].id)
+          { items[index].isUnread = false }
+          (unreadCount, unreadCountCapped, cursor) = (
+            batch.unreadCount, batch.unreadCountCapped, batch.nextCursor
+          )
+          readCursors[agentID] = .some(agentID == nil ? nil : cursor)
+          if cursor == nil {
+            if !resumed {
+              readCursors.removeValue(forKey: agentID)
+              return .done
+            }
+            resumed = false
+          }
+        } catch { return .failed }
+      }
+      return .partial
+    }
+  }
+  /// Marks an unread item read, as expanding it does on the web.
+  @discardableResult public func markRead(_ itemID: String) async -> Bool {
+    await serialized(false) { _ in
+      guard let index = items.firstIndex(where: { $0.id == itemID }), items[index].isUnread
+      else { return true }
+      let before = items[index]
+      items[index].isUnread = false
+      if unreadCount > 0, !unreadCountCapped { unreadCount -= 1 }
+      return await write(restoring: before) {
+        try await $0.markAgentInboxItem(itemId: itemID, read: true)
+      }
+    }
+  }
+  /// Records the action at `index` as taken, which takes the item out of the Inbox.
+  @discardableResult public func takeAction(_ itemID: String, index: UInt32) async -> Bool {
+    await resolve(itemID) { try await $0.takeAgentInboxAction(itemId: itemID, index: index) }
+  }
+  /// Dismisses an item for `reason`, which takes it out of the Inbox.
+  @discardableResult public func dismiss(_ itemID: String, reason: InboxDismissReason) async -> Bool
+  { await resolve(itemID) { try await $0.dismissAgentInboxItem(itemId: itemID, reason: reason) } }
+  private func resolve(
+    _ itemID: String, _ operation: (ClientCore) async throws -> AgentInboxUpdateRecord
+  ) async -> Bool {
+    await serialized(false) { _ in
+      guard let index = items.firstIndex(where: { $0.id == itemID }) else { return false }
+      let before = items.remove(at: index)
+      if before.isUnread, unreadCount > 0, !unreadCountCapped { unreadCount -= 1 }
+      return await write(restoring: before, at: index, operation)
+    }
+  }
+  @discardableResult private func write(
+    restoring before: AgentInboxItemRecord, at removedIndex: Int? = nil,
+    _ operation: (ClientCore) async throws -> AgentInboxUpdateRecord
+  ) async -> Bool {
+    itemWriteError = nil
+    let scope = itemOperations
+    do {
+      let update = try await operation(core)
+      guard scope === itemOperations else { return false }
+      (unreadCount, unreadCountCapped) = (update.unreadCount, update.unreadCountCapped)
+      if let index = items.firstIndex(where: { $0.id == update.item.id }) {
+        if update.item.isOpen { items[index] = update.item } else { items.remove(at: index) }
+      }
+      return true
+    } catch {
+      guard scope === itemOperations else { return false }
+      itemWriteError = coreError(error)
+      if let removedIndex {
+        if !items.contains(where: { $0.id == before.id }) {
+          items.insert(before, at: min(removedIndex, items.count))
+        }
+        if before.isUnread, !unreadCountCapped { unreadCount += 1 }
+      } else if let index = items.firstIndex(where: { $0.id == before.id }) {
+        if before.isUnread, !items[index].isUnread, !unreadCountCapped { unreadCount += 1 }
+        items[index] = before
+      }
+      return false
+    }
+  }
+  /// Clears a refused change's message.
+  public func dismissItemWriteError() { itemWriteError = nil }
+  /// Reads the first page of failures again, replacing what was loaded.
+  public func refreshFailures() async { await readFailures(after: nil) }
+  /// Checks the next page of automations ("Check more automations").
+  public func loadMoreFailures() async {
+    if let cursor = failuresCursor, !isLoadingFailures { await readFailures(after: cursor) }
+  }
+  private func readFailures(after cursor: String?) async {
+    failureReads += 1
+    let read = failureReads
+    isLoadingFailures = true
+    do {
+      let page = try await core.automationFailures(after: cursor)
+      guard read == failureReads else { return }
+      failures =
+        cursor == nil ? page.failures : failures.appendingUnseen(page.failures, by: \.taskId)
+      (failuresCursor, failuresError) = (page.nextCursor, nil)
+    } catch {
+      guard read == failureReads else { return }
+      failuresError = coreError(error)
+    }
+    isLoadingFailures = false
+  }
+  /// Keeps failed runs marked read under `key`: one server and account on this device.
+  public func bindReadFailures(key: String) {
+    guard readRunsKey != key else { return }
+    readRunsKey = key
+    readRunOrder = defaults.stringArray(forKey: key) ?? []
+    readRunIDs = Set(readRunOrder)
+  }
+  /// Marks a failed run read on this device; a later failed run shows again.
+  public func markFailureRead(_ runID: String) {
+    guard readRunIDs.insert(runID).inserted else { return }
+    readRunOrder.append(runID)
+    if readRunOrder.count > Self.readRunLimit {
+      let dropped = readRunOrder.prefix(readRunOrder.count - Self.readRunLimit)
+      readRunIDs.subtract(dropped)
+      readRunOrder.removeFirst(dropped.count)
+    }
+    if let readRunsKey { defaults.set(readRunOrder, forKey: readRunsKey) }
+  }
+}
+/// Completion of one bounded mark-all request from the Inbox.
+public enum InboxReadOutcome: Equatable { case done, partial, failed }
+final class InboxItemOperations {
+  private var busy = false
+  private var waiters: [CheckedContinuation<Void, Never>] = []
+  func enter() async {
+    if busy { await withCheckedContinuation { waiters.append($0) } } else { busy = true }
+  }
+  func leave() { if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() } }
+}
+/// Omni Advisor on one server, as the web's `useProactiveAgentSettings` and its admin controls.
+@Observable public final class AdvisorStore: CoreBackedStore {
+  /// The caller's settings; a failed refresh keeps the ones read before.
+  public private(set) var settings: CreationLoad<AdvisorSettingsRecord> = .idle
+  /// A switch change is in flight.
+  public private(set) var isSavingSwitch = false
+  /// The last switch change the server refused.
+  public private(set) var switchError: CoreError?
+  /// The prompt every user's runs follow (admins).
+  public private(set) var prompt: CreationLoad<AdvisorPromptRecord> = .idle
+  /// A prompt save is in flight.
+  public private(set) var isSavingPrompt = false
+  /// The last prompt save the server refused.
+  public private(set) var promptError: CoreError?
+  /// Run now is in flight.
+  public private(set) var isRunning = false
+  /// What the last Run now did.
+  public private(set) var runs: AdvisorRunsRecord?
+  /// Why the last Run now failed.
+  public private(set) var runError: CoreError?
+  let core: ClientCore
+  @ObservationIgnored var refreshItems: @MainActor () async -> Void = {}
+  private var settingsReads = 0
+  init(core: ClientCore) { self.core = core }
+  /// The advisor's items show in the Inbox: the settings say it runs for the caller.
+  public var isOn: Bool { settings.value?.enabled == true }
+  func reset() {
+    (settingsReads, settings, isSavingSwitch, switchError) = (settingsReads + 1, .idle, false, nil)
+    (prompt, isSavingPrompt, promptError, isRunning, runs, runError) = (
+      .idle, false, nil, false, nil, nil
+    )
+  }
+  /// Reads the caller's settings.
+  public func loadSettings() async {
+    await loadSlot(\.settings, options: [.keepExisting, .keepOnError], generation: \.settingsReads)
+    { try await $0.advisorSettings() }
+  }
+  /// Turns the advisor on or off for the caller or, for an admin, the workspace.
+  @discardableResult public func setEnabled(_ scope: AdvisorScopeRecord, _ enabled: Bool) async
+    -> Bool
+  {
+    guard
+      let saved = await performSaving(
+        busy: \.isSavingSwitch, error: \.switchError,
+        { try await $0.setAdvisorEnabled(scope: scope, enabled: enabled) })
+    else { return false }
+    (settingsReads, settings) = (settingsReads + 1, .loaded(saved))
+    await refreshItems()
+    return true
+  }
+  /// Reads the advisor's prompt (admins).
+  public func loadPrompt() async {
+    await loadSlot(\.prompt, options: .keepExisting) { try await $0.advisorPrompt() }
+  }
+  /// Saves the prompt for every user; `nil` restores the built-in one.
+  public func savePrompt(_ text: String?) async -> AdvisorPromptRecord? {
+    let saved = await performSaving(busy: \.isSavingPrompt, error: \.promptError) {
+      try await $0.saveAdvisorPrompt(prompt: text)
+    }
+    if let saved { prompt = .loaded(saved) }
+    return saved
+  }
+  /// Starts runs now for the users typed in `text` (commas or spaces; `*` is everyone).
+  public func run(_ text: String) async {
+    let users = advisorRunUsers(text: text)
+    guard !users.isEmpty else { return }
+    runs = nil
+    runs = await performSaving(busy: \.isRunning, error: \.runError) {
+      try await $0.runAdvisor(users: users)
+    }
+  }
 }

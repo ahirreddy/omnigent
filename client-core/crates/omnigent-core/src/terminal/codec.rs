@@ -4,7 +4,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value};
 
-use crate::macros::pub_enums;
+use crate::macros::{pub_enums, pub_structs};
 use crate::realtime::SocketMessage;
 
 /// Largest clipboard payload accepted, in decoded bytes.
@@ -13,13 +13,11 @@ pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 /// Largest grid dimension sent in a resize.
 pub const MAX_GRID_DIMENSION: u16 = 2_000;
 
-/// A grid size in character cells.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct GridSize {
-    /// Columns.
-    pub cols: u16,
-    /// Rows.
-    pub rows: u16,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct GridSize => "A grid size in character cells." {
+        pub cols: u16 => "Columns.",
+        pub rows: u16 => "Rows.",
+    }
 }
 
 impl GridSize {
@@ -34,13 +32,11 @@ impl GridSize {
     }
 }
 
-/// One client → server frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClientFrame {
-    /// Raw input bytes.
-    Input(Vec<u8>),
-    /// A grid resize.
-    Resize(GridSize),
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ClientFrame => "One client → server frame." {
+        Input(Vec<u8>) => "Raw input bytes.",
+        Resize(GridSize) => "A grid resize.",
+    }
 }
 
 impl ClientFrame {
@@ -58,26 +54,16 @@ impl ClientFrame {
 }
 
 pub_enums! {
-    /// Why a server text frame could not be decoded.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum FrameError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum FrameError => "Why a server text frame could not be decoded." {
         #[error("terminal control frame is not JSON: {message}")] NotJson { message: String => "The decoder's message." } => "Not JSON.",
         #[error("terminal control frame is not an object with a string type")] MissingType => "Not an object with a string `type`.",
-        #[error("{frame_type} frame is invalid: {message}")] Invalid {
-            frame_type: &'static str => "The frame type.",
-            message: String => "What is wrong.",
-        } => "A known frame with a bad payload.",
+        #[error("{frame_type} frame is invalid: {message}")] Invalid { frame_type: &'static str => "The frame type.", message: String => "What is wrong.", } => "A known frame with a bad payload.",
     }
-    /// One decoded server → client frame.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum ServerFrame {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ServerFrame => "One decoded server → client frame." {
         Output(Vec<u8>) => "Pane output bytes, not necessarily valid UTF-8 or split on character boundaries.",
         TmuxReplies { queries: Vec<String> => "Query identifiers, for example `da1` or `dsr:6`." } => "The queries tmux answers itself. A renderer that also answers them would reply twice.",
         ClipboardWrite { data: Vec<u8> => "The decoded clipboard bytes." } => "tmux copied a selection: write these bytes (UTF-8 text) to the local clipboard, subject to the user's consent and recent input on this attach.",
-        Unknown {
-            frame_type: String => "Its `type`.",
-            raw: Map<String, Value> => "The whole frame.",
-        } => "A control frame this client does not know.",
+        Unknown { frame_type: String => "Its `type`.", raw: Map<String, Value> => "The whole frame.", } => "A control frame this client does not know.",
     }
 }
 
@@ -162,9 +148,8 @@ fn decode_clipboard(raw: &Map<String, Value>) -> Result<ServerFrame, FrameError>
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn grid_client_encode_server_decode_and_rejections() {
@@ -172,7 +157,6 @@ mod tests {
         assert!(GridSize::new(0, 24).is_none() && GridSize::new(80, 0).is_none());
         assert!(GridSize::new(MAX_GRID_DIMENSION + 1, 24).is_none());
         assert!(GridSize::new(MAX_GRID_DIMENSION, MAX_GRID_DIMENSION).is_some());
-
         assert_eq!(
             ClientFrame::Input(b"ls\r".to_vec()).encode(),
             SocketMessage::Binary(b"ls\r".to_vec())
@@ -186,7 +170,6 @@ mod tests {
             serde_json::from_str::<Value>(&rsz).unwrap(),
             json!({"type": "resize", "cols": 120, "rows": 40})
         );
-
         assert_eq!(
             ServerFrame::decode(SocketMessage::Binary(vec![0x1b, b'[', b'H', 0xff])),
             Ok(ServerFrame::Output(vec![0x1b, b'[', b'H', 0xff]))
@@ -206,7 +189,6 @@ mod tests {
         assert!(
             matches!(dec(&json!({"type": "future-thing", "x": 1})).unwrap(), ServerFrame::Unknown { ref frame_type, .. } if frame_type == "future-thing")
         );
-
         let oversized = "A".repeat(MAX_CLIPBOARD_BYTES.div_ceil(3) * 4 + 4);
         for v in [
             json!({"type": "tmux-replies"}),

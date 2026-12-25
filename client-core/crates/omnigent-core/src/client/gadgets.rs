@@ -5,6 +5,7 @@ use serde::Deserialize;
 use super::requests::validate_identifier;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 
 /// Which of the viewer's gadget directories to read.
 #[derive(Debug, Clone, Copy)]
@@ -19,29 +20,17 @@ pub enum GadgetDirectory<'a> {
     Session(&'a str),
 }
 
-/// A gadget this viewer may open.
-#[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct GadgetEntry {
-    /// The ID used to open its server-hosted page.
-    pub id: String,
-    /// Its displayed name.
-    pub name: String,
-    /// The viewer can update its data; the pin list omits this permission.
-    pub write_data: Option<bool>,
-    /// Describes who shared this gadget with the viewer.
-    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
-    pub shared_subtitle: Option<String>,
-}
-
-/// One cursor page of the directory.
-#[derive(Debug)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct GadgetDirectoryPage {
-    /// Readable entries, in server order.
-    pub entries: Vec<GadgetEntry>,
-    /// Continue after this page.
-    pub next_cursor: Option<String>,
+pub_structs! {
+    #[derive(Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct GadgetEntry => "A gadget this viewer may open." {
+        pub id: String => "The ID used to open its server-hosted page.",
+        pub name: String => "Its displayed name.",
+        pub write_data: Option<bool> => "The viewer can update its data; the pin list omits this permission.",
+        #[cfg_attr(feature = "uniffi", uniffi(default = None))] pub shared_subtitle: Option<String> => "Describes who shared this gadget with the viewer.",
+    }
+    #[derive(Debug)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct GadgetDirectoryPage => "One cursor page of the directory." {
+        pub entries: Vec<GadgetEntry> => "Readable entries, in server order.",
+        pub next_cursor: Option<String> => "Continue after this page.",
+    }
 }
 
 #[derive(Deserialize)]
@@ -79,7 +68,6 @@ struct Permissions {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Reads a page as the connected viewer.
-    ///
     /// # Errors
     /// Refuses invalid session IDs, malformed rows, and unsuccessful server responses.
     pub async fn gadget_directory(

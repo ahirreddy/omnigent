@@ -30,13 +30,11 @@ pub const DEFAULT_FILESYSTEM_EXTENSIONS: &[&str] = &[
     ".zip", ".docx", ".xlsx", ".pptx", ".db", ".sqlite", ".sqlite3", ".mp4", ".mov", ".webm",
 ];
 
-/// Which uploads the server delivers to the agent as files (`/v1/info.filesystem_attachments`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FilesystemAttachments {
-    /// Lowercase extensions with their dot, such as `.zip`, always delivered as files.
-    pub extensions: Vec<String>,
-    /// Every other file that cannot be inlined is delivered as a file too.
-    pub all_types: bool,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct FilesystemAttachments => "Which uploads the server delivers to the agent as files (`/v1/info.filesystem_attachments`)." {
+        pub extensions: Vec<String> => "Lowercase extensions with their dot, such as `.zip`, always delivered as files.",
+        pub all_types: bool => "Every other file that cannot be inlined is delivered as a file too.",
+    }
 }
 
 impl Default for FilesystemAttachments {
@@ -406,16 +404,12 @@ impl UploadFile {
 }
 
 pub_structs! {
-    /// What the host learned from `stat`-ing a file before reading it.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct FileProbe {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct FileProbe => "What the host learned from `stat`-ing a file before reading it." {
         pub is_regular_file: bool => "The path is a regular file.",
         pub is_symlink: bool => "The path is a symbolic link.",
         pub size: Option<u64> => "Reported size, if the file provider knows one. It may be stale, so reads are bounded too.",
     }
-    /// Reads a local file into an [`UploadFile`] without buffering more than its cap plus one byte.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct UploadFileReader {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct UploadFileReader => "Reads a local file into an [`UploadFile`] without buffering more than its cap plus one byte." {
         filename: String,
         media_type: String,
         limit: usize,
@@ -488,10 +482,9 @@ pub fn is_identifier(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
     use crate::attachments::tests::fixture_json;
+    use serde_json::json;
 
     #[test]
     fn fixture_caps_and_filename_validation() {
@@ -556,7 +549,6 @@ mod tests {
         );
         let empty = json!({"filesystem_attachments": {"extensions": [], "all_types": false}});
         assert!(under("a.zip", None, &FilesystemAttachments::from_info(&empty)).is_err());
-
         for (n, m, e) in [
             ("a.ts", Some("video/mp2t"), "text/plain"),
             ("Dockerfile", None, "text/plain"),
@@ -572,7 +564,6 @@ mod tests {
         assert!(
             is_identifier("file_123-abc") && !is_identifier("../file") && !is_identifier("fïle")
         );
-
         let probe = |reg, link, size| FileProbe {
             is_regular_file: reg,
             is_symlink: link,

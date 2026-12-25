@@ -134,19 +134,16 @@ eq_structs! {
 }
 
 wire_structs! {
-    /// Cumulative usage for one model (`ModelUsage`).
-    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-    pub struct ModelUsage {
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)] pub struct ModelUsage => "Cumulative usage for one model (`ModelUsage`)." {
         opt input_tokens: u64 => "Input tokens.",
         opt output_tokens: u64 => "Output tokens.",
         opt total_tokens: u64 => "Total tokens.",
         opt cache_read_input_tokens: u64 => "Cache-read input tokens.",
         opt cache_creation_input_tokens: u64 => "Cache-creation input tokens.",
         opt total_cost_usd: f64 => "Cost in USD.",
+
     }
-    /// A linked pull request (`SessionPullRequestSummary`).
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct PullRequestSummary {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct PullRequestSummary => "A linked pull request (`SessionPullRequestSummary`)." {
         req url: String => "PR URL.",
         req provider: String => "Provider id, for example `github`.",
         req repository: String => "Repository.",
@@ -156,6 +153,7 @@ wire_structs! {
         def is_draft: bool => "Draft PR.",
         opt provider_display: BTreeMap<String, String> => "Provider display labels.",
         opt state_checked_at: f64 => "When the state was last checked (Unix seconds).",
+
     }
 }
 
@@ -168,11 +166,7 @@ impl SandboxStatus {
 }
 
 pub_enums! {
-    /// How far a failed startup submission got before the server stopped waiting for it.
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    #[serde(rename_all = "snake_case")]
-    pub enum StartupDelivery {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[serde(rename_all = "snake_case")] pub enum StartupDelivery => "How far a failed startup submission got before the server stopped waiting for it." {
         NotDelivered => "The server knows that the input did not reach the harness.",
         #[default] #[serde(other)] Unconfirmed => "Delivery was attempted without a receipt, or an older server did not distinguish the cause.",
     }
@@ -212,10 +206,7 @@ impl SessionPermissions {
 }
 
 pub_structs! {
-    /// The session family a row belongs to (`SessionFamily`): independent root sessions grouped under one representative.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct SessionFamily {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionFamily => "The session family a row belongs to (`SessionFamily`): independent root sessions grouped under one representative." {
         pub id: String => "The family id: the original source session's id.",
         #[serde(default, skip_serializing_if = "Option::is_none")] pub representative_id: Option<String> => "The representative: the oldest active owned member, else the oldest retained one.",
         #[serde(default, skip_serializing_if = "Option::is_none")] pub representative_title: Option<String> => "The representative's title.",
@@ -245,9 +236,7 @@ pub type SessionList = Page<SessionListItem>;
 pub type ItemPage = Page<ConversationItem>;
 
 wire_structs! {
-    /// One row of `GET /v1/sessions` or of a `/v1/sessions/updates` frame (`SessionListItem`).
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct SessionListItem {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct SessionListItem => "One row of `GET /v1/sessions` or of a `/v1/sessions/updates` frame (`SessionListItem`)." {
         opt native_goal: crate::goal::SessionGoalObservation => "Latest observation from the session's native harness.",
         req id: String => "Session id.",
         tri agent_id: String => "Bound agent id.",
@@ -285,10 +274,9 @@ wire_structs! {
         tri pull_request: PullRequestSummary => "Linked pull request.",
         tri pull_requests_synced: bool => "PR state synced.",
         tri family: SessionFamily => "Its session family.",
+
     }
-    /// `GET /v1/sessions/{id}` (`SessionResponse`): the snapshot used for hydration and reconnect.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct SessionSnapshot {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct SessionSnapshot => "`GET /v1/sessions/{id}` (`SessionResponse`): the snapshot used for hydration and reconnect." {
         opt native_goal: crate::goal::SessionGoalObservation => "Latest observation from the session's native harness.",
         req id: String => "Session id.",
         tri agent_id: String => "Bound agent id.",
@@ -350,6 +338,7 @@ wire_structs! {
         tri project_id: String => "Project.",
         tri side_chat_allowed: bool => "The caller may start side chats here.",
         tri family: SessionFamily => "Its session family.",
+
     }
 }
 

@@ -21,7 +21,6 @@ const MAX_BUNDLE_BYTES: usize = 10 * 1024 * 1024;
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Every agent in a list: the server's (`mine` false) or the caller's own (`mine` true).
-    ///
     /// # Errors
     /// The read errors, [`SessionError::MalformedResponse`] and [`SessionError::InvalidPagination`].
     pub async fn managed_agents(&self, mine: bool) -> Result<Vec<ManagedAgent>, SessionError> {
@@ -46,7 +45,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Installs (or replaces, by name) the caller's agent from a `.tar.gz` bundle, sent as the multipart `bundle` part with `boundary` (random in production).
-    ///
     /// # Errors
     /// [`SessionError::InvalidInput`] before any request (an empty or oversized bundle, or one holding the boundary), and the write errors; the server's reason for a bundle it refuses is in `Rejected`.
     pub async fn install_agent_bundle(
@@ -70,7 +68,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The caller's agent `agent_id`'s configuration and its revision.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, the read errors (`HttpStatus` 404 for an agent that is not the caller's, 409 for a bundle that cannot be edited) and [`SessionError::MalformedResponse`].
     pub async fn agent_config(&self, agent_id: &str) -> Result<AgentConfig, SessionError> {
@@ -83,7 +80,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Changes `agent_id`'s configuration with a `PATCH` body from [`crate::custom_agents::config_patch`], checked against `etag` when given (a changed agent is `Rejected` 412).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, and the write errors.
     pub async fn update_agent_config(
@@ -109,7 +105,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Removes the caller's agent `agent_id`.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, and the write errors.
     pub async fn remove_agent(
@@ -203,7 +198,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates a session running the unsaved custom agent `draft` (its bundle uploaded with the session, as the web's Create custom agent does; `agent_install` is not needed), then starts it on `selection`'s host in its workspace and worktree.
-    ///
     /// # Errors
     /// [`SessionError::InvalidInput`] for a draft that cannot be saved; [`CreationError::Unavailable`] for a host that is offline or a sandbox, or a workspace or branch it would refuse; the creation errors of [`Self::create_session`].
     pub async fn create_session_with_agent(

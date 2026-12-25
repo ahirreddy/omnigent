@@ -2,7 +2,6 @@
 
 use super::super::SessionError as E;
 use super::super::test_support::{RouteTransport, connected, path_of, query_value, run};
-
 fn source(t: &RouteTransport, repos: &str) {
     let body = format!(
         r#"{{"id":"conv_src","status":"idle","created_at":1,"permission_level":4,"labels":{{"omnigent.sandbox.repo":"{repos}"}},"sandbox_profile":{{"id":"p1","name":"GPU","provider":"modal","revision":"r1"}}}}"#
@@ -61,7 +60,6 @@ fn fork_sandbox_defaults_branches_fallback_and_skip() {
     assert!(d.profile.unwrap().revision == "r1" && d.branch_check_error.is_none());
     let fb = run(c.fork_sandbox_defaults("conv_src")).unwrap();
     assert!(fb.repos.repos[0].branch == "main" && fb.branch_check_error.is_some());
-
     let lim = connected(RouteTransport::local());
     let two = "https://github.com/o/a https://github.com/o/b";
     source(lim.transport(), two);

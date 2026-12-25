@@ -1,16 +1,13 @@
 //! Codex decision parsing and wire answer parity tests (`fixtures/decisions/Codex--*.json`).
 
-use std::collections::BTreeMap;
-
-use serde_json::Value;
-
 use super::tests::{chk, no_opt, ok_form, ok_post, req, vals, values};
 use super::*;
 use crate::client::test_support::fixture_json;
 use DecisionKind as Kind;
 use DecisionResponse as Resp;
 use FieldKind as FK;
-
+use serde_json::Value;
+use std::collections::BTreeMap;
 fn codex(name: &str) -> (Decision, Value) {
     let f = fixture_json(&format!("decisions/Codex--{name}.json"));
     let mut e = f["elicitation"].clone();
@@ -58,7 +55,6 @@ fn request_user_input_and_mcp_forms() {
     );
     let (rep, _) = codex_form("ToolRequestUserInput--DefaultModeRepeatedOption");
     assert!(rep.agent_keeps_working && rep.form().unwrap().fields[0].options.len() == 2);
-
     let (item, ans) = codex_form("McpServerElicitationRequest--FormEveryField");
     let form = item.form().unwrap();
     assert_eq!(item.unsupported_reason(), None);

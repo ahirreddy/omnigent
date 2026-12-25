@@ -13,10 +13,9 @@ import Testing
   import UIKit
 #endif
 
-@MainActor @Suite("Tab persistence")
+@Suite("Tab persistence")
 struct TabPersistenceTests {
   private let server = "https://omnigent.example/"
-  private func web() -> AppTabContent { .browser(browserID: UUID()) }
   private func groupState(_ store: TabStore) -> TabGroupState {
     TabGroupState(snapshot: store.snapshot, changedAt: store.changedAt)
   }
@@ -43,9 +42,9 @@ struct TabPersistenceTests {
   ) -> TabWindowSnapshot? {
     pers.savedTabs(session: sid, server: server, for: win, viewerID: viewer)
   }
-  private func claim(
-    _ pers: TabPersistence, _ win: UUID = UUID(), viewer: String? = nil
-  ) -> SidebarDestination? { pers.claim(window: win, server: server, viewerID: viewer) }
+  private func claim(_ pers: TabPersistence, _ win: UUID = UUID(), viewer: String? = nil)
+    -> SidebarDestination?
+  { pers.claim(window: win, server: server, viewerID: viewer) }
   private func rec(_ pers: TabPersistence, _ map: [String: Bool], viewer: String) -> Bool {
     pers.reconcileUnavailable(map, server: server, viewerID: viewer)
   }
@@ -61,49 +60,42 @@ struct TabPersistenceTests {
 
   @Test func roundTripDefaultsWindowCloseAndRestoration() async throws {
     try withTempDir("omnigent-tabs") { dir in
-      let win = UUID()
-      let first = TabPersistence(directory: dir, debounce: .milliseconds(1))
+      let (win, first, groups) = (
+        UUID(), TabPersistence(directory: dir, debounce: .milliseconds(1)), SessionTabGroups()
+      )
       #expect(claim(first, win) == nil)
-      let groups = SessionTabGroups()
       bind(groups, win: win, to: first)
-      groups.show(.session("plain"))
-      groups.show(.session("s1"))
-      let store = try #require(groups.current)
-      let chat = try #require(store.selected)
-      store.open(.terminal(sessionID: "s1", terminalID: "t1"), title: "zsh")
-      let page = store.open(web(), browserState: Data("page".utf8))
-      store.setPinned(chat.id, true)
-      let gone = store.open(.sideChat(sessionID: "s1", rowID: "r1"), title: "Why?")
-      store.close(gone.id)
-      store.select(page.id)
+      let store = try #require(groups.visit(.session("plain")).visit(.session("s1")).current)
+      let cid = try #require(store.selected).id
+      store.open(term("s1", "t1"), title: "zsh")
+      let page = store.open(web(), browserState: Data("page".utf8)).id
+      let gone = store.pin(cid).open(side("s1", "r1"), title: "Why?").id
+      _ = store.drop(gone).pick(page)
       groups.show(.inbox)
-      first.flush()
-      #expect(first.issue == nil)
-      let second = TabPersistence(directory: dir)
-      let relaunched = UUID()
-      #expect(claim(second, relaunched) == .inbox && claim(second) == nil)
-      #expect(saved(second, "plain") == nil)
-      let restored = SessionTabGroups()
+      let (second, relaunched, restored) = (
+        TabPersistence(directory: dir), UUID(), SessionTabGroups()
+      )
+      chk(
+        run(first) { $0.flush() }.issue == nil, claim(second, relaunched) == .inbox,
+        claim(second) == nil, saved(second, "plain") == nil)
       bind(restored, win: relaunched, to: second)
-      restored.show(.session("s1"))
-      let grp = try #require(restored.current)
-      #expect(grp.tabs.map(\.content) == store.tabs.map(\.content))
-      #expect(grp.tabs.first?.isPinned == true && grp.selectedID == page.id)
-      #expect(grp.closed.map(\.id) == [gone.id] && grp.materialized == [page.id])
-      groups.removeSessions(["s1"])
-      first.flush()
-      #expect(saved(TabPersistence(directory: dir), "s1") == nil)
-      let kept = UUID()
-      groups.show(.session("busy"))
-      let busy = try #require(groups.current)
-      let busyShell = busy.open(.terminal(sessionID: "busy", terminalID: "t"))
+      let grp = try #require(restored.visit(.session("s1")).current)
+      chk(
+        grp.tabs.map(\.content) == store.tabs.map(\.content), grp.tabs.first?.isPinned == true,
+        grp.selectedID == page, grp.closed.map(\.id) == [gone], grp.materialized == [page],
+        saved(
+          run(TabPersistence(directory: dir)) { _ in
+            groups.removeSessions(["s1"])
+            first.flush()
+          }, "s1") == nil)
+      let (kept, busy) = (UUID(), try #require(groups.visit(.session("busy")).current))
+      let busyShell = busy.open(term("busy", "t")).id
       first.register(window: kept, server: server) { TabWindowState(page: .canvas) }
       first.flush()
       first.windowClosed(win)
       let after = TabPersistence(directory: dir)
-      #expect(claim(after, win) == .canvas && claim(after) == nil)
-      #expect(saved(after, "busy")?.tabs.count == 2)
-      busy.closeShell(busyShell.id)
+      chk(claim(after, win) == .canvas, claim(after) == nil, saved(after, "busy")?.tabs.count == 2)
+      _ = busy.closeShell(busyShell)
       busy.select(busy.tabs[0].id)
       bind(groups, win: kept, to: first)
       first.flush()
@@ -111,28 +103,26 @@ struct TabPersistenceTests {
     }
     let conn = try await signedInStore(threeSessionServer(), listLoaded: true)
     let session = ServerSession(connection: conn, opener: ExternalURLOpener { _ in true })
-    let owner = WindowTabRestoration()
-    let ctx = TabWindowContext()
+    let (owner, ctx) = (WindowTabRestoration(), TabWindowContext())
     let nav = owner.navigation
     nav.selection = .inbox
     for _ in 0..<2 {
       owner.start(session: session, context: ctx)
-      await eventually("initial") { session.tabs.page == .inbox }
+      await wait { session.tabs.page == .inbox }
     }
     let grp = session.tabs.group("conv_a")
-    let bgTab = grp.open(web(), select: false)
-    grp.noteBusy([bgTab.id])
+    let bgTab = grp.open(web(), select: false).id
+    grp.noteBusy([bgTab])
     session.tabs.show(.session("conv_a"))
-    await eventually("open") { session.openSessionIDs.contains("conv_a") }
-    await eventually("unread") { grp.unread.contains(bgTab.id) }
+    await wait { session.openSessionIDs.contains("conv_a") && grp.unread.contains(bgTab) }
     #expect(nav.selection == .session("conv_a"))
     nav.selection = .newSession
     session.tabs.show(.inbox)
-    await eventually("wins") { nav.selection == .newSession && session.tabs.page == .newSession }
-    session.tabs.goBack()
-    await eventually("back inbox") { nav.selection == .inbox }
-    session.tabs.goBack()
-    await eventually("back conv") { nav.selection == .session("conv_a") }
+    await wait { nav.selection == .newSession && session.tabs.page == .newSession }
+    for expected in [SidebarDestination.inbox, .session("conv_a")] {
+      session.tabs.goBack()
+      await wait { nav.selection == expected }
+    }
     owner.stop()
     nav.selection = nil
     conn.apply(.sessionListChanged(change: .remove(ids: ["conv_a"])))
@@ -147,22 +137,23 @@ struct TabPersistenceTests {
       let second = SessionTabGroups()
       bind(second, win: UUID(), to: scoped, viewer: "reader")
       let firstGrp = first.group("shared")
-      let page = firstGrp.open(web())
+      let page = firstGrp.open(web()).id
       let (other, peer) = (second.group("shared"), alsoFirst.group("shared"))
-      let shell = firstGrp.open(.terminal(sessionID: "shared", terminalID: "term"))
-      #expect(other.tab(page.id) == nil && peer.tab(page.id) != nil)
-      #expect(other.tab(shell.id) == nil && peer.tab(shell.id) != nil)
+      let shell = firstGrp.open(term("shared", "term")).id
       second.removeSessions(["shared"])
       scoped.flush()
       let check = TabPersistence(directory: acctDir)
-      #expect(saved(check, "shared", viewer: "reader") == nil)
-      #expect(saved(check, "shared", viewer: "Reader")?.tabs.last?.id == shell.id)
+      chk(
+        other.tab(page) == nil, peer.tab(page) != nil, other.tab(shell) == nil,
+        peer.tab(shell) != nil, saved(check, "shared", viewer: "reader") == nil,
+        saved(check, "shared", viewer: "Reader")?.tabs.last?.id == shell)
       let vid = "viewer"
       for peerCloses in [false, true] {
         let dir = root.appending(path: "unavail-\(peerCloses)")
         let (writer, groups, peerGroups, win, peerWin) = pair(dir, viewer: vid)
-        let retPage = groups.group("returning").open(web())
-        let peerGrp = peerGroups.group("returning")
+        let (retPage, peerGrp) = (
+          groups.group("returning").open(web()).id, peerGroups.group("returning")
+        )
         for id in ["absent", "archived", "deleted"] { groups.group(id).open(web()) }
         groups.suspendSessions(["returning", "absent", "archived", "deleted"])
         groups.suspendSessions(["returning"])
@@ -171,8 +162,7 @@ struct TabPersistenceTests {
         let bgd = TabPersistence(directory: dir)
         _ = rec(bgd, ["returning": false], viewer: vid)
         let bgTabs = saved(bgd, "returning", win: peerWin, viewer: vid)
-        #expect(bgTabs?.tabs.suffix(2).map(\.id) == [retPage.id, added.id])
-        peerGrp.close(retPage.id)
+        peerGrp.close(retPage)
         if peerCloses {
           writer.unregister(window: peerWin, server: server, keepRecord: false, viewerID: vid)
         } else {
@@ -182,41 +172,38 @@ struct TabPersistenceTests {
         writer.flush()
         let next = TabPersistence(directory: dir)
         let rest: (String) -> TabWindowSnapshot? = { saved(next, $0, win: win, viewer: vid) }
-        #expect(!rec(next, ["returning": false], viewer: "other") && rest("returning") == nil)
-        let recOK = rec(
-          next, ["returning": false, "archived": true, "deleted": false], viewer: vid)
+        chk(
+          bgTabs?.tabs.suffix(2).map(\.id) == [retPage, added.id],
+          !rec(next, ["returning": false], viewer: "other"), rest("returning") == nil,
+          rec(next, ["returning": false, "archived": true, "deleted": false], viewer: vid))
         let layout = try #require(rest("returning"))
-        #expect(recOK && layout.tabs.map(\.id) == peerGrp.tabs.map(\.id))
-        #expect(layout.closed.map(\.id) == [retPage.id] && rest("absent") == nil)
-        #expect(layout.tabs.last?.browserState == added.browserState)
-        #expect(!rec(next, ["archived": false], viewer: vid))
-        #expect(rest("archived") == nil && rest("deleted") == nil)
+        chk(
+          layout.tabs.map(\.id) == peerGrp.tabs.map(\.id), layout.closed.map(\.id) == [retPage],
+          rest("absent") == nil, layout.tabs.last?.browserState == added.browserState,
+          !rec(next, ["archived": false], viewer: vid), rest("archived") == nil,
+          rest("deleted") == nil)
       }
       let rebDir = root.appending(path: "rebind")
       let (writer, left, right, win, peerWin) = pair(rebDir, viewer: vid)
-      let orig = left.group("s").open(web())
-      let peerGrp = right.group("s")
+      let (orig, peerGrp) = (left.group("s").open(web()).id, right.group("s"))
       let stale = peerGrp.snapshot
       left.suspendSessions(["s"])
-      peerGrp.replace(orig.id, with: .newTab)
-      peerGrp.close(orig.id)
-      #expect(SessionTabGroups.isDefault(peerGrp.snapshot))
+      peerGrp.replace(orig, with: .newTab)
+      #expect(SessionTabGroups.isDefault(peerGrp.drop(orig).snapshot))
       writer.unregister(window: peerWin, server: server, keepRecord: true, viewerID: vid)
       let rebound = SessionTabGroups()
       bind(rebound, win: peerWin, to: writer, viewer: vid)
       rebound.group("s").restore(stale)
       writer.flush()
       let after = TabPersistence(directory: rebDir)
-      #expect(rec(after, ["s": false], viewer: vid))
-      #expect(saved(after, "s", win: win, viewer: vid) == nil)
+      chk(rec(after, ["s": false], viewer: vid), saved(after, "s", win: win, viewer: vid) == nil)
     }
   }
 
   @Test func autosaveFlushAndFailedSaveRetry() async throws {
     try await withTempDir("omnigent-auto") { root in
-      let autoDir = root.appending(path: "auto")
+      let (autoDir, resume) = (root.appending(path: "auto"), DispatchSemaphore(value: 0))
       let (started, signal) = AsyncStream<Bool>.makeStream()
-      let resume = DispatchSemaphore(value: 0)
       let store = TabPersistence(directory: autoDir, debounce: .milliseconds(1)) { file, url in
         if file.windows.first?.page == .inbox {
           signal.yield(Thread.isMainThread)
@@ -226,9 +213,7 @@ struct TabPersistenceTests {
         }
         try file.write(to: url)
       }
-      let win = UUID()
-      let tabs = SessionTabGroups()
-      tabs.show(.inbox)
+      let (win, tabs) = (UUID(), SessionTabGroups().visit(.inbox))
       store.register(window: win, server: server) { TabWindowState(page: tabs.page) }
       var starts = started.makeAsyncIterator()
       #expect(await starts.next() == false)
@@ -236,36 +221,35 @@ struct TabPersistenceTests {
       store.scheduleSave(server: server)
       resume.signal()
       store.flush()
-      #expect(store.issue == nil && claim(TabPersistence(directory: autoDir), win) == .usage)
+      chk(store.issue == nil, claim(TabPersistence(directory: autoDir), win) == .usage)
       for debounced in [false, true] {
         let dir = root.appending(path: "fail-\(debounced)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data().write(to: dir)
-        let failWin = UUID()
+        let (failWin, grp) = (UUID(), SessionTabGroups())
         let pers = TabPersistence(directory: dir, debounce: .milliseconds(1))
-        let grp = SessionTabGroups()
         pers.register(window: failWin, server: server, viewerID: "owner") {
           TabWindowState(page: grp.page, groups: grp.groups.mapValues(groupState))
         }
         if debounced {
-          await eventually("fail", timeout: .seconds(10)) { pers.issue != nil }
+          await wait("fail", timeout: .seconds(10)) { pers.issue != nil }
         } else {
           pers.flush()
         }
         #expect(pers.issue?.description.hasPrefix("Tabs could not be saved") == true)
         try FileManager.default.removeItem(at: dir)
-        let tab = grp.group("s").open(web())
+        let tab = grp.group("s").open(web()).id
         pers.register(window: failWin, server: server, viewerID: "peer") {
           TabWindowState(page: .inbox)
         }
-        pers.flush()
-        #expect(pers.issue == nil)
+        #expect(run(pers) { $0.flush() }.issue == nil)
         grp.group("s").open(.newTab)
         pers.flush()
         let check = TabPersistence(directory: dir)
-        #expect(saved(check, "s", win: failWin, viewer: "owner")?.selectedID == tab.id)
-        #expect(saved(check, "s", win: failWin, viewer: "peer") == nil)
-        #expect(claim(check, failWin, viewer: "peer") == .inbox)
+        chk(
+          saved(check, "s", win: failWin, viewer: "owner")?.selectedID == tab,
+          saved(check, "s", win: failWin, viewer: "peer") == nil,
+          claim(check, failWin, viewer: "peer") == .inbox)
       }
     }
   }
@@ -279,10 +263,9 @@ struct TabPersistenceTests {
         #"{"version":1,"server":"\#(server)","windows":[{"window":"\#(UUID().uuidString)","launch":"\#(UUID().uuidString)","savedAt":"2026-11-01T10:00:00Z","selectedID":"t","closed":[],"tabs":[{"id":"a","isPinned":false,"content":{"hologram":{"sessionID":"x"}}},{"id":"b","isPinned":false,"content":{"chat":{"sessionID":"s"}}},{"id":"t","isPinned":false,"content":{"terminal":{"sessionID":"s","terminalID":"zsh"}}},{"id":"c","isPinned":false,"content":{"chat":{"sessionID":"u"}}}]}]}"#
       try Data(rawV1.utf8).write(to: file)
       let reader = TabPersistence(directory: dir)
-      #expect(claim(reader) == .session("s") && reader.issue != nil)
+      chk(claim(reader) == .session("s"), reader.issue != nil, saved(reader, "u") == nil)
       let loaded = try #require(saved(reader, "s"))
-      #expect(loaded.tabs.map(\.id) == ["b", "t"] && loaded.selectedID == "t")
-      #expect(saved(reader, "u") == nil)
+      chk(loaded.tabs.map(\.id) == ["b", "t"], loaded.selectedID == "t")
       func writeSplit(_ splitJSON: String) throws {
         let rec =
           #"{"window":"\#(UUID().uuidString)","launch":"\#(UUID().uuidString)","savedAt":"2026-11-01T10:00:00Z","selectedID":"a","closed":[],"split":\#(splitJSON),"tabs":[{"id":"a","isPinned":false,"content":{"chat":{"sessionID":"s"}}},{"id":"b","isPinned":false,"content":{"terminal":{"sessionID":"s","terminalID":"t"}}}]}"#
@@ -290,143 +273,127 @@ struct TabPersistenceTests {
       }
       try writeSplit(#"{"version":9,"trailingIDs":["b"],"focused":"leading","fraction":0.5}"#)
       let newer = TabPersistence(directory: dir)
-      #expect(claim(newer) == .session("s"))
-      #expect(newer.issue?.description.contains("newer version") == true)
+      chk(claim(newer) == .session("s"), newer.issue?.description.contains("newer version") == true)
       let newerSaved = try #require(saved(newer, "s"))
       try writeSplit(#"{"version":1,"trailingIDs":"b"}"#)
       let broken = try #require(saved(TabPersistence(directory: dir), "s"))
-      #expect(newerSaved.tabs.map(\.id) == ["a", "b"] && newerSaved.split == nil)
-      #expect(broken.tabs.count == 2 && broken.split == nil)
       let futBytes = Data(
         #"{"version":\#(TabPersistence.version + 1),"server":"\#(server)","windows":[]}"#.utf8)
       try futBytes.write(to: file)
       let future = TabPersistence(directory: dir, debounce: .milliseconds(1))
-      #expect(claim(future) == nil && future.issue?.description.contains("newer version") == true)
+      chk(
+        newerSaved.tabs.map(\.id) == ["a", "b"], newerSaved.split == nil, broken.tabs.count == 2,
+        broken.split == nil, claim(future) == nil,
+        future.issue?.description.contains("newer version") == true)
       future.flush()
-      let keptBytes = try Data(contentsOf: file)
-      #expect(keptBytes == futBytes)
+      #expect(try Data(contentsOf: file) == futBytes)
       let win = UUID()
       let capped = TabPersistence(
         directory: root.appending(path: "cap"), debounce: .milliseconds(1))
       let snap = TabWindowSnapshot(tabs: [AppTab(content: .inbox)], selectedID: nil)
       let base = Date(timeIntervalSince1970: 1_000)
       let states = Dictionary(
-        uniqueKeysWithValues: (0...TabPersistence.sessionLimit).map { idx in
-          (
-            "s\(idx)",
-            TabGroupState(snapshot: snap, changedAt: base.addingTimeInterval(Double(idx)))
-          )
+        uniqueKeysWithValues: (0...TabPersistence.sessionLimit).map {
+          ("s\($0)", TabGroupState(snapshot: snap, changedAt: base.addingTimeInterval(Double($0))))
         })
       capped.register(window: win, server: server) { TabWindowState(page: nil, groups: states) }
       capped.flush()
-      #expect(saved(capped, "s0", win: win) == nil && saved(capped, "s1", win: win) != nil)
+      chk(saved(capped, "s0", win: win) == nil, saved(capped, "s1", win: win) != nil)
     }
     func tab(_ id: String, _ content: AppTabContent) -> AppTab { AppTab(id: id, content: content) }
     let grp = TabMigration.group(
       TabWindowSnapshot(
         tabs: [
-          tab("early", web()), tab("a", .chat(sessionID: "a")),
-          tab("a-shell", .terminal(sessionID: "a", terminalID: "t")), tab("a-page", web()),
-          tab("blank", .newTab), tab("inbox", .inbox), tab("b", .chat(sessionID: "b")),
-          tab("b-side", .sideChat(sessionID: "b", rowID: "r")),
-        ], selectedID: "b-side",
-        closed: [tab("gone", .terminal(sessionID: "a", terminalID: "x")), tab("gone-page", web())]))
-    #expect(grp.page == .chat(sessionID: "b") && grp.groups["b"]?.selectedID == "b-side")
-    #expect(grp.groups["a"]?.tabs.map(\.id) == ["early", "a", "a-shell", "a-page"])
-    #expect(grp.groups["b"]?.tabs.map(\.id) == ["b", "b-side"])
-    #expect(grp.groups["a"]?.selectedID == nil && grp.groups["a"]?.closed.map(\.id) == ["gone"])
-    #expect(grp.groups["b"]?.closed.map(\.id) == ["gone-page"])
+          tab("early", web()), tab("a", chat("a")), tab("a-shell", term("a", "t")),
+          tab("a-page", web()), tab("blank", .newTab), tab("inbox", .inbox),
+          tab("b", chat("b")), tab("b-side", side("b", "r")),
+        ], selectedID: "b-side", closed: [tab("gone", term("a", "x")), tab("gone-page", web())]))
     let splitSnap = TabSplitSnapshot(
       trailingIDs: ["a-shell", "b"], focused: .trailing, otherSelectedID: "a", fraction: 0.4)
     let mig = TabMigration.group(
       TabWindowSnapshot(
         tabs: [
-          tab("a", .chat(sessionID: "a")),
-          tab("a-shell", .terminal(sessionID: "a", terminalID: "t")),
-          tab("b", .chat(sessionID: "b")), tab("canvas", .canvas),
+          tab("a", chat("a")), tab("a-shell", term("a", "t")), tab("b", chat("b")),
+          tab("canvas", .canvas),
         ], selectedID: "canvas", split: splitSnap))
-    #expect(mig.page == .canvas && mig.groups["a"]?.split?.trailingIDs == ["a-shell"])
-    #expect(mig.groups["a"]?.split?.fraction == 0.4 && mig.groups["b"]?.split == nil)
+    chk(
+      grp.page == chat("b"), grp.groups["b"]?.selectedID == "b-side",
+      grp.groups["a"]?.tabs.map(\.id) == ["early", "a", "a-shell", "a-page"],
+      grp.groups["b"]?.tabs.map(\.id) == ["b", "b-side"], grp.groups["a"]?.selectedID == nil,
+      grp.groups["a"]?.closed.map(\.id) == ["gone"],
+      grp.groups["b"]?.closed.map(\.id) == ["gone-page"], mig.page == .canvas,
+      mig.groups["a"]?.split?.trailingIDs == ["a-shell"], mig.groups["a"]?.split?.fraction == 0.4,
+      mig.groups["b"]?.split == nil)
   }
 
   @Test func liveMembershipSharedOpenAndLocalResources() throws {
     try withTempDir("omnigent-live") { root in
       let liveDir = root.appending(path: "live")
       let (pers, first, second, leftWin, rightWin) = pair(liveDir)
-      first.show(.session("s"))
-      let left = try #require(first.current)
-      let shell = left.open(.terminal(sessionID: "s", terminalID: "term"))
-      second.show(.session("s"))
-      let right = try #require(second.current)
-      #expect(right.tabs.map(\.content) == left.tabs.map(\.content) && right.selectedID == shell.id)
-      let chat = try #require(right.tabs.first).id
-      right.select(chat)
-      let extraShell = left.open(.terminal(sessionID: "s", terminalID: "t2"))
-      #expect(right.selectedID == chat && !right.materialized.contains(extraShell.id))
-      let side = right.open(.sideChat(sessionID: "s", rowID: "side"))
-      let extra = left.open(.newTab, placement: .end, select: false)
-      right.move(extra.id, to: 1)
-      #expect(left.tabs.map(\.id) == right.tabs.map(\.id) && left.tabs[1].id == extra.id)
-      right.close(extra.id)
-      #expect(left.tab(extra.id) == nil && left.selectedID == extraShell.id)
-      left.setPinned(side.id, true)
-      #expect(right.tabs.first?.id == side.id && right.tabs.first?.isPinned == true)
-      right.show(chat, in: .trailing)
-      right.setSplitFraction(0.67)
-      left.select(shell.id)
+      let left = try #require(first.visit(.session("s")).current)
+      let shell = left.open(term("s", "term")).id
+      let right = try #require(second.visit(.session("s")).current)
+      chk(right.tabs.map(\.content) == left.tabs.map(\.content), right.selectedID == shell)
+      let cid = try #require(right.tabs.first).id
+      let extraShell = run(left) { _ in right.select(cid) }.open(term("s", "t2")).id
+      chk(right.selectedID == cid, !right.materialized.contains(extraShell))
+      let sideID = right.open(side("s", "side")).id
+      let extra = left.open(.newTab, placement: .end, select: false).id
+      chk(
+        right.shift(extra, 1).tabs.map(\.id) == left.tabs.map(\.id), left.tabs[1].id == extra,
+        run(left) { _ in right.close(extra) }.tab(extra) == nil, left.selectedID == extraShell,
+        run(right) { _ in left.setPinned(sideID, true) }.tabs.first?.id == sideID,
+        right.tabs.first?.isPinned == true)
+      right.put(cid, .trailing).setSplitFraction(0.67)
+      left.select(shell)
       let partner = right.splitState
       first.show(.inbox)
-      let child = right.open(.subagent(parentID: "s", childID: "child"), select: false)
-      #expect(partner?.fraction == 0.67 && left.split == nil && left.tab(child.id) != nil)
-      _ = try #require(right.detach(child.id))
+      let child = right.open(.subagent(parentID: "s", childID: "child"), select: false).id
+      chk(partner?.fraction == 0.67, left.split == nil, left.tab(child) != nil)
+      _ = try #require(right.detach(child))
       let detached = SessionTabGroups()
       bind(detached, win: UUID(), to: pers)
-      detached.show(.session("child"))
-      #expect(left.tab(child.id) == nil && left.closed.isEmpty && right.splitState == partner)
-      #expect(detached.selected?.content == .chat(sessionID: "child"))
       pers.flush()
       let launch = TabPersistence(directory: liveDir)
-      #expect(claim(launch, leftWin) == .inbox && claim(launch, rightWin) == .session("s"))
       let restL = TabStore(try #require(saved(launch, "s", win: leftWin)))
       let restR = TabStore(try #require(saved(launch, "s", win: rightWin)))
-      #expect(restL.selectedID == left.selectedID && restL.split == nil)
-      #expect(restR.splitState == right.splitState)
-      #expect(Set(restL.tabs.map(\.id)) == Set(left.tabs.map(\.id)))
-      #expect(Set(restR.tabs.map(\.id)) == Set(left.tabs.map(\.id)))
+      chk(
+        left.tab(child) == nil, left.closed.isEmpty, right.splitState == partner,
+        detached.visit(.session("child")).selected?.content == chat("child"),
+        claim(launch, leftWin) == .inbox, claim(launch, rightWin) == .session("s"),
+        restL.selectedID == left.selectedID, restL.split == nil,
+        restR.splitState == right.splitState, Set(restL.tabs.map(\.id)) == Set(left.tabs.map(\.id)),
+        Set(restR.tabs.map(\.id)) == Set(left.tabs.map(\.id)))
       let repDir = root.appending(path: "rep")
-      var released: [AppTabContent] = []
+      var (released, retired): ([AppTabContent], [AppTabContent]) = ([], [])
       let (repPers, repFirst, repSecond, winOne, winTwo) = pair(repDir) {
         released.append($0.content)
       }
       let (repL, repR) = (repFirst.group("s"), repSecond.group("s"))
       let page = repL.open(web(), browserState: Data([12]))
       let replica = try #require(repR.tab(page.id))
-      #expect(replica.content != page.content && replica.browserState == Data([12]))
       repR.record(page.id, title: "Another page", browserState: Data([34]))
       repL.setPinned(page.id, true)
-      #expect(repR.tab(page.id)?.browserState == Data([34]))
-      #expect(repR.tab(page.id)?.content == replica.content)
       repPers.flush()
       let check = TabPersistence(directory: repDir)
       let savedOne = try #require(saved(check, "s", win: winOne))
       let savedTwo = try #require(saved(check, "s", win: winTwo))
-      #expect(savedOne.tabs.first { $0.id == page.id }?.browserState == Data([12]))
-      #expect(savedTwo.tabs.first { $0.id == page.id }?.browserState == Data([34]))
+      chk(
+        replica.content != page.content, replica.browserState == Data([12]),
+        repR.tab(page.id)?.browserState == Data([34]),
+        repR.tab(page.id)?.content == replica.content,
+        savedOne.tabs.first { $0.id == page.id }?.browserState == Data([12]),
+        savedTwo.tabs.first { $0.id == page.id }?.browserState == Data([34]))
       let remote = AppTabContent.remoteBrowser(sessionID: "s", tabID: "stream")
       let streamed = try #require(repL.replace(page.id, with: remote))
-      #expect(released == [replica.content] && repR.tab(streamed.id)?.content == remote)
-      var retired: [AppTabContent] = []
-      repL.willClose = { tab in
-        retired.append(tab.content)
-        return tab
-      }
+      repL.willClose = { tab in run(tab) { retired.append($0.content) } }
       repR.willClose = { _ in
-        Issue.record("peer must only detach local stream")
-        return streamed
+        run(streamed) { _ in Issue.record("peer must only detach local stream") }
       }
-      repL.close(streamed.id)
-      #expect(retired == [remote] && released == [replica.content, remote])
-      #expect(repL.closed.map(\.id) == repR.closed.map(\.id))
+      chk(
+        released == [replica.content], repR.tab(streamed.id)?.content == remote,
+        repL.drop(streamed.id).closed.map(\.id) == repR.closed.map(\.id),
+        retired == [remote], released == [replica.content, remote])
       repPers.windowClosed(winTwo)
       #expect(repR.tab(repL.open(.newTab).id) == nil)
     }
@@ -444,41 +411,39 @@ struct TabPersistenceTests {
       let groups = SessionTabGroups()
       groups.savedTabAccount = ("server", "first")
       let first = groups.previews
-      groups.show(.session("chat"))
-      let tabs = try #require(groups.current)
+      let tabs = try #require(groups.visit(.session("chat")).current)
       let tab = tabs.open(.newTab)
-      first.store(pic, for: tab.id)
       let before = tabs.snapshot
-      var after = before
-      let tabIdx = try #require(after.tabs.firstIndex { $0.id == tab.id })
-      after.tabs[tabIdx].content = .terminal(sessionID: "chat", terminalID: "shell")
-      tabs.receive(try #require(SharedTabChange(from: before, to: after))) { _ in }
-      #expect(first.image(for: tab.id) == nil)
-      first.store(pic, for: tab.id)
-      tabs.restore(before)
-      #expect(first.image(for: tab.id) == nil)
+      let tabIdx = try #require(before.tabs.firstIndex { $0.id == tab.id })
+      let after = mod(before) { $0.tabs[tabIdx].content = term("chat", "shell") }
+      func checkClears(_ id: String = tab.id, _ act: () throws -> Void) rethrows {
+        first.store(pic, for: id)
+        try act()
+        #expect(first.image(for: id) == nil)
+      }
+      try checkClears {
+        tabs.receive(try #require(SharedTabChange(from: before, to: after))) { _ in }
+      }
+      checkClears { tabs.restore(before) }
       first.store(pic, for: tab.id)
       tabs.select(position: 0)
-      #expect(first.image(for: tab.id) != nil)
-      tabs.close(tab.id)
-      #expect(first.image(for: tab.id) == nil)
+      chk(
+        first.image(for: tab.id) != nil, tabs.drop(tab.id).tab(tab.id) == nil,
+        first.image(for: tab.id) == nil)
       let open = tabs.open(.newTab)
-      first.store(pic, for: open.id)
-      _ = tabs.replace(open.id, with: web())
-      #expect(first.image(for: open.id) == nil)
+      checkClears(open.id) { _ = tabs.replace(open.id, with: web()) }
       first.store(pic, for: "same")
       groups.savedTabAccount = ("server", "second")
       let second = groups.previews
       first.store(pic, for: "same")
-      #expect(first.image(for: "same") == nil && second.image(for: "same") == nil)
-      #expect(tabs.previews === second)
+      chk(
+        first.image(for: "same") == nil, second.image(for: "same") == nil, tabs.previews === second)
       second.store(pic, for: "same")
       groups.reset()
-      #expect(second.image(for: "same") == nil)
       groups.savedTabAccount = nil
       let out = groups.previews
       out.store(pic, for: "same")
-      #expect(out.image(for: "same") == nil)
+      chk(second.image(for: "same") == nil, out.image(for: "same") == nil)
     }
   }
 #endif

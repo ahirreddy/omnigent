@@ -2,7 +2,12 @@
     clippy::redundant_pub_crate,
     reason = "test-only helpers; `pub` would trip rustc's unreachable_pub instead"
 )]
-
+use super::{ClientCore, ClientEvent, ClientListener, CoreConfig};
+use crate::auth::SecretString;
+use crate::auth::endpoint::ServerEndpoint;
+use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
+use futures::executor::block_on;
+use serde_json::Value;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::future::Future;
@@ -10,23 +15,13 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
-
-use futures::executor::block_on;
-use serde_json::Value;
 use url::Url;
-
-use super::{ClientCore, ClientEvent, ClientListener, CoreConfig};
-use crate::auth::SecretString;
-use crate::auth::endpoint::ServerEndpoint;
-use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
-
 pub(crate) const LOCAL: &str = "http://127.0.0.1:6767";
 pub(crate) const MOUNT: &str = "/api/2.0/omnigent";
 pub(crate) const TOKEN: &str = "fixture-token-not-a-real-credential";
 pub(crate) const DEBUG: CoreConfig = CoreConfig {
     allows_insecure_http: true,
 };
-
 #[derive(Debug, Clone)]
 pub(crate) enum Reply {
     Response {
@@ -40,7 +35,6 @@ pub(crate) enum Reply {
     },
     Fail(TransportError),
 }
-
 impl Reply {
     pub(crate) fn json(status: u16, body: impl Into<String>) -> Self {
         Self::Response {
@@ -49,7 +43,6 @@ impl Reply {
         }
     }
 }
-
 #[derive(Debug, Clone)]
 struct Route {
     method: Option<String>,
@@ -57,15 +50,12 @@ struct Route {
     after: Option<String>,
     reply: Reply,
 }
-
 type Queue = ((String, String), VecDeque<Reply>);
-
 #[derive(Debug, Default)]
 pub(crate) struct Gate {
     open: Cell<bool>,
     wakers: RefCell<Vec<Waker>>,
 }
-
 impl Gate {
     pub(crate) fn open(&self) {
         self.open.set(true);
@@ -74,7 +64,6 @@ impl Gate {
         }
     }
 }
-
 #[derive(Debug, Default)]
 pub(crate) struct RouteTransport {
     routes: RefCell<Vec<Route>>,
@@ -82,7 +71,6 @@ pub(crate) struct RouteTransport {
     gates: RefCell<Vec<(String, String, Rc<Gate>)>>,
     pub(crate) requests: RefCell<Vec<HttpRequest>>,
 }
-
 impl RouteTransport {
     pub(crate) fn with_prefix(prefix: &str, single_user: bool) -> Self {
         let t = Self::default();
@@ -100,17 +88,14 @@ impl RouteTransport {
         );
         t
     }
-
     pub(crate) fn local() -> Self {
         Self::with_prefix("", true)
     }
-
     pub(crate) fn local_ok(path: &str, body: impl Into<String>) -> Self {
         let t = Self::local();
         t.ok(path, body);
         t
     }
-
     pub(crate) fn respond(
         &self,
         method: Option<&str>,
@@ -130,11 +115,9 @@ impl RouteTransport {
         });
         self
     }
-
     pub(crate) fn ok(&self, path: &str, body: impl Into<String>) -> &Self {
         self.respond(None, path, None, Reply::json(200, body))
     }
-
     pub(crate) fn on(
         &self,
         method: &str,
@@ -144,18 +127,15 @@ impl RouteTransport {
     ) -> &Self {
         self.respond(Some(method), path, None, Reply::json(status, body))
     }
-
     pub(crate) fn on_ok(&self, method: &str, path: &str, body: impl Into<String>) -> &Self {
         self.on(method, path, 200, body)
     }
-
     pub(crate) fn enqueue(&self, method: &str, path: &str, replies: Vec<Reply>) -> &Self {
         self.queues
             .borrow_mut()
             .push(((method.to_owned(), path.to_owned()), replies.into()));
         self
     }
-
     pub(crate) fn queue<S: Into<String>>(
         &self,
         method: &str,
@@ -171,7 +151,6 @@ impl RouteTransport {
                 .collect(),
         )
     }
-
     pub(crate) fn queue_ok<S: Into<String>>(
         &self,
         method: &str,
@@ -180,7 +159,6 @@ impl RouteTransport {
     ) -> &Self {
         self.queue(method, path, bodies.into_iter().map(|b| (200, b)))
     }
-
     pub(crate) fn gate(&self, method: &str, path: &str) -> Rc<Gate> {
         let gate = Rc::new(Gate::default());
         self.gates
@@ -188,7 +166,6 @@ impl RouteTransport {
             .push((method.to_owned(), path.to_owned(), Rc::clone(&gate)));
         gate
     }
-
     pub(crate) fn writable_session(&self, pending: &str) -> &Self {
         self.ok(
             "/v1/sessions/conv_a",
@@ -201,7 +178,6 @@ impl RouteTransport {
             r#"{"data":[],"has_more":false}"#,
         )
     }
-
     pub(crate) fn load(&self, fixture: &str) -> &Self {
         let queue = is_script(fixture);
         for e in envelopes(fixture) {
@@ -213,7 +189,6 @@ impl RouteTransport {
         }
         self
     }
-
     pub(crate) fn script(&self, fixture: &str) -> &Self {
         let all = envelopes(fixture);
         for e in &all {
@@ -231,11 +206,9 @@ impl RouteTransport {
         }
         self
     }
-
     pub(crate) fn taken(&self) -> Vec<HttpRequest> {
         self.requests.borrow().clone()
     }
-
     pub(crate) fn lines(&self) -> Vec<String> {
         self.requests
             .borrow()
@@ -243,7 +216,6 @@ impl RouteTransport {
             .map(|r| format!("{} {}", r.method, path_of(r)))
             .collect()
     }
-
     pub(crate) fn writes(&self) -> Vec<HttpRequest> {
         self.requests
             .borrow()
@@ -252,19 +224,15 @@ impl RouteTransport {
             .cloned()
             .collect()
     }
-
     pub(crate) fn write_paths(&self) -> Vec<String> {
         self.writes().iter().map(path_of).collect()
     }
-
     pub(crate) fn write_bodies(&self) -> Vec<Value> {
         self.writes().iter().map(body_json).collect()
     }
-
     pub(crate) fn last_body(&self) -> Value {
         body_json(self.writes().last().unwrap())
     }
-
     fn reply_for(&self, request: &HttpRequest) -> Reply {
         let path = path_of(request);
         let method = request.method.clone();
@@ -296,15 +264,12 @@ impl RouteTransport {
         .unwrap_or_else(|| Reply::json(404, "{}"))
     }
 }
-
 struct Pending {
     gate: Option<Rc<Gate>>,
     reply: Option<Result<HttpResponse, TransportError>>,
 }
-
 impl Future for Pending {
     type Output = Result<HttpResponse, TransportError>;
-
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if let Some(gate) = &self.gate
             && !gate.open.get()
@@ -319,7 +284,6 @@ impl Future for Pending {
         }))
     }
 }
-
 impl HttpTransport for RouteTransport {
     fn send(
         &self,
@@ -357,17 +321,14 @@ impl HttpTransport for RouteTransport {
         }
     }
 }
-
 pub(crate) fn run<F: Future>(future: F) -> F::Output {
     block_on(future)
 }
-
 pub(crate) fn path_of(request: &HttpRequest) -> String {
     Url::parse(&request.url)
         .map(|u| u.path().to_owned())
         .unwrap_or_default()
 }
-
 pub(crate) fn query_value(request: &HttpRequest, name: &str) -> Option<String> {
     Url::parse(&request.url).ok().and_then(|u| {
         u.query_pairs()
@@ -375,25 +336,21 @@ pub(crate) fn query_value(request: &HttpRequest, name: &str) -> Option<String> {
             .map(|(_, v)| v.into_owned())
     })
 }
-
 pub(crate) fn body_json(request: &HttpRequest) -> Value {
     request
         .body
         .as_deref()
         .map_or(Value::Null, |b| serde_json::from_slice(b).unwrap())
 }
-
 pub(crate) fn json_str(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap()
 }
-
 pub(crate) fn merge(mut base: Value, extra: &Value) -> Value {
     for (k, v) in extra.as_object().unwrap() {
         base[k] = v.clone();
     }
     base
 }
-
 pub(crate) fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
     request
         .headers
@@ -401,7 +358,6 @@ pub(crate) fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str
         .find(|h| h.name.eq_ignore_ascii_case(name))
         .map(|h| h.value.as_str())
 }
-
 #[derive(Debug, Clone)]
 pub(crate) struct Envelope {
     pub(crate) method: String,
@@ -410,7 +366,6 @@ pub(crate) struct Envelope {
     pub(crate) reply: Reply,
     pub(crate) body: Option<Value>,
 }
-
 fn transport_error(name: &str) -> TransportError {
     match name {
         "timedOut" => TransportError::Timeout {
@@ -422,16 +377,13 @@ fn transport_error(name: &str) -> TransportError {
         },
     }
 }
-
 pub(crate) fn fixture_text(path: &str) -> String {
     let full = format!("{}/../../fixtures/{path}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("reading {full}: {e}"))
 }
-
 pub(crate) fn fixture_json(path: &str) -> Value {
     json_str(&fixture_text(path))
 }
-
 pub(crate) fn fixture_lines(path: &str) -> Vec<Value> {
     fixture_text(path)
         .lines()
@@ -439,13 +391,11 @@ pub(crate) fn fixture_lines(path: &str) -> Vec<Value> {
         .map(json_str)
         .collect()
 }
-
 fn is_script(path: &str) -> bool {
     std::path::Path::new(path)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"))
 }
-
 pub(crate) fn envelopes(path: &str) -> Vec<Envelope> {
     let values = if is_script(path) {
         fixture_lines(path)
@@ -481,21 +431,17 @@ pub(crate) fn envelopes(path: &str) -> Vec<Envelope> {
         })
         .collect()
 }
-
 pub(crate) fn core(transport: RouteTransport) -> ClientCore<RouteTransport> {
     ClientCore::new(transport, DEBUG)
 }
-
 pub(crate) fn connected(transport: RouteTransport) -> ClientCore<RouteTransport> {
     let c = core(transport);
     run(c.connect(ServerEndpoint::new(LOCAL).unwrap(), None, None)).unwrap();
     c
 }
-
 pub(crate) fn core_ok(path: &str, body: impl Into<String>) -> ClientCore<RouteTransport> {
     connected(RouteTransport::local_ok(path, body))
 }
-
 pub(crate) fn connected_hosted(transport: RouteTransport) -> ClientCore<RouteTransport> {
     let c = core(transport);
     run(c.connect(
@@ -506,45 +452,37 @@ pub(crate) fn connected_hosted(transport: RouteTransport) -> ClientCore<RouteTra
     .unwrap();
     c
 }
-
 pub(crate) fn live(transport: RouteTransport) -> ClientCore<RouteTransport> {
     let c = connected(transport);
     c.set_live_session("conv_a", true);
     c
 }
-
 pub(crate) fn cache_row<T: HttpTransport>(core: &ClientCore<T>, row: &str) {
     core.apply_session_rows(vec![json_str(row)]).unwrap();
 }
-
 pub(crate) fn lines_after_connect(core: &ClientCore<RouteTransport>) -> Vec<String> {
     core.transport().lines().split_off(2)
 }
-
 #[derive(Debug, Default)]
 pub(crate) struct Recorder {
     pub(crate) events: Mutex<Vec<ClientEvent>>,
 }
-
 impl Recorder {
     pub(crate) fn take(&self) -> Vec<ClientEvent> {
         std::mem::take(&mut self.events.lock().unwrap())
     }
 }
-
 impl ClientListener for Recorder {
     fn on_event(&self, event: ClientEvent) {
         self.events.lock().unwrap().push(event);
     }
 }
-
 pub(crate) fn record<T: HttpTransport>(core: &ClientCore<T>) -> Arc<Recorder> {
     let recorder = Arc::new(Recorder::default());
     let listener: Arc<dyn ClientListener> = recorder.clone();
     core.subscribe(listener);
     recorder
 }
-
 pub(crate) fn still_pending<F: Future>(future: Pin<&mut F>) -> bool {
     let mut cx = Context::from_waker(Waker::noop());
     future.poll(&mut cx).is_pending()

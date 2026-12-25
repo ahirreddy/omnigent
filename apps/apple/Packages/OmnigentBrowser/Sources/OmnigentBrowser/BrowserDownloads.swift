@@ -12,10 +12,8 @@ nonisolated public enum BrowserDownloadState: Sendable, Hashable {
   /// Whether the download stopped for good.
   public var isFinal: Bool { self != .inProgress && self != .paused }
 }
-
 /// One download from either engine.
-@Observable
-public final class BrowserDownload: Identifiable {
+@Observable public final class BrowserDownload: Identifiable {
   /// Identity.
   public let id = UUID()
   /// What is downloaded.
@@ -35,13 +33,10 @@ public final class BrowserDownload: Identifiable {
   /// The storage identifier of the profile whose tab started it.
   public package(set) var profileIdentifier: String?
   @ObservationIgnored private let cancelAction: () throws(BrowserError) -> Void
-  package init(
-    url: URL?, suggestedName: String, destination: URL, engine: BrowserEngineKind,
-    totalBytes: Int64?, cancel: @escaping () throws(BrowserError) -> Void
-  ) {
+  package init(url: URL?, suggestedName: String, destination: URL, engine: BrowserEngineKind,
+    totalBytes: Int64?, cancel: @escaping () throws(BrowserError) -> Void) {
     (self.url, self.suggestedName, self.destination, self.engine, self.totalBytes, cancelAction) = (
-      url, suggestedName, destination, engine, totalBytes, cancel
-    )
+      url, suggestedName, destination, engine, totalBytes, cancel)
   }
   /// Progress in `0...1`, when the size is known.
   public var fractionCompleted: Double? {
@@ -55,10 +50,8 @@ public final class BrowserDownload: Identifiable {
     try cancelAction()
   }
 }
-
 /// Every download in the app, newest first. Shared by every tab and both engines.
-@Observable
-public final class BrowserDownloadCenter {
+@Observable public final class BrowserDownloadCenter {
   /// The app-wide list.
   public static let shared = BrowserDownloadCenter()
   /// The downloads.
@@ -82,10 +75,8 @@ public final class BrowserDownloadCenter {
   /// Whether anything is still downloading.
   public var hasActiveDownloads: Bool { items.contains { !$0.state.isFinal } }
 }
-
 /// Download preferences: the save folder and whether to ask each time.
-@Observable
-public final class BrowserDownloadSettings {
+@Observable public final class BrowserDownloadSettings {
   /// Key for the folder path.
   public static let directoryKey = "ai.omnigent.browser.downloads.directory"
   /// Key for the ask flag.
@@ -102,15 +93,12 @@ public final class BrowserDownloadSettings {
     self.defaults = defaults
     if let path = defaults.string(forKey: Self.directoryKey), !path.isEmpty {
       directory = URL(fileURLWithPath: path, isDirectory: true)
-    } else {
-      directory = URL.downloadsDirectory
-    }
+    } else { directory = URL.downloadsDirectory }
     askBeforeDownload = defaults.bool(forKey: Self.askKey)
   }
   /// A destination in `directory` that does not exist yet: "name.ext", then "name 2.ext", ...
   public func uniqueDestination(for suggestedName: String, fileManager: FileManager = .default)
-    -> URL
-  {
+    -> URL {
     let cleaned = Self.safeFileName(suggestedName)
     let file = URL(fileURLWithPath: cleaned)
     let (base, ext) = (file.deletingPathExtension().lastPathComponent, file.pathExtension)
@@ -131,27 +119,23 @@ public final class BrowserDownloadSettings {
     return cleaned.isEmpty ? "download" : cleaned
   }
 }
-
 /// Where HTTP authentication credentials are kept when the user opts in.
 public protocol BrowserCredentialStore: AnyObject {
   func credential(for space: BrowserProtectionSpace) throws(BrowserError) -> BrowserCredential?
   func save(_ credential: BrowserCredential, for space: BrowserProtectionSpace) throws(BrowserError)
   func removeCredential(for space: BrowserProtectionSpace) throws(BrowserError)
 }
-
 struct KeychainItemCalls {
   var copyMatching: ([String: Any]) -> (status: OSStatus, item: CFTypeRef?)
   var add: ([String: Any]) -> OSStatus
   var delete: ([String: Any]) -> OSStatus
   // coverage:off the login Keychain; KeychainCredentialStoreTests, run only in the VM
-  static let system = Self(
-    copyMatching: { query in
+  static let system = Self(copyMatching: { query in
       var item: CFTypeRef?
       return (SecItemCopyMatching(query as CFDictionary, &item), item)
     }, add: { SecItemAdd($0 as CFDictionary, nil) }, delete: { SecItemDelete($0 as CFDictionary) })
   // coverage:on
 }
-
 /// Internet passwords in the user's Keychain, tagged so only this app's browser items are read.
 public final class KeychainBrowserCredentialStore: BrowserCredentialStore {
   /// The app-wide store.
@@ -167,17 +151,14 @@ public final class KeychainBrowserCredentialStore: BrowserCredentialStore {
     (self.itemDescription, self.calls) = (itemDescription, calls)
   }
   private func query(for space: BrowserProtectionSpace) -> [String: Any] {
-    [
-      kSecClass as String: kSecClassInternetPassword, kSecAttrServer as String: space.host,
+    [kSecClass as String: kSecClassInternetPassword, kSecAttrServer as String: space.host,
       kSecAttrPort as String: space.port, kSecAttrSecurityDomain as String: space.realm,
       kSecAttrProtocol as String: space.isSecure ? kSecAttrProtocolHTTPS : kSecAttrProtocolHTTP,
-      kSecAttrDescription as String: itemDescription,
-    ]
+      kSecAttrDescription as String: itemDescription]
   }
   /// Reads the stored credential for `space`, or `nil` when none exists.
   public func credential(for space: BrowserProtectionSpace) throws(BrowserError)
-    -> BrowserCredential?
-  {
+    -> BrowserCredential? {
     var request = query(for: space)
     request[kSecReturnAttributes as String] = true
     request[kSecReturnData as String] = true
@@ -194,8 +175,7 @@ public final class KeychainBrowserCredentialStore: BrowserCredentialStore {
   }
   /// Stores or replaces `credential` for `space` in the Keychain.
   public func save(_ credential: BrowserCredential, for space: BrowserProtectionSpace)
-    throws(BrowserError)
-  {
+    throws(BrowserError) {
     try removeCredential(for: space)
     var item = query(for: space)
     item[kSecAttrAccount as String] = credential.username
@@ -216,7 +196,6 @@ public final class KeychainBrowserCredentialStore: BrowserCredentialStore {
     return .credentialStoreFailed("Keychain \(operation) failed: \(message) (\(status)).")
   }
 }
-
 /// Keeps credentials in memory; for tests and previews.
 public final class InMemoryBrowserCredentialStore: BrowserCredentialStore {
   private var items: [BrowserProtectionSpace: BrowserCredential] = [:]
@@ -231,13 +210,11 @@ public final class InMemoryBrowserCredentialStore: BrowserCredentialStore {
   /// Removes any in-memory credential for `space`.
   public func removeCredential(for space: BrowserProtectionSpace) { items[space] = nil }
 }
-
 /// A remembered permission decision.
 nonisolated public enum BrowserPermissionDecision: String, Sendable, Hashable, Codable {
   case allow
   case deny
 }
-
 /// Permission decisions per profile and origin.
 public final class BrowserPermissionStore {
   /// Prefix of the per-profile `UserDefaults` keys.
@@ -249,8 +226,7 @@ public final class BrowserPermissionStore {
   /// Creates a store over `defaults`.
   public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
   /// Remembered decision covering all bits in `permissions`, or `nil` if any is unset.
-  public func decision(
-    for permissions: BrowserPermissions, origin: String, profile: BrowserProfile
+  public func decision(for permissions: BrowserPermissions, origin: String, profile: BrowserProfile
   ) -> BrowserPermissionDecision? {
     let stored = decisions(for: profile)
     var allAllowed = true
@@ -266,8 +242,7 @@ public final class BrowserPermissionStore {
   /// Remembers `decision` for each permission in `permissions`.
   public func record(
     _ decision: BrowserPermissionDecision, for permissions: BrowserPermissions, origin: String,
-    profile: BrowserProfile
-  ) {
+    profile: BrowserProfile) {
     var stored = decisions(for: profile)
     for (permission, _) in BrowserPermissions.named where permissions.contains(permission) {
       stored["\(origin)|\(permission.rawValue)"] = decision

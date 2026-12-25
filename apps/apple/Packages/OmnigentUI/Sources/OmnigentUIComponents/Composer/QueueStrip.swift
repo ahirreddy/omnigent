@@ -24,7 +24,6 @@ struct QueueStrip {
     actions.moveQueued != nil && queue.count > 1 && message.state != .sending
   }
 
-  /// Moves the dragged message `id` to just before `target` (after it when dragged downward).
   fileprivate func move(_ id: String, before target: String) -> Bool {
     guard let move = actions.moveQueued,
       let change = Self.reorder(queue, moving: id, before: target)
@@ -33,7 +32,6 @@ struct QueueStrip {
     return true
   }
 
-  /// Where a dragged message goes: `nil` when it is the target, gone, or already sending.
   static func reorder(
     _ queue: [QueuedMessage], moving id: String, before target: String
   ) -> (from: Int, to: Int)? {
@@ -45,7 +43,7 @@ struct QueueStrip {
 
   fileprivate func controls(for message: QueuedMessage) -> [QueuedMessageAction] {
     guard message.state != .sending else { return [] }
-    var controls = [QueuedMessageAction]()
+    var controls: [QueuedMessageAction] = []
     if actions.editQueued != nil { controls.append(.edit) }
     if actions.sendQueuedNow != nil {
       switch message.state {
@@ -57,7 +55,6 @@ struct QueueStrip {
     if actions.removeQueued != nil { controls.append(.remove) }
     return controls
   }
-
 }
 
 final class QueueStripHost: NativeSlot {
@@ -70,13 +67,10 @@ final class QueueStripHost: NativeSlot {
   private let draft = NativeValue.local("")
 
   func apply(_ next: QueueStrip, in context: NativeViewContext) {
-    model = next
-    self.context = context
+    (model, self.context) = (next, context)
     if next.queue.isEmpty {
-      cards = [:]
+      (cards, content, editing) = ([:], nil, nil)
       stack.reset()
-      content = nil
-      editing = nil
       return
     }
     let title = NativeStack(
@@ -95,9 +89,7 @@ final class QueueStripHost: NativeSlot {
       if message.id == editing, message.state == .sending || next.actions.editQueued == nil {
         editing = nil
       }
-      if message.id != editing {
-        card.content = row(message, model: next)
-      }
+      if message.id != editing { card.content = row(message, model: next) }
       current[message.id] = card
       ordered.append(card)
     }
@@ -109,9 +101,9 @@ final class QueueStripHost: NativeSlot {
 
   private func row(_ message: QueuedMessage, model: QueueStrip) -> NativeView {
     let controls = model.controls(for: message)
-    var items: [NativeView] = []
-    if let state = status(message.state) { items.append(state) }
-    for kind in controls { items.append(button(kind, message: message, in: context)) }
+    let items: [NativeView] =
+      (status(message.state).map { [$0] } ?? [])
+      + controls.map { button($0, message: message, in: context) }
     let tools = FlowLayout(spacing: Theme.Spacing.small, views: items)
     let summary = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .start)
     if model.canReorder(message) {
@@ -143,9 +135,7 @@ final class QueueStripHost: NativeSlot {
           title: action.title(in: locale), symbol: action.symbol,
           identifier: action.identifier(for: message.id),
           help: action.help(running: model.isRunning, locale: locale)
-        ) { [weak self] in
-          self?.perform(action, id: message.id)
-        })
+        ) { [weak self] in self?.perform(action, id: message.id) })
     }
     if model.canReorder(message), let index = model.queue.firstIndex(of: message) {
       for moveUp in [true, false] {
@@ -160,8 +150,9 @@ final class QueueStripHost: NativeSlot {
                 let from = model.queue.firstIndex(where: { $0.id == message.id })
               else { return }
               let to = from + (moveUp ? -1 : 1)
-              guard model.queue.indices.contains(to) else { return }
-              _ = model.move(message.id, before: model.queue[to].id)
+              if model.queue.indices.contains(to) {
+                _ = model.move(message.id, before: model.queue[to].id)
+              }
             }))
       }
     }
@@ -180,22 +171,54 @@ final class QueueStripHost: NativeSlot {
 
   private func surface(_ body: NativeView) -> NativeView {
     let stack = NativeStack(
-      insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small),
-      views: [body])
+      insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small), views: [body])
     stack.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
     return stack
   }
 
   private func button(
-    _ action: QueuedMessageAction, message: QueuedMessage,
-    in values: NativeViewContext
+    _ kind: QueuedMessageAction, message: QueuedMessage, in values: NativeViewContext
   ) -> NativeView {
-    QueuedMessageButton(
-      kind: action, messageID: message.id, running: model?.isRunning == true,
-      press: { [weak self] in
-        self?.perform(action, id: message.id)
+    let (title, id) = (kind.title(in: values.locale), kind.identifier(for: message.id))
+    let help = kind.help(running: model?.isRunning == true, locale: values.locale)
+    let run = { [weak self] in self?.perform(kind, id: message.id) }
+    #if os(macOS)
+      let button = MacDecisionButton(frame: .zero)
+      (button.secondary, button.controlSize, button.imageScaling) = (
+        true, .small, .scaleProportionallyDown
+      )
+      (button.font, button.contentTintColor) = (
+        .systemFont(ofSize: NSFont.systemFontSize(for: .small)), .secondaryLabelColor
+      )
+      button.onPress = { _ in run() }
+      button.identify(id, title: title)
+      button.imagePosition = kind.symbol == nil ? .noImage : .imageLeading
+      button.image = kind.symbol.flatMap {
+        NativeImage.symbol($0, pointSize: NSFont.smallSystemFontSize)
       }
-    ).makeView(in: values)
+    #else
+      let button = NativeButton("")
+      button.setSymbolTint(.secondaryLabel)
+      button.onPress = run
+      let size = values.font(.subheadline).pointSize
+      var config = UIButton.Configuration.plain()
+      (config.title, config.image, config.imagePadding, config.contentInsets) = (
+        title, kind.symbol.flatMap { UIImage(systemName: $0) }, Theme.Spacing.extraSmall, .zero
+      )
+      config.preferredSymbolConfigurationForImage = .init(pointSize: size, weight: .regular)
+      config.titleTextAttributesTransformer = .init { incoming in
+        var attributes = incoming
+        attributes.font = .systemFont(ofSize: size)
+        return attributes
+      }
+      button.configuration = config
+    #endif
+    button.configureAccessibility(id: id, label: title, help: help)
+    button.setToolTip(help)
+    button.isEnabled = values.isEnabled
+    let fit = button.intrinsicContentSize
+    return SizedContent(
+      button, width: fit.width + 4, height: max(ComposerPlatform.queueButtonMinHeight, fit.height))
   }
 
   private func perform(_ action: QueuedMessageAction, id: String) {
@@ -205,8 +228,7 @@ final class QueueStripHost: NativeSlot {
     switch action {
     case .edit:
       guard model.actions.editQueued != nil else { return }
-      editing = id
-      draft.value = message.text
+      (editing, draft.value) = (id, message.text)
       apply(model, in: context)
       cards[id]?.content = editor(message)
     case .sendNow, .retry:
@@ -233,17 +255,14 @@ final class QueueStripHost: NativeSlot {
     let actions = NativeStack(.horizontal, spacing: Theme.Spacing.small)
     actions.append(button(.cancel, message: message, in: context))
     actions.append(
-      ObservedContent(
-        reading: { [weak self] in self?.canSave(message) ?? false },
-        render: { [weak self] enabled in
-          guard let self else { return nil }
-          return self.button(
-            .save, message: message, in: self.context.setting(\.isEnabled, enabled))
-        }))
+      ObservedContent(reading: { [weak self] in self?.canSave(message) ?? false }) {
+        [weak self] enabled in
+        self.map { $0.button(.save, message: message, in: $0.context.setting(\.isEnabled, enabled)) }
+      })
     return surface(
       ContentPair(
-        field.named("queued-editor-\(message.id)"), actions,
-        minimumLeading: 144, spacing: Theme.Spacing.small))
+        field.named("queued-editor-\(message.id)"), actions, minimumLeading: 144,
+        spacing: Theme.Spacing.small))
   }
 
   private func canSave(_ message: QueuedMessage) -> Bool {
@@ -253,21 +272,21 @@ final class QueueStripHost: NativeSlot {
 
   private func status(_ state: QueuedMessage.State) -> NativeView? {
     switch state {
-    case .queued: return nil
+    case .queued: nil
     case .sending:
-      return NativeStack(
+      NativeStack(
         .horizontal, spacing: Theme.Spacing.extraSmall,
-        views: [
-          inspectorSpinner(compact: true), context.formDetail("Sending"),
-        ])
-    case .waitingForHost: return context.formDetail("Waiting for host")
+        views: [inspectorSpinner(compact: true), context.formDetail("Sending")])
+    case .waitingForHost: context.formDetail("Waiting for host")
     case .failed(let message):
-      let failure = contentCaption(
-        "Send failed", symbol: "exclamationmark.circle", in: context,
-        color: Theme.failure.resolve(in: context))
-      failure.explain(message)
-      failure.describeContent("Send failed, \(message)")
-      return failure
+      {
+        let failure = contentCaption(
+          "Send failed", symbol: "exclamationmark.circle", in: context,
+          color: Theme.failure.resolve(in: context))
+        failure.explain(message)
+        failure.describeContent("Send failed, \(message)")
+        return failure
+      }()
     }
   }
 
@@ -277,15 +296,13 @@ final class QueueStripHost: NativeSlot {
       let names = message.files.map(\.name)
       let title = first.name + (names.count > 1 ? " +\(names.count - 1)" : "")
       let label = contentCaption(
-        title, symbol: message.files.allSatisfy(\.isImage) ? "photo" : "paperclip",
-        in: context)
+        title, symbol: message.files.allSatisfy(\.isImage) ? "photo" : "paperclip", in: context)
       label.explain(names.joined(separator: "\n"))
       label.describeContent("Attached \(names.joined(separator: ", "))")
       items.append(label.named("queued-attachments-\(message.id)"))
     }
     for path in message.mentions {
-      items.append(
-        contentCaption(path, symbol: path.hasSuffix("/") ? "folder" : "doc", in: context))
+      items.append(contentCaption(path, symbol: path.hasSuffix("/") ? "folder" : "doc", in: context))
     }
     return items.isEmpty ? nil : FlowLayout(spacing: Theme.Spacing.small, views: items)
   }
@@ -294,121 +311,29 @@ final class QueueStripHost: NativeSlot {
 enum QueuedMessageAction: Hashable {
   case edit, sendNow, retry, remove, save, cancel
 
-  var symbol: String? {
+  private var spec:
+    (symbol: String?, title: String.LocalizationValue, help: String.LocalizationValue?, id: String)
+  {
     switch self {
-    case .edit: "pencil"
-    case .sendNow, .retry: "arrow.up"
-    case .remove: "xmark"
-    case .save, .cancel: nil
+    case .edit: ("pencil", "Edit", "Edit this queued message", "edit")
+    case .sendNow: ("arrow.up", "Send now", nil, "send-now")
+    case .retry: ("arrow.up", "Retry", "Send this message again", "send-now")
+    case .remove: ("xmark", "Remove", "Remove from the queue", "remove")
+    case .save: (nil, "Save", nil, "edit-save")
+    case .cancel: (nil, "Cancel", nil, "edit-cancel")
     }
   }
 
-  func title(in locale: Locale) -> String {
-    switch self {
-    case .edit: String(localized: "Edit", locale: locale)
-    case .sendNow: String(localized: "Send now", locale: locale)
-    case .retry: String(localized: "Retry", locale: locale)
-    case .remove: String(localized: "Remove", locale: locale)
-    case .save: String(localized: "Save", locale: locale)
-    case .cancel: String(localized: "Cancel", locale: locale)
-    }
-  }
+  var symbol: String? { spec.symbol }
+  func title(in locale: Locale) -> String { String(localized: spec.title, locale: locale) }
+  func identifier(for id: String) -> String { "queued-\(spec.id)-\(id)" }
 
   func help(running: Bool, locale: Locale) -> String {
-    switch self {
-    case .edit: String(localized: "Edit this queued message", locale: locale)
-    case .sendNow where running:
-      String(localized: "Send now and steer the running turn", locale: locale)
-    case .sendNow, .save, .cancel: title(in: locale)
-    case .retry: String(localized: "Send this message again", locale: locale)
-    case .remove: String(localized: "Remove from the queue", locale: locale)
-    }
-  }
-
-  func identifier(for id: String) -> String {
-    switch self {
-    case .edit: "queued-edit-\(id)"
-    case .sendNow, .retry: "queued-send-now-\(id)"
-    case .remove: "queued-remove-\(id)"
-    case .save: "queued-edit-save-\(id)"
-    case .cancel: "queued-edit-cancel-\(id)"
-    }
+    let key = self == .sendNow && running ? "Send now and steer the running turn" : spec.help
+    return key.map { String(localized: $0, locale: locale) } ?? title(in: locale)
   }
 }
 
-struct QueuedMessageButton: NativeControlConfiguration {
-  let kind: QueuedMessageAction
-  let messageID: String
-  let running: Bool
-  let press: () -> Void
-
-  typealias Coordinator = Void
-  #if os(macOS)
-    typealias Control = MacDecisionButton
-  #else
-    typealias Control = NativeButton
-  #endif
-
-  func makeControl(context: Context) -> Control {
-    #if os(macOS)
-      let button = MacDecisionButton(frame: .zero)
-      button.secondary = true
-      button.controlSize = .small
-      button.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
-      button.imageScaling = .scaleProportionallyDown
-      button.contentTintColor = .secondaryLabelColor
-      return button
-    #else
-      let button = NativeButton("")
-      button.setSymbolTint(.secondaryLabel)
-      return button
-    #endif
-  }
-
-  func refresh(_ button: Control, context: Context) {
-    let locale = context.environment.locale
-    let title = kind.title(in: locale)
-    let help = kind.help(running: running, locale: locale)
-    let id = kind.identifier(for: messageID)
-    #if os(macOS)
-      button.onPress = { _ in press() }
-      button.identify(id, title: title)
-      button.imagePosition = kind.symbol == nil ? .noImage : .imageLeading
-      button.image = kind.symbol.flatMap {
-        NativeImage.symbol($0, pointSize: NSFont.smallSystemFontSize)
-      }
-    #else
-      button.onPress = press
-      let size = context.environment.font(.subheadline).pointSize
-      var config = UIButton.Configuration.plain()
-      config.title = title
-      config.image = kind.symbol.flatMap { UIImage(systemName: $0) }
-      config.imagePadding = Theme.Spacing.extraSmall
-      config.contentInsets = .zero
-      config.preferredSymbolConfigurationForImage = .init(pointSize: size, weight: .regular)
-      config.titleTextAttributesTransformer = .init { incoming in
-        var attributes = incoming
-        attributes.font = .systemFont(ofSize: size)
-        return attributes
-      }
-      button.configuration = config
-    #endif
-    button.configureAccessibility(id: id, label: title, help: help)
-    button.setToolTip(help)
-    if button.isEnabled != context.environment.isEnabled {
-      button.isEnabled = context.environment.isEnabled
-    }
-  }
-
-  func measure(_ proposal: ControlSizeLimit, control view: Control, context: Context) -> CGSize? {
-    let size = view.intrinsicContentSize
-    return CGSize(
-      width: min(size.width + 4, proposal.width ?? .infinity),
-      height: max(ComposerPlatform.queueButtonMinHeight, size.height))
-  }
-}
-
-/// A local gesture keeps queued text and attachments inside their conversation.
 final class QueuedMessageHandle: NativeSlot {
   private weak var queueStack: NativeStack?
   private let change: (CGPoint?, Bool) -> Void

@@ -6,7 +6,6 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 struct FileEditorView: SurfaceScreen {
   let editor: FileEditor
   let language: SyntaxLanguage?
@@ -17,7 +16,6 @@ struct FileEditorView: SurfaceScreen {
   let comment: (FileTextSpan) -> Void
   func render(in surface: FileEditorPane) { surface.show(self) }
 }
-
 final class FileEditorPane: WorkspaceSurface {
   private let saveBar = EditorBar(frame: .zero)
   private let conflict = EditorBar(frame: .zero)
@@ -36,7 +34,6 @@ final class FileEditorPane: WorkspaceSurface {
   private var content: WorkspaceSurface?
   private var markdown = false
   private var selecting = false
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(saveBar)
@@ -47,8 +44,7 @@ final class FileEditorPane: WorkspaceSurface {
     for button in [save, revert, toggle] { button.setBorderless() }
     toggle.invoke = { [weak self] in
       guard let self else { return }
-      source.toggle()
-      selection = nil
+      (source, selection) = (!source, nil)
       refresh()
     }
     save.invoke = { [weak self] in self?.saveFile() }
@@ -56,19 +52,15 @@ final class FileEditorPane: WorkspaceSurface {
     revert.invoke = { [weak self] in self?.model?.editor.revert() }
     load.invoke = { [weak self] in self?.model?.editor.loadLatest() }
   }
-
   private func saveFile(force: Bool = false) {
     guard let editor = model?.editor, force || save.isEnabled else { return }
     Task { await editor.save(force: force) }
   }
-
   func show(_ next: FileEditorView) {
     if model?.editor !== next.editor { (source, selection) = (false, nil) }
     model = next
-    let editor = next.editor
-    let renderer = context.workspaceMarkdownRenderer
-    let rich =
-      next.isMarkdown && renderer != nil
+    let (editor, renderer) = (next.editor, context.workspaceMarkdownRenderer)
+    let rich = next.isMarkdown && renderer != nil
       && editor.initialByteCount <= WorkspaceMarkdownFileRouting.richLimit
     updateConflict(editor)
     updateSaveBar(editor, rich: rich)
@@ -83,29 +75,24 @@ final class FileEditorPane: WorkspaceSurface {
     } else {
       let view = content as? CodeEditorPane ?? CodeEditorPane(frame: .zero)
       installChild(&content, view)
-      CodeEditorTextView(
-        editor: editor, language: next.language, controller: controller,
+      CodeEditorTextView(editor: editor, language: next.language, controller: controller,
         copiesMarkdown: next.isMarkdown, citedLine: next.focusedComment?.line ?? next.citedLine
       ) { [weak self] in self?.select($0) }.update(view, context: context)
     }
     updateSelection()
   }
-
   private func updateConflict(_ editor: FileEditor) {
     display(conflict, when: editor.conflict != nil)
     guard let current = editor.conflict else { return }
     let removed = current.latest == nil
     load.rename(removed ? "Discard Mine" : "Load Latest")
-    conflict.show(
-      removed
-        ? "This file was deleted or replaced while you were editing."
+    conflict.show(removed ? "This file was deleted or replaced while you were editing."
         : "This file was modified externally while you were editing.",
       symbol: "exclamationmark.triangle.fill", color: .systemOrange, controls: [keep, load],
       context: context)
     conflict.setSurface(background: NativeColor.systemOrange.withAlphaComponent(0.12))
     (load.isEnabled, keep.isEnabled) = (context.isEnabled, context.isEnabled)
   }
-
   private func updateSaveBar(_ editor: FileEditor, rich: Bool) {
     toggle.rename(source ? "Formatted Editor" : "Edit Markdown Source")
     toggle.setHelp(
@@ -116,19 +103,16 @@ final class FileEditorPane: WorkspaceSurface {
     saveBar.showStatus(
       editor.status, controls: rich ? [toggle, revert, save] : [revert, save], context: context)
   }
-
   private func select(_ next: NSRange?) {
     guard next != selection else { return }
     selection = next
     updateSelection()
     requestLayout()
   }
-
   private func selectedSpan(_ editor: FileEditor) -> FileTextSpan? {
     guard let selection, let range = Range(selection, in: editor.text) else { return nil }
     return FileTextSpan.selection(range, in: editor.text, path: editor.path, crlf: editor.usesCRLF)
   }
-
   private func updateSelection() {
     guard let model, let review = model.review, let span = selectedSpan(model.editor) else {
       selecting = false
@@ -140,33 +124,24 @@ final class FileEditorPane: WorkspaceSurface {
     let commands = FileSpanCommand.available(
       for: span, review: review, commentDisabled: model.editor.isDirty, comment: model.comment)
     let buttons: [WorkspaceButton] = commands.map { item in
-      let button =
-        selectionButtons[item.id]
-        ?? WorkspaceButton(
+      let button = selectionButtons[item.id] ?? WorkspaceButton(
           String(localized: item.title, locale: context.locale), symbol: item.symbol, id: item.id)
       selectionButtons[item.id] = button
-      button.isEnabled = context.isEnabled && item.enabled
-      button.invoke = item.perform
+      (button.isEnabled, button.invoke) = (context.isEnabled && item.enabled, item.perform)
       button.setHelp(String(localized: item.help, locale: context.locale))
       button.setBorderless()
       return button
     }
     selectionBar.show(span.linesTitle.capitalized, controls: buttons, context: context)
   }
-
   override var workspaceKeyBindings: [WorkspaceKeyBinding] {
-    var keys = [WorkspaceKeyBinding("s") { [weak self] in self?.saveFile() }]
-    if markdown {
-      keys.append(WorkspaceKeyBinding("b") { [weak self] in self?.controller.apply(.bold) })
-      keys.append(WorkspaceKeyBinding("i") { [weak self] in self?.controller.apply(.italic) })
-    }
-    return keys
+    [WorkspaceKeyBinding("s") { [weak self] in self?.saveFile() }] + (markdown
+        ? [WorkspaceKeyBinding("b") { [weak self] in self?.controller.apply(.bold) },
+          WorkspaceKeyBinding("i") { [weak self] in self?.controller.apply(.italic) }] : [])
   }
-
   override func placeContents() {
     let width = bounds.width
-    var top: CGFloat = 0
-    var bottom = bounds.height
+    var (top, bottom): (CGFloat, CGFloat) = (0, bounds.height)
     func row(_ view: WorkspaceSurface) {
       let height = view.preferredSize(in: .init(width: width)).height
       view.place(x: 0, y: top, width: width, height: height)
@@ -180,68 +155,48 @@ final class FileEditorPane: WorkspaceSurface {
         let height = selectionBar.preferredSize(in: .init(width: width)).height
         bottom -= height
         selectionBar.place(x: 0, y: bottom, width: width, height: height)
-      } else {
-        row(selectionBar)
-      }
+      } else { row(selectionBar) }
     }
     content?.place(x: 0, y: top, width: width, height: bottom - top)
   }
 }
-
 private final class EditorBar: WorkspaceMeasuredSurface {
   private let label = WorkspaceLabel(style: .caption)
   private let commands = WorkspaceControlRow(frame: .zero)
   private let icon = WorkspaceSymbol()
   private lazy var saving = LoadingCaptionView(title: "Saving…")
   private var loading = false
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     commands.trailing = true
     addSubviews([label, commands])
   }
-
   func showStatus(
-    _ status: FileEditor.Status, controls: [WorkspaceButton], context: NativeViewContext
-  ) {
-    switch status {
-    case .clean:
-      show("Edits save automatically", symbol: "pencil", controls: controls, context: context)
-    case .unsaved:
-      show(
-        "Unsaved", symbol: "circle.fill", color: .systemOrange, controls: controls, context: context
-      )
-    case .saving:
-      show("Saving…", controls: controls, context: context)
+    _ status: FileEditor.Status, controls: [WorkspaceButton], context: NativeViewContext) {
+    let (message, symbol, color): (String, String?, NativeColor?) = switch status {
+      case .clean: ("Edits save automatically", "pencil", nil)
+      case .unsaved: ("Unsaved", "circle.fill", .systemOrange)
+      case .saving: ("Saving…", nil, nil)
+      case .saved: ("Saved", "checkmark.circle", .systemGreen)
+      case .failed(let message): ("Save failed: \(message)", "exclamationmark.triangle.fill", .systemRed)
+      }
+    show(message, symbol: symbol, color: color, controls: controls, context: context)
+    if status == .saving {
       (loading, label.isHidden) = (true, true)
       display(saving, when: true)
-    case .saved:
-      show(
-        "Saved", symbol: "checkmark.circle", color: .systemGreen, controls: controls,
-        context: context)
-    case .failed(let message):
-      show(
-        "Save failed: \(message)", symbol: "exclamationmark.triangle.fill", color: .systemRed,
-        controls: controls, context: context)
     }
   }
-
-  func show(
-    _ message: String, symbol: String? = nil, color: NativeColor? = nil,
-    controls: [WorkspaceButton], context: NativeViewContext
-  ) {
+  func show(_ message: String, symbol: String? = nil, color: NativeColor? = nil,
+    controls: [WorkspaceButton], context: NativeViewContext) {
     use(context)
-    label.isHidden = false
     if loading { saving.removeFromSuperview() }
-    (loading, label.value) = (false, message)
-    display(icon, when: symbol != nil)
     let tint = color ?? .secondaryLabel
-    label.textColor = tint
+    (loading, label.isHidden, label.value, label.textColor) = (false, false, message, tint)
+    display(icon, when: symbol != nil)
     if let symbol { icon.show(symbol: symbol, tintColor: tint) } else { icon.image = nil }
     commands.use(context)
     commands.show(controls)
   }
-
   override func measure(_ width: CGFloat, place: Bool) -> CGSize {
     let available = max(1, width - 24)
     let symbol: CGFloat = icon.image == nil ? 0 : 22
@@ -259,24 +214,20 @@ private final class EditorBar: WorkspaceMeasuredSurface {
       } else {
         position(label, leading: 12 + symbol, top: top, width: textWidth, height: textHeight)
       }
-      position(
-        commands, leading: width - controls - 12,
+      position(commands, leading: width - controls - 12,
         top: 5 + (stacked ? total - actionsHeight : floor((total - actionsHeight) / 2)),
         width: controls, height: actionsHeight)
     }
     return CGSize(width: width, height: total + 10)
   }
 }
-
 final class CodeEditorPane: WorkspaceSurface {
   private var coordinator: CodeEditorTextView.Coordinator?
   private var language: SyntaxLanguage?
   private var document: NativeView?
-
   func show(_ next: CodeEditorTextView) {
     if coordinator?.editor !== next.editor || coordinator?.markdownBlock !== next.markdownBlock
-      || coordinator?.markdownDocument !== next.markdownDocument || language != next.language
-    {
+      || coordinator?.markdownDocument !== next.markdownDocument || language != next.language {
       language = next.language
       let owner = next.makeCoordinator(scheme: context.colorScheme)
       coordinator = owner
@@ -284,17 +235,15 @@ final class CodeEditorPane: WorkspaceSurface {
       view.place(in: bounds)
       installChild(&document, view)
     }
-    guard let document, let coordinator else { return }
-    next.sync(document, coordinator: coordinator, scheme: context.colorScheme)
+    if let document, let coordinator {
+      next.sync(document, coordinator: coordinator, scheme: context.colorScheme)
+    }
   }
 }
-
-@MainActor
-final class CodeEditorController {
+@MainActor final class CodeEditorController {
   weak var textView: PlatformTextView?
   var hasKeyboardFocus: Bool { textView?.isFocusedTextView ?? false }
   var selectedRange: NSRange? { textView?.currentSelection }
-
   func apply(_ format: MarkdownFormat) {
     replace { MarkdownFormatting.apply(format, to: $0, selection: $1) }
   }
@@ -303,12 +252,10 @@ final class CodeEditorController {
   }
   private func replace(_ action: (String, NSRange) -> TextReplacement?) {
     guard let textView, let selectedRange,
-      let replacement = action(textView.plainText, selectedRange)
-    else { return }
+      let replacement = action(textView.plainText, selectedRange) else { return }
     textView.applyUndoableReplacement(replacement)
   }
 }
-
 struct CodeEditorTextView: SurfaceScreen {
   let editor: FileEditor
   let language: SyntaxLanguage?
@@ -322,9 +269,7 @@ struct CodeEditorTextView: SurfaceScreen {
   var activeFindRange: NSRange?
   var citedLine: UInt64?
   let onSelection: (NSRange?) -> Void
-
   func render(in surface: CodeEditorPane) { surface.show(self) }
-
   final class Coordinator: NSObject {
     let highlighter: EditorHighlighter
     let markdownDocument: MarkdownEditingDocument?
@@ -336,27 +281,20 @@ struct CodeEditorTextView: SurfaceScreen {
     private var appliedLine: UInt64?
     private var appliedSelection: MarkdownBlockSelection?
     weak var undoTextView: PlatformTextView?
-
-    init(
-      editor: FileEditor, language: SyntaxLanguage?, scheme: InterfaceScheme,
+    init(editor: FileEditor, language: SyntaxLanguage?, scheme: InterfaceScheme,
       onSelection: @escaping (NSRange?) -> Void, markdownDocument: MarkdownEditingDocument? = nil,
-      markdownBlock: MarkdownEditingBlock? = nil
-    ) {
+      markdownBlock: MarkdownEditingBlock? = nil) {
       (self.markdownDocument, self.markdownBlock, self.editor, self.revision, self.onSelection) = (
-        markdownDocument, markdownBlock, editor, editor.textRevision, onSelection
-      )
+        markdownDocument, markdownBlock, editor, editor.textRevision, onSelection)
       highlighter = EditorHighlighter(
         language: language, scheme: scheme, markdownEditing: markdownBlock?.isCode == false)
     }
-
     func load(_ storage: NSTextStorage?) {
       guard let storage else { return }
       storage.delegate = highlighter
       storage.replaceCharacters(
-        in: NSRange(location: 0, length: storage.length), with: markdownBlock?.source ?? editor.text
-      )
+        in: NSRange(location: 0, length: storage.length), with: markdownBlock?.source ?? editor.text)
     }
-
     func textChanged(_ storage: NSTextStorage?) {
       guard let storage else { return }
       if let block = markdownBlock, let document = markdownDocument {
@@ -370,18 +308,14 @@ struct CodeEditorTextView: SurfaceScreen {
       // swiftlint:disable:next optional_data_string_conversion
       editor.textEdited { String(decoding: Array(storage.string.utf8), as: UTF8.self) }
     }
-
     func selectionChanged(_ range: NSRange) {
       let selection = range.length > 0 ? range : nil
       guard selection != lastSelection else { return }
       lastSelection = selection
       if let selection, let document = markdownDocument, let block = markdownBlock {
         onSelection(document.rangeInDocument(selection, block: block))
-      } else {
-        onSelection(selection)
-      }
+      } else { onSelection(selection) }
     }
-
     func revealLine(_ line: UInt64?, in textView: PlatformTextView) {
       guard appliedLine != line else { return }
       appliedLine = line
@@ -392,30 +326,23 @@ struct CodeEditorTextView: SurfaceScreen {
       textView.setCurrentSelection(range)
       textView.scrollRangeToVisible(range)
     }
-
     func select(_ request: MarkdownBlockSelection?, in textView: PlatformTextView) {
       guard request != appliedSelection else { return }
       appliedSelection = request
       guard let request, request.block == markdownBlock?.id,
-        NSMaxRange(request.range) <= (markdownBlock?.source.utf16.count ?? 0)
-      else { return }
+        NSMaxRange(request.range) <= (markdownBlock?.source.utf16.count ?? 0) else { return }
       textView.setCurrentSelection(request.range)
       textView.scrollRangeToVisible(request.range)
     }
-
     func sync(_ storage: NSTextStorage?, editor: FileEditor, scheme: InterfaceScheme) {
       guard let storage else { return }
       if editor !== self.editor || editor.textRevision != revision {
         (self.editor, revision) = (editor, editor.textRevision)
-        storage.replaceCharacters(
-          in: NSRange(location: 0, length: storage.length),
+        storage.replaceCharacters(in: NSRange(location: 0, length: storage.length),
           with: markdownBlock?.source ?? editor.text)
-      } else if highlighter.update(scheme: scheme) {
-        highlighter.highlightInBackground(storage)
-      }
+      } else if highlighter.update(scheme: scheme) { highlighter.highlightInBackground(storage) }
     }
   }
-
   func syncTextView(_ textView: PlatformTextView, coordinator: Coordinator, scheme: InterfaceScheme)
   {
     (coordinator.onSelection, controller.textView) = (onSelection, textView)
@@ -425,14 +352,11 @@ struct CodeEditorTextView: SurfaceScreen {
     coordinator.select(requestedSelection, in: textView)
     coordinator.revealLine(citedLine, in: textView)
   }
-
   func makeCoordinator(scheme: InterfaceScheme) -> Coordinator {
-    Coordinator(
-      editor: editor, language: language, scheme: scheme, onSelection: onSelection,
+    Coordinator(editor: editor, language: language, scheme: scheme, onSelection: onSelection,
       markdownDocument: markdownDocument, markdownBlock: markdownBlock)
   }
 }
-
 final class EditorHighlighter: NSObject, NSTextStorageDelegate {
   nonisolated struct Colored: Sendable {
     var range: NSRange
@@ -452,24 +376,19 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
   private var activeFind: NSRange?
   private var generation = 0
   private var background: Task<Void, Never>?
-
   init(language: SyntaxLanguage?, scheme: InterfaceScheme, markdownEditing: Bool = false) {
-    self.markdownEditing = markdownEditing
-    highlighter = language.map(SyntaxHighlighter.init(language:))
-    font =
-      markdownEditing
+    (self.markdownEditing, highlighter, self.scheme) = (
+      markdownEditing, language.map(SyntaxHighlighter.init(language:)), scheme)
+    font = markdownEditing
       ? .systemFont(ofSize: (14 * CodeTypography.shared.scale).rounded()) : Self.codeFont
-    self.scheme = scheme
     super.init()
     colors = Self.colors(scheme)
   }
-
   func update(scheme: InterfaceScheme) -> Bool {
     guard scheme != self.scheme else { return false }
     (self.scheme, colors) = (scheme, Self.colors(scheme))
     return true
   }
-
   func highlightInBackground(_ storage: NSTextStorage) {
     background?.cancel()
     guard let highlighter else { return }
@@ -477,11 +396,13 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
     background = Task { [weak self, weak storage] in
       let colored = await Self.scan(text, highlighter)
       guard !Task.isCancelled, let self, let storage else { return }
-      guard scanned == generation else { return highlightInBackground(storage) }
+      guard scanned == generation else {
+        highlightInBackground(storage)
+        return
+      }
       apply(colored, to: storage)
     }
   }
-
   func find(_ ranges: [NSRange], active: NSRange?, in storage: NSTextStorage?) {
     guard let storage, ranges != findRanges || active != activeFind else { return }
     let whole = NSRange(location: 0, length: storage.length)
@@ -491,24 +412,18 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
     paintFind(in: storage, range: whole)
     storage.endEditing()
   }
-
   private func paintFind(in storage: NSTextStorage, range: NSRange) {
     for match in findRanges {
       let overlap = NSIntersectionRange(match, range)
       guard overlap.length > 0 else { continue }
-      storage.addAttribute(
-        .backgroundColor,
+      storage.addAttribute(.backgroundColor,
         value: match == activeFind ? WorkspaceMarkdownFind.active : WorkspaceMarkdownFind.passive,
         range: overlap)
     }
   }
-
   func backgroundScanned() async { await background?.value }
-
-  func textStorage(
-    _ textStorage: NSTextStorage, didProcessEditing editedMask: TextEditActions,
-    range editedRange: NSRange, changeInLength delta: Int
-  ) {
+  func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: TextEditActions,
+    range editedRange: NSRange, changeInLength delta: Int) {
     guard editedMask.contains(.editedCharacters) else { return }
     generation += 1
     let lines = textStorage.mutableString.paragraphRange(for: editedRange)
@@ -520,7 +435,6 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
     highlight(textStorage, in: lines)
     paintFind(in: textStorage, range: lines)
   }
-
   private func highlight(_ storage: NSTextStorage, in range: NSRange) {
     storage.setAttributes(baseAttributes, range: range)
     if markdownEditing {
@@ -532,15 +446,13 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
       line, lineRange, _, _ in
       guard let line, !line.isEmpty else { return }
       for span in highlighter.spans(in: line) {
-        guard let color = self.colors[span.token] else { continue }
-        storage.addAttribute(
-          .foregroundColor, value: color,
-          range: NSRange(
-            location: lineRange.location + span.range.lowerBound, length: span.range.count))
+        if let color = self.colors[span.token] {
+          storage.addAttribute(.foregroundColor, value: color, range: NSRange(
+              location: lineRange.location + span.range.lowerBound, length: span.range.count))
+        }
       }
     }
   }
-
   private func apply(_ colored: [Colored], to storage: NSTextStorage) {
     let whole = NSRange(location: 0, length: storage.length)
     storage.beginEditing()
@@ -554,17 +466,14 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
     paintFind(in: storage, range: whole)
     storage.endEditing()
   }
-
   @concurrent
   nonisolated private static func scan(_ text: String, _ highlighter: SyntaxHighlighter) async
-    -> [Colored]
-  {
+    -> [Colored] {
     var colored: [Colored] = []
     var offset = 0
     for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
       for span in highlighter.spans(in: String(line)) {
-        colored.append(
-          Colored(
+        colored.append(Colored(
             range: NSRange(location: offset + span.range.lowerBound, length: span.range.count),
             token: span.token))
       }
@@ -572,7 +481,6 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
     }
     return colored
   }
-
   private static func colors(_ scheme: InterfaceScheme) -> [SyntaxToken: NativeColor] {
     Dictionary(
       uniqueKeysWithValues: ([.keyword, .string, .comment, .number, .type] as [SyntaxToken]).map {
@@ -580,17 +488,14 @@ final class EditorHighlighter: NSObject, NSTextStorageDelegate {
       })
   }
 }
-
 final class MarkdownCopyTextView: PlatformTextView {
   var copiesMarkdown = false
   var focusWhenAttached = false
-
   fileprivate func focusIfPending() {
     guard focusWhenAttached, isAttachedToWindow else { return }
     focusWhenAttached = false
     focusKeyboard()
   }
-
   override func copy(_ sender: Any?) {
     let range = currentSelection
     guard copiesMarkdown, range.length > 0 else {
@@ -600,25 +505,21 @@ final class MarkdownCopyTextView: PlatformTextView {
     MarkdownClipboard.copy(plainText, selection: range)
   }
 }
-
 #if os(macOS)
   typealias PlatformTextView = NSTextView
   typealias TextEditActions = NSTextStorageEditActions
-
   extension MarkdownCopyTextView {
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       focusIfPending()
     }
   }
-
   extension PlatformTextView {
     var plainText: String { string }
     var currentSelection: NSRange { selectedRange() }
     func setCurrentSelection(_ range: NSRange) { setSelectedRange(range) }
     var editorStorage: NSTextStorage? { unsafe textStorage }
     var isFocusedTextView: Bool { unsafe window?.firstResponder === self }
-
     func applyUndoableReplacement(_ replacement: TextReplacement) {
       guard shouldChangeText(in: replacement.range, replacementString: replacement.text) else {
         return
@@ -629,43 +530,37 @@ final class MarkdownCopyTextView: PlatformTextView {
       focusKeyboard()
     }
   }
-
   extension CodeEditorTextView {
     func makeEditor(_ coordinator: Coordinator) -> NativeView {
       let scrollView = MarkdownCopyTextView.scrollableTextView()
       guard let textView = scrollView.documentView as? NSTextView else { return scrollView }
-      (textView as? MarkdownCopyTextView)?.copiesMarkdown = copiesMarkdown
-      (textView as? MarkdownCopyTextView)?.focusWhenAttached =
-        focusOnAttach && markdownBlock != nil && requestedSelection == nil
+      if let copyView = textView as? MarkdownCopyTextView {
+        (copyView.copiesMarkdown, copyView.focusWhenAttached) = (
+          copiesMarkdown, focusOnAttach && markdownBlock != nil && requestedSelection == nil)
+      }
       (textView.isRichText, textView.importsGraphics, textView.allowsUndo) = (false, false, true)
       (textView.usesFindBar, textView.isIncrementalSearchingEnabled) = (true, true)
-      textView.isAutomaticQuoteSubstitutionEnabled = false
-      textView.isAutomaticDashSubstitutionEnabled = false
-      textView.isAutomaticTextReplacementEnabled = false
-      textView.isAutomaticSpellingCorrectionEnabled = false
-      textView.isContinuousSpellCheckingEnabled = false
-      textView.smartInsertDeleteEnabled = false
-      textView.textContainerInset = NSSize(width: 6, height: 8)
-      textView.typingAttributes = coordinator.highlighter.baseAttributes
-      textView.delegate = coordinator
+      (textView.isAutomaticQuoteSubstitutionEnabled, textView.isAutomaticDashSubstitutionEnabled,
+        textView.isAutomaticTextReplacementEnabled) = (false, false, false)
+      (textView.isAutomaticSpellingCorrectionEnabled, textView.isContinuousSpellCheckingEnabled,
+        textView.smartInsertDeleteEnabled) = (false, false, false)
+      (textView.textContainerInset, textView.typingAttributes, textView.delegate) = (
+        NSSize(width: 6, height: 8), coordinator.highlighter.baseAttributes, coordinator)
       coordinator.followUndo(of: textView)
       textView.setAccessibilityIdentifier("workspace.editor")
       unsafe coordinator.load(textView.textStorage)
       controller.textView = textView
       return scrollView
     }
-
     func sync(_ view: NativeView, coordinator: Coordinator, scheme: InterfaceScheme) {
-      guard let textView = (view as? NSScrollView)?.documentView as? NSTextView else { return }
-      syncTextView(textView, coordinator: coordinator, scheme: scheme)
+      if let textView = (view as? NSScrollView)?.documentView as? NSTextView {
+        syncTextView(textView, coordinator: coordinator, scheme: scheme)
+      }
     }
   }
-
   extension CodeEditorTextView.Coordinator: NSTextViewDelegate {
     func textDidChange(_ notification: Notification) {
-      if let textView = notification.object as? NSTextView {
-        unsafe textChanged(textView.textStorage)
-      }
+      if let textView = notification.object as? NSTextView { unsafe textChanged(textView.textStorage) }
     }
     func textViewDidChangeSelection(_ notification: Notification) {
       if let textView = notification.object as? NSTextView {
@@ -682,69 +577,60 @@ final class MarkdownCopyTextView: PlatformTextView {
     @objc func undoChanged(_ notification: Notification) {
       guard let textView = undoTextView, let manager = notification.object as? UndoManager,
         manager === textView.undoManager, let storage = unsafe textView.textStorage,
-        storage.string != (markdownBlock?.source ?? editor.text)
-      else { return }
+        storage.string != (markdownBlock?.source ?? editor.text) else { return }
       textChanged(storage)
     }
   }
 #else
   typealias PlatformTextView = UITextView
   typealias TextEditActions = NSTextStorage.EditActions
-
   extension MarkdownCopyTextView {
     override func didMoveToWindow() {
       super.didMoveToWindow()
       focusIfPending()
     }
   }
-
   extension PlatformTextView {
     var plainText: String { text ?? "" }
     var currentSelection: NSRange { selectedRange }
     func setCurrentSelection(_ range: NSRange) { selectedRange = range }
     var editorStorage: NSTextStorage? { textStorage }
     var isFocusedTextView: Bool { isFirstResponder }
-
     func applyUndoableReplacement(_ replacement: TextReplacement) {
       guard
         let start = position(from: beginningOfDocument, offset: replacement.range.location),
         let end = position(from: start, offset: replacement.range.length),
-        let range = textRange(from: start, to: end)
-      else { return }
+        let range = textRange(from: start, to: end) else { return }
       replace(range, withText: replacement.text)
       delegate?.textViewDidChange?(self)
       selectedRange = replacement.selection
       focusKeyboard()
     }
   }
-
   extension CodeEditorTextView {
     func makeEditor(_ coordinator: Coordinator) -> NativeView {
       let textView = MarkdownCopyTextView()
-      textView.copiesMarkdown = copiesMarkdown
-      textView.focusWhenAttached =
-        focusOnAttach && markdownBlock != nil && requestedSelection == nil
+      (textView.copiesMarkdown, textView.focusWhenAttached) = (
+        copiesMarkdown, focusOnAttach && markdownBlock != nil && requestedSelection == nil)
       (textView.autocorrectionType, textView.autocapitalizationType) = (.no, .none)
       (textView.spellCheckingType, textView.smartQuotesType, textView.smartDashesType) = (
-        .no, .no, .no
-      )
-      (textView.smartInsertDeleteType, textView.keyboardDismissMode) = (.no, .interactive)
-      textView.alwaysBounceVertical = true
-      textView.textContainerInset = UIEdgeInsets(top: 8, left: 6, bottom: 8, right: 6)
-      textView.typingAttributes = coordinator.highlighter.baseAttributes
-      textView.delegate = coordinator
-      textView.accessibilityIdentifier = "workspace.editor"
+        .no, .no, .no)
+      (textView.smartInsertDeleteType, textView.keyboardDismissMode, textView.alwaysBounceVertical) =
+        (.no, .interactive, true)
+      (textView.textContainerInset, textView.typingAttributes, textView.delegate,
+        textView.accessibilityIdentifier) = (
+        UIEdgeInsets(top: 8, left: 6, bottom: 8, right: 6), coordinator.highlighter.baseAttributes,
+        coordinator, "workspace.editor")
       coordinator.load(textView.textStorage)
       controller.textView = textView
       return textView
     }
-
     func sync(_ view: NativeView, coordinator: Coordinator, scheme: InterfaceScheme) {
-      guard let textView = view as? UITextView else { return }
-      syncTextView(textView, coordinator: coordinator, scheme: scheme)
+      if let textView = view as? UITextView {
+        syncTextView(textView, coordinator: coordinator, scheme: scheme)
+      }
     }
   }
-
   extension CodeEditorTextView.Coordinator: UITextViewDelegate {
     func textViewDidChange(_ textView: UITextView) { textChanged(textView.textStorage) }
     func textViewDidChangeSelection(_ textView: UITextView) {

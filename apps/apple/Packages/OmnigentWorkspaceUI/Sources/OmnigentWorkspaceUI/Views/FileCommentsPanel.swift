@@ -6,14 +6,12 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 struct FileCommentsPanel: SurfaceScreen {
   let review: FileReviewContext
   let selectedID: NativeValue<String?>
   let close: () -> Void
   func render(in surface: FileCommentsPane) { surface.show(self) }
 }
-
 final class FileCommentsPane: WorkspaceSurface {
   private enum Tab {
     case open
@@ -39,7 +37,6 @@ final class FileCommentsPane: WorkspaceSurface {
   private var selectedTab: Tab?
   private var displayed: [FileCommentLine] = []
   private var states: [String: CommentState] = [:]
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     identify("workspace.comments")
@@ -55,7 +52,6 @@ final class FileCommentsPane: WorkspaceSurface {
     }
     addSubviews([heading, commands, tabs])
   }
-
   func show(_ model: FileCommentsPanel) {
     self.model = model
     let selected = model.selectedID.value
@@ -66,29 +62,23 @@ final class FileCommentsPane: WorkspaceSurface {
     states = states.filter { ids.contains($0.key) }
     render()
   }
-
-  private func title(_ name: String, _ count: Int) -> String {
-    count > 0 ? "\(name) \(count)" : name
-  }
-
+  private func title(_ name: String, _ count: Int) -> String { count > 0 ? "\(name) \(count)" : name }
   private func render() {
     guard let model else { return }
-    let review = model.review
-    let count = review.openComments.count
+    let (review, count) = (model.review, model.review.openComments.count)
     close.invoke = { [weak self] in self?.model?.close() }
-    address.isEnabled = context.isEnabled && review.sendAll != nil && count > 0 && !sending
+    (address.isEnabled, tabs.isEnabled, error.value) = (
+      context.isEnabled && review.sendAll != nil && count > 0 && !sending, context.isEnabled,
+      failure ?? review.linkedCommentNotice ?? "")
     commands.use(context)
     commands.show(open ? [address, close] : [close])
-    tabs.isEnabled = context.isEnabled
     tabs.show(
       [title("Open", count), title("Sent", review.comments.count - count)], selected: open ? 0 : 1)
-    error.value = failure ?? review.linkedCommentNotice ?? ""
     display(access, when: !review.canComment)
     display(error, when: !error.value.isEmpty)
     updateCards(review.comments.filter { $0.isOpen == open })
     requestLayout()
   }
-
   private func updateCards(_ visible: [FileCommentLine]) {
     let next = model?.selectedID.value
     let changed = displayed.map(\.id) != visible.map(\.id)
@@ -116,13 +106,11 @@ final class FileCommentsPane: WorkspaceSurface {
     if focus, let next, let index = visible.firstIndex(where: { $0.id == next }) {
       DispatchQueue.main.async { [weak self] in
         guard let self, selected == next, displayed.indices.contains(index),
-          displayed[index].id == next
-        else { return }
+          displayed[index].id == next else { return }
         cards.reveal(index, center: true)
       }
     }
   }
-
   private func configure(_ card: CommentCard, at index: Int) {
     guard let model, displayed.indices.contains(index) else { return }
     let comment = displayed[index]
@@ -137,7 +125,6 @@ final class FileCommentsPane: WorkspaceSurface {
     }
     card.show(comment, review: model.review, selected: comment.id == selected, context: context)
   }
-
   private func sendAll() {
     guard !sending, let send = model?.review.sendAll else { return }
     (sending, failure) = (true, nil)
@@ -148,21 +135,16 @@ final class FileCommentsPane: WorkspaceSurface {
       self?.render()
     }
   }
-
   override func placeContents() {
-    let width = bounds.width
-    let titleSize = heading.intrinsicContentSize
-    let titleWidth = min(titleSize.width, max(0, width - 24))
-    let commandWidth = min(commands.preferredWidth, max(0, width - 24))
+    let (width, titleSize) = (bounds.width, heading.intrinsicContentSize)
+    let (titleWidth, commandWidth) = (
+      min(titleSize.width, max(0, width - 24)), min(commands.preferredWidth, max(0, width - 24)))
     let stacked = commandWidth + titleWidth + 28 > width
     let actionsHeight = commands.height(for: commandWidth)
-    let height = max(40, actionsHeight + 8)
-    let extra = stacked ? titleSize.height + 4 : 0
-    position(
-      heading, leading: 12, top: stacked ? 4 : floor((height - titleSize.height) / 2),
+    let (height, extra) = (max(40, actionsHeight + 8), stacked ? titleSize.height + 4 : 0)
+    position(heading, leading: 12, top: stacked ? 4 : floor((height - titleSize.height) / 2),
       width: titleWidth, height: titleSize.height)
-    position(
-      commands, leading: width - commandWidth - 12,
+    position(commands, leading: width - commandWidth - 12,
       top: extra + floor((height - actionsHeight) / 2), width: commandWidth, height: actionsHeight)
     let pickerHeight = max(24, tabs.intrinsicContentSize.height)
     tabs.place(x: 8, y: height + extra + 8, width: width - 16, height: pickerHeight)
@@ -178,26 +160,20 @@ final class FileCommentsPane: WorkspaceSurface {
       x: 12, y: top + max(0, (bounds.height - top - note) / 2), width: width - 24, height: note)
   }
 }
-
 enum FileCommentTime {
   static func label(_ date: Date, now: Date = .now, calendar: Calendar = .current) -> String {
     let time = date.formatted(date: .omitted, time: .shortened)
     if calendar.isDate(date, inSameDayAs: now) { return "\(time) Today" }
     if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-      calendar.isDate(date, inSameDayAs: yesterday)
-    {
-      return "\(time) Yesterday"
-    }
+      calendar.isDate(date, inSameDayAs: yesterday) { return "\(time) Yesterday" }
     return "\(date.formatted(.dateTime.month(.abbreviated).day())) \(time)"
   }
 }
-
 final class CommentState {
   var expanded = false
   var draft: String?
   var busy = false
 }
-
 final class CommentCard: WorkspaceMeasuredSurface {
   let state: CommentState
   var select: (() -> Void)?
@@ -216,7 +192,6 @@ final class CommentCard: WorkspaceMeasuredSurface {
   private lazy var draft = CommentDraft("Comment", id: "workspace.comment.editText", lines: 2)
   private let save = WorkspaceButton("Save", id: "workspace.comment.save")
   private let cancel = WorkspaceButton("Cancel", id: "workspace.comment.cancel")
-
   init(state: CommentState) {
     self.state = state
     super.init(frame: .zero)
@@ -226,8 +201,7 @@ final class CommentCard: WorkspaceMeasuredSurface {
     save.setMacKey("\r", command: true)
     cancel.setMacKey("\u{1B}")
     for button in [edit, resolve, delete] { button.setBorderless(small: true) }
-    addFilteredTap(
-      shouldBegin: { [weak self] in self?.selectsCard($0) ?? false },
+    addFilteredTap(shouldBegin: { [weak self] in self?.selectsCard($0) ?? false },
       onTap: { [weak self] point in if self?.selectsCard(point) == true { self?.select?() } })
     addSubview(commands)
     body.toggle = { [weak self] in
@@ -246,22 +220,17 @@ final class CommentCard: WorkspaceMeasuredSurface {
     }
   }
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
   override func performAccessibilityPress() -> Bool {
     guard state.draft == nil, let select else { return false }
     select()
     return true
   }
-
   private func selectsCard(_ point: CGPoint) -> Bool {
     state.draft == nil && !commands.frame.contains(point)
       && !body.moreButtonHit(convert(point, to: body))
   }
-
-  func show(
-    _ comment: FileCommentLine, review: FileReviewContext, selected: Bool,
-    context: NativeViewContext
-  ) {
+  func show(_ comment: FileCommentLine, review: FileReviewContext, selected: Bool,
+    context: NativeViewContext) {
     use(context)
     (self.comment, self.review) = (comment, review)
     if !review.canComment || !comment.canModify || review.update == nil || !comment.isOpen {
@@ -271,15 +240,13 @@ final class CommentCard: WorkspaceMeasuredSurface {
     anchor.value = comment.anchor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     display(anchor, when: comment.anchor != nil)
     let color = selected ? NativeColor.controlAccent : .secondaryLabel
-    setSurface(
-      background: color.withAlphaComponent(selected ? 0.10 : 0.06),
+    setSurface(background: color.withAlphaComponent(selected ? 0.10 : 0.06),
       border: color.withAlphaComponent(selected ? 1 : 0.2), borderWidth: 1, cornerRadius: 8)
     setMobileAccessibilityActions { [weak self] in
       [WorkspaceCommand(title: "Show comment") { self?.select?() }]
     }
     refreshBody()
   }
-
   private func refreshBody() {
     guard let comment, let review else { return }
     let editing = state.draft != nil
@@ -305,7 +272,6 @@ final class CommentCard: WorkspaceMeasuredSurface {
     }
     invalidateMeasurement()
   }
-
   private func updateActions(_ comment: FileCommentLine, review: FileReviewContext) {
     var buttons: [WorkspaceButton] = []
     if let url = review.commentLink?(comment.id) {
@@ -333,11 +299,7 @@ final class CommentCard: WorkspaceMeasuredSurface {
     for button in buttons { button.isEnabled = !state.busy && context.isEnabled }
     commands.show(buttons)
   }
-
-  private func validate() {
-    save.isEnabled = !draft.trimmed.isEmpty && !state.busy && context.isEnabled
-  }
-
+  private func validate() { save.isEnabled = !draft.trimmed.isEmpty && !state.busy && context.isEnabled }
   private func saveDraft() {
     let text = draft.trimmed
     guard !text.isEmpty, let comment, let update = review?.update else { return }
@@ -346,7 +308,6 @@ final class CommentCard: WorkspaceMeasuredSurface {
       state.draft = nil
     }
   }
-
   private func run(_ operation: @escaping () async throws(WorkspaceFailure) -> Void) {
     guard !state.busy, context.isEnabled else { return }
     state.busy = true
@@ -358,7 +319,6 @@ final class CommentCard: WorkspaceMeasuredSurface {
       report?(failure)
     }
   }
-
   override func measure(_ width: CGFloat, place: Bool) -> CGSize {
     let inner = max(1, width - 20)
     var top: CGFloat = 10
@@ -372,17 +332,15 @@ final class CommentCard: WorkspaceMeasuredSurface {
     if place { main.place(x: 10, y: top, width: inner, height: height) }
     top += height + 8
     let commandWidth = min(inner, commands.preferredWidth)
-    let commandHeight = commands.height(for: commandWidth)
-    let footer = author.preferredSize(in: .init(width: inner)).height
+    let (commandHeight, footer) = (
+      commands.height(for: commandWidth), author.preferredSize(in: .init(width: inner)).height)
     let editing = state.draft != nil
     let stacked = !editing && inner < commandWidth + 100
     if place && !editing {
-      position(
-        author, leading: 10, top: top, width: stacked ? inner : inner - commandWidth - 4,
+      position(author, leading: 10, top: top, width: stacked ? inner : inner - commandWidth - 4,
         height: footer)
     }
-    top +=
-      editing ? commandHeight : stacked ? footer + commandHeight + 4 : max(commandHeight, footer)
+    top += editing ? commandHeight : stacked ? footer + commandHeight + 4 : max(commandHeight, footer)
     if place {
       position(
         commands, leading: editing ? 10 : 10 + inner - commandWidth, top: top - commandHeight,
@@ -391,63 +349,51 @@ final class CommentCard: WorkspaceMeasuredSurface {
     return CGSize(width: width, height: top + 10)
   }
 }
-
 private final class CommentBody: WorkspaceSurface {
   private let text = NativeSelectableText(font: WorkspaceTextStyle.small.font)
   private let more = WorkspaceButton("Show more", role: .link, id: "workspace.comment.expand")
   private var expanded = false
   private var long = false
   var toggle: (() -> Void)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(text)
     more.invoke = { [weak self] in self?.toggle?() }
     more.setAccentLinkStyle()
   }
-
   func show(_ body: String, expanded: Bool, context: NativeViewContext) {
     use(context)
-    self.expanded = expanded
-    long = body.count > 240 || body.count { $0 == "\n" } >= 4
-    text.text = body
+    (self.expanded, long, text.text, more.isEnabled) = (
+      expanded, body.count > 240 || body.count { $0 == "\n" } >= 4, body, context.isEnabled)
     text.setLineLimit(expanded ? 0 : 4)
     display(more, when: long)
     more.rename(expanded ? "Show less" : "Show more")
-    more.isEnabled = context.isEnabled
   }
-
   func moreButtonHit(_ point: CGPoint) -> Bool { long && more.frame.contains(point) }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = max(1, limit.width ?? bounds.width)
     let measured = text.height(for: width)
     let height = expanded ? measured : min(measured, ceil(text.font.lineHeight) * 4 + 2)
     return CGSize(width: width, height: height + (long ? 2 + more.intrinsicContentSize.height : 0))
   }
-
   override func placeContents() {
     let button = more.intrinsicContentSize
     let titleHeight = bounds.height - (long ? button.height + 2 : 0)
     text.place(x: 0, y: 0, width: bounds.width, height: titleHeight)
-    position(
-      more, leading: 0, top: titleHeight + 2, width: min(bounds.width, button.width),
+    position(more, leading: 0, top: titleHeight + 2, width: min(bounds.width, button.width),
       height: button.height)
   }
 }
-
 private final class CommentAuthor: WorkspaceSurface {
   private let avatar = WorkspaceLabel(style: .caption, lines: 1)
   private let author = WorkspaceLabel(style: .caption, secondary: true, lines: 1)
   private let time = WorkspaceLabel(style: .caption, secondary: true, lines: 1)
   private let sent = WorkspaceLabel("Sent", style: .caption, lines: 1)
   private var isSent = false
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     avatar.align(.center)
-    avatar.font = .systemFont(ofSize: 9, weight: .semibold)
-    avatar.textColor = .white
+    (avatar.font, avatar.textColor) = (.systemFont(ofSize: 9, weight: .semibold), .white)
     avatar.configureAccessibility(isElement: false)
     sent.align(.center)
     sent.setSurface(background: .quaternaryFill, cornerRadius: 4)
@@ -455,30 +401,24 @@ private final class CommentAuthor: WorkspaceSurface {
     sent.enableClipping()
     addSubviews([avatar, author, time])
   }
-
   func show(_ comment: FileCommentLine, context: NativeViewContext) {
     use(context)
     let name = comment.author ?? "You"
-    (author.value, avatar.value, time.value) = (
-      name, String(name.prefix(1)).uppercased(), FileCommentTime.label(comment.createdAt)
-    )
-    isSent = !comment.isOpen
+    (author.value, avatar.value, time.value, isSent) = (
+      name, String(name.prefix(1)).uppercased(), FileCommentTime.label(comment.createdAt),
+      !comment.isOpen)
     display(sent, when: isSent)
     let hash = name.unicodeScalars.reduce(UInt32(0)) { ($0 &* 31) &+ $1.value }
-    avatar.setSurface(
-      background: NativeColor(
+    avatar.setSurface(background: NativeColor(
         hue: CGFloat(hash % 360) / 360, saturation: 0.6, brightness: 0.75, alpha: 1),
       cornerRadius: 8)
     sent.setSurface(background: .quaternaryFill, cornerRadius: 4)
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let height = max(16, author.intrinsicContentSize.height) + 2 + time.intrinsicContentSize.height
-    return CGSize(
-      width: limit.width ?? bounds.width,
+    return CGSize(width: limit.width ?? bounds.width,
       height: height + (isSent ? sent.intrinsicContentSize.height + 4 : 0))
   }
-
   override func placeContents() {
     let line = max(16, author.intrinsicContentSize.height)
     position(avatar, leading: 0, top: 0, width: 16, height: 16)
@@ -491,32 +431,26 @@ private final class CommentAuthor: WorkspaceSurface {
     }
   }
 }
-
 struct CommentComposer: SurfaceScreen {
   let span: FileTextSpan
   let add: (String, FileTextSpan) async throws(WorkspaceFailure) -> Void
   func render(in surface: CommentSheet) { surface.show(self) }
-
   func present(in context: NativeViewContext, dismissed: @escaping @MainActor () -> Void = {}) {
     context.presentSheet("Comment", size: CGSize(width: 420, height: 290), onDismiss: dismissed) {
       makeView(in: $0)
     }
   }
 }
-
 final class CommentSheet: WorkspaceSurface {
   private let header = WorkspaceLabel(style: .heading)
   private let quote = WorkspaceLabel(style: .code, secondary: true, lines: 4)
   private let text = CommentDraft("Add a comment…", id: "workspace.review.commentText", lines: 3)
   private let failure = WorkspaceLabel(style: .caption)
-  private let cancel = WorkspaceButton(
-    "Cancel", role: .cancel, id: "workspace.review.commentCancel")
-  private let add = WorkspaceButton(
-    "Add Comment", role: .primary, id: "workspace.review.commentSend")
+  private let cancel = WorkspaceButton("Cancel", role: .cancel, id: "workspace.review.commentCancel")
+  private let add = WorkspaceButton("Add Comment", role: .primary, id: "workspace.review.commentSend")
   private let actions = WorkspaceControlRow(frame: .zero)
   private var composer: CommentComposer?
   private var sending = false
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     actions.trailing = true
@@ -529,22 +463,18 @@ final class CommentSheet: WorkspaceSurface {
     add.invoke = { [weak self] in self?.send() }
     addSubviews([header, quote, text, failure, actions])
   }
-
   func show(_ input: CommentComposer) {
     if composer?.span != input.span { (text.value, failure.value) = ("", "") }
-    composer = input
-    (header.value, quote.value) = ("Comment on \(input.span.linesTitle)", input.span.text)
+    (composer, header.value, quote.value) = (
+      input, "Comment on \(input.span.linesTitle)", input.span.text)
     actions.use(context)
     text.use(context)
     validate()
   }
-
   private func validate() { add.isEnabled = context.isEnabled && !sending && !text.trimmed.isEmpty }
-
   override func attached(_ visible: Bool) {
     if visible { DispatchQueue.main.async { [weak self] in self?.text.focus() } }
   }
-
   private func send() {
     guard let composer, !sending, !text.trimmed.isEmpty, context.isEnabled else { return }
     (sending, failure.value) = (true, "")
@@ -555,19 +485,15 @@ final class CommentSheet: WorkspaceSurface {
       do throws(WorkspaceFailure) {
         try await composer.add(draft, composer.span)
         self?.context.dismiss()
-      } catch {
-        self?.failure.value = error.message
-      }
+      } catch { self?.failure.value = error.message }
       self?.sending = false
       self?.validate()
       self?.requestLayout()
     }
   }
-
   override func placeContents() {
     let width = max(1, bounds.width - 32)
-    let title = header.height(for: width)
-    let buttons = actions.height(for: width)
+    let (title, buttons) = (header.height(for: width), actions.height(for: width))
     let error = failure.value.isEmpty ? 0 : failure.height(for: width) + 8
     let bottom = bounds.height - buttons - 16
     let available = max(0, bottom - title - 48 - error)
@@ -580,7 +506,6 @@ final class CommentSheet: WorkspaceSurface {
     actions.place(x: 16, y: bottom, width: width, height: buttons)
   }
 }
-
 /// Review state and callbacks exposed to file viewers for inline comments and agent actions.
 public struct FileReviewContext {
   /// Open and sent comments on the file.
@@ -607,30 +532,23 @@ public struct FileReviewContext {
   public var delete: ((FileCommentLine) async throws(WorkspaceFailure) -> Void)?
   /// Sends all open comments to the agent.
   public var sendAll: (() async throws(WorkspaceFailure) -> Void)?
-
   /// Creates a review context.
-  public init(
-    comments: [FileCommentLine], canComment: Bool,
+  public init(comments: [FileCommentLine], canComment: Bool,
     add: @escaping (String, FileTextSpan) async throws(WorkspaceFailure) -> Void,
     reveal: @escaping (UInt64) -> Void, attach: ((FileTextSpan) -> Void)?,
-    ask: ((FileTextSpan) -> Void)?
-  ) {
+    ask: ((FileTextSpan) -> Void)?) {
     (self.comments, self.canComment, self.add, self.reveal, self.attach, self.ask) = (
-      comments, canComment, add, reveal, attach, ask
-    )
+      comments, canComment, add, reveal, attach, ask)
   }
-
   var openComments: [FileCommentLine] { comments.filter(\.isOpen) }
   var commentsByLine: [UInt64: [FileCommentLine]] {
     Dictionary(grouping: openComments.filter { $0.line != nil }) { $0.line ?? 0 }
   }
 }
-
 extension FileTextSpan: Identifiable {
   /// Stable identifier combining path and scalar bounds.
   public var id: String { "\(path)#\(start)-\(end)" }
 }
-
 struct FileSpanCommand: Identifiable {
   let id: String
   let title: String.LocalizationValue
@@ -638,35 +556,28 @@ struct FileSpanCommand: Identifiable {
   let help: String.LocalizationValue
   var enabled = true
   let perform: @MainActor () -> Void
-
   static func available(
     for span: FileTextSpan, review: FileReviewContext, commentDisabled: Bool = false,
-    comment: @escaping (FileTextSpan) -> Void
-  ) -> [Self] {
+    comment: @escaping (FileTextSpan) -> Void) -> [Self] {
     var result: [Self] = []
     if review.canComment {
-      result.append(
-        Self(
-          id: "workspace.review.comment", title: "Comment", symbol: "text.bubble",
+      result.append(Self(id: "workspace.review.comment", title: "Comment", symbol: "text.bubble",
           help: commentDisabled ? "Save your changes to comment on a selection." : "Add a comment",
           enabled: !commentDisabled, perform: { comment(span) }))
     }
     if let attach = review.attach {
-      result.append(
-        Self(
+      result.append(Self(
           id: "workspace.review.attach", title: "Attach to Agent", symbol: "paperclip",
           help: "Attach \(span.linesTitle) to your next message", perform: { attach(span) }))
     }
     if let ask = review.ask {
-      result.append(
-        Self(
+      result.append(Self(
           id: "workspace.review.ask", title: "Ask About This", symbol: "questionmark.bubble",
           help: "Quote this in the message box", perform: { ask(span) }))
     }
     return result
   }
 }
-
 extension WorkspaceFile {
   var takesComments: Bool {
     switch preview {

@@ -5,7 +5,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Only an open tool intercepts page input; a status notice alone lets clicks pass through.
 public final class BrowserDesignOverlay: NativeLayoutView {
   private let model: BrowserTabModel
@@ -36,22 +35,13 @@ public final class BrowserDesignOverlay: NativeLayoutView {
         Task { await tools.refreshViewport() }
       }
     }
-    mode.bind {
-      tools.tool
-    } update: { [weak self] in
-      self?.show($0)
-    }
-    notices.bind {
-      tools.notice
-    } update: { [weak self] in
-      self?.showNotice($0)
-    }
+    mode.bind { tools.tool } update: { [weak self] in self?.show($0) }
+    notices.bind { tools.notice } update: { [weak self] in self?.showNotice($0) }
   }
   private func show(_ tool: BrowserDesignTool?) {
     active?.input.releaseFocus()
     active?.removeFromSuperview()
-    active =
-      switch tool {
+    active = switch tool {
       case .annotate: BrowserAnnotateLayer(model: model)
       case .draw: BrowserDrawLayer(model: model)
       case nil: nil
@@ -79,13 +69,11 @@ public final class BrowserDesignOverlay: NativeLayoutView {
     active?.place(in: rect)
     if let notice {
       let size = notice.contentSizeThatFits(width: max(1, rect.width - 24))
-      notice.place(
-        x: floor(rect.midX - size.width / 2), y: max(0, rect.maxY - size.height - 12),
+      notice.place(x: floor(rect.midX - size.width / 2), y: max(0, rect.maxY - size.height - 12),
         width: size.width, height: size.height)
     }
   }
 }
-
 class BrowserToolLayer: NativeLayoutView {
   let input = BrowserDesignInputLayer(frame: .zero)
   let tools: BrowserDesignTools
@@ -96,7 +84,6 @@ class BrowserToolLayer: NativeLayoutView {
     addSubview(input)
   }
 }
-
 final class BrowserAnnotateLayer: BrowserToolLayer {
   private let hint: BrowserDesignPickHint
   private let outline = BrowserDesignOutline(frame: .zero)
@@ -108,12 +95,10 @@ final class BrowserAnnotateLayer: BrowserToolLayer {
     anchorView.setInteractionEnabled(false)
     anchorView.configureAccessibility(isElement: false)
     addSubviews([anchorView, outline, hint])
-    input.handlers = BrowserDesignInputHandlers(
-      move: { [weak self] point in
+    input.handlers = BrowserDesignInputHandlers(move: { [weak self] point in
         guard let self, let fraction = fraction(point) else { return }
         Task { [tools] in await tools.hover(at: fraction) }
-      },
-      press: { [weak self] in self?.press($0) }, escape: tools.close)
+      }, press: { [weak self] in self?.press($0) }, escape: tools.close)
     state.observe { [weak self] in
       guard let self else { return }
       let picked = tools.picked
@@ -154,7 +139,6 @@ final class BrowserAnnotateLayer: BrowserToolLayer {
     Task { @MainActor in card.request.editor.focusKeyboard() }
   }
 }
-
 final class BrowserAnnotateRequestCard: NativeLayoutView {
   private let element = NativeLabel.browser(secondary: true, style: .callout)
   let request = BrowserTextEditor("What should change?", identifier: "browser.design.request")
@@ -184,16 +168,15 @@ final class BrowserAnnotateRequestCard: NativeLayoutView {
       guard let self else { return }
       element.value = tools.picked?.hit.element.shortName ?? ""
       if request.text != tools.request { request.text = tools.request }
-      request.editor.isEditable = !tools.isPreparing
+      (request.editor.isEditable, send.isEnabled) = (
+        !tools.isPreparing, tools.annotationBlocked == nil)
       send.setTitle(tools.isPreparing ? "Sending…" : "Send to Agent")
-      send.isEnabled = tools.annotationBlocked == nil
       send.setHelp(tools.annotationBlocked ?? "Send this request to the session's agent")
       requestLayout()
     }
   }
   override func arrange(in rect: CGRect) { stack.place(in: safeContentRect(in: rect)) }
 }
-
 final class BrowserDesignOutline: NativeLayoutView {
   private let marker = NativeView()
   private let badge = NativeView()
@@ -206,8 +189,7 @@ final class BrowserDesignOutline: NativeLayoutView {
     configureAccessibility(id: "browser.design.outline", role: .staticText, isElement: true)
     addSubviews([marker, badge])
     badge.addSubview(title)
-    title.textColor = .white
-    title.font = .systemFont(ofSize: 12, weight: .medium)
+    (title.textColor, title.font) = (.white, .systemFont(ofSize: 12, weight: .medium))
   }
   func apply(hit: BrowserDesignHit?, picked: Bool) {
     (self.hit, self.picked, isHidden) = (hit, picked, hit == nil)
@@ -226,23 +208,19 @@ final class BrowserDesignOutline: NativeLayoutView {
     marker.place(
       x: target.minX, y: target.minY, width: max(target.width, 2), height: max(target.height, 2))
     let width = min(rect.width, 260, ceil(title.intrinsicContentSize.width) + 12)
-    badge.place(
-      x: max(0, min(target.minX, rect.width - width)),
+    badge.place(x: max(0, min(target.minX, rect.width - width)),
       y: target.minY >= 24 ? target.minY - 22 : target.minY + 4, width: width, height: 20)
     title.place(in: badge.bounds.insetBy(dx: 6, dy: 2))
   }
 }
-
 class BrowserDesignBar: NativeBlurSurface {
   init(content: NativeView? = nil) {
     super.init(style: .popover, cornerRadius: 0, content: content)
   }
   static func closeButton(_ tool: BrowserDesignTool, close: @escaping @MainActor () -> Void)
-    -> NativeButton
-  {
+    -> NativeButton {
     let title = "Close \(tool.title)"
-    let button = NativeButton.plain(
-      browserValue(mac: title, touch: "Done"),
+    let button = NativeButton.plain(browserValue(mac: title, touch: "Done"),
       symbol: browserValue(mac: "xmark.circle.fill", touch: nil), id: "browser.design.close",
       pressed: close)
     button.configureAccessibility(label: title)
@@ -256,16 +234,13 @@ class BrowserDesignBar: NativeBlurSurface {
     effectView.setSurface(border: .separator, borderWidth: 1, cornerRadius: radius)
   }
 }
-
 final class BrowserDesignPickHint: BrowserDesignBar {
   init(close: @escaping @MainActor () -> Void) {
     let row = NativeStack(
       .horizontal, spacing: 8, insets: ContentInsets(horizontal: 12, vertical: 6))
-    row.append(
-      NativeIcon(symbol: BrowserDesignTool.annotate.systemImage, tintColor: .primaryLabel),
+    row.append(NativeIcon(symbol: BrowserDesignTool.annotate.systemImage, tintColor: .primaryLabel),
       fixed: 18)
-    row.append(
-      NativeLabel.browser(
+    row.append(NativeLabel.browser(
         browserValue(mac: "Pick an element to change", touch: "Tap an element to change"),
         style: .callout))
     if browserValue(mac: true, touch: false) {
@@ -278,18 +253,15 @@ final class BrowserDesignPickHint: BrowserDesignBar {
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let size = super.preferredSize(in: limit)
-    return CGSize(
-      width: min(limit.width ?? size.width, size.width),
+    return CGSize(width: min(limit.width ?? size.width, size.width),
       height: max(size.height, browserValue(mac: 34, touch: 52)))
   }
 }
-
 final class BrowserDesignNoticeView: BrowserDesignBar {
   init(notice: BrowserDesignNotice) {
     let row = NativeStack(
       .horizontal, spacing: 8, insets: ContentInsets(horizontal: 12, vertical: 8))
-    row.append(
-      NativeIcon(
+    row.append(NativeIcon(
         symbol: notice.isError ? "exclamationmark.triangle.fill" : "paperplane.fill",
         tintColor: notice.isError ? .systemOrange : .controlAccent), fixed: 18)
     row.append(NativeLabel.browser(notice.message, lines: 3, style: .callout), share: 1)
@@ -303,7 +275,6 @@ final class BrowserDesignNoticeView: BrowserDesignBar {
     return CGSize(width: min(width, size.width), height: max(34, size.height))
   }
 }
-
 final class BrowserDesignToolButtons: NativeLayoutView {
   private let observation = NativeObservation()
   private let row = NativeStack(.horizontal, alignment: .fill)
@@ -313,8 +284,7 @@ final class BrowserDesignToolButtons: NativeLayoutView {
       let button = NativeButton.plain(
         tool.title, symbol: tool.systemImage, id: "browser.design.\(tool.rawValue)"
       ) { tools.toggle(tool) }
-      button.setHelp(
-        tool == .annotate
+      button.setHelp(tool == .annotate
           ? "Annotate: pick an element on the page and say what should change"
           : "Draw: mark up the page and send a screenshot to the agent")
       button.setToggleStyle()
@@ -323,9 +293,7 @@ final class BrowserDesignToolButtons: NativeLayoutView {
     super.init(frame: .zero)
     for button in buttons { row.append(button, share: 1) }
     addSubview(row)
-    observation.bind {
-      tools.tool
-    } update: { [weak self] selected in
+    observation.bind { tools.tool } update: { [weak self] selected in
       guard let self else { return }
       for (button, tool) in zip(buttons, BrowserDesignTool.allCases) {
         let active = selected == tool

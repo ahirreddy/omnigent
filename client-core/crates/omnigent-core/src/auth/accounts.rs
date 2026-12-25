@@ -12,9 +12,7 @@ use crate::http::{HttpHeader, HttpRequest, HttpTransport};
 use crate::macros::pub_structs;
 
 pub_structs! {
-    /// A bearer credential for one account on one server. `Debug` is redacted.
-    #[derive(Clone, PartialEq, Eq)]
-    pub struct AccountCredential {
+    #[derive(Clone, PartialEq, Eq)] pub struct AccountCredential => "A bearer credential for one account on one server. `Debug` is redacted." {
         pub token: SecretString => "The bearer token.",
         pub user_id: String => "The server's user id.",
         pub expires_at_ms: u64 => "When the token stops working, in ms since the Unix epoch.",
@@ -272,13 +270,10 @@ pub async fn remove_credential<S: SecureStore>(
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-
     use super::*;
     use crate::auth::testing::{MemoryStore, ScriptedTransport};
-
+    use futures::executor::block_on;
     const NOW: u64 = 1_700_000_000_000;
-
     fn cred(token: &str, user: &str, expires_at_ms: u64) -> AccountCredential {
         AccountCredential {
             token: SecretString::new(token),
@@ -292,7 +287,6 @@ mod tests {
     #[allow(clippy::too_many_lines, reason = "consolidated test cases")]
     fn login_records_and_keychain_isolation() {
         use HostedAuthError as E;
-
         let ep = ServerEndpoint::new("https://127.0.0.1:8443/api").unwrap();
         let t = ScriptedTransport::new();
         t.json(200, r#"{"single_user":false,"accounts_enabled":true}"#)
@@ -338,7 +332,6 @@ mod tests {
             credential_from_login(br#"{"token":"a b","expires_in":1,"user":{"id":"a"}}"#, NOW),
             Err(E::Unauthorized { reason: None })
         );
-
         let store = MemoryStore::default();
         let ma = ServerEndpoint::new("https://omni.example/api/a").unwrap();
         let mb = ServerEndpoint::new("https://omni.example/api/b").unwrap();

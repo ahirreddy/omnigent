@@ -4,14 +4,11 @@ use std::cmp::Ordering;
 
 use crate::client::pin_order;
 use crate::client::sessions::SessionSummary;
-use crate::macros::pub_enums;
+use crate::macros::{enum_table, pub_enums};
 use crate::session_attention::{AttentionState, SessionAttention};
 
 pub_enums! {
-    /// Which sessions a list shows.
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum SessionFilter {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SessionFilter => "Which sessions a list shows." {
         #[default] All => "Every session that is not archived.",
         Running => "Working ([`AttentionState::Working`]), not archived.",
         NeedsResponse => "Needs you ([`AttentionState::NeedsYou`]), archived or not.",
@@ -19,26 +16,16 @@ pub_enums! {
     }
 }
 
-impl SessionFilter {
+enum_table! {
+    impl SessionFilter;
     /// Every filter, in display order.
-    pub const ALL: [Self; 4] = [
-        Self::All,
-        Self::Running,
-        Self::NeedsResponse,
-        Self::Archived,
-    ];
-
+    pub const ALL: [Self; 4];
     /// The filter's display title.
-    #[must_use]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::All => "All sessions",
-            Self::Running => "Running",
-            Self::NeedsResponse => "Needs you",
-            Self::Archived => "Archived",
-        }
-    }
+    #[must_use] pub const fn title;
+    { All => "All sessions", Running => "Running", NeedsResponse => "Needs you", Archived => "Archived", }
+}
 
+impl SessionFilter {
     pub(crate) fn includes(self, session: &SessionSummary) -> bool {
         // Harness children open from their parent; they are not independent sidebar sessions.
         if session
@@ -129,18 +116,15 @@ pub(crate) fn matches(session: &SessionSummary, query: &str, filter: SessionFilt
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
-
     use super::*;
     use crate::client::sessions::test_support::wire;
     use crate::client::sessions::{SummaryStatus, decode_list_row};
-
+    use serde_json::{Value, json};
     fn session(id: &str, title: &str, preview: &str, updated_at: i64) -> SessionSummary {
         let mut s = SessionSummary::new(id, title, preview);
         s.updated_at = updated_at;
         s
     }
-
     fn ids(xs: &[SessionSummary]) -> Vec<&str> {
         xs.iter().map(|s| s.id.as_str()).collect()
     }
@@ -157,7 +141,6 @@ mod tests {
             fold("ÀÇÈÌÑÒÙÝŠŽ àçèìñòùýšž Straße"),
             "aceinouysz aceinouysz straße"
         );
-
         let mut pin = session("pin", "Café design", "Review", 1);
         (pin.workspace, pin.agent_name, pin.is_pinned) =
             ("Omni / iOS".into(), "Codex".into(), true);
@@ -178,7 +161,6 @@ mod tests {
             ["new"]
         );
         assert_eq!(matching(&rows, "unmatched", SessionFilter::All), []);
-
         let tied: Vec<_> = ["z", "a", "b"]
             .into_iter()
             .map(|id| session(id, id, "", 10))
@@ -192,7 +174,6 @@ mod tests {
     #[test]
     fn filters_archived_decisions_and_list_rows() {
         use SessionFilter as F;
-
         let mut archived = session("archive", "Waiting", "", 0);
         archived.status = SummaryStatus::NeedsResponse;
         (archived.pending_requests, archived.is_archived) = (1, true);
@@ -208,7 +189,6 @@ mod tests {
             assert_eq!(ids(&matching(&pair, "", f)), [want]);
         }
         assert_eq!(F::ALL.map(F::title)[2], "Needs you");
-
         let row = |v: Value| {
             decode_list_row(wire(&v, true))
                 .unwrap()

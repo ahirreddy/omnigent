@@ -14,13 +14,11 @@ pub const IDLE_BODY: &str = "Agent finished and is ready for your input.";
 /// Body for a new elicitation.
 pub const ELICITATION_BODY: &str = "Agent is asking for your input.";
 
-/// What the user is looking at.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ViewContext {
-    /// The open session, if a session is open.
-    pub active_session_id: Option<String>,
-    /// The app window has focus (and, on mobile, the app is in the foreground).
-    pub window_focused: bool,
+pub_structs! {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ViewContext => "What the user is looking at." {
+        pub active_session_id: Option<String> => "The open session, if a session is open.",
+        pub window_focused: bool => "The app window has focus (and, on mobile, the app is in the foreground).",
+    }
 }
 
 impl ViewContext {
@@ -32,9 +30,7 @@ impl ViewContext {
 }
 
 pub_structs! {
-    /// A notification to show now.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct AttentionNotification {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AttentionNotification => "A notification to show now." {
         pub session_id: String => "The session to open on tap.",
         pub kind: NotificationKind => "What happened: `Approval`, `Completed` or `Failed`.",
         pub title: Option<String> => "The session title, when known; the host falls back to its own label.",

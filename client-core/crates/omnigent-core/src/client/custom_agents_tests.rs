@@ -1,7 +1,5 @@
 //! Custom agents over REST: listing, multipart bundle install, config edits, removal, and launch.
 
-use serde_json::json;
-
 use super::super::SessionError as E;
 use super::super::fork::RunnerLaunch;
 use super::super::test_support::{
@@ -10,7 +8,7 @@ use super::super::test_support::{
 };
 use crate::creation::{CreationGit, CreationSelection};
 use crate::custom_agents::{AgentDraft, AgentRemoval};
-
+use serde_json::json;
 fn draft() -> AgentDraft {
     AgentDraft {
         name: "reviewer".into(),

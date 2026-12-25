@@ -11,9 +11,7 @@ pub const MANIFEST_PATH: &str = "/.well-known/omnigent.json";
 const SESSION_COOKIE_NAMES: [&str; 2] = ["__Host-ap_session", "ap_session"];
 
 pub_structs! {
-    /// A decoded `/.well-known/omnigent.json`.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct ServerManifest {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct ServerManifest => "A decoded `/.well-known/omnigent.json`." {
         #[serde(deserialize_with = "finite_number")] pub manifest_version: f64 => "Envelope version. Required; a finite JSON number.",
         #[serde(default, deserialize_with = "lenient")] pub server_version: Option<String> => "Installed server package version. Informational, not for gating.",
         #[serde(default, deserialize_with = "lenient")] pub min_desktop_version: Option<String> => "Oldest desktop build the server supports; null means no floor.",
@@ -33,14 +31,10 @@ impl ServerManifest {
 }
 
 pub_structs! {
-    /// The manifest's `ui` block.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ManifestUi {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)] pub struct ManifestUi => "The manifest's `ui` block." {
         #[serde(default, deserialize_with = "lenient")] pub server_picker: Option<String> => "`\"sidebar\"` or (older servers) `\"titlebar\"`.",
     }
-    /// The manifest's `auth` block.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ManifestAuth {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] pub struct ManifestAuth => "The manifest's `auth` block." {
         pub mode: AuthMode => "How the server signs users in.",
         #[serde(default, deserialize_with = "lenient")] pub session_cookie: Option<String> => "As sent; use [`ManifestAuth::trusted_session_cookie`] before relying on it.",
         #[serde(default, deserialize_with = "string_list")] pub native_redirect_uris: Vec<String> => "Non-string entries are dropped; null or absent is empty.",
@@ -118,14 +112,13 @@ pub fn is_loopback_redirect_uri(raw: &str) -> bool {
 }
 
 wire_enum! {
-    /// `auth.mode`. A mode this client does not know is kept verbatim, never mapped to a known one.
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum AuthMode {
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AuthMode => "`auth.mode`. A mode this client does not know is kept verbatim, never mapped to a known one." {
         Oidc = "oidc" => "OIDC, including the native loopback sign-in.",
         Accounts = "accounts" => "Built-in username/password accounts.",
         Header = "header" => "Identity from a trusted reverse-proxy header.",
         Custom = "custom" => "An embedding app's own provider.",
         #[cfg_attr(feature = "uniffi", uniffi(name = "Unauthenticated"))] None = "none" => "The server's `\"none\"`: no sign-in.",
+
     }
 }
 
@@ -175,9 +168,7 @@ fn unexpected(value: &Value) -> de::Unexpected<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     const IOS: &str = IOS_NATIVE_REDIRECT_URI;
-
     fn parse(json: &str) -> Result<ServerManifest, serde_json::Error> {
         ServerManifest::from_json(json.as_bytes())
     }
@@ -194,13 +185,11 @@ mod tests {
             (auth.mode, auth.native_redirect_uris.len()),
             (AuthMode::Oidc, 2)
         );
-
         let len = parse(r#"{"manifest_version":1.5,"server_version":18,"ui":"x"}"#).unwrap();
         assert_eq!(len.manifest_version.to_bits(), 1.5_f64.to_bits());
         assert_eq!(len.server_version, None);
         let filt = parse(r#"{"manifest_version":1,"auth":{"mode":"oidc","native_redirect_uris":["ai.omnigent.ios:/oauth/callback",7,null]}}"#).unwrap();
         assert_eq!(filt.auth.unwrap().native_redirect_uris, [IOS]);
-
         for (name, mode) in [
             ("oidc", AuthMode::Oidc),
             ("accounts", AuthMode::Accounts),
@@ -255,7 +244,6 @@ mod tests {
         let mut plain = host;
         plain.session_cookie = Some("ap_session".into());
         assert_eq!(plain.trusted_session_cookie(false), Some("ap_session"));
-
         for body in [
             r#"{"manifest_version":1,"auth":{"mode":"oidc","session_cookie":"__Host-ap_session"}}"#,
             r#"{"manifest_version":1,"auth":{"mode":"oidc","native_redirect_uris":["ai.omnigent.ios:/oauth/callback"]}}"#,
@@ -268,8 +256,7 @@ mod tests {
         {
             assert!(is_loopback_redirect_uri(ok), "{ok}");
         }
-        let bads = "http://127.0.0.1/cb http://127.0.0.1:0/cb http://localhost:8080/cb \
-            https://127.0.0.1:8080/cb http://u@127.0.0.1:8080/cb http://127.0.0.1:8080/cb?x=1";
+        let bads = "http://127.0.0.1/cb http://127.0.0.1:0/cb http://localhost:8080/cb https://127.0.0.1:8080/cb http://u@127.0.0.1:8080/cb http://127.0.0.1:8080/cb?x=1";
         for bad in bads.split(' ').chain(["", IOS]) {
             assert!(!is_loopback_redirect_uri(bad), "{bad}");
         }

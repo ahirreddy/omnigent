@@ -30,17 +30,9 @@ const MESSAGE_DETAIL_CHARS: usize = 16_000;
 const REFERENCE_CHARS: usize = 2_000;
 
 pub_enums! {
-    /// A persisted item that cannot be shown without inventing meaning.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum ProjectionError {
-        #[error("message `{item_id}` has unknown role `{role}`")] UnknownRole {
-            item_id: String => "The item.",
-            role: String => "The role as sent.",
-        } => "A message whose role this client does not know.",
-        #[error("session `{session_id}` has unknown status `{status}`")] UnknownStatus {
-            session_id: String => "The session.",
-            status: String => "The status as sent.",
-        } => "A session whose status this client does not know.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ProjectionError => "A persisted item that cannot be shown without inventing meaning." {
+        #[error("message `{item_id}` has unknown role `{role}`")] UnknownRole { item_id: String => "The item.", role: String => "The role as sent.", } => "A message whose role this client does not know.",
+        #[error("session `{session_id}` has unknown status `{status}`")] UnknownStatus { session_id: String => "The session.", status: String => "The status as sent.", } => "A session whose status this client does not know.",
     }
 }
 

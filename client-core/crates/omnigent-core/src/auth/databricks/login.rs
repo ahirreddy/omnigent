@@ -17,9 +17,7 @@ use crate::macros::{pub_enums, pub_structs};
 pub struct LoginId(u64);
 
 pub_structs! {
-    /// What the host needs to present the sign-in browser.
-    #[derive(Clone, PartialEq, Eq)]
-    pub struct LoginStart {
+    #[derive(Clone, PartialEq, Eq)] pub struct LoginStart => "What the host needs to present the sign-in browser." {
         pub id: LoginId => "The login, for the follow-up calls.",
         pub authorization_url: String => "The `/oidc/v1/authorize` URL to open.",
         pub callback_host: String => "The HTTPS callback host the browser intercepts.",
@@ -39,9 +37,7 @@ impl fmt::Debug for LoginStart {
 }
 
 pub_enums! {
-    /// How the sign-in browser finished.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum BrowserOutcome {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum BrowserOutcome => "How the sign-in browser finished." {
         Callback(Url) => "The browser reached the callback URL.",
         Cancelled => "The user (or the host) cancelled.",
         Unavailable => "The browser could not be presented.",
@@ -52,16 +48,12 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// A validated callback, ready to exchange.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct PendingExchange {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PendingExchange => "A validated callback, ready to exchange." {
         pub id: LoginId => "The login.",
         pub attempt: OAuthAttempt => "The attempt (scope, verifier).",
         pub authorization: AuthorizationResponse => "The code and the issuer that must receive it.",
     }
-    /// Tokens to persist before the login succeeds.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct LoginCommit {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct LoginCommit => "Tokens to persist before the login succeeds." {
         pub id: LoginId => "The login.",
         pub mutation: Mutation => "The write (and invalidated refresh waiters) to apply through the token manager.",
     }
@@ -241,8 +233,6 @@ impl LoginManager {
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-
     use super::*;
     use crate::auth::databricks::client::OAuthClient;
     use crate::auth::databricks::issuer::OAuthIssuer;
@@ -251,11 +241,10 @@ mod tests {
         TOKEN_BODY, TokenHarness, config, discovery_body, scope, tokens, url,
     };
     use crate::auth::testing::{FixedEntropy, ScriptedTransport, WORKSPACE_DOMAIN};
-
+    use futures::executor::block_on;
     fn ws() -> String {
         format!("https://test-workspace.cloud.{WORKSPACE_DOMAIN}")
     }
-
     struct Login {
         harness: TokenHarness,
         mgr: LoginManager,
@@ -263,7 +252,6 @@ mod tests {
         tx: ScriptedTransport,
         cfg: OAuthConfiguration,
     }
-
     impl Login {
         fn new() -> Self {
             Self {
@@ -327,7 +315,6 @@ mod tests {
     #[test]
     fn login_completes_once_and_cancellation_preserves_saved_tokens() {
         use DatabricksError as E;
-
         let mut l = Login::new();
         let auth_origin = format!("https://authority-workspace.cloud.{WORKSPACE_DOMAIN}");
         let auth = format!("{auth_origin}/oidc");
@@ -346,7 +333,6 @@ mod tests {
         assert_eq!(l.harness.stored(&l.scope(&sel)), Some(signed));
         assert_eq!(l.harness.stored(&scope(&auth_origin)), None);
         assert!(!l.mgr.is_in_flight());
-
         let sc = l.scope(&ws());
         let orig = tokens("orig", "r", 3_000_000, None);
         l.harness.save(&sc, &orig).unwrap();
@@ -367,7 +353,6 @@ mod tests {
     #[test]
     fn invalid_callbacks_issuer_storage_and_newer_commit_guard() {
         use DatabricksError as E;
-
         let mut l = Login::new();
         let bad_cb = url("https://login.databricks.com/mobile-redirect?code=v&state=wrong");
         for (out, err) in [
@@ -383,14 +368,12 @@ mod tests {
         let bad_iss = l.cb(&st, Some("https://example.org/oidc"));
         assert_eq!(l.browser(st.id, bad_iss), Err(E::InvalidIssuer));
         assert_eq!(l.tx.take(), []);
-
         l.harness.store.fail_set.set(true);
         l.ok(&format!("{}/oidc", ws()));
         let st = l.start(&ws()).unwrap();
         let cb = l.cb(&st, None);
         let p = l.browser(st.id, cb).unwrap();
         assert!(matches!(l.exchange(&p), Err(E::Storage(_))));
-
         l.harness.store.fail_set.set(false);
         l.ok(&format!("{}/oidc", ws()));
         let sc = l.scope(&ws());

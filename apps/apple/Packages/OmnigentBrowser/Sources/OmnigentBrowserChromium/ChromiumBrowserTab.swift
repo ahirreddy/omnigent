@@ -54,8 +54,7 @@
       do { return try body() } catch { throw mapError(error) }
     }
     static func mappingAsyncErrors<Value>(_ body: () async throws -> Value)
-      async throws(BrowserError) -> Value
-    {
+      async throws(BrowserError) -> Value {
       do { return try await body() } catch { throw mapError(error) }
     }
     func evaluateJavaScript(_ script: String) async throws(BrowserError) -> BrowserScriptValue {
@@ -66,13 +65,11 @@
       try await Self.mappingAsyncErrors { try await webView.snapshotPNG() }
     }
     func find(_ text: String, forward: Bool, caseSensitive: Bool) async throws(BrowserError)
-      -> BrowserFindResult
-    {
+      -> BrowserFindResult {
       let result = try await Self.mappingAsyncErrors {
         try await webView.find(text, forward: forward, caseSensitive: caseSensitive)
       }
-      return BrowserFindResult(
-        matchFound: result.matchFound, matchCount: result.matchCount,
+      return BrowserFindResult(matchFound: result.matchFound, matchCount: result.matchCount,
         activeMatch: result.activeMatch)
     }
     func showDevTools() throws(BrowserError) {
@@ -84,22 +81,17 @@
     }
     func syncState() {
       (state.url, state.title, state.isLoading, state.estimatedProgress) = (
-        webView.url, webView.title, webView.isLoading, webView.estimatedProgress
-      )
+        webView.url, webView.title, webView.isLoading, webView.estimatedProgress)
       (state.canGoBack, state.canGoForward, state.isClosed, state.faviconURL) = (
         webView.canGoBack, webView.canGoForward, webView.status == .closed,
-        webView.faviconURLs.first
-      )
+        webView.faviconURLs.first)
       (state.isAudible, state.isMuted, state.zoomFactor) = (
-        webView.isAudible, webView.isAudioMuted, pow(1.2, webView.zoomLevel)
-      )
+        webView.isAudible, webView.isAudioMuted, pow(1.2, webView.zoomLevel))
       // Clearing an engine error must preserve a newer notice from the tab.
       if webView.lastError != syncedWebViewError {
         if let next = webView.lastError {
           state.lastError = Self.convert(next)
-        } else if state.lastError == syncedWebViewError.map(Self.convert) {
-          state.lastError = nil
-        }
+        } else if state.lastError == syncedWebViewError.map(Self.convert) { state.lastError = nil }
         syncedWebViewError = webView.lastError
       }
     }
@@ -111,8 +103,7 @@
       }
     }
     static func webRules(_ rules: BrowserURLRules) -> WebNavigationRules {
-      WebNavigationRules(
-        schemes: rules.schemes, allow: rules.allow, deny: rules.deny,
+      WebNavigationRules(schemes: rules.schemes, allow: rules.allow, deny: rules.deny,
         blockPrivateAddresses: rules.blockPrivateAddresses, allowLoopback: rules.allowLoopback)
     }
     static func convert(_ value: WebScriptValue) -> BrowserScriptValue {
@@ -156,7 +147,6 @@
       }
     }
   }
-
   extension ChromiumBrowserTab {
     func reload(ignoringCache: Bool) { webView.reload(ignoringCache: ignoringCache) }
     func stopFinding() { webView.stopFinding() }
@@ -202,8 +192,7 @@
       } catch {
         throw .printFailed("Chromium's PDF reply is malformed: \(error.localizedDescription)")
       }
-      guard let document = PDFDocument(data: pdf),
-        let operation = document.printOperation(
+      guard let document = PDFDocument(data: pdf), let operation = document.printOperation(
           for: NSPrintInfo.shared, scalingMode: .pageScaleNone, autoRotate: true)
       else { throw .printFailed("The page's PDF could not be prepared for printing.") }
       // coverage:off the print sheet; the flow testPrintShowsThePrintSheet prints with Chromium
@@ -219,15 +208,12 @@
     static let isolatedWorldName = "omnigent-design-tools"
     var evaluatesInIsolatedWorld: Bool { true }
     func evaluateIsolatedJavaScript(_ script: String) async throws(BrowserError)
-      -> BrowserScriptValue
-    {
-      Self.convert(
-        try await Self.mappingAsyncErrors {
+      -> BrowserScriptValue {
+      Self.convert(try await Self.mappingAsyncErrors {
           try await webView.evaluateIsolatedJavaScript(script, worldName: Self.isolatedWorldName)
         })
     }
   }
-
   extension ChromiumBrowserTab: WebViewUIDelegate {
     func webView(_ webView: WebView, didRequest prompt: WebPrompt) {
       if case .contextMenu(let menu) = prompt {
@@ -256,8 +242,7 @@
       let tab = ChromiumBrowserTab(profile: profile, webView: popup.webView, engine: engine)
       tab.popupPolicy = popupPolicy
       tab.urlPolicy = urlPolicy
-      let browserPopup = BrowserPopup(
-        tab: tab, opener: self, targetURL: popup.targetURL,
+      let browserPopup = BrowserPopup(tab: tab, opener: self, targetURL: popup.targetURL,
         disposition: Self.disposition(popup.disposition), requestedSize: popup.requestedSize)
       guard let delegate else {
         tab.close()
@@ -283,20 +268,16 @@
       let done: () -> Void = { [weak self] in self?.finished(id) }
       switch prompt {
       case .dialog(let request):
-        return .dialog(
-          BrowserDialogPrompt(
+        return .dialog(BrowserDialogPrompt(
             kind: Self.dialogKind(request.kind), origin: request.origin, message: request.message,
-            defaultText: request.defaultText
-          ) { accepted, text in
+            defaultText: request.defaultText) { accepted, text in
             if accepted { request.accept(text: text) } else { request.cancel() }
             done()
           })
       case .permission(let request):
-        return .permission(
-          BrowserPermissionPrompt(
+        return .permission(BrowserPermissionPrompt(
             origin: BrowserPermissionStore.origin(of: request.origin),
-            permissions: BrowserPermissions(rawValue: request.permissions.rawValue)
-          ) { answer in
+            permissions: BrowserPermissions(rawValue: request.permissions.rawValue)) { answer in
             switch answer {
             case .allow: request.allow()
             case .deny: request.deny()
@@ -310,18 +291,14 @@
         let space = BrowserProtectionSpace(
           host: request.host, port: request.port, realm: request.realm, scheme: request.scheme,
           isProxy: request.isProxy, isSecure: request.origin?.scheme == "https")
-        return .authentication(
-          BrowserAuthPrompt(space: space) { credential in
+        return .authentication(BrowserAuthPrompt(space: space) { credential in
             if let credential {
               request.respond(username: credential.username, password: credential.password)
-            } else {
-              request.cancel()
-            }
+            } else { request.cancel() }
             done()
           })
       case .certificateError(let request):
-        return .certificateError(
-          BrowserCertificatePrompt(
+        return .certificateError(BrowserCertificatePrompt(
             url: request.url, message: request.message, errorCode: request.errorCode,
             subject: request.subject, issuer: request.issuer, isOverridable: request.isOverridable
           ) { proceed in
@@ -329,8 +306,7 @@
             done()
           })
       case .color(let request):
-        return .color(
-          BrowserColorPrompt(initialColor: request.initialColor) { hex in
+        return .color(BrowserColorPrompt(initialColor: request.initialColor) { hex in
             if let hex { request.choose(hex) } else { request.cancel() }
             done()
           })
@@ -338,10 +314,8 @@
       }
     }
     private func fileChooser(_ request: WebFileChooserRequest, done: @escaping () -> Void)
-      -> BrowserFileChooserPrompt
-    {
-      let mode: BrowserFileChooserMode =
-        switch request.mode {
+      -> BrowserFileChooserPrompt {
+      let mode: BrowserFileChooserMode = switch request.mode {
         case .open: .open
         case .openMultiple: .openMultiple
         case .openFolder: .openFolder
@@ -351,19 +325,16 @@
         mode: mode, allowedExtensions: request.acceptTypes.flatMap(\.extensions),
         allowedMIMETypes: request.acceptTypes.map(\.filter).filter { $0.contains("/") },
         suggestedName: request.defaultPath.isEmpty
-          ? "" : URL(fileURLWithPath: request.defaultPath).lastPathComponent
-      ) { urls in
+          ? "" : URL(fileURLWithPath: request.defaultPath).lastPathComponent) { urls in
         if urls.isEmpty { request.cancel() } else { request.choose(urls) }
         done()
       }
     }
     private func download(_ request: WebDownloadRequest, done: @escaping () -> Void)
-      -> BrowserDownloadPrompt
-    {
+      -> BrowserDownloadPrompt {
       BrowserDownloadPrompt(
         url: request.url, suggestedName: request.suggestedName, mimeType: request.mimeType,
-        totalBytes: request.totalBytes
-      ) { [weak self] destination in
+        totalBytes: request.totalBytes) { [weak self] destination in
         defer { done() }
         guard let destination else {
           request.cancel()
@@ -388,30 +359,24 @@
         linkURL: URL(string: menu.context.linkURL), selectionText: menu.context.selectionText,
         isEditable: menu.context.isEditable)
       let items = linkItems(context) + (delegate?.tab(self, contextMenuItemsFor: context) ?? [])
-      WebContextMenuPresenter.present(
-        menu, in: platformView,
+      WebContextMenuPresenter.present(menu, in: platformView,
         appItems: items.map { WebAppMenuItem(title: $0.title, action: $0.action) })
     }
     func linkItems(_ context: BrowserContextMenuContext) -> [BrowserContextMenuItem] {
       guard let link = context.linkURL, !link.absoluteString.isEmpty else { return [] }
-      return [
-        BrowserContextMenuItem(title: "Open Link in New Tab") { [weak self] in
+      return [BrowserContextMenuItem(title: "Open Link in New Tab") { [weak self] in
           self?.openInNewTab(link)
-        },
-        BrowserContextMenuItem(title: "Copy Link") {
+        }, BrowserContextMenuItem(title: "Copy Link") {
           NSPasteboard.general.clearContents()
           NSPasteboard.general.setString(link.absoluteString, forType: .string)
-        },
-      ]
+        }]
     }
     func openInNewTab(_ url: URL) {
       guard let engine else { return }
       let tab = engine.makeTab(profile: profile, initialURL: url)
       tab.popupPolicy = popupPolicy
       tab.urlPolicy = urlPolicy
-      delegate?.tab(
-        self,
-        didOpen: BrowserPopup(
+      delegate?.tab(self, didOpen: BrowserPopup(
           tab: tab, opener: self, targetURL: url, disposition: .backgroundTab, requestedSize: nil))
     }
     private static func dialogKind(_ kind: WebDialogKind) -> BrowserDialogKind {
@@ -431,15 +396,8 @@
       }
     }
   }
-
-  private struct TargetInfoReply: Decodable {
-    let targetInfo: TargetInfo
-  }
-
-  private struct TargetInfo: Decodable {
-    let targetId: String
-  }
-
+  private struct TargetInfoReply: Decodable { let targetInfo: TargetInfo }
+  private struct TargetInfo: Decodable { let targetId: String }
   final class ChromiumAgentInput: BrowserAgentInput {
     weak var webView: WebView?
     init(webView: WebView) { self.webView = webView }
@@ -510,11 +468,9 @@
       }
     }
   }
-
   extension ChromiumAgentInput {
     func click(at point: CGPoint, button: BrowserAgentButton, count: Int) throws(BrowserError) {
-      let native: AgentMouseButton =
-        switch button {
+      let native: AgentMouseButton = switch button {
         case .left: .left
         case .right: .right
         case .middle: .middle
@@ -529,8 +485,7 @@
       try withRenderer { try $0.agentMove(to: point) }
     }
     func drag(from start: CGPoint, to end: CGPoint, remeasure: () async throws -> CGPoint)
-      async throws(BrowserError) -> Bool
-    {
+      async throws(BrowserError) -> Bool {
       guard let webView else { throw .tabClosed }
       return try await ChromiumBrowserTab.mappingAsyncErrors {
         try await webView.agentDrag(from: start, to: end, remeasure: remeasure)

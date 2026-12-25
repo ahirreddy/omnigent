@@ -2,7 +2,7 @@
 
 use url::Url;
 
-use crate::macros::pub_structs;
+use crate::macros::{pub_enums, pub_structs};
 use crate::server_url;
 
 /// Foundation's `NSURLErrorDomain`.
@@ -19,9 +19,7 @@ pub const JAMF_COMPLIANCE_MESSAGE: &str =
     "Couldn\u{2019}t reach the server. Check your device\u{2019}s compliance status in Jamf.";
 
 pub_structs! {
-    /// A platform error as the host reports it.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct PlatformError {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PlatformError => "A platform error as the host reports it." {
         pub domain: String => "The error domain (`NSURLErrorDomain` for URL loading).",
         pub code: i64 => "The domain's code.",
         pub localized_description: String => "The platform's localized description, shown verbatim when nothing better applies.",
@@ -70,13 +68,11 @@ pub fn navigation_failure_message(
     Some(connection_error_message(error, internal_features))
 }
 
-/// A page to restore after recovery, valid only for the destination it was recorded for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecoveryPage {
-    /// The page to restore.
-    pub url: String,
-    /// The connection destination it was recorded under.
-    pub initial_url: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct RecoveryPage => "A page to restore after recovery, valid only for the destination it was recorded for." {
+        pub url: String => "The page to restore.",
+        pub initial_url: String => "The connection destination it was recorded under.",
+    }
 }
 
 impl RecoveryPage {
@@ -87,13 +83,11 @@ impl RecoveryPage {
     }
 }
 
-/// Whether a connection is a silent recovery or an explicit connect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConnectionIntent {
-    /// Re-establish the session the user was already in.
-    Recover,
-    /// A fresh connect.
-    Connect,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum ConnectionIntent => "Whether a connection is a silent recovery or an explicit connect." {
+        Recover => "Re-establish the session the user was already in.",
+        Connect => "A fresh connect.",
+    }
 }
 
 /// A recovery started for one destination.
@@ -140,7 +134,6 @@ mod tests {
         assert_eq!(connection_error_message(&dns, false), "Serveur introuvable");
         assert_eq!(connection_error_message(&timeout, true), "timeout");
         assert_eq!(connection_error_message(&other, true), "x");
-
         let nav = |e, u| {
             navigation_failure_message(e, &Url::parse(u).unwrap(), "https://server.invalid", true)
         };
@@ -151,7 +144,6 @@ mod tests {
         );
         assert_eq!(nav(&cancel, "https://server.invalid"), None);
         assert_eq!(nav(&dns, "https://other.invalid"), None);
-
         let page = RecoveryPage {
             url: "https://omnigent.example.com/c/old".into(),
             initial_url: "https://omnigent.example.com".into(),
@@ -161,7 +153,6 @@ mod tests {
             Some("https://omnigent.example.com/c/old")
         );
         assert_eq!(page.url_for("https://other.example.com"), None);
-
         let ws = "https://workspace.example.com/ml/omnigents?o=1";
         let intent = RecoveryIntent {
             initial_url: ws.into(),

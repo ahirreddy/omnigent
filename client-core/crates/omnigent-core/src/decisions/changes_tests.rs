@@ -1,15 +1,12 @@
 //! File change extraction, line diff counting, and preview re-indentation tests.
 
-use serde_json::{Value, json};
-
 use super::changes::format_preview;
 use super::tests::{card, params};
 use super::*;
 use crate::client::test_support::{fixture_json, json_str};
 use FileChangeKind::{Create, Delete, Modify, Write};
-
+use serde_json::{Value, json};
 const SESSION_RS: &str = "/Users/dev/omnigent/client-core/crates/omnigent-core/src/auth/session.rs";
-
 fn fmt_changes(files: &[FileChange]) -> String {
     let opt = |n: Option<u32>| n.map_or_else(|| "-".into(), |c| c.to_string());
     files

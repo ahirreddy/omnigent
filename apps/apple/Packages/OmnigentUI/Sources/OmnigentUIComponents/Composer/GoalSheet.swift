@@ -30,10 +30,9 @@ nonisolated public struct GoalSheetState: Hashable, Sendable {
   public init(
     mode: Mode, isBusy: Bool = false, errorMessage: String? = nil, isReadOnly: Bool = false
   ) {
-    self.mode = mode
-    self.isBusy = isBusy
-    self.errorMessage = errorMessage
-    self.isReadOnly = isReadOnly
+    (self.mode, self.isBusy, self.errorMessage, self.isReadOnly) = (
+      mode, isBusy, errorMessage, isReadOnly
+    )
   }
 
   /// The current goal reported by the host.
@@ -75,8 +74,7 @@ public struct GoalSheet {
 
   /// Presents the current goal and its available controls.
   public init(state: GoalSheetState, actions: GoalSheetActions) {
-    self.state = state
-    self.actions = actions
+    (self.state, self.actions) = (state, actions)
   }
 
   /// Mounts the native goal form.
@@ -115,9 +113,7 @@ private final class GoalForm: NativeSlot {
     identify("goal-sheet")
     objectiveField.identifyEditor("goal-objective")
     budgetField.identifyEditor("goal-token-budget")
-    #if os(iOS)
-      budgetField.field.keyboardType = .numberPad
-    #endif
+    ComposerPlatform.setKeyboardType(budgetField, kind: .numberPad)
     let fields = NativeStack(
       spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.extraLarge),
       views: [heading, objectiveField, budgetRow, details])
@@ -126,8 +122,8 @@ private final class GoalForm: NativeSlot {
     page.append(
       NativeStack(
         insets: .init(
-          leading: Theme.Spacing.extraLarge,
-          bottom: Theme.Spacing.extraLarge, trailing: Theme.Spacing.extraLarge), views: [buttons]))
+          leading: Theme.Spacing.extraLarge, bottom: Theme.Spacing.extraLarge,
+          trailing: Theme.Spacing.extraLarge), views: [buttons]))
     content = page
     apply(next, in: context)
   }
@@ -165,8 +161,7 @@ private final class GoalForm: NativeSlot {
           error, symbol: "exclamationmark.triangle", in: context,
           color: Theme.failure.resolve(in: context)))
     }
-    details.content = status
-    details.isHidden = status.subviews.isEmpty
+    (details.content, details.isHidden) = (status, status.subviews.isEmpty)
     buttons.content = controls(in: context)
   }
 
@@ -191,18 +186,15 @@ private final class GoalForm: NativeSlot {
     cancel.isEnabled = context.isEnabled
     row.append(cancel)
     row.append(
-      ObservedContent(
-        reading: { [weak self] in self?.canSubmit ?? false },
-        render: { [weak self] enabled in
-          guard let self else { return nil }
-          let button = NativeButton(self.submitTitle, role: .primary, id: "goal-submit") {
-            [weak self] in
-            guard let self, self.canSubmit else { return }
-            self.input.actions.submit(self.objective.value, self.tokenBudget)
-          }
-          button.isEnabled = values.isEnabled && enabled
-          return button
-        }))
+      ObservedContent(reading: { [weak self] in self?.canSubmit ?? false }) { [weak self] enabled in
+        guard let self else { return nil }
+        let button = NativeButton(submitTitle, role: .primary, id: "goal-submit") { [weak self] in
+          guard let self, canSubmit else { return }
+          input.actions.submit(objective.value, tokenBudget)
+        }
+        button.isEnabled = values.isEnabled && enabled
+        return button
+      })
     return row
   }
 
@@ -210,12 +202,9 @@ private final class GoalForm: NativeSlot {
     UInt64(budget.value.trimmingCharacters(in: .whitespaces).replacing(",", with: ""))
   }
 
-  private var budgetIsValid: Bool {
-    budget.value.trimmingCharacters(in: .whitespaces).isEmpty || tokenBudget != nil
-  }
-
   private var canSubmit: Bool {
-    !state.isBusy && !state.isReadOnly && budgetIsValid
+    !state.isBusy && !state.isReadOnly
+      && (budget.value.trimmingCharacters(in: .whitespaces).isEmpty || tokenBudget != nil)
       && !objective.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 

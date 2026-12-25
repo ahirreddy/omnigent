@@ -6,17 +6,16 @@ import Foundation
   public import UIKit
 #endif
 
-/// One selection in Settings search. Picking the same result again issues a new request.
+/// One selection in Settings search targeting an indexed row anchor.
 public struct SettingsRowRequest: Equatable, Sendable {
-  /// Identifier shared by the search index and its destination control.
+  /// Identifier shared by the search index and destination control.
   public let anchor: String
   private let id = UUID()
-
-  /// Creates a fresh request for the indexed control.
+  /// Creates a fresh request for `anchor`.
   public init(anchor: String) { self.anchor = anchor }
 }
 
-/// Cross-platform Settings search highlight and scroll-reveal coordinator for a settings row.
+/// Cross-platform Settings search highlight and scroll-reveal coordinator.
 @MainActor public final class NativeSettingsRowReveal {
   private let anchor: String
   private weak var row: NativeView?
@@ -25,22 +24,17 @@ public struct SettingsRowRequest: Equatable, Sendable {
   #if os(macOS)
     private let appKit: AppKitSettingsRow
   #endif
-
   /// Coordinates search highlight and focus reveal for `row` and its `control`.
   public init(
     _ anchor: String, row: NativeView, control: NativeControl,
     reveal: @escaping (NativeView) -> Void = { _ in }
   ) {
-    self.anchor = anchor
-    self.row = row
-    self.control = control
-    self.reveal = reveal
+    (self.anchor, self.row, self.control, self.reveal) = (anchor, row, control, reveal)
     #if os(macOS)
       appKit = AppKitSettingsRow(anchor, row: row, control: control)
     #endif
   }
-
-  /// Returns the row highlight fill color and schedules reveal if `context` targets this row.
+  /// Returns the row highlight fill color and schedules reveal when `context` targets this row.
   public func update(in context: NativeViewContext) -> NativeColor? {
     #if os(macOS)
       return appKit.update(in: context)
@@ -56,7 +50,6 @@ public struct SettingsRowRequest: Equatable, Sendable {
       return context.markedSettingsRow?.anchor == anchor ? context.settingsMarkColor : nil
     #endif
   }
-
   /// Retries a pending reveal once the row attaches to a window.
   public func revealIfMounted() {
     #if os(macOS)
@@ -66,7 +59,7 @@ public struct SettingsRowRequest: Equatable, Sendable {
 }
 
 #if os(macOS)
-  /// Connects an AppKit control to the enclosing Settings search. The row owns this object.
+  /// Connects an AppKit settings control to Settings search reveal and focus.
   @MainActor public final class AppKitSettingsRow {
     private let anchor: String
     private weak var row: NSView?
@@ -75,15 +68,11 @@ public struct SettingsRowRequest: Equatable, Sendable {
     private var found: NativeValue<SettingsRowRequest?>?
     private var enabled = true
     private var scheduled: Task<Void, Never>?
-
-    /// The row scrolls into view and its control receives keyboard focus.
+    /// Creates a reveal coordinator for `row` and `control` matching `anchor`.
     public init(_ anchor: String, row: NSView, control: NSControl) {
-      self.anchor = anchor
-      self.row = row
-      self.control = control
+      (self.anchor, self.row, self.control) = (anchor, row, control)
     }
-
-    /// Applies a request from the owning native settings controller.
+    /// Applies search reveal state from `context` and returns any active highlight color.
     public func update(in context: NativeViewContext) -> NSColor? {
       let next = context.requestedSettingsRow.flatMap { $0.anchor == anchor ? $0 : nil }
       if request != next {
@@ -91,14 +80,11 @@ public struct SettingsRowRequest: Equatable, Sendable {
         scheduled = nil
         request = next
       }
-      found = context.foundSettingsRow
-      enabled = context.isEnabled
+      (found, enabled) = (context.foundSettingsRow, context.isEnabled)
       revealIfMounted()
-      guard context.markedSettingsRow?.anchor == anchor else { return nil }
-      return context.settingsMarkColor
+      return context.markedSettingsRow?.anchor == anchor ? context.settingsMarkColor : nil
     }
-
-    /// Rechecks a request received before AppKit attached the control to its window.
+    /// Retries a pending reveal once the control attaches to a window.
     public func revealIfMounted() {
       guard let request, scheduled == nil, let row, let control, unsafe control.window != nil else {
         return
@@ -113,6 +99,39 @@ public struct SettingsRowRequest: Equatable, Sendable {
         if enabled && control.isEnabled { window.makeFirstResponder(control) }
         found?.value = request
       }
+    }
+  }
+
+  /// Type-erased AppKit settings section view, updater, and height measurer.
+  public struct NativeSettingsContent: Sendable {
+    /// Stable identity for rebinding a settings control across presentations.
+    public struct ReuseID: Hashable, Sendable {
+      fileprivate let name: String
+      fileprivate let type: ObjectIdentifier
+    }
+    /// Optional reuse identifier for rebinding across presentations.
+    public let reuseID: ReuseID?
+    /// Concrete control type for matching a row in a retained form.
+    public let viewType: ObjectIdentifier
+    /// Creates the section's control tree once.
+    public let makeView: @MainActor @Sendable () -> NSView
+    /// Applies updated values and Settings search state to the view.
+    public let update: @MainActor @Sendable (NSView, NativeViewContext) -> Void
+    /// Measures the view's height for the given content width.
+    public let height: @MainActor @Sendable (NSView, CGFloat) -> CGFloat
+    /// Builds a settings section from typed create, update, and measure closures.
+    public init<Content: NSView>(
+      reuseID: String? = nil, makeView: @escaping @MainActor @Sendable () -> Content,
+      update: @escaping @MainActor @Sendable (Content, NativeViewContext) -> Void,
+      height: @escaping @MainActor @Sendable (Content, CGFloat) -> CGFloat
+    ) {
+      viewType = ObjectIdentifier(Content.self)
+      self.reuseID = reuseID.map { ReuseID(name: $0, type: ObjectIdentifier(Content.self)) }
+      self.makeView = makeView
+      self.update = { view, environment in
+        if let view = view as? Content { update(view, environment) }
+      }
+      self.height = { view, width in (view as? Content).map { height($0, width) } ?? 0 }
     }
   }
 #endif

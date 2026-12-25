@@ -1,8 +1,6 @@
 //! A started session's `/mcp` panel merging and source fetching.
 
 #![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use std::pin::pin;
-
 use super::{
     AgentMcp, AgentMcpServer, LiveMcpRead, LiveMcpServer, McpAccount, McpLive, McpPanel,
     McpPanelSession, McpPanelSources, McpSignIn, SourceRead, mcp_panel, mcp_settings_target,
@@ -11,9 +9,9 @@ use crate::client::SessionError as E;
 use crate::client::harness_inventory::HostMcpServer;
 use crate::client::server_admin::McpService;
 use crate::client::test_support::{RouteTransport, connected, json_str, run, still_pending};
-
+use crate::testing::{asserts, chk, eqs};
+use std::pin::pin;
 const LIVE: &str = "/v1/sessions/conv_a/live-mcp-servers";
-
 fn part<'a>(p: &[&'a str], i: usize) -> Option<&'a str> {
     p.get(i).copied().filter(|s| !s.is_empty())
 }
@@ -99,33 +97,17 @@ fn host_agent_registry_and_live_panel_merging() {
     ]
     .map(host)
     .to_vec();
-    let lives = vec![
-        live("plugin:kit:docs", "needs-auth"),
-        live("project", "failed"),
-    ];
     let p = panel_of(|s| {
-        s.claude_sdk = true;
-        s.agent = Some(agent(&[], true));
-        s.host = Some(SourceRead::Loaded(hosts));
-        s.live = Some(SourceRead::Loaded(LiveMcpRead::Live(lives)));
+        (s.claude_sdk, s.agent, s.host, s.live) = (
+            true,
+            Some(agent(&[], true)),
+            Some(SourceRead::Loaded(hosts)),
+            Some(SourceRead::Loaded(LiveMcpRead::Live(vec![
+                live("plugin:kit:docs", "needs-auth"),
+                live("project", "failed"),
+            ]))),
+        );
     });
-    assert_eq!(names(&p), ["docs", "files", "notes", "project"]);
-    assert_eq!(
-        p.rows[0].sign_in,
-        Some(McpSignIn::Url {
-            url: "https://sign.example.com/a".into()
-        })
-    );
-    assert!(
-        p.rows[1].live
-            == Some(McpLive {
-                status: "not-loaded".into(),
-                error: None
-            })
-            && p.rows[2].sign_in.is_none()
-    );
-    assert!(p.rows[3].key == "live:project" && p.poll_after_ms == Some(5_000));
-
     let svc = |id: &str, auth: &str| McpService {
         id: id.into(),
         title: id.into(),
@@ -153,36 +135,23 @@ fn host_agent_registry_and_live_panel_merging() {
             svc("vault", "bearer"),
         ]));
     });
-    assert_eq!(m.rows.iter().filter(|r| r.name == "docs").count(), 1);
-    assert_eq!(
-        m.rows[1].sign_in,
-        Some(McpSignIn::Registry {
-            service_id: "search".into(),
-            typed: false
-        })
-    );
-    assert_eq!(
-        m.rows[2].sign_in,
-        Some(McpSignIn::Registry {
-            service_id: "vault".into(),
-            typed: true
-        })
-    );
-    assert_eq!(m.rows[3].account, Some(McpAccount::Unavailable));
-
     let mut pinned = host("pinned");
     pinned.managed = true;
     let failed = panel_of(|s| {
-        (s.claude_sdk, s.agent) = (true, Some(SourceRead::Failed));
-        s.host = Some(SourceRead::Loaded(vec![host("mine"), pinned]));
-        s.live = Some(SourceRead::Loaded(LiveMcpRead::NotRunning));
+        (s.claude_sdk, s.agent, s.host, s.live) = (
+            true,
+            Some(SourceRead::Failed),
+            Some(SourceRead::Loaded(vec![host("mine"), pinned])),
+            Some(SourceRead::Loaded(LiveMcpRead::NotRunning)),
+        );
     });
-    assert!(names(&failed) == ["pinned"] && failed.status.is_some());
-    assert_eq!(
-        mcp_settings_target(Some("claude-sdk"), Some("h1")),
-        (Some("claude-native".into()), Some("h1".into()))
-    );
-    assert_eq!(mcp_settings_target(Some("claude-sdk"), None), (None, None));
+    asserts! { p.rows[2].sign_in.is_none(); failed.status.is_some(); }
+    eqs! {
+        (names(&p), p.rows[3].key.as_str(), p.poll_after_ms) => (vec!["docs", "files", "notes", "project"], "live:project", Some(5_000));
+        (p.rows[0].sign_in.clone(), p.rows[1].live.clone()) => (Some(McpSignIn::Url { url: "https://sign.example.com/a".into() }), Some(McpLive { status: "not-loaded".into(), error: None }));
+        (m.rows.iter().filter(|r| r.name == "docs").count(), m.rows[1].sign_in.clone(), m.rows[2].sign_in.clone(), m.rows[3].account) => (1, Some(McpSignIn::Registry { service_id: "search".into(), typed: false }), Some(McpSignIn::Registry { service_id: "vault".into(), typed: true }), Some(McpAccount::Unavailable));
+        (names(&failed), mcp_settings_target(Some("claude-sdk"), Some("h1")), mcp_settings_target(Some("claude-sdk"), None)) => (vec!["pinned"], (Some("claude-native".into()), Some("h1".into())), (None, None));
+    }
 }
 
 #[test]
@@ -210,21 +179,14 @@ fn session_mcp_panel_fetches_reconnects_inherits_parent_and_cancels() {
         ],
     );
     let c = connected(t);
-    let p = run(c.session_mcp_panel(sess("conv_a|agent_1|claude-sdk|h1"))).unwrap();
-    assert!(names(&p) == ["docs", "search"] && p.rows[1].account == Some(McpAccount::Connected));
-    assert_eq!(
+    let p1 = run(c.session_mcp_panel(sess("conv_a|agent_1|claude-sdk|h1"))).unwrap();
+    let (r1, r2) = (
         run(c.reconnect_live_mcp_server("conv_a", "docs")),
-        Ok(Some("expired".into()))
+        run(c.reconnect_live_mcp_server("conv_a", "docs")),
     );
-    assert!(matches!(
-        run(c.reconnect_live_mcp_server("conv_a", "docs")),
-        Err(E::Rejected { status: 409, .. })
-    ));
-    assert_eq!(c.transport().last_body(), json_str(r#"{"name":"docs"}"#));
-
-    let t = RouteTransport::local();
+    let t2 = RouteTransport::local();
     stubs(
-        &t,
+        &t2,
         &[
             r#"/v1/sessions|{"object":"list","data":[{"id":"worker","status":"idle","created_at":1,"parent_session_id":"parent"}],"has_more":false}"#,
             r#"/v1/sessions/parent|{"id":"parent","status":"idle","created_at":1,"host_id":"parent_host","items":[]}"#,
@@ -232,26 +194,26 @@ fn session_mcp_panel_fetches_reconnects_inherits_parent_and_cancels() {
             r#"/v1/agents/agent_1|{"mcp_servers":[{"name":"search","transport":"registry"}]}"#,
         ],
     );
-    let c = connected(t);
-    run(c.sessions()).unwrap();
-    let p = run(c.session_mcp_panel(sess("worker|agent_1|native-codex"))).unwrap();
-    assert!(
-        p.settings_host_id.as_deref() == Some("parent_host") && names(&p) == ["browser", "search"]
-    );
-
-    let t = RouteTransport::local();
-    let gate = t.gate("GET", "/v1/hosts/host_a/mcp-servers");
+    let c2 = connected(t2);
+    run(c2.sessions()).unwrap();
+    let p2 = run(c2.session_mcp_panel(sess("worker|agent_1|native-codex"))).unwrap();
+    let t3 = RouteTransport::local();
+    let gate = t3.gate("GET", "/v1/hosts/host_a/mcp-servers");
     stubs(
-        &t,
+        &t3,
         &[
             r#"/v1/hosts/host_a/mcp-servers|{"mcp_servers":[]}"#,
             r#"/v1/agents/a|{"mcp_servers":[{"name":"s","transport":"registry"}]}"#,
         ],
     );
-    let c = connected(t);
-    let mut pending = pin!(c.session_mcp_panel(sess("conv_a|a|codex-native|host_a")));
+    let c3 = connected(t3);
+    let mut pending = pin!(c3.session_mcp_panel(sess("conv_a|a|codex-native|host_a")));
     assert!(still_pending(pending.as_mut()));
-    c.disconnect();
+    c3.disconnect();
     gate.open();
-    assert_eq!(run(pending), Err(E::NotConnected));
+    chk! { r2 => Err(E::Rejected { status: 409, .. }); }
+    eqs! {
+        (names(&p1), p1.rows[1].account, r1, c.transport().last_body()) => (vec!["docs", "search"], Some(McpAccount::Connected), Ok(Some("expired".into())), json_str(r#"{"name":"docs"}"#));
+        (p2.settings_host_id.as_deref(), names(&p2), run(pending)) => (Some("parent_host"), vec!["browser", "search"], Err(E::NotConnected));
+    }
 }

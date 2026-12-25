@@ -1,31 +1,31 @@
 //! Terminal attach state-machine tests: connect/resize, binary I/O, control frames,
 //! close-code classification, reconnect/backoff/budget, wrong replica, and recorded replays.
 
-use std::fmt::Debug;
-
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as B64;
-use serde_json::Value;
-
+#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::*;
 use crate::client::test_support::{fixture_lines, json_str};
 use crate::realtime::test_support::FixedJitter;
+use crate::testing::{asserts, eqs, for_cases};
 use AttachInput as In;
 use AttachOutput as Out;
 use AttachState as State;
 use SocketMessage as SM;
 use TransportError as TE;
-
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
+use serde_json::Value;
+use std::fmt::Debug;
 struct Harness(TerminalAttach<FixedJitter>, u64);
-
 impl Harness {
     fn new(read_only: bool, slice: Option<&str>) -> Self {
         let o = AttachOptions {
             read_only,
             slice_key: slice.map(str::to_owned),
         };
-        let m = TerminalAttach::new(AttachConfig::default(), o, FixedJitter(0));
-        Self(m, 1_000)
+        Self(
+            TerminalAttach::new(AttachConfig::default(), o, FixedJitter(0)),
+            1_000,
+        )
     }
     fn ready() -> Self {
         let mut h = Self::new(false, None);
@@ -39,12 +39,13 @@ impl Harness {
         self.0.current_attempt().expect("attempt")
     }
     fn open(&mut self) -> Vec<Out> {
-        let a = self.attempt();
-        self.run(In::Opened { attempt: a })
+        let attempt = self.attempt();
+        self.run(In::Opened { attempt })
     }
     fn resize(&mut self, cols: u16, rows: u16) -> Vec<Out> {
-        let size = GridSize::new(cols, rows).unwrap();
-        self.run(In::Resize { size })
+        self.run(In::Resize {
+            size: GridSize::new(cols, rows).unwrap(),
+        })
     }
     fn input(&mut self, bytes: &[u8]) -> Vec<Out> {
         self.run(In::Input {
@@ -52,23 +53,22 @@ impl Harness {
         })
     }
     fn recv(&mut self, message: SM) -> Vec<Out> {
-        let a = self.attempt();
-        self.run(In::Message {
-            attempt: a,
-            message,
-        })
+        let attempt = self.attempt();
+        self.run(In::Message { attempt, message })
     }
     fn fail(&mut self, error: TE) -> Vec<Out> {
-        let a = self.attempt();
-        self.run(In::ConnectFailed { attempt: a, error })
+        let attempt = self.attempt();
+        self.run(In::ConnectFailed { attempt, error })
     }
     fn close(&mut self, code: u16, reason: &str) -> Vec<Out> {
-        let a = self.attempt();
-        let end = SocketEnd::Closed {
-            code,
-            reason: reason.into(),
-        };
-        self.run(In::Ended { attempt: a, end })
+        let attempt = self.attempt();
+        self.run(In::Ended {
+            attempt,
+            end: SocketEnd::Closed {
+                code,
+                reason: reason.into(),
+            },
+        })
     }
     fn fire(&mut self, outputs: &[Out]) -> u64 {
         let (token, delay) = timer(outputs).expect("timer");
@@ -82,7 +82,6 @@ impl Harness {
         self.attempt()
     }
 }
-
 fn chk(val: &impl Debug, wants: &str) {
     let text = format!("{val:?}");
     for want in wants.split('|') {
@@ -120,24 +119,27 @@ fn resize_text(cols: u16, rows: u16) -> SM {
 #[test]
 fn attach_io_control_frames_and_auth_failures() {
     let mut h = Harness::new(false, None);
-    assert_eq!(h.resize(100, 30), []);
+    let pre_rsz = h.resize(100, 30);
     chk(&h.input(b"ls"), "InputDropped|len: 2|NotAttached");
-    assert_eq!(state(&h.run(In::Start)), Some(&State::Connecting));
+    let st_start = h.run(In::Start);
     let opened = h.open();
     st(&opened, "Attached { read_only: false }");
-    assert!(!opened.contains(&Out::ResetScreen) && sent(&opened) == [&resize_text(100, 30)]);
-    assert_eq!(h.resize(100, 30), []);
-    assert_eq!(sent(&h.resize(120, 40)), [&resize_text(120, 40)]);
+    let same_rsz = h.resize(100, 30);
+    let rsz120 = h.resize(120, 40);
     let hi = b"\x1b[31mhi".to_vec();
-    assert_eq!(h.recv(SM::Binary(hi.clone())), [Out::Output { bytes: hi }]);
-    let tmux = h.recv(SM::Text(
-        r#"{"type":"tmux-replies","queries":["da1"]}"#.into(),
-    ));
-    chk(&tmux, "TmuxReplies { queries: [\"da1\"] }");
-    let clip = h.recv(SM::Text(
-        r#"{"type":"clipboard-write","encoding":"base64","data":"aGk="}"#.into(),
-    ));
-    chk(&clip, "ClipboardWrite { data: [104, 105] }");
+    let bin_out = h.recv(SM::Binary(hi.clone()));
+    chk(
+        &h.recv(SM::Text(
+            r#"{"type":"tmux-replies","queries":["da1"]}"#.into(),
+        )),
+        "TmuxReplies { queries: [\"da1\"] }",
+    );
+    chk(
+        &h.recv(SM::Text(
+            r#"{"type":"clipboard-write","encoding":"base64","data":"aGk="}"#.into(),
+        )),
+        "ClipboardWrite { data: [104, 105] }",
+    );
     chk(&h.recv(SM::Text("{bad".into())), "FrameRejected");
     chk(
         &h.recv(SM::Text(r#"{"type":"later"}"#.into())),
@@ -147,26 +149,17 @@ fn attach_io_control_frames_and_auth_failures() {
     ro.attached();
     chk(&ro.input(b"x"), "InputDropped|len: 1|ReadOnly");
     st(&Harness::ready().close(4500, "proxy"), "ServerError");
-    for (code, reason, sign_in) in [
-        (401, "", true),
-        (403, "", false),
-        (1008, "authentication required", true),
-        (1008, "not authorized", false),
-    ] {
+    for_cases! { (code, reason, sign_in) in {
+        (401, "", true); (403, "", false);
+        (1008, "authentication required", true); (1008, "not authorized", false);
+    } {
         let mut c = Harness::new(false, None);
         c.run(In::Start);
         let a = c.attempt();
-        let out = if code == 1008 {
-            c.close(code, reason)
-        } else {
-            let end = SocketEnd::HandshakeRejected { status: code };
-            c.run(In::Ended { attempt: a, end })
-        };
-        let Some(State::Failed { error }) = state(&out) else {
-            panic!()
-        };
+        let out = if code == 1008 { c.close(code, reason) } else { c.run(In::Ended { attempt: a, end: SocketEnd::HandshakeRejected { status: code } }) };
+        let Some(State::Failed { error }) = state(&out) else { panic!() };
         assert_eq!(error.requires_sign_in(), sign_in);
-    }
+    }}
     let mut early = Harness::new(false, None);
     early.run(In::Start);
     st(&early.recv(SM::Binary(b"early".to_vec())), "HostContract");
@@ -176,6 +169,13 @@ fn attach_io_control_frames_and_auth_failures() {
         }),
         "Unrecoverable",
     );
+    asserts! { pre_rsz.is_empty(); same_rsz.is_empty(); !opened.contains(&Out::ResetScreen); }
+    eqs! {
+        state(&st_start) => Some(&State::Connecting);
+        sent(&opened) => [&resize_text(100, 30)];
+        sent(&rsz120) => [&resize_text(120, 40)];
+        bin_out => [Out::Output { bytes: hi }];
+    }
 }
 
 #[test]
@@ -184,27 +184,23 @@ fn reconnect_backoff_budget_wrong_replica_and_stop() {
     h.resize(80, 24);
     h.attached();
     let lost = h.close(1006, "");
-    assert_eq!(h.fire(&lost), 250);
+    let d0 = h.fire(&lost);
     let re = h.open();
     let r_pos = re.iter().position(|o| *o == Out::ResetScreen).unwrap();
     let s_pos = re
         .iter()
         .position(|o| matches!(o, Out::Send { .. }))
         .unwrap();
-    assert!(r_pos < s_pos && sent(&re) == [&resize_text(80, 24)]);
     h.1 += 30_000;
     chk(&h.close(1001, "going away"), "Connect {");
-    let mut delays = Vec::new();
-    for _ in 0..8 {
-        let out = h.fail(TE::Offline {
-            message: "refused".into(),
-        });
-        delays.push(h.fire(&out));
-    }
-    assert_eq!(
-        delays,
-        [250, 500, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000]
-    );
+    let delays: Vec<_> = (0..8)
+        .map(|_| {
+            let out = h.fail(TE::Offline {
+                message: "refused".into(),
+            });
+            h.fire(&out)
+        })
+        .collect();
     let mut bud = Harness::new(false, None);
     bud.run(In::Start);
     bud.0.config.max_reconnects = 1;
@@ -212,11 +208,12 @@ fn reconnect_backoff_budget_wrong_replica_and_stop() {
         message: "slow".into(),
     });
     bud.fire(&r1);
-    let ex = bud.fail(TE::Timeout {
-        message: "slow".into(),
-    });
-    st(&ex, "ReconnectBudgetExhausted|attempts: 1");
-    assert_eq!(state(&bud.run(In::Foreground)), Some(&State::Connecting));
+    st(
+        &bud.fail(TE::Timeout {
+            message: "slow".into(),
+        }),
+        "ReconnectBudgetExhausted|attempts: 1",
+    );
     let mut rep = Harness::new(false, Some("host_1"));
     rep.attached();
     chk(&rep.close(4400, "wrong"), "Connect {|slice_key: None");
@@ -224,21 +221,27 @@ fn reconnect_backoff_budget_wrong_replica_and_stop() {
     st(&rep.close(4400, "wrong"), "WrongReplica");
     let mut stop = Harness::new(false, None);
     let a = stop.attached();
-    let sf = stop.run(In::SendFailed {
-        attempt: a,
-        error: TE::Other {
-            message: "pipe".into(),
-        },
-    });
-    st(&sf, "Reconnecting");
-    assert_eq!(state(&stop.run(In::Stop)), Some(&State::Stopped));
-    let late = In::Message {
+    st(
+        &stop.run(In::SendFailed {
+            attempt: a,
+            error: TE::Other {
+                message: "pipe".into(),
+            },
+        }),
+        "Reconnecting",
+    );
+    let stopped = stop.run(In::Stop);
+    let late = stop.run(In::Message {
         attempt: a,
         message: SM::Binary(b"late".to_vec()),
-    };
-    assert_eq!(stop.run(late), []);
+    });
+    asserts! { r_pos < s_pos; late.is_empty(); }
+    eqs! {
+        (d0, delays) => (250, vec![250, 500, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000]);
+        sent(&re) => [&resize_text(80, 24)];
+        (state(&bud.run(In::Foreground)), state(&stopped)) => (Some(&State::Connecting), Some(&State::Stopped));
+    }
 }
-
 fn decode_msg(line: &Value, name: &str) -> SM {
     match line["kind"].as_str() {
         Some("binary") => SM::Binary(B64.decode(line["base64"].as_str().unwrap()).unwrap()),
@@ -246,14 +249,17 @@ fn decode_msg(line: &Value, name: &str) -> SM {
         other => panic!("{name}: {other:?}"),
     }
 }
-
 fn close_label(st: Option<&State>, name: &str) -> &'static str {
     match st {
-        Some(State::Closed { reason }) => match reason {
-            ClosedReason::TerminalEnded { .. } => "terminal_ended",
-            ClosedReason::Detached { .. } => "detached",
-            ClosedReason::ServerClosed { .. } => "server_closed",
-        },
+        Some(State::Closed {
+            reason: ClosedReason::TerminalEnded { .. },
+        }) => "terminal_ended",
+        Some(State::Closed {
+            reason: ClosedReason::Detached { .. },
+        }) => "detached",
+        Some(State::Closed {
+            reason: ClosedReason::ServerClosed { .. },
+        }) => "server_closed",
         Some(State::Reconnecting { .. }) => "reconnecting",
         Some(State::Failed { .. }) => "failed",
         other => panic!("{name}: {other:?}"),
@@ -262,28 +268,20 @@ fn close_label(st: Option<&State>, name: &str) -> &'static str {
 
 #[test]
 fn replays_all_recorded_terminal_transcripts() {
-    for (name, expect_output) in [
-        ("recorded-attach-shell-echo.jsonl", true),
-        ("recorded-attach-exit.jsonl", true),
-        ("recorded-attach-repl-tui.jsonl", true),
-        ("recorded-attach-missing.jsonl", false),
-    ] {
-        let mut harness = Harness::ready();
-        let mut saw_output = false;
+    for_cases! { (name, expect_output) in {
+        ("recorded-attach-shell-echo.jsonl", true); ("recorded-attach-exit.jsonl", true);
+        ("recorded-attach-repl-tui.jsonl", true); ("recorded-attach-missing.jsonl", false);
+    } {
+        let (mut harness, mut saw_output) = (Harness::ready(), false);
         for line in fixture_lines(&format!("terminal/{name}")) {
             match line["direction"].as_str() {
                 Some("send") => match decode_msg(&line, name) {
-                    SM::Binary(bytes) => {
-                        assert_eq!(sent(&harness.input(&bytes)), [&SM::Binary(bytes)]);
-                    }
+                    SM::Binary(bytes) => assert_eq!(sent(&harness.input(&bytes)), [&SM::Binary(bytes)]),
                     SM::Text(txt) => {
                         let val = json_str(&txt);
-                        let cols = u16::try_from(val["cols"].as_u64().unwrap()).unwrap();
-                        let rows = u16::try_from(val["rows"].as_u64().unwrap()).unwrap();
+                        let (cols, rows) = (u16::try_from(val["cols"].as_u64().unwrap()).unwrap(), u16::try_from(val["rows"].as_u64().unwrap()).unwrap());
                         let out = harness.resize(cols, rows);
-                        let [SM::Text(sent_txt)] = sent(&out).as_slice() else {
-                            panic!()
-                        };
+                        let [SM::Text(sent_txt)] = sent(&out).as_slice() else { panic!() };
                         assert_eq!(json_str(sent_txt), val);
                     }
                 },
@@ -291,26 +289,18 @@ fn replays_all_recorded_terminal_transcripts() {
                     let msg = decode_msg(&line, name);
                     let out = harness.recv(msg.clone());
                     match msg {
-                        SM::Binary(bytes) => {
-                            saw_output = true;
-                            assert_eq!(out, [Out::Output { bytes }]);
-                        }
-                        SM::Text(_) => {
-                            let dbg = format!("{out:?}");
-                            let ok = dbg.contains("TmuxReplies") || dbg.contains("ClipboardWrite");
-                            assert!(ok, "{dbg}");
-                        }
+                        SM::Binary(bytes) => { saw_output = true; assert_eq!(out, [Out::Output { bytes }]); }
+                        SM::Text(_) => { let dbg = format!("{out:?}"); assert!(dbg.contains("TmuxReplies") || dbg.contains("ClipboardWrite"), "{dbg}"); }
                     }
                 }
                 Some("close") => {
                     let code = u16::try_from(line["code"].as_u64().unwrap()).unwrap();
                     let out = harness.close(code, line["reason"].as_str().unwrap_or_default());
-                    let got = close_label(state(&out), name);
-                    assert_eq!(got, line["expect"].as_str().unwrap(), "{name}");
+                    assert_eq!(close_label(state(&out), name), line["expect"].as_str().unwrap(), "{name}");
                 }
                 other => panic!("{name}: {other:?}"),
             }
         }
         assert_eq!(saw_output, expect_output, "{name}");
-    }
+    }}
 }

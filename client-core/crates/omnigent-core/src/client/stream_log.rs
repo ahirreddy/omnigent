@@ -6,25 +6,20 @@ use serde_json::Value;
 
 use super::{ClientCore, lock};
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 
 /// Events kept per session, as the web's ring buffer.
 pub const MAX_EVENTS: usize = 500;
 /// JSON kept per session, so a run of large tool results stays bounded.
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
-/// One stream event as it arrived.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "StreamLogEvent"))]
-pub struct StreamLogEntry {
-    /// Its place in the session's log, from 0; it keeps counting as old events drop.
-    pub index: u64,
-    /// When it arrived, Unix milliseconds.
-    pub received_at_ms: u64,
-    /// The event on one line.
-    pub compact: String,
-    /// The event indented two spaces per level.
-    pub pretty: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "StreamLogEvent"))] pub struct StreamLogEntry => "One stream event as it arrived." {
+        pub index: u64 => "Its place in the session's log, from 0; it keeps counting as old events drop.",
+        pub received_at_ms: u64 => "When it arrived, Unix milliseconds.",
+        pub compact: String => "The event on one line.",
+        pub pretty: String => "The event indented two spaces per level.",
+    }
 }
 
 #[derive(Debug, Default)]

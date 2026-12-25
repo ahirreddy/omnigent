@@ -6,18 +6,16 @@ use super::json::{as_object, opt_bool, opt_str_non_empty, req_array, req_str};
 use super::requests::{malformed, validate_identifier};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 
 const PAGE_SIZE: &str = "1000";
 
-/// One agent's cost.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AgentCost {
-    /// The agent's session.
-    pub id: String,
-    /// Its priced subtree's total; `None` when nothing in it is priced.
-    pub cost_usd: Option<f64>,
-    /// An ancestor's estimate, when the agent reports no cost of its own.
-    pub estimated_cost_usd: Option<f64>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq)] pub struct AgentCost => "One agent's cost." {
+        pub id: String => "The agent's session.",
+        pub cost_usd: Option<f64> => "Its priced subtree's total; `None` when nothing in it is priced.",
+        pub estimated_cost_usd: Option<f64> => "An ancestor's estimate, when the agent reports no cost of its own.",
+    }
 }
 
 impl AgentCost {
@@ -69,7 +67,6 @@ fn page_from(value: &Value) -> Result<(Vec<AgentCost>, Option<String>), String> 
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The costs of `session_id` and every agent under it, in tree order, a thousand a page.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::MalformedResponse`].
     pub async fn agent_costs(

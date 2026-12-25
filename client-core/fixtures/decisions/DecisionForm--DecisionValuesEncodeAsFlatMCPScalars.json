@@ -1,8 +1,1 @@
-{
-  "name": "Omni",
-  "count": 2,
-  "ready": false,
-  "tags": [
-    "Native"
-  ]
-}
+{"name":"Omni","count":2,"ready":false,"tags":["Native"]}

@@ -6,6 +6,7 @@ use omnigent_protocol::{
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
+use crate::macros::{pub_enums, pub_structs};
 use crate::project_settings::ProjectSortMode;
 use crate::projects::ProjectSummary;
 use crate::reconcile::HistoryItems;
@@ -27,41 +28,13 @@ pub const LAST_ACCOUNT_FILE: &str = "last-account.json";
 /// The API root the server's manifest last named, in its folder: a connect reads `/v1/info` there beside the manifest, and again only when the manifest names another.
 pub const ENDPOINT_FILE: &str = "endpoint.json";
 
-/// Why the saved copy could not be used.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum CacheError {
-    /// A file could not be read.
-    #[error("The saved copy of {what} could not be read: {cause}")]
-    Read {
-        /// The file's role, for example "the session list".
-        what: String,
-        /// The file system's reason.
-        cause: String,
-    },
-    /// A file could not be written or removed.
-    #[error("The saved copy of {what} could not be written: {cause}")]
-    Write {
-        /// The file's role.
-        what: String,
-        /// The file system's reason.
-        cause: String,
-    },
-    /// A file did not decode; it is discarded.
-    #[error("The saved copy of {what} was damaged and was discarded: {cause}")]
-    Corrupt {
-        /// The file's role.
-        what: String,
-        /// Where and how decoding failed.
-        cause: String,
-    },
-    /// Data could not be encoded.
-    #[error("The saved copy of {what} could not be encoded: {cause}")]
-    Encode {
-        /// The file's role.
-        what: String,
-        /// The encoder's reason.
-        cause: String,
-    },
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum CacheError => "Why the saved copy could not be used." {
+        #[error("The saved copy of {what} could not be read: {cause}")] Read { what: String => "The file's role, for example \"the session list\".", cause: String => "The file system's reason." } => "A file could not be read.",
+        #[error("The saved copy of {what} could not be written: {cause}")] Write { what: String => "The file's role.", cause: String => "The file system's reason." } => "A file could not be written or removed.",
+        #[error("The saved copy of {what} was damaged and was discarded: {cause}")] Corrupt { what: String => "The file's role.", cause: String => "Where and how decoding failed." } => "A file did not decode; it is discarded.",
+        #[error("The saved copy of {what} could not be encoded: {cause}")] Encode { what: String => "The file's role.", cause: String => "The encoder's reason." } => "Data could not be encoded.",
+    }
 }
 
 /// The role of a session's file, for messages.
@@ -174,19 +147,14 @@ impl CacheScope {
     }
 }
 
-/// One session as saved: its snapshot and its history items as loaded.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SavedConversation {
-    /// When it was saved, ms since the Unix epoch.
-    pub saved_at_ms: u64,
-    /// The session as last read (`include_items=false`).
-    pub session: SessionSnapshot,
-    /// Items above the newest page (older pages the reader loaded), oldest first.
-    pub older: Vec<ConversationItem>,
-    /// The newest page as last read and the items committed on the stream since, oldest first.
-    pub newest: Vec<ConversationItem>,
-    /// The cursor for the page above every saved item; `None` when history is complete.
-    pub older_cursor: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq)] pub struct SavedConversation => "One session as saved: its snapshot and its history items as loaded." {
+        pub saved_at_ms: u64 => "When it was saved, ms since the Unix epoch.",
+        pub session: SessionSnapshot => "The session as last read (`include_items=false`).",
+        pub older: Vec<ConversationItem> => "Items above the newest page (older pages the reader loaded), oldest first.",
+        pub newest: Vec<ConversationItem> => "The newest page as last read and the items committed on the stream since, oldest first.",
+        pub older_cursor: Option<String> => "The cursor for the page above every saved item; `None` when history is complete.",
+    }
 }
 
 impl SavedConversation {
@@ -273,26 +241,17 @@ impl SavedConversation {
     }
 }
 
-/// The session list as saved: the rows of every page, pin and folder read loaded, and the projects the folders are drawn from.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SavedSessionList {
-    /// When it was saved, ms since the Unix epoch.
-    pub saved_at_ms: u64,
-    /// Rows in the server's order.
-    pub rows: Vec<SessionListItem>,
-    /// The projects as last read; `None` before a read landed (and in older files).
-    pub projects: Option<SavedProjects>,
-    /// The account the rows were read for, which decides the ones it owns (its folders' rows) before a connection confirms it; `None` in older files.
-    pub viewer_id: Option<String>,
-}
-
-/// The caller's projects as saved, in their display order, and how they sort.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SavedProjects {
-    /// The projects.
-    pub projects: Vec<ProjectSummary>,
-    /// How the sidebar sorts them.
-    pub sort: ProjectSortMode,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq)] pub struct SavedSessionList => "The session list as saved: the rows of every page, pin and folder read loaded, and the projects the folders are drawn from." {
+        pub saved_at_ms: u64 => "When it was saved, ms since the Unix epoch.",
+        pub rows: Vec<SessionListItem> => "Rows in the server's order.",
+        pub projects: Option<SavedProjects> => "The projects as last read; `None` before a read landed (and in older files).",
+        pub viewer_id: Option<String> => "The account the rows were read for, which decides the ones it owns (its folders' rows) before a connection confirms it; `None` in older files.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SavedProjects => "The caller's projects as saved, in their display order, and how they sort." {
+        pub projects: Vec<ProjectSummary> => "The projects.",
+        pub sort: ProjectSortMode => "How the sidebar sorts them.",
+    }
 }
 
 impl SavedSessionList {
@@ -400,7 +359,6 @@ fn decode_list_of<T: FromWire>(
 }
 
 /// A saved conversation's file.
-///
 /// # Errors
 /// [`CacheError::Encode`] when a part does not encode.
 pub fn encode_conversation(saved: &SavedConversation) -> Result<Vec<u8>, CacheError> {
@@ -462,7 +420,6 @@ fn encode_conversation_with_limit(
 }
 
 /// Decodes `session_id`'s saved conversation.
-///
 /// # Errors
 /// [`CacheError::Corrupt`] for a file that is not this format, or holds another session.
 pub fn decode_conversation(
@@ -493,7 +450,6 @@ pub fn decode_conversation(
 }
 
 /// A saved session list's file.
-///
 /// # Errors
 /// [`CacheError::Encode`] when a row does not encode.
 pub fn encode_list(list: &SavedSessionList) -> Result<Vec<u8>, CacheError> {
@@ -523,7 +479,6 @@ pub fn encode_list(list: &SavedSessionList) -> Result<Vec<u8>, CacheError> {
 }
 
 /// Decodes a saved session list.
-///
 /// # Errors
 /// [`CacheError::Corrupt`] for a file that is not this format.
 pub fn decode_list(bytes: &[u8]) -> Result<SavedSessionList, CacheError> {
@@ -581,7 +536,6 @@ fn decode_projects(fields: &mut Map<String, Value>) -> Result<Option<SavedProjec
 }
 
 /// The last-account file naming `account_key`.
-///
 /// # Errors
 /// [`CacheError::Encode`] when it does not encode.
 pub fn encode_last_account(account_key: &str, saved_at_ms: u64) -> Result<Vec<u8>, CacheError> {
@@ -591,7 +545,6 @@ pub fn encode_last_account(account_key: &str, saved_at_ms: u64) -> Result<Vec<u8
 }
 
 /// The account key a last-account file names.
-///
 /// # Errors
 /// [`CacheError::Corrupt`] for a file that is not this format or names no account folder.
 pub fn decode_last_account(bytes: &[u8]) -> Result<String, CacheError> {
@@ -607,7 +560,6 @@ pub fn decode_last_account(bytes: &[u8]) -> Result<String, CacheError> {
 }
 
 /// The endpoint file naming `base_url`.
-///
 /// # Errors
 /// [`CacheError::Encode`] when it does not encode.
 pub fn encode_endpoint(base_url: &str, saved_at_ms: u64) -> Result<Vec<u8>, CacheError> {
@@ -617,7 +569,6 @@ pub fn encode_endpoint(base_url: &str, saved_at_ms: u64) -> Result<Vec<u8>, Cach
 }
 
 /// The API root an endpoint file names.
-///
 /// # Errors
 /// [`CacheError::Corrupt`] for a file that is not this format or names no address.
 pub fn decode_endpoint(bytes: &[u8]) -> Result<String, CacheError> {
@@ -628,15 +579,12 @@ pub fn decode_endpoint(bytes: &[u8]) -> Result<String, CacheError> {
     }
 }
 
-/// One saved conversation's file, for eviction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CachedFile {
-    /// Its size on disk.
-    pub bytes: u64,
-    /// When a session last opened or saved it, ms since the Unix epoch.
-    pub last_used_ms: u64,
-    /// Never evicted (the file just written).
-    pub keep: bool,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct CachedFile => "One saved conversation's file, for eviction." {
+        pub bytes: u64 => "Its size on disk.",
+        pub last_used_ms: u64 => "When a session last opened or saved it, ms since the Unix epoch.",
+        pub keep: bool => "Never evicted (the file just written).",
+    }
 }
 
 /// The indexes of the `files` to delete, the least recently used first, so the rest take at most `cap` bytes.

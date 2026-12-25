@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Lazily loaded workspace file tree with filtering, sorting, and keyboard navigation.
 public struct FileTreeView: WorkspaceScreen {
   fileprivate let model: FileTreeModel
@@ -15,17 +14,12 @@ public struct FileTreeView: WorkspaceScreen {
   fileprivate let actions: WorkspaceActions
   fileprivate let sandbox: WorkspaceListSandbox
   fileprivate let openFile: ((WorkspaceEntry) -> Void)?
-
   /// Creates a file tree screen.
-  public init(
-    model: FileTreeModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
-    sandbox: WorkspaceListSandbox = .available, openFile: ((WorkspaceEntry) -> Void)? = nil
-  ) {
+  public init(model: FileTreeModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
+    sandbox: WorkspaceListSandbox = .available, openFile: ((WorkspaceEntry) -> Void)? = nil) {
     (self.model, self.source, self.actions, self.sandbox, self.openFile) = (
-      model, source, actions, sandbox, openFile
-    )
+      model, source, actions, sandbox, openFile)
   }
-
   /// Creates the native file tree.
   public func makeView() -> NativeView { makeBoundView(FileTreePane(frame: .zero)) }
   /// Updates an existing file tree in place.
@@ -33,7 +27,6 @@ public struct FileTreeView: WorkspaceScreen {
     updateBoundView(view, as: FileTreePane.self, context: context) { $0.show(self) }
   }
 }
-
 private final class FileTreePane: WorkspaceSurface {
   private let toolbar = FileTreeToolbarView(frame: .zero)
   private let divider = NativeRule()
@@ -47,25 +40,20 @@ private final class FileTreePane: WorkspaceSurface {
   private var couldBrowse = false
   private var visible = false
   private var listing = false
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(toolbar)
     divider.isHidden = platformValue(mac: true, touch: false)
     if !divider.isHidden { addSubview(divider) }
   }
-
   override func attached(_ visible: Bool) {
     self.visible = visible
-    if visible {
-      refresh()
-    } else {
+    if visible { refresh() } else {
       load.cancel()
       preparation?.cancel()
       preparation = nil
     }
   }
-
   func show(_ tree: FileTreeView) {
     let model = tree.model
     if configured !== model {
@@ -79,9 +67,7 @@ private final class FileTreePane: WorkspaceSurface {
       load.update(tree.sandbox, model: model) { resumed in
         if resumed || model.rootFailure?.kind == .runnerOffline {
           await model.retry(model.root)
-        } else {
-          await model.loadRoot()
-        }
+        } else { await model.loadRoot() }
       }
     }
     if couldBrowse && !tree.source.canBrowseHost {
@@ -91,15 +77,13 @@ private final class FileTreePane: WorkspaceSurface {
     couldBrowse = tree.source.canBrowseHost
     let menu = FileTreeFolderMenu(model: model, source: tree.source, actions: tree.actions) {
       [weak self] in
-      self?.folderDraft =
-        tree.source.absoluteLocation(of: model.root)
+      self?.folderDraft = tree.source.absoluteLocation(of: model.root)
         ?? (model.root.isEmpty ? tree.source.workingFolder ?? "" : model.root)
       self?.refresh()
     }
     toolbar.show(
       model: model, folderMenu: menu, folderDraft: folderDraft, isRefreshing: refreshTask != nil,
-      refresh: { [weak self] in self?.refreshFiles(model) },
-      openFolder: { [weak self] path in
+      refresh: { [weak self] in self?.refreshFiles(model) }, openFolder: { [weak self] path in
         self?.closeFolder()
         Task { await model.showFolder(path) }
       }, cancelFolder: { [weak self] in self?.closeFolder() }, context: context)
@@ -109,19 +93,15 @@ private final class FileTreePane: WorkspaceSurface {
     } else if let failure = model.rootFailure {
       listing = false
       status.failure(failure) { Task { await model.retry(model.root) } }
-    } else {
-      listing = true
-    }
+    } else { listing = true }
     display(status, when: !listing)
     display(table, when: listing)
     if listing { table.update(tree) }
   }
-
   private func closeFolder() {
     folderDraft = nil
     refresh()
   }
-
   private func refreshFiles(_ model: FileTreeModel) {
     guard refreshTask == nil else { return }
     refreshTask = Task { [weak self] in
@@ -132,7 +112,6 @@ private final class FileTreePane: WorkspaceSurface {
     }
     refresh()
   }
-
   override func placeContents() {
     let width = bounds.width
     let height = min(toolbar.height(for: width), bounds.height)
@@ -146,7 +125,6 @@ private final class FileTreePane: WorkspaceSurface {
       x: 0, y: top, width: width, height: max(0, bounds.height - top))
   }
 }
-
 private final class FileTreeTable: NativeLayoutView {
   let list = NativeListView<Int, String>(style: .plain, scrolls: true)
   private var tree: FileTreeView?
@@ -154,22 +132,18 @@ private final class FileTreeTable: NativeLayoutView {
   private var rowByID: [String: FileTreeModel.Row] = [:]
   private var currentSelection: String?
   private var updating = false
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(list)
-    list.selectionMode = .single(allowsEmpty: true)
-    list.activationPolicy = .singleClick
-    (list.allowsInnerControlFocus, list.preserveScrollAnchor) = (true, true)
+    (list.selectionMode, list.activationPolicy, list.allowsInnerControlFocus, list.preserveScrollAnchor) =
+      (.single(allowsEmpty: true), .singleClick, true, true)
     list.contentInsets = platformValue(
       mac: ContentInsets(bottom: 8), touch: ContentInsets(top: 4, bottom: 4))
     list.tableView.configureAccessibility(id: "workspace.tree", label: String(localized: "Files"))
     updateRowHeight()
     onAppearanceChange { [weak self] in self?.updateRowHeight() }
-    list.reuseID = { [weak self] id in
-      self?.rowByID[id]?.entry == nil ? "file-tree-status" : "file-tree-entry"
-    }
-    list.canSelect = { [weak self] id in self?.rowByID[id]?.entry != nil }
+    list.reuseID = { [weak self] in self?.rowByID[$0]?.entry == nil ? "file-tree-status" : "file-tree-entry" }
+    list.canSelect = { [weak self] in self?.rowByID[$0]?.entry != nil }
     list.makeRow = {
       $0 == "file-tree-entry" ? FileTreeRowView(frame: .zero) : FileTreeStatusRow(frame: .zero)
     }
@@ -191,8 +165,7 @@ private final class FileTreeTable: NativeLayoutView {
       tree?.model.selection = selected.first.flatMap { rowByID[$0]?.entry?.path }
     }
     list.onActivate = { [weak self] id, _ in
-      guard let self, !updating, let entry = rowByID[id]?.entry else { return }
-      activate(entry)
+      if let self, !updating, let entry = rowByID[id]?.entry { activate(entry) }
     }
     list.onKeyDown = { [weak self] in self?.handleKey($0) ?? false }
     list.contextMenu = { [weak self] id in
@@ -200,12 +173,10 @@ private final class FileTreeTable: NativeLayoutView {
       return pathMenu(for: entry)?.listActions ?? []
     }
   }
-
   private func updateRowHeight() {
     list.rowHeight = .fixed(scaledCaptionRowHeight(22))
     list.disableTouchEstimates()
   }
-
   func update(_ next: FileTreeView) {
     updating = true
     defer { updating = false }
@@ -213,10 +184,7 @@ private final class FileTreeTable: NativeLayoutView {
     let newRows = next.model.rows
     if rows != newRows {
       rows = newRows
-      var map: [String: FileTreeModel.Row] = [:]
-      map.reserveCapacity(newRows.count)
-      for row in newRows where map[row.id] == nil { map[row.id] = row }
-      rowByID = map
+      rowByID = Dictionary(newRows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
     list.apply(sections: newRows.isEmpty ? [] : [NativeListSection(id: 0, rows: newRows.map(\.id))])
     let nextSelection = next.model.selection
@@ -224,18 +192,15 @@ private final class FileTreeTable: NativeLayoutView {
     currentSelection = nextSelection
     list.syncSelection(nextSelection.flatMap { rowByID[$0] != nil ? $0 : nil }, moved: moved)
   }
-
   private func pathMenu(for entry: WorkspaceEntry) -> PathMenu? {
     tree.map { PathMenu(entry: entry, model: $0.model, source: $0.source, actions: $0.actions) }
   }
-
   private func activate(_ entry: WorkspaceEntry) {
     guard let tree else { return }
     tree.model.selection = entry.path
     list.requestFocus()
     Task { await tree.model.activate(entry, openFile: tree.openFile) }
   }
-
   private func handleKey(_ key: NativeListKey) -> Bool {
     guard let tree else { return false }
     switch key {
@@ -249,9 +214,7 @@ private final class FileTreeTable: NativeLayoutView {
     return true
   }
 }
-
 typealias MacFileTreeCell = FileTreeRowView
-
 final class FileTreeRowView: WorkspaceInteractiveRow {
   private(set) var disclosure: NativeButton?
   private(set) var downloadButton: NativeButton?
@@ -267,7 +230,6 @@ final class FileTreeRowView: WorkspaceInteractiveRow {
   private var showsMatchStyle = false
   private var expandedFolder = false
   private var disclosureTitle: String?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     name.font = platformValue(
@@ -280,18 +242,15 @@ final class FileTreeRowView: WorkspaceInteractiveRow {
       guard let self else { return [] }
       var actions = pathActions?() ?? []
       if let title = disclosureTitle, disclosure?.isHidden == false {
-        actions.insert(
-          WorkspaceCommand(title: title) { [weak self] in
+        actions.insert(WorkspaceCommand(title: title) { [weak self] in
             if let path = self?.row?.entry?.path { self?.toggle?(path) }
           }, at: 0)
       }
       return actions
     }
   }
-
   func show(
-    _ entry: WorkspaceEntry, row: FileTreeModel.Row, download: ((String) -> Void)?,
-    isSelected: Bool
+    _ entry: WorkspaceEntry, row: FileTreeModel.Row, download: ((String) -> Void)?, isSelected: Bool
   ) {
     self.download = download
     let showsDownload = download != nil && !entry.kind.isDirectory
@@ -309,27 +268,21 @@ final class FileTreeRowView: WorkspaceInteractiveRow {
     if isMatch {
       detail.value = row.directory
     } else if oldRow?.entry?.size != entry.size || oldRow?.entry?.kind != entry.kind || styleChanged
-    {
-      detail.value = row.sizeLabel ?? ""
-    }
+    { detail.value = row.sizeLabel ?? "" }
     let symbol = entry.treeSymbol(expanded: expanded)
     if symbol != iconSymbol {
       iconSymbol = symbol
       icon.show(symbol: symbol, tintColor: .secondaryLabel)
     }
     updateDisclosure(
-      entry, isMatch: isMatch, expanded: expanded,
-      downloadChanged: oldRow == nil || downloadChanged)
-    let value = [
-      detail.value,
-      disclosure?.isHidden == false
+      entry, isMatch: isMatch, expanded: expanded, downloadChanged: oldRow == nil || downloadChanged)
+    let value = [detail.value, disclosure?.isHidden == false
         ? (expanded ? String(localized: "Expanded") : String(localized: "Collapsed")) : "",
     ].filter { !$0.isEmpty }.joined(separator: ", ")
     configureAccessibility(
       id: "workspace.tree.row." + entry.path, label: entry.name, value: value, selected: isSelected)
     requestLayout()
   }
-
   private func updateDownload(_ entry: WorkspaceEntry, visible: Bool, changed: Bool) {
     if visible, downloadButton == nil {
       let button = WorkspaceButton("", symbol: "arrow.down.circle", iconOnly: true) { [weak self] in
@@ -345,10 +298,8 @@ final class FileTreeRowView: WorkspaceInteractiveRow {
       downloadButton.setToolTip(title)
     }
   }
-
   private func updateDisclosure(
-    _ entry: WorkspaceEntry, isMatch: Bool, expanded: Bool, downloadChanged: Bool
-  ) {
+    _ entry: WorkspaceEntry, isMatch: Bool, expanded: Bool, downloadChanged: Bool) {
     let showsFolder = entry.kind.isDirectory && !isMatch
     let wasHidden = disclosure?.isHidden != false
     if showsFolder, disclosure == nil {
@@ -364,9 +315,7 @@ final class FileTreeRowView: WorkspaceInteractiveRow {
       expandedFolder = expanded
       disclosure?.setSymbol(expanded ? "chevron.down" : "chevron.forward")
     }
-    let title =
-      showsFolder
-      ? (expanded
+    let title = showsFolder ? (expanded
         ? String(localized: "Collapse \(entry.name)") : String(localized: "Expand \(entry.name)"))
       : nil
     guard title != disclosureTitle || downloadChanged else { return }
@@ -374,50 +323,37 @@ final class FileTreeRowView: WorkspaceInteractiveRow {
     if let title { disclosure?.identify(nil, label: title) }
     var actions: [(String, @MainActor () -> Bool)] = []
     if let title {
-      actions.append(
-        (
-          title,
-          { [weak self] in
+      actions.append((title, { [weak self] in
             guard let path = self?.row?.entry?.path else { return false }
             self?.toggle?(path)
             return true
-          }
-        ))
+          }))
     }
     if downloadButton?.isHidden == false {
-      actions.append(
-        (
-          "Download",
-          { [weak self] in
+      actions.append(("Download", { [weak self] in
             guard let entry = self?.row?.entry, !entry.kind.isDirectory else { return false }
             self?.download?(entry.path)
             return true
-          }
-        ))
+          }))
     }
     setMacAccessibilityActions(actions)
   }
-
   private func updateTextStyle(isMatch: Bool) {
-    showsMatchStyle = isMatch
-    name.lineBreakMode = isMatch ? .byTruncatingTail : .byTruncatingMiddle
-    detail.font = isMatch ? .systemFont(ofSize: 10) : .monospacedDigit(size: 10)
+    (showsMatchStyle, name.lineBreakMode, detail.font, detail.lineBreakMode) = (
+      isMatch, isMatch ? .byTruncatingTail : .byTruncatingMiddle,
+      isMatch ? .systemFont(ofSize: 10) : .monospacedDigit(size: 10),
+      isMatch ? .byTruncatingHead : .byClipping)
     detail.align(isMatch ? .natural : .right)
-    detail.lineBreakMode = isMatch ? .byTruncatingHead : .byClipping
   }
-
   override func performAccessibilityActivate() -> Bool {
     guard let entry = row?.entry, let open else { return false }
     open(entry)
     return true
   }
-
   override func arrange(in rect: CGRect) {
     guard let row else { return }
     let indent = min(CGFloat(row.depth) * 14 + 12, max(12, rect.width - 80))
-    if let disclosure {
-      placeCentered(disclosure, leading: indent, width: 16, height: 24, in: rect)
-    }
+    if let disclosure { placeCentered(disclosure, leading: indent, width: 16, height: 24, in: rect) }
     placeCentered(icon, leading: indent + 20, width: 16, height: 16, in: rect)
     let leading = indent + 40
     let end = rect.width - (downloadButton?.isHidden == false ? 28 : 10)
@@ -425,8 +361,8 @@ final class FileTreeRowView: WorkspaceInteractiveRow {
       placeCentered(downloadButton, leading: rect.width - 22, width: 20, height: 20, in: rect)
     }
     let available = max(0, end - leading)
-    let nameHeight = max(18, ceil(name.font?.lineHeight ?? 18))
-    let detailHeight = max(15, ceil(detail.font?.lineHeight ?? 15))
+    let (nameHeight, detailHeight) = (
+      max(18, ceil(name.font?.lineHeight ?? 18)), max(15, ceil(detail.font?.lineHeight ?? 15)))
     if case .match = row.content {
       let title = min(available, name.lineWidth)
       placeCentered(name, leading: leading, width: title, height: nameHeight, in: rect)
@@ -442,7 +378,6 @@ final class FileTreeRowView: WorkspaceInteractiveRow {
     }
   }
 }
-
 private final class FileTreeStatusRow: NativeLayoutView {
   private let spinner = NativeSpinner(size: .mini, spinning: false)
   private let icon = NativeIcon()
@@ -452,7 +387,6 @@ private final class FileTreeStatusRow: NativeLayoutView {
   private var status: FileTreeStatus?
   private var directory = ""
   private weak var model: FileTreeModel?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     button.setAccentLinkStyle()
@@ -463,7 +397,6 @@ private final class FileTreeStatusRow: NativeLayoutView {
     }
     addSubviews([spinner, icon, label, button])
   }
-
   func show(_ row: FileTreeModel.Row, model: FileTreeModel) {
     (self.model, directory) = (model, row.directory)
     let inset = CGFloat(row.depth) * 14 + 8
@@ -473,16 +406,13 @@ private final class FileTreeStatusRow: NativeLayoutView {
     }
     guard let next = FileTreeStatus(row.content), status != next else { return }
     status = next
-    (label.value, label.isHidden) = (next.text, next.text.isEmpty)
+    (label.value, label.isHidden, icon.isHidden, spinner.isSpinning, spinner.isHidden, button.isHidden) =
+      (next.text, next.text.isEmpty, next.symbol == nil, next.loading, !next.loading, next.action == nil)
     icon.show(symbol: next.symbol, tintColor: .systemOrange)
-    icon.isHidden = next.symbol == nil
-    (spinner.isSpinning, spinner.isHidden) = (next.loading, !next.loading)
     button.setTitle(next.action?.title ?? "")
-    button.isHidden = next.action == nil
     setToolTip(next.text.isEmpty ? nil : next.text)
     requestLayout()
   }
-
   override func arrange(in rect: CGRect) {
     var leading = min(indentation, max(8, rect.width - 55))
     func place(_ item: NativeView, width: CGFloat, height: CGFloat) {
@@ -493,13 +423,12 @@ private final class FileTreeStatusRow: NativeLayoutView {
     place(spinner, width: 12, height: 12)
     place(icon, width: 14, height: 14)
     let buttonWidth = button.isHidden ? 0 : ceil(button.intrinsicContentSize.width)
-    let reserved = button.isHidden ? 0 : buttonWidth + 5
-    place(
-      label, width: min(label.lineWidth, max(0, rect.width - leading - reserved - 5)), height: 18)
+    place(label,
+      width: min(label.lineWidth, max(0, rect.width - leading - (button.isHidden ? 0 : buttonWidth + 5) - 5)),
+      height: 18)
     place(button, width: buttonWidth, height: 20)
   }
 }
-
 private final class FileTreeToolbarView: WorkspaceSurface {
   private let rootLabel = WorkspaceLabel(style: .caption, lines: 1)
   private let search = WorkspaceInput(
@@ -510,11 +439,11 @@ private final class FileTreeToolbarView: WorkspaceSurface {
     String(localized: "Search filters"), symbol: "line.3.horizontal.decrease.circle",
     id: "workspace.tree.searchFilters", iconOnly: true)
   private let hiddenButton = WorkspaceButton(
-    String(localized: "Show hidden files"), symbol: "eye",
-    id: "workspace.tree.hidden", iconOnly: true)
+    String(localized: "Show hidden files"), symbol: "eye", id: "workspace.tree.hidden",
+    iconOnly: true)
   private let reload = WorkspaceButton(
-    String(localized: "Refresh files"), symbol: "arrow.clockwise",
-    id: "workspace.tree.refresh", iconOnly: true)
+    String(localized: "Refresh files"), symbol: "arrow.clockwise", id: "workspace.tree.refresh",
+    iconOnly: true)
   private let folder = WorkspaceMenuButton()
   private let folderPath = WorkspaceInput("Folder path", id: "workspace.tree.folderPath")
   private let open = WorkspaceButton("Open", id: "workspace.tree.openFolder")
@@ -529,7 +458,6 @@ private final class FileTreeToolbarView: WorkspaceSurface {
   private var onRefresh: (() -> Void)?
   private var onOpenFolder: ((String) -> Void)?
   private var onCancelFolder: (() -> Void)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     rootLabel.lineBreakMode = .byTruncatingHead
@@ -563,36 +491,29 @@ private final class FileTreeToolbarView: WorkspaceSurface {
     exclude.changed = { [weak self] in self?.model?.exclude = $0 }
     addSubviews([search, sort, filters, hiddenButton, reload])
   }
-
   private func openPath() { onOpenFolder?(folderPath.value) }
-
   func show(
     model: FileTreeModel, folderMenu: FileTreeFolderMenu, folderDraft: String?, isRefreshing: Bool,
     refresh: @escaping () -> Void, openFolder: @escaping (String) -> Void,
-    cancelFolder: @escaping () -> Void, context: NativeViewContext
-  ) {
+    cancelFolder: @escaping () -> Void, context: NativeViewContext) {
     let focus = !hasDraft && folderDraft != nil
     (self.model, self.folderMenu, hasDraft, onRefresh, onOpenFolder, onCancelFolder) = (
-      model, folderMenu, folderDraft != nil, refresh, openFolder, cancelFolder
-    )
+      model, folderMenu, folderDraft != nil, refresh, openFolder, cancelFolder)
     use(context)
     rootLabel.align(rtl ? .right : .left)
-    rootLabel.value = model.root
+    (rootLabel.value, search.value, reload.isEnabled) = (model.root, model.filter, !isRefreshing)
     display(rootLabel, when: !model.root.isEmpty)
     display(folder, when: folderMenu.isAvailable)
     if folderMenu.isAvailable {
       folder.setToolTip(
         folderMenu.source.absoluteLocation(of: model.root) ?? String(localized: "Folder actions"))
     }
-    search.value = model.filter
-    let filtering = model.showsSearchFilters
+    let (filtering, showsHidden) = (model.showsSearchFilters, model.showsHidden)
     filters.toggle(filtering)
     filters.setSymbol(
       filtering ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-    filters.setHelp(
-      filtering
+    filters.setHelp(filtering
         ? String(localized: "Hide search filters") : String(localized: "Show search filters"))
-    let showsHidden = model.showsHidden
     hiddenButton.toggle(showsHidden)
     hiddenButton.setSymbol(showsHidden ? "eye.slash" : "eye")
     hiddenButton.rename(
@@ -600,7 +521,6 @@ private final class FileTreeToolbarView: WorkspaceSurface {
     let sortHelp = String(localized: "Sort files: \(model.sort.title)")
     sort.identify("workspace.tree.sort", label: sortHelp)
     sort.setToolTip(sortHelp)
-    reload.isEnabled = !isRefreshing
     for view in [folderPath, open, cancel] as [NativeView] { display(view, when: hasDraft) }
     if focus, let path = folderDraft {
       folderPath.value = path
@@ -611,7 +531,6 @@ private final class FileTreeToolbarView: WorkspaceSurface {
     (include.value, exclude.value) = (model.include, model.exclude)
     requestLayout()
   }
-
   private var fieldHeight: CGFloat {
     platformValue(mac: 22, touch: max(34, ceil(search.contentSizeThatFits(width: 240).height)))
   }
@@ -622,18 +541,15 @@ private final class FileTreeToolbarView: WorkspaceSurface {
   private func wrapsButtons(width: CGFloat) -> Bool {
     width - 16 - CGFloat(visibleButtons().count) * (buttonSide + 2) < 110
   }
-
   func height(for width: CGFloat) -> CGFloat {
     guard let model else { return 0 }
     return 14 + max(fieldHeight, 28) + (wrapsButtons(width: width) ? buttonSide + 4 : 0)
       + (model.root.isEmpty ? 0 : rootLabel.height(for: max(0, width - 16)) + 4)
       + (hasDraft ? fieldHeight + 4 : 0) + (model.showsSearchFilters ? 2 * (fieldHeight + 4) : 0)
   }
-
   override func placeContents() {
     guard let model else { return }
-    let width = max(0, bounds.width - 16)
-    let line = fieldHeight
+    let (width, line) = (max(0, bounds.width - 16), fieldHeight)
     let searchHeight = max(line, 28)
     var top: CGFloat = 7
     func place(_ view: NativeView, _ left: CGFloat, _ span: CGFloat, height: CGFloat) {
@@ -644,8 +560,7 @@ private final class FileTreeToolbarView: WorkspaceSurface {
       place(rootLabel, 0, width, height: height)
       top += height + 4
     }
-    let buttons = visibleButtons()
-    let wrap = wrapsButtons(width: bounds.width)
+    let (buttons, wrap) = (visibleButtons(), wrapsButtons(width: bounds.width))
     let stride = min(buttonSide + 2, width / CGFloat(max(1, buttons.count)))
     let searchWidth = wrap ? width : max(0, width - CGFloat(buttons.count) * stride - 2)
     search.placeholder =
@@ -654,16 +569,14 @@ private final class FileTreeToolbarView: WorkspaceSurface {
     let buttonY = wrap ? top + searchHeight + 4 : top + floor((searchHeight - buttonSide) / 2)
     for (index, button) in buttons.enumerated() {
       let side = min(buttonSide, stride)
-      let start =
-        wrap
-        ? CGFloat(index) * stride
+      let start = wrap ? CGFloat(index) * stride
         : width - CGFloat(buttons.count - index) * stride + (stride - side) / 2
       position(button, leading: 8 + start, top: buttonY, width: side, height: side)
     }
     top += searchHeight + (wrap ? buttonSide + 8 : 4)
     if hasDraft {
-      let cancelWidth = min(ceil(cancel.intrinsicContentSize.width) + 6, width / 3)
-      let openWidth = min(ceil(open.intrinsicContentSize.width) + 6, width / 3)
+      let (cancelWidth, openWidth) = (min(ceil(cancel.intrinsicContentSize.width) + 6, width / 3),
+        min(ceil(open.intrinsicContentSize.width) + 6, width / 3))
       let pathWidth = max(0, width - cancelWidth - openWidth - 8)
       place(folderPath, 0, pathWidth, height: line)
       place(open, pathWidth + 4, openWidth, height: line)
@@ -677,14 +590,12 @@ private final class FileTreeToolbarView: WorkspaceSurface {
     }
   }
 }
-
 extension FileTreeModel.Row {
   var sizeLabel: String? {
     guard case .entry(let entry, _) = content, !entry.kind.isDirectory else { return nil }
     return entry.size?.formatted(.byteCount(style: .file))
   }
 }
-
 extension WorkspaceEntry {
   func treeSymbol(expanded: Bool) -> String {
     switch kind {
@@ -695,7 +606,6 @@ extension WorkspaceEntry {
     }
   }
 }
-
 /// SF Symbols for file names, display only.
 public enum FileIcons {
   /// Returns the SF Symbol name representing `name`.
@@ -711,9 +621,7 @@ public enum FileIcons {
     }
   }
 }
-
-@MainActor
-struct FileTreeFolderMenu {
+@MainActor struct FileTreeFolderMenu {
   let model: FileTreeModel
   let source: any WorkspaceDataSource
   let actions: WorkspaceActions
@@ -722,34 +630,27 @@ struct FileTreeFolderMenu {
     source.canBrowseHost || model.activePath != nil || !model.root.isEmpty
       || source.absoluteLocation(of: model.root) != nil
   }
-
   var items: [WorkspaceCommand] {
     var items: [WorkspaceCommand] = []
     if let active = model.activePath {
-      items.append(
-        .init(title: String(localized: "Reveal Active File in Tree"), symbol: "scope") {
-          Task { await model.reveal(active) }
-        })
       let folder = WorkspacePaths.directory(of: active)
-      items.append(
-        .init(
+      items += [.init(title: String(localized: "Reveal Active File in Tree"), symbol: "scope") {
+          Task { await model.reveal(active) }
+        }, .init(
           title: String(localized: "Show Active File’s Folder as Tree Root"), symbol: "folder",
-          isEnabled: model.root != folder
-        ) { Task { await model.showFolder(folder) } })
+          isEnabled: model.root != folder) { Task { await model.showFolder(folder) } }]
     }
     if source.canBrowseHost {
       items.append(
         .init(title: String(localized: "Go to Folder…"), symbol: "folder", perform: chooseFolder))
     }
     if let parent = model.parentFolder {
-      items.append(
-        .init(title: String(localized: "Go to Parent Folder"), symbol: "arrow.up") {
+      items.append(.init(title: String(localized: "Go to Parent Folder"), symbol: "arrow.up") {
           Task { await model.showFolder(parent) }
         })
     }
     if !model.root.isEmpty {
-      items.append(
-        .init(title: String(localized: "Back to Working Folder"), symbol: "folder") {
+      items.append(.init(title: String(localized: "Back to Working Folder"), symbol: "folder") {
           Task { await model.showFolder("") }
         })
     }
@@ -766,14 +667,11 @@ struct FileTreeFolderMenu {
     return items
   }
 }
-
 struct FileTreeStatus: Equatable {
   enum Action {
     case more
     case retry
-    var title: String {
-      self == .more ? String(localized: "Load more") : String(localized: "Retry")
-    }
+    var title: String { self == .more ? String(localized: "Load more") : String(localized: "Retry") }
     func perform(in directory: String, model: FileTreeModel) async {
       if self == .more { await model.loadMore(directory) } else { await model.retry(directory) }
     }
@@ -782,7 +680,6 @@ struct FileTreeStatus: Equatable {
   var symbol: String?
   var action: Action?
   var loading = false
-
   init?(_ content: FileTreeModel.RowContent) {
     switch content {
     case .entry, .match: return nil

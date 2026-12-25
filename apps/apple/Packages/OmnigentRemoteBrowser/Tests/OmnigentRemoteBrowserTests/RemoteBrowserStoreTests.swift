@@ -11,17 +11,25 @@ import VideoToolbox
 
 @testable import OmnigentRemoteBrowser
 
+private typealias RBStore = RemoteBrowserStore
+private typealias RBTabs = RemoteBrowserTabs
+private typealias RBConn = CoreRemoteBrowserConnector
+private typealias RBSet = RemoteBrowserSettings
+private typealias RBNot = RemoteBrowserNotice
+private typealias CFrame = ChromeBrowserFrame
+private typealias FixStr = FixtureVideoStream
+
 nonisolated struct LiveHost: Sendable {
   let server: String
   let sessionID: String
   let page: String
   static let current: Self? = {
     let env = ProcessInfo.processInfo.environment
-    guard let server = env["OMNIGENT_E2E_SERVER_URL"],
-      let sessionID = env["OMNIGENT_E2E_REMOTE_SESSION_ID"],
-      let page = env["OMNIGENT_E2E_REMOTE_PAGE_URL"]
+    guard let srv = env["OMNIGENT_E2E_SERVER_URL"],
+      let sid = env["OMNIGENT_E2E_REMOTE_SESSION_ID"],
+      let url = env["OMNIGENT_E2E_REMOTE_PAGE_URL"]
     else { return nil }
-    return Self(server: server, sessionID: sessionID, page: page)
+    return Self(server: srv, sessionID: sid, page: url)
   }()
   @MainActor
   func withTab(
@@ -60,7 +68,8 @@ private nonisolated final class E2EDecoder: RemoteBrowserListener {
     var closed = false
   }
   let state = Mutex(Box())
-  var title: String { state.withLock { $0.snap?.nav?.title ?? "" } }
+  var title: String { read { $0.snap?.nav?.title ?? "" } }
+  func read<Val: Sendable>(_ get: (Box) -> Val) -> Val { state.withLock { get($0) } }
   func onState(snapshot: RemoteBrowserSnapshot) { state.withLock { $0.snap = snapshot } }
   func onVideo(frame: VideoFrame) {
     state.withLock { box in
@@ -68,16 +77,16 @@ private nonisolated final class E2EDecoder: RemoteBrowserListener {
     }
   }
   func onStill(still: StillImage) {}
-  func onChromeFrame(frame: ChromeBrowserFrame) {}
+  func onChromeFrame(frame: CFrame) {}
   func onClosed(reason: RemoteTabClosedReason?) { state.withLock { $0.closed = true } }
-  func onNotice(notice: RemoteBrowserNotice) {}
+  func onNotice(notice: RBNot) {}
   func onClipboard(op operation: RemoteEditOp, text: String) {}
   @MainActor
   func waitFrame(after start: ContinuousClock.Instant, secs: Int, _ pred: (Sample) -> Bool)
     async throws
   {
-    let ok = try await wait(secs, poll: .milliseconds(1)) {
-      state.withLock { $0.frames.contains { $0.time > start && pred($0) } }
+    let ok = try await wait(secs, step: 1) {
+      read { $0.frames.contains { $0.time > start && pred($0) } }
     }
     guard ok else { throw E2EError("no matching frame") }
   }
@@ -87,16 +96,14 @@ private nonisolated final class E2EDecoder: RemoteBrowserListener {
       if let old = box.sess { VTDecompressionSessionInvalidate(old) }
       let attrs = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA] as CFDictionary
       box.sess = try makeHardwareDecoder(fmt, attributes: attrs)
-      box.fmt = fmt
-      box.params = sets
-      box.hwReport = HardwareDecodeReport.probe(fmt)
+      (box.fmt, box.params, box.hwReport) = (fmt, sets, HardwareDecodeReport.probe(fmt))
     }
     guard let fmt = box.fmt, let sess = box.sess else { throw E2EError("delta before key") }
-    let sample = try H264SampleBuffers.sampleBuffer(
+    let smp = try H264SampleBuffers.sampleBuffer(
       avcc: frame.avcc, format: fmt, presentationMicroseconds: frame.ptsUs)
     let out = Mutex<Result<Sample, E2EError>?>(nil)
     let err = VTDecompressionSessionDecodeFrame(
-      sess, sampleBuffer: sample, flags: [], infoFlagsOut: nil
+      sess, sampleBuffer: smp, flags: [], infoFlagsOut: nil
     ) { status, _, buf, _, _ in
       guard status == noErr, let buf else {
         out.withLock { $0 = .failure(E2EError("decode \(status)")) }
@@ -113,24 +120,22 @@ private nonisolated final class E2EDecoder: RemoteBrowserListener {
         let ptr = unsafe base.advanced(by: off).assumingMemoryBound(to: UInt8.self)
         return unsafe [Int(ptr[2]), Int(ptr[1]), Int(ptr[0])]
       }
-      let boxPx = rgb(1050, 190)
-      let bgPx = rgb(1150, 600)
+      let (boxPx, bgPx) = (rgb(1050, 190), rgb(1150, 600))
       let text = stride(from: 54.0, through: 100, by: 1).contains {
         rgb($0, 70).allSatisfy { $0 < 80 }
       }
       let green = boxPx[1] > boxPx[0] + 60 && boxPx[1] > boxPx[2] + 30
       let red = boxPx[0] > boxPx[1] + 60 && boxPx[0] > boxPx[2] + 60
-      let sample = Sample(
+      let smp = Sample(
         time: .now, key: frame.keyframe, green: green, red: red,
         light: bgPx[0] > 230 && bgPx[1] > 230, text: text)
-      out.withLock { $0 = .success(sample) }
+      out.withLock { $0 = .success(smp) }
     }
     guard err == noErr, let res = out.withLock({ $0 }) else { throw E2EError("DecodeFrame \(err)") }
     return try res.get()
   }
 }
 
-@MainActor
 @Suite("Remote browser store, tabs, Chrome transport, settings, and E2E", .serialized)
 struct RemoteBrowserStoreTests {
   nonisolated private func mouseIn(
@@ -142,15 +147,16 @@ struct RemoteBrowserStoreTests {
   }
   nonisolated private func keyIn(
     _ kind: KeyKind, _ key: String, _ text: String? = nil, code: UInt16? = nil
-  )
-    -> KeyInput
-  {
+  ) -> KeyInput {
     KeyInput(
       kind: kind, macKeyCode: code, hidUsage: nil, code: nil, key: key, text: text, modifiers: 0,
       repeat: false)
   }
   nonisolated private func imeIn(_ opKind: ImeOp, _ text: String? = nil) -> ImeInput {
     ImeInput(op: opKind, text: text, selection: nil, replacement: nil)
+  }
+  private func rbErr(_ kind: RemoteBrowserErrorKind, _ msg: String) -> CoreError {
+    .RemoteBrowser(kind: kind, message: msg, requiresSignIn: false)
   }
   private func connectedCore(
     sockets: any WebSocketTransport = FakeWebSocketTransport(),
@@ -179,8 +185,7 @@ struct RemoteBrowserStoreTests {
   @Test func fixtureDriverVideoHistoryStillsAndResources() async throws {
     let host = FixtureRemoteBrowser(latency: .milliseconds(1))
     host.addTab(id: "btab_1", url: "https://example.com/")
-    let store = RemoteBrowserStore(sessionID: "conv_a", tabID: "btab_1")
-    let ren = RemoteVideoRenderer()
+    let (store, ren) = (RBStore(sessionID: "conv_a", tabID: "btab_1"), RemoteVideoRenderer())
     store.renderer = ren
     store.attach(using: host, mode: .control, hostID: nil)
     #expect(try await wait { store.canSendInput && ren.framesEnqueued > 2 })
@@ -189,77 +194,60 @@ struct RemoteBrowserStoreTests {
     store.requestStill(.thumbnail)
     #expect(try await wait { store.still?.jpeg.isEmpty == false })
     #expect(!store.submitAddress(" \n ") && store.submitAddress("omnigent.ai/docs"))
-    #expect(
-      try await wait {
-        store.navigation.url == "https://omnigent.ai/docs" && store.navigation.canGoBack
-      })
+    let nav = { store.navigation }
+    #expect(try await wait { nav().url == "https://omnigent.ai/docs" && nav().canGoBack })
     store.navigate(.back)
-    #expect(
-      try await wait {
-        store.navigation.url == "https://example.com/" && store.navigation.canGoForward
-      })
+    #expect(try await wait { nav().url == "https://example.com/" && nav().canGoForward })
     store.submitAddress("https://example.com/small")
-    #expect(try await wait { ren.videoSize == CGSize(width: 640, height: 400) })
+    #expect(try await wait { ren.videoSize == dim(640, 400) })
     store.releaseControl()
     #expect(try await wait { !store.canSendInput })
     store.takeControl()
     #expect(try await wait { store.canSendInput })
     store.detach()
     #expect(try await wait { store.snapshot.connection == .stopped })
-    let gone = RemoteBrowserStore(
-      sessionID: "conv_a", tabID: "btab_gone", lastURL: "https://example.com/l")
+    let gone = RBStore(sessionID: "conv_a", tabID: "btab_gone", lastURL: "https://example.com/l")
     gone.attach(using: host, mode: .control, hostID: nil)
     let ended = try await wait { gone.isEnded }
     #expect(ended && gone.lastURL == "https://example.com/l")
-    let tab = try #require(
-      await RemoteBrowserTabs(connector: host).open(
-        sessionID: "conv_a", url: "https://example.com/", profile: "work"))
-    #expect(try RemoteBrowserTabRecord(decoding: tab.record.encoded()) == tab.record)
-    let dir = FileManager.default.temporaryDirectory.appending(
-      path: "fix-\(UUID())", directoryHint: .isDirectory)
+    let rec = try #require(
+      await RBTabs(connector: host).open(
+        sessionID: "conv_a", url: "https://example.com/", profile: "work")
+    ).record
+    #expect(try RemoteBrowserTabRecord(decoding: rec.encoded()) == rec)
+    let dir = FileManager.default.temporaryDirectory.appending(path: "fix-\(UUID())")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
-    let bundle = try #require(Bundle(url: dir))
-    #expect(throws: FixtureStreamError.missingResource(FixtureVideoStream.large)) {
-      try FixtureVideoStream(named: FixtureVideoStream.large, in: bundle)
+    #expect(throws: FixtureStreamError.missingResource(FixStr.large)) {
+      try FixStr(named: FixStr.large, in: try #require(Bundle(url: dir)))
     }
     let badIdx =
       #"{"width":1,"height":1,"frames":[{"index":0,"offset":0,"length":9,"keyframe":true,"pts_us":0}]}"#
     for idx in ["not json", badIdx] {
       #expect(throws: FixtureStreamError.self) {
-        try FixtureVideoStream(
-          annexB: Data(), index: Data(idx.utf8), streamID: 1, formatChanged: false)
+        try FixStr(annexB: Data(), index: Data(idx.utf8), streamID: 1, formatChanged: false)
       }
     }
   }
 
   @Test func chromePicturesCompositionGatingNoticesAndLifecycle() async throws {
-    let url = try #require(
-      Bundle.module.url(forResource: "thumbnail_320x200", withExtension: "jpg"))
-    let jpeg = try Data(contentsOf: url)
-    let wrongDim = try await ChromePicture.decode(
-      ChromeBrowserFrame(width: 320, height: 320, jpeg: jpeg))
-    #expect(wrongDim == nil)
+    let jpeg = try thumbJPEG()
+    #expect(try await ChromePicture.decode(CFrame(width: 320, height: 320, jpeg: jpeg)) == nil)
     await #expect(throws: ChromePicture.DecodeError.self) {
-      try await ChromePicture.decode(
-        ChromeBrowserFrame(width: 320, height: 200, jpeg: Data([0xff, 0xd8])))
+      try await ChromePicture.decode(CFrame(width: 320, height: 200, jpeg: Data([0xff, 0xd8])))
     }
-    let chrome = HostedStore(tabID: RemoteBrowserTabs.chromeTabID)
-    await chrome.hostSends(HostedStore.snapshot())
-    chrome.connector.listener?.onChromeFrame(
-      frame: ChromeBrowserFrame(width: 160, height: 100, jpeg: jpeg))
-    #expect(
-      try await wait {
-        chrome.store.picture?.image.width == 320 && chrome.store.picture?.viewport.width == 160
-      })
+    let chrome = HostedStore(tabID: RBTabs.chromeTabID)
+    await chrome.hostSends(HostedStore.snap())
+    chrome.lst?.onChromeFrame(frame: CFrame(width: 160, height: 100, jpeg: jpeg))
+    let pic = { chrome.store.picture }
+    #expect(try await wait { pic()?.image.width == 320 && pic()?.viewport.width == 160 })
     chrome.store.setVisible(false)
     #expect(chrome.store.picture == nil)
     for ime in [
       imeIn(.setComposition, "日"), imeIn(.finish), imeIn(.setComposition, "日"), imeIn(.cancel),
       imeIn(.finish),
     ] { chrome.store.send(ime) }
-    let cDrv = chrome.connector.driver
-    #expect(cDrv.ime.map(\.op) == [.commit] && cDrv.ime.map(\.text) == ["日"])
+    #expect(chrome.drv.ime.map(\.op) == [.commit] && chrome.drv.ime.map(\.text) == ["日"])
     chrome.finish()
     let pages = ChromeBrowserState(
       tabControls: true, selected: "a",
@@ -268,16 +256,15 @@ struct RemoteBrowserStoreTests {
         ChromeBrowserPage(id: "b", title: "Other", url: "about:blank"),
       ])
     let menu = ChromePageCommand.menu(pages)
-    #expect(
-      menu.prefix(2).map(\.title) == ["example.org", "Other"]
-        && menu.suffix(2).map(\.action) == [.new, .close(id: "a")])
+    #expect(menu.prefix(2).map(\.title) == ["example.org", "Other"])
+    #expect(menu.suffix(2).map(\.action) == [.new, .close(id: "a")])
     let hosted = HostedStore(lastURL: "https://saved/")
     defer { hosted.finish() }
-    let (store, conn, drv) = (hosted.store, hosted.connector, hosted.connector.driver)
+    let (store, drv) = (hosted.store, hosted.drv)
     for state in [
-      HostedStore.snapshot(holder: nil), HostedStore.snapshot(holder: .other),
-      HostedStore.snapshot(connection: .attached(mode: .view)),
-      HostedStore.snapshot(connection: .connecting),
+      HostedStore.snap(holder: nil), HostedStore.snap(holder: .other),
+      HostedStore.snap(connection: .attached(mode: .view)),
+      HostedStore.snap(connection: .connecting),
     ] {
       await hosted.hostSends(state)
       store.send(mouseIn(.move, 1, 2))
@@ -285,42 +272,41 @@ struct RemoteBrowserStoreTests {
       #expect(!store.canSendInput)
     }
     #expect(!drv.log.contains("mouse") && !drv.log.contains { $0.hasPrefix("edit") })
-    await hosted.hostSends(HostedStore.snapshot(url: nil, edit: true))
+    await hosted.hostSends(HostedStore.snap(url: nil, edit: true))
     #expect(store.canSendInput && store.canEdit && store.navigation.url == "https://saved/")
     store.send(mouseIn(.move, 1, 2))
     store.send(keyIn(.char, "a", "a"))
     store.send(imeIn(.cancel))
-    store.send(
-      TouchInput(kind: .cancel, id: 1, x: 0, y: 0, radius: nil, pressure: nil, modifiers: 0))
+    let touch = TouchInput(
+      kind: .cancel, id: 1, x: 0, y: 0, radius: nil, pressure: nil, modifiers: 0)
+    store.send(touch)
     #expect(drv.log.suffix(4) == ["mouse", "key", "ime", "touch"])
-    drv.fail(
-      with: CoreError.RemoteBrowser(kind: .invalidUrl, message: "Bad URL", requiresSignIn: false))
+    drv.fail(with: rbErr(.invalidUrl, "Bad URL"))
     store.navigate(.back)
     #expect(store.notice == "Bad URL")
     drv.fail(with: nil)
-    conn.listener?.onNotice(notice: RemoteBrowserNotice(message: "quiet", userFacing: false))
-    conn.listener?.onNotice(notice: RemoteBrowserNotice(message: "loud", userFacing: true))
+    hosted.lst?.onNotice(notice: RBNot(message: "quiet", userFacing: false))
+    hosted.lst?.onNotice(notice: RBNot(message: "loud", userFacing: true))
     #expect(try await wait { store.notice == "loud" })
     let board = try #require(store.pasteboard as? MemoryPasteboard)
     store.cut()
-    conn.listener?.onClipboard(op: .copy, text: "from-remote")
+    hosted.lst?.onClipboard(op: .copy, text: "from-remote")
     let copied = try await wait { board.text == "from-remote" }
     #expect(copied && drv.log.contains("edit cut "))
     let ren = RemoteVideoRenderer()
     store.renderer = ren
     ren.requestKeyframe(.gap)
-    store.setVisible(false)
-    store.setVisible(true)
-    #expect(
-      drv.log.suffix(4) == ["keyframe gap", "visible false", "visible true", "keyframe flush"])
+    for vis in [false, true] { store.setVisible(vis) }
+    let expLog = ["keyframe gap", "visible false", "visible true", "keyframe flush"]
+    #expect(drv.log.suffix(4) == expLog)
     store.detach()
     #expect(drv.log.last == "stop")
   }
 
   @Test func tabsRegistryAndStreamSettings() async throws {
-    for id in [RemoteBrowserTabs.chromeTabID, RemoteBrowserTabs.sandboxTabID] {
+    for id in [RBTabs.chromeTabID, RBTabs.sandboxTabID] {
       let conn = RecordingConnector()
-      let tabs = RemoteBrowserTabs(connector: conn)
+      let tabs = RBTabs(connector: conn)
       tabs.backend = .chrome
       await tabs.loadProfiles(sessionID: "s")
       let store = tabs.store(sessionID: "s", tabID: id, record: nil)
@@ -330,21 +316,18 @@ struct RemoteBrowserStoreTests {
       #expect(tabs.existingStore(sessionID: "s", tabID: id) == nil && conn.closedTabs.isEmpty)
     }
     let conn = RecordingConnector()
-    let tabs = RemoteBrowserTabs(connector: conn)
+    let tabs = RBTabs(connector: conn)
     await tabs.loadProfiles(sessionID: "s")
     #expect(tabs.profiles["s"]?.map(\.name) == ["work"] && tabs.lastError == nil)
-    conn.fail(
-      with: CoreError.RemoteBrowser(kind: .runnerUnavailable, message: "503", requiresSignIn: false)
-    )
+    conn.fail(with: rbErr(.runnerUnavailable, "503"))
     let badOpen = await tabs.open(sessionID: "s", url: "::", profile: nil)
     #expect(tabs.lastError?.contains("Can’t reach") == true && badOpen == nil)
     conn.fail(with: nil)
     let opened = try #require(
       await tabs.open(sessionID: "s", url: "https://example.com/", profile: "work"))
     let first = tabs.store(sessionID: "s", tabID: "a", record: nil)
-    #expect(
-      opened.tab.url == "https://example.com/"
-        && tabs.store(sessionID: "s", tabID: "a", record: nil) === first)
+    let same = tabs.store(sessionID: "s", tabID: "a", record: nil) === first
+    #expect(opened.tab.url == "https://example.com/" && same)
     tabs.attach(first, mode: .control, hostID: nil)
     tabs.attach(tabs.store(sessionID: "s", tabID: "b", record: nil), mode: .view, hostID: nil)
     tabs.detach(sessionID: "s", tabID: "a")
@@ -354,31 +337,27 @@ struct RemoteBrowserStoreTests {
     #expect(tabs.existingStore(sessionID: "s", tabID: "b") == nil && conn.closedTabs == ["c"])
     let hosted = HostedStore()
     defer { hosted.finish() }
-    var state = HostedStore.snapshot()
-    state.settings = RemoteBrowserSettings(maxFps: 15, quality: .medium, scale: 1, codec: .auto)
-    state.codecs = ["h264", "jpeg"]
+    var (state, sets) = (
+      HostedStore.snap(), RBSet(maxFps: 15, quality: .medium, scale: 1, codec: .auto)
+    )
+    (state.settings, state.codecs) = (sets, ["h264", "jpeg"])
     await hosted.hostSends(state)
-    let (store, drv) = (hosted.store, hosted.connector.driver)
-    func check(_ change: RemoteStreamChange, _ edit: (inout RemoteBrowserSettings) -> Void) async {
+    let (store, drv) = (hosted.store, hosted.drv)
+    let changes: [(RemoteStreamChange, (inout RBSet) -> Void)] = [
+      (.frameRate(60), { $0.maxFps = 60 }), (.quality(.high), { $0.quality = .high }),
+      (.scale(0.5), { $0.scale = 0.5 }), (.codec(.jpeg), { $0.codec = .jpeg }),
+    ]
+    for (change, edit) in changes {
       store.changeStream(change)
       #expect(store.pendingStreamChange == change)
-      if var settings = state.settings {
-        edit(&settings)
-        state.settings = settings
-      }
+      edit(&sets)
+      state.settings = sets
       await hosted.hostSends(state)
       #expect(store.pendingStreamChange == nil && change.matches(store.liveStreamSettings))
     }
-    await check(.frameRate(60)) { $0.maxFps = 60 }
-    await check(.quality(.high)) { $0.quality = .high }
-    await check(.scale(0.5)) { $0.scale = 0.5 }
-    await check(.codec(.jpeg)) { $0.codec = .jpeg }
-    #expect(
-      drv.settings.map(\.maxFps) == [60, nil, nil, nil]
-        && drv.settings.map(\.codec) == [nil, nil, nil, .jpeg])
-    store.inspectStream(true)
-    store.inspectStream(true)
-    store.inspectStream(false)
+    let fpsOK = drv.settings.map(\.maxFps) == [60, nil, nil, nil]
+    #expect(fpsOK && drv.settings.map(\.codec) == [nil, nil, nil, .jpeg])
+    for flag in [true, true, false] { store.inspectStream(flag) }
     #expect(drv.settings.last?.stats == true)
     store.inspectStream(false)
     #expect(drv.settings.last?.stats == false)
@@ -387,8 +366,7 @@ struct RemoteBrowserStoreTests {
     store.changeStream(.codec(.h264))
     #expect(store.snapshot.offeredCodecs == [.auto, .jpeg] && store.pendingStreamChange == nil)
     store.changeStream(.codec(.jpeg))
-    hosted.connector.listener?.onNotice(
-      notice: RemoteBrowserNotice(message: "Codec unavailable", userFacing: true))
+    hosted.lst?.onNotice(notice: RBNot(message: "Codec unavailable", userFacing: true))
     await letTasksRun()
     #expect(store.notice == "Codec unavailable" && store.pendingStreamChange == nil)
   }
@@ -397,44 +375,35 @@ struct RemoteBrowserStoreTests {
     let sockets = FakeWebSocketTransport()
     let info = #"{"single_user":true,"accounts_enabled":false,"features":{"chrome_browser":true}}"#
     let (chromeCore, _) = try await connectedCore(sockets: sockets, info: info)
-    let backend = try await chromeCore.remoteBrowserBackend()
-    #expect(backend == .chrome)
-    let store = RemoteBrowserStore(sessionID: "s", tabID: RemoteBrowserTabs.chromeTabID)
-    let ren = RemoteVideoRenderer()
+    #expect(try await chromeCore.remoteBrowserBackend() == .chrome)
+    let (store, ren) = (RBStore(sessionID: "s", tabID: RBTabs.chromeTabID), RemoteVideoRenderer())
     var width: Int?
-    ren.showPicture = { img, _ in width = img?.width }
-    store.renderer = ren
-    store.attach(using: CoreRemoteBrowserConnector(core: chromeCore), mode: .control, hostID: nil)
+    (ren.showPicture, store.renderer) = ({ img, _ in width = img?.width }, ren)
+    store.attach(using: RBConn(core: chromeCore), mode: .control, hostID: nil)
     defer { store.detach() }
     let path = "/v1/sessions/s/resources/chrome_browser/attach"
-    try #require(
-      try await wait(5) { sockets.openedSockets.contains { $0.request.url.hasSuffix(path) } })
-    let sock = try #require(sockets.openedSockets.first { $0.request.url.hasSuffix(path) })
+    let opened = { sockets.openedSockets.filter { $0.request.url.hasSuffix(path) } }
+    try #require(try await wait(5) { !opened().isEmpty })
+    let sock = try #require(opened().first)
     sock.sink.opened()
     sock.sink.message(message: .text(text: #"{"type":"state","title":"Example","tab_id":"one"}"#))
     sock.sink.message(message: .text(text: #"{"type":"ready","read_only":false}"#))
-    let thumb = try #require(
-      Bundle.module.url(forResource: "thumbnail_320x200", withExtension: "jpg"))
     let hdr = Data(#"{"seq":7,"width":320,"height":200}"#.utf8)
-    let bin = try Data([0, 0, 0, UInt8(hdr.count)]) + hdr + Data(contentsOf: thumb)
+    let bin = try Data([0, 0, 0, UInt8(hdr.count)]) + hdr + thumbJPEG()
     sock.sink.message(message: .binary(bytes: bin))
     try #require(try await wait(5) { width == 320 && !sock.handle.sentTexts.isEmpty })
-    let firstText = try #require(sock.handle.sentTexts.first)
-    let ack = try #require(
-      try JSONSerialization.jsonObject(with: Data(firstText.utf8)) as? [String: Any])
-    #expect(
-      store.navigation.title == "Example" && store.canSendInput
-        && ack["type"] as? String == "frame_ack")
+    let rawAck = Data(try #require(sock.handle.sentTexts.first).utf8)
+    let ack = try #require(try JSONSerialization.jsonObject(with: rawAck) as? [String: Any])
+    let ackOK = ack["type"] as? String == "frame_ack"
+    #expect(store.navigation.title == "Example" && store.canSendInput && ackOK)
     store.setVisible(false)
     #expect(try await wait(5) { !sock.handle.closes.isEmpty })
     store.setVisible(true)
-    #expect(
-      try await wait(5) { sockets.openedSockets.count { $0.request.url.hasSuffix(path) } == 2 })
-    await #expect(throws: CoreError.self) {
-      try await CoreRemoteBrowserConnector(core: try makeTestCore()).profiles(sessionID: "s")
-    }
+    #expect(try await wait(5) { opened().count == 2 })
+    let fresh = try makeTestCore()
+    await #expect(throws: CoreError.self) { try await RBConn(core: fresh).profiles(sessionID: "s") }
     let (restCore, http) = try await connectedCore()
-    let rest = CoreRemoteBrowserConnector(core: restCore)
+    let rest = RBConn(core: restCore)
     await #expect(throws: CoreError.self) { try await rest.profiles(sessionID: "missing") }
     let names = try await rest.profiles(sessionID: "s").map(\.name)
     let created = try await rest.createTab(sessionID: "s", url: nil, profile: nil)
@@ -445,17 +414,15 @@ struct RemoteBrowserStoreTests {
   @Test func loopbackReconnectBackoffAndTabCleanup() async throws {
     let server = try await MockWebSocketServer.start()
     defer { server.stop() }
-    let (core, _) = try await connectedCore(
-      sockets: URLSessionWebSocketTransport(), url: "http://127.0.0.1:\(server.port)")
+    let wsURL = "http://127.0.0.1:\(server.port)"
+    let (core, _) = try await connectedCore(sockets: URLSessionWebSocketTransport(), url: wsURL)
     defer { core.shutdown() }
     let evts = RecordingBrowserListener()
-    let drv = core.remoteBrowserAttach(
-      sessionId: "session", tabId: "btab_7f3a9c2e", mode: .control, hostId: nil, listener: evts)
-    drv.start()
+    let drv = rbStart(core, "session", "btab_7f3a9c2e", evts)
     defer { drv.stop() }
-    let dir = SharedFixtures.directory
-    let hello = try String(
-      contentsOf: dir.appending(path: "messages/host_to_client/hello.json"), encoding: .utf8)
+    let dir = SharedFixtures.dir
+    let helloPath = dir.appending(path: "messages/host_to_client/hello.json")
+    let hello = try String(contentsOf: helloPath, encoding: .utf8)
     let idr = try Data(contentsOf: dir.appending(path: "binary_frames/h264_idr.bin"))
     func hellos() -> Int { server.receivedTexts.count { $0.contains(#""type":"hello""#) } }
     try #require(try await wait(5) { hellos() == 1 })
@@ -482,46 +449,42 @@ struct RemoteBrowserStoreTests {
     }
     #expect(rejoined && evts.noticeMessages.isEmpty)
     try await server.sendClose(code: 4404, reason: "tab_closed")
-    try #require(
-      try await wait(5) { if case .closed = evts.lastState?.connection { true } else { false } })
+    let closed = try await wait(5) {
+      if case .closed = evts.lastState?.connection { true } else { false }
+    }
+    try #require(closed)
   }
 
   @Test(.enabled(if: LiveHost.current != nil)) func liveHostEndToEnd() async throws {
-    let live = try #require(LiveHost.current)
-    let core = try makeTestCore()
+    let (live, core) = (try #require(LiveHost.current), try makeTestCore())
     defer { core.shutdown() }
     guard case .connected = try await core.connect(serverUrl: live.server, expectedUserId: nil)
     else { throw E2EError("not connected") }
     var closing: (E2EDecoder, RemoteBrowserDriver)?
     defer { closing?.1.stop() }
-    try await live.withTab(using: CoreRemoteBrowserConnector(core: core), url: live.page) { tab in
+    try await live.withTab(using: RBConn(core: core), url: live.page) { tab in
       let lst = E2EDecoder()
-      let drv = core.remoteBrowserAttach(
-        sessionId: live.sessionID, tabId: tab.id, mode: .control, hostId: nil, listener: lst)
-      drv.start()
+      let drv = rbStart(core, live.sessionID, tab.id, lst)
       defer { drv.stop() }
+      let leftMod = RemoteModifiers.leftButton.rawValue
       func click(_ cssX: Double, _ cssY: Double) throws {
-        let down = mouseIn(
-          .down, cssX, cssY, btn: .left, clicks: 1, mods: RemoteModifiers.leftButton.rawValue)
-        try drv.mouse(input: down)
+        try drv.mouse(input: mouseIn(.down, cssX, cssY, btn: .left, clicks: 1, mods: leftMod))
         try drv.mouse(input: mouseIn(.up, cssX, cssY, btn: .left, clicks: 1))
       }
       try #require(try await wait(30) { lst.title == "RB test page" })
       try await lst.waitFrame(after: .now - .seconds(60), secs: 20) { $0.green && $0.light }
-      let hwReport = try #require(lst.state.withLock { $0.hwReport })
-      #expect(hwReport.usingHardware)
+      #expect(try #require(lst.read { $0.hwReport }).usingHardware)
       drv.takeControl()
-      #expect(try await wait(10) { lst.state.withLock { $0.snap?.control?.holder == .this } })
-      let wasRed = try #require(lst.state.withLock { $0.frames.last }).red
+      #expect(try await wait(10) { lst.read { $0.snap?.control?.holder == .this } })
+      let wasRed = try #require(lst.read { $0.frames.last }).red
       let clickAt = ContinuousClock.now
       try click(1050, 190)
       try await lst.waitFrame(after: clickAt, secs: 5) { $0.red != wasRed }
       try click(300, 70)
       let typeAt = ContinuousClock.now
       for (char, code) in zip("hello", [UInt16(4), 14, 37, 37, 31]) {
-        for (kind, txt) in [
-          (KeyKind.rawKeyDown, String?.none), (.char, String(char)), (.keyUp, nil),
-        ] { try drv.key(input: keyIn(kind, String(char), txt, code: code)) }
+        let keys: [(KeyKind, String?)] = [(.rawKeyDown, nil), (.char, String(char)), (.keyUp, nil)]
+        for (kind, txt) in keys { try drv.key(input: keyIn(kind, String(char), txt, code: code)) }
       }
       #expect(try await wait(10) { lst.title == "RB test page | typed:hello" })
       try await lst.waitFrame(after: typeAt, secs: 5) { $0.text }
@@ -530,16 +493,13 @@ struct RemoteBrowserStoreTests {
       try drv.nav(op: .back, url: nil)
       #expect(try await wait(10) { lst.title.hasPrefix("RB test page") })
       drv.releaseControl()
-      #expect(try await wait(10) { lst.state.withLock { $0.snap?.control?.owner == .agent } })
-      #expect(lst.state.withLock { $0.errors.isEmpty })
+      #expect(try await wait(10) { lst.read { $0.snap?.control?.owner == .agent } })
+      #expect(lst.read { $0.errors.isEmpty })
       drv.stop()
       let again = E2EDecoder()
-      let againDrv = core.remoteBrowserAttach(
-        sessionId: live.sessionID, tabId: tab.id, mode: .control, hostId: nil, listener: again)
-      againDrv.start()
-      closing = (again, againDrv)
-      #expect(try await wait(20) { again.state.withLock { $0.frames.first?.key == true } })
+      closing = (again, rbStart(core, live.sessionID, tab.id, again))
+      #expect(try await wait(20) { again.read { $0.frames.first?.key == true } })
     }
-    #expect(try await wait(20) { closing?.0.state.withLock { $0.closed } == true })
+    #expect(try await wait(20) { closing?.0.read { $0.closed } == true })
   }
 }

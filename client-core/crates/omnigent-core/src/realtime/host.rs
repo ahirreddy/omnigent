@@ -4,14 +4,13 @@ use std::fmt;
 use std::future::Future;
 
 use crate::http::{HttpHeader, HttpRequest, TransportError};
+use crate::macros::{pub_enums, pub_structs};
 
-/// Status and headers of an event-stream response.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StreamResponseHead {
-    /// HTTP status code.
-    pub status: u16,
-    /// Response headers, in order.
-    pub headers: Vec<HttpHeader>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct StreamResponseHead => "Status and headers of an event-stream response." {
+        pub status: u16 => "HTTP status code.",
+        pub headers: Vec<HttpHeader> => "Response headers, in order.",
+    }
 }
 
 impl StreamResponseHead {
@@ -25,16 +24,11 @@ impl StreamResponseHead {
     }
 }
 
-/// A connection that failed with no HTTP response to show for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConnectionFailure {
-    /// The transport failed.
-    Transport(TransportError),
-    /// The platform demanded credentials the core never supplies, for example an HTTP auth challenge (`URLError.userAuthenticationRequired` or `.userCancelledAuthentication`).
-    AuthenticationRequired {
-        /// Host-provided detail.
-        message: String,
-    },
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ConnectionFailure => "A connection that failed with no HTTP response to show for it." {
+        Transport(TransportError) => "The transport failed.",
+        AuthenticationRequired { message: String => "Host-provided detail." } => "The platform demanded credentials the core never supplies, for example an HTTP auth challenge (`URLError.userAuthenticationRequired` or `.userCancelledAuthentication`).",
+    }
 }
 
 impl fmt::Display for ConnectionFailure {
@@ -77,33 +71,16 @@ pub trait EventStreamTransport {
     ) -> impl Future<Output = Result<Self::Handle, TransportError>>;
 }
 
-/// One WebSocket data frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum SocketMessage {
-    /// A text frame.
-    Text(#[cfg_attr(feature = "uniffi", uniffi(name = "text"))] String),
-    /// A binary frame.
-    Binary(#[cfg_attr(feature = "uniffi", uniffi(name = "bytes"))] Vec<u8>),
-}
-
-/// How a WebSocket connection ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SocketEnd {
-    /// The server sent a close frame.
-    Closed {
-        /// The close code, or 1005 when the frame carried none.
-        code: u16,
-        /// The close reason, possibly empty.
-        reason: String,
-    },
-    /// The upgrade request got an HTTP response other than 101.
-    HandshakeRejected {
-        /// That response's status.
-        status: u16,
-    },
-    /// The connection failed before or after the handshake, without a close frame.
-    Failed(ConnectionFailure),
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SocketMessage => "One WebSocket data frame." {
+        Text(#[cfg_attr(feature = "uniffi", uniffi(name = "text"))] String) => "A text frame.",
+        Binary(#[cfg_attr(feature = "uniffi", uniffi(name = "bytes"))] Vec<u8>) => "A binary frame.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum SocketEnd => "How a WebSocket connection ended." {
+        Closed { code: u16 => "The close code, or 1005 when the frame carried none.", reason: String => "The close reason, possibly empty." } => "The server sent a close frame.",
+        HandshakeRejected { status: u16 => "That response's status." } => "The upgrade request got an HTTP response other than 101.",
+        Failed(ConnectionFailure) => "The connection failed before or after the handshake, without a close frame.",
+    }
 }
 
 /// Receives one WebSocket connection's events, in order: `opened`, then `message`*, then `ended`.

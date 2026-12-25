@@ -17,8 +17,7 @@ use crate::engine::Msg;
 use crate::events::{ConnectionPhase, CoreEvent};
 use crate::message_cache::MessageCache;
 use crate::test_support::{
-    Harness, LOCAL_SERVER, RECORDED_SESSION as SESSION, TempFolder, go_live, json, list_json,
-    resets, row_json, rows_from,
+    Harness, LOCAL_SERVER, RECORDED_SESSION as SESSION, TempFolder, go_live, resets, rows_from,
 };
 
 fn scope(user: &str) -> CacheScope {
@@ -55,17 +54,14 @@ fn offline_reconnect_sign_out_and_streamed_saves() {
         ),
     );
     first.open_live(SESSION);
-    first.http.route(
+    first.http.ok(
         &format!("/v1/sessions/{SESSION}/items"),
-        json(
-            200,
-            &page(
-                &[
-                    ("msg_2", "assistant", "Earlier"),
-                    ("msg_1", "user", "First"),
-                ],
-                Some("msg_1"),
-            ),
+        &page(
+            &[
+                ("msg_2", "assistant", "Earlier"),
+                ("msg_1", "user", "First"),
+            ],
+            Some("msg_1"),
         ),
     );
     first.core.load_older_history(SESSION.into());
@@ -105,7 +101,11 @@ fn offline_reconnect_sign_out_and_streamed_saves() {
 
     let (sink, _, _) = h.streams.last();
     let done = |id: &str| {
-        format!("event: response.output_item.done\ndata: {}\n\n", jv!({"type": "response.output_item.done", "item": {"id": id, "type": "message", "role": "assistant", "content": id}})).into_bytes()
+        format!(
+            "event: response.output_item.done\ndata: {}\n\n",
+            jv!({"type": "response.output_item.done", "item": {"id": id, "type": "message", "role": "assistant", "content": id}})
+        )
+        .into_bytes()
     };
     sink.chunk(done("msg_6"));
     h.pump();
@@ -131,28 +131,7 @@ fn saved_list_shows_early_and_lru_eviction() {
     let folder = TempFolder::new("saved-list");
     let setup = |folder: &TempFolder| {
         let h = Harness::with_cache(&folder.0);
-        h.local_server();
-        h.http.route(
-            "/v1/sessions",
-            json(200, &list_json(&[row_json("a", false)], false)),
-        );
-        h.http.route(
-            "/v1/sessions/projects",
-            json(200, r#"[{"id":"p1","name":"Alpha"}]"#),
-        );
-        h.http.route(
-            "/v1/projects/order",
-            json(
-                200,
-                r#"{"sort_mode":"manual","ordered_project_ids":["p1"]}"#,
-            ),
-        );
-        h.http.route_query(
-            "/v1/sessions",
-            "project",
-            "Alpha",
-            json(200, &list_json(&[row_json("f1", false)], false)),
-        );
+        h.route_project_server();
         h.core.set_open_project_folders(vec!["p1".into()]);
         h
     };
@@ -234,6 +213,6 @@ fn saved_list_shows_early_and_lru_eviction() {
     store.flush();
     assert_eq!(store.read_conversation(&acct, "conv_a").unwrap(), None);
     while let Ok(msg) = rx.try_recv() {
-        assert!(!matches!(msg, Msg::Saved(SavedMsg::Failed { .. })));
+        assert!(!matches!(msg, Msg::Saved(SavedMsg::Failed(..))));
     }
 }

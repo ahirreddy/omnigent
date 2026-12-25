@@ -1,9 +1,7 @@
 //! Sandbox repository, profile, listing, and fork branch rules.
 
-use serde_json::{Value, json};
-
 use super::*;
-
+use serde_json::{Value, json};
 fn repo(url: &str, branch: &str) -> SandboxRepo {
     SandboxRepo {
         url: url.into(),

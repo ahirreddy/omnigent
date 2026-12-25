@@ -32,8 +32,8 @@ nonisolated final class CLITextDocument: @unchecked Sendable {
   let overflows: [CLITextOverflow]
   let regionLabels: [String: String]
   init(
-    text: MessageTextDocument, width: CGFloat, height: CGFloat,
-    unwrappedWidth: CGFloat?, decorations: [CLITextDecoration], overflows: [CLITextOverflow] = [],
+    text: MessageTextDocument, width: CGFloat, height: CGFloat, unwrappedWidth: CGFloat?,
+    decorations: [CLITextDecoration], overflows: [CLITextOverflow] = [],
     regionLabels: [String: String] = [:]
   ) {
     self.text = text
@@ -52,8 +52,7 @@ nonisolated final class CLITextDocument: @unchecked Sendable {
       topInset: laidOut.topInset)
     return CLITextDocument(
       text: document, width: width, height: laidOut.height, unwrappedWidth: laidOut.unwrappedWidth,
-      decorations: laidOut.decorations,
-      overflows: laidOut.overflows, regionLabels: build.labels)
+      decorations: laidOut.decorations, overflows: laidOut.overflows, regionLabels: build.labels)
   }
 }
 
@@ -65,16 +64,13 @@ nonisolated struct CLITextKey: Hashable, Sendable {
 
 nonisolated final class CLITextDocuments: Sendable {
   static let shared = CLITextDocuments(limit: 1024)
-
   private struct State {
     var entries: BoundedCache<CLITextKey, CLITextDocument>
     var style: CLITextStyle?
   }
   private let state: Mutex<State>
   init(limit: Int) { state = Mutex(State(entries: BoundedCache(limit: limit))) }
-  func cached(_ key: CLITextKey) -> CLITextDocument? {
-    state.withLock { $0.entries.cached(key) }
-  }
+  func cached(_ key: CLITextKey) -> CLITextDocument? { state.withLock { $0.entries.cached(key) } }
   func document(for key: CLITextKey, palette: MessageTextPalette) -> CLITextDocument {
     if let cached = cached(key) { return cached }
     let built = CLITextDocument.make(key.spec, style: key.style, width: key.width, palette: palette)
@@ -125,8 +121,8 @@ nonisolated enum CLITextLayout {
     let overflows = geometry.wideTables.map { hide($0, units: build.units, in: text) }
     return LaidOut(
       text: text, topInset: geometry.tops.first ?? 0, height: height,
-      decorations: geometry.decorations, overflows: overflows, tops: geometry.tops,
-      lines: lines, unwrappedWidth: naturalWidth)
+      decorations: geometry.decorations, overflows: overflows, tops: geometry.tops, lines: lines,
+      unwrappedWidth: naturalWidth)
   }
   private static func hide(
     _ table: WideTable, units: [CLITextUnit], in text: NSMutableAttributedString
@@ -259,17 +255,11 @@ nonisolated enum CLITextLayout {
       case .table(let rows, let rules, let columns, let color):
         placeTable(rows: rows, rules: rules, columns: columns, color: color, at: top)
         return height(of: node)
-      case .marked, .region, .background: return placeMarked(node, at: top)
-      }
-    }
-    private mutating func placeMarked(_ node: CLITextNode, at top: CGFloat) -> CGFloat {
-      switch node {
       case .marked(let content, let glyph, let color):
         let markers = metrics.character * 2
         decorations.append(
           .markers(
-            glyph, CGRect(x: -markers, y: top, width: markers, height: metrics.lineHeight),
-            color))
+            glyph, CGRect(x: -markers, y: top, width: markers, height: metrics.lineHeight), color))
         return place(content, at: top)
       case .region(let content, let id):
         let height = place(content, at: top)
@@ -282,7 +272,6 @@ nonisolated enum CLITextLayout {
             CGRect(x: leading, y: top, width: max(0, width - leading), height: height), color,
             opacity: opacity))
         return place(content, at: top)
-      default: return place(node, at: top)
       }
     }
     private mutating func placeTable(
@@ -299,8 +288,8 @@ nonisolated enum CLITextLayout {
         for column in columns {
           fills.append(
             .fill(
-              CGRect(x: column.leading, y: bottom - rule, width: column.width, height: rule),
-              color, opacity: 1))
+              CGRect(x: column.leading, y: bottom - rule, width: column.width, height: rule), color,
+              opacity: 1))
         }
       }
       guard trailing > width + 0.5, let first = rows.first, let last = rows.last,
@@ -326,7 +315,6 @@ nonisolated enum CLITextLayout {
 
 nonisolated final class CLITextPrewarm: Sendable {
   static let shared = CLITextPrewarm(limit: 256)
-
   struct Context: Sendable {
     var style: CLITextStyle
     var width: CGFloat
@@ -337,10 +325,7 @@ nonisolated final class CLITextPrewarm: Sendable {
   static let workers = min(3, max(1, ProcessInfo.processInfo.activeProcessorCount / 3))
   private let queue: MessageTextPrewarmQueue<Context>
   private let specs: SpecTable
-
-  private final class SpecTable: Sendable {
-    let entries = Mutex<[String: CLITextSpec]>([:])
-  }
+  private final class SpecTable: Sendable { let entries = Mutex<[String: CLITextSpec]>([:]) }
   init(
     limit: Int, documents: CLITextDocuments = .shared, rasters: MessageTextRasters = .shared,
     workers: Int = CLITextPrewarm.workers
@@ -363,9 +348,7 @@ nonisolated final class CLITextPrewarm: Sendable {
   func prioritize(_ specs: [CLITextSpec], at positions: [Double]) {
     queue.prioritize(register(specs), at: positions)
   }
-  func offer(_ specs: [CLITextSpec]) {
-    for key in register(specs) { queue.offer(key) }
-  }
+  func offer(_ specs: [CLITextSpec]) { for key in register(specs) { queue.offer(key) } }
   private func register(_ specs: [CLITextSpec]) -> [String] {
     let keys = specs.map(\.key)
     self.specs.entries.withLock { kept in
@@ -378,12 +361,6 @@ nonisolated final class CLITextPrewarm: Sendable {
     queue.focus(at: position, direction: direction)
   }
   var context: Context? { queue.context }
-  var pendingSpecs: [CLITextSpec] {
-    let keys = queue.pendingTexts
-    return specs.entries.withLock { kept in
-      keys.compactMap { CLITextSpec(key: $0) ?? kept[$0] }
-    }
-  }
   private static func prepare(
     _ spec: CLITextSpec, draws: Bool, context: Context, documents: CLITextDocuments,
     rasters: MessageTextRasters
@@ -397,8 +374,8 @@ nonisolated final class CLITextPrewarm: Sendable {
     guard !rasters.contains(rasterKey) else { return }
     rasters.store(
       MessageTextRaster.make(
-        document.text.run, width: context.width, scale: context.scale, style: style),
-      for: rasterKey)
+        document.text.run, width: context.width, scale: context.scale, style: style), for: rasterKey
+    )
   }
 }
 
@@ -422,14 +399,10 @@ final class NativeCLIText: NativeLayoutView {
     show(spec, in: context)
   }
   func show(_ source: CLISourceText, in context: NativeViewContext) {
-    let spans: [SourceTinting.Span]
-    if !source.tintsMarkdown {
-      spans = []
-    } else if source.isStreaming {
-      spans = stream.elements(for: source.text)
-    } else {
-      spans = SourceTintCache.shared.spans(for: source.text)
-    }
+    let spans: [SourceTinting.Span] =
+      if !source.tintsMarkdown { [] } else if source.isStreaming {
+        stream.elements(for: source.text)
+      } else { SourceTintCache.shared.spans(for: source.text) }
     let raw = source.isStreaming ? source.text + CLICursor.glyph : source.text
     show(
       .source(
@@ -494,8 +467,7 @@ final class NativeCLIText: NativeLayoutView {
         marker.place(in: frame)
         addSubview(marker)
         overlays.append(marker)
-      case .region(let frame, let identifier):
-        addMore(identifier, frame: frame, document: document)
+      case .region(let frame, let identifier): addMore(identifier, frame: frame, document: document)
       }
     }
     for overflow in document.overflows {
@@ -504,13 +476,21 @@ final class NativeCLIText: NativeLayoutView {
       overlays.append(view)
     }
   }
+  fileprivate func addOverflowRules(_ rules: [CLITextDecoration], to layer: CALayer?) {
+    for case .fill(let frame, let color, let opacity) in rules {
+      let rule = CALayer()
+      rule.frame = frame
+      rule.backgroundColor = color.platformColor.withAlphaComponent(opacity).cgColor
+      layer?.addSublayer(rule)
+    }
+  }
 }
 
 #if os(macOS)
   extension NativeCLIText: NSTextViewDelegate {
-    fileprivate func makeOverflowView(
-      _ overflow: CLITextOverflow, palette: MessageTextPalette
-    ) -> NativeView {
+    fileprivate func makeOverflowView(_ overflow: CLITextOverflow, palette: MessageTextPalette)
+      -> NativeView
+    {
       let view = MessageTextOverflowView(
         text: overflow.text, palette: palette, trailingPadding: 0,
         minimumWidth: overflow.contentWidth)
@@ -518,14 +498,8 @@ final class NativeCLIText: NativeLayoutView {
       view.textView.delegate = self
       view.place(in: overflow.frame)
       view.fit()
-      let surface = view.textView
-      surface.wantsLayer = true
-      for case .fill(let frame, let color, let opacity) in overflow.rules {
-        let rule = CALayer()
-        rule.frame = frame
-        rule.backgroundColor = color.platformColor.withAlphaComponent(opacity).cgColor
-        surface.layer?.addSublayer(rule)
-      }
+      view.textView.wantsLayer = true
+      addOverflowRules(overflow.rules, to: view.textView.layer)
       return view
     }
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
@@ -538,37 +512,25 @@ final class NativeCLIText: NativeLayoutView {
   }
 #else
   extension NativeCLIText {
-    fileprivate func makeOverflowView(
-      _ overflow: CLITextOverflow, palette: MessageTextPalette
-    ) -> NativeView {
+    fileprivate func makeOverflowView(_ overflow: CLITextOverflow, palette: MessageTextPalette)
+      -> NativeView
+    {
       let view = UIScrollView(frame: overflow.frame)
       let size = CGSize(width: overflow.contentWidth, height: overflow.frame.height)
       let surface = MessageTextSelectionView(usingTextLayoutManager: true)
-      surface.frame = CGRect(origin: .zero, size: size)
-      surface.isEditable = false
-      surface.backgroundColor = .clear
-      surface.isScrollEnabled = false
-      surface.textContainer.lineFragmentPadding = 0
-      surface.textContainerInset = .zero
-      surface.attributedText = overflow.text
-      surface.delegate = run
+      surface.configureForTranscript(delegate: run)
+      (surface.frame, surface.textContainerInset, surface.attributedText) = (
+        CGRect(origin: .zero, size: size), .zero, overflow.text
+      )
       view.contentSize = size
       view.addSubview(surface)
-      for case .fill(let frame, let color, let opacity) in overflow.rules {
-        let rule = CALayer()
-        rule.frame = frame
-        rule.backgroundColor = color.platformColor.withAlphaComponent(opacity).cgColor
-        surface.layer.addSublayer(rule)
-      }
+      addOverflowRules(overflow.rules, to: surface.layer)
       return view
     }
   }
 #endif
 
-nonisolated struct CLIWorkSpec: Hashable, Sendable {
-  var cells: [CLIWorkCell]
-}
-
+nonisolated struct CLIWorkSpec: Hashable, Sendable { var cells: [CLIWorkCell] }
 nonisolated struct CLIWorkCell: Hashable, Sendable {
   var id: String
   var line: CLILineText
@@ -576,7 +538,6 @@ nonisolated struct CLIWorkCell: Hashable, Sendable {
   var glyph = CLIBullet.glyph
   var details: [CLIWorkDetail] = []
   var gap = Gap.lineSpacing
-
   enum Gap: Hashable, Sendable {
     case lineSpacing
     case small
@@ -600,8 +561,7 @@ nonisolated struct CLIWorkTree: Hashable, Sendable {
   var indent = 0
 }
 
-@MainActor
-final class CLIWorkExpansions {
+@MainActor final class CLIWorkExpansions {
   private(set) var opened: Set<String> = []
   private(set) var collapsed: Set<String> = []
   private(set) var serial = 0

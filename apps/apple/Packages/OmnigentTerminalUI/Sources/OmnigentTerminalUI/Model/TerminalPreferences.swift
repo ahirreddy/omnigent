@@ -5,22 +5,13 @@ public enum TerminalThemeMode: String, Hashable, Sendable, CaseIterable {
   case auto
   case light
   case dark
-
   /// The device-local key, shared with Settings › Appearance.
   public static let key = "omnigent:terminal-theme"
-
   /// The stored mode; anything the web would not write is `auto`, as on the web.
-  public init(stored: String?) {
-    self = stored.flatMap(Self.init(rawValue:)) ?? .auto
-  }
-
+  public init(stored: String?) { self = stored.flatMap(Self.init(rawValue:)) ?? .auto }
   /// The palette for the app's current appearance.
   public func resolved(app: TerminalColorScheme) -> TerminalColorScheme {
-    switch self {
-    case .auto: app
-    case .light: .light
-    case .dark: .dark
-    }
+    self == .auto ? app : (self == .light ? .light : .dark)
   }
 }
 
@@ -29,18 +20,14 @@ public enum TerminalClipboardPolicy: String, CaseIterable, Identifiable, Sendabl
   case ask
   case allow
   case block
-
   /// The `UserDefaults` key.
   public static let key = "omnigent:terminal-clipboard"
-
   /// The stored policy; ``ask`` when unset or unreadable.
   public static func current(_ defaults: UserDefaults = .standard) -> Self {
     defaults.string(forKey: key).flatMap(Self.init(rawValue:)) ?? .ask
   }
-
   /// The policy itself.
   public var id: Self { self }
-
   /// The menu title.
   public var title: String {
     switch self {
@@ -67,39 +54,40 @@ public enum TerminalPreferences {
   public static let optionAsAltKey = "omnigent.terminal.optionAsAlt"
   /// Blinking cursor.
   public static let cursorBlinkKey = "omnigent.terminal.cursorBlink"
-
+  /// Smooth pixel-level terminal scrolling (shared with Settings › Appearance).
+  public static let smoothScrollingKey = "omnigent.terminal.smoothScrolling"
   /// The font sizes Settings offers.
   public static let fontSizes: ClosedRange<Double> = 8...48
+
+  /// Whether smooth terminal scrolling is currently enabled (defaults to `true`).
+  public static func smoothScrollingEnabled(in defaults: UserDefaults = .standard) -> Bool {
+    defaults.object(forKey: smoothScrollingKey) as? Bool ?? true
+  }
 
   /// `base` with the stored settings and terminal theme applied.
   public static func load(
     over base: TerminalAppearance, defaults: UserDefaults = .standard
   ) -> TerminalAppearance {
     var appearance = base
+    // Complete profile seeds controls on selection; saved control values restore separately.
     if let raw = defaults.string(forKey: presetKey) {
-      // The complete profile seeds the controls when chosen. Restore their saved values separately.
       appearance.preset = TerminalPreset(rawValue: raw) ?? .iTerm2
     }
-    if let config = defaults.string(forKey: customConfigKey) {
-      appearance.customConfig = config
+    if let val = defaults.string(forKey: customConfigKey) { appearance.customConfig = val }
+    if let val = defaults.object(forKey: fontSizeKey) as? Double, fontSizes.contains(val) {
+      appearance.fontSize = val
     }
-    if let size = defaults.object(forKey: fontSizeKey) as? Double, fontSizes.contains(size) {
-      appearance.fontSize = size
-    }
-    if let family = defaults.string(forKey: fontFamilyKey), !family.isEmpty {
-      appearance.fontFamily = family
+    if let val = defaults.string(forKey: fontFamilyKey), !val.isEmpty {
+      appearance.fontFamily = val
     }
     if let raw = defaults.object(forKey: scrollbackKey) as? Int,
       let scrollback = TerminalScrollback(rawValue: raw)
     {
       appearance.scrollback = scrollback
     }
-    if let optionAsAlt = defaults.object(forKey: optionAsAltKey) as? Bool {
-      appearance.optionAsAlt = optionAsAlt
-    }
-    if let cursorBlink = defaults.object(forKey: cursorBlinkKey) as? Bool {
-      appearance.cursorBlink = cursorBlink
-    }
+    if let val = defaults.object(forKey: optionAsAltKey) as? Bool { appearance.optionAsAlt = val }
+    if let val = defaults.object(forKey: cursorBlinkKey) as? Bool { appearance.cursorBlink = val }
+    appearance.smoothScrolling = smoothScrollingEnabled(in: defaults)
     let mode = TerminalThemeMode(stored: defaults.string(forKey: TerminalThemeMode.key))
     appearance.colorScheme = mode.resolved(app: base.colorScheme)
     return appearance
@@ -118,6 +106,7 @@ public enum TerminalPreferences {
     store(appearance.scrollback.rawValue, scrollbackKey, defaults)
     store(appearance.optionAsAlt, optionAsAltKey, defaults)
     store(appearance.cursorBlink, cursorBlinkKey, defaults)
+    store(appearance.smoothScrolling, smoothScrollingKey, defaults)
   }
 
   private static func store<Value: Equatable>(

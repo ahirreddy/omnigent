@@ -4,7 +4,6 @@ use super::ExtensionAsset;
 use crate::client::SessionError as E;
 use crate::client::test_support::{Reply, RouteTransport, connected, path_of, query_value, run};
 use crate::extensions::SessionPageRequest;
-
 const CATALOG: &str = r#"{"object":"list","data":[{"object":"extension","id":"example.hello-page","display_name":"Hello","distribution":"ex","version":"1.0.0","extension_api":1,"status":"enabled","permissions":["navigation"],"pages":[{"id":"example.hello-page.home","title":"Hello","route":"hello","view":"hello"}],"primary_navigation":[],"browser":{"declared":true,"has_styles":false,"digest":"abc123","script_url":"/v1/extensions/example.hello-page/assets/abc123/extension.js","style_url":null}},{"object":"extension","id":"example.broken","display_name":"Broken","distribution":"x","version":"0.1.0","extension_api":1,"status":"unavailable","permissions":[],"pages":[],"primary_navigation":[],"browser":{"declared":true,"has_styles":false}}]}"#;
 
 #[test]
@@ -34,7 +33,6 @@ fn extensions_catalog_assets_and_session_rows() {
         asset("/v1/extensions/example.other/assets/abc/extension.js"),
         Err(E::InvalidInput { .. })
     ));
-
     let ok = r#"{"data":[{"id":"conv_a","title":"Fix","status":"running","created_at":1,"updated_at":2.5,"workspace":"/w","git_branch":"main","project_id":null}],"has_more":true,"last_id":"conv_a"}"#;
     let stale = r#"{"error":{"code":"stale_cursor","message":"gone"}}"#;
     let bad =

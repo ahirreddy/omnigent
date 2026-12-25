@@ -164,9 +164,8 @@ pub(crate) const fn kind(value: &Value) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn json_kind_and_typed_field_extractors() {

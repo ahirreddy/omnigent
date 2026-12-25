@@ -1,8 +1,6 @@
 // Tests for the harness setup checklist (mirrors web lib/harnessSetup.test.ts).
-use serde_json::{Value, json};
-
 use super::*;
-
+use serde_json::{Value, json};
 fn parse(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap()
 }

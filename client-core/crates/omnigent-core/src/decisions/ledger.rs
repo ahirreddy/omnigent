@@ -9,40 +9,32 @@ use omnigent_protocol::{
 
 use super::Decision;
 use super::resolve::{DecisionError, DecisionResponse, ResolveRequest};
-use crate::macros::pub_enums;
+use crate::macros::{pub_enums, pub_structs};
 
 /// How many retired ids a session remembers.
 pub const MAX_RETIRED_IDS: usize = 512;
 
-/// Where a card stands.
-#[derive(Debug, Clone, PartialEq)]
-pub enum DecisionState {
-    /// Waiting for an answer.
-    Pending,
-    /// Answered from this client and accepted by the server; the server's `response.elicitation_resolved` has not arrived yet.
-    Answered(DecisionResponse),
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq)] pub enum DecisionState => "Where a card stands." {
+        Pending => "Waiting for an answer.",
+        Answered(DecisionResponse) => "Answered from this client and accepted by the server; the server's `response.elicitation_resolved` has not arrived yet.",
+    }
 }
 
-/// A card and its state.
-#[derive(Debug, Clone, PartialEq)]
-pub struct DecisionEntry {
-    /// The card.
-    pub decision: Decision,
-    /// Its state.
-    pub state: DecisionState,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq)] pub struct DecisionEntry => "A card and its state." {
+        pub decision: Decision => "The card.",
+        pub state: DecisionState => "Its state.",
+    }
 }
 
 pub_enums! {
-    /// What a `response.elicitation_request` did.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum RequestOutcome {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum RequestOutcome => "What a `response.elicitation_request` did." {
         Added => "A new card.",
         Replaced => "Replaced the pending card with the same id.",
         Stale => "Ignored: the id was already resolved or answered (a replay or a stale request).",
     }
-    /// What a `response.elicitation_resolved` did.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum ResolvedOutcome {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ResolvedOutcome => "What a `response.elicitation_resolved` did." {
         Retired(ElicitationResolution) => "Retired the card with this id.",
         Unknown => "No card had this id. Nothing changed; in particular the running response continues.",
     }
@@ -243,13 +235,11 @@ impl SessionDecisions {
     }
 }
 
-/// What a stream event did to the session's decisions.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DecisionEventOutcome {
-    /// A `response.elicitation_request`.
-    Request(RequestOutcome),
-    /// A `response.elicitation_resolved`.
-    Resolved(ResolvedOutcome),
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum DecisionEventOutcome => "What a stream event did to the session's decisions." {
+        Request(RequestOutcome) => "A `response.elicitation_request`.",
+        Resolved(ResolvedOutcome) => "A `response.elicitation_resolved`.",
+    }
 }
 
 fn pending_or_error<E: Borrow<DecisionEntry>>(

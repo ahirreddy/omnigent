@@ -10,7 +10,6 @@ import UniformTypeIdentifiers
 #else
   import UIKit
 #endif
-
 protocol PageContent {
   func makeView(in context: NativeViewContext) -> NativeView
   func update(_ view: NativeView, in context: NativeViewContext)
@@ -36,30 +35,34 @@ extension TabSplitView: PageContent {}
 extension AppShell: PageContent {}
 extension SideChatTabView: PageContent {}
 extension ConnectedServerView: PageContent {}
+extension GoalSheet: PageContent {}
+extension RewindPickerSheet: PageContent {}
+extension ProjectBoardView: PageContent {}
+extension PullRequestFileActionsView: PageContent {}
+extension PullRequestUnavailableCommentsView: PageContent {}
+extension PullRequestReviewThreadsView: PageContent {}
 func asyncAction<R>(_ body: @escaping @MainActor () async -> R) -> @MainActor () -> Void {
   { Task { _ = await body() } }
 }
 func asyncAction<A, R>(_ body: @escaping @MainActor (A) async -> R) -> @MainActor (A) -> Void {
   { arg in Task { _ = await body(arg) } }
 }
-func asyncAction<A, B, R>(
-  _ body: @escaping @MainActor (A, B) async -> R
-) -> @MainActor (A, B) -> Void {
-  { first, second in Task { _ = await body(first, second) } }
-}
-func asyncAction<A, B, C, R>(
-  _ body: @escaping @MainActor (A, B, C) async -> R
-) -> @MainActor (A, B, C) -> Void {
+func asyncAction<A, B, R>(_ body: @escaping @MainActor (A, B) async -> R)
+  -> @MainActor (A, B) -> Void
+{ { first, second in Task { _ = await body(first, second) } } }
+func asyncAction<A, B, C, R>(_ body: @escaping @MainActor (A, B, C) async -> R)
+  -> @MainActor (A, B, C) -> Void
+{
   { first, second, third in Task { _ = await body(first, second, third) } }
 }
-func callbackAction<A, R>(
-  _ body: @escaping @MainActor (A) async -> R
-) -> @MainActor (A, @escaping @MainActor (R) -> Void) -> Void {
+func callbackAction<A, R>(_ body: @escaping @MainActor (A) async -> R)
+  -> @MainActor (A, @escaping @MainActor (R) -> Void) -> Void
+{
   { arg, done in Task { done(await body(arg)) } }
 }
-func callbackAction<A, B, R>(
-  _ body: @escaping @MainActor (A, B) async -> R
-) -> @MainActor (A, B, @escaping @MainActor (R) -> Void) -> Void {
+func callbackAction<A, B, R>(_ body: @escaping @MainActor (A, B) async -> R)
+  -> @MainActor (A, B, @escaping @MainActor (R) -> Void) -> Void
+{
   { first, second, done in Task { done(await body(first, second)) } }
 }
 nonisolated extension Int64 {
@@ -68,14 +71,9 @@ nonisolated extension Int64 {
 nonisolated extension UInt64 {
   var unixDate: Date { Date(timeIntervalSince1970: TimeInterval(self)) }
 }
-nonisolated extension Double {
-  var unixDate: Date { Date(timeIntervalSince1970: self) }
-}
+nonisolated extension Double { var unixDate: Date { Date(timeIntervalSince1970: self) } }
 nonisolated extension Result where Failure == CoreError {
-  var errorMessage: String? {
-    if case .failure(let error) = self { return error.message }
-    return nil
-  }
+  var errorMessage: String? { if case .failure(let error) = self { error.message } else { nil } }
 }
 nonisolated extension String {
   var trimmedNonEmpty: String? {
@@ -87,9 +85,9 @@ nonisolated extension Sequence {
   func keyed<Key: Hashable>(by key: (Element) -> Key) -> [Key: Element] {
     Dictionary(map { (key($0), $0) }, uniquingKeysWith: { first, _ in first })
   }
-  func keyed<Key: Hashable, Value>(
-    by key: (Element) -> Key, value: (Element) -> Value
-  ) -> [Key: Value] {
+  func keyed<Key: Hashable, Value>(by key: (Element) -> Key, value: (Element) -> Value) -> [Key:
+    Value]
+  {
     Dictionary(map { (key($0), value($0)) }, uniquingKeysWith: { first, _ in first })
   }
 }
@@ -104,9 +102,9 @@ nonisolated extension Sequence where Element == UInt8 {
   }
 }
 extension NativeValue {
-  static func bind<Root: AnyObject>(
-    _ root: Root, _ keyPath: ReferenceWritableKeyPath<Root, Value>
-  ) -> Self { Self(get: { root[keyPath: keyPath] }, set: { root[keyPath: keyPath] = $0 }) }
+  static func bind<Root: AnyObject>(_ root: Root, _ keyPath: ReferenceWritableKeyPath<Root, Value>)
+    -> Self
+  { Self(get: { root[keyPath: keyPath] }, set: { root[keyPath: keyPath] = $0 }) }
 }
 extension OmnigentCoreFFI.EventSection {
   func detail(_ id: String) -> String? { details.first { $0.id == id }?.text }
@@ -123,7 +121,6 @@ extension NativeViewContext {
     mutating func setWorkspaceComposerOwner(_ owner: AnyObject?) { workspaceComposerOwner = owner }
   }
   func toggleApplicationSidebar(_ sidebarToggle: SidebarToggle) {
-    // The split view's own toggle, as View > Show Sidebar sends it.
     NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: nil, from: nil)
   }
   func saveExportedData(
@@ -172,9 +169,18 @@ extension NativeSlot {
   }
 }
 extension NativeStack {
-  static func dialogButtonBar(
-    cancel: ContentAction, save: ContentAction, spacing: CGFloat = 12
+  static func centered(
+    spacing: CGFloat = 12, insets: ContentInsets = .init(24), views: [NativeView]
   ) -> NativeStack {
+    let column = NativeStack(spacing: spacing, insets: insets, alignment: .center)
+    column.appendSpace()
+    for view in views { column.append(view) }
+    column.appendSpace()
+    return column
+  }
+  static func dialogButtonBar(cancel: ContentAction, save: ContentAction, spacing: CGFloat = 12)
+    -> NativeStack
+  {
     styleDialogButtons(cancel, save)
     let controls = NativeStack(.horizontal, spacing: spacing, alignment: .center)
     controls.appendSpace()
@@ -202,24 +208,15 @@ extension SessionPanelStore {
   var isPullRequestBusy: Bool { pendingEdit != nil || hasUnconfirmedPullRequestWrite }
 }
 extension CreationLoad {
-  var error: CoreError? {
-    if case .failed(let error) = self { return error }
-    return nil
-  }
-  var isLoading: Bool {
-    if case .loading = self { return true }
-    return false
-  }
+  var error: CoreError? { if case .failed(let error) = self { error } else { nil } }
+  var isLoading: Bool { if case .loading = self { true } else { false } }
   var isPending: Bool {
-    switch self {
-    case .idle, .loading: true
-    case .loaded, .failed: false
-    }
+    if case .idle = self { true } else if case .loading = self { true } else { false }
   }
   var errorMessage: String? { error?.message }
-  func project<Target>(
-    loading: Target, failed: (CoreError) -> Target, loaded: (Value) -> Target
-  ) -> Target {
+  func project<Target>(loading: Target, failed: (CoreError) -> Target, loaded: (Value) -> Target)
+    -> Target
+  {
     switch self {
     case .idle, .loading: loading
     case .failed(let error): failed(error)
@@ -232,14 +229,14 @@ extension CreationLoad {
 }
 extension PagedListViewState {
   static func from<Item>(
-    _ load: CreationLoad<[Item]>, cursor: String?, isLoadingMore: Bool,
-    rows map: ([Item]) -> [Row]
+    _ load: CreationLoad<[Item]>, cursor: String?, isLoadingMore: Bool, rows map: ([Item]) -> [Row]
   ) -> Self {
     let all = load.value ?? []
     var state = Self()
     (state.rows, state.hasAny, state.isLoading) = (map(all), !all.isEmpty, load.isPending)
-    (state.loadError, state.hasMore) = (load.errorMessage, cursor != nil)
-    state.isLoadingMore = isLoadingMore
+    (state.loadError, state.hasMore, state.isLoadingMore) = (
+      load.errorMessage, cursor != nil, isLoadingMore
+    )
     return state
   }
 }
@@ -260,7 +257,7 @@ extension AutomationShareSheet {
   }
 }
 protocol PageAdapter: PageContent {
-  associatedtype Local
+  associatedtype Local = Void
   var local: Local { get set }
   var identity: AnyHashable { get }
   func render(in page: PageAdapterContent<Self>)
@@ -275,16 +272,18 @@ extension PageAdapter {
   }
   func stop() {}
 }
-private struct PageLoad {
-  let key: AnyHashable
-  let task: Task<Void, Never>
+extension PageAdapter where Local == Void {
+  var local: Void {
+    get { () }
+    set {}
+  }
 }
 final class PageAdapterContent<Model: PageAdapter>: NativeSlot {
   private var model: Model
   private(set) var context: NativeViewContext
   private let changes = NativeObservation()
   private var owner: AnyHashable
-  private var loads: [String: PageLoad] = [:]
+  private var loads: [String: (key: AnyHashable, task: Task<Void, Never>)] = [:]
   private var requested: Set<String> = []
   private var observing = false
   private var attached = false
@@ -295,11 +294,9 @@ final class PageAdapterContent<Model: PageAdapter>: NativeSlot {
   private var bannerInstalled = false
   private let presentation = PageAdapterSheet()
   init(_ model: Model, in context: NativeViewContext) {
-    (self.model, self.context) = (model, context)
-    owner = model.identity
+    (self.model, self.context, owner) = (model, context, model.identity)
     super.init(frame: .zero)
-    self.context.presentationAnchor = self
-    content = main
+    (self.context.presentationAnchor, content) = (self, main)
     attachmentDidChange = { [weak self] attached in
       guard let self else { return }
       self.attached = attached
@@ -307,25 +304,18 @@ final class PageAdapterContent<Model: PageAdapter>: NativeSlot {
     }
     refresh()
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
   func apply(_ next: Model, in context: NativeViewContext) {
     if owner == next.identity {
       let prior = model.local
-      model = next
-      model.local = prior
+      (model, model.local) = (next, prior)
     } else {
       stop()
-      model = next
-      owner = next.identity
-      pageType = nil
+      (model, owner, pageType, bannerInstalled) = (next, next.identity, nil, false)
       retained.removeAll()
-      main.content = nil
-      content = main
-      bannerInstalled = false
+      (main.content, content) = (nil, main)
     }
-    self.context = context
-    self.context.presentationAnchor = self
+    (self.context, self.context.presentationAnchor) = (context, self)
     refresh()
   }
   private func refresh() {
@@ -358,12 +348,13 @@ final class PageAdapterContent<Model: PageAdapter>: NativeSlot {
     requested.insert(name)
     if loads[name]?.key == AnyHashable(key) { return }
     loads[name]?.task.cancel()
-    loads[name] = PageLoad(
-      key: key,
-      task: Task {
+    loads[name] = (
+      AnyHashable(key),
+      Task {
         guard !Task.isCancelled else { return }
         await operation()
-      })
+      }
+    )
   }
   func poll<Key: Hashable>(
     _ name: String, key: Key, every interval: Duration, immediately: Bool = true,
@@ -372,8 +363,7 @@ final class PageAdapterContent<Model: PageAdapter>: NativeSlot {
     load(name, key: key) {
       if immediately { await operation() }
       while !Task.isCancelled {
-        do { try await Task.sleep(for: interval) } catch { return }
-        guard !Task.isCancelled else { return }
+        guard (try? await Task.sleep(for: interval)) != nil, !Task.isCancelled else { return }
         await operation()
       }
     }
@@ -382,8 +372,7 @@ final class PageAdapterContent<Model: PageAdapter>: NativeSlot {
     _ screen: Screen, id: AnyHashable? = nil, retain: Bool = false,
     in override: NativeViewContext? = nil
   ) {
-    let values = override ?? context
-    let type = ObjectIdentifier(Screen.self)
+    let (values, type) = (override ?? context, ObjectIdentifier(Screen.self))
     if pageType == type, pageID == id, let mounted = main.content {
       screen.update(mounted, in: values)
       return
@@ -398,23 +387,16 @@ final class PageAdapterContent<Model: PageAdapter>: NativeSlot {
       if retain { retained[type] = view }
     }
   }
-  func show(_ view: NativeView) {
-    pageType = nil
-    pageID = nil
-    main.content = view
-  }
+  func show(_ view: NativeView) { (pageType, pageID, main.content) = (nil, nil, view) }
   func banner(_ binding: NativeValue<TransientBanner?>) {
     guard !bannerInstalled else { return }
     content = nil
-    content = main.transientBanner(binding, in: context)
-    bannerInstalled = true
+    (content, bannerInstalled) = (main.transientBanner(binding, in: context), true)
   }
   func unavailable(
-    _ title: String, symbol: String, message: String? = nil,
-    actions: [NativeView] = [], identifier: String? = nil
+    _ title: String, symbol: String, message: String? = nil, actions: [NativeView] = [],
+    identifier: String? = nil
   ) {
-    let column = NativeStack(spacing: 12, insets: .init(24), alignment: .center)
-    column.appendSpace()
     var rows: [NativeView] = [
       contentIcon(symbol, size: 34), contentLabel(title, font: context.font(.headline)),
     ]
@@ -422,8 +404,7 @@ final class PageAdapterContent<Model: PageAdapter>: NativeSlot {
       rows.append(contentLabel(message, font: context.font(.body), color: .secondaryText))
     }
     if !actions.isEmpty { rows.append(NativeStack(.horizontal, spacing: 8, views: actions)) }
-    for row in rows { column.append(row) }
-    column.appendSpace()
+    let column = NativeStack.centered(views: rows)
     column.identify(identifier)
     show(column)
   }
@@ -455,10 +436,7 @@ final class PageAdapterSheet {
       layout.title, size: layout.size, showsDone: false,
       onDismiss: { [weak self] in
         guard let self else { return }
-        self.sheet = nil
-        self.identity = nil
-        self.context = nil
-        self.view = nil
+        (self.sheet, self.identity, self.context, self.view) = (nil, nil, nil, nil)
         onDismiss()
       },
       content: { context in
@@ -469,7 +447,6 @@ final class PageAdapterSheet {
   }
   func dismiss() { sheet?.dismiss() }
 }
-
 struct CanvasAdapter: PageAdapter {
   let connection: ConnectionStore
   let open: (String) -> Void
@@ -487,10 +464,6 @@ struct CanvasAdapter: PageAdapter {
   static let refreshInterval: Duration = .seconds(30)
   var readsAgainEvery = Self.refreshInterval
   private var layoutKey: String { "omnigent.canvas.\(connection.accountStorageScope)" }
-  private var projectSignature: [String] {
-    connection.sessionList.projects.map { "\($0.id ?? ""):\($0.name)" }
-      + [connection.sessionList.viewerID ?? ""]
-  }
   func render(in page: PageAdapterContent<Self>) {
     guard connection.pages?.offered?.canvas == true, let canvas = connection.canvas else {
       page.unavailable(
@@ -506,19 +479,31 @@ struct CanvasAdapter: PageAdapter {
       }
       if let request = canvas.requestedLink {
         canvas.requestedLink = nil
-        follow(request, canvas: canvas)
+        canvas.bind(key: layoutKey)
+        canvas.select(board: request.board ?? CanvasMapping.mainBoardID)
+        if let sessionID = request.sessionID {
+          if let tabs, !local.compact {
+            tabs.quickViewSessionID = sessionID
+          } else {
+            open(sessionID)
+          }
+        }
       }
-      let projects = projectSignature
+      let projects =
+        connection.sessionList.projects.map { "\($0.id ?? ""):\($0.name)" }
+        + [connection.sessionList.viewerID ?? ""]
       if local.projects != projects {
         local.projects = projects
         canvas.relayout(
           projects: connection.sessionList.projects, viewerID: connection.sessionList.viewerID)
       }
     }
+    var viewState = CanvasMapping.state(canvas, list: connection.sessionList)
+    viewState.quickViewID = tabs?.quickViewSessionID
     page.show(
       CanvasView(
-        state: state(canvas), actions: actions(canvas), quickView: chat,
-        projectActions: projectActions))
+        state: viewState, actions: actions(canvas), quickView: chat, projectActions: projectActions)
+    )
     page.poll(
       "sessions", key: "\(layoutKey)#\(connection.health.reconnections)", every: readsAgainEvery
     ) {
@@ -530,19 +515,7 @@ struct CanvasAdapter: PageAdapter {
   }
   func stop() {
     tabs?.quickViewSessionID = nil
-    local.key = nil
-    local.projects = []
-  }
-  private func follow(_ request: CanvasLinkRequest, canvas: CanvasStore) {
-    canvas.bind(key: layoutKey)
-    canvas.select(board: request.board ?? CanvasMapping.mainBoardID)
-    guard let sessionID = request.sessionID else { return }
-    if let tabs, !local.compact { tabs.quickViewSessionID = sessionID } else { open(sessionID) }
-  }
-  private func state(_ canvas: CanvasStore) -> CanvasViewState {
-    var state = CanvasMapping.state(canvas, list: connection.sessionList)
-    state.quickViewID = tabs?.quickViewSessionID
-    return state
+    (local.key, local.projects) = (nil, [])
   }
   func actions(_ canvas: CanvasStore) -> CanvasActions {
     let tabs = tabs
@@ -552,7 +525,7 @@ struct CanvasAdapter: PageAdapter {
     }
     if let tabs, !local.compact { actions.quickView = { tabs.quickViewSessionID = $0 } }
     actions.selectBoard = { canvas.select(board: $0) }
-    actions.move = { id, left, top in canvas.move(id, left: Int64(left), top: Int64(top)) }
+    actions.move = { canvas.move($0, left: Int64($1), top: Int64($2)) }
     actions.resetLayout = { canvas.resetLayout() }
     actions.newSession = {
       newSession(
@@ -586,9 +559,10 @@ enum CanvasMapping {
         ? card(current, position: position, list: list) : nil
     }
     var state = CanvasViewState(boards: boards, activeBoard: active, cards: cards)
-    (state.isLoading, state.isRefreshing) = (canvas.sessions.isPending, canvas.isRefreshing)
-    state.loadError = canvas.sessions.errorMessage
-    state.refreshError = canvas.refreshError?.message
+    (state.isLoading, state.isRefreshing, state.loadError, state.refreshError) = (
+      canvas.sessions.isPending, canvas.isRefreshing, canvas.sessions.errorMessage,
+      canvas.refreshError?.message
+    )
     if let project = boards.first(where: { $0.id == active && $0.id != main }) {
       state.emptyTitle = "No sessions in \(project.name)"
     } else if !list.projects.isEmpty {
@@ -597,16 +571,16 @@ enum CanvasMapping {
     return state
   }
   static func preview(_ list: SessionListStore) -> [OmnigentCoreFFI.SessionSummary] {
-    let rows = list.sessionsByID.values.filter {
-      isCanvasSession(session: $0, viewerId: list.viewerID)
-    }
-    return Array(rows.sortedNewestFirst.prefix(previewLimit))
+    Array(
+      list.sessionsByID.values.filter { isCanvasSession(session: $0, viewerId: list.viewerID) }
+        .sortedNewestFirst.prefix(previewLimit))
   }
   static func project(of board: String, canvas: CanvasStore, list: SessionListStore)
     -> SessionProject?
   {
-    zip(list.projects, canvas.projectBoards).first { $1 == board }
-      .map { ProjectBoardAdapter.folder($0.0) }
+    zip(list.projects, canvas.projectBoards).first { $1 == board }.map {
+      ProjectBoardAdapter.folder($0.0)
+    }
   }
   static func card(
     _ session: OmnigentCoreFFI.SessionSummary, position: CanvasPosition, list: SessionListStore
@@ -615,16 +589,18 @@ enum CanvasMapping {
       id: session.id, title: session.title, state: cardState(session, list: list),
       workspace: session.workspace.trimmedNonEmpty ?? "No working directory",
       branch: session.configuration?.gitBranch, left: Int(position.x), top: Int(position.y))
-    card.requests = max(1, Int(session.pendingRequests))
-    card.pullRequest = session.pullRequest.flatMap { pullRequest($0) }
+    (card.requests, card.pullRequest) = (
+      max(1, Int(session.pendingRequests)), session.pullRequest.flatMap { pullRequest($0) }
+    )
     return card
   }
   static func pullRequest(_ pullRequest: RowPullRequest, now: Date = .now) -> CanvasPullRequest? {
     guard let url = URL(string: pullRequest.url), url.scheme?.lowercased() == "https" else {
       return nil
     }
-    let number = "\(pullRequest.numberPrefix)\(pullRequest.number)"
-    let title = pullRequest.title ?? ""
+    let (number, title) = (
+      "\(pullRequest.numberPrefix)\(pullRequest.number)", pullRequest.title ?? ""
+    )
     return CanvasPullRequest(
       text: title.isEmpty ? number : "\(number) \(title)", url: url,
       tooltip: CanvasPullRequest.tooltip(
@@ -643,7 +619,6 @@ enum CanvasMapping {
     }
   }
 }
-
 struct UsageAdapter: PageAdapter {
   let connection: ConnectionStore
   let open: (String) -> Void
@@ -654,8 +629,10 @@ struct UsageAdapter: PageAdapter {
       page.unavailable("Usage is unavailable", symbol: "creditcard")
       return
     }
-    let state = UsageMapping.state(pages.usage, window: local.value, now: .now)
-    page.show(UsageView(state: state, actions: actions(pages)))
+    page.show(
+      UsageView(
+        state: UsageMapping.state(pages.usage, window: local.value, now: .now),
+        actions: actions(pages)))
     page.load("usage", key: ObjectIdentifier(pages)) { await pages.loadUsage() }
   }
   func actions(_ pages: PagesStore) -> UsageActions {
@@ -677,9 +654,9 @@ enum UsageMapping {
     load.project(
       loading: UsageViewState(isLoading: true, loadError: nil),
       failed: { UsageViewState(isLoading: false, loadError: $0.message) },
-      loaded: { report in
+      loaded: {
         let (since, until) = bounds(window, now: now)
-        return UsageViewState(report: report, since: since, until: until)
+        return UsageViewState(report: $0, since: since, until: until)
       })
   }
   static func bounds(_ window: Window, now: Date) -> (String?, String?) {
@@ -689,11 +666,11 @@ enum UsageMapping {
     guard window.range == .custom, let start = window.start, let end = window.end else {
       return (nil, nil)
     }
+    let localDay: (Date) -> String = { date in
+      let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
+      let pad = { (value: Int?) in (value ?? 1) < 10 ? "0\(value ?? 1)" : "\(value ?? 1)" }
+      return "\(parts.year ?? 1970)-\(pad(parts.month))-\(pad(parts.day))"
+    }
     return (localDay(start), localDay(end))
-  }
-  private static func localDay(_ date: Date) -> String {
-    let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
-    let pad = { (value: Int?) in (value ?? 1) < 10 ? "0\(value ?? 1)" : "\(value ?? 1)" }
-    return "\(parts.year ?? 1970)-\(pad(parts.month))-\(pad(parts.day))"
   }
 }

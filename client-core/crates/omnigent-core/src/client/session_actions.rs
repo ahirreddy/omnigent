@@ -7,7 +7,6 @@ use crate::http::HttpTransport;
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Ends the session's live process with one `stop_session` event.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::ReadOnly`] when the cached row is below edit permission or the server answers `403`; [`SessionError::SessionNotFound`] for its `404`; the write errors.
     pub async fn stop_session(&self, session_id: &str) -> Result<(), SessionError> {
@@ -24,7 +23,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Deletes the session and its history (owner permission): stops it first when its cached row shows it can be stopped, as the web does, then `DELETE /v1/sessions/{id}`.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::ReadOnly`] without owner permission, from the cached row or the server's `403`; [`SessionError::Offline`] while the live link is down; [`SessionError::SessionNotFound`] for its `404`; the write errors of the delete.
     pub async fn delete_session(&self, session_id: &str) -> Result<(), SessionError> {
@@ -32,7 +30,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// As [`Self::delete_session`], also removing the session's worktree and its local git branch when `delete_branch` (`?delete_branch=true`; the server ignores it for a session without one).
-    ///
     /// # Errors
     /// As [`Self::delete_session`].
     pub async fn delete_session_with_branch(
@@ -81,7 +78,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Leaves a session shared with the caller by revoking the caller's own grant (`DELETE /v1/sessions/{id}/permissions/{user}`).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::NotConnected`]; [`SessionError::Offline`] while the live link is down; the write errors (the server refuses to remove the owner's own grant).
     pub async fn leave_session(&self, session_id: &str) -> Result<(), SessionError> {

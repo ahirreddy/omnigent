@@ -30,7 +30,6 @@ pub(super) enum SandboxUse<'a> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Recheck the owner and the exact managed host before a local runtime operation.
-    ///
     /// # Errors
     /// The account changed, or reading the session or host failed.
     pub async fn sandbox_runtime_host(
@@ -103,7 +102,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Asks the server for `operation` on `session_id` with one event: `retry_session` wakes the sandbox (or relaunches it) and starts its agent, `stop_session` ends the agent's process.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::ReadOnly`] from the cached row or the server's `403`; [`SessionError::SessionNotFound`] for its `404`; [`SessionError::Rejected`] with the server's reason when it refused, also for a `503` that carries one (the runner could not be brought back or reached); the write errors; and [`SessionError::DeliveryUncertain`] for any other `503` or an unreadable answer.
     pub async fn sandbox_operation(

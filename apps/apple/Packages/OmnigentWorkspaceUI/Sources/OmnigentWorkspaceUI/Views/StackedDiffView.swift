@@ -7,21 +7,16 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Renders every file in a change set in a single scrollable diff view.
 public struct StackedDiffView: WorkspaceScreen {
   private let files: [FileDiff]
   private let annotations: StackedDiffAnnotations
-
   /// Creates a stacked diff screen.
   public init(files: [FileDiff], annotations: StackedDiffAnnotations = StackedDiffAnnotations()) {
-    self.files = files
-    self.annotations = annotations
+    (self.files, self.annotations) = (files, annotations)
   }
-
   static func placements(_ file: FileDiff, among anchors: Set<DiffLineAnchor>)
-    -> [Int: [DiffLineAnchor]]
-  {
+    -> [Int: [DiffLineAnchor]] {
     var placed: Set<DiffLineAnchor> = []
     var result: [Int: [DiffLineAnchor]] = [:]
     for (position, line) in file.hunks.flatMap(\.lines).enumerated() {
@@ -32,7 +27,6 @@ public struct StackedDiffView: WorkspaceScreen {
     }
     return result
   }
-
   /// Creates the native stacked diff viewer.
   public func makeView() -> NativeView { makeBoundView(StackedViewer(frame: .zero)) }
   /// Updates an existing stacked diff viewer in place.
@@ -42,7 +36,6 @@ public struct StackedDiffView: WorkspaceScreen {
     }
   }
 }
-
 private final class StackedViewer: WorkspaceSurface {
   private let jump = WorkspaceMenuButton()
   private let totals = WorkspaceLabel(style: .caption, lines: 1)
@@ -55,7 +48,6 @@ private final class StackedViewer: WorkspaceSurface {
   private var collapsed: Set<String> = []
   private var scroll: StackedDiffScroll?
   private var allCollapsed: Bool { !paths.isEmpty && paths.allSatisfy(collapsed.contains) }
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubviews([jump, totals, all, divider])
@@ -75,12 +67,10 @@ private final class StackedViewer: WorkspaceSurface {
       } ?? []
     }
   }
-
   func show(_ files: [FileDiff], annotations: StackedDiffAnnotations) {
     paths = files.map(\.path)
     collapsed.formIntersection(paths)
-    jump.show(
-      files.count == 1 ? "1 file" : "\(files.count) files", symbol: "doc.on.doc",
+    jump.show(files.count == 1 ? "1 file" : "\(files.count) files", symbol: "doc.on.doc",
       help: "Jump to a file")
     totals.attributedText = diffCountsText(
       added: files.reduce(0) { $0 + $1.added }, removed: files.reduce(0) { $0 + $1.removed })
@@ -100,7 +90,6 @@ private final class StackedViewer: WorkspaceSurface {
     display(view, when: true)
     list = view
   }
-
   override func placeContents() {
     let width = bounds.width
     let height: CGFloat = platformValue(
@@ -114,18 +103,14 @@ private final class StackedViewer: WorkspaceSurface {
     list?.place(x: 0, y: height + 1, width: width, height: bounds.height - height - 1)
   }
 }
-
 /// Scrollable multi-file diff list with collapsible headers, expansion, and review slots.
 public struct StackedDiffList: WorkspaceScreen {
   private let content: StackedDiffContent
   private let actions: StackedDiffActions
-
   /// Creates a stacked diff list screen.
   public init(content: StackedDiffContent, actions: StackedDiffActions = StackedDiffActions()) {
-    self.content = content
-    self.actions = actions
+    (self.content, self.actions) = (content, actions)
   }
-
   /// Creates the native stacked diff list.
   public func makeView() -> NativeView { makeBoundView(StackedDiffPane(frame: .zero)) }
   /// Updates an existing stacked diff list in place.
@@ -135,7 +120,6 @@ public struct StackedDiffList: WorkspaceScreen {
     }
   }
 }
-
 struct StackedDiffPage {
   let layout: StackedDiffLayout
   let content: StackedDiffContent
@@ -143,83 +127,64 @@ struct StackedDiffPage {
   let split: Bool
   let width: CGFloat
   let height: CGFloat
-
   func review(line: DiffLine, path: String, hunk: Int?) -> PatchLineReview? {
-    PatchLineReview(
-      anchor: DiffLineAnchor.of(line, path: path), hunk: hunk,
+    PatchLineReview(anchor: DiffLineAnchor.of(line, path: path), hunk: hunk,
       gutter: (DiffGutter.isCompact(width) ? DiffGutter.compactWidth : DiffGutter.width * 2) + 8,
       annotations: content.annotations)
   }
-
   func review(_ cell: SplitCell?, side: DiffLineAnchor.Side, path: String, hunk: Int?)
-    -> PatchLineReview?
-  {
+    -> PatchLineReview? {
     PatchLineReview(
       anchor: cell.map { DiffLineAnchor(path: path, side: side, line: $0.number) }, hunk: hunk,
       gutter: 52, annotations: content.annotations)
   }
 }
-
 private final class StackedDiffPane: WorkspaceSurface {
   private let projection = StackedDiffProjection()
   private let scroll = PlatformStackedDiffScroll()
   private var content: StackedDiffContent?
   private var actions = StackedDiffActions()
   private var renderedSize: CGSize?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(scroll)
     identify("workspace.stacked-diff")
   }
-
   func show(_ content: StackedDiffContent, actions: StackedDiffActions) {
-    (self.content, self.actions) = (content, actions)
+    (self.content, self.actions, renderedSize) = (content, actions, nil)
     _ = CodeTypography.shared.nativeFont(size: 12)
-    renderedSize = nil
   }
-
   override func placeContents() {
     guard let content, bounds.width > 0, renderedSize != bounds.size else { return }
     renderedSize = bounds.size
     scroll.place(in: bounds)
     let split = content.layout.resolved(width: bounds.width) == .split
-    let layout = projection.layout(content, split: split, expands: actions.expand != nil)
-    scroll.show(
-      StackedDiffPage(
-        layout: layout, content: content, actions: actions, split: split, width: bounds.width,
+    scroll.show(StackedDiffPage(
+        layout: projection.layout(content, split: split, expands: actions.expand != nil),
+        content: content, actions: actions, split: split, width: bounds.width,
         height: bounds.height), environment: context)
   }
 }
-
 struct PatchLineReview {
   let anchor: DiffLineAnchor
   let hunk: Int
   let gutter: CGFloat
   private let annotations: StackedDiffAnnotations
   private let select: @MainActor (DiffLineSelection) -> Void
-
   init?(anchor: DiffLineAnchor?, hunk: Int?, gutter: CGFloat, annotations: StackedDiffAnnotations) {
     guard let anchor, let hunk, let select = annotations.select else { return nil }
     (self.anchor, self.hunk, self.gutter, self.annotations, self.select) = (
-      anchor, hunk, gutter, annotations, select
-    )
+      anchor, hunk, gutter, annotations, select)
   }
-
   var label: String { "Comment on line \(anchor.line)" }
   var selected: Bool { annotations.selection?.contains(anchor) == true }
-
   func choose(extend: Bool = false) {
-    if extend, let current = annotations.selection {
-      select(current.extended(to: anchor, hunk: hunk))
-    } else {
-      select(
-        DiffLineSelection(
+    select(extend ? annotations.selection?.extended(to: anchor, hunk: hunk) ?? DiffLineSelection(
+            path: anchor.path, side: anchor.side, start: anchor.line, end: anchor.line, hunk: hunk)
+        : DiffLineSelection(
           path: anchor.path, side: anchor.side, start: anchor.line, end: anchor.line, hunk: hunk))
-    }
   }
 }
-
 final class StackedDiffProjection {
   private struct Inputs: Equatable {
     let files: [StackedDiffFile]
@@ -233,10 +198,8 @@ final class StackedDiffProjection {
     let split: Bool
     let expands: Bool
   }
-
   private var inputs: Inputs?
   private var latest: StackedDiffLayout?
-
   func layout(_ content: StackedDiffContent, split: Bool, expands: Bool) -> StackedDiffLayout {
     let next = Inputs(
       files: content.files, collapsed: content.collapsed, shownLargeFiles: content.shownLargeFiles,
@@ -250,7 +213,6 @@ final class StackedDiffProjection {
     return layout
   }
 }
-
 nonisolated enum StackedDiffRow: Sendable {
   case header(StackedDiffFile)
   case notice(path: String, text: String)
@@ -262,12 +224,10 @@ nonisolated enum StackedDiffRow: Sendable {
     path: String, hunk: Int?, left: SplitCell?, right: SplitCell?, highlight: SplitHighlight?)
   case annotation(StackedDiffAnnotation)
 }
-
 nonisolated enum StackedDiffAnnotation: Sendable {
   case file(String)
   case line(DiffLineAnchor)
   case footer
-
   @MainActor func view(in content: StackedDiffContent) -> WorkspaceReviewSlot? {
     switch self {
     case .file(let path): content.annotations.files[path]
@@ -276,28 +236,23 @@ nonisolated enum StackedDiffAnnotation: Sendable {
     }
   }
 }
-
 nonisolated struct SplitHighlight: Hashable, Sendable {
   let side: DiffLineAnchor.Side
   let range: Range<Int>
 }
-
 nonisolated struct StackedDiffEntry: Identifiable, Sendable {
   let id: String
   let row: StackedDiffRow
 }
-
 final class StackedDiffLayout {
   private var measuredWidth: (font: NativeFont, source: CGFloat)?
   private(set) var rows: [StackedDiffEntry] = []
   private(set) var lineIDs: [DiffLineAnchor: String] = [:]
   private(set) var paths: [String: (index: Int, path: String)] = [:]
-
   func unifiedWidth(viewport: CGFloat) -> CGFloat {
     Self.unifiedWidth(
       source: sourceWidth(font: CodeTypography.shared.nativeFont(size: 12)), viewport: viewport)
   }
-
   func sourceWidth(font: NativeFont) -> CGFloat {
     if measuredWidth?.font != font {
       let measure = PatchLineMeasure(font: font)
@@ -311,13 +266,10 @@ final class StackedDiffLayout {
     }
     return measuredWidth?.source ?? 0
   }
-
   static func unifiedWidth(source: CGFloat, viewport: CGFloat) -> CGFloat {
-    max(
-      viewport,
+    max(viewport,
       PatchLineFace.unifiedCodeOffset(compact: DiffGutter.isCompact(viewport)) + source + 20)
   }
-
   init(_ content: StackedDiffContent, split: Bool, expands: Bool) {
     for file in content.files {
       var builder = FileRows(file: file, content: content, split: split, expands: expands)
@@ -332,7 +284,6 @@ final class StackedDiffLayout {
       rows.append(StackedDiffEntry(id: "footer", row: .annotation(.footer)))
     }
   }
-
   func id(of target: StackedDiffScroll.Target) -> String? {
     switch target {
     case .file(let path): FileRows.headerID(path)
@@ -341,7 +292,6 @@ final class StackedDiffLayout {
     }
   }
 }
-
 private struct FileRows {
   let file: StackedDiffFile
   let content: StackedDiffContent
@@ -351,15 +301,12 @@ private struct FileRows {
   var lineIDs: [DiffLineAnchor: String] = [:]
   private var placed: Set<DiffLineAnchor> = []
   private var sequence = 0
-
   static func headerID(_ path: String) -> String { "h\u{1}\(path)" }
   private var path: String { file.path }
-
   private mutating func append(_ row: StackedDiffRow, kind: String) {
     sequence += 1
     rows.append(("\(kind)\u{1}\(path)\u{1}\(sequence)", row))
   }
-
   mutating func build() {
     rows.append((Self.headerID(path), .header(file)))
     guard !content.collapsed.contains(path) else { return }
@@ -375,36 +322,27 @@ private struct FileRows {
     } else if diff.hunks.isEmpty, file.renamedFrom != nil {
       append(.notice(path: path, text: "File renamed without changes."), kind: "n")
     } else if file.unifiedLineCount > StackedDiffContent.largeDiffLines,
-      !content.shownLargeFiles.contains(path)
-    {
+      !content.shownLargeFiles.contains(path) {
       append(.largeFile(path: path, lines: file.unifiedLineCount), kind: "g")
-    } else {
-      hunks(diff)
-    }
+    } else { hunks(diff) }
   }
-
   private mutating func hunks(_ diff: FileDiff) {
     let context = content.context[path]
     let gaps = expands ? DiffContext.gaps(diff, lineCount: context?.text?.lines.count) : []
     let byIndex = Dictionary(gaps.map { ($0.index, $0) }, uniquingKeysWith: { first, _ in first })
     let splitRows = split ? Self.splitRows(diff) : [:]
     for (index, hunk) in diff.hunks.enumerated() {
-      if let gap = byIndex[index] {
-        self.gap(gap, header: hunk.header, context: context)
-      } else {
+      if let gap = byIndex[index] { self.gap(gap, header: hunk.header, context: context) } else {
         append(.hunk(path: path, index: index, header: hunk.header), kind: "k")
       }
       if split {
         for (left, right) in splitRows[index] ?? [] {
           lineRow(left: left, right: right, hunk: index)
         }
-      } else {
-        for line in hunk.lines { lineRow(line, hunk: index) }
-      }
+      } else { for line in hunk.lines { lineRow(line, hunk: index) } }
     }
     if let trailing = byIndex[diff.hunks.count] { gap(trailing, header: nil, context: context) }
   }
-
   private mutating func gap(_ gap: DiffGap, header: String?, context: DiffContextState?) {
     let reveal = context?.reveals[gap.index] ?? DiffGapReveal()
     let shown = context?.text.map { DiffContext.revealed(gap, reveal, lines: $0.lines) }
@@ -415,25 +353,19 @@ private struct FileRows {
     }
     for line in shown?.bottom ?? [] { contextRow(line) }
   }
-
   private mutating func contextRow(_ line: DiffLine) {
     if split {
-      lineRow(
-        left: line.oldNumber.map { SplitCell(kind: .context, number: $0, text: line.text) },
+      lineRow(left: line.oldNumber.map { SplitCell(kind: .context, number: $0, text: line.text) },
         right: line.newNumber.map { SplitCell(kind: .context, number: $0, text: line.text) },
         hunk: nil)
-    } else {
-      lineRow(line, hunk: nil)
-    }
+    } else { lineRow(line, hunk: nil) }
   }
-
   private mutating func lineRow(_ line: DiffLine, hunk: Int?) {
     let side: DiffLineAnchor.Side = line.kind == .removed ? .old : .new
     let number = side == .old ? line.oldNumber : line.newNumber
     append(.line(path: path, hunk: hunk, line: line, highlight: highlight(side, number)), kind: "l")
     record(DiffLineAnchor.all(line, path: path))
   }
-
   private mutating func lineRow(left: SplitCell?, right: SplitCell?, hunk: Int?) {
     let mark: SplitHighlight? =
       if let range = left.flatMap({ $0.kind == .removed ? highlight(.old, $0.number) : nil }) {
@@ -451,7 +383,6 @@ private struct FileRows {
     }
     record(anchors)
   }
-
   private mutating func record(_ anchors: [DiffLineAnchor]) {
     guard let id = rows.last?.0 else { return }
     for anchor in anchors where lineIDs[anchor] == nil { lineIDs[anchor] = id }
@@ -460,14 +391,11 @@ private struct FileRows {
       append(.annotation(.line(anchor)), kind: "a")
     }
   }
-
   private func highlight(_ side: DiffLineAnchor.Side, _ number: UInt64?) -> Range<Int>? {
     guard let match = content.highlight, match.target.kind == .line, match.target.path == path,
-      match.target.side == side, match.target.line == number
-    else { return nil }
+      match.target.side == side, match.target.line == number else { return nil }
     return match.range
   }
-
   static func splitRows(_ diff: FileDiff) -> [Int: [(SplitCell?, SplitCell?)]] {
     var result: [Int: [(SplitCell?, SplitCell?)]] = [:]
     var current = 0
@@ -480,18 +408,14 @@ private struct FileRows {
     return result
   }
 }
-
 final class StackedDiffWidth {
   private weak var layout: StackedDiffLayout?
   private var font: NativeFont?
   private var task: Task<Void, Never>?
   private var sourceWidth: CGFloat = 0
-
   deinit { task?.cancel() }
-
   func prepare(_ model: StackedDiffPage, changed: @escaping @MainActor () -> Void) {
-    let next = model.split ? nil : model.layout
-    let nextFont = CodeTypography.shared.nativeFont(size: 12)
+    let (next, nextFont) = (model.split ? nil : model.layout, CodeTypography.shared.nativeFont(size: 12))
     guard layout !== next || font != nextFont else { return }
     task?.cancel()
     (layout, font, sourceWidth) = (next, nextFont, 0)
@@ -519,30 +443,24 @@ final class StackedDiffWidth {
       }
     }
   }
-
   func includeVisible(_ width: CGFloat) -> Bool {
     guard width > sourceWidth else { return false }
     sourceWidth = width
     return true
   }
-
   func width(viewport: CGFloat) -> CGFloat {
     StackedDiffLayout.unifiedWidth(source: sourceWidth, viewport: viewport)
   }
-
   private func markedWidth(in model: StackedDiffPage, font: NativeFont) -> CGFloat {
     guard let match = model.content.highlight, let side = match.target.side,
       let line = match.target.line,
       let row = model.layout.id(of: .line(path: match.target.path, side: side, line: line)),
       let index = model.layout.paths[row]?.index,
-      case .line(_, _, let value, let mark) = model.layout.rows[index].row
-    else { return 0 }
+      case .line(_, _, let value, let mark) = model.layout.rows[index].row else { return 0 }
     return PatchLineMeasure(font: font).width(of: value, highlight: mark)
   }
-
   nonisolated private static func measure(_ rows: [StackedDiffEntry], name: String, size: CGFloat)
-    -> CGFloat?
-  {
+    -> CGFloat? {
     guard let font = NativeFont(name: name, size: size) else { return nil }
     let measure = PatchLineMeasure(font: font)
     var widest: CGFloat = 0
@@ -553,7 +471,6 @@ final class StackedDiffWidth {
     return widest
   }
 }
-
 final class StackedFileHeader: WorkspaceSurface {
   private let chevron = WorkspaceSymbol()
   private let icon = WorkspaceSymbol()
@@ -564,7 +481,6 @@ final class StackedFileHeader: WorkspaceSurface {
   private let divider = NativeRule()
   private var accessory: NativeView?
   private var currentPath: String?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     path.lineBreakMode = .byTruncatingHead
@@ -573,42 +489,31 @@ final class StackedFileHeader: WorkspaceSurface {
     button.makeTransparent()
     addSubviews([chevron, icon, name, path, stats, divider, button])
   }
-
   func show(_ file: StackedDiffFile, model: StackedDiffPage, context: NativeViewContext) {
     use(context)
     let collapsed = model.content.collapsed.contains(file.path)
     chevron.show(symbol: collapsed ? "chevron.forward" : "chevron.down")
     icon.show(symbol: Self.symbol(file.kind), tintColor: Self.color(file.kind))
     setSurface(background: .surfaceFill)
-    name.value = WorkspacePaths.name(of: file.path)
-    path.value = Self.subtitle(file)
+    (name.value, path.value, stats.isHidden, button.isEnabled) = (
+      WorkspacePaths.name(of: file.path), Self.subtitle(file),
+      file.added == nil && file.removed == nil, context.isEnabled)
     stats.attributedText = diffCountsText(added: file.added, removed: file.removed)
-    stats.isHidden = file.added == nil && file.removed == nil
     button.rename("\(file.path), \(collapsed ? "collapsed" : "expanded")")
-    button.isEnabled = context.isEnabled
     button.setToolTip(file.renamedFrom.map { "\($0) \u{2192} \(file.path)" } ?? file.path)
     let toggle = model.actions.toggle
     button.invoke = { toggle?(file.path) }
     let next = model.content.annotations.headers[file.path]?(
       file.path == currentPath ? accessory : nil)
     currentPath = file.path
-    if next !== accessory {
-      accessory?.removeFromSuperview()
-      accessory = next
-      if let next { addSubview(next) }
-    }
+    installChild(&accessory, next)
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? bounds.width
     let height = accessory?.contentSizeThatFits(width: width * 0.5).height ?? 0
-    return CGSize(
-      width: width,
-      height: max(
-        platformValue(mac: 28, touch: 44), height + 4, name.intrinsicContentSize.height + 12)
-    )
+    return CGSize(width: width, height: max(
+        platformValue(mac: 28, touch: 44), height + 4, name.intrinsicContentSize.height + 12))
   }
-
   override func placeContents() {
     let (width, height) = (bounds.width, bounds.height)
     let span = accessory?.contentSizeThatFits(width: width * 0.5).width ?? 0
@@ -627,16 +532,11 @@ final class StackedFileHeader: WorkspaceSurface {
     divider.place(x: 0, y: height - 1, width: width, height: 1)
     position(button, leading: 0, top: 0, width: end, height: height)
   }
-
   private static func subtitle(_ file: StackedDiffFile) -> String {
     if let previous = file.renamedFrom { return "\(previous) \u{2192} \(file.path)" }
-    switch file.kind {
-    case .added: return "new file"
-    case .deleted: return "deleted"
-    case .renamed, .modified: return WorkspacePaths.directory(of: file.path)
-    }
+    return file.kind == .added
+      ? "new file" : file.kind == .deleted ? "deleted" : WorkspacePaths.directory(of: file.path)
   }
-
   static func symbol(_ kind: ChangedFileKind) -> String {
     switch kind {
     case .added: "doc.badge.plus"
@@ -645,7 +545,6 @@ final class StackedFileHeader: WorkspaceSurface {
     case .renamed: "arrow.right.doc.on.clipboard"
     }
   }
-
   static func color(_ kind: ChangedFileKind) -> NativeColor {
     switch kind {
     case .added: .systemGreen
@@ -655,13 +554,11 @@ final class StackedFileHeader: WorkspaceSurface {
     }
   }
 }
-
 final class StackedReviewRow: WorkspaceSurface {
   private var item: NativeView?
   private var action: WorkspaceButton?
   private var identity: String?
   private var margins = ContentInsets.zero
-
   func show(_ entry: StackedDiffEntry, model: StackedDiffPage, context: NativeViewContext) {
     use(context)
     let previous = entry.id == identity ? item : nil
@@ -675,69 +572,53 @@ final class StackedReviewRow: WorkspaceSurface {
       (child, margins) = (header, .zero)
     case .annotation(let location):
       (child, margins) = (
-        location.view(in: model.content)?(previous), ContentInsets(horizontal: 12, vertical: 4)
-      )
+        location.view(in: model.content)?(previous), ContentInsets(horizontal: 12, vertical: 4))
     case .notice(_, let text):
       (child, margins) = (label(text, reusing: previous), ContentInsets(10))
     case .largeFile(let path, let lines):
-      child = label("Large diff \u{2014} \(lines.formatted()) lines", reusing: previous)
+      (child, margins) = (
+        label("Large diff \u{2014} \(lines.formatted()) lines", reusing: previous), ContentInsets(10)
+      )
       if let show = model.actions.showLargeFile { expand = { show(path) } }
-      margins = ContentInsets(10)
     default: return
     }
-    if child !== item {
-      item?.removeFromSuperview()
-      item = child
-      if let child { addSubview(child) }
-    }
+    installChild(&item, child)
     if let expand {
       let button = action ?? WorkspaceButton("Show diff")
-      button.invoke = expand
-      button.isEnabled = context.isEnabled
+      (button.invoke, button.isEnabled) = (expand, context.isEnabled)
       display(button, when: true)
       action = button
-    } else {
-      action?.removeFromSuperview()
-      action = nil
-    }
+    } else { installChild(&action, nil) }
     requestLayout()
   }
-
   private func label(_ text: String, reusing previous: NativeView?) -> WorkspaceLabel {
     let label = previous as? WorkspaceLabel ?? WorkspaceLabel(style: .caption, secondary: true)
     label.setSelectable()
     label.value = text
     return label
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? bounds.width
     let fitting = measure(width)
     return CGSize(
-      width: width, height: ceil(max(fitting.item.height, fitting.button.height) + margins.vertical)
-    )
+      width: width, height: ceil(max(fitting.item.height, fitting.button.height) + margins.vertical))
   }
-
   private func measure(_ width: CGFloat) -> (item: CGSize, button: CGSize) {
     let inner = max(1, width - margins.horizontal)
     let button = action?.contentSizeThatFits(width: inner / 2) ?? .zero
     let available = max(1, inner - (action == nil ? 0 : 12 + button.width))
     return (
       CGSize(width: available, height: item?.contentSizeThatFits(width: available).height ?? 0),
-      button
-    )
+      button)
   }
-
   override func placeContents() {
     let sizes = measure(bounds.width)
     if let item {
-      position(
-        item, leading: margins.leading, top: margins.top, width: sizes.item.width,
+      position(item, leading: margins.leading, top: margins.top, width: sizes.item.width,
         height: max(0, bounds.height - margins.vertical))
     }
     if let action {
-      position(
-        action, leading: bounds.width - margins.trailing - sizes.button.width,
+      position(action, leading: bounds.width - margins.trailing - sizes.button.width,
         top: floor((bounds.height - sizes.button.height) / 2), width: sizes.button.width,
         height: sizes.button.height)
     }

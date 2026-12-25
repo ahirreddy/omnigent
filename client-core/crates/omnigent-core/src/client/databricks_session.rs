@@ -45,7 +45,6 @@ fn exchange_origin(context: &WebContext, tokens: &DatabricksTokens) -> Url {
 }
 
 /// Creates the workspace session for `context` with `tokens`.
-///
 /// # Errors
 /// [`DatabricksError::InvalidSessionResponse`] for unusable tokens or a login page context; [`DatabricksError::WorkspaceRequired`] for an account grant without `o=`; [`DatabricksError::Cancelled`] and [`DatabricksError::NetworkUnavailable`] from the transport; [`DatabricksError::UnsafeCookie`], [`DatabricksError::UnsafeRedirect`], [`DatabricksError::WorkspaceChanged`], [`DatabricksError::Rejected`], [`DatabricksError::UnexpectedLanding`] and [`DatabricksError::MissingCookie`].
 pub async fn create_workspace_session<T: HttpTransport>(
@@ -256,7 +255,6 @@ fn land(
 }
 
 /// The cookies `response` (to a request for `url`) sets, validated.
-///
 /// # Errors
 /// [`DatabricksError::InvalidSessionResponse`] for a non-https `url`; [`DatabricksError::UnsafeCookie`] for any cookie that breaks the rules.
 pub fn response_cookies(

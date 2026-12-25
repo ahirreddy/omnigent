@@ -290,19 +290,16 @@ eq_structs! {
 }
 
 wire_structs! {
-    /// `session.usage`.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct SessionUsageEvent {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct SessionUsageEvent => "`session.usage`." {
         opt conversation_id: String => "The session.",
         opt context_tokens: u64 => "Tokens in context.",
         opt context_window: u64 => "Context window.",
         opt total_cost_usd: f64 => "Cumulative cost in USD.",
         opt usage_by_model: BTreeMap<String, ModelUsage> => "Per-model usage; replaces the known map.",
         opt cost_hidden: bool => "The operator hides costs (`OMNIGENT_HIDE_COST`).",
+
     }
-    /// Token usage of a response (`Usage`).
-    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-    pub struct Usage {
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)] pub struct Usage => "Token usage of a response (`Usage`)." {
         opt input_tokens: u64 => "Input tokens.",
         opt output_tokens: u64 => "Output tokens.",
         opt total_tokens: u64 => "Total tokens.",
@@ -311,10 +308,9 @@ wire_structs! {
         opt cache_creation_input_tokens: u64 => "Cache-creation input tokens.",
         opt model: String => "The model.",
         opt cost_usd: f64 => "Cost in USD.",
+
     }
-    /// A response (`ResponseObject`, or `FailedResponseObject` for failures before allocation).
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct ResponseObject {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct ResponseObject => "A response (`ResponseObject`, or `FailedResponseObject` for failures before allocation)." {
         opt id: String => "Response id; absent only on early failures.",
         opt status: ResponseStatus => "Status.",
         opt model: String => "Model.",
@@ -325,36 +321,32 @@ wire_structs! {
         opt previous_response_id: String => "The previous response in the conversation.",
         opt error: ErrorDetail => "Failure details.",
         opt incomplete_details: IncompleteDetails => "Why it stopped early.",
+
     }
-    /// `response.created`, `queued`, `in_progress`, `completed`, `cancelled` and `incomplete`.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct ResponseLifecycleEvent {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct ResponseLifecycleEvent => "`response.created`, `queued`, `in_progress`, `completed`, `cancelled` and `incomplete`." {
         opt response: ResponseObject => "The response.",
         opt response_id: String => "A flat response id.",
+
     }
-    /// `response.failed`.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct ResponseFailedEvent {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct ResponseFailedEvent => "`response.failed`." {
         opt source: ErrorSource => "Where it failed.",
         opt response: ResponseObject => "The response.",
         opt response_id: String => "A flat response id.",
+
     }
-    /// `response.retry`.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct RetryEvent {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct RetryEvent => "`response.retry`." {
         req source: ErrorSource => "`llm` or `tool`.",
         opt tool_name: String => "The retried tool.",
         req attempt: u64 => "This attempt (1-based).",
         req max_attempts: u64 => "Attempt limit.",
         req delay_seconds: f64 => "Delay before the retry.",
         req error: StreamErrorDetail => "The error being retried.",
+
     }
 }
 
 pub_structs! {
-    /// A native plan item.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-    pub struct Todo {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)] pub struct Todo => "A native plan item." {
         pub key: String => "The task's own id, else `task-<n>` by its place in the list.",
         pub content: String => "The task text.",
         pub status: TodoStatus => "The task status.",

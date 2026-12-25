@@ -5,43 +5,58 @@ import QuartzCore
   public import AppKit
   /// Platform base class for interactive controls.
   public typealias NativeControl = NSControl
-  /// Platform base class for single- or multi-line labels.
+  /// Platform base class for labels.
   public typealias NativeLabelBase = NSTextField
-  /// Platform base class for standard push/toggle buttons.
+  /// Platform base class for buttons.
   public typealias NativeButtonBase = NSButton
   /// Platform base class for segmented controls.
   public typealias NativeSegmentsBase = NSSegmentedControl
-  /// Platform base class for SF Symbol image views.
+  /// Platform base class for icon views.
   public typealias NativeIconBase = NSImageView
-  /// Platform base class for binary switch controls.
+  /// Platform base class for binary switches.
   public typealias NativeToggleBase = NSSwitch
-  /// Platform base class for single-choice pop-up pickers.
+  /// Platform base class for single-choice pickers.
   public typealias NativeChoicePickerBase = NSPopUpButton
-  /// Platform base class for numeric step controls.
+  /// Platform base class for numeric steppers.
   public typealias NativeStepperBase = NSStepper
 #else
   public import UIKit
   /// Platform base class for interactive controls.
   public typealias NativeControl = UIControl
-  /// Platform base class for single- or multi-line labels.
+  /// Platform base class for labels.
   public typealias NativeLabelBase = UILabel
-  /// Platform base class for standard push/toggle buttons.
+  /// Platform base class for buttons.
   public typealias NativeButtonBase = UIButton
   /// Platform base class for segmented controls.
   public typealias NativeSegmentsBase = UISegmentedControl
-  /// Platform base class for SF Symbol image views.
+  /// Platform base class for icon views.
   public typealias NativeIconBase = UIImageView
-  /// Platform base class for binary switch controls.
+  /// Platform base class for binary switches.
   public typealias NativeToggleBase = UISwitch
-  /// Platform base class for single-choice pop-up pickers.
+  /// Platform base class for single-choice pickers.
   public typealias NativeChoicePickerBase = UIButton
-  /// Platform base class for numeric step controls.
+  /// Platform base class for numeric steppers.
   public typealias NativeStepperBase = UIStepper
 #endif
 
-// MARK: - NativeLabel
+extension NativeControl {
+  /// Binds `action` to `self` on the platform's primary activation event.
+  public func bindSelfAction(_ action: Selector, press: Bool = false) {
+    #if os(macOS)
+      (target, self.action) = (self, action)
+    #else
+      addTarget(self, action: action, for: press ? .primaryActionTriggered : .valueChanged)
+    #endif
+  }
+}
 
-/// Theme-free platform text label using system semantic colors and fonts.
+extension NativeView {
+  fileprivate func identifyOptional(_ id: String?, label: String?) {
+    if let label { identify(id, label: label) } else { identify(id) }
+  }
+}
+
+/// Cross-platform system text label.
 @MainActor
 public final class NativeLabel: NativeLabelBase {
   /// Creates a non-editable label with optional font, secondary tint, and line limit.
@@ -51,38 +66,30 @@ public final class NativeLabel: NativeLabelBase {
     super.init(frame: .zero)
     if let font { self.font = font }
     #if os(macOS)
-      isEditable = false
-      isBezeled = false
-      isBordered = false
-      drawsBackground = false
+      (isEditable, isBezeled, isBordered, drawsBackground) = (false, false, false, false)
       maximumNumberOfLines = lines
       cell?.wraps = lines != 1
-      textColor = secondary ? .secondaryLabelColor : .labelColor
     #else
       adjustsFontForContentSizeCategory = true
       numberOfLines = lines
-      textColor = secondary ? .secondaryLabel : .label
     #endif
+    textColor = secondary ? .secondaryLabel : .primaryLabel
     lineBreakMode = lines == 1 ? .byTruncatingTail : .byWordWrapping
     value = text
   }
-
   /// Creates a label displaying styled inline text.
   public convenience init(attributed: AttributedString, selectable: Bool = true) {
     self.init()
     let styled = NSAttributedString(attributed)
     #if os(macOS)
-      attributedStringValue = styled
-      isSelectable = selectable
+      (attributedStringValue, isSelectable) = (styled, selectable)
     #else
       attributedText = styled
     #endif
   }
-
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
-  /// Current plain text value; ignores redundant identical assignments.
+  /// Current plain text value, ignoring redundant assignments.
   public var value: String {
     get {
       #if os(macOS)
@@ -99,25 +106,11 @@ public final class NativeLabel: NativeLabelBase {
       #endif
     }
   }
-
   /// Switches between primary and secondary system label colors.
   public var isSecondary: Bool {
-    get {
-      #if os(macOS)
-        textColor == .secondaryLabelColor
-      #else
-        textColor == .secondaryLabel
-      #endif
-    }
-    set {
-      #if os(macOS)
-        textColor = newValue ? .secondaryLabelColor : .labelColor
-      #else
-        textColor = newValue ? .secondaryLabel : .label
-      #endif
-    }
+    get { textColor == .secondaryLabel }
+    set { textColor = newValue ? .secondaryLabel : .primaryLabel }
   }
-
   /// Marks this label as an accessibility heading.
   public var isHeading: Bool {
     get {
@@ -141,7 +134,6 @@ public final class NativeLabel: NativeLabelBase {
       #endif
     }
   }
-
   /// Single-line width including AppKit cell horizontal insets.
   public var lineWidth: CGFloat {
     #if os(macOS)
@@ -150,13 +142,11 @@ public final class NativeLabel: NativeLabelBase {
       ceil(intrinsicContentSize.width)
     #endif
   }
-
   /// Wrapped text height for `width` points.
   public func height(for width: CGFloat) -> CGFloat {
     width > 0 ? contentSizeThatFits(width: width).height : 0
   }
-
-  /// Sets paragraph text alignment across platforms.
+  /// Sets paragraph text alignment.
   public func align(_ textAlignment: NSTextAlignment) {
     #if os(macOS)
       alignment = textAlignment
@@ -164,14 +154,12 @@ public final class NativeLabel: NativeLabelBase {
       self.textAlignment = textAlignment
     #endif
   }
-
   #if os(macOS)
     /// Styled attributed text displayed by the label.
     public var attributedText: NSAttributedString? {
       get { attributedStringValue }
       set { attributedStringValue = newValue ?? NSAttributedString() }
     }
-
     public override var maximumNumberOfLines: Int {
       didSet {
         cell?.wraps = maximumNumberOfLines != 1
@@ -179,7 +167,7 @@ public final class NativeLabel: NativeLabelBase {
       }
     }
   #else
-    /// Maximum number of wrapped lines (`0` allows unlimited lines).
+    /// Maximum wrapped lines (`0` for unlimited).
     public var maximumNumberOfLines: Int {
       get { numberOfLines }
       set {
@@ -190,9 +178,7 @@ public final class NativeLabel: NativeLabelBase {
   #endif
 }
 
-// MARK: - NativeSelectableText
-
-/// Multi-line read-only text control that allows user text selection and copying.
+/// Multi-line read-only text control allowing selection and copying.
 @MainActor
 public final class NativeSelectableText: NativeLayoutView {
   #if os(macOS)
@@ -202,8 +188,7 @@ public final class NativeSelectableText: NativeLayoutView {
     /// Underlying selectable UIKit text view.
     public let textView: UITextView
   #endif
-
-  /// Creates a selectable text view with the given content and styling.
+  /// Creates a selectable text view with the given text, font, and secondary tint.
   public init(
     _ text: String = "", font: NativeFont = .preferredFont(forTextStyle: .body),
     secondary: Bool = false
@@ -211,31 +196,22 @@ public final class NativeSelectableText: NativeLayoutView {
     #if os(macOS)
       let control = NSTextField(wrappingLabelWithString: text)
       control.isSelectable = true
-      control.font = font
-      control.textColor = secondary ? .secondaryLabelColor : .labelColor
       textField = control
     #else
       let control = UITextView()
-      control.isScrollEnabled = false
-      control.isEditable = false
-      control.isSelectable = true
+      (control.isScrollEnabled, control.isEditable, control.isSelectable) = (false, false, true)
       control.backgroundColor = .clear
       control.textContainerInset = .zero
       control.textContainer.lineFragmentPadding = 0
       control.adjustsFontForContentSizeCategory = true
-      control.font = font
-      control.textColor = secondary ? .secondaryLabel : .label
       control.text = text
       textView = control
     #endif
+    control.font = font
+    control.textColor = secondary ? .secondaryLabel : .primaryLabel
     super.init(frame: .zero)
-    #if os(macOS)
-      addSubview(textField)
-    #else
-      addSubview(textView)
-    #endif
+    addSubview(control)
   }
-
   /// Plain text content.
   public var text: String {
     get {
@@ -246,17 +222,15 @@ public final class NativeSelectableText: NativeLayoutView {
       #endif
     }
     set {
+      guard text != newValue else { return }
       #if os(macOS)
-        guard textField.stringValue != newValue else { return }
         textField.stringValue = newValue
       #else
-        guard textView.text != newValue else { return }
         textView.text = newValue
       #endif
       invalidateMeasurement()
     }
   }
-
   /// Font applied to the displayed text.
   public var font: NativeFont {
     get {
@@ -275,14 +249,13 @@ public final class NativeSelectableText: NativeLayoutView {
       invalidateMeasurement()
     }
   }
-
-  /// Semantic foreground color.
+  /// Foreground text color.
   public var textColor: NativeColor {
     get {
       #if os(macOS)
-        textField.textColor ?? .labelColor
+        textField.textColor ?? .primaryLabel
       #else
-        textView.textColor ?? .label
+        textView.textColor ?? .primaryLabel
       #endif
     }
     set {
@@ -293,8 +266,7 @@ public final class NativeSelectableText: NativeLayoutView {
       #endif
     }
   }
-
-  /// Text alignment for the selectable block.
+  /// Paragraph alignment.
   public var alignment: NSTextAlignment {
     get {
       #if os(macOS)
@@ -311,37 +283,33 @@ public final class NativeSelectableText: NativeLayoutView {
       #endif
     }
   }
-
-  /// Updates accessibility identity and spoken label on the inner text control.
+  /// Updates accessibility identifier and spoken label on the inner control.
   public func setAccessibility(_ id: String?, label: String? = nil) {
     #if os(macOS)
       textField.identify(id)
       textField.cell?.setAccessibilityIdentifier(id)
       textField.setAccessibilityLabel(label)
     #else
-      textView.accessibilityIdentifier = id
-      textView.accessibilityLabel = label
+      (textView.accessibilityIdentifier, textView.accessibilityLabel) = (id, label)
     #endif
   }
-
   /// Measured height for `width` points.
   public func height(for width: CGFloat) -> CGFloat {
     width > 0 ? preferredSize(in: .init(width: width)).height : 0
   }
-
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let proposed = limit.width ?? .greatestFiniteMagnitude
     #if os(macOS)
-      return textField.contentSizeThatFits(width: limit.width, height: limit.height)
+      textField.contentSizeThatFits(width: limit.width, height: limit.height)
     #else
       let measured = textView.sizeThatFits(
-        CGSize(width: max(1, proposed), height: .greatestFiniteMagnitude))
+        CGSize(
+          width: max(1, limit.width ?? .greatestFiniteMagnitude),
+          height: .greatestFiniteMagnitude))
       return CGSize(
         width: min(ceil(measured.width), limit.width ?? ceil(measured.width)),
         height: min(ceil(measured.height), limit.height ?? ceil(measured.height)))
     #endif
   }
-
   public override func arrange(in rect: CGRect) {
     #if os(macOS)
       textField.place(in: rect)
@@ -351,64 +319,47 @@ public final class NativeSelectableText: NativeLayoutView {
   }
 }
 
-// MARK: - NativeButton
-
-/// Semantic button presentation roles using standard system styling.
+/// Semantic button styling roles.
 public nonisolated enum NativeButtonRole: Equatable, Sendable {
-  case standard
-  case primary
-  case cancel
-  case link
-  case destructive
+  case standard, primary, cancel, link, destructive
 }
 
-/// Cross-platform native button with role styling, optional SF Symbol, busy spinner.
+/// Cross-platform native button with role styling, optional SF Symbol, and busy spinner.
 @MainActor
 public final class NativeButton: NativeButtonBase {
-  /// Handler invoked when the user activates the button.
+  /// Invoked when the button is activated.
   public var onPress: (@MainActor () -> Void)?
   /// Visual and keyboard role.
-  public var buttonRole: NativeButtonRole {
-    didSet { if buttonRole != oldValue { applyRole() } }
-  }
-  /// Shows an inline spinning indicator while an action is in flight.
-  public var isBusy = false {
-    didSet { if isBusy != oldValue { applyBusy() } }
-  }
+  public var buttonRole: NativeButtonRole { didSet { if buttonRole != oldValue { applyRole() } } }
+  /// Displays an inline activity indicator while busy.
+  public var isBusy = false { didSet { if isBusy != oldValue { applyBusy() } } }
   private var iconOnly: Bool
   private var symbolName: String?
   private var labelText: String
   #if os(macOS)
     private var spinner: NSProgressIndicator?
   #endif
-
-  /// Creates a native button configured with system styling for `role`.
+  /// Creates a native button configured for `role`.
   public init(
     _ label: String, symbol: String? = nil, role: NativeButtonRole = .standard, id: String? = nil,
     iconOnly: Bool = false, pressed: (@MainActor () -> Void)? = nil
   ) {
-    self.buttonRole = role
-    self.iconOnly = iconOnly
-    self.symbolName = symbol
-    self.labelText = label
-    self.onPress = pressed
+    (self.buttonRole, self.iconOnly, self.symbolName, self.labelText, self.onPress) = (
+      role, iconOnly, symbol, label, pressed
+    )
     super.init(frame: .zero)
+    bindSelfAction(#selector(triggerPress), press: true)
     #if os(macOS)
-      target = self
-      action = #selector(triggerPress)
       keyEquivalentModifierMask = []
     #else
       isPointerInteractionEnabled = true
-      addTarget(self, action: #selector(triggerPress), for: .primaryActionTriggered)
     #endif
     applyRole()
     identify(id, label: label)
   }
-
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
-  /// Updates the displayed title and accessibility label.
+  /// Updates title and accessibility label.
   public func setTitle(_ label: String) {
     labelText = label
     #if os(macOS)
@@ -421,32 +372,26 @@ public final class NativeButton: NativeButtonBase {
       accessibilityLabel = label
     #endif
   }
-
-  /// Updates the SF Symbol image shown on the button.
+  /// Updates the displayed SF Symbol image.
   public func setSymbol(_ symbol: String?) {
     symbolName = symbol
     #if os(macOS)
-      if !isBusy {
-        image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-      }
+      if !isBusy { image = NativeImage.plainSymbol(symbol) }
       let isImageOnly = iconOnly || labelText.isEmpty
       imagePosition =
         (image == nil && !isBusy) ? .noImage : (isImageOnly ? .imageOnly : .imageLeading)
     #else
-      configuration?.image = symbol.flatMap { UIImage(systemName: $0) }
+      configuration?.image = NativeImage.plainSymbol(symbol)
     #endif
   }
-
-  /// Sets tooltip / accessibility help text.
+  /// Sets tooltip and accessibility help text.
   public func setHelp(_ help: String?) {
     #if os(macOS)
       toolTip = help ?? labelText
     #else
-      toolTip = help
-      accessibilityHint = help
+      (toolTip, accessibilityHint) = (help, help)
     #endif
   }
-
   /// Applies a selected/toggled visual state.
   public func setSelected(_ selected: Bool) {
     #if os(macOS)
@@ -458,33 +403,33 @@ public final class NativeButton: NativeButtonBase {
       accessibilityValue = selected ? String(localized: "On") : String(localized: "Off")
     #endif
   }
-
-  /// Removes the default key equivalent on macOS while keeping primary accent styling.
+  /// Removes default macOS key equivalents while retaining primary accent styling.
   public func disableKeyEquivalent() {
     #if os(macOS)
       keyEquivalent = ""
       if buttonRole == .primary { bezelColor = .controlAccentColor }
     #endif
   }
-
-  /// Applies compact toolbar sizing on macOS (no-op on iOS).
+  /// Applies compact toolbar sizing on macOS.
   public func applyCompactChrome() {
     #if os(macOS)
       controlSize = .small
       imageScaling = .scaleProportionallyDown
     #endif
   }
-
-  /// Fires ``onPress`` programmatically if the button is enabled and visible.
+  /// Fires ``onPress`` programmatically when enabled and visible.
   public func performPress() {
     guard isEnabled && !isHidden else { return }
     onPress?()
   }
-
   @objc private func triggerPress() { performPress() }
-
-  private func applyRole() {
-    #if os(macOS)
+  private func activateIfPossible() -> Bool {
+    guard isEnabled, !isHidden, onPress != nil else { return false }
+    performPress()
+    return true
+  }
+  #if os(macOS)
+    private func applyRole() {
       isBordered = !iconOnly && buttonRole != .link
       bezelStyle = isBordered ? .rounded : .inline
       title = iconOnly ? "" : labelText
@@ -496,25 +441,55 @@ public final class NativeButton: NativeButtonBase {
       toolTip = toolTip ?? labelText
       setSymbol(symbolName)
       applyBusy()
-    #else
-      var style: UIButton.Configuration
+    }
+    private func applyBusy() {
+      if !isBusy {
+        spinner?.stopAnimation(nil)
+        spinner?.removeFromSuperview()
+        spinner = nil
+        image = NativeImage.plainSymbol(symbolName)
+        imagePosition =
+          image == nil ? .noImage : (iconOnly || labelText.isEmpty ? .imageOnly : .imageLeading)
+        return
+      }
+      let indicator =
+        spinner
+        ?? {
+          let view = NSProgressIndicator()
+          (view.controlSize, view.style) = (.small, .spinning)
+          view.setAccessibilityElement(false)
+          addSubview(view)
+          spinner = view
+          return view
+        }()
+      image = NSImage(size: CGSize(width: 16, height: 16))
+      imagePosition = iconOnly || labelText.isEmpty ? .imageOnly : .imageLeading
+      indicator.startAnimation(nil)
+      needsLayout = true
+    }
+    public override func layout() {
+      super.layout()
+      guard let spinner, let box = cell?.imageRect(forBounds: bounds) else { return }
+      spinner.frame = CGRect(x: box.midX - 8, y: box.midY - 8, width: 16, height: 16)
+    }
+    public override func highlight(_ flag: Bool) {
+      super.highlight(flag)
+      if !isBordered { alphaValue = flag ? 0.65 : 1.0 }
+    }
+    public override func accessibilityPerformPress() -> Bool { activateIfPossible() }
+  #else
+    private func applyRole() {
+      var style: UIButton.Configuration = .plain()
       switch buttonRole {
-      case .primary:
-        style = .filled()
-        role = .primary
-      case .cancel:
-        style = .gray()
-        role = .cancel
+      case .primary: (style, role) = (.filled(), .primary)
+      case .cancel: (style, role) = (.gray(), .cancel)
       case .destructive:
-        style = .plain()
         style.baseForegroundColor = .systemRed
         role = .destructive
-      case .link, .standard:
-        style = .plain()
-        role = .normal
+      case .link, .standard: role = .normal
       }
       style.title = iconOnly ? nil : labelText
-      style.image = symbolName.flatMap { UIImage(systemName: $0) }
+      style.image = NativeImage.plainSymbol(symbolName)
       style.imagePadding = 4
       style.titleLineBreakMode = .byTruncatingTail
       style.showsActivityIndicator = isBusy
@@ -522,99 +497,37 @@ public final class NativeButton: NativeButtonBase {
         style.contentInsets = .init(top: 2, leading: 4, bottom: 2, trailing: 4)
       }
       configuration = style
-    #endif
-  }
-
-  private func applyBusy() {
-    #if os(macOS)
-      if !isBusy {
-        spinner?.stopAnimation(nil)
-        spinner?.removeFromSuperview()
-        spinner = nil
-        image = symbolName.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-        imagePosition =
-          image == nil ? .noImage : (iconOnly || labelText.isEmpty ? .imageOnly : .imageLeading)
-        return
-      }
-      let indicator = spinner ?? NSProgressIndicator()
-      if spinner == nil {
-        indicator.controlSize = .small
-        indicator.style = .spinning
-        indicator.setAccessibilityElement(false)
-        addSubview(indicator)
-        spinner = indicator
-      }
-      image = NSImage(size: CGSize(width: 16, height: 16))
-      imagePosition = iconOnly || labelText.isEmpty ? .imageOnly : .imageLeading
-      indicator.startAnimation(nil)
-      needsLayout = true
-    #else
-      configuration?.showsActivityIndicator = isBusy
-    #endif
-  }
-
-  #if os(macOS)
-    public override func layout() {
-      super.layout()
-      guard let spinner, let box = cell?.imageRect(forBounds: bounds) else { return }
-      spinner.frame = CGRect(x: box.midX - 8, y: box.midY - 8, width: 16, height: 16)
     }
-
-    public override func highlight(_ flag: Bool) {
-      super.highlight(flag)
-      if !isBordered {
-        alphaValue = flag ? 0.65 : 1.0
-      }
-    }
-
-    public override func accessibilityPerformPress() -> Bool {
-      guard isEnabled, !isHidden, onPress != nil else { return false }
-      performPress()
-      return true
-    }
-  #else
+    private func applyBusy() { configuration?.showsActivityIndicator = isBusy }
     public override var isHighlighted: Bool {
       didSet {
-        guard isHighlighted != oldValue else { return }
-        if buttonRole != .primary && buttonRole != .cancel {
-          alpha = isHighlighted ? 0.65 : 1.0
+        guard isHighlighted != oldValue, buttonRole != .primary, buttonRole != .cancel else {
+          return
         }
+        alpha = isHighlighted ? 0.65 : 1.0
       }
     }
-
-    public override func accessibilityActivate() -> Bool {
-      guard isEnabled, !isHidden, onPress != nil else { return false }
-      performPress()
-      return true
-    }
+    public override func accessibilityActivate() -> Bool { activateIfPossible() }
   #endif
 }
-
-// MARK: - NativeSegments
 
 /// Cross-platform segmented control for mutually exclusive choices.
 @MainActor
 public final class NativeSegments: NativeSegmentsBase {
   private var titles: [String] = []
-  /// Invoked with the newly chosen segment index.
+  /// Invoked with the selected segment index.
   public var onSelect: ((Int) -> Void)?
-
   /// Creates a segmented control with spoken accessibility label and optional identifier.
   public init(label: String, id: String? = nil) {
     super.init(frame: .zero)
     identify(id, label: label)
     #if os(macOS)
       trackingMode = .selectOne
-      target = self
-      action = #selector(segmentActivated)
-    #else
-      addTarget(self, action: #selector(segmentActivated), for: .valueChanged)
     #endif
+    bindSelfAction(#selector(segmentActivated))
   }
-
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   /// Currently selected segment index, or `-1` when none is selected.
   public var selectedIndex: Int {
     #if os(macOS)
@@ -623,8 +536,7 @@ public final class NativeSegments: NativeSegmentsBase {
       selectedSegmentIndex
     #endif
   }
-
-  /// Replaces segment titles only when changed and updates the selected index.
+  /// Updates segment titles when changed and selects `selected`.
   public func show(_ names: [String], selected: Int) {
     if titles != names {
       titles = names
@@ -648,21 +560,16 @@ public final class NativeSegments: NativeSegmentsBase {
       if selectedSegmentIndex != selected { selectedSegmentIndex = selected }
     #endif
   }
-
   @objc private func segmentActivated() {
-    let index = selectedIndex
-    if titles.indices.contains(index) { onSelect?(index) }
+    if titles.indices.contains(selectedIndex) { onSelect?(selectedIndex) }
   }
 }
 
-// MARK: - NativeToggle
-
-/// Cross-platform binary switch backed by `NSSwitch` on macOS and `UISwitch` on iOS.
+/// Cross-platform binary switch backed by `NSSwitch` or `UISwitch`.
 @MainActor
 public final class NativeToggle: NativeToggleBase {
   /// Invoked when the user toggles the switch.
   public var onChange: ((Bool) -> Void)?
-
   /// Creates a native switch control.
   public init(
     isOn: Bool = false, label: String? = nil, id: String? = nil,
@@ -671,20 +578,13 @@ public final class NativeToggle: NativeToggleBase {
     self.onChange = onChange
     super.init(frame: .zero)
     self.isOn = isOn
-    if let label { identify(id, label: label) } else { identify(id) }
-    #if os(macOS)
-      target = self
-      action = #selector(toggleChanged)
-    #else
-      addTarget(self, action: #selector(toggleChanged), for: .valueChanged)
-    #endif
+    identifyOptional(id, label: label)
+    bindSelfAction(#selector(toggleChanged))
   }
-
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   #if os(macOS)
-    /// Current on/off state of the switch.
+    /// Current on/off state.
     public var isOn: Bool {
       get { state == .on }
       set {
@@ -693,93 +593,86 @@ public final class NativeToggle: NativeToggleBase {
       }
     }
   #endif
-
   @objc private func toggleChanged() { onChange?(isOn) }
 }
 
-// MARK: - NativeChoicePicker
-
-/// Cross-platform single-selection pop-up picker backed by `NSPopUpButton` / `UIButton`.
+/// Cross-platform single-selection pop-up picker.
 @MainActor
 public final class NativeChoicePicker: NativeChoicePickerBase {
-  /// Available choice entries. Each item's identity defaults to `identifier ?? title`.
+  /// Available menu choices.
   public var items: [NativeMenuItem] = [] { didSet { rebuildMenu() } }
-  /// Currently selected choice identifier (`item.identifier ?? item.title`).
+  /// Currently selected entry identifier (`identifier ?? title`).
   public var selectedID: String? { didSet { if selectedID != oldValue { syncSelection() } } }
-  /// Invoked with the selected item's identifier when the user chooses an entry.
+  /// Invoked with the chosen entry identifier.
   public var onSelect: ((String) -> Void)?
-
   /// Creates a single-choice pop-up picker.
   public init(
     items: [NativeMenuItem] = [], selectedID: String? = nil, label: String? = nil,
     id: String? = nil, onSelect: ((String) -> Void)? = nil
   ) {
-    self.items = items
-    self.selectedID = selectedID
-    self.onSelect = onSelect
+    (self.items, self.selectedID, self.onSelect) = (items, selectedID, onSelect)
     #if os(macOS)
       super.init(frame: .zero, pullsDown: false)
       autoenablesItems = false
-      target = self
-      action = #selector(selectionChanged)
+      bindSelfAction(#selector(selectionChanged))
     #else
       super.init(frame: .zero)
-      showsMenuAsPrimaryAction = true
-      changesSelectionAsPrimaryAction = true
+      (showsMenuAsPrimaryAction, changesSelectionAsPrimaryAction) = (true, true)
       var style = UIButton.Configuration.plain()
       style.indicator = .popup
       configuration = style
     #endif
-    if let label { identify(id, label: label) } else { identify(id) }
+    identifyOptional(id, label: label)
     rebuildMenu()
   }
-
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
-  /// Title of the currently selected entry, if any.
+  /// Title of the currently selected choice.
   public var selectedTitle: String? { resolvedSelectedItem()?.title }
-
   private func itemID(for entry: NativeMenuItem) -> String { entry.identifier ?? entry.title }
-
   private func resolvedSelectedItem() -> NativeMenuItem? {
     if let selectedID, let match = items.first(where: { itemID(for: $0) == selectedID }) {
       return match
     }
     return items.first(where: \.isSelected) ?? items.first
   }
-
-  private func rebuildMenu() {
-    #if os(macOS)
+  #if os(macOS)
+    private func rebuildMenu() {
       removeAllItems()
       for (index, entry) in items.enumerated() {
         if entry.separatorBefore && (menu?.items.isEmpty == false) { menu?.addItem(.separator()) }
         let menuItem = NSMenuItem(
           title: entry.title, action: nil, keyEquivalent: entry.keyEquivalent)
-        menuItem.image = entry.symbol.flatMap {
-          NSImage(systemSymbolName: $0, accessibilityDescription: nil)
-        }
-        menuItem.isEnabled = entry.isEnabled
-        menuItem.toolTip = entry.help
-        menuItem.tag = index
+        menuItem.image = NativeImage.plainSymbol(entry.symbol)
+        (menuItem.isEnabled, menuItem.toolTip, menuItem.tag) = (entry.isEnabled, entry.help, index)
         if let identifier = entry.identifier {
           menuItem.identifier = NSUserInterfaceItemIdentifier(identifier)
           menuItem.setAccessibilityIdentifier(identifier)
         }
         menu?.addItem(menuItem)
       }
-    #endif
-    syncSelection()
-  }
-
-  private func syncSelection() {
-    let resolved = resolvedSelectedItem()
-    let activeID = resolved.map(itemID(for:))
-    #if os(macOS)
-      if let activeID, let index = items.firstIndex(where: { itemID(for: $0) == activeID }) {
+      syncSelection()
+    }
+    private func syncSelection() {
+      if let activeID = resolvedSelectedItem().map(itemID(for:)),
+        let index = items.firstIndex(where: { itemID(for: $0) == activeID })
+      {
         selectItem(withTag: index)
       }
-    #else
+    }
+    @objc private func selectionChanged() {
+      guard let chosen = selectedItem, items.indices.contains(chosen.tag) else { return }
+      let entry = items[chosen.tag]
+      let chosenID = itemID(for: entry)
+      selectedID = chosenID
+      entry.perform()
+      onSelect?(chosenID)
+    }
+  #else
+    private func rebuildMenu() { syncSelection() }
+    private func syncSelection() {
+      let resolved = resolvedSelectedItem()
+      let activeID = resolved.map(itemID(for:))
       configuration?.title = resolved?.title
       guard !items.isEmpty else {
         menu = nil
@@ -798,53 +691,33 @@ public final class NativeChoicePicker: NativeChoicePickerBase {
         return copy
       }
       menu = UIMenu(options: .singleSelection, children: NativeMenu.makeUIElements(mapped))
-    #endif
-  }
-
-  #if os(macOS)
-    @objc private func selectionChanged() {
-      guard let chosen = selectedItem, items.indices.contains(chosen.tag) else { return }
-      let entry = items[chosen.tag]
-      let chosenID = itemID(for: entry)
-      selectedID = chosenID
-      entry.perform()
-      onSelect?(chosenID)
     }
   #endif
 }
 
-// MARK: - NativeStepper
-
-/// Cross-platform numeric stepper backed by `NSStepper` on macOS and `UIStepper` on iOS.
+/// Cross-platform numeric stepper backed by `NSStepper` or `UIStepper`.
 @MainActor
 public final class NativeStepper: NativeStepperBase {
-  /// Invoked with the new value when the user steps up or down.
+  /// Invoked when the stepper value changes.
   public var onChange: ((Double) -> Void)?
-
-  /// Creates a numeric stepper with initial `value`, inclusive `range`, and `step` increment.
+  /// Creates a numeric stepper with initial `value`, inclusive `range`, and `step`.
   public init(
     value: Double = 0, range: ClosedRange<Double> = 0...100, step: Double = 1,
     label: String? = nil, id: String? = nil, onChange: ((Double) -> Void)? = nil
   ) {
     self.onChange = onChange
     super.init(frame: .zero)
-    self.range = range
-    self.step = step
-    self.value = value
+    (self.range, self.step, self.value) = (range, step, value)
     #if os(macOS)
       valueWraps = false
-      target = self
-      action = #selector(stepperChanged)
     #else
       wraps = false
-      addTarget(self, action: #selector(stepperChanged), for: .valueChanged)
     #endif
-    if let label { identify(id, label: label) } else { identify(id) }
+    bindSelfAction(#selector(stepperChanged))
+    identifyOptional(id, label: label)
   }
-
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   #if os(macOS)
     /// Current numeric value clamped to ``range``.
     public var value: Double {
@@ -855,8 +728,7 @@ public final class NativeStepper: NativeStepperBase {
       }
     }
   #endif
-
-  /// Inclusive minimum and maximum bounds for ``value``.
+  /// Inclusive lower and upper bounds.
   public var range: ClosedRange<Double> {
     get {
       #if os(macOS)
@@ -867,16 +739,13 @@ public final class NativeStepper: NativeStepperBase {
     }
     set {
       #if os(macOS)
-        minValue = newValue.lowerBound
-        maxValue = newValue.upperBound
+        (minValue, maxValue) = (newValue.lowerBound, newValue.upperBound)
       #else
-        minimumValue = newValue.lowerBound
-        maximumValue = newValue.upperBound
+        (minimumValue, maximumValue) = (newValue.lowerBound, newValue.upperBound)
       #endif
     }
   }
-
-  /// Increment applied on each step action.
+  /// Increment applied per step.
   public var step: Double {
     get {
       #if os(macOS)
@@ -893,21 +762,13 @@ public final class NativeStepper: NativeStepperBase {
       #endif
     }
   }
-
   @objc private func stepperChanged() { onChange?(value) }
 }
 
-// MARK: - NativeBlurSurface
+/// Visual blur material for ``NativeBlurSurface``.
+public nonisolated enum NativeBlurStyle: Equatable, Sendable { case hudWindow, popover, sidebar }
 
-/// Visual material style for ``NativeBlurSurface``.
-public nonisolated enum NativeBlurStyle: Equatable, Sendable {
-  case hudWindow
-  case popover
-  case sidebar
-}
-
-/// Cross-platform translucent material backdrop backed by `NSVisualEffectView` /
-/// `UIVisualEffectView`.
+/// Translucent system material backdrop hosting optional child content.
 @MainActor
 open class NativeBlurSurface: NativeLayoutView {
   #if os(macOS)
@@ -917,10 +778,9 @@ open class NativeBlurSurface: NativeLayoutView {
     /// Underlying UIKit visual effect view.
     public let effectView = UIVisualEffectView(effect: nil)
   #endif
-
-  /// Active system blur material.
+  /// Active system blur style.
   public var style: NativeBlurStyle { didSet { if style != oldValue { applyStyle() } } }
-  /// Corner radius in points using a continuous corner curve.
+  /// Continuous corner radius in points.
   public var cornerRadius: CGFloat {
     didSet { if cornerRadius != oldValue { applyCornerRadius() } }
   }
@@ -933,8 +793,7 @@ open class NativeBlurSurface: NativeLayoutView {
       invalidateMeasurement()
     }
   }
-
-  /// Container view where subviews rendered over the blur surface should be added.
+  /// Container view where foreground subviews should be added.
   public var contentView: NativeView {
     #if os(macOS)
       self
@@ -942,28 +801,23 @@ open class NativeBlurSurface: NativeLayoutView {
       effectView.contentView
     #endif
   }
-
-  /// Creates a blur surface with the requested material style and optional child content.
+  /// Creates a blur surface with the requested style, corner radius, and optional child.
   public init(
     style: NativeBlurStyle = .popover, cornerRadius: CGFloat = 0, content: NativeView? = nil
   ) {
-    self.style = style
-    self.cornerRadius = cornerRadius
-    self.content = content
+    (self.style, self.cornerRadius, self.content) = (style, cornerRadius, content)
     super.init(frame: .zero)
     addSubview(effectView)
     if let content { contentView.addSubview(content) }
     applyStyle()
     applyCornerRadius()
   }
-
   open override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     guard let content, !content.isHidden else {
       return CGSize(width: limit.width ?? 0, height: limit.height ?? 0)
     }
     return content.contentSizeThatFits(width: limit.width, height: limit.height)
   }
-
   open override func arrange(in rect: CGRect) {
     effectView.place(in: rect)
     guard let content, !content.isHidden else { return }
@@ -973,7 +827,6 @@ open class NativeBlurSurface: NativeLayoutView {
       content.place(in: effectView.contentView.bounds)
     #endif
   }
-
   private func applyStyle() {
     #if os(macOS)
       effectView.state = .followsWindowActiveState
@@ -985,7 +838,6 @@ open class NativeBlurSurface: NativeLayoutView {
         style: style == .hudWindow ? .systemThinMaterial : .systemMaterial)
     #endif
   }
-
   private func applyCornerRadius() {
     #if os(macOS)
       effectView.wantsLayer = true
@@ -1000,26 +852,21 @@ open class NativeBlurSurface: NativeLayoutView {
   }
 }
 
-// MARK: - NativeRule
-
-/// A system-separator hairline rule that updates automatically on appearance changes.
+/// System-separator hairline rule that tracks appearance changes.
 @MainActor
 public final class NativeRule: NativeLayoutView {
   /// Axis along which the rule spans.
   public let axis: NativeStack.Axis
   /// Stroke thickness in points.
   public let thickness: CGFloat
-
   /// Creates a horizontal or vertical separator rule.
   public init(_ axis: NativeStack.Axis = .horizontal, thickness: CGFloat = 1) {
-    self.axis = axis
-    self.thickness = thickness
+    (self.axis, self.thickness) = (axis, thickness)
     super.init(frame: .zero)
     configureAccessibility(isElement: false)
     setSurface(background: .separator)
     onAppearanceChange { [weak self] in self?.setSurface(background: .separator) }
   }
-
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     switch axis {
     case .horizontal: CGSize(width: limit.width ?? 1, height: thickness)
@@ -1028,12 +875,10 @@ public final class NativeRule: NativeLayoutView {
   }
 }
 
-// MARK: - NativeIcon
-
 /// Decorative SF Symbol image view using system semantic tinting.
 @MainActor
 public final class NativeIcon: NativeIconBase {
-  /// Creates an icon optionally populated with an SF Symbol, point size, and tint color.
+  /// Creates an icon optionally configured with an SF Symbol, point size, and tint color.
   public init(symbol: String? = nil, pointSize: CGFloat? = nil, tintColor: NativeColor? = nil) {
     super.init(frame: .zero)
     #if os(macOS)
@@ -1045,57 +890,38 @@ public final class NativeIcon: NativeIconBase {
     #endif
     show(symbol: symbol, pointSize: pointSize, tintColor: tintColor)
   }
-
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
-  /// Displays `symbol` (or clears the image if nil) with optional point size and semantic tint.
-  public func show(
-    symbol: String?, pointSize: CGFloat? = nil, tintColor: NativeColor? = nil
-  ) {
+  /// Displays `symbol` (or clears the image when `nil`) with optional point size and tint.
+  public func show(symbol: String?, pointSize: CGFloat? = nil, tintColor: NativeColor? = nil) {
     #if os(macOS)
-      image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-      if let pointSize {
-        symbolConfiguration = .init(pointSize: pointSize, weight: .regular)
-      }
-      contentTintColor = tintColor ?? .secondaryLabelColor
+      image = NativeImage.plainSymbol(symbol)
+      if let pointSize { symbolConfiguration = .init(pointSize: pointSize, weight: .regular) }
+      contentTintColor = tintColor ?? .secondaryLabel
     #else
-      if let symbol {
-        let config = pointSize.map { UIImage.SymbolConfiguration(pointSize: $0) }
-        image = UIImage(systemName: symbol, withConfiguration: config)
-      } else {
-        image = nil
+      image = symbol.flatMap {
+        UIImage(
+          systemName: $0,
+          withConfiguration: pointSize.map { UIImage.SymbolConfiguration(pointSize: $0) })
       }
       self.tintColor = tintColor ?? .secondaryLabel
     #endif
   }
 }
 
-// MARK: - NativeCardView
-
-/// Rounded bordered surface using system background and separator colors.
+/// Rounded bordered card surface using system semantic fill and separator colors.
 @MainActor
 open class NativeCardView: NativeLayoutView {
   /// Corner radius in points.
-  public var cornerRadius: CGFloat {
-    didSet { if cornerRadius != oldValue { applyChrome() } }
-  }
+  public var cornerRadius: CGFloat { didSet { if cornerRadius != oldValue { applyColors() } } }
   /// Border hairline width in points.
-  public var borderWidth: CGFloat {
-    didSet { if borderWidth != oldValue { applyChrome() } }
-  }
-  /// Optional custom fill color; defaults to system control/secondary surface background.
-  public var fillColor: NativeColor? {
-    didSet { applyColors() }
-  }
-  /// Optional custom border color; defaults to system separator color.
-  public var borderColor: NativeColor? {
-    didSet { applyColors() }
-  }
-  /// Insets applied when hosting a single ``content`` child.
-  public var insets: ContentInsets {
-    didSet { if insets != oldValue { invalidateMeasurement() } }
-  }
+  public var borderWidth: CGFloat { didSet { if borderWidth != oldValue { applyColors() } } }
+  /// Optional custom fill color; defaults to ``NativeColor/surfaceFill``.
+  public var fillColor: NativeColor? { didSet { applyColors() } }
+  /// Optional custom border color; defaults to ``NativeColor/separator``.
+  public var borderColor: NativeColor? { didSet { applyColors() } }
+  /// Padding around ``content``.
+  public var insets: ContentInsets { didSet { if insets != oldValue { invalidateMeasurement() } } }
   /// Optional managed child view placed inside ``insets``.
   public var content: NativeView? {
     didSet {
@@ -1105,41 +931,34 @@ open class NativeCardView: NativeLayoutView {
       invalidateMeasurement()
     }
   }
-
-  /// Creates a card container with system semantic background and border chrome.
+  /// Creates a card container with optional chrome and child view.
   public init(
     cornerRadius: CGFloat = 12, borderWidth: CGFloat = 0.5, insets: ContentInsets = .zero,
     content: NativeView? = nil
   ) {
-    self.cornerRadius = cornerRadius
-    self.borderWidth = borderWidth
-    self.insets = insets
-    self.content = content
+    (self.cornerRadius, self.borderWidth, self.insets, self.content) = (
+      cornerRadius, borderWidth, insets, content
+    )
     super.init(frame: .zero)
     if let content { addSubview(content) }
     applyColors()
     onAppearanceChange { [weak self] in self?.applyColors() }
   }
-
   open override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     guard let content, !content.isHidden else {
       return CGSize(
         width: limit.width ?? insets.horizontal, height: limit.height ?? insets.vertical)
     }
-    let innerWidth = limit.width.map { max(0, $0 - insets.horizontal) }
-    let innerHeight = limit.height.map { max(0, $0 - insets.vertical) }
-    let measured = content.contentSizeThatFits(width: innerWidth, height: innerHeight)
+    let measured = content.contentSizeThatFits(
+      width: limit.width.map { max(0, $0 - insets.horizontal) },
+      height: limit.height.map { max(0, $0 - insets.vertical) })
     return CGSize(
       width: measured.width + insets.horizontal, height: measured.height + insets.vertical)
   }
-
   open override func arrange(in rect: CGRect) {
     guard let content, !content.isHidden else { return }
     content.place(in: insets.inset(rect, rtl: isLayoutRightToLeft))
   }
-
-  private func applyChrome() { applyColors() }
-
   private func applyColors() {
     setSurface(
       background: fillColor ?? .surfaceFill, border: borderColor ?? .separator,

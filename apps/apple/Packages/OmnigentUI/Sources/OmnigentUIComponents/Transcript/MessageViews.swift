@@ -10,6 +10,16 @@ public import OmnigentPlatform
 #endif
 
 extension NativeViewContext {
+  private enum ConversationActionsOption: NativeContextKey {
+    static let defaultValue = ConversationActions()
+  }
+  private enum LayoutWidthOption: NativeContextKey { static let defaultValue = LayoutWidth.regular }
+  private enum PromptCommandsOption: NativeContextKey {
+    static let defaultValue: [SlashCommand] = []
+  }
+  private enum AttachmentPreviewsOption: NativeContextKey {
+    static let defaultValue: AttachmentPreviews? = nil
+  }
   var conversationActions: ConversationActions {
     get { self[ConversationActionsOption.self] }
     set { self[ConversationActionsOption.self] = newValue }
@@ -19,12 +29,14 @@ extension NativeViewContext {
     get { self[LayoutWidthOption.self] }
     set { self[LayoutWidthOption.self] = newValue }
   }
-
-  private enum ConversationActionsOption: NativeContextKey {
-    static let defaultValue = ConversationActions()
+  var promptCommands: [SlashCommand] {
+    get { self[PromptCommandsOption.self] }
+    set { self[PromptCommandsOption.self] = newValue }
   }
-  private enum LayoutWidthOption: NativeContextKey {
-    static let defaultValue: LayoutWidth = .regular
+  /// Reads uploaded message images; `nil` shows every attachment as a chip.
+  public var attachmentPreviews: AttachmentPreviews? {
+    get { self[AttachmentPreviewsOption.self] }
+    set { self[AttachmentPreviewsOption.self] = newValue }
   }
 }
 
@@ -35,6 +47,7 @@ nonisolated struct MessageDecoration: Hashable, Sendable {
   var workedFor: TimeInterval?
   var linkedText: LinkedChatText?
   var promptReferences: ChatPullRequestReferences?
+  var promptState: PromptRunState?
 }
 
 struct MessageRowView: Equatable {
@@ -44,8 +57,7 @@ struct MessageRowView: Equatable {
   func makeView(in context: NativeViewContext) -> NativeView {
     let host = MessageActionsHost(
       row: row, pinned: decoration.showsActions,
-      showsOnTouch: decoration.showsActions || row.awaitingAgentSince != nil,
-      in: context
+      showsOnTouch: decoration.showsActions || row.awaitingAgentSince != nil, in: context
     ) { values, focus in
       switch row.role {
       case .user:
@@ -70,9 +82,12 @@ struct MessageRowView: Equatable {
       insets: .init(
         horizontal: Theme.Spacing.bubbleHorizontal(hasHinge: hasHinge),
         vertical: Theme.Spacing.bubbleVertical))
+    let promptStroke = decoration.promptState.map {
+      $0.color.opacity(context.colorScheme == .dark ? 0.6 : 0.5)
+    }
     bubble.backdrop = ThemeBackdrop(
-      .card(tint: .userBubble), in: context, radius: Theme.Radius.bubble)
-    bubble.fade(row.awaitingAgentSince == nil ? 1 : 0.7)
+      .card(tint: .userBubble, stroke: promptStroke), in: context, radius: Theme.Radius.bubble)
+    bubble.fade(row.awaitingAgentSince == nil ? 1 : 0.9)
     if let origin = row.originSessionId, collapsed {
       bubble.append(
         CollapsedSessionMessage(sessionID: origin, preview: SessionOrigin.preview(row.text)) {
@@ -94,15 +109,20 @@ struct MessageRowView: Equatable {
       stack.append(StartupDeliveryLabel(outcome: outcome, rowID: row.id).makeView(in: context))
     }
     if row.interrupted { stack.append(InterruptedLabel(rowID: row.id).makeView(in: context)) }
+    if row.awaitingAgentSince == nil, row.startupDelivery == nil, !row.interrupted,
+      let state = decoration.promptState
+    {
+      stack.append(PromptRunStateLabel(state: state, rowID: row.id).makeView(in: context))
+    }
     guard !collapsed else { return stack }
     let footer = MessageActionRow(
-      row: row, actions: context.conversationActions, timestamp: decoration.timestamp, focus: focus
+      row: row, actions: context.conversationActions, timestamp: decoration.timestamp,
+      promptState: decoration.promptState, focus: focus
     ).makeView(in: context)
     return adding(footer, below: stack, spacing: Theme.Spacing.extraSmall)
   }
-  private func fill(
-    _ bubble: NativeStack, in context: NativeViewContext, disclosure: RowDisclosure
-  ) {
+  private func fill(_ bubble: NativeStack, in context: NativeViewContext, disclosure: RowDisclosure)
+  {
     if let origin = row.originSessionId {
       bubble.append(
         SessionOriginHeader(sessionID: origin) {
@@ -113,7 +133,9 @@ struct MessageRowView: Equatable {
       bubble.append(AttachmentStrip(attachments: row.attachments).makeView(in: context))
     }
     if let reply = QuestionReplyMarkdown.text(row.questionReplies) {
-      bubble.append(QuestionReplyBody(source: reply).makeView(in: context))
+      bubble.append(
+        MessageMarkdown(text: reply, fillsWidth: false).makeView(in: context).named(
+          "question-reply"))
     } else if !row.text.isEmpty {
       bubble.append(
         UserPromptBody(
@@ -123,8 +145,7 @@ struct MessageRowView: Equatable {
         ).makeView(in: context))
     }
     if let activity = row.activity {
-      bubble.append(
-        UnsupportedContentView(activity: activity, rowID: row.id).makeView(in: context))
+      bubble.append(UnsupportedContentView(activity: activity, rowID: row.id).makeView(in: context))
     }
   }
   private func adding(_ footer: NativeView, below body: NativeStack, spacing: CGFloat) -> NativeView
@@ -159,9 +180,26 @@ struct MessageRowView: Equatable {
     }
     if row.interrupted { stack.append(InterruptedLabel(rowID: row.id).makeView(in: context)) }
     if !row.isStreaming || !row.text.isEmpty {
-      let footer = AssistantMessageFooter(
-        row: row, decoration: decoration, actions: context.conversationActions, focus: focus
-      ).makeView(in: context)
+      let footer: NativeView
+      if row.isStreaming {
+        footer = RespondingLabel().makeView(in: context)
+      } else {
+        let line = NativeStack(.horizontal, alignment: .center)
+        if let workedFor = decoration.workedFor {
+          let label = contentLabel(
+            TurnElapsed.worked(workedFor), font: context.font(.caption1), color: .secondaryText)
+          label.explain(
+            decoration.timestamp.map { "Finished \(MessageTimestamp.format($0, now: Date()))" })
+          line.append(label.named("worked-for"))
+        }
+        line.appendSpace()
+        line.append(
+          MessageActionRow(
+            row: row, actions: context.conversationActions, timestamp: decoration.timestamp,
+            focus: focus
+          ).makeView(in: context))
+        footer = line
+      }
       return adding(footer, below: stack, spacing: Theme.Spacing.small)
     }
     return stack
@@ -225,8 +263,8 @@ struct AuthorAvatar {
     return SizedContent(circle, width: size, height: size)
   }
   static func initials(_ text: String) -> String {
-    let letters = text.split(whereSeparator: { " ._@".contains($0) }).prefix(2)
-      .compactMap(\.first).map(String.init).joined().uppercased()
+    let letters = text.split(whereSeparator: { " ._@".contains($0) }).prefix(2).compactMap(\.first)
+      .map(String.init).joined().uppercased()
     return letters.isEmpty ? "?" : letters
   }
   static func color(for name: String) -> UInt32 {
@@ -291,10 +329,9 @@ class FlowLayout: NativeLayoutView {
   init(spacing: CGFloat = 6, views: [NativeView] = []) {
     self.spacing = spacing
     super.init(frame: .zero)
-    for view in views { addSubview(view) }
+    addSubviews(views)
   }
   required init?(coder: NSCoder) { nil }
-
   struct Cursor {
     let width: CGFloat
     let spacing: CGFloat
@@ -303,9 +340,7 @@ class FlowLayout: NativeLayoutView {
     private var lineHeight: CGFloat = 0
     private var usedWidth: CGFloat = 0
     var size: CGSize { CGSize(width: usedWidth, height: cursorY + lineHeight) }
-    init(width: CGFloat, spacing: CGFloat) {
-      (self.width, self.spacing) = (width, spacing)
-    }
+    init(width: CGFloat, spacing: CGFloat) { (self.width, self.spacing) = (width, spacing) }
     mutating func place(_ item: CGSize) -> CGPoint {
       if cursorX > 0, cursorX + item.width > width {
         cursorX = 0
@@ -324,23 +359,56 @@ class FlowLayout: NativeLayoutView {
   }
   override func arrange(in rect: CGRect) { _ = compute(width: rect.width, placing: rect) }
   private func compute(width: CGFloat?, placing rect: CGRect?) -> CGSize {
-    var cursor = Cursor(width: width ?? .infinity, spacing: spacing)
+    let limit = width ?? .infinity
+    var rows: [(top: CGFloat, height: CGFloat, items: [(view: NativeView, x: CGFloat, size: CGSize)])] = []
+    var (cursorX, cursorY, lineHeight, usedWidth) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
+    var current: [(view: NativeView, x: CGFloat, size: CGSize)] = []
     for view in subviews where !view.isHidden {
       let size = view.contentSizeThatFits(width: width)
-      let origin = cursor.place(size)
-      if let rect {
-        let leading = isLayoutRightToLeft ? rect.maxX - origin.x - size.width : rect.minX + origin.x
-        view.place(
-          in: CGRect(x: leading, y: rect.minY + origin.y, width: size.width, height: size.height))
+      if cursorX > 0, cursorX + size.width > limit {
+        rows.append((cursorY, lineHeight, current))
+        cursorY += lineHeight + spacing
+        (cursorX, lineHeight) = (0, 0)
+        current.removeAll(keepingCapacity: true)
+      }
+      current.append((view, cursorX, size))
+      usedWidth = max(usedWidth, cursorX + size.width)
+      cursorX += size.width + spacing
+      lineHeight = max(lineHeight, size.height)
+    }
+    if !current.isEmpty { rows.append((cursorY, lineHeight, current)) }
+    if let rect {
+      for row in rows {
+        for item in row.items {
+          let leading =
+            isLayoutRightToLeft ? rect.maxX - item.x - item.size.width : rect.minX + item.x
+          let y = rect.minY + row.top + floor((row.height - item.size.height) / 2)
+          item.view.place(
+            in: CGRect(x: leading, y: y, width: item.size.width, height: item.size.height))
+        }
       }
     }
-    return cursor.size
+    return CGSize(width: usedWidth, height: cursorY + lineHeight)
+  }
+}
+
+struct PromptRunStateLabel {
+  let state: PromptRunState
+  let rowID: String
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let tint = state.color.resolve(in: context)
+    let title = state.title(locale: context.locale)
+    let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
+    line.append(contentIcon(state.symbol, size: 11, color: tint))
+    line.append(
+      contentLabel(title, font: context.font(.caption1, weight: .medium), color: tint, lines: 1))
+    line.configureAccessibility(id: "prompt-state-\(rowID)", label: title, role: .staticText, isElement: true)
+    return line
   }
 }
 
 nonisolated enum UserPrompt {
   static let collapseThreshold = 12_000
-
   struct Mention: Hashable, Sendable {
     let path: String
     let isFolder: Bool
@@ -377,8 +445,7 @@ nonisolated enum UserPrompt {
     "Show full prompt (\(text.count.formatted()) chars)"
   }
   private static func isAbsolute(_ path: String) -> Bool {
-    path.hasPrefix("/") || path.hasPrefix("\\\\")
-      || path.wholeMatch(of: /[A-Za-z]:[\\\/].*/) != nil
+    path.hasPrefix("/") || path.hasPrefix("\\\\") || path.wholeMatch(of: /[A-Za-z]:[\\\/].*/) != nil
   }
 }
 
@@ -414,9 +481,8 @@ struct UserPromptBody {
           UserPromptToggle(
             title: expanded ? UserPrompt.collapseTitle : UserPrompt.expandTitle(prompt.text),
             collapses: expanded
-          ) { [weak container] in
-            if let container { show(!expanded, in: container) }
-          }.makeView(in: context))
+          ) { [weak container] in if let container { show(!expanded, in: container) } }.makeView(
+            in: context))
       }
       container.content = stack
     }
@@ -425,18 +491,15 @@ struct UserPromptBody {
   }
 }
 
-extension UserPrompt {
-  static let collapseTitle = "Collapse prompt"
-}
-
+extension UserPrompt { static let collapseTitle = "Collapse prompt" }
 struct UserPromptToggle {
   let title: String
   let collapses: Bool
   let toggle: @MainActor () -> Void
   func makeView(in context: NativeViewContext) -> NativeView {
     if let view = MessageAccessoryHost.view(
-      .promptToggle(title: title, collapses: collapses), in: context, onToggle: toggle
-    ) {
+      .promptToggle(title: title, collapses: collapses), in: context, onToggle: toggle)
+    {
       return view
     }
     let button = ContentAction(title, in: context, action: toggle)
@@ -469,8 +532,9 @@ struct AttachedPathChips {
 nonisolated enum PromptCommand {
   static let destination = "omnigent-command:"
   static func range(in text: String, commands: [SlashCommand]) -> Range<Int>? {
-    guard !commands.isEmpty, let range = ComposerTokens.command(in: text, commands: commands)
-    else { return nil }
+    guard !commands.isEmpty, let range = ComposerTokens.command(in: text, commands: commands) else {
+      return nil
+    }
     return text.prefix(range.lowerBound).allSatisfy(\.isNewline) ? range : nil
   }
   static func marked(_ markdown: String, commands: [SlashCommand]) -> String {
@@ -496,20 +560,8 @@ nonisolated enum PromptCommandAttribute: AttributedStringKey {
   static let name = "omnigent.promptCommand"
 }
 
-extension NativeViewContext {
-  var promptCommands: [SlashCommand] {
-    get { self[PromptCommandsOption.self] }
-    set { self[PromptCommandsOption.self] = newValue }
-  }
-
-  private enum PromptCommandsOption: NativeContextKey {
-    static let defaultValue: [SlashCommand] = []
-  }
-}
-
 /// Reads session images on demand without carrying their bytes in transcript rows.
-@MainActor
-public final class AttachmentPreviews {
+@MainActor public final class AttachmentPreviews {
   private let read: @MainActor (String) async throws -> Data
   private let cache = ScopedImageCache.shared
   private let page: ScopedImageCache.Page
@@ -540,22 +592,7 @@ public final class AttachmentPreviews {
 }
 
 nonisolated extension Attachment {
-  var previewableImage: String? {
-    guard kind == .image else { return nil }
-    return reference
-  }
-}
-
-extension NativeViewContext {
-  /// Reads uploaded message images; `nil` shows every attachment as a chip.
-  public var attachmentPreviews: AttachmentPreviews? {
-    get { self[AttachmentPreviewsOption.self] }
-    set { self[AttachmentPreviewsOption.self] = newValue }
-  }
-
-  private enum AttachmentPreviewsOption: NativeContextKey {
-    static let defaultValue: AttachmentPreviews? = nil
-  }
+  var previewableImage: String? { kind == .image ? reference : nil }
 }
 
 struct AttachmentStrip {
@@ -563,61 +600,57 @@ struct AttachmentStrip {
   func makeView(in context: NativeViewContext) -> NativeView {
     if let view = MessageAccessoryHost.view(.attachments(attachments), in: context) { return view }
     let flow = FlowLayout(spacing: Theme.Spacing.small)
+    let open = context.conversationActions.openAttachment
     for attachment in attachments {
-      let chip = AttachmentChip(
-        attachment: attachment, open: context.conversationActions.openAttachment)
-      if let previews = context.attachmentPreviews, let reference = attachment.previewableImage {
-        let image = LoadedImageView(
-          id: reference, alt: attachment.title, suggestedName: attachment.title
-        ) {
-          try await previews.data(for: reference)
-        } unavailable: { reason in
-          let view = chip.makeView(in: context)
-          view.explain(reason)
-          return view
+      func chip() -> NativeView {
+        let canOpen = open != nil && attachment.copyableReference != nil
+        let button = ContentAction(attachment.title, symbol: attachment.cardSymbol, in: context) {
+          open?(attachment)
         }
-        flow.addSubview(image.makeView(in: context))
+        button.isEnabled = canOpen
+        button.describeContent(attachment.cardLabel)
+        button.explain(canOpen ? "Opens a preview" : attachment.reference ?? attachment.title)
+        button.identify("attachment-\(attachment.id)")
+        let stack = NativeStack(
+          .vertical, insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small),
+          alignment: .start,
+          views: [
+            button,
+            contentLabel(
+              attachment.cardSubtitle, font: context.font(.caption2), color: .secondaryText,
+              lines: 1),
+          ])
+        stack.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
+        guard let reference = attachment.copyableReference else { return stack }
+        return ContentMenuHost(stack) { _ in
+          [
+            .action(
+              .init(title: "Copy Reference", symbol: "doc.on.doc") { Pasteboard.copy(reference) })
+          ]
+        }
+      }
+      if let previews = context.attachmentPreviews, let reference = attachment.previewableImage {
+        flow.addSubview(
+          LoadedImageView(id: reference, alt: attachment.title, suggestedName: attachment.title) {
+            try await previews.data(for: reference)
+          } unavailable: { reason in
+            let view = chip()
+            view.explain(reason)
+            return view
+          }.makeView(in: context))
       } else {
-        flow.addSubview(chip.makeView(in: context))
+        flow.addSubview(chip())
       }
     }
     return flow
   }
 }
 
-private struct AttachmentChip {
-  let attachment: Attachment
-  let open: (@MainActor (Attachment) -> Void)?
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let button = ContentAction(attachment.title, symbol: attachment.cardSymbol, in: context) {
-      open?(attachment)
-    }
-    button.isEnabled = canOpen
-    button.describeContent(attachment.cardLabel)
-    button.explain(canOpen ? "Opens a preview" : attachment.reference ?? attachment.title)
-    button.identify("attachment-\(attachment.id)")
-    let stack = NativeStack(
-      .vertical, insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small),
-      alignment: .start)
-    stack.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
-    stack.append(button)
-    stack.append(
-      contentLabel(
-        attachment.cardSubtitle, font: context.font(.caption2), color: .secondaryText, lines: 1))
-    guard let reference = attachment.copyableReference else { return stack }
-    return ContentMenuHost(stack) { _ in
-      [.action(.init(title: "Copy Reference", symbol: "doc.on.doc") { Pasteboard.copy(reference) })]
-    }
-  }
-  private var canOpen: Bool { open != nil && attachment.copyableReference != nil }
-}
-
 nonisolated extension Attachment {
   var cardLabel: String { "\(kind.rawValue.capitalized) attachment, \(title)" }
   var copyableReference: String? { isEmbedded ? nil : reference }
   var cardSubtitle: String {
-    if isEmbedded { return "Embedded preview unavailable" }
-    return mimeType ?? kind.rawValue.capitalized
+    isEmbedded ? "Embedded preview unavailable" : (mimeType ?? kind.rawValue.capitalized)
   }
   var cardSymbol: String {
     switch kind {
@@ -626,13 +659,6 @@ nonisolated extension Attachment {
     case .audio: "waveform"
     case .video: "film"
     }
-  }
-}
-
-struct QuestionReplyBody {
-  let source: String
-  func makeView(in context: NativeViewContext) -> NativeView {
-    MessageMarkdown(text: source, fillsWidth: false).makeView(in: context).named("question-reply")
   }
 }
 
@@ -662,36 +688,259 @@ struct ReasoningRowView {
   }
 }
 
-@MainActor
-enum MessageAccessoryHost {
-  enum Kind {
-    case startupDelivery(StartupDelivery)
-    case interrupted
-    case unsupported(Activity)
-    case promptToggle(title: String, collapses: Bool)
-    case mentions([UserPrompt.Mention])
-    case attachments([Attachment])
-  }
+@MainActor enum MessageAccessoryHost {
   static func view(
-    _ kind: Kind, rowID: String = "", in context: NativeViewContext,
+    _ accessory: TranscriptTableAccessory, rowID: String = "", in context: NativeViewContext,
     onToggle: (@MainActor () -> Void)? = nil
   ) -> NativeView? {
     #if os(macOS)
-      switch kind {
-      case .startupDelivery(let outcome):
-        MacMessageAccessory(.startupDelivery(outcome), rowID: rowID, in: context)
-      case .interrupted: MacMessageAccessory(.interrupted, rowID: rowID, in: context)
-      case .unsupported(let activity):
-        MacMessageAccessory(.unsupported(activity), rowID: rowID, in: context)
-      case .promptToggle(let title, let collapses):
-        MacMessageAccessory(
-          .promptToggle(title: title, collapses: collapses), in: context, onToggle: onToggle)
-      case .mentions(let mentions): MacMessageAccessory(.mentions(mentions), in: context)
-      case .attachments(let attachments):
-        MacMessageAccessory(.attachments(attachments), in: context)
-      }
+      MacMessageAccessory(accessory, rowID: rowID, in: context, onToggle: onToggle)
     #else
       nil
     #endif
+  }
+}
+
+nonisolated struct DesignRequest: Hashable, Sendable {
+  enum Kind: Hashable, Sendable {
+    case element
+    case drawing
+  }
+  var kind: Kind
+  var request: String
+  var element: String?
+  var component: String?
+  var elementText: String?
+  var ariaLabel: String?
+  var role: String?
+  var page: String?
+  var noScreenshot = false
+  static let noScreenshotNote = "Sent without a screenshot (it couldn't be taken)."
+  private static let opening = "\n\n---\n[Design Mode \u{2014} "
+  private static let closing = "\n---"
+  private static let elementHeader = "modify this element in the browser preview"
+  private static let drawingHeader = "marked-up screenshot of the browser preview"
+  static func parse(_ text: String) -> Self? {
+    let message = text.trimmingSuffix(while: \.isWhitespace)
+    guard message.hasSuffix(closing), let start = message.range(of: opening, options: .backwards)
+    else { return nil }
+    let blockEnd = message.index(message.endIndex, offsetBy: -closing.count)
+    guard start.upperBound <= blockEnd else { return nil }
+    let block = message[start.upperBound..<blockEnd]
+    guard let headerEnd = block.range(of: "]\n") else { return nil }
+    let header = block[..<headerEnd.lowerBound]
+    let lines = block[headerEnd.upperBound...].split(
+      separator: "\n", omittingEmptySubsequences: false)
+    let request = message[..<start.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+    switch header {
+    case elementHeader: return elementRequest(request, Fields(lines: lines))
+    case drawingHeader: return drawingRequest(request, Fields(lines: lines))
+    default: return nil
+    }
+  }
+  var subject: String {
+    guard kind == .element else { return page.map { "Drawing on \($0)" } ?? "Drawing" }
+    var parts = [component.map { "<\($0)>" }, element ?? "element"].compactMap(\.self)
+    if let elementText { parts.append("\"\(elementText)\"") }
+    if let ariaLabel, ariaLabel != elementText { parts.append("aria-label \"\(ariaLabel)\"") }
+    if let role { parts.append("role \(role)") }
+    if let page { parts.append("on \(page)") }
+    return parts.joined(separator: " ")
+  }
+  func clipped(to limit: Int) -> Self {
+    var clipped = self
+    clipped.request = String(request.prefix(limit))
+    let left = max(limit - clipped.request.count, 0)
+    guard let elementText, elementText.count > left else { return clipped }
+    clipped.elementText = String(elementText.prefix(max(left - 1, 0))) + "\u{2026}"
+    if ariaLabel == elementText { clipped.ariaLabel = nil }
+    return clipped
+  }
+
+  private struct Fields {
+    let lines: [Substring]
+    subscript(_ name: String) -> String? {
+      let prefix = "\(name): "
+      return lines.first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
+    }
+  }
+  private static func elementRequest(_ request: String, _ fields: Fields) -> Self? {
+    guard let selector = fields["CSS selector"], let name = fields["Element"] else { return nil }
+    let bare = name == "<element>" ? "" : name.replacing(/^<|>$/, with: "")
+    let tag = bare.wholeMatch(of: /[a-z][a-z0-9-]*/) != nil ? bare : ""
+    let element = !selector.isEmpty && !selector.hasPrefix(tag) ? tag + selector : selector
+    var parsed = Self(kind: .element, request: request)
+    parsed.element = (element.isEmpty ? tag : element).nonEmpty
+    parsed.component = tag.isEmpty ? bare.nonEmpty : nil
+    parsed.elementText = unquoted(fields["Text"])
+    parsed.ariaLabel = unquoted(fields["Aria-label"])
+    parsed.role = fields["Role"]?.nonEmpty
+    parsed.page = shownPage(fields["Page"])
+    parsed.noScreenshot = fields["Screenshot"]?.hasPrefix("none") ?? false
+    return parsed
+  }
+  private static func drawingRequest(_ request: String, _ fields: Fields) -> Self? {
+    guard let page = fields["Page"] else { return nil }
+    var parsed = Self(kind: .drawing, request: request)
+    parsed.page = shownPage(page)
+    return parsed
+  }
+  private static func unquoted(_ value: String?) -> String? {
+    guard let value, !value.isEmpty else { return nil }
+    guard value.count > 1, value.hasPrefix("\""), value.hasSuffix("\"") else { return value }
+    return String(value.dropFirst().dropLast())
+  }
+  private static func shownPage(_ page: String?) -> String? {
+    guard let page, let url = URL(string: page), let scheme = url.scheme?.lowercased(),
+      scheme == "http" || scheme == "https", let host = url.host(), !host.isEmpty
+    else { return nil }
+    return url.port.map { "\(host):\($0)" } ?? host
+  }
+}
+
+nonisolated extension String {
+  fileprivate var nonEmpty: String? { isEmpty ? nil : self }
+  func trimmingSuffix(while drops: (Character) -> Bool) -> String {
+    var end = endIndex
+    while end > startIndex, drops(self[index(before: end)]) { end = index(before: end) }
+    return String(self[..<end])
+  }
+}
+
+struct DesignRequestSubject {
+  let request: DesignRequest
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(.vertical, spacing: Theme.Spacing.tiny)
+    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .start)
+    row.append(
+      contentIcon(request.kind == .element ? "cursorarrow.click.2" : "pencil.and.scribble"))
+    row.append(
+      contentLabel(request.subject, font: context.font(.callout), color: .secondaryText), share: 1)
+    stack.append(row)
+    if request.noScreenshot {
+      stack.append(
+        contentLabel(
+          DesignRequest.noScreenshotNote, font: context.font(.caption1), color: .secondaryText))
+    }
+    return stack.named("design-request-subject")
+  }
+}
+
+/// DOM element metadata captured for a design annotation prompt.
+nonisolated public struct DesignPromptElement: Hashable, Sendable {
+  /// The tag, lowercase (`p`).
+  public var tag: String?
+  /// The id with its `#` (`#blurb`).
+  public var id: String?
+  /// Up to four classes, each with its `.` (`.card.large`).
+  public var classes: String?
+  /// The element's text.
+  public var text: String?
+  /// Its `data-testid`.
+  public var testID: String?
+  /// Its `aria-label`.
+  public var ariaLabel: String?
+  /// Its `role`.
+  public var role: String?
+  /// A component name the picker found (`CheckoutButton`).
+  public var component: String?
+
+  /// Creates a sanitized design prompt element description.
+  public init(
+    tag: String? = nil, id: String? = nil, classes: String? = nil, text: String? = nil,
+    testID: String? = nil, ariaLabel: String? = nil, role: String? = nil, component: String? = nil
+  ) {
+    (self.tag, self.id, self.classes, self.text) = (tag, id, classes, text)
+    (self.testID, self.ariaLabel, self.role, self.component) = (testID, ariaLabel, role, component)
+  }
+}
+
+/// Formatting helpers for structured design-tool prompts.
+nonisolated public enum DesignToolPrompt {
+  static let fieldLimit = 200
+  /// Annotate's line when its request goes without the element's screenshot.
+  public static let noScreenshotLine = "Screenshot: none attached (it couldn't be taken)"
+  /// Draw's words when the note is empty.
+  public static let defaultDrawRequest = "Make the changes I marked on the attached screenshot."
+
+  /// Builds an Annotate message containing the user's request and the picked element block.
+  public static func annotate(
+    element: DesignPromptElement, request: String, screenshotAttached: Bool = true
+  ) -> String {
+    let text = sanitized(element.text)
+    let ariaLabel = sanitized(element.ariaLabel)
+    let role = sanitized(element.role)
+    let lines = [
+      "[Design Mode \u{2014} modify this element in the browser preview]",
+      "Element: \(displayName(element))", "CSS selector: \(selector(element))",
+      text.isEmpty ? "" : "Text: \"\(text)\"",
+      ariaLabel.isEmpty ? "" : "Aria-label: \"\(ariaLabel)\"", role.isEmpty ? "" : "Role: \(role)",
+      screenshotAttached ? "" : noScreenshotLine,
+    ].filter { !$0.isEmpty }
+    return "\(request)\n\n---\n\(lines.joined(separator: "\n"))\n---"
+  }
+
+  /// Builds a Draw message containing the note (or default request) and page origin.
+  public static func draw(note: String, url: URL?) -> String {
+    let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+    let request = trimmed.isEmpty ? defaultDrawRequest : trimmed
+    return "\(request)\n\n---\n[Design Mode \u{2014} marked-up screenshot of the browser preview]\n"
+      + "Page: \(pageAddress(url))\n"
+      + "The attached screenshot shows the page with my marks drawn on it.\n---"
+  }
+
+  /// Formats the page's origin only (`https://example.test`, `file: page`, or `(unknown page)`).
+  public static func pageAddress(_ url: URL?) -> String {
+    guard let url, let scheme = url.scheme?.lowercased() else { return "(unknown page)" }
+    guard scheme == "http" || scheme == "https" else { return "\(scheme): page" }
+    guard let host = url.host(percentEncoded: true)?.lowercased(), !host.isEmpty else {
+      return "(unknown page)"
+    }
+    let shownHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+    let defaultPort = scheme == "http" ? 80 : 443
+    guard let port = url.port, port != defaultPort else { return "\(scheme)://\(shownHost)" }
+    return "\(scheme)://\(shownHost):\(port)"
+  }
+  static func sanitized(_ value: String?) -> String {
+    guard let value else { return "" }
+    var scalars = String.UnicodeScalarView()
+    var pendingSpace = false
+    for scalar in value.unicodeScalars {
+      if isSpace(scalar) {
+        pendingSpace = !scalars.isEmpty
+        continue
+      }
+      if pendingSpace { scalars.append(" ") }
+      pendingSpace = false
+      scalars.append(scalar)
+    }
+    var clamped = String.UnicodeScalarView()
+    var units = 0
+    for scalar in scalars {
+      units += scalar.utf16.count
+      guard units <= fieldLimit else { break }
+      clamped.append(scalar)
+    }
+    return String(clamped)
+  }
+  private static func isSpace(_ scalar: Unicode.Scalar) -> Bool {
+    let value = scalar.value
+    if value <= 0x1F || (0x7F...0x9F).contains(value) || value == 0x2028 || value == 0x2029 {
+      return true
+    }
+    return scalar.properties.isWhitespace || value == 0xFEFF
+  }
+  private static func displayName(_ element: DesignPromptElement) -> String {
+    let component = sanitized(element.component)
+    if !component.isEmpty { return "<\(component)>" }
+    let tag = sanitized(element.tag)
+    return "<\(tag.isEmpty ? "element" : tag)>"
+  }
+  private static func selector(_ element: DesignPromptElement) -> String {
+    let testID = sanitized(element.testID)
+    if !testID.isEmpty { return "[data-testid=\"\(testID)\"]" }
+    let id = sanitized(element.id)
+    if !id.isEmpty { return id }
+    return sanitized(element.tag) + sanitized(element.classes)
   }
 }

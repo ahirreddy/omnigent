@@ -187,8 +187,6 @@ typealias HostLog = ActionLog
     func clickButton(id identifier: String, visibleOnly: Bool = false) throws {
       try click(try button(identifier, visibleOnly: visibleOnly))
     }
-    func clickLastButton() throws { try click(try #require(buttonFrames.last).center) }
-    func clickLastControl() throws { try click(try #require(controlFrames.last).center) }
     private var slotView: ViewSlot {
       guard let slot = host.subviews.first as? ViewSlot else {
         preconditionFailure("show requires withSlot")
@@ -208,6 +206,10 @@ typealias HostLog = ActionLog
     }
     func expectShows(
       _ expected: String..., hidden: [String] = [],
+      sourceLocation: SourceLocation = #_sourceLocation
+    ) throws { try expectShows(all: expected, hidden: hidden, sourceLocation: sourceLocation) }
+    func expectShows(
+      all expected: [String], hidden: [String] = [],
       sourceLocation: SourceLocation = #_sourceLocation
     ) throws {
       let shown = try shownText()
@@ -445,7 +447,6 @@ typealias HostLog = ActionLog
       let frames = buttons
       try click(clickPoint(try frame(at: frames.count - 1 - offset, in: frames, label: "button")))
     }
-    func clickEveryButton() throws { for frame in buttons { try click(clickPoint(frame)) } }
     func menu(at index: Int) throws -> NSMenu {
       try openMenu(clickPoint(try frame(at: index, in: menus, label: "menu")))
     }
@@ -875,6 +876,116 @@ typealias HostLog = ActionLog
         changes: NSTextField(labelWithString: "changes slot"),
         search: NSTextField(labelWithString: "search slot"),
         agents: NSTextField(labelWithString: "agents slot"))
+    }
+  }
+
+  struct UIStep {
+    let apply: @MainActor (OffscreenWindow<NSView>) async throws -> Void
+    static func show(_ view: NSView) -> Self { Self { $0.show(view) } }
+    static func tap(_ indices: Int...) -> Self {
+      Self { for idx in indices { try $0.tapButton(idx) } }
+    }
+    static func tapEnd(_ offset: Int) -> Self { Self { try $0.tapButton(fromEnd: offset) } }
+    static func btn(_ indices: Int...) -> Self {
+      Self { for idx in indices { try $0.clickButton(at: idx) } }
+    }
+    static func ctl(_ indices: Int...) -> Self {
+      Self { for idx in indices { try $0.clickControl(at: idx) } }
+    }
+    static func hit(_ ids: String...) -> Self {
+      Self { for id in ids { try $0.clickElement(id) } }
+    }
+    static func btnID(_ id: String, visibleOnly: Bool = false) -> Self {
+      Self { try $0.clickButton(id: id, visibleOnly: visibleOnly) }
+    }
+    static func swi(_ indices: Int...) -> Self {
+      Self { for idx in indices { try $0.click($0.switches[idx]) } }
+    }
+    static func pop(_ item: String, _ current: String) -> Self {
+      Self { try $0.choose(item, inPopUpTitled: current) }
+    }
+    static func pick(_ item: String) -> Self {
+      Self { try $0.choose(item, inPopUp: try $0.firstPopUp()) }
+    }
+    static func popLast(_ item: String) -> Self {
+      Self { try $0.choose(item, inPopUp: try #require($0.popUps.last)) }
+    }
+    static func mnu(_ idx: Int, _ item: String) -> Self {
+      Self { try $0.choose(item, in: try $0.menu(at: idx)) }
+    }
+    static func seg(_ idx: Int) -> Self {
+      Self { try $0.click(segment: idx, of: try $0.first(NSSegmentedControl.self)) }
+    }
+    static func fld(_ text: String) -> Self { Self { try $0.fillField(text) } }
+    static func fill(_ holder: String, _ text: String) -> Self {
+      Self { try $0.fill(holder, text) }
+    }
+    static func typ(_ idx: Int, _ text: String) -> Self {
+      Self { try $0.type(text, intoField: idx) }
+    }
+    static func rep(_ idx: Int, _ text: String) -> Self {
+      Self { try $0.replaceText(in: $0.fields[idx], with: text) }
+    }
+    static func type(_ text: String) -> Self { Self { try $0.type(text) } }
+    static func sec(_ text: String) -> Self {
+      Self { try $0.replaceText(in: try $0.firstSecure(), with: text) }
+    }
+    static func has(_ texts: String..., loc: SourceLocation = #_sourceLocation) -> Self {
+      Self { try $0.expectShows(all: texts, sourceLocation: loc) }
+    }
+    static func not(_ texts: String..., loc: SourceLocation = #_sourceLocation) -> Self {
+      Self { try $0.expectShows(all: [], hidden: texts, sourceLocation: loc) }
+    }
+    static func see(
+      _ shown: [String], hidden: [String], loc: SourceLocation = #_sourceLocation
+    ) -> Self { Self { try $0.expectShows(all: shown, hidden: hidden, sourceLocation: loc) } }
+    static func slp(_ sec: TimeInterval) -> Self { Self { $0.settle(sec) } }
+    static func sht(_ open: Bool = true, loc: SourceLocation = #_sourceLocation) -> Self {
+      Self { #expect($0.waitSheet(open), sourceLocation: loc) }
+    }
+    static func alr(_ ans: NSApplication.ModalResponse) -> Self {
+      Self { _ in SystemSideEffects.answer(alert: ans) }
+    }
+    static func exp(
+      _ cond: @autoclosure @escaping @MainActor () throws -> Bool,
+      loc: SourceLocation = #_sourceLocation
+    ) -> Self {
+      Self { _ in
+        let ok = try cond()
+        #expect(ok, sourceLocation: loc)
+      }
+    }
+    static func evn(
+      _ cond: @escaping @MainActor (OffscreenWindow<NSView>) throws -> Bool,
+      loc: SourceLocation = #_sourceLocation
+    ) -> Self {
+      Self { win in
+        let ok = try await win.eventually { try cond(win) }
+        #expect(ok, sourceLocation: loc)
+      }
+    }
+    static func act(_ body: @escaping @MainActor (OffscreenWindow<NSView>) async throws -> Void)
+      -> Self
+    { Self(apply: body) }
+    static let (
+      ret, cmdRet, esc, down, wait, tasks, drain, tick, lastBtn, lastCtl, allBtns, allTaps, swiLast,
+      endScroll
+    ) = (
+      Self { try $0.pressReturn() }, Self { try $0.pressReturn(.command) },
+      Self { try $0.pressEscape() }, Self { try $0.pressDown() },
+      Self { await $0.settleTasks() }, Self { try await $0.letTasksRun() },
+      Self { await $0.drainTasks() }, Self { $0.settle() },
+      Self { try $0.click(try #require($0.buttonFrames.last).center) },
+      Self { try $0.click(try #require($0.controlFrames.last).center) },
+      Self { for btn in $0.buttonFrames { try $0.click(btn.center) } },
+      Self { for frame in $0.buttons { try $0.click($0.clickPoint(frame)) } },
+      Self { try $0.click(try #require($0.switches.last)) }, Self { $0.scrollToEnd() }
+    )
+  }
+
+  extension OffscreenWindow where Content == NSView {
+    func drive(_ steps: UIStep...) async throws {
+      for step in steps { try await step.apply(self) }
     }
   }
 #endif

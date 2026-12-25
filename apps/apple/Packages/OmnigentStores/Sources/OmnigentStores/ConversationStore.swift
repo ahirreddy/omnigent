@@ -22,11 +22,10 @@ public import OmnigentCoreFFI
         tools.observeGoal(header?.goalObservation)
       }
       relayTerminalReports(after: oldValue)
-      let online = header?.settings?.hostOnline
-      if online == true, online != oldValue?.settings?.hostOnline { composer.hostCameOnline() }
-      if runnerUnavailable != nil,
-        header?.settings?.runnerOnline == true || header?.status == .running
-      {
+      if settings?.hostOnline == true, oldValue?.settings?.hostOnline != true {
+        composer.hostCameOnline()
+      }
+      if runnerUnavailable != nil, settings?.runnerOnline == true || header?.status == .running {
         runnerUnavailable = nil
       }
     }
@@ -148,8 +147,8 @@ public import OmnigentCoreFFI
   /// Reads the Agent info of this session's agent `agentID`. A failure is kept in ``errors``.
   public func loadAgentInfo(agentID: String) async {
     do {
-      let info = try await core.agentInfo(sessionId: sessionID, agentId: agentID)
-      if info != agentInfo { agentInfo = info }
+      setIfChanged(
+        on: self, \.agentInfo, to: try await core.agentInfo(sessionId: sessionID, agentId: agentID))
     } catch { record(coreError(error)) }
   }
   /// Reads the page of history above ``rows``; it arrives as rows inserted at the top.
@@ -162,11 +161,9 @@ public import OmnigentCoreFFI
     revision: UInt64, rows: [Row], header: SessionHeader?, sections: [EventSection],
     decisions cards: [DecisionCard]
   ) {
-    self.revision = revision
-    self.rows = rows
-    let header = Self.known(header)
-    if header != self.header { self.header = header }
-    if sections != self.sections { self.sections = sections }
+    (self.revision, self.rows) = (revision, rows)
+    setIfChanged(on: self, \.header, to: Self.known(header))
+    setIfChanged(on: self, \.sections, to: sections)
     relayReportedMode()
     decisions.replace(cards)
     retireEchoedMessages()
@@ -186,7 +183,7 @@ public import OmnigentCoreFFI
       core.openSession(sessionId: sessionID)
       return
     }
-    if let header = Self.known(change.header), header != self.header { self.header = header }
+    if let header = Self.known(change.header) { setIfChanged(on: self, \.header, to: header) }
     if let sections = change.sections, sections != self.sections {
       self.sections = sections
       relayReportedMode()
@@ -206,13 +203,12 @@ public import OmnigentCoreFFI
     header?.isPlaceholder == true ? nil : header
   }
   private func digestRows() {
-    let digest = TranscriptDigest(rows: displayRows)
-    if digest != transcriptDigest { transcriptDigest = digest }
+    setIfChanged(on: self, \.transcriptDigest, to: TranscriptDigest(rows: displayRows))
   }
   private func timeTurn(observed: Bool) {
     var timer = turnTimer
     timer.update(isRunning: isRunning, observed: observed, responseIDs: latestTurnResponseIDs())
-    if timer != turnTimer { turnTimer = timer }
+    setIfChanged(on: self, \.turnTimer, to: timer)
   }
   private func latestTurnResponseIDs() -> [String] {
     let start = rows.lastIndex { $0.role == .user }.map { $0 + 1 } ?? rows.startIndex
@@ -220,7 +216,7 @@ public import OmnigentCoreFFI
     return rows[start...].compactMap(\.responseId).filter { seen.insert($0).inserted }
   }
   func linkChanged(_ state: LinkState) {
-    if state != link { link = state }
+    setIfChanged(on: self, \.link, to: state)
     if state != .live, isHydrated { isHydrated = false }
     switch state {
     case .live: connectionRecovered()
@@ -232,23 +228,23 @@ public import OmnigentCoreFFI
     }
   }
   func hydrated() {
-    if !isHydrated { isHydrated = true }
-    if answeredNotFoundBeforeLoading { answeredNotFoundBeforeLoading = false }
+    setIfChanged(on: self, \.isHydrated, to: true)
+    setIfChanged(on: self, \.answeredNotFoundBeforeLoading, to: false)
     hasLoaded = true
     composer.streamReady()
   }
   func historyPagingChanged(hasOlder: Bool, isLoading: Bool) {
-    if hasOlder != hasOlderHistory { hasOlderHistory = hasOlder }
+    setIfChanged(on: self, \.hasOlderHistory, to: hasOlder)
     guard isLoading != isLoadingOlderHistory else { return }
     isLoadingOlderHistory = isLoading
     if !isLoading { olderHistoryReads += 1 }
   }
-  func failure(_ message: String) { if message != lastFailure { lastFailure = message } }
+  func failure(_ message: String) { setIfChanged(on: self, \.lastFailure, to: message) }
   func closed() {
-    if !isClosed { isClosed = true }
-    if isHydrated { isHydrated = false }
+    setIfChanged(on: self, \.isClosed, to: true)
+    setIfChanged(on: self, \.isHydrated, to: false)
   }
-  func superseded(by target: String) { if target != supersededBy { supersededBy = target } }
+  func superseded(by target: String) { setIfChanged(on: self, \.supersededBy, to: target) }
   func recordStreamFailure(_ error: CoreError) {
     if error.isSessionNotFound {
       if !hasLoaded { answeredNotFoundBeforeLoading = true }
@@ -258,7 +254,7 @@ public import OmnigentCoreFFI
   }
   func record(_ error: CoreError) {
     if error.isRunnerUnavailable {
-      if error != runnerUnavailable { runnerUnavailable = error }
+      setIfChanged(on: self, \.runnerUnavailable, to: error)
       return
     }
     errors.appendCapped(error, limit: 50)
@@ -276,7 +272,7 @@ public import OmnigentCoreFFI
   public var latestRequest: LatestRequest? {
     LatestRequest.of(rows: rows, pending: pendingMessages.rows)
   }
-  func offlineChanged(_ offline: Bool) { if offline != isOffline { isOffline = offline } }
+  func offlineChanged(_ offline: Bool) { setIfChanged(on: self, \.isOffline, to: offline) }
   func connectionRecovered() {
     if errors.contains(where: \.isConnectivityProblem) {
       errors.removeAll { $0.isConnectivityProblem }
@@ -315,13 +311,12 @@ public import OmnigentCoreFFI
     digestRows()
   }
   private func relayTerminalReports(after previous: SessionHeader?) {
-    let settings = header?.settings
+    let (settings, prior) = (header?.settings, previous?.settings)
     guard
-      settings?.baseModel != previous?.settings?.baseModel
-        || settings?.reportedReasoningEffort != previous?.settings?.reportedReasoningEffort
-        || settings?.agentId != previous?.settings?.agentId
-        || settings?.harness != previous?.settings?.harness
-        || settings?.wrapper != previous?.settings?.wrapper
+      settings?.baseModel != prior?.baseModel
+        || settings?.reportedReasoningEffort != prior?.reportedReasoningEffort
+        || settings?.agentId != prior?.agentId || settings?.harness != prior?.harness
+        || settings?.wrapper != prior?.wrapper
     else { return }
     composer.adoptTerminalReports(settings)
   }
@@ -348,9 +343,9 @@ public import OmnigentCoreFFI
   }
   // swiftlint:enable discouraged_optional_collection
   /// A page of `sessionID`'s items as raw JSON, oldest first, after `cursor`.
-  public func executionLogPage(
-    of sessionID: String, after cursor: String?
-  ) async throws(CoreError) -> RawSessionItemsPage {
+  public func executionLogPage(of sessionID: String, after cursor: String?) async throws(CoreError)
+    -> RawSessionItemsPage
+  {
     try await coreCall { try await $0.rawSessionItems(sessionId: sessionID, after: cursor) }
   }
   /// The events kept from `sessionID`'s open stream, those after the `after` index only.
@@ -358,9 +353,9 @@ public import OmnigentCoreFFI
     core.sessionStreamLog(sessionId: sessionID, after: after)
   }
   /// Asks the server to wake the session's sandbox and start its agent, or to stop the agent.
-  @discardableResult public func performSandboxOperation(
-    _ operation: SandboxOperation
-  ) async throws(CoreError) -> SandboxOperationOutcome {
+  @discardableResult public func performSandboxOperation(_ operation: SandboxOperation)
+    async throws(CoreError) -> SandboxOperationOutcome
+  {
     try await coreCall { try await $0.sandboxOperation(sessionId: sessionID, operation: operation) }
   }
   /// The server's hosts, for Switch Host and Resume on a Machine.
@@ -368,9 +363,9 @@ public import OmnigentCoreFFI
     try await coreCall { try await $0.hosts() }
   }
   /// A folder on `hostID` (its home when `path` is `nil`).
-  public func hostDirectory(
-    hostID: String, path: String?
-  ) async throws(CoreError) -> HostDirectoryListing {
+  public func hostDirectory(hostID: String, path: String?) async throws(CoreError)
+    -> HostDirectoryListing
+  {
     try await coreCall { try await $0.hostDirectory(hostId: hostID, path: path) }
   }
   /// Stops the session where it runs now, as a switch away from an online host does first.
@@ -378,9 +373,9 @@ public import OmnigentCoreFFI
     try await coreCall { try await $0.stopSession(sessionId: sessionID) }
   }
   /// Moves the session to `hostID`, starting its runner in `workspace` there.
-  public func switchHost(
-    to hostID: String, workspace: String
-  ) async throws(CoreError) -> RunnerLaunch {
+  public func switchHost(to hostID: String, workspace: String) async throws(CoreError)
+    -> RunnerLaunch
+  {
     try await coreCall {
       try await $0.switchSessionHost(sessionId: sessionID, hostId: hostID, workspace: workspace)
     }
@@ -390,18 +385,18 @@ public import OmnigentCoreFFI
     try await coreCall { try await $0.sandboxMoveOptions() }
   }
   /// Moves the session into a new sandbox of `provider`, cloning `repository` at `branch`.
-  public func moveToSandbox(
-    provider: String, repository: String, branch: String
-  ) async throws(CoreError) -> SandboxMoveOutcome {
+  public func moveToSandbox(provider: String, repository: String, branch: String)
+    async throws(CoreError) -> SandboxMoveOutcome
+  {
     try await coreCall {
       try await $0.moveSessionToSandbox(
         sessionId: sessionID, provider: provider, repository: repository, branch: branch)
     }
   }
   /// Starts the session, bound to no host, on `hostID` in `workspace`.
-  public func resume(
-    onHost hostID: String, workspace: String, git: CreationGit?
-  ) async throws(CoreError) {
+  public func resume(onHost hostID: String, workspace: String, git: CreationGit?)
+    async throws(CoreError)
+  {
     try await coreCall {
       _ = try await $0.resumeSessionOnHost(
         sessionId: sessionID, hostId: hostID, workspace: workspace, git: git)
@@ -412,7 +407,6 @@ public import OmnigentCoreFFI
     try await coreCall { try await $0.sessionSignInLink(sessionId: sessionID) }
   }
 }
-
 /// The transcript facts the session status line reads.
 public struct TranscriptDigest: Equatable, Sendable {
   /// No transcript rows yet.
@@ -438,8 +432,7 @@ public struct TranscriptDigest: Equatable, Sendable {
   /// The digest of `rows`.
   public init(rows: [Row]) {
     let transcript = rows.lazy.filter { !$0.isActivityOnly }
-    isEmpty = transcript.isEmpty
-    lastInterrupted = transcript.last?.interrupted == true
+    (isEmpty, lastInterrupted) = (transcript.isEmpty, transcript.last?.interrupted == true)
     if let input = transcript.last(where: {
       $0.role == .user && !$0.isEphemeral && $0.startupDelivery == nil
     }) {
@@ -448,7 +441,6 @@ public struct TranscriptDigest: Equatable, Sendable {
     activityTitle = transcript.last { $0.activity?.status == "in_progress" }?.activity?.title
   }
 }
-
 /// The row operations since one transcript reader's last publication.
 @Observable public final class ConversationRowChanges {
   /// A full replacement or the ordered edits since this reader last read its rows.
@@ -472,14 +464,10 @@ public struct TranscriptDigest: Equatable, Sendable {
   }
   /// Consumes a batch. A reset asks the reader to use the authoritative rows.
   public func takeChanges() -> Batch {
-    defer {
-      needsReset = false
-      pending = []
-    }
+    defer { (needsReset, pending) = (false, []) }
     return needsReset ? .reset : .patch(pending)
   }
 }
-
 /// One row of a conversation, observed apart from the others.
 @Observable public final class RowWatch {
   /// The watched row's id.
@@ -488,11 +476,9 @@ public struct TranscriptDigest: Equatable, Sendable {
   public private(set) var row: Row?
   init(rowID: String, row: Row?) { (self.rowID, self.row) = (rowID, row) }
   func refresh(from rows: [Row]) {
-    let current = rows.first { $0.id == rowID }
-    if current != row { row = current }
+    setIfChanged(on: self, \.row, to: rows.first { $0.id == rowID })
   }
 }
-
 struct RowWatches {
   private var watches: [String: RowWatch] = [:]
   mutating func watch(_ rowID: String, rows: () -> [Row]) -> RowWatch {
@@ -514,24 +500,26 @@ struct RowWatches {
     for id in touched { watches[id]?.refresh(from: rows) }
   }
 }
-
 /// Why a row operation did not fit the rows it was applied to.
 public struct RowOpMismatch: Error, Equatable, Sendable {
   /// What did not fit.
   public let detail: String
 }
-
 /// Applies `ops` to `rows` in order, with the core's reference semantics (`apply_row_ops`).
 public func applyRowOps(_ ops: [RowOp], to rows: inout [Row]) throws(RowOpMismatch) {
   try applyRowOps(ops, to: &rows, id: \.id, project: { $0 })
 }
-
 /// Applies the same ordered operations to a view's mirror.
 public func applyRowOps<Value>(
   _ ops: [RowOp], to rows: inout [Value], id: KeyPath<Value, String>, project: (Row) -> Value
 ) throws(RowOpMismatch) {
-  let inserted = prependHistory(ops, to: &rows, project: project)
-  for operation in ops.dropFirst(inserted) {
+  var prefix: [Value] = []
+  for operation in ops {
+    guard case .insert(let index, let row) = operation, Int(index) == prefix.count else { break }
+    prefix.append(project(row))
+  }
+  if !prefix.isEmpty { rows.insert(contentsOf: prefix, at: 0) }
+  for operation in ops.dropFirst(prefix.count) {
     switch operation {
     case .insert(let index, let row):
       let position = Int(index)
@@ -554,19 +542,6 @@ public func applyRowOps<Value>(
     }
   }
 }
-
-private func prependHistory<Value>(
-  _ ops: [RowOp], to rows: inout [Value], project: (Row) -> Value
-) -> Int {
-  var prefix: [Value] = []
-  for operation in ops {
-    guard case .insert(let index, let row) = operation, Int(index) == prefix.count else { break }
-    prefix.append(project(row))
-  }
-  if !prefix.isEmpty { rows.insert(contentsOf: prefix, at: 0) }
-  return prefix.count
-}
-
 /// The plan's Stop, from its press until the session is seen to stop working.
 public struct PlanStop: Equatable, Sendable {
   /// Tells one Stop from the next.
@@ -576,7 +551,6 @@ public struct PlanStop: Equatable, Sendable {
   /// The session took the stop message.
   public var sent = false
 }
-
 /// The transcript's latest request.
 public struct LatestRequest: Equatable, Sendable {
   /// Its row.
@@ -595,7 +569,6 @@ public struct LatestRequest: Equatable, Sendable {
     }
   }
 }
-
 struct PlanStopSettlement {
   private var stopIDs: Set<Int> = []
   private var messageIDs: Set<String> = []
@@ -615,7 +588,6 @@ struct PlanStopSettlement {
     return false
   }
 }
-
 /// Times the turns a conversation sees run.
 public struct TurnTimer: Equatable, Sendable {
   /// When the running turn started, when this client saw it start.

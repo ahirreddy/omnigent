@@ -14,13 +14,11 @@ pub const DONE_SENTINEL: &str = "[DONE]";
 
 const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
-/// Size caps that protect the client from an unbounded line or event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SseLimits {
-    /// Maximum bytes in one line, excluding its terminator.
-    pub max_line_bytes: usize,
-    /// Maximum bytes across the field lines of one event, excluding terminators and comments.
-    pub max_event_bytes: usize,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct SseLimits => "Size caps that protect the client from an unbounded line or event." {
+        pub max_line_bytes: usize => "Maximum bytes in one line, excluding its terminator.",
+        pub max_event_bytes: usize => "Maximum bytes across the field lines of one event, excluding terminators and comments.",
+    }
 }
 
 impl Default for SseLimits {
@@ -33,9 +31,7 @@ impl Default for SseLimits {
 }
 
 pub_structs! {
-    /// One dispatched server-sent event.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct SseEvent {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SseEvent => "One dispatched server-sent event." {
         pub event: Option<String> => "The `event:` field, or `None` when it was absent or empty.",
         pub data: String => "The `data:` lines joined with `\\n`.",
         pub id: Option<String> => "The last `id:` value seen on this stream, if any. The Omnigent server sends none.",
@@ -51,21 +47,10 @@ impl SseEvent {
 }
 
 pub_enums! {
-    /// Why the byte stream cannot be parsed further.
-    #[derive(Debug, Clone, PartialEq, Eq, Error)]
-    pub enum SseError {
-        #[error("server-sent event line {line} exceeds {limit} bytes")] LineTooLong {
-            line: u64 => "The 1-based line number.",
-            limit: usize => "The configured cap.",
-        } => "A line grew past [`SseLimits::max_line_bytes`] before its terminator arrived.",
-        #[error("server-sent event ending at line {line} exceeds {limit} bytes")] EventTooLarge {
-            line: u64 => "The 1-based line number of the line that crossed the cap.",
-            limit: usize => "The configured cap.",
-        } => "An event's field lines grew past [`SseLimits::max_event_bytes`] before it dispatched.",
-        #[error("server-sent event line {line} is not valid UTF-8 (valid up to byte {valid_up_to})")] InvalidUtf8 {
-            line: u64 => "The 1-based line number.",
-            valid_up_to: usize => "Bytes of the line that were valid before the bad sequence.",
-        } => "A complete line was not valid UTF-8.",
+    #[derive(Debug, Clone, PartialEq, Eq, Error)] pub enum SseError => "Why the byte stream cannot be parsed further." {
+        #[error("server-sent event line {line} exceeds {limit} bytes")] LineTooLong { line: u64 => "The 1-based line number.", limit: usize => "The configured cap.", } => "A line grew past [`SseLimits::max_line_bytes`] before its terminator arrived.",
+        #[error("server-sent event ending at line {line} exceeds {limit} bytes")] EventTooLarge { line: u64 => "The 1-based line number of the line that crossed the cap.", limit: usize => "The configured cap.", } => "An event's field lines grew past [`SseLimits::max_event_bytes`] before it dispatched.",
+        #[error("server-sent event line {line} is not valid UTF-8 (valid up to byte {valid_up_to})")] InvalidUtf8 { line: u64 => "The 1-based line number.", valid_up_to: usize => "Bytes of the line that were valid before the bad sequence.", } => "A complete line was not valid UTF-8.",
     }
 }
 
@@ -260,11 +245,9 @@ fn split_line(bytes: &[u8]) -> Option<(&[u8], u8, &[u8])> {
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::*;
-
     use super::*;
     use crate::realtime::test_support::recorded_sse_stream;
-
+    use proptest::prelude::*;
     fn run<'a>(
         p: &mut SseParser,
         chunks: impl IntoIterator<Item = &'a [u8]>,
@@ -287,7 +270,6 @@ mod tests {
             (None, 2, "héllo 🌎")
         );
         assert!(bytewise[1].is_done());
-
         let (mut p, mut out) = (SseParser::new(), Vec::new());
         let inv = SseError::InvalidUtf8 {
             line: 3,
@@ -298,7 +280,6 @@ mod tests {
             Err(inv.clone())
         );
         assert_eq!(p.push(b"data: later\n\n", &mut out), Err(inv));
-
         let mut ll = SseParser::with_limits(SseLimits {
             max_line_bytes: 8,
             max_event_bytes: 12,
@@ -315,12 +296,10 @@ mod tests {
             el.push(b"data: 12345\ndata: 6\n", &mut out),
             Err(SseError::EventTooLarge { .. })
         ));
-
         let rec = recorded_sse_stream("recorded-turn-text-tool-completion.jsonl");
         let (events, rerr) = run(&mut SseParser::new(), [rec.bytes.as_slice()]);
         assert_eq!((rerr, events.len()), (None, 19));
     }
-
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
 

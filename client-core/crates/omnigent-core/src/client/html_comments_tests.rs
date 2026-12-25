@@ -2,7 +2,6 @@
 
 use super::{comment_html_occurrence, html_anchor_occurrence, html_anchor_range, previews_as_html};
 use crate::client::comments::FileComment;
-
 fn slice(source: &str, (start, end): (u64, u64)) -> String {
     let skip = usize::try_from(start).unwrap_or_default();
     let take = usize::try_from(end - start).unwrap_or_default();
@@ -25,7 +24,6 @@ fn anchor_range_maps_folded_whitespace_unicode_and_skips_hidden_markup() {
     let folded = "<p>Hello\n    world</p>";
     let range = html_anchor_range(folded, "Hello world", 0).unwrap();
     assert_eq!(slice(folded, range), "Hello\n    world");
-
     let doc = "<html><head><title>Aurora Sync</title><style>.a{content:'Aurora Sync'}</style></head><body><!-- Aurora Sync --><h1 title=\"Aurora Sync\">Aurora Sync</h1><p>Use Aurora Sync daily.</p><script>var n='Aurora Sync';</script></body></html>";
     let r0 = html_anchor_range(doc, "Aurora Sync", 0).unwrap();
     let r1 = html_anchor_range(doc, "Aurora Sync", 1).unwrap();
@@ -35,7 +33,6 @@ fn anchor_range_maps_folded_whitespace_unicode_and_skips_hidden_markup() {
     let o0 = html_anchor_occurrence(doc, "Aurora Sync", r0.0);
     let o1 = html_anchor_occurrence(doc, "Aurora Sync", r1.0);
     assert!(o0 == 0 && o1 == 1);
-
     let scripts = "<SCRIPT type=x>alpha</Script ><scripts>alpha</scripts><p>alpha</p>";
     let alpha = html_anchor_range(scripts, "alpha", 0).unwrap();
     assert!(alpha.0 > 30 && html_anchor_range(scripts, "alpha", 1).unwrap().0 > alpha.0);

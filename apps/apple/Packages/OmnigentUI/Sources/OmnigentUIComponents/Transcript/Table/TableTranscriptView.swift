@@ -36,7 +36,6 @@ final class TableTranscriptView: NativeLayoutView {
   fileprivate var context = NativeViewContext()
   private var wrapsObserver: NativeDefaultsObservation?
   fileprivate var wrapsCode = true
-
   #if os(macOS)
     fileprivate let selection = TranscriptSelectionPopup(frame: .zero)
     fileprivate var list: NativeView { controller.scrollView }
@@ -64,15 +63,13 @@ final class TableTranscriptView: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubview(list)
-    addSubview(plan)
-    addSubview(navigation)
+    addSubviews([list, plan, navigation])
     plan.sizeDidChange = { [weak self] in self?.requestLayout() }
     configurePlatform()
     attachmentDidChange = { [weak self] attached in
       guard let self else { return }
-      if !attached { self.controller.saveReadingPlace() }
-      self.setShown(attached && !self.context.isTabContentHidden)
+      if !attached { controller.saveReadingPlace() }
+      setShown(attached && !context.isTabContentHidden)
     }
   }
   isolated deinit {
@@ -102,9 +99,9 @@ final class TableTranscriptView: NativeLayoutView {
         hasMore: current.hasMoreHistory)
     } update: { [weak self] page in
       var current = state
-      current.isLoadingHistory = page.isLoading
-      current.historyReads = page.reads
-      current.hasMoreHistory = page.hasMore
+      (current.isLoadingHistory, current.historyReads, current.hasMoreHistory) = (
+        page.isLoading, page.reads, page.hasMore
+      )
       self?.display(current, liveRows: liveRows, actions: actions, request: scrollToLatestRequest)
     }
   }
@@ -117,10 +114,8 @@ final class TableTranscriptView: NativeLayoutView {
   private func observeLineWrapping(in defaults: UserDefaults) {
     guard wrapsObserver == nil || defaults !== context.settingsDefaults else { return }
     wrapsCode = defaults.object(forKey: codeBlockWordWrapKey) as? Bool ?? true
-    setCodeWrapSaver { wraps in defaults.set(wraps, forKey: codeBlockWordWrapKey) }
-    wrapsObserver = NativeDefaultsObservation(defaults) { [weak self] in
-      self?.preferenceChanged()
-    }
+    setCodeWrapSaver { defaults.set($0, forKey: codeBlockWordWrapKey) }
+    wrapsObserver = NativeDefaultsObservation(defaults) { [weak self] in self?.preferenceChanged() }
   }
   private func preferenceChanged() {
     let wraps = context.settingsDefaults.object(forKey: codeBlockWordWrapKey) as? Bool ?? true
@@ -143,19 +138,17 @@ final class TableTranscriptView: NativeLayoutView {
     }
     let cli = context.transcriptAppearance.isCLI
     let inputs = TranscriptTableInputs(
-      state: state, liveRows: liveRows, pacer: pacer, layout: rowsLayout,
-      controller: controller, actions: actions, rail: rail, keys: keys, isCLI: cli)
+      state: state, liveRows: liveRows, pacer: pacer, layout: rowsLayout, controller: controller,
+      actions: actions, rail: rail, keys: keys, isCLI: cli)
     self.inputs = inputs
     wireController(state, liveRows: liveRows)
     updates.update(inputs, environment: context)
     setShown(!context.isTabContentHidden)
     if !cli, let section = state.section("todos"), !section.details.isEmpty {
       let current = PlanCard(section: section)
-      if let view = plan.content, !sessionChanged {
-        current.update(view, in: context)
-      } else {
-        plan.content = current.makeView(in: context)
-      }
+      if sessionChanged { plan.content = nil }
+      plan.apply(
+        update: { current.update($0, in: context) }, make: { current.makeView(in: context) })
     } else {
       plan.content = nil
     }
@@ -186,8 +179,7 @@ final class TableTranscriptView: NativeLayoutView {
     let top = height > 0 ? edges.top + Theme.Spacing.small : 0
     plan.place(in: CGRect(x: metrics.columnX, y: top, width: metrics.columnWidth, height: height))
     let remaining = CGRect(
-      x: rect.minX, y: top + height, width: rect.width,
-      height: max(0, rect.height - top - height))
+      x: rect.minX, y: top + height, width: rect.width, height: max(0, rect.height - top - height))
     list.place(in: remaining)
     navigation.place(in: remaining)
     placePlatformOverlays(in: remaining)
@@ -196,8 +188,8 @@ final class TableTranscriptView: NativeLayoutView {
     let right = context.hasDeviceHinge ? 0 : edges.right
     controller.setInsets(
       ContentInsets(
-        top: max(0, edges.top - remaining.minY), leading: rtl ? right : left,
-        bottom: edges.bottom, trailing: rtl ? left : right))
+        top: max(0, edges.top - remaining.minY), leading: rtl ? right : left, bottom: edges.bottom,
+        trailing: rtl ? left : right))
   }
   private func updateFocus() {
     guard let content = inputs, let focus = context.transcriptFocus,
@@ -209,11 +201,9 @@ final class TableTranscriptView: NativeLayoutView {
     _ = content.keys.focusedRevision
     var state = content.state
     if let displayed = controller.state, displayed.header.id == state.header.id {
-      state.rows = displayed.rows
-      state.revision = displayed.revision
+      (state.rows, state.revision) = (displayed.rows, displayed.revision)
     } else {
-      state.rows = []
-      state.revision = 0
+      (state.rows, state.revision) = ([], 0)
     }
     let rows = content.rows(for: state)
     let request = TranscriptMessageFocus(
@@ -221,8 +211,7 @@ final class TableTranscriptView: NativeLayoutView {
       locate: content.locator(for: state, rows: rows),
       readRows: { [liveRows = content.liveRows, state = content.state] in
         liveRows?.read() ?? (rows: state.rows, revision: state.revision)
-      },
-      loadOlder: { [actions = content.actions] in actions.loadOlder?() },
+      }, loadOlder: { [actions = content.actions] in actions.loadOlder?() },
       show: { [weak controller] in controller?.show($0, at: .center) })
     if focusRequest == nil { focusRequest = request }
     focusRequest?.update(request, focus: focus)
@@ -230,16 +219,16 @@ final class TableTranscriptView: NativeLayoutView {
   private func updateNavigation() {
     guard let inputs else { return }
     let state = inputs.state
-    let hasMore = state.hasMoreHistory && inputs.actions.loadOlder != nil
     let rail = TurnRail(
       model: rail,
       jump: { [weak self, focus = context.transcriptFocus] id in
         focus?.flash(id)
         self?.jumpToTurn(id)
-      },
-      preview: { [weak controller] id in controller?.model.responsePreview(after: id) ?? "" },
+      }, preview: { [weak controller] id in controller?.model.responsePreview(after: id) ?? "" },
       loadOlder: { [weak controller] in controller?.requestOlder() })
-    applyNavigation(rail: rail, hasMore: hasMore, isLoading: state.isLoadingHistory)
+    applyNavigation(
+      rail: rail, hasMore: state.hasMoreHistory && inputs.actions.loadOlder != nil,
+      isLoading: state.isLoadingHistory)
   }
   private func wireController(_ state: ConversationViewState, liveRows: LiveTranscriptRows?) {
     let focus = context.transcriptFocus
@@ -248,28 +237,20 @@ final class TableTranscriptView: NativeLayoutView {
       focus?.messageID(in: session)
     }
     wirePlatformController(reduceMotion: context.accessibilityReduceMotion)
-    controller.sourceTopRow = { [liveRows, state] in
-      (liveRows?.read().rows ?? state.rows).first?.id
+    controller.sourceTopRow = { [liveRows, state] in (liveRows?.read().rows ?? state.rows).first?.id
     }
-    controller.holdRows = { [pacer] in pacer.hold() }
-    controller.releaseRows = { [pacer] in pacer.release() }
+    (controller.holdRows, controller.releaseRows) = (
+      { [pacer] in pacer.hold() }, { [pacer] in pacer.release() }
+    )
     controller.showPill = { [pill] in if pill.pill != $0 { pill.pill = $0 } }
     controller.visibleRowsChanged = { [rail] rows, visible in
-      guard rail.turns.count >= 2 else { return }
-      rail.setActive(in: rows, visible: visible)
+      if rail.turns.count >= 2 { rail.setActive(in: rows, visible: visible) }
     }
   }
 }
 
-@MainActor
-@Observable
-final class TranscriptTablePill {
-  var pill = TranscriptFollow.Pill()
-}
-
-@MainActor
-@Observable
-final class TranscriptTableKeys {
+@MainActor @Observable final class TranscriptTablePill { var pill = TranscriptFollow.Pill() }
+@MainActor @Observable final class TranscriptTableKeys {
   var hasUserMessages = false
   struct Displayed: Equatable {
     let session: String
@@ -278,10 +259,7 @@ final class TranscriptTableKeys {
   var focusedRevision: Displayed?
 }
 
-@MainActor
-@Observable
-final class TranscriptTableViewport {
-  nonisolated static let cellSpace = "transcript-table-cell"
+@MainActor @Observable final class TranscriptTableViewport {
   private(set) var footer: CGRect?
   func setFooter(_ rect: CGRect?) {
     guard let rect else {
@@ -297,23 +275,10 @@ final class TranscriptTableViewport {
   }
 }
 
-extension NativeViewContext {
-  var transcriptTableViewport: TranscriptTableViewport? {
-    get { self[TranscriptTableViewportOption.self] }
-    set { self[TranscriptTableViewportOption.self] = newValue }
-  }
-
-  private enum TranscriptTableViewportOption: NativeContextKey {
-    static let defaultValue: TranscriptTableViewport? = nil
-  }
-}
-
 /// The last viewport of one conversation tab in this window.
-@MainActor
-public final class TranscriptReadingPlace {
+@MainActor public final class TranscriptReadingPlace {
   /// Creates a tab with no saved position.
   public init() {}
-
   fileprivate enum Position {
     case end
     case earlier(row: String, into: CGFloat, scrollOffset: CGFloat)
@@ -322,13 +287,19 @@ public final class TranscriptReadingPlace {
 }
 
 extension NativeViewContext {
+  var transcriptTableViewport: TranscriptTableViewport? {
+    get { self[ViewportKey.self] }
+    set { self[ViewportKey.self] = newValue }
+  }
   /// The tab owns its reading position while its transcript is unmounted.
   public var transcriptReadingPlace: TranscriptReadingPlace? {
-    get { self[TranscriptReadingPlaceOption.self] }
-    set { self[TranscriptReadingPlaceOption.self] = newValue }
+    get { self[ReadingPlaceKey.self] }
+    set { self[ReadingPlaceKey.self] = newValue }
   }
-
-  private enum TranscriptReadingPlaceOption: NativeContextKey {
+  private enum ViewportKey: NativeContextKey {
+    static let defaultValue: TranscriptTableViewport? = nil
+  }
+  private enum ReadingPlaceKey: NativeContextKey {
     static let defaultValue: TranscriptReadingPlace? = nil
   }
 }
@@ -351,19 +322,165 @@ extension TranscriptListController {
   var hasRows: Bool { model.rows.count > 2 }
   var visibleHeight: CGFloat { max(0, viewportBoundsHeight - insets.top - insets.bottom) }
   var minimumOffset: CGFloat { -insets.top }
+  var maximumOffset: CGFloat {
+    max(minimumOffset, listContentHeight + insets.bottom - viewportBoundsHeight)
+  }
   var isNearBottom: Bool { maximumOffset - currentScrollOffset <= Self.bottomReach }
   var visibleRowIDs: [String] {
     visibleRange.filter { model.ids.indices.contains($0) }.map { model.ids[$0] }
   }
+  var sourceTopRowID: String? { sourceTopRow() }
+  func record(_ height: CGFloat, at index: Int) -> Bool {
+    measurements += 1
+    return model.record(height, at: index)
+  }
+  func keepReader(_ anchor: ReadingAnchor?, isNewOutput: Bool, keepsViewport: Bool = false) {
+    if isNewOutput ? follow.contentChanged() : follow.layoutGrew() {
+      pinBottom()
+    } else {
+      restoreForReader(anchor, keepsViewport: keepsViewport)
+    }
+  }
+  func noteHeights(_ indexes: IndexSet, proportionally: Bool = false) {
+    guard !indexes.isEmpty else { return }
+    let anchor = readingAnchor()
+    noteHeightsInPlace(indexes)
+    if follow.layoutGrew() {
+      pinBottom()
+    } else {
+      restoreAfterGrowth(anchor, proportionally: proportionally)
+    }
+  }
+  func scheduleRemeasure(_ row: any TranscriptNativeRowProtocol) {
+    guard !ignoresRemeasure else { return }
+    pendingRows[ObjectIdentifier(row)] = row
+    guard !awaitsRemeasure else { return }
+    awaitsRemeasure = true
+    MainRunLoop.onMain { [weak self] in self?.remeasurePending() }
+  }
+  func remeasurePending() {
+    awaitsRemeasure = false
+    let rows = pendingRows.values
+    pendingRows = [:]
+    var noted = IndexSet()
+    for row in rows {
+      guard let shown = row.shown, let index = model.index(of: shown.id),
+        shown.version == model.version(at: index), abs(shown.width - model.width) < 0.5
+      else { continue }
+      if remeasureRow(row, at: index) { noted.insert(index) }
+    }
+    noteHeights(noted)
+  }
+  func rowsNeedingMeasure(in range: Range<Int>, upward: Bool = false) -> [Int] {
+    let rows = range.filter { model.rows.indices.contains($0) && model.needsMeasure(at: $0) }
+    return upward ? rows.reversed() : rows
+  }
+  func resetSession(_ id: String) {
+    sessionID = id
+    follow.reset()
+    (needsFraming, pendingShow) = (true, nil)
+    historyPrefetch = TranscriptHistoryPrefetch()
+    position.reset()
+    disclosures.reset()
+  }
+  func prewarmBuckets(
+    in rows: Range<Int>, upward: Bool, scrolling: Bool,
+    message: (Int) -> TranscriptTableTextMessage?, position: (Int) -> Double
+  ) -> (
+    answers: (texts: [String], positions: [Double]), prompts: (texts: [String], positions: [Double])
+  ) {
+    if scrolling { prewarmed.move(to: rows, in: model) }
+    var answers: (texts: [String], positions: [Double]) = ([], [])
+    var prompts: (texts: [String], positions: [Double]) = ([], [])
+    for index in upward ? Array(rows.reversed()) : Array(rows)
+    where model.rows.indices.contains(index) {
+      guard let message = message(index) else { continue }
+      let place = position(index)
+      if message.role == .answer {
+        answers.texts.append(message.markdown)
+        answers.positions.append(place)
+      } else {
+        prompts.texts.append(message.markdown)
+        prompts.positions.append(place)
+      }
+    }
+    return (answers, prompts)
+  }
+  func didScrollViewport() {
+    scrollFeed.moved(to: currentScrollOffset + insets.top)
+    follow.geometryChanged(isNearBottom: isNearBottom)
+    checkOlderHistory()
+    reportVisibleRows()
+  }
+  func measureEnd() {
+    noteHeightsInPlace(
+      measureSpan(from: model.rows.count - 1, step: -1, distance: viewportBoundsHeight * 1.5))
+  }
+  func finishUpdate(
+    previous: ConversationViewState?, state: ConversationViewState, change: TranscriptTableChange
+  ) {
+    if previous?.header.id == state.header.id, previous?.rows.first?.id != state.rows.first?.id {
+      firstRowChanged()
+    }
+    if let pendingShow, model.index(of: pendingShow.id) != nil {
+      show(pendingShow.id, at: pendingShow.placement)
+    }
+    checkOlderHistory()
+    reportVisibleRows(force: change.orderChanged)
+    if change.orderChanged { schedulePrefetch() }
+  }
+  func finishScrollPhase(_ isScrolling: Bool) {
+    scrollFeed.phaseChanged(isScrolling)
+    if follow.scrollPhaseChanged(isUserScrolling: isScrolling) { pinBottom() }
+    if isScrolling {
+      prefetchGeneration += 1
+      prefetchCursor = nil
+    } else {
+      didFinishScrollPhase()
+      schedulePrefetch()
+    }
+  }
+  func show(_ id: String, at placement: Placement, animated: Bool = false) {
+    prepareShow()
+    needsFraming = false
+    guard let index = model.index(of: id), canFrameLinkedMessage else {
+      pendingShow = (id, placement)
+      return
+    }
+    pendingShow = nil
+    follow.readEarlier()
+    noteHeightsInPlace(measureSpan(from: max(0, index - 1), step: 1, distance: visibleHeight * 1.5))
+    moveToShownRow(id: id, index: index, placement: placement, animated: animated)
+    reportVisibleRows()
+  }
+  func step(_ direction: TranscriptNavigation.Direction) {
+    prepareShow()
+    guard let target = model.rows.userMessage(direction, from: visibleRange) else {
+      if direction == .previous { stepBeforeStart() } else { stepToLatest() }
+      return
+    }
+    show(target, at: .top, animated: animatesStep)
+  }
+  func watchFlash() {
+    guard !awaitsFlash, let focus = environment.values?.transcriptFocus else { return }
+    awaitsFlash = true
+    let flashed = withObservationTracking {
+      focus.flashedRowID
+    } onChange: { [weak self] in
+      MainRunLoop.onMain {
+        self?.awaitsFlash = false
+        self?.watchFlash()
+      }
+    }
+    notifyFlash(flashed)
+  }
   func schedulePill() {
     guard !awaitsPill else { return }
     awaitsPill = true
-    MainRunLoop.perform { [weak self] in
-      MainActor.assumeIsolated {
-        guard let self else { return }
-        self.awaitsPill = false
-        self.showPill(self.follow.pill)
-      }
+    MainRunLoop.onMain { [weak self] in
+      guard let self else { return }
+      awaitsPill = false
+      showPill(follow.pill)
     }
   }
   func frameIfReady() -> Bool {
@@ -399,12 +516,10 @@ extension TranscriptListController {
     visibleRange = range
     guard !awaitsVisibleReport else { return }
     awaitsVisibleReport = true
-    MainRunLoop.perform { [weak self] in
-      MainActor.assumeIsolated {
-        guard let self else { return }
-        self.awaitsVisibleReport = false
-        self.visibleRowsChanged(self.model.rowIndex, self.visibleRange)
-      }
+    MainRunLoop.onMain { [weak self] in
+      guard let self else { return }
+      awaitsVisibleReport = false
+      visibleRowsChanged(model.rowIndex, visibleRange)
     }
   }
   func measureSpan(from start: Int, step: Int, distance: CGFloat) -> IndexSet {
@@ -474,21 +589,18 @@ extension TranscriptListController {
       }
     }
   }
-  @discardableResult
-  func frameLinkedMessage() -> Bool {
+  @discardableResult func frameLinkedMessage() -> Bool {
     guard let message = linkedMessageID(), state?.isHydrating == false, visibleHeight > 0,
       let id = locateMessage(message), let index = model.index(of: id), canFrameLinkedMessage
     else { return false }
     placeOpeningRow(index, id: id, offset: nil)
     return true
   }
-  var sourceTopRowID: String? { sourceTopRow() }
   func jumpToTop() {
     guard !position.seeksTop else { return }
     prepareJumpToTop()
     follow.readEarlier()
-    needsFraming = false
-    pendingShow = nil
+    (needsFraming, pendingShow) = (false, nil)
     if let state, state.hasMoreHistory, actions.loadOlder != nil {
       position.seeksTop = true
       holdRows()
@@ -499,8 +611,7 @@ extension TranscriptListController {
   }
   func loadOlderPage() {
     guard let state, state.hasMoreHistory, let loadOlder = actions.loadOlder else { return }
-    position.awaitsPage = true
-    position.topBeforePage = sourceTopRowID
+    (position.awaitsPage, position.topBeforePage) = (true, sourceTopRowID)
     historyPrefetch.requestedTop = sourceTopRowID ?? state.rows.first?.id
     if !state.isLoadingHistory { loadOlder() }
   }
@@ -515,9 +626,7 @@ extension TranscriptListController {
       arriveAtTop()
     }
   }
-  func firstRowChanged() {
-    if position.seeksTop { arriveAtTop() }
-  }
+  func firstRowChanged() { if position.seeksTop { arriveAtTop() } }
   func arriveAtTop() {
     guard position.arrivesAtTop, state?.rows.first?.id == sourceTopRowID else { return }
     position.endSeekingTop()
@@ -531,11 +640,12 @@ extension TranscriptListController {
   extension TableTranscriptView {
     fileprivate func configurePlatform() {
       addSubview(selection)
-      let action = NSAccessibilityCustomAction(name: "Jump to the first message") { [weak self] in
-        self?.controller.jumpToTop()
-        return true
-      }
-      setAccessibilityCustomActions([action])
+      setAccessibilityCustomActions([
+        NSAccessibilityCustomAction(name: "Jump to the first message") { [weak self] in
+          self?.controller.jumpToTop()
+          return true
+        }
+      ])
     }
     fileprivate func teardownPlatform() {}
     fileprivate func applyPlatformContext(_ values: inout NativeViewContext) {
@@ -561,8 +671,7 @@ extension TranscriptListController {
       MacTranscriptNavigation(
         rail: rail, model: pill, feed: controller.scrollFeed, keys: keys,
         step: { [weak controller] in controller?.step($0) }, hasMoreHistory: hasMore,
-        isLoading: isLoading,
-        first: { [weak controller] in controller?.jumpToTop() },
+        isLoading: isLoading, first: { [weak controller] in controller?.jumpToTop() },
         latest: { [weak self] in self?.jumpToLatest() }, tracker: topTracker
       ).apply(navigation, in: context)
     }
@@ -576,8 +685,50 @@ extension TranscriptListController {
     fileprivate var viewportBoundsHeight: CGFloat { clipView.bounds.height }
     fileprivate var canFrameLinkedMessage: Bool { true }
     fileprivate var listContentHeight: CGFloat { contentHeight }
+    fileprivate var ignoresRemeasure: Bool { isMeasuring }
+    fileprivate var animatesStep: Bool { true }
     fileprivate func rowMinY(at index: Int) -> CGFloat { tableView.rect(ofRow: index).minY }
     fileprivate func moveToOffset(_ offset: CGFloat) { move(to: offset) }
+    fileprivate func restoreForReader(_ anchor: ReadingAnchor?, keepsViewport: Bool) {
+      if activeJump == nil { restore(anchor, keepsViewport: keepsViewport) }
+    }
+    fileprivate func restoreAfterGrowth(_ anchor: ReadingAnchor?, proportionally _: Bool) {
+      restore(anchor)
+    }
+    fileprivate func remeasureRow(_ cell: any TranscriptTableCell, at index: Int) -> Bool {
+      isMeasuring = true
+      let height = measuredHeight(of: cell, at: index)
+      isMeasuring = false
+      return record(height, at: index)
+    }
+    fileprivate func didFinishScrollPhase() {
+      tableView.enumerateAvailableRowViews { row, _ in
+        if row.numberOfColumns > 0 { (row.view(atColumn: 0) as? TranscriptTableTextCell)?.settle() }
+      }
+    }
+    fileprivate func prepareShow() {}
+    fileprivate func moveToShownRow(id: String, index: Int, placement: Placement, animated: Bool) {
+      let target: @MainActor () -> CGFloat = { [weak self] in
+        guard let self else { return 0 }
+        let rect = tableView.rect(ofRow: model.index(of: id) ?? index)
+        return placement == .top
+          ? rect.minY - insets.top : rect.midY - insets.top - visibleHeight / 2
+      }
+      if animated {
+        jump(to: target)
+      } else {
+        cancelJump()
+        move(to: target())
+      }
+    }
+    fileprivate func stepBeforeStart() { loadOlderPage() }
+    fileprivate func stepToLatest() { jumpToLatest(animated: true) }
+    fileprivate func notifyFlash(_ id: String?) {
+      tableView.enumerateAvailableRowViews { rowView, _ in
+        guard rowView.numberOfColumns > 0 else { return }
+        (rowView.view(atColumn: 0) as? any TranscriptTableFlashCell)?.showFlash(id)
+      }
+    }
     fileprivate func placeOpeningRow(_ index: Int, id: String, offset: CGFloat?) {
       follow.readEarlier()
       measureAround(id)
@@ -630,8 +781,7 @@ extension TranscriptListController {
     fileprivate func jumpToLatest() { controller.jumpToLatest() }
     fileprivate func applyNavigation(rail: TurnRail, hasMore: Bool, isLoading: Bool) {
       MobileTranscriptNavigation(
-        rail: rail, tracker: topTracker, hasMoreHistory: hasMore,
-        isLoading: isLoading,
+        rail: rail, tracker: topTracker, hasMoreHistory: hasMore, isLoading: isLoading,
         first: { [weak controller] in controller?.jumpToTop() }, pill: pill, keys: keys,
         previous: { [weak controller] in controller?.step(.previous) },
         next: { [weak controller] in controller?.step(.next) },
@@ -649,8 +799,39 @@ extension TranscriptListController {
     fileprivate var viewportBoundsHeight: CGFloat { collectionView.bounds.height }
     fileprivate var canFrameLinkedMessage: Bool { offsets.count == model.rows.count }
     fileprivate var listContentHeight: CGFloat { offsets.contentHeight }
+    fileprivate var ignoresRemeasure: Bool { false }
+    fileprivate var animatesStep: Bool { false }
     fileprivate func rowMinY(at index: Int) -> CGFloat { offsets.top(of: index) }
     fileprivate func moveToOffset(_ offset: CGFloat) { move(to: offset) }
+    fileprivate func restoreForReader(_ anchor: ReadingAnchor?, keepsViewport _: Bool) {
+      restore(anchor)
+    }
+    fileprivate func restoreAfterGrowth(_ anchor: ReadingAnchor?, proportionally: Bool) {
+      restore(anchor, proportionally: proportionally)
+    }
+    fileprivate func remeasureRow(_ host: any TranscriptCollectionRowView, at index: Int) -> Bool {
+      let (before, height) = (model.height(at: index), host.idealHeight(at: model.width))
+      let changed = record(height, at: index)
+      remeasured.append("\(model.rows[index].id): \(before) -> \(height)")
+      if remeasured.count > 16 { remeasured.removeFirst() }
+      return changed
+    }
+    fileprivate func didFinishScrollPhase() {}
+    fileprivate func prepareShow() { cancelSeekingTop() }
+    fileprivate func moveToShownRow(
+      id _: String, index: Int, placement: Placement, animated _: Bool
+    ) {
+      let rect = frame(ofRow: index)
+      move(
+        to: placement == .top ? rect.minY - insets.top : rect.midY - insets.top - visibleHeight / 2)
+    }
+    fileprivate func stepBeforeStart() { requestOlder() }
+    fileprivate func stepToLatest() { jumpToLatest() }
+    fileprivate func notifyFlash(_ id: String?) {
+      for case let cell as TranscriptCollectionCell in collectionView.visibleCells {
+        (cell.host as? any TranscriptCollectionFlashRow)?.showFlash(id)
+      }
+    }
     fileprivate func placeOpeningRow(_ index: Int, id: String, offset: CGFloat?) {
       follow.readEarlier()
       if let offset {
@@ -752,8 +933,8 @@ nonisolated struct TranscriptRowOffsets: Equatable, Sendable {
     return min(slot, count - 1)
   }
   func rows(from minY: CGFloat, to maxY: CGFloat) -> Range<Int> {
-    guard !isEmpty, maxY > minY, maxY > 0, minY < contentHeight,
-      let first = row(at: minY), let last = row(at: maxY)
+    guard !isEmpty, maxY > minY, maxY > 0, minY < contentHeight, let first = row(at: minY),
+      let last = row(at: maxY)
     else { return 0..<0 }
     let end = top(of: last) < maxY ? last + 1 : last
     return first..<max(first, end)
@@ -767,11 +948,10 @@ struct TranscriptTableMetrics: Equatable {
   var legibilityWeight: InterfaceTextWeight?
   var appearance: TranscriptAppearance
   init(_ environment: NativeViewContext) {
-    layoutWidth = environment.layoutWidth
-    hasHinge = environment.hasDeviceHinge
-    dynamicTypeSize = environment.dynamicTypeSize
-    legibilityWeight = environment.legibilityWeight
-    appearance = environment.transcriptAppearance
+    (layoutWidth, hasHinge, dynamicTypeSize, legibilityWeight, appearance) = (
+      environment.layoutWidth, environment.hasDeviceHinge, environment.dynamicTypeSize,
+      environment.legibilityWeight, environment.transcriptAppearance
+    )
   }
 }
 
@@ -782,8 +962,8 @@ struct TranscriptTableFoldItemsRoot: TranscriptTablePieceContent {
   var width: CGFloat
   let environment: TranscriptTableEnvironment
   func makeView(reusing previous: NativeView?) -> NativeView {
-    let context = environment.values ?? NativeViewContext()
-    return WorkedFoldItems(items: items, decorations: decorations).makeView(in: context)
+    WorkedFoldItems(items: items, decorations: decorations).makeView(
+      in: environment.values ?? NativeViewContext())
   }
 }
 
@@ -792,13 +972,9 @@ struct TranscriptReasoningState {
   private(set) var row: Row?
   private(set) var duration: TimeInterval?
   init(disclosures: TranscriptDisclosures) { self.disclosures = disclosures }
-  mutating func show(_ next: Row) {
-    duration = disclosures.reasoningDuration(next)
-    row = next
-  }
+  mutating func show(_ next: Row) { (duration, row) = (disclosures.reasoningDuration(next), next) }
   var isExpanded: Bool {
-    guard let row else { return false }
-    return disclosures.madeChoice("reasoning-\(row.id)") ?? row.isStreaming
+    row.map { disclosures.madeChoice("reasoning-\($0.id)") ?? $0.isStreaming } ?? false
   }
   func toggle() {
     guard let row else { return }
@@ -812,9 +988,8 @@ struct TranscriptReasoningDetail: TranscriptTablePieceContent {
   let environment: TranscriptTableEnvironment
   let width: CGFloat
   func makeView(reusing previous: NativeView?) -> NativeView {
-    let context = environment.values ?? NativeViewContext()
     var markdown = MarkdownView(source, isStreaming: streaming)
     markdown.sharesCodeWrapPreference = true
-    return markdown.reusing(previous, in: context)
+    return markdown.reusing(previous, in: environment.values ?? NativeViewContext())
   }
 }

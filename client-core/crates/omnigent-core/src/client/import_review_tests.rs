@@ -2,7 +2,6 @@
 
 use crate::client::SessionError as E;
 use crate::client::test_support::{RouteTransport, connected, run};
-
 fn hosts(status: &str) -> String {
     format!(
         r#"{{"hosts":[{{"host_id":"h1","name":"Work Mac","status":"{status}","configured_harnesses":{{"claude-native":true,"codex-native":"needs-auth","cursor-native":"binary-missing"}},"gateway_inference":{{"claude-native":true}}}}]}}"#

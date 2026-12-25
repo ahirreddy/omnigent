@@ -11,6 +11,7 @@
       var offset: CGFloat
     }
     static let wheelEnd: TimeInterval = 0.2
+    static let keyLine: CGFloat = 40
     private(set) lazy var scrollView = makeScrollView()
     private(set) lazy var tableView = TranscriptTableNSView()
     let environment = TranscriptTableEnvironment()
@@ -77,7 +78,7 @@
     var isWheeling = false
     var wheelSteps = 0
     var visibleRange = 0..<0
-    var pendingCells: [ObjectIdentifier: any TranscriptTableCell] = [:]
+    var pendingRows: [ObjectIdentifier: any TranscriptTableCell] = [:]
     var awaitsRemeasure = false
     var prefetchGeneration = 0
     var prefetchCursor: (above: Int, below: Int)?
@@ -90,49 +91,39 @@
     var cellsMade = 0
     func makeScrollView() -> NSScrollView {
       let scrollView = TranscriptTableScrollView()
-      scrollView.owner = self
-      clipView.owner = self
-      clipView.drawsBackground = false
-      scrollView.contentView = clipView
-      scrollView.drawsBackground = false
-      scrollView.hasVerticalScroller = true
-      scrollView.hasHorizontalScroller = false
-      scrollView.autohidesScrollers = true
-      scrollView.automaticallyAdjustsContentInsets = false
-      tableView.headerView = nil
-      tableView.style = .plain
-      tableView.selectionHighlightStyle = .none
-      tableView.intercellSpacing = .zero
-      tableView.backgroundColor = .clear
-      tableView.gridStyleMask = []
-      tableView.allowsColumnReordering = false
-      tableView.allowsColumnResizing = false
-      tableView.allowsEmptySelection = true
-      tableView.focusRingType = .none
-      tableView.refusesFirstResponder = true
-      tableView.allowsTypeSelect = false
-      tableView.owner = self
+      (scrollView.owner, clipView.owner, tableView.owner) = (self, self, self)
+      (clipView.drawsBackground, scrollView.contentView, scrollView.drawsBackground) = (
+        false, clipView, false
+      )
+      (
+        scrollView.hasVerticalScroller, scrollView.hasHorizontalScroller,
+        scrollView.autohidesScrollers, scrollView.automaticallyAdjustsContentInsets
+      ) = (true, false, true, false)
+      (
+        tableView.headerView, tableView.style, tableView.selectionHighlightStyle,
+        tableView.intercellSpacing, tableView.backgroundColor, tableView.gridStyleMask
+      ) = (nil, .plain, .none, .zero, .clear, [])
+      (
+        tableView.allowsColumnReordering, tableView.allowsColumnResizing,
+        tableView.allowsEmptySelection, tableView.focusRingType, tableView.refusesFirstResponder
+      ) = (false, false, true, .none, true)
+      (
+        tableView.allowsTypeSelect, tableView.usesAutomaticRowHeights,
+        tableView.columnAutoresizingStyle
+      ) = (false, false, .firstColumnOnlyAutoresizingStyle)
       disclosures.changed = { [weak self] in self?.foldChanged() }
       scrollView.verticalScroller?.refusesFirstResponder = true
       scrollView.setAccessibilityLabel("Transcript")
-      tableView.usesAutomaticRowHeights = false
-      tableView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
       column.resizingMask = .autoresizingMask
       tableView.addTableColumn(column)
-      tableView.dataSource = self
-      tableView.delegate = self
-      scrollView.documentView = tableView
-      let center = NotificationCenter.default
+      (tableView.dataSource, tableView.delegate, scrollView.documentView) = (self, self, tableView)
       clipView.postsBoundsChangedNotifications = true
-      center.addObserver(
-        self, selector: #selector(clipBoundsChanged),
-        name: NSView.boundsDidChangeNotification, object: clipView)
-      center.addObserver(
-        self, selector: #selector(liveScrollStarted),
-        name: NSScrollView.willStartLiveScrollNotification, object: scrollView)
-      center.addObserver(
-        self, selector: #selector(liveScrollEnded),
-        name: NSScrollView.didEndLiveScrollNotification, object: scrollView)
+      let center = NotificationCenter.default
+      for (action, name, object) in [
+        (#selector(clipBoundsChanged), NSView.boundsDidChangeNotification, clipView as Any),
+        (#selector(liveScrollStarted), NSScrollView.willStartLiveScrollNotification, scrollView),
+        (#selector(liveScrollEnded), NSScrollView.didEndLiveScrollNotification, scrollView),
+      ] { center.addObserver(self, selector: action, name: name, object: object) }
       return scrollView
     }
     func update(
@@ -167,24 +158,13 @@
           anchor, isNewOutput: previous?.revision != state.revision,
           keepsViewport: keepsHistory && canDeferPrependViewport(change))
       }
-      if previous?.header.id == state.header.id, previous?.rows.first?.id != state.rows.first?.id {
-        firstRowChanged()
-      }
-      if let pendingShow, model.index(of: pendingShow.id) != nil {
-        show(pendingShow.id, at: pendingShow.placement)
-      }
-      checkOlderHistory()
-      reportVisibleRows(force: change.orderChanged)
+      finishUpdate(previous: previous, state: state, change: change)
       reportFooterViewport()
-      if !change.inserted.isEmpty || !change.removed.isEmpty {
-        schedulePrefetch()
-        if isReadByAssistiveClient { rowsChangedForAssistiveClient() }
-      }
+      if change.orderChanged, isReadByAssistiveClient { rowsChangedForAssistiveClient() }
     }
     func numberOfRows(in tableView: NSTableView) -> Int { model.rows.count }
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-      guard model.rows.indices.contains(row) else { return 1 }
-      return max(1, model.provideHeight(at: row))
+      model.rows.indices.contains(row) ? max(1, model.provideHeight(at: row)) : 1
     }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int)
       -> NSView?
@@ -225,26 +205,11 @@
   extension TranscriptTableController {
     func sessionOpened(_ id: String) {
       accessibleHistory = .init()
-      sessionID = id
-      follow.reset()
-      (needsFraming, pendingShow) = (true, nil)
-      historyPrefetch = TranscriptHistoryPrefetch()
       parkedHistoryHeight = 0
-      position.reset()
       cancelJump()
-      disclosures.reset()
+      resetSession(id)
       scrollView.setAccessibilityIdentifier("transcript-\(id)")
     }
-    func keepReader(_ anchor: ReadingAnchor?, isNewOutput: Bool, keepsViewport: Bool) {
-      if isNewOutput ? follow.contentChanged() : follow.layoutGrew() {
-        pinBottom()
-      } else if activeJump == nil {
-        restore(anchor, keepsViewport: keepsViewport)
-      }
-    }
-  }
-
-  extension TranscriptTableController {
     func apply(_ change: TranscriptTableChange) {
       textStyle.streaming.removeFinished(in: model)
       if change.orderChanged {
@@ -276,8 +241,8 @@
     }
     private func visiblePrependWindow(_ change: TranscriptTableChange) -> NSWindow? {
       guard change.removed.isEmpty, change.inserted.lowerBound == 1, !change.inserted.isEmpty,
-        change.changed.allSatisfy({ $0 == 0 || $0 == model.rows.count - 1 }),
-        isShown, !tableView.isHiddenOrHasHiddenAncestor, let window = unsafe tableView.window,
+        change.changed.allSatisfy({ $0 == 0 || $0 == model.rows.count - 1 }), isShown,
+        !tableView.isHiddenOrHasHiddenAncestor, let window = unsafe tableView.window,
         window.isVisible, !window.isMiniaturized
       else { return nil }
       return window
@@ -294,16 +259,15 @@
     ) {
       let finishedRead = previous?.isLoadingHistory == true && state?.isLoadingHistory == false
       guard parkedHistoryHeight > 0 || finishedRead, let first = model.rows.header else { return }
-      let changedFirstMessage = change.orderChanged && change.inserted.lowerBound <= 1
-      if changedFirstMessage || !hasRows {
+      if (change.orderChanged && change.inserted.lowerBound <= 1) || !hasRows {
         if parkedHistoryHeight > 0 {
           parkedHistoryHeight = 0
           model.markStale([first.id])
           if !change.changed.contains(0) { change.changed.append(0) }
         }
-      } else if finishedRead, isShown, !follow.follows,
-        previous?.header.id == sessionID, anchor?.id == first.id,
-        case .header(let header) = first.content, header.historyControl != nil
+      } else if finishedRead, isShown, !follow.follows, previous?.header.id == sessionID,
+        anchor?.id == first.id, case .header(let header) = first.content,
+        header.historyControl != nil
       {
         parkedHistoryHeight = tableView.rect(ofRow: 0).height
       }
@@ -315,205 +279,202 @@
       let rows = tableView.rows(in: visible)
       publishVisibleRange(rows.location..<(rows.location + rows.length), force: force)
     }
-    func schedulePrefetch() {
-      prefetchGeneration += 1
-      let generation = prefetchGeneration
-      MainRunLoop.perform(after: Self.prefetchDelay) { [weak self] in
-        MainActor.assumeIsolated { self?.prefetch(generation) }
-      }
-    }
-    func prefetch(_ generation: Int) {
-      guard generation == prefetchGeneration, isShown, !follow.isUserScrolling,
-        model.width > 0, tableView.numberOfRows == model.rows.count
-      else { return }
-      var cursor = prefetchCursor ?? startingCursor()
-      let shown = clipView.bounds
-      let reach = shown.insetBy(dx: 0, dy: -shown.height * Self.prefetchReach)
-      let kept = shown.insetBy(dx: 0, dy: -shown.height * Self.keptReach)
-      let deadline = CACurrentMediaTime() + Self.prefetchBudget
-      var noted = IndexSet()
-      var awaited: [String] = []
-      var awaitedAt: [Double] = []
-      func visit(_ index: Int) -> PrefetchStep {
-        let rect = tableView.rect(ofRow: index)
-        guard rect.maxY >= reach.minY, rect.minY <= reach.maxY else { return .stop }
-        guard model.needsMeasure(at: index) else { return .next }
-        if let text = answerLaidOutAhead(at: index) {
-          awaited.append(text)
-          awaitedAt.append(Double(rect.midY))
-          return .wait
-        }
-        let isNear = rect.maxY >= kept.minY && rect.minY <= kept.maxY
-        if isNear ? measureKeeping(index) : measureAway(index) { noted.insert(index) }
-        return .next
-      }
-      let count = model.rows.count
-      var waits = false
-      preservingReadingPosition {
-        while CACurrentMediaTime() < deadline, !waits, cursor.above >= 0 || cursor.below < count {
-          if cursor.below < count { waits = step(&cursor.below, by: 1, end: count, visit) }
-          if !waits, cursor.above >= 0 { waits = step(&cursor.above, by: -1, end: -1, visit) }
-        }
-        focusPrewarms(at: Double(shown.midY), direction: 0)
-        prewarmAnswers(in: kept)
-        offerCLI(in: reach, around: shown.midY)
-        prioritizeAwaited(awaited, at: awaitedAt)
-      }
-      prefetchCursor = cursor
-      noteHeights(noted)
-      guard cursor.above >= 0 || cursor.below < model.rows.count else { return }
-      MainRunLoop.perform(after: awaited.isEmpty ? 0 : Self.prewarmWait) { [weak self] in
-        MainActor.assumeIsolated { self?.prefetch(generation) }
-      }
-    }
-    func step(
-      _ position: inout Int, by delta: Int, end: Int, _ visit: (Int) -> PrefetchStep
-    ) -> Bool {
-      switch visit(position) {
-      case .next:
-        position += delta
-        return false
-      case .stop:
-        position = end
-        return false
-      case .wait: return true
-      }
-    }
-
-    enum PrefetchStep {
-      case next
-      case stop
-      case wait
-    }
-    func answerLaidOutAhead(at index: Int) -> String? {
-      if isCLI { return cliLaidOutAhead(at: index) }
-      guard MessageTextPrewarm.isEnabled, MessageTextPrewarm.shared.hasContext,
-        let message = textMessage(at: index), message.role == .answer,
-        let run = message.runs.first, let style = textStyle.style
-      else { return nil }
-      let math = TranscriptTableTextCell.typesetMath(run.inlineMath, ramp: style.ramp)
-      let key = MessageTextDocumentKey(
-        text: message.markdown, piece: run.id, style: style, linked: [],
-        math: math.keys.sorted())
-      let id = model.rows[index].id
-      let now = CACurrentMediaTime()
-      guard MessageTextDocuments.shared.cached(key) == nil else {
-        prewarmAwaited = nil
-        return nil
-      }
-      if let awaited = prewarmAwaited, awaited.id == id {
-        guard now - awaited.since < Self.prewarmPatience else { return nil }
-      } else {
-        prewarmAwaited = (id, now)
-      }
-      return message.markdown
-    }
-    static let pausesCursorRects = pausesCursorRects(in: .standard)
-    static func pausesCursorRects(in defaults: UserDefaults) -> Bool {
-      defaults.string(forKey: "omnigent:transcript-cursor-rects") == "paused"
-    }
-    func pauseCursorRects(_ paused: Bool) {
-      guard paused else {
-        resumeCursorRects()
-        return
-      }
-      guard Self.pausesCursorRects, isShown, cursorRectsWindow == nil,
-        let window = unsafe scrollView.window
-      else { return }
-      cursorRectsWindow = window
-      window.disableCursorRects()
-    }
-    func resumeCursorRects() {
-      guard let window = cursorRectsWindow else { return }
-      cursorRectsWindow = nil
-      window.enableCursorRects()
-      window.resetCursorRects()
-    }
-    private func preservingReadingPosition(_ warm: () -> Void) {
-      let wasAdjusting = isAdjusting
+    func clipWillMove(to proposed: NSPoint) -> NSPoint {
+      guard !isAdjusting, resizeAnchor == nil, !model.rows.isEmpty, model.width > 0,
+        !tableView.isSettingFrameSize
+      else { return proposed }
       isAdjusting = true
-      defer { isAdjusting = wasAdjusting }
-      let top = clipView.bounds.minY
-      let anchor = readingAnchor()
-      let oldHeight = tableView.frame.height
-      warm()
-      if tableView.frame.height != oldHeight, let anchor {
-        move(to: top, keeping: anchor)
-        prewarmTop = clipView.bounds.minY
-      }
-    }
-    func prewarmFromViewport() {
-      let top = clipView.bounds.minY
+      defer { isAdjusting = false }
+      let deadline = textStyle.isLiveResizing ? 0 : CACurrentMediaTime() + Self.lookaheadBudget
       let height = clipView.bounds.height
-      guard top != prewarmTop, height > 0, model.width > 0, !model.rows.isEmpty else { return }
-      let upward = prewarmTop.map { top < $0 } ?? true
-      prewarmTop = top
-      let edge = upward ? top : top + height
-      let reach = height * (Self.lookahead + Self.prewarmReach)
-      preservingReadingPosition {
-        focusPrewarms(at: Double(edge), direction: upward ? -1 : 1)
-        prewarmAnswers(
-          in: NSRect(x: 0, y: upward ? edge - reach : edge, width: model.width, height: reach),
-          upward: upward, scrolling: true)
+      let upward = proposed.y < clipView.bounds.minY
+      var origin = proposed
+      for _ in 0..<3 {
+        let visible = NSRect(x: 0, y: origin.y, width: model.width, height: height)
+        let reach = height * Self.lookahead
+        let ahead = NSRect(
+          x: 0, y: upward ? origin.y - reach : origin.y + height, width: model.width, height: reach)
+        let shown = rowsNeedingMeasure(in: visible)
+        let next =
+          CACurrentMediaTime() < deadline ? rowsNeedingMeasure(in: ahead, upward: upward) : []
+        guard !shown.isEmpty || !next.isEmpty else { break }
+        let anchorRow = tableView.row(at: NSPoint(x: 1, y: max(0, origin.y + insets.top)))
+        let anchorOffset = anchorRow >= 0 ? origin.y - tableView.rect(ofRow: anchorRow).minY : 0
+        var noted = IndexSet()
+        for index in shown where measureKeeping(index) { noted.insert(index) }
+        for index in next {
+          guard CACurrentMediaTime() < deadline else { break }
+          if measureAhead(index) { noted.insert(index) }
+        }
+        guard !noted.isEmpty else { break }
+        noteHeightsInPlace(noted)
+        guard anchorRow >= 0 else { break }
+        origin.y = tableView.rect(ofRow: anchorRow).minY + anchorOffset
       }
+      return origin
     }
-    func prewarmAnswers(in rect: NSRect, upward: Bool = false, scrolling: Bool = false) {
-      if isCLI {
-        prewarmCLI(in: rect, upward: upward)
-        return
+    @objc func clipBoundsChanged(_ note: Notification) { clipDidMove() }
+    func clipDidMove() {
+      guard !isAdjusting else { return }
+      if parkedHistoryHeight > 0, clipView.bounds.minY + insets.top >= parkedHistoryHeight,
+        let header = model.rows.header
+      {
+        parkedHistoryHeight = 0
+        model.markStale([header.id])
       }
-      guard textStyle.isEnabled, MessageTextPrewarm.isEnabled, tableView.numberOfRows > 0 else {
-        return
-      }
-      let range = tableView.rows(in: rect)
-      let rows = range.location..<(range.location + range.length)
-      if scrolling { prewarmed.move(to: rows, in: model) }
-      let indexes = upward ? Array(rows.reversed()) : Array(rows)
-      var answers: (texts: [String], positions: [Double]) = ([], [])
-      var prompts: (texts: [String], positions: [Double]) = ([], [])
-      var prepareGrid =
-        scrolling && textStyle.defersTableFields && textStyle.usesNativeTableGrid
-        && !textStyle.isLiveResizing
-      for index in indexes where model.rows.indices.contains(index) {
-        guard let message = prewarmMessage(at: index, prepareGrid: &prepareGrid),
-          !message.runs.isEmpty
-        else { continue }
-        let position = Double(tableView.rect(ofRow: index).midY)
-        switch message.role {
-        case .answer:
-          answers.texts.append(message.markdown)
-          answers.positions.append(position)
-        case .user:
-          guard message.avatar == nil else { continue }
-          prompts.texts.append(message.markdown)
-          prompts.positions.append(position)
+      prewarmFromViewport()
+      didScrollViewport()
+      reportFooterViewport()
+    }
+    func foldChanged() {
+      MainRunLoop.onMain { [weak self] in
+        guard let self else { return }
+        tableView.enumerateAvailableRowViews { _, row in
+          if let cell = self.realizedCell(at: row) { self.scheduleRemeasure(cell) }
         }
       }
-      if scrolling { checkGridAtScrollStart = false }
-      MessageTextPrewarm.shared.prioritize(answers.texts, at: answers.positions)
-      MessageTextPrewarm.prompts.prioritize(prompts.texts, at: prompts.positions)
     }
-    private func prewarmMessage(at index: Int, prepareGrid: inout Bool)
-      -> TranscriptTableTextMessage?
-    {
-      let id = model.rows[index].id
-      let version = model.version(at: index)
-      let needsText = prewarmed[id] != version
-      guard needsText || (checkGridAtScrollStart && prepareGrid),
-        let message = textMessage(at: index)
-      else { return nil }
-      if prepareGrid, pool.parkedCell(for: id) == nil, realizedCell(at: index) == nil,
-        TranscriptTableGridView.prepare(message, style: textStyle, width: model.width)
-      {
-        prepareGrid = false
+    func reportFooterViewport() {
+      guard let last = model.rows.indices.last, last < tableView.numberOfRows else {
+        tableViewport.setFooter(nil)
+        return
       }
-      guard needsText else { return nil }
-      prewarmed[id] = version
-      return message
+      let row = tableView.rect(ofRow: last)
+      let visible = NSRect(
+        x: 0, y: clipView.bounds.minY + insets.top, width: row.width, height: visibleHeight)
+      tableViewport.setFooter(visible.offsetBy(dx: 0, dy: -row.minY))
+    }
+    func withoutAnimation(_ body: () -> Void) {
+      NSAnimationContext.runAnimationGroup { context in
+        (context.duration, context.allowsImplicitAnimation) = (0, false)
+        body()
+      }
+    }
+    @objc func liveScrollStarted(_ note: Notification) {
+      cancelJump()
+      isLiveScrolling = true
+      scrollPhaseChanged()
+    }
+    @objc func liveScrollEnded(_ note: Notification) {
+      isLiveScrolling = false
+      scrollPhaseChanged()
+    }
+    func readerScrolled() {
+      cancelJump()
+      guard !isLiveScrolling else { return }
+      wheelSteps += 1
+      let step = wheelSteps
+      if !isWheeling {
+        isWheeling = true
+        scrollPhaseChanged()
+      }
+      MainRunLoop.onMain(after: Self.wheelEnd) { [weak self] in
+        guard let self, wheelSteps == step, isWheeling else { return }
+        isWheeling = false
+        scrollPhaseChanged()
+      }
+    }
+    func scrollPhaseChanged() {
+      let isScrolling = isLiveScrolling || isWheeling
+      textStyle.defersTableFields =
+        isScrolling && !isReadByAssistiveClient && !NSWorkspace.shared.isVoiceOverEnabled
+      checkGridAtScrollStart = textStyle.defersTableFields
+      pauseCursorRects(isScrolling)
+      finishScrollPhase(isScrolling)
+    }
+    var contentHeight: CGFloat {
+      guard let last = model.rows.indices.last, last < tableView.numberOfRows else { return 0 }
+      return tableView.rect(ofRow: last).maxY
+    }
+    func move(to offset: CGFloat, keeping anchor: ReadingAnchor? = nil) {
+      if !isAdjusting, abs(offset - clipView.bounds.minY) > clipView.bounds.height {
+        let landing = NSRect(
+          x: 0, y: offset, width: model.width, height: clipView.bounds.height * 1.5)
+        var noted = IndexSet()
+        for index in rowsNeedingMeasure(in: landing) where measureKeeping(index) {
+          noted.insert(index)
+        }
+        noteHeightsInPlace(noted)
+      }
+      let landed =
+        anchor.flatMap { anchor in
+          model.index(of: anchor.id).map {
+            tableView.rect(ofRow: $0).minY + anchor.offset - insets.top
+          }
+        } ?? offset
+      let target = min(max(landed, minimumOffset), maximumOffset)
+      clipView.scroll(to: NSPoint(x: clipView.bounds.minX, y: target))
+      scrollView.reflectScrolledClipView(clipView)
+      follow.geometryChanged(isNearBottom: isNearBottom)
+    }
+    func readingAnchor(belowHeader: Bool = false) -> ReadingAnchor? {
+      guard !model.rows.isEmpty, tableView.numberOfRows == model.rows.count else { return nil }
+      let top = clipView.bounds.minY + insets.top
+      var row = tableView.row(at: NSPoint(x: 1, y: max(0, top)))
+      if belowHeader, row == 0, model.rows.count > 1 { row = 1 }
+      guard model.rows.indices.contains(row) else { return nil }
+      return ReadingAnchor(id: model.rows[row].id, offset: top - tableView.rect(ofRow: row).minY)
+    }
+    func restore(_ anchor: ReadingAnchor?, keepsViewport: Bool = false) {
+      guard let anchor, let index = model.index(of: anchor.id) else { return }
+      let offset = tableView.rect(ofRow: index).minY + anchor.offset - insets.top
+      guard abs(offset - clipView.bounds.minY) >= 0.5 else { return }
+      probe(
+        "transcript top row kept", "\(anchor.id) \(Int(clipView.bounds.minY)) -> \(Int(offset))")
+      let wasAdjusting = isAdjusting
+      let skipsJumpMeasure =
+        follow.isUserScrolling || (keepsViewport && isMeasuredViewport(at: offset))
+      if skipsJumpMeasure { isAdjusting = true }
+      move(to: offset, keeping: anchor)
+      isAdjusting = wasAdjusting
+      if skipsJumpMeasure { clipDidMove() }
+    }
+    private func isMeasuredViewport(at offset: CGFloat) -> Bool {
+      let bounds = clipView.bounds
+      guard bounds.height > 0 else { return false }
+      let shown = tableView.rows(
+        in: NSRect(x: bounds.minX, y: offset, width: model.width, height: bounds.height))
+      guard shown.length > 0 else { return false }
+      return (shown.location..<NSMaxRange(shown)).allSatisfy {
+        model.rows.indices.contains($0) && !model.needsMeasure(at: $0)
+      }
+    }
+    func pinBottom() {
+      guard !model.rows.isEmpty else { return }
+      cancelJump()
+      measureEnd()
+      guard abs(clipView.bounds.minY - maximumOffset) >= 0.5 else { return }
+      probe("transcript layout scroll", "end, \(follow)")
+      move(to: maximumOffset)
+    }
+    func moveToTop() {
+      noteHeightsInPlace(measureSpan(from: 0, step: 1, distance: clipView.bounds.height * 1.5))
+      for _ in 0..<3 where clipView.bounds.minY > minimumOffset + 0.5 { move(to: minimumOffset) }
+    }
+    func jumpToLatest(animated: Bool = false) {
+      follow.jumpToLatest()
+      guard animated, !model.rows.isEmpty else {
+        pinBottom()
+        return
+      }
+      measureEnd()
+      jump(
+        to: { [weak self] in self?.maximumOffset ?? 0 },
+        arrived: { [weak self] in self?.pinBottom() })
+    }
+    func setInsets(_ edges: ContentInsets) {
+      let next = NSEdgeInsets(top: edges.top, left: 0, bottom: edges.bottom, right: 0)
+      guard next.top != insets.top || next.bottom != insets.bottom else { return }
+      probe("transcript dock inset", "\(insets.bottom) -> \(next.bottom)")
+      let grew = next.bottom > insets.bottom
+      let anchor = readingAnchor()
+      (insets, scrollView.contentInsets) = (next, next)
+      if grew, follow.layoutGrew() { pinBottom() } else { restore(anchor) }
+      reportFooterViewport()
     }
   }
-  @MainActor
-  struct TranscriptTableJump {
+
+  @MainActor struct TranscriptTableJump {
     static let duration: CFTimeInterval = 0.25
     let start: CGFloat
     let startedAt: CFTimeInterval
@@ -528,8 +489,7 @@
 
   extension TranscriptTableController {
     func jump(
-      to target: @escaping @MainActor () -> CGFloat,
-      arrived: @escaping @MainActor () -> Void = {}
+      to target: @escaping @MainActor () -> CGFloat, arrived: @escaping @MainActor () -> Void = {}
     ) {
       cancelJump()
       probe("transcript jump", "\(target()), \(follow)")
@@ -547,16 +507,13 @@
       link.preferredFrameRateRange = DisplayCadence.interactive
       jumpLink = link
       link.add(to: .main, forMode: .common)
-      MainRunLoop.perform(after: TranscriptTableJump.duration + 0.05) { [weak self] in
-        MainActor.assumeIsolated {
-          guard self?.activeJump?.startedAt == start else { return }
-          self?.advanceJump(at: CACurrentMediaTime())
-        }
+      MainRunLoop.onMain(after: TranscriptTableJump.duration + 0.05) { [weak self] in
+        guard self?.activeJump?.startedAt == start else { return }
+        self?.advanceJump(at: CACurrentMediaTime())
       }
     }
     @objc private func jumpStep(_ link: CADisplayLink) {
-      guard jumpLink === link else { return }
-      advanceJump(at: link.targetTimestamp)
+      if jumpLink === link { advanceJump(at: link.targetTimestamp) }
     }
     private func advanceJump(at time: CFTimeInterval) {
       guard let jump = activeJump else { return }
@@ -574,13 +531,155 @@
         releaseRows()
       }
     }
-    func step(_ direction: TranscriptNavigation.Direction) {
-      let target = model.rows.userMessage(direction, from: visibleRange)
-      guard let target else {
-        if direction == .previous { loadOlderPage() } else { jumpToLatest(animated: true) }
-        return
+    func scrolls(for event: NSEvent) -> Bool {
+      let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+      guard let key = event.charactersIgnoringModifiers?.utf16.first.map(Int.init) else {
+        return false
       }
-      show(target, at: .top, animated: true)
+      let offset = clipView.bounds.minY
+      let page = max(Self.keyLine, visibleHeight - Self.keyLine)
+      let target: CGFloat
+      switch (key, modifiers) {
+      case (NSUpArrowFunctionKey, []): target = offset - Self.keyLine
+      case (NSDownArrowFunctionKey, []): target = offset + Self.keyLine
+      case (NSPageUpFunctionKey, []), (0x20, .shift): target = offset - page
+      case (NSPageDownFunctionKey, []), (0x20, []): target = offset + page
+      case (NSHomeFunctionKey, []):
+        readerScrolled()
+        moveToTop()
+        return true
+      case (NSEndFunctionKey, []):
+        measureEnd()
+        target = maximumOffset
+      default: return typesIntoComposer(event)
+      }
+      readerScrolled()
+      move(to: target)
+      return true
+    }
+    func typesIntoComposer(_ event: NSEvent) -> Bool {
+      guard let type = actions.typeIntoComposer,
+        event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+        let characters = event.characters, characters.count == 1, characters != " ",
+        let scalar = characters.unicodeScalars.first, scalar.value < 0xF700,
+        !CharacterSet.controlCharacters.contains(scalar)
+      else { return false }
+      type(characters)
+      return true
+    }
+    func accessibilityRows() -> [Any] {
+      if !isReadByAssistiveClient { setReadByAssistiveClient(true) }
+      var mounted: [Int: [Any]] = [:]
+      tableView.enumerateAvailableRowViews { row, index in
+        guard let cell = row.view(atColumn: 0) as? any TranscriptTableCell else { return }
+        mounted[index] = unsafe NSAccessibility.unignoredChildren(from: [cell])
+      }
+      return accessibleHistory.children(ids: model.ids, mounted: mounted) {
+        TranscriptRowElement(controller: self, table: tableView, rowID: $0)
+      }
+    }
+    func replaceRows(_ rows: TranscriptTableRows) -> TranscriptTableChange {
+      let previousRows = model.rows
+      let change = model.replaceRows(rows)
+      if isReadByAssistiveClient {
+        for row in previousRows[change.removed] { accessibleHistory.removed(row.id) }
+      }
+      return change
+    }
+    func accessibilityLabel(for id: String) -> String? {
+      guard let index = model.index(of: id) else { return nil }
+      return accessibleHistory.label(for: id, version: model.version(at: index)) {
+        model.rows[index].accessibilityText
+      }
+    }
+    func screenFrame(of id: String) -> NSRect {
+      guard let index = model.index(of: id), index < tableView.numberOfRows,
+        let window = unsafe tableView.window
+      else { return .zero }
+      return window.convertToScreen(tableView.convert(tableView.rect(ofRow: index), to: nil))
+    }
+    func setReadByAssistiveClient(_ isRead: Bool) {
+      guard isRead != isReadByAssistiveClient else { return }
+      isReadByAssistiveClient = isRead
+      probe("transcript assistive client", "\(isRead)")
+      if isRead {
+        textStyle.defersTableFields = false
+        AssistiveClientNotice.write(usesTable: true)
+        let shown = tableView.rows(in: tableView.visibleRect)
+        if shown.length > 0 {
+          tableView.reloadData(
+            forRowIndexes: IndexSet(integersIn: shown.location..<(shown.location + shown.length)),
+            columnIndexes: [0])
+        }
+      } else {
+        accessibleHistory = .init()
+      }
+      rowsChangedForAssistiveClient()
+    }
+    func rowsChangedForAssistiveClient() {
+      unsafe NSAccessibility.post(element: tableView, notification: .layoutChanged)
+    }
+  }
+
+  nonisolated final class TranscriptRowElement: NSAccessibilityElement {
+    weak var controller: TranscriptTableController?
+    weak var table: NSView?
+    let rowID: String
+    let sessionID: String?
+    @MainActor init(controller: TranscriptTableController, table: NSView, rowID: String) {
+      (self.controller, self.table, self.rowID, self.sessionID) = (
+        controller, table, rowID, controller.sessionID
+      )
+      super.init()
+    }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+    override func accessibilityLabel() -> String? {
+      let (owner, session, id) = (controller, sessionID, rowID)
+      return MainActor.assumeIsolated {
+        guard let owner, session == owner.sessionID else { return nil }
+        return owner.accessibilityLabel(for: id)
+      }
+    }
+    override func accessibilityIdentifier() -> String { "transcript-row-\(rowID)" }
+    override func accessibilityParent() -> Any? { table }
+    override func accessibilityFrame() -> NSRect {
+      let (owner, id) = (controller, rowID)
+      return MainActor.assumeIsolated { owner?.screenFrame(of: id) ?? .zero }
+    }
+  }
+
+  extension TranscriptTableRow {
+    var accessibilityText: String? {
+      switch content {
+      case .header, .footer: nil
+      case .segment(let entry): Self.text(of: entry.segment)
+      case .block(let entry):
+        switch entry.block {
+        case .segment(let segment): Self.text(of: segment)
+        case .footer(_, let text): text
+        }
+      }
+    }
+    private static func text(of segment: TurnSegment) -> String {
+      switch segment {
+      case .item(let item): text(of: item)
+      case .worked(_, _, let items, _): items.map(text(of:)).joined(separator: "\n")
+      }
+    }
+    private static func text(of item: TranscriptItem) -> String {
+      switch item {
+      case .message(let row): row.text
+      case .activity(let row):
+        [row.activity?.title, row.activity?.summary, row.text].compactMap(\.self).filter {
+          !$0.isEmpty
+        }.joined(separator: ", ")
+      case .toolFragment(let fragment):
+        fragment.entries.compactMap { $0.primary?.activity?.displayTitle }.joined(separator: "\n")
+      case .tools(_, let entries):
+        entries.compactMap { $0.primary?.activity.map { "\($0.title) \($0.summary)" } }.joined(
+          separator: "\n")
+      }
     }
   }
 #endif

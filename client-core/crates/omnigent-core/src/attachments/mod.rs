@@ -23,13 +23,8 @@ pub use preview::{
 pub use upload::{UploadError, UploadTarget, UploadUncertainty, UploadedAttachment};
 
 pub_enums! {
-    /// Why a file cannot be attached.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum AttachmentError {
-        #[error("\"{filename}\" can't be attached: only {supported} are supported.")] UnsupportedType {
-            filename: String => "The file's name.",
-            supported: String => "The types the server takes ([`policy::FilesystemAttachments::supported_types`]).",
-        } => "Not a type the server takes (an image, PDF, text/code file, or one its filesystem policy delivers as a file), or the declared media type is unsafe.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum AttachmentError => "Why a file cannot be attached." {
+        #[error("\"{filename}\" can't be attached: only {supported} are supported.")] UnsupportedType { filename: String => "The file's name.", supported: String => "The types the server takes ([`policy::FilesystemAttachments::supported_types`]).", } => "Not a type the server takes (an image, PDF, text/code file, or one its filesystem policy delivers as a file), or the declared media type is unsafe.",
         #[error("this file needs a valid filename before it can be attached")] InvalidFilename => "Empty, over-long, path-like, or containing control or format characters.",
         #[error("choose a file rather than a folder or link")] NotRegularFile => "A folder, link or other non-regular file.",
         #[error("this file exceeds the {} MB upload limit", limit / 1024 / 1024)] TooLarge { limit: usize => "The cap in bytes." } => "Over the media type's cap.",
@@ -59,14 +54,12 @@ fn session_resource_url(base: &Url, session_id: &str, segments: &[&str]) -> Url 
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
-
     fn path(name: &str) -> String {
         format!(
             "{}/../../fixtures/attachments/{name}",
             env!("CARGO_MANIFEST_DIR")
         )
     }
-
     /// `template` with the fixtures' `{port}` placeholder replaced.
     #[allow(
         clippy::literal_string_with_formatting_args,
@@ -75,7 +68,6 @@ mod tests {
     pub(super) fn with_port(template: &str, port: &str) -> String {
         template.replace("{port}", port)
     }
-
     /// One JSON fixture from `fixtures/attachments/`.
     pub(super) fn fixture_json(name: &str) -> Value {
         let path = path(name);
@@ -83,7 +75,6 @@ mod tests {
             .unwrap_or_else(|error| panic!("reading {path}: {error}"));
         serde_json::from_str(&text).unwrap_or_else(|error| panic!("parsing {path}: {error}"))
     }
-
     /// Every line of a JSONL fixture from `fixtures/attachments/`.
     pub(super) fn fixture_lines(name: &str) -> Vec<Value> {
         let path = path(name);

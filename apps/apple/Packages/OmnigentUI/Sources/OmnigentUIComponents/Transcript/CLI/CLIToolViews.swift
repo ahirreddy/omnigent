@@ -209,8 +209,9 @@ nonisolated struct CLIToolArguments: Hashable, Sendable {
   }
   func items(_ key: String) -> [[String: String]] {
     let marker = "\(key): "
-    guard let open = text.range(of: text.hasPrefix(marker) ? marker : "\n" + marker)
-    else { return [] }
+    guard let open = text.range(of: text.hasPrefix(marker) ? marker : "\n" + marker) else {
+      return []
+    }
     var items: [[Field]] = []
     for pair in Self.pairs(text[open.upperBound...]) {
       if let last = items.last?.last, pair.key > last.key {
@@ -256,9 +257,7 @@ enum CLIShell {
 }
 
 nonisolated enum CLIDiffCounts {
-  static func append(
-    to line: inout CLILineText, added: Int, removed: Int, _ palette: CLIPalette
-  ) {
+  static func append(to line: inout CLILineText, added: Int, removed: Int, _ palette: CLIPalette) {
     line.append(" (")
     line.append("+\(added)", palette.added)
     line.append(" ")
@@ -280,49 +279,17 @@ enum CLIDiffFiles {
   }
 }
 
-struct CLIExploredCell {
-  let steps: [CLIToolStep]
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let running = steps.contains { $0.entry.isRunning }
-    var header = CLILineText()
-    header.append(running ? "Exploring" : "Explored", bold: true)
-    let stack = NativeStack(.vertical, spacing: CLIFontSize(context).lineSpacing)
-    stack.append(
-      CLIBulletLine(
-        line: header, marker: running ? context.cliPalette.marker : nil, isLive: running
-      ).makeView(in: context))
-    for (index, line) in CLIExploredLine.lines(for: steps).enumerated() {
-      stack.append(exploredRow(line, isFirst: index == 0, in: context))
-    }
-    return stack
-  }
-  private func exploredRow(_ line: CLIExploredLine, isFirst: Bool, in context: NativeViewContext)
-    -> NativeView
-  {
-    let disclosure = RowDisclosure(context)
-    let expanded = disclosure.binding("cli-explored-\(line.id)")
-    return ObservedContent {
-      let trees: [CLIWorkTree] =
-        expanded.value
-        ? line.steps.map { step in
-          let key = "cli-explored-output-\(line.id)-\(step.id)"
-          return CLIWorkTree(
-            text: step.output ?? "(no output)", color: context.cliPalette.dim,
-            limit: 40, showsAll: disclosure.isExpanded(key), action: key, indent: 2)
-        } : []
-      let detail = CLIWorkDetail.branch(
-        line.text(context.cliPalette), isFirst: isFirst, id: line.id, trees: trees)
-      let content = NativeCLIText(.detail(detail), in: context)
-      content.onMore = { disclosure.choose(true, for: $0) }
-      let actions = CLIToolStep.actions(for: line.steps, isExpanded: expanded.value) {
-        expanded.value.toggle()
-      }
-      return content.cliActions(actions, in: context)
-    }.named("tool-\(line.id)")
-  }
-}
-
 extension CLIExploredLine {
+  func outputTrees(palette: CLIPalette, isOpen: (String) -> Bool, action: (String) -> String)
+    -> [CLIWorkTree]
+  {
+    steps.map { step in
+      let key = action(step.id)
+      return CLIWorkTree(
+        text: step.output ?? "(no output)", color: palette.dim, limit: 40, showsAll: isOpen(key),
+        action: key, indent: 2)
+    }
+  }
   nonisolated func text(_ palette: CLIPalette) -> CLILineText {
     var text = CLILineText()
     text.append(title, palette.marker)
@@ -345,18 +312,52 @@ struct CLIToolLines: Equatable {
     let agents = entries.filter(CLIAgentTool.isAgent)
     let stack = NativeStack(.vertical, spacing: CLIMetrics.blockGap)
     for cell in CLIToolCell.cells(for: entries.filter { !CLIAgentTool.isAgent($0) }) {
-      switch cell {
-      case .explored(let steps): stack.append(CLIExploredCell(steps: steps).makeView(in: context))
-      case .call(let step): stack.append(CLIToolLine(step: step).makeView(in: context))
+      let view: NativeView =
+        switch cell {
+        case .explored(let steps): exploredCell(steps, in: context)
+        case .call(let step): CLIToolLine(step: step).makeView(in: context)
+        }
+      stack.append(view)
+    }
+    for (phase, list) in [
+      (CLIAgentLine.Phase.started, agents), (.finished, agents.filter { !$0.isRunning }),
+    ] {
+      for entry in list {
+        stack.append(CLIAgentLine(entry: entry, phase: phase).makeView(in: context))
       }
     }
-    for entry in agents {
-      stack.append(CLIAgentLine(entry: entry, phase: .started).makeView(in: context))
-    }
-    for entry in agents where !entry.isRunning {
-      stack.append(CLIAgentLine(entry: entry, phase: .finished).makeView(in: context))
-    }
     return stack.named(entries.first.map { "tool-group-\($0.id)" } ?? "tool-group")
+  }
+  private func exploredCell(_ steps: [CLIToolStep], in context: NativeViewContext) -> NativeView {
+    let running = steps.contains { $0.entry.isRunning }
+    var header = CLILineText()
+    header.append(running ? "Exploring" : "Explored", bold: true)
+    let stack = NativeStack(.vertical, spacing: CLIFontSize(context).lineSpacing)
+    stack.append(
+      CLIBulletLine(
+        line: header, marker: running ? context.cliPalette.marker : nil, isLive: running
+      ).makeView(in: context))
+    let disclosure = RowDisclosure(context)
+    for (index, line) in CLIExploredLine.lines(for: steps).enumerated() {
+      let expanded = disclosure.binding("cli-explored-\(line.id)")
+      stack.append(
+        ObservedContent {
+          let trees =
+            expanded.value
+            ? line.outputTrees(
+              palette: context.cliPalette, isOpen: { disclosure.isExpanded($0) },
+              action: { "cli-explored-output-\(line.id)-\($0)" }) : []
+          let detail = CLIWorkDetail.branch(
+            line.text(context.cliPalette), isFirst: index == 0, id: line.id, trees: trees)
+          let content = NativeCLIText(.detail(detail), in: context)
+          content.onMore = { disclosure.choose(true, for: $0) }
+          return content.cliActions(
+            CLIToolStep.actions(for: line.steps, isExpanded: expanded.value) {
+              expanded.value.toggle()
+            }, in: context)
+        }.named("tool-\(line.id)"))
+    }
+    return stack
   }
 }
 
@@ -394,9 +395,7 @@ struct CLIAgentLine {
     let output = entry.result?.activity?.detail("output") ?? ""
     return CLIBulletLine(
       line: line, marker: entry.isFailure && phase == .finished ? palette.failure : nil
-    )
-    .makeView(in: context)
-    .cliActions(
+    ).makeView(in: context).cliActions(
       output.isEmpty || phase == .started
         ? []
         : [
@@ -404,22 +403,20 @@ struct CLIAgentLine {
             title: "Copy result", systemImage: "doc.on.clipboard",
             identifier: "tool-copy-output-\(entry.id)", perform: { Pasteboard.copy(output) })
         ], in: context
-    )
-    .named("tool-\(entry.id)-\(phase == .started ? "started" : "finished")")
+    ).named("tool-\(entry.id)-\(phase == .started ? "started" : "finished")")
   }
 }
 
 extension CLIToolStep {
-  @MainActor
-  static func actions(
+  @MainActor static func actions(
     for steps: [Self], isExpanded: Bool, toggle: @escaping @MainActor () -> Void
   ) -> [CLIAction] {
     let id = steps.first?.id ?? ""
     var actions = [
       CLIAction(
         title: isExpanded ? "Hide output" : "Show output",
-        systemImage: isExpanded ? "chevron.up" : "chevron.down",
-        identifier: "tool-toggle-\(id)", perform: toggle)
+        systemImage: isExpanded ? "chevron.up" : "chevron.down", identifier: "tool-toggle-\(id)",
+        perform: toggle)
     ]
     let input = steps.map(\.input).filter { !$0.isEmpty }.joined(separator: "\n")
     if !input.isEmpty {
@@ -488,6 +485,36 @@ extension CLIToolStep {
       CLIDiffCounts.append(to: &line, added: diff.added, removed: diff.removed, palette)
     }
   }
+  func workDetails(
+    files: [CLIDiffFile], palette: CLIPalette, isOpen: Bool, includeEmptyOutput: Bool
+  ) -> [CLIWorkDetail] {
+    var details: [CLIWorkDetail] = []
+    if case .command(let script) = call, !isEdit {
+      let lines = Array(CLIShell.lines(script).dropFirst())
+      if !lines.isEmpty {
+        details.append(
+          .commandLines(lines, limit: CLIToolLine.commandLines, showsAll: isOpen, action: id))
+      }
+    }
+    if case .plan(let note, let steps) = call {
+      details.append(.plan(note: note, steps: steps))
+    } else if !files.isEmpty, !entry.isFailure {
+      details.append(
+        .diff(files, limit: isOpen ? CLIDiffFiles.maxRows : CLIDiffFiles.previewRows, action: id))
+    } else if let output {
+      details.append(
+        .tree(
+          CLIWorkTree(
+            text: output, color: palette.dim, limit: CLIToolLine.previewLines, showsAll: isOpen,
+            action: id)))
+    } else if includeEmptyOutput {
+      details.append(
+        .tree(
+          CLIWorkTree(text: "(no output)", color: palette.dim, limit: 1, showsAll: true, action: id)
+        ))
+    }
+    return details
+  }
 }
 
 struct CLIToolLine {
@@ -508,12 +535,17 @@ struct CLIToolLine {
             line: step.line(files, palette: palette), marker: step.marker(palette),
             isLive: entry.isRunning, glyph: step.glyph,
             spokenPrefix: entry.isFailure && !step.isEdit ? "Failed: " : ""
-          )
-          .makeView(in: context))
+          ).makeView(in: context))
         if shown, context.transcriptAppearance.outputRendering == .rich {
           appendRich(to: stack, in: context)
         } else {
-          appendDetails(files, expanded: expanded, to: stack, in: context)
+          for detail in step.workDetails(
+            files: files, palette: palette, isOpen: shown, includeEmptyOutput: !entry.isRunning)
+          {
+            let content = NativeCLIText(.detail(detail), in: context)
+            content.onMore = { _ in expanded.value = true }
+            stack.append(content)
+          }
         }
         if shown {
           let attachments = (entry.call?.attachments ?? []) + (entry.result?.attachments ?? [])
@@ -527,43 +559,6 @@ struct CLIToolLine {
         return stack.cliActions(controls, in: context)
       }
     ).named("tool-\(entry.id)")
-  }
-  private func appendDetails(
-    _ files: [CLIDiffFile], expanded: NativeValue<Bool>, to stack: NativeStack,
-    in context: NativeViewContext
-  ) {
-    func add(_ detail: CLIWorkDetail) {
-      let content = NativeCLIText(.detail(detail), in: context)
-      content.onMore = { _ in expanded.value = true }
-      stack.append(content)
-    }
-    if case .command(let script) = step.call, !step.isEdit {
-      let lines = Array(CLIShell.lines(script).dropFirst())
-      if !lines.isEmpty {
-        add(
-          .commandLines(lines, limit: Self.commandLines, showsAll: expanded.value, action: step.id))
-      }
-    }
-    if case .plan(let note, let steps) = step.call {
-      add(.plan(note: note, steps: steps))
-    } else if !files.isEmpty, !entry.isFailure {
-      add(
-        .diff(
-          files, limit: expanded.value ? CLIDiffFiles.maxRows : CLIDiffFiles.previewRows,
-          action: step.id))
-    } else if let output = step.output {
-      add(
-        .tree(
-          CLIWorkTree(
-            text: output, color: context.cliPalette.dim, limit: Self.previewLines,
-            showsAll: expanded.value, action: step.id)))
-    } else if !entry.isRunning {
-      add(
-        .tree(
-          CLIWorkTree(
-            text: "(no output)", color: context.cliPalette.dim, limit: 1, showsAll: true,
-            action: step.id)))
-    }
   }
   private func appendRich(to stack: NativeStack, in context: NativeViewContext) {
     if let diff = step.diff { stack.append(DiffView(diff: diff).makeView(in: context)) }

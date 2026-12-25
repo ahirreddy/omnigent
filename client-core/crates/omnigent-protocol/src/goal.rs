@@ -4,9 +4,7 @@ use crate::wire_enum::pub_structs;
 use serde::{Deserialize, Serialize};
 
 pub_structs! {
-    /// A harness-confirmed goal. A present observation with a null goal confirms a clear.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct SessionGoalObservation {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] pub struct SessionGoalObservation => "A harness-confirmed goal. A present observation with a null goal confirms a clear." {
         pub source: String => "The reporting harness.",
         pub reported_at: i64 => "Observation time in microseconds.",
         #[serde(deserialize_with = "Option::deserialize")] pub goal: Option<SessionGoal> => "A missing field is malformed. Only an explicit null confirms a clear.",
@@ -29,9 +27,7 @@ impl SessionGoalObservation {
 }
 
 pub_structs! {
-    /// A session goal as the harness reports it.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct SessionGoal {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] pub struct SessionGoal => "A session goal as the harness reports it." {
         pub objective: String => "What the agent works toward.",
         pub status: String => "The harness's status, for example `active`, `paused` or `budgetLimited`.",
         pub token_budget: Option<u64> => "The token cap, when set.",

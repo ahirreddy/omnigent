@@ -96,46 +96,24 @@ fn key(event: &KeyEvent) -> Value {
 
 // Input.dispatchKeyEvent expects Windows virtual keys, independent of the viewer's OS.
 fn virtual_key(code: &str) -> u8 {
-    match code {
-        "Backspace" => 8,
-        "Tab" => 9,
-        "Enter" | "NumpadEnter" => 13,
-        "ShiftLeft" | "ShiftRight" => 16,
-        "ControlLeft" | "ControlRight" => 17,
-        "AltLeft" | "AltRight" => 18,
-        "Escape" => 27,
-        "Space" => 32,
-        "PageUp" => 33,
-        "PageDown" => 34,
-        "End" => 35,
-        "Home" => 36,
-        "ArrowLeft" => 37,
-        "ArrowUp" => 38,
-        "ArrowRight" => 39,
-        "ArrowDown" => 40,
-        "Insert" => 45,
-        "Delete" => 46,
-        "MetaLeft" => 91,
-        "MetaRight" => 92,
-        "Semicolon" => 186,
-        "Equal" => 187,
-        "Comma" => 188,
-        "Minus" => 189,
-        "Period" => 190,
-        "Slash" => 191,
-        "Backquote" => 192,
-        "BracketLeft" => 219,
-        "Backslash" => 220,
-        "BracketRight" => 221,
-        "Quote" => 222,
-        _ => match code.as_bytes() {
-            [b'K', b'e', b'y', letter @ b'A'..=b'Z'] => *letter,
-            [b'D', b'i', b'g', b'i', b't', digit @ b'0'..=b'9'] => *digit,
-            _ => code
-                .strip_prefix('F')
-                .and_then(|s| s.parse::<u8>().ok())
-                .filter(|n| (1..=24).contains(n))
-                .map_or(0, |n| 111 + n),
-        },
+    crate::macros::str_table! { code;
+        "Backspace" => 8, "Tab" => 9, "Enter" | "NumpadEnter" => 13,
+        "ShiftLeft" | "ShiftRight" => 16, "ControlLeft" | "ControlRight" => 17,
+        "AltLeft" | "AltRight" => 18, "Escape" => 27, "Space" => 32,
+        "PageUp" => 33, "PageDown" => 34, "End" => 35, "Home" => 36,
+        "ArrowLeft" => 37, "ArrowUp" => 38, "ArrowRight" => 39, "ArrowDown" => 40,
+        "Insert" => 45, "Delete" => 46, "MetaLeft" => 91, "MetaRight" => 92,
+        "Semicolon" => 186, "Equal" => 187, "Comma" => 188, "Minus" => 189,
+        "Period" => 190, "Slash" => 191, "Backquote" => 192, "BracketLeft" => 219,
+        "Backslash" => 220, "BracketRight" => 221, "Quote" => 222,
     }
+    .unwrap_or_else(|| match code.as_bytes() {
+        [b'K', b'e', b'y', letter @ b'A'..=b'Z'] => *letter,
+        [b'D', b'i', b'g', b'i', b't', digit @ b'0'..=b'9'] => *digit,
+        _ => code
+            .strip_prefix('F')
+            .and_then(|s| s.parse::<u8>().ok())
+            .filter(|n| (1..=24).contains(n))
+            .map_or(0, |n| 111 + n),
+    })
 }

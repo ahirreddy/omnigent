@@ -12,11 +12,9 @@ public nonisolated struct NativeTableRowDiff: Equatable, Sendable {
   public let removed: IndexSet
   /// Row offsets in the new snapshot that were inserted.
   public let inserted: IndexSet
-
-  /// True when both snapshots have identical row identities in the same order.
+  /// Whether both snapshots have identical row identities in the same order.
   public var isEmpty: Bool { removed.isEmpty && inserted.isEmpty }
-
-  /// Computes a minimal diff using unique-ID LCS.
+  /// Computes a minimal diff between `old` and `new`.
   public init<ID: Hashable>(from old: [ID], to new: [ID]) {
     let shared = min(old.count, new.count)
     var first = 0
@@ -25,53 +23,40 @@ public nonisolated struct NativeTableRowDiff: Equatable, Sendable {
     while suffix < shared - first, old[old.count - suffix - 1] == new[new.count - suffix - 1] {
       suffix += 1
     }
-
-    let oldEnd = old.count - suffix
-    let newEnd = new.count - suffix
+    let (oldEnd, newEnd) = (old.count - suffix, new.count - suffix)
     if oldEnd == first || newEnd == first {
       removed = IndexSet(integersIn: first..<oldEnd)
       inserted = IndexSet(integersIn: first..<newEnd)
       return
     }
-    let oldMiddle = old[first..<oldEnd]
-    let newMiddle = new[first..<newEnd]
-    // A single move shifts the rest of the changed range by one.
+    let (oldMiddle, newMiddle) = (old[first..<oldEnd], new[first..<newEnd])
     if oldMiddle.count == newMiddle.count {
       if old[first] == new[newEnd - 1], oldMiddle.dropFirst().elementsEqual(newMiddle.dropLast()) {
-        removed = IndexSet(integer: first)
-        inserted = IndexSet(integer: newEnd - 1)
+        (removed, inserted) = (IndexSet(integer: first), IndexSet(integer: newEnd - 1))
         return
       }
       if old[oldEnd - 1] == new[first], oldMiddle.dropLast().elementsEqual(newMiddle.dropFirst()) {
-        removed = IndexSet(integer: oldEnd - 1)
-        inserted = IndexSet(integer: first)
+        (removed, inserted) = (IndexSet(integer: oldEnd - 1), IndexSet(integer: first))
         return
       }
     }
     if let unique = Self.diffUniqueRows(from: oldMiddle, to: newMiddle) {
-      removed = unique.removed
-      inserted = unique.inserted
+      (removed, inserted) = unique
       return
     }
-    var fallbackRemoved = IndexSet()
-    var fallbackInserted = IndexSet()
+    var (fallbackRemoved, fallbackInserted) = (IndexSet(), IndexSet())
     for change in newMiddle.difference(from: oldMiddle) {
       switch change {
       case .remove(let index, _, _): fallbackRemoved.insert(first + index)
       case .insert(let index, _, _): fallbackInserted.insert(first + index)
       }
     }
-    removed = fallbackRemoved
-    inserted = fallbackInserted
+    (removed, inserted) = (fallbackRemoved, fallbackInserted)
   }
-
   private struct Match {
-    let old: Int
-    let new: Int
+    let old, new: Int
     let previous: Int?
   }
-
-  // With unique IDs, the retained rows are a longest increasing sequence of old offsets.
   private static func diffUniqueRows<ID: Hashable>(
     from old: ArraySlice<ID>, to new: ArraySlice<ID>
   ) -> (removed: IndexSet, inserted: IndexSet)? {
@@ -85,37 +70,32 @@ public nonisolated struct NativeTableRowDiff: Equatable, Sendable {
     for index in new.indices {
       guard seen.insert(new[index]).inserted else { return nil }
       guard let original = oldOffsets[new[index]] else { continue }
-      var lower = 0
-      var upper = tails.count
+      var (lower, upper) = (0, tails.count)
       while lower < upper {
         let middle = lower + (upper - lower) / 2
         if matches[tails[middle]].old < original { lower = middle + 1 } else { upper = middle }
       }
-      let previous = lower == 0 ? nil : tails[lower - 1]
       let match = matches.count
+      let previous = lower == 0 ? nil : tails[lower - 1]
       matches.append(Match(old: original, new: index, previous: previous))
       if lower == tails.count { tails.append(match) } else { tails[lower] = match }
     }
-
     var removed = IndexSet(integersIn: old.indices)
     var inserted = IndexSet(integersIn: new.indices)
     var retained = tails.last
     while let index = retained {
-      let match = matches[index]
-      removed.remove(match.old)
-      inserted.remove(match.new)
-      retained = match.previous
+      removed.remove(matches[index].old)
+      inserted.remove(matches[index].new)
+      retained = matches[index].previous
     }
     return (removed, inserted)
   }
-
   #if os(macOS)
     /// Applies removals and insertions without animation inside a single table update batch.
     @MainActor public func apply(to table: NSTableView, beforeFinishing: () -> Void = {}) {
       guard !isEmpty else { return }
       NSAnimationContext.runAnimationGroup { context in
-        context.duration = 0
-        context.allowsImplicitAnimation = false
+        (context.duration, context.allowsImplicitAnimation) = (0, false)
         table.beginUpdates()
         if !removed.isEmpty { table.removeRows(at: removed, withAnimation: []) }
         if !inserted.isEmpty { table.insertRows(at: inserted, withAnimation: []) }

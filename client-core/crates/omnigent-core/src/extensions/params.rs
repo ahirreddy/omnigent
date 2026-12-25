@@ -138,10 +138,7 @@ pub fn storage_key_param(params: Option<&Value>) -> Result<String, ExtensionHost
 }
 
 pub_structs! {
-    /// A value to store under a key.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ExtensionStorageWrite"))]
-    pub struct StorageWrite {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ExtensionStorageWrite"))] pub struct StorageWrite => "A value to store under a key." {
         pub key: String => "The key.",
         pub json: String => "The value as JSON text.",
         pub size: u64 => "Its size in UTF-8 bytes, which the quota counts.",

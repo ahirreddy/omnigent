@@ -13,7 +13,6 @@ nonisolated public enum BrowserProfileColor: String, Codable, CaseIterable, Send
   case teal
   case gray
 }
-
 /// What a profile's avatar shows.
 nonisolated public enum BrowserProfileAvatar: Codable, Hashable, Sendable {
   case initials
@@ -23,10 +22,8 @@ nonisolated public enum BrowserProfileAvatar: Codable, Hashable, Sendable {
   public static let symbols = [
     "person.fill", "briefcase.fill", "house.fill", "graduationcap.fill", "flask.fill",
     "gamecontroller.fill", "airplane", "heart.fill", "star.fill", "leaf.fill", "pawprint.fill",
-    "hammer.fill",
-  ]
+    "hammer.fill"]
 }
-
 /// Named persistent browser profile isolating cookies, storage, history, and settings.
 nonisolated public struct BrowserUserProfile: Codable, Hashable, Identifiable, Sendable {
   /// Prefix of every user profile's storage identifier. Agent profiles never use it.
@@ -42,13 +39,10 @@ nonisolated public struct BrowserUserProfile: Codable, Hashable, Identifiable, S
   /// When it was created.
   public let createdAt: Date
   /// Creates a profile.
-  public init(
-    id: UUID = UUID(), name: String, color: BrowserProfileColor,
-    avatar: BrowserProfileAvatar = .initials, createdAt: Date = Date()
-  ) {
+  public init(id: UUID = UUID(), name: String, color: BrowserProfileColor,
+    avatar: BrowserProfileAvatar = .initials, createdAt: Date = Date()) {
     (self.id, self.name, self.color, self.avatar, self.createdAt) = (
-      id, name, color, avatar, createdAt
-    )
+      id, name, color, avatar, createdAt)
   }
   /// Engine storage profile identity for Chromium contexts and WebKit data stores.
   public var browserProfile: BrowserProfile {
@@ -66,10 +60,8 @@ nonisolated public struct BrowserUserProfile: Codable, Hashable, Identifiable, S
     profile.identifier.hasPrefix(identifierPrefix)
   }
 }
-
 /// The user's browser profiles and which one new tabs use. Persisted in `profiles.json`.
-@Observable
-public final class BrowserProfileStore {
+@Observable public final class BrowserProfileStore {
   /// Profiles in display order.
   public private(set) var profiles: [BrowserUserProfile]
   /// The profile new tabs and windows use unless one is picked.
@@ -91,8 +83,7 @@ public final class BrowserProfileStore {
     lastError = error
     if let snapshot, !snapshot.profiles.isEmpty {
       profiles = snapshot.profiles
-      defaultProfileID =
-        snapshot.profiles.contains { $0.id == snapshot.defaultProfileID }
+      defaultProfileID = snapshot.profiles.contains { $0.id == snapshot.defaultProfileID }
         ? snapshot.defaultProfileID : snapshot.profiles[0].id
     } else {
       let personal = BrowserUserProfile(name: "Personal", color: .blue)
@@ -112,8 +103,7 @@ public final class BrowserProfileStore {
     profiles.first { $0.browserProfile == profile }
   }
   /// Adds a profile.
-  @discardableResult
-  public func create(
+  @discardableResult public func create(
     name: String, color: BrowserProfileColor, avatar: BrowserProfileAvatar = .initials
   ) throws(BrowserError) -> BrowserUserProfile {
     let profile = BrowserUserProfile(name: try Self.validName(name), color: color, avatar: avatar)

@@ -91,16 +91,10 @@ nonisolated public struct TabItemState: Identifiable, Hashable, Sendable {
     isPinned: Bool = false, isPlayingAudio: Bool = false, isReadOnly: Bool = false,
     canDuplicate: Bool = true, link: URL? = nil
   ) {
-    self.id = id
-    self.kind = kind
-    self.title = title
-    self.subtitle = subtitle
-    self.status = status
-    self.isPinned = isPinned
-    self.isPlayingAudio = isPlayingAudio
-    self.isReadOnly = isReadOnly
-    self.canDuplicate = canDuplicate
-    self.link = link
+    (
+      self.id, self.kind, self.title, self.subtitle, self.status, self.isPinned,
+      self.isPlayingAudio, self.isReadOnly, self.canDuplicate, self.link
+    ) = (id, kind, title, subtitle, status, isPinned, isPlayingAudio, isReadOnly, canDuplicate, link)
   }
 
   /// Title, falling back to the tab kind label when empty.
@@ -159,12 +153,9 @@ nonisolated public struct TabsState: Hashable, Sendable {
     tabs: [TabItemState] = [], selectedID: String? = nil, recentlyClosed: [TabItemState] = [],
     issue: String? = nil, split: TabSplitState? = nil, paneLayout: PaneLayout<String>? = nil
   ) {
-    self.tabs = tabs
-    self.selectedID = selectedID
-    self.recentlyClosed = recentlyClosed
-    self.issue = issue
-    self.split = split
-    self.paneLayout = paneLayout
+    (self.tabs, self.selectedID, self.recentlyClosed, self.issue, self.split, self.paneLayout) = (
+      tabs, selectedID, recentlyClosed, issue, split, paneLayout
+    )
   }
 
   /// Pinned tabs in strip order.
@@ -208,7 +199,6 @@ nonisolated public struct TabSplitState: Hashable, Sendable {
   public static let minimumPaneWidth: CGFloat = 320
   /// Allowed split ratio range.
   public static let fractionRange: ClosedRange<Double> = 0.2...0.8
-
   /// Leading pane tab identifier.
   public var leadingID: String?
   /// Trailing pane tab identifier.
@@ -222,10 +212,9 @@ nonisolated public struct TabSplitState: Hashable, Sendable {
   public init(
     leadingID: String?, trailingID: String?, focused: TabPane = .leading, fraction: Double = 0.5
   ) {
-    self.leadingID = leadingID
-    self.trailingID = trailingID
-    self.focused = focused
-    self.fraction = Self.clamp(fraction)
+    (self.leadingID, self.trailingID, self.focused, self.fraction) = (
+      leadingID, trailingID, focused, Self.clamp(fraction)
+    )
   }
 
   /// Active tab ID in `pane`.
@@ -348,50 +337,30 @@ nonisolated public enum TabKind: String, Hashable, Sendable, CaseIterable {
     project
 
   /// SF Symbol name for this tab kind.
-  public var systemImage: String {
-    switch self {
-    case .newTab: "plus.square.on.square"
-    case .chat: "bubble.left.and.text.bubble.right"
-    case .terminal: "terminal"
-    case .agentTerminal: "sparkles.rectangle.stack"
-    case .sideChat: "bubble.left.and.bubble.right"
-    case .browser: "globe"
-    case .agentBrowser: "globe.badge.chevron.backward"
-    case .remoteBrowser: "network"
-    case .pullRequest: "arrow.triangle.pull"
-    case .newSession: "square.and.pencil"
-    case .inbox: "tray"
-    case .canvas: "square.grid.2x2"
-    case .automations: "clock"
-    case .workflows: "flowchart"
-    case .usage: "creditcard"
-    case .extensionPage: "puzzlepiece.extension"
-    case .grid: "square.grid.2x2"
-    case .project: "rectangle.split.3x1"
-    }
-  }
-
+  public var systemImage: String { presentation.symbol }
   /// Display noun for accessibility and overview rows.
-  public var label: String {
+  public var label: String { presentation.label }
+
+  private var presentation: (symbol: String, label: String) {
     switch self {
-    case .newTab: "New tab"
-    case .chat: "Chat"
-    case .terminal: "Terminal"
-    case .agentTerminal: "Agent terminal"
-    case .sideChat: "Side chat"
-    case .browser: "Browser"
-    case .agentBrowser: "Agent browser"
-    case .remoteBrowser: "Remote browser"
-    case .pullRequest: "Pull Requests"
-    case .newSession: "New session"
-    case .inbox: "Inbox"
-    case .canvas: "Canvas"
-    case .automations: "Automations"
-    case .workflows: "Workflows"
-    case .usage: "Usage"
-    case .extensionPage: "Extension"
-    case .grid: "Grid"
-    case .project: "Project"
+    case .newTab: ("plus.square.on.square", "New tab")
+    case .chat: ("bubble.left.and.text.bubble.right", "Chat")
+    case .terminal: ("terminal", "Terminal")
+    case .agentTerminal: ("sparkles.rectangle.stack", "Agent terminal")
+    case .sideChat: ("bubble.left.and.bubble.right", "Side chat")
+    case .browser: ("globe", "Browser")
+    case .agentBrowser: ("globe.badge.chevron.backward", "Agent browser")
+    case .remoteBrowser: ("network", "Remote browser")
+    case .pullRequest: ("arrow.triangle.pull", "Pull Requests")
+    case .newSession: ("square.and.pencil", "New session")
+    case .inbox: ("tray", "Inbox")
+    case .canvas: ("square.grid.2x2", "Canvas")
+    case .automations: ("clock", "Automations")
+    case .workflows: ("flowchart", "Workflows")
+    case .usage: ("creditcard", "Usage")
+    case .extensionPage: ("puzzlepiece.extension", "Extension")
+    case .grid: ("square.grid.2x2", "Grid")
+    case .project: ("rectangle.split.3x1", "Project")
     }
   }
 }
@@ -446,7 +415,6 @@ public struct TabStatusDetails: Equatable {
 
   /// Returns the live status line for `tabID`, or `nil` when none is available.
   @MainActor public func detail(of tabID: String) -> String? { read(tabID) }
-
   /// Equal when reading from the same owner.
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.owner == rhs.owner }
 }
@@ -463,8 +431,7 @@ public final class TabThumbnails {
 
   /// Creates an empty bounded thumbnail store.
   public init(capacity: Int = 10, longestSide: CGFloat = 1_000) {
-    self.capacity = max(1, capacity)
-    self.longestSide = longestSide
+    (self.capacity, self.longestSide) = (max(1, capacity), longestSide)
   }
 
   /// Returns the cached picture for `tabID`, if present.

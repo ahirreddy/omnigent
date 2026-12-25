@@ -10,7 +10,6 @@ use crate::nested_creation::{NestedRequest, nested_creation_body, nested_sandbox
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The source of an Add nested agent composer, read fresh (`GET /v1/sessions/{id}`) for its title, host, folder and branch.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, [`SessionError::SessionNotFound`] for its `404`, and the read errors.
     pub async fn nested_source(&self, session_id: &str) -> Result<SessionSummary, SessionError> {
@@ -25,7 +24,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates a nested agent beside `request.source_id` on `selection`'s host (the source's own sandbox host included), re-validating the capability, the destination policy, readiness and the model against a fresh catalog first.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`]; [`SessionError::Creation`] with [`CreationError::Unavailable`] (nothing sent), [`CreationError::Rejected`] (the server's `400`, `403`, `409`, `415` or `422`) or [`CreationError::Uncertain`]; [`SessionError::Unauthorized`]; the catalog read errors.
     pub async fn create_nested_session(
@@ -43,7 +41,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates a nested agent as [`Self::create_nested_session`], then sends `text` to it.
-    ///
     /// # Errors
     /// As [`Self::create_nested_session`].
     pub async fn create_nested_session_and_send(
@@ -69,7 +66,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates a nested agent beside `request.source_id` on a new sandbox, as `target` describes, after checking the capability and the destination policy.
-    ///
     /// # Errors
     /// As [`Self::create_nested_session`]; [`CreationError::Unavailable`] for a sandbox the server does not offer.
     pub async fn create_nested_sandbox_session(

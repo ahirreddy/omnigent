@@ -10,7 +10,6 @@ fn export_orders_pages_and_rejects_cycles_and_non_objects() {
     let p2 = r#"{"data":[{"id":"i2","type":"message"}],"has_more":false}"#;
     let core = core_ok("/v1/sessions/conv_a", r#"{"id":"conv_a","title":"T"}"#);
     core.transport().queue_ok("GET", items, [p1, p2]);
-
     let text = run(core.export_transcript("conv_a")).unwrap();
     let lines: Vec<_> = text.lines().map(json_str).collect();
     let m = json_str(r#"{"record_type":"session_meta","id":"conv_a","title":"T"}"#);
@@ -18,13 +17,11 @@ fn export_orders_pages_and_rejects_cycles_and_non_objects() {
     let i2 = json_str(r#"{"record_type":"item","id":"i2","type":"message"}"#);
     assert_eq!(lines, [m, i1, i2]);
     assert!(text.ends_with('\n'));
-
     let reqs = core.transport().taken();
     let pages: Vec<_> = reqs.iter().filter(|r| r.url.contains("/items")).collect();
     assert_eq!(query_value(pages[0], "order").as_deref(), Some("asc"));
     assert_eq!(query_value(pages[0], "after"), None);
     assert_eq!(query_value(pages[1], "after").as_deref(), Some("i1"));
-
     let pg = |id: &str| {
         format!(r#"{{"data":[{{"id":"{id}","type":"message"}}],"has_more":true,"last_id":"{id}"}}"#)
     };

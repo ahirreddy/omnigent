@@ -30,7 +30,6 @@ struct SidebarNativeBar {
     case offline = "sidebar-offline"
     case refreshing = "sidebar-refreshing"
     case error = "session-list-error"
-
     var symbol: String? {
       switch self {
       case .offline: "wifi.slash"
@@ -39,26 +38,20 @@ struct SidebarNativeBar {
       }
     }
   }
-
   let kind: Kind
   let message: String
   let note: String?
   let controls: [SidebarBarAction]
 
   init(_ kind: Kind, message: String, note: String? = nil, controls: [SidebarBarAction] = []) {
-    self.kind = kind
-    self.message = message
-    self.note = note
-    self.controls = controls
+    (self.kind, self.message, self.note, self.controls) = (kind, message, note, controls)
   }
 
   init(_ kind: Kind, message: String, retry: (@MainActor () -> Void)?) {
-    let identifier = kind == .offline ? "sidebar-offline-retry" : "session-list-retry"
+    let id = kind == .offline ? "sidebar-offline-retry" : "session-list-retry"
     self.init(
       kind, message: message,
-      controls: retry.map {
-        [SidebarBarAction(id: identifier, title: String(localized: "Retry"), run: $0)]
-      } ?? [])
+      controls: retry.map { [.init(id: id, title: String(localized: "Retry"), run: $0)] } ?? [])
   }
 
   func makeView(in context: NativeViewContext = .init()) -> SidebarBarView {
@@ -77,17 +70,20 @@ final class SidebarBarView: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    attachmentDidChange = { [weak self] _ in if let self { self.undoShortcut.sync(in: self) } }
+    attachmentDidChange = { [weak self] _ in if let self { undoShortcut.sync(in: self) } }
   }
 
   func show(_ bar: SidebarNativeBar, in context: NativeViewContext) {
     let floating = bar.kind == .bulk || bar.kind == .undo
-    inset = floating ? Theme.Spacing.small : 0
-    padding = ContentInsets(
-      horizontal: Theme.Spacing.medium,
-      vertical: floating ? Theme.Spacing.small : Theme.Spacing.medium)
-    let style: ThemeBackdrop.Style = floating ? .glass() : .bar
-    let radius = floating ? Theme.Radius.medium : 0
+    (inset, padding) = (
+      floating ? Theme.Spacing.small : 0,
+      ContentInsets(
+        horizontal: Theme.Spacing.medium,
+        vertical: floating ? Theme.Spacing.small : Theme.Spacing.medium)
+    )
+    let (style, radius): (ThemeBackdrop.Style, CGFloat) = (
+      floating ? .glass() : .bar, floating ? Theme.Radius.medium : 0
+    )
     if let backdrop {
       backdrop.configure(style, in: context, radius: radius)
     } else {
@@ -98,8 +94,8 @@ final class SidebarBarView: NativeLayoutView {
     }
     face.show(bar, environment: context)
     undoShortcut.update(
-      context.isEnabled ? bar.controls.first(where: { $0.id == "undo-action" })?.run : nil, in: self
-    )
+      context.isEnabled ? bar.controls.first(where: { $0.id == "undo-action" })?.run : nil,
+      in: self)
     invalidateMeasurement()
   }
 
@@ -129,7 +125,6 @@ final class SidebarBarFace: NativeLayoutView {
     let weight: InterfaceTextWeight?
     let colors: [PlatformColor]
   }
-
   private var rendered: Appearance?
   private let gap = Theme.Spacing.small
   private var kind = SidebarNativeBar.Kind.bulk
@@ -138,7 +133,7 @@ final class SidebarBarFace: NativeLayoutView {
   private var text = NSAttributedString(string: "")
   private var detail: NSAttributedString?
   private var lines = 0
-  private let message = SidebarBarMessageView()
+  private let message = NativeSelectableText()
   private let note = NativeLabel("", lines: 0)
   private let icon = NativeIcon()
   private let spinner = NativeSpinner(size: .small, spinning: false)
@@ -146,7 +141,14 @@ final class SidebarBarFace: NativeLayoutView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     spinner.configureAccessibility(isElement: false)
-    configureRootAccessibility()
+    #if os(macOS)
+      configureAccessibility(role: .group, isElement: true)
+    #else
+      (
+        isAccessibilityElement, message.textView.textContainer.lineBreakMode,
+        message.textView.accessibilityTraits
+      ) = (false, .byTruncatingTail, .staticText)
+    #endif
     for view in [message, note, icon, spinner] as [NativeView] { addSubview(view) }
   }
 
@@ -155,9 +157,7 @@ final class SidebarBarFace: NativeLayoutView {
       kind: bar.kind, title: bar.message, note: bar.note, direction: environment.layoutDirection,
       size: environment.dynamicTypeSize, weight: environment.legibilityWeight,
       colors: [ThemeColor.primary, Theme.secondary, Theme.warning, Theme.failure, Theme.accent].map
-      {
-        $0.resolve(in: environment)
-      })
+      { $0.resolve(in: environment) })
     let redraw = next != rendered
     var changed = buttons.count != bar.controls.count
     while buttons.count > bar.controls.count {
@@ -174,13 +174,11 @@ final class SidebarBarFace: NativeLayoutView {
       if buttons[index].update(command, environment: environment, redraw: redraw) { changed = true }
     }
     guard redraw || changed else { return }
-    rendered = next
-    kind = bar.kind
-    rtl = environment.layoutDirection == .rightToLeft
+    (rendered, kind, rtl) = (next, bar.kind, environment.layoutDirection == .rightToLeft)
     updateText(bar, environment: environment)
-    icon.isHidden = kind.symbol == nil
-    spinner.isHidden = kind != .refreshing
-    spinner.isSpinning = kind == .refreshing
+    (icon.isHidden, spinner.isHidden, spinner.isSpinning) = (
+      kind.symbol == nil, kind != .refreshing, kind == .refreshing
+    )
     identify(kind.rawValue)
     icon.show(
       symbol: kind.symbol,
@@ -211,11 +209,10 @@ final class SidebarBarFace: NativeLayoutView {
     detail = bar.note.map {
       label($0, font: environment.font(.caption1), color: Theme.warning.resolve(in: environment))
     }
-    note.isHidden = detail == nil
-    message.show(title, changed: text != title, lines: lines, selectable: kind == .error)
-    note.attributedText = detail
-    note.identify(detail == nil ? nil : "undo-note")
+    (note.isHidden, note.attributedText) = (detail == nil, detail)
+    message.showBarMessage(title, changed: text != title, lines: lines, selectable: kind == .error)
     text = title
+    note.identify(detail == nil ? nil : "undo-note")
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize { size(width: limit.width) }
@@ -235,30 +232,27 @@ final class SidebarBarFace: NativeLayoutView {
     let below =
       !rest.isEmpty && required + start + min(text.size().width, kind == .bulk ? width : 96) > width
     let span = max(1, width - start - (below ? 0 : required))
-    let title = height(text, width: span, lines: lines)
-    let footnote = detail.map { height($0, width: span, lines: 0) } ?? 0
+    let (title, footnote) = (
+      height(text, width: span, lines: lines), detail.map { height($0, width: span, lines: 0) } ?? 0
+    )
     let textHeight = title + (footnote > 0 ? footnote + 2 : 0)
     let line = max(prefix, textHeight, below ? 0 : rest.map(\.measuredSize.height).max() ?? 0)
     let top = floor((line - textHeight) / 2)
+    func rect(_ xPos: CGFloat, _ yPos: CGFloat, _ rectWidth: CGFloat, _ rectHeight: CGFloat)
+      -> CGRect
+    { CGRect(x: rtl ? width - xPos - rectWidth : xPos, y: floor(yPos), width: rectWidth, height: rectHeight) }
     if place {
       let head: NativeView = leading ?? (kind == .refreshing ? spinner : icon)
-      head.place(in: rect(0, (line - prefix) / 2, prefix, prefix, in: width))
-      message.place(in: rect(start, top, span, title, in: width))
-      note.place(in: rect(start, top + title + 2, span, footnote, in: width))
+      head.place(in: rect(0, (line - prefix) / 2, prefix, prefix))
+      message.place(in: rect(start, top, span, title))
+      note.place(in: rect(start, top + title + 2, span, footnote))
     }
-    var bottom = line
-    var offset = below ? 0 : width - required + gap
-    var rowTop = below ? line + gap : 0
+    var (bottom, offset, rowTop) = (line, below ? 0 : width - required + gap, below ? line + gap : 0)
     for button in rest {
       let size = button.measuredSize
-      if below && offset > 0 && offset + size.width > width {
-        rowTop = bottom + gap
-        offset = 0
-      }
+      if below && offset > 0 && offset + size.width > width { (rowTop, offset) = (bottom + gap, 0) }
       let origin = below ? rowTop : (line - size.height) / 2
-      if place {
-        button.place(in: rect(offset, origin, min(width, size.width), size.height, in: width))
-      }
+      if place { button.place(in: rect(offset, origin, min(width, size.width), size.height)) }
       offset += size.width + gap
       bottom = max(bottom, origin + size.height)
     }
@@ -272,12 +266,6 @@ final class SidebarBarFace: NativeLayoutView {
     return ceil(
       lines > 0 ? min(bounds.height, string.size().height * CGFloat(lines)) : bounds.height)
   }
-
-  private func rect(
-    _ start: CGFloat, _ top: CGFloat, _ span: CGFloat, _ height: CGFloat, in width: CGFloat
-  ) -> CGRect {
-    CGRect(x: rtl ? width - start - span : start, y: floor(top), width: span, height: height)
-  }
 }
 
 final class SidebarBarButton: ContentButton {
@@ -286,7 +274,12 @@ final class SidebarBarButton: ContentButton {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    configurePlatform()
+    #if os(macOS)
+      (cell, isBordered, bezelStyle) = (AccessibleCell(textCell: ""), false, .regularSquare)
+    #else
+      isPointerInteractionEnabled = true
+    #endif
+    bindSelfAction(#selector(press), press: true)
   }
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
@@ -300,9 +293,7 @@ final class SidebarBarButton: ContentButton {
       == true
     if !redraw, sameMenu, previous?.id == next.id, previous?.title == next.title,
       previous?.symbol == next.symbol, previous?.hint == next.hint
-    {
-      return false
-    }
+    { return false }
     let font = environment.font(.callout, weight: next.id == "undo-action" ? .semibold : nil)
     let side = max(Theme.Control.target, ceil(font.pointSize * 1.5))
     measuredSize =
@@ -312,16 +303,35 @@ final class SidebarBarButton: ContentButton {
         width: max(
           side,
           ceil(NSAttributedString(string: next.title, attributes: [.font: font]).size().width)
-            + Theme.Spacing.small),
-        height: side)
+            + Theme.Spacing.small), height: side)
     let tint = (next.id == "undo-dismiss" ? Theme.secondary : Theme.accent).resolve(in: environment)
     setToolTip(next.hint ?? next.title)
     configureAccessibility(id: next.id, label: next.title, help: next.hint, role: .button)
-    applyPlatformStyle(next, previousID: previous?.id, font: font, tint: tint, sameMenu: sameMenu)
+    #if os(macOS)
+      if previous?.id != next.id { cancelPress() }
+      (self.font, contentTintColor, imagePosition, title, keyEquivalent, keyEquivalentModifierMask) =
+        (
+          font, tint, next.symbol == nil ? .noImage : .imageOnly,
+          next.symbol == nil ? next.title : "", next.id == "undo-action" ? "z" : "", .command
+        )
+      image = next.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+      setAccessibilityRole(next.choices.isEmpty ? .button : .popUpButton)
+    #else
+      tintColor = tint
+      setImage(next.symbol.flatMap { UIImage(systemName: $0) }, for: .normal)
+      setTitle(next.symbol == nil ? next.title : nil, for: .normal)
+      setTitleColor(tint, for: .normal)
+      titleLabel?.font = font
+      titleLabel?.adjustsFontForContentSizeCategory = true
+      if !sameMenu {
+        showsMenuAsPrimaryAction = !next.choices.isEmpty
+        menu = next.choices.isEmpty ? nil : NativeMenu.makeUIMenu(menuItems(for: next.choices))
+      }
+    #endif
     return true
   }
 
-  fileprivate func menuItems(for choices: [SidebarBarAction.Choice]) -> [NativeMenuItem] {
+  private func menuItems(for choices: [SidebarBarAction.Choice]) -> [NativeMenuItem] {
     choices.map { choice in
       NativeMenuItem(title: choice.title, separatorBefore: choice.id == nil) { [weak self] in
         if self?.isEnabled == true { choice.run() }
@@ -329,9 +339,39 @@ final class SidebarBarButton: ContentButton {
     }
   }
 
-  @objc fileprivate func press() {
+  @objc private func press() {
     guard isEnabled, let command else { return }
-    if !openPlatformMenu(command.choices) { command.run?() }
+    #if os(macOS)
+      if !command.choices.isEmpty {
+        NativeMenu.makeNSMenu(menuItems(for: command.choices)).popUp(
+          positioning: nil, at: CGPoint(x: 0, y: bounds.maxY), in: self)
+        return
+      }
+    #endif
+    command.run?()
+  }
+
+  #if os(iOS)
+    override func accessibilityActivate() -> Bool {
+      guard showsMenuAsPrimaryAction else { return super.accessibilityActivate() }
+      guard isEnabled, window != nil, menu != nil else { return false }
+      performPrimaryAction()
+      return true
+    }
+  #endif
+}
+
+extension NativeSelectableText {
+  fileprivate func showBarMessage(
+    _ text: NSAttributedString, changed: Bool, lines: Int, selectable: Bool
+  ) {
+    #if os(macOS)
+      (textField.isSelectable, textField.maximumNumberOfLines) = (selectable, lines)
+      if changed { textField.attributedStringValue = text }
+    #else
+      (textView.isSelectable, textView.textContainer.maximumNumberOfLines) = (selectable, lines)
+      if changed { textView.attributedText = text }
+    #endif
   }
 }
 
@@ -342,74 +382,21 @@ final class SidebarBarButton: ContentButton {
     func perform() -> Bool { false }
   }
 
-  private final class SidebarBarMessageView: NativeLayoutView {
-    private let field = NSTextField(wrappingLabelWithString: "")
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      addSubview(field)
-    }
-    func show(_ text: NSAttributedString, changed: Bool, lines: Int, selectable: Bool) {
-      field.isSelectable = selectable
-      field.maximumNumberOfLines = lines
-      if changed { field.attributedStringValue = text }
-    }
-  }
-
-  extension SidebarBarFace {
-    fileprivate func configureRootAccessibility() {
-      configureAccessibility(role: .group, isElement: true)
-    }
-  }
-
-  extension SidebarBarButton {
-    fileprivate func configurePlatform() {
-      cell = AccessibleCell(textCell: "")
-      target = self
-      action = #selector(press)
-      isBordered = false
-      bezelStyle = .regularSquare
-    }
-
-    fileprivate func applyPlatformStyle(
-      _ next: SidebarBarAction, previousID: String?, font: NSFont, tint: NSColor, sameMenu: Bool
-    ) {
-      if previousID != next.id { cancelPress() }
-      self.font = font
-      contentTintColor = tint
-      image = next.symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-      imagePosition = next.symbol == nil ? .noImage : .imageOnly
-      title = next.symbol == nil ? next.title : ""
-      keyEquivalent = next.id == "undo-action" ? "z" : ""
-      keyEquivalentModifierMask = .command
-      setAccessibilityRole(next.choices.isEmpty ? .button : .popUpButton)
-    }
-
-    fileprivate func openPlatformMenu(_ choices: [SidebarBarAction.Choice]) -> Bool {
-      guard !choices.isEmpty else { return false }
-      NativeMenu.makeNSMenu(menuItems(for: choices)).popUp(
-        positioning: nil, at: CGPoint(x: 0, y: bounds.maxY), in: self)
-      return true
-    }
-  }
-
   struct SidebarSearchBox: NativeControlConfiguration {
     typealias Coordinator = Void
     typealias Control = NativeSearchField
     @NativeValue var text: String
-
     func makeControl(context: Context) -> NativeSearchField {
       let field = NativeSearchField(
         String(localized: "Search sessions", locale: context.environment.locale))
       field.searchField.controlSize = .large
       return field
     }
-
     func refresh(_ field: NativeSearchField, context: Context) {
       let binding = $text
       field.onChange = { binding.wrappedValue = $0 }
       if field.value != text { field.value = text }
     }
-
     func measure(_ proposal: ControlSizeLimit, control field: NativeSearchField, context: Context)
       -> CGSize?
     {
@@ -429,7 +416,6 @@ final class SidebarBarButton: ContentButton {
       undo = action
       sync(in: view)
     }
-
     func sync(in view: NativeView) {
       let next = undo == nil ? nil : view.window?.rootViewController
       guard next !== registeredController else { return }
@@ -437,7 +423,6 @@ final class SidebarBarButton: ContentButton {
       next?.addKeyCommand(shortcut)
       registeredController = next
     }
-
     func perform() -> Bool {
       guard let undo else { return false }
       undo()
@@ -449,65 +434,10 @@ final class SidebarBarButton: ContentButton {
     @objc fileprivate func undoSidebarAction(_ sender: UIKeyCommand) {
       func findBanner(_ view: UIView) -> Bool {
         guard !view.isHidden, view.alpha > 0 else { return false }
-        if let banner = view as? SidebarBarView, banner.performUndo() { return true }
-        return view.subviews.contains(where: findBanner)
+        return (view as? SidebarBarView)?.performUndo() == true
+          || view.subviews.contains(where: findBanner)
       }
       _ = findBanner(view)
-    }
-  }
-
-  private final class SidebarBarMessageView: NativeLayoutView {
-    private let field = UITextView()
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      field.isEditable = false
-      field.isScrollEnabled = false
-      field.backgroundColor = .clear
-      field.textContainerInset = .zero
-      field.textContainer.lineFragmentPadding = 0
-      field.textContainer.lineBreakMode = .byTruncatingTail
-      field.accessibilityTraits = .staticText
-      addSubview(field)
-    }
-    func show(_ text: NSAttributedString, changed: Bool, lines: Int, selectable: Bool) {
-      field.isSelectable = selectable
-      field.textContainer.maximumNumberOfLines = lines
-      if changed { field.attributedText = text }
-    }
-  }
-
-  extension SidebarBarFace {
-    fileprivate func configureRootAccessibility() { isAccessibilityElement = false }
-  }
-
-  extension SidebarBarButton {
-    fileprivate func configurePlatform() {
-      isPointerInteractionEnabled = true
-      addTarget(self, action: #selector(press), for: .primaryActionTriggered)
-    }
-
-    fileprivate func applyPlatformStyle(
-      _ next: SidebarBarAction, previousID: String?, font: UIFont, tint: UIColor, sameMenu: Bool
-    ) {
-      tintColor = tint
-      setImage(next.symbol.flatMap { UIImage(systemName: $0) }, for: .normal)
-      setTitle(next.symbol == nil ? next.title : nil, for: .normal)
-      setTitleColor(tint, for: .normal)
-      titleLabel?.font = font
-      titleLabel?.adjustsFontForContentSizeCategory = true
-      if !sameMenu {
-        showsMenuAsPrimaryAction = !next.choices.isEmpty
-        menu = next.choices.isEmpty ? nil : NativeMenu.makeUIMenu(menuItems(for: next.choices))
-      }
-    }
-
-    fileprivate func openPlatformMenu(_ choices: [SidebarBarAction.Choice]) -> Bool { false }
-
-    override func accessibilityActivate() -> Bool {
-      guard showsMenuAsPrimaryAction else { return super.accessibilityActivate() }
-      guard isEnabled, window != nil, menu != nil else { return false }
-      performPrimaryAction()
-      return true
     }
   }
 #endif

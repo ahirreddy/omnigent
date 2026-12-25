@@ -29,7 +29,6 @@ fn github_full_name(full_name: &str) -> Result<(&str, &str), SessionError> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The profiles of `provider` matching `search` (all when blank), or only `profile_id`.
-    ///
     /// # Errors
     /// The read errors and [`SessionError::MalformedResponse`].
     pub async fn sandbox_profiles(
@@ -56,7 +55,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The repositories the caller's GitHub connection sees, newest push first.
-    ///
     /// # Errors
     /// The read errors and [`SessionError::MalformedResponse`].
     pub async fn github_repos(&self) -> Result<GithubRepoList, SessionError> {
@@ -69,7 +67,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The branch names of the GitHub repository `full_name` (`owner/name`).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] for a name that is not `owner/name`, the read errors and [`SessionError::MalformedResponse`].
     pub async fn github_branches(&self, full_name: &str) -> Result<Vec<String>, SessionError> {
@@ -79,7 +76,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The repositories and profile a fork of `source_id` onto a new sandbox starts from.
-    ///
     /// # Errors
     /// The source's read errors and [`SessionError::MalformedResponse`].
     pub async fn fork_sandbox_defaults(

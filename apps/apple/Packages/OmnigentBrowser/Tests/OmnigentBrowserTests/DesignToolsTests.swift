@@ -14,34 +14,33 @@ import Testing
 private typealias Cap = BrowserDesignCapture
 private typealias Pick = BrowserDesignPicker
 private typealias View = BrowserDesignViewport
-private func pnt(_ xVal: Double, _ yVal: Double) -> CGPoint { CGPoint(x: xVal, y: yVal) }
 
 @MainActor
 private final class FakeDesignPage {
   var hits: [BrowserDesignHit?] = []
-  var hitErr: BrowserError?
-  var snapErr: BrowserError?
-  var sendErr: BrowserError?
-  var viewErr: BrowserError?
+  var hitErr: BErr?
+  var snapErr: BErr?
+  var sendErr: BErr?
+  var viewErr: BErr?
   var sent: [BrowserDesignRequest] = []
   var url = URL(string: "https://app.example.test/settings?token=x")
   var viewport = View(origin: .zero, width: 100)
   func makeTools() -> BrowserDesignTools {
     let tools = BrowserDesignTools()
     tools.page = BrowserDesignPageAccess(
-      hitTest: { [self] _ throws(BrowserError) in
+      hitTest: { [self] _ throws(BErr) in
         if let hitErr { throw hitErr }
         return hits.count > 1 ? hits.removeFirst() : hits.first.flatMap { $0 }
       },
-      snapshot: { [self] () throws(BrowserError) -> CGImage in
+      snapshot: { [self] () throws(BErr) -> CGImage in
         if let snapErr { throw snapErr }
         do { return try solidImage(200, 200) } catch { throw .snapshotFailed("img") }
       },
-      viewport: { [self] () throws(BrowserError) -> View in
+      viewport: { [self] () throws(BErr) -> View in
         if let viewErr { throw viewErr }
         return viewport
       })
-    tools.send = { [self] req throws(BrowserError) in
+    tools.send = { [self] req throws(BErr) in
       if let sendErr { throw sendErr }
       sent.append(req)
     }
@@ -52,8 +51,7 @@ private final class FakeDesignPage {
 private func designHit(_ tag: String = "button", key: String = "e1") -> BrowserDesignHit {
   BrowserDesignHit(
     element: BrowserDesignElement(tag: tag, text: "Buy"),
-    rect: CGRect(x: 10, y: 10, width: 30, height: 20), viewport: CGSize(width: 100, height: 100),
-    key: key)
+    rect: CGRect(x: 10, y: 10, width: 30, height: 20), viewport: dim(100, 100), key: key)
 }
 private func pixel(_ img: CGImage, _ col: Int, _ row: Int) throws -> [Int] {
   let ctx = try rgbCtx(1, 1, rowBytes: 4)
@@ -72,8 +70,7 @@ struct DesignToolsTests {
   @Test func annotateDrawViewportAndErrors() async throws {
     let page = FakeDesignPage()
     page.hits = [designHit("p"), designHit("button", key: "e1"), designHit("button", key: "e1")]
-    let tools = page.makeTools()
-    let pos = pnt(0.2, 0.2)
+    let (tools, pos) = (page.makeTools(), pnt(0.2, 0.2))
     func pickSend(_ req: String) async {
       tools.open(.annotate)
       await tools.pick(at: pos)
@@ -89,17 +86,14 @@ struct DesignToolsTests {
     tools.request = "Make it green"
     await tools.sendAnnotation()
     let sent = try #require(page.sent.first)
-    let shot = try #require(sent.screenshotPNG)
     #expect(sent.content == .element(designHit().element, request: "Make it green"))
-    #expect(try Cap.image(fromPNG: shot).width == 92)
+    #expect(try Cap.image(fromPNG: try #require(sent.screenshotPNG)).width == 92)
     #expect(tools.tool == nil)
-    page.sent.removeAll()
-    page.hits = [designHit(key: "e1"), designHit(key: "e9")]
+    (page.sent, page.hits) = ([], [designHit(key: "e1"), designHit(key: "e9")])
     await pickSend("Bigger")
-    #expect(page.sent.first?.screenshotPNG == nil)
-    #expect(tools.notice?.message.contains("moved") == true)
-    page.hits = [designHit()]
-    page.sendErr = .designToolFailed("No session.")
+    #expect(
+      page.sent.first?.screenshotPNG == nil && tools.notice?.message.contains("moved") == true)
+    (page.hits, page.sendErr) = ([designHit()], .designToolFailed("No session."))
     await pickSend("Bigger")
     #expect(tools.tool == .annotate && tools.notice?.isError == true)
     page.hitErr = .scriptFailed(message: "blocked")
@@ -110,8 +104,7 @@ struct DesignToolsTests {
     (tools.shape, tools.color) = (.arrow, .green)
     tools.beginMark(at: pnt(1, 1))
     tools.endMark(at: pnt(50, 50))
-    let addedText = tools.addText(" Wider ", at: pnt(9, 9))
-    #expect(addedText && tools.marks.count == 2)
+    #expect(tools.addText(" Wider ", at: pnt(9, 9)) && tools.marks.count == 2)
     tools.undo()
     page.snapErr = .snapshotFailed("busy")
     await tools.sendDrawing()
@@ -119,9 +112,8 @@ struct DesignToolsTests {
     (page.snapErr, tools.note) = (nil, "Align")
     await tools.sendDrawing()
     let draw = try #require(page.sent.first)
-    let drawPNG = try #require(draw.screenshotPNG)
     #expect(draw.content == .drawing(note: "Align", marks: 1) && tools.tool == nil)
-    #expect(try Cap.image(fromPNG: drawPNG).width == 200)
+    #expect(try Cap.image(fromPNG: try #require(draw.screenshotPNG)).width == 200)
     page.viewport = View(origin: pnt(0, 200), width: 50)
     tools.open(.draw)
     tools.beginMark(at: tools.pagePoint(pnt(10, 10), viewWidth: 100))
@@ -140,19 +132,16 @@ struct DesignToolsTests {
 
   @Test func capturePickerViewportAndWebKitIsolation() async throws {
     let defEl = ##"{"tag":"p","id":"#blurb","text":"Hi","role":"note"}"##
-    func ans(_ elm: String = defEl, vpStr: String = #"{"width":800,"height":600}"#)
-      -> BrowserScriptValue
-    {
+    func ans(_ elm: String = defEl, vpStr: String = #"{"width":800,"height":600}"#) -> SVal {
       .string(
         #"{"element":\#(elm),"rect":{"x":10,"y":20,"width":100,"height":40},"viewport":\#(vpStr),"key":"e1"}"#
       )
     }
-    let (view, bigSize) = (CGSize(width: 800, height: 600), CGSize(width: 1_600, height: 1_200))
-    let crop = try Cap.elementCrop(
-      CGRect(x: 100, y: 50, width: 200, height: 40), viewport: view, imageSize: bigSize)
+    let (view, bigSize) = (dim(800, 600), dim(1_600, 1_200))
+    let rect = CGRect(x: 100, y: 50, width: 200, height: 40)
+    let crop = try Cap.elementCrop(rect, viewport: view, imageSize: bigSize)
     #expect(crop == CGRect(x: 184, y: 84, width: 432, height: 112))
-    let offErr = BrowserError.snapshotFailed("The element isn't on screen.")
-    #expect(throws: offErr) {
+    #expect(throws: BErr.snapshotFailed("The element isn't on screen.")) {
       try Cap.elementCrop(
         CGRect(x: 900, y: 10, width: 50, height: 50), viewport: view, imageSize: view)
     }
@@ -166,7 +155,7 @@ struct DesignToolsTests {
     let big = try solidImage(400, 400)
     let small = try Cap.pngData(big, limit: try Cap.pngData(big).count - 1)
     #expect(try Cap.image(fromPNG: small).width == 200)
-    let bigErr = BrowserError.snapshotFailed("The screenshot is too large to send.")
+    let bigErr = BErr.snapshotFailed("The screenshot is too large to send.")
     #expect(throws: bigErr) { try Cap.pngData(big, limit: 1) }
     #expect(Pick.script(at: pnt(0.25, 1.5))?.contains("at(0.25 * width, 1.0 * height)") == true)
     #expect(Pick.script(at: pnt(.nan, 0)) == nil)
@@ -177,13 +166,13 @@ struct DesignToolsTests {
     let long = String(repeating: "a", count: 5_000)
     let clamped = try #require(try Pick.hit(from: ans(#"{"tag":7,"text":"\#(long)","role":null}"#)))
     #expect(clamped.element.tag.isEmpty && clamped.element.text.count == Pick.fieldLimit)
-    for bad: BrowserScriptValue in [.bool(true), ans(vpStr: #"{"width":0,"height":600}"#)] {
-      #expect(throws: BrowserError.self) { try Pick.hit(from: bad) }
+    for bad: SVal in [.bool(true), ans(vpStr: #"{"width":0,"height":600}"#)] {
+      #expect(throws: BErr.self) { try Pick.hit(from: bad) }
     }
     let readVP0 = try View.viewport(from: .string(#"{"x":12.5,"y":300,"width":640}"#))
     #expect(readVP0 == View(origin: pnt(12.5, 300), width: 640))
-    for bad: BrowserScriptValue in [.string(#"{"x":0,"y":0,"width":0}"#), .number(3)] {
-      #expect(throws: BrowserError.self) { try View.viewport(from: bad) }
+    for bad: SVal in [.string(#"{"x":0,"y":0,"width":0}"#), .number(3)] {
+      #expect(throws: BErr.self) { try View.viewport(from: bad) }
     }
     let vpt = View(origin: pnt(10, 200), width: 200)
     let pagePt = vpt.pagePoint(pnt(100, 50), viewWidth: 400)
@@ -198,12 +187,12 @@ struct DesignToolsTests {
     let tab = try SystemBrowserEngine().makeTab(profile: .ephemeral("picker"), initialURL: page)
     defer { tab.close() }
     tab.platformView.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
-    let ready = try await waitUntil { !tab.state.isLoading && tab.state.title == "Picker" }
+    let ready = try await wait { !tab.state.isLoading && tab.state.title == "Picker" }
     #expect(ready && tab.evaluatesInIsolatedWorld)
     let wkScript = try #require(Pick.script(at: pnt(0.1, 0.1)))
     let wkHit = try #require(try Pick.hit(from: try await tab.evaluateIsolatedJavaScript(wkScript)))
     #expect(wkHit.element.tag == "button" && wkHit.element.id == "#go")
-    #expect(wkHit.element.testID == "buy" && wkHit.rect.size == CGSize(width: 200, height: 100))
+    #expect(wkHit.element.testID == "buy" && wkHit.rect.size == dim(200, 100))
     let leak = try await tab.evaluateJavaScript("typeof window.omnigentElementNext")
     #expect(leak == .string("undefined"))
     func readVP() async throws -> View {

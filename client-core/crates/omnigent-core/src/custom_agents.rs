@@ -18,27 +18,14 @@ pub const AGENT_HARNESSES: [(&str, &str); 6] = [
 ];
 
 pub_enums! {
-    /// An MCP server in the create form.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum McpServerDraft {
-        Stdio {
-            name: String => "Tool name.",
-            command: String => "Executable.",
-            args: Vec<String> => "Arguments.",
-            env: BTreeMap<String, String> => "Environment.",
-        } => "A local subprocess.",
-        Http {
-            name: String => "Tool name.",
-            url: String => "Endpoint.",
-            headers: BTreeMap<String, String> => "Headers.",
-        } => "An HTTP (SSE) endpoint.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum McpServerDraft => "An MCP server in the create form." {
+        Stdio { name: String => "Tool name.", command: String => "Executable.", args: Vec<String> => "Arguments.", env: BTreeMap<String, String> => "Environment.", } => "A local subprocess.",
+        Http { name: String => "Tool name.", url: String => "Endpoint.", headers: BTreeMap<String, String> => "Headers.", } => "An HTTP (SSE) endpoint.",
     }
 }
 
 pub_structs! {
-    /// The create form.
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct AgentDraft {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct AgentDraft => "The create form." {
         pub name: String => "`^[a-zA-Z0-9_-]+$`.",
         pub description: String => "Optional.",
         pub instructions: String => "Optional; written as `AGENTS.md`.",
@@ -278,9 +265,7 @@ fn crc32(data: &[u8]) -> u32 {
 }
 
 pub_structs! {
-    /// One `GET /v1/agents` row in Settings.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct ManagedAgent {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ManagedAgent => "One `GET /v1/agents` row in Settings." {
         pub id: String => "Agent id.",
         pub name: String => "Name.",
         pub description: Option<String> => "Description.",
@@ -323,10 +308,7 @@ impl ManagedAgent {
 }
 
 pub_structs! {
-    /// An MCP server in an agent's configuration; credential values are never returned.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct AgentMcpServer {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AgentMcpServer => "An MCP server in an agent's configuration; credential values are never returned." {
         pub name: String => "Tool name.",
         pub transport: String => "`http` or `stdio`.",
         pub url: Option<String> => "Endpoint, for `http`.",
@@ -339,10 +321,7 @@ pub_structs! {
 }
 
 pub_enums! {
-    /// What an edit does to one stored credential of an MCP server.
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum CredentialAction {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum CredentialAction => "What an edit does to one stored credential of an MCP server." {
         #[default] Keep => "Leave the stored value.",
         Replace => "Store a new value.",
         Remove => "Remove it.",
@@ -350,19 +329,13 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// A header or environment variable in the MCP server editor.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct CredentialEdit {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CredentialEdit => "A header or environment variable in the MCP server editor." {
         pub name: String => "Name.",
         pub value: String => "The new value, for [`CredentialAction::Replace`].",
         pub action: CredentialAction => "What to do.",
         pub existing: bool => "The server already stores it.",
     }
-    /// An added or changed MCP server in the agent editor (the web's `MCPDraft`).
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct McpServerEdit {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct McpServerEdit => "An added or changed MCP server in the agent editor (the web's `MCPDraft`)." {
         pub name: String => "Tool name.",
         pub transport: String => "`http` or `stdio`.",
         pub description: String => "Description; blank clears it.",
@@ -371,10 +344,7 @@ pub_structs! {
         pub args: Vec<String> => "Arguments, for `stdio`.",
         pub credentials: Vec<CredentialEdit> => "Headers (`http`) or environment variables (`stdio`).",
     }
-    /// `GET /v1/agents/{id}/config` and its `ETag`.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct AgentConfig {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AgentConfig => "`GET /v1/agents/{id}/config` and its `ETag`." {
         pub id: String => "Agent id.",
         pub name: String => "Name.",
         pub version: u64 => "Bumped on each change.",
@@ -440,10 +410,7 @@ impl AgentConfig {
 }
 
 pub_structs! {
-    /// The editable fields of an agent's configuration.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct AgentConfigEdit {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AgentConfigEdit => "The editable fields of an agent's configuration." {
         pub description: String => "Description; blank clears it.",
         pub instructions: String => "Instructions.",
         pub model: String => "Model.",
@@ -601,20 +568,15 @@ pub fn config_patch(current: &AgentConfig, edit: &AgentConfigEdit) -> Result<Val
     Ok(Value::Object(patch))
 }
 
-/// A session created with an uploaded agent, and its runner launch.
-#[derive(Debug, Clone, PartialEq)]
-pub struct BundledSession {
-    /// The creation acknowledgement.
-    pub receipt: crate::creation::CreationReceipt,
-    /// The runner launch on the chosen host.
-    pub launch: crate::fork::RunnerLaunch,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq)] pub struct BundledSession => "A session created with an uploaded agent, and its runner launch." {
+        pub receipt: crate::creation::CreationReceipt => "The creation acknowledgement.",
+        pub launch: crate::fork::RunnerLaunch => "The runner launch on the chosen host.",
+    }
 }
 
 pub_enums! {
-    /// What removing an agent did.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum AgentRemoval {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AgentRemoval => "What removing an agent did." {
         Removed => "Removed.",
         InUse { message: String => "The server's explanation, with the session count." } => "Sessions still use it; nothing was removed. Retry with `force` to remove it anyway.",
     }

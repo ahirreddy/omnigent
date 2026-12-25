@@ -16,9 +16,7 @@ pub const RECORD_VERSION_LEGACY: u64 = 1;
 pub const RECORD_VERSION_ISSUER: u64 = 2;
 
 pub_structs! {
-    /// An opaque Databricks token bundle. `Debug` redacts both tokens.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct DatabricksTokens {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct DatabricksTokens => "An opaque Databricks token bundle. `Debug` redacts both tokens." {
         pub access_token: SecretString => "The bearer for `auth/session/create` and API calls.",
         pub refresh_token: SecretString => "The rotating refresh grant.",
         pub expires_at_ms: u64 => "When `access_token` expires, in ms since the Unix epoch.",
@@ -211,14 +209,12 @@ mod tests {
     #[test]
     fn token_response_decoding_and_validation() {
         use DatabricksError as E;
-
         let dec = tokens_from_response(TOKEN_BODY.as_bytes(), 1_000_000, None, None).unwrap();
         assert_eq!(dec.access_token.expose(), "opaque-access");
         assert_eq!(dec.refresh_token.expose(), "opaque-refresh");
         assert_eq!(dec.expires_at_ms, 1_120_000);
         assert!(!format!("{dec:?}").contains("opaque-access"));
         assert_eq!(dec.to_token_set().expires_at_ms, Some(1_120_000));
-
         let no_ref = br#"{"access_token":"new","token_type":"Bearer","expires_in":120}"#;
         let prev = SecretString::new("old-refresh");
         let kept = tokens_from_response(no_ref, 0, Some(&prev), None).unwrap();
@@ -242,7 +238,6 @@ mod tests {
     #[test]
     fn record_codec_versions_and_rejections() {
         use DatabricksError as E;
-
         let legacy = tokens("a", "r", 3_000_000, None);
         let v1 = encode_record(&legacy).unwrap();
         assert_eq!(
@@ -250,7 +245,6 @@ mod tests {
             json!(1)
         );
         assert_eq!(decode_record(&v1).unwrap(), legacy);
-
         let iss = OAuthIssuer::parse(ACCOUNT_ISSUER).unwrap();
         let aware = tokens("a", "r", 3_000_000, Some(iss));
         let v2 = encode_record(&aware).unwrap();
@@ -259,7 +253,6 @@ mod tests {
             json!(2)
         );
         assert_eq!(decode_record(&v2).unwrap(), aware);
-
         let swift = format!(
             r#"{{"version":2,"tokens":{{"accessToken":"a","refreshToken":"r","expiresAt":12.5,"issuer":"{ACCOUNT_ISSUER}"}}}}"#
         );

@@ -8,6 +8,11 @@ import OmnigentPlatform
   import UIKit
 #endif
 
+extension Set {
+  fileprivate mutating func setMember(_ element: Element, present: Bool) {
+    if present { insert(element) } else { remove(element) }
+  }
+}
 struct PullRequestOutlineRows {
   struct Row {
     let node: PullRequestFileTree
@@ -21,7 +26,6 @@ struct PullRequestOutlineRows {
   private var roots: [PullRequestFileTree] = []
   private(set) var collapsed: Set<String> = []
   private(set) var rows: [Row] = []
-
   mutating func update(files: [PullRequestTreeFile], collapsed: Set<String>) -> Bool {
     let changedFiles = files != self.files
     guard changedFiles || collapsed != self.collapsed else { return false }
@@ -31,7 +35,6 @@ struct PullRequestOutlineRows {
     rows = visible(roots, at: 0)
     return !previous.elementsEqual(rows, by: { $0.node.id == $1.node.id })
   }
-
   mutating func toggle(row index: Int) -> Toggle? {
     guard rows.indices.contains(index), case .folder(_, let path, let children) = rows[index].node
     else { return nil }
@@ -46,7 +49,6 @@ struct PullRequestOutlineRows {
     rows.removeSubrange(start..<end)
     return Toggle(expanded: false, changedRows: start..<end)
   }
-
   private func visible(_ nodes: [PullRequestFileTree], at depth: Int) -> [Row] {
     var result: [Row] = []
     func append(_ children: [PullRequestFileTree], at level: Int) {
@@ -61,13 +63,11 @@ struct PullRequestOutlineRows {
     return result
   }
 }
-
 struct PullRequestCheckOutline {
   let groups: [PullRequestCheckGroup]
   @NativeValue var expanded: Set<PullRequestCheckGroup.Bucket>
   let open: (@MainActor (URL) -> Void)?
 }
-
 struct PullRequestFileOutline {
   let files: [PullRequestTreeFile]
   let activePath: String?
@@ -75,7 +75,6 @@ struct PullRequestFileOutline {
   @NativeValue var collapsed: Set<String>
   let jump: (@MainActor (String) -> Void)?
 }
-
 private final class OutlineFileRowBody: NativeLayoutView {
   struct Style: Equatable {
     let fileFont: NativeFont
@@ -103,11 +102,10 @@ private final class OutlineFileRowBody: NativeLayoutView {
   private let row = prRow(
     spacing: Theme.Spacing.extraSmall, insets: .init(trailing: Theme.Spacing.small))
   var collapseHiddenMark = false
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     configureAccessibility(isElement: false)
-    for child in [mark, glyph, name, added, removed] as [NativeView] {
+    for child: NativeView in [mark, glyph, name, added, removed] {
       child.configureAccessibility(isElement: false)
     }
     row.append(mark, fixed: 12)
@@ -117,11 +115,9 @@ private final class OutlineFileRowBody: NativeLayoutView {
     row.append(removed)
     addSubview(row)
   }
-
   func setLeadingIndent(_ indent: CGFloat) {
     row.insets = ContentInsets(leading: indent, trailing: Theme.Spacing.small)
   }
-
   func apply(
     _ node: PullRequestFileTree, active: String?, viewed: Set<String>, expanded: Bool,
     markSymbol: (Bool, Bool) -> String?, hideUnviewedMark: Bool = false, style: Style
@@ -157,7 +153,7 @@ private final class OutlineFileRowBody: NativeLayoutView {
       info = Info(
         path: file.path, isFolder: false, isActive: active == file.path,
         id: "pr-tree-file-\(file.path)", label: isViewed ? "Viewed, \(file.path)" : file.path,
-        value: [plus, minus].compactMap { $0 }.joined(separator: " "))
+        value: [plus, minus].compactMap(\.self).joined(separator: " "))
     }
     mark.isHidden = collapseHiddenMark && info.isFolder
     mark.setOpacity(hideUnviewedMark && !isViewed ? 0 : 1)
@@ -170,11 +166,9 @@ private final class OutlineFileRowBody: NativeLayoutView {
     return info
   }
 }
-
 #if os(macOS)
   class PullRequestOutlineView: NSOutlineView {
     var activate: ((Int) -> Void)?
-
     func configure(
       columnID: String, indent: CGFloat, label: String, id: String? = nil,
       owner: any NSOutlineViewDataSource & NSOutlineViewDelegate,
@@ -191,7 +185,6 @@ private final class OutlineFileRowBody: NativeLayoutView {
       )
       configureAccessibility(id: id, label: label)
     }
-
     func makeCell<Cell: NSTableCellView>(_ id: String, make: () -> Cell) -> Cell {
       let identifier = NSUserInterfaceItemIdentifier(id)
       let cell = makeView(withIdentifier: identifier, owner: nil) as? Cell ?? make()
@@ -216,7 +209,6 @@ private final class OutlineFileRowBody: NativeLayoutView {
       }
     }
   }
-
   final class OutlineNode<Value>: NSObject {
     let value: Value
     private var buildChildren: (() -> [OutlineNode])?
@@ -232,12 +224,10 @@ private final class OutlineFileRowBody: NativeLayoutView {
       (self.value, buildChildren) = (value, lazy)
     }
   }
-
   class OutlineTreeController<Value>: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
     let outline: PullRequestOutlineView
     var rootNodes: [OutlineNode<Value>] = []
     private var restoringExpansion = false
-
     init(
       outline: PullRequestOutlineView, columnID: String, indent: CGFloat, label: String,
       id: String? = nil
@@ -245,10 +235,9 @@ private final class OutlineFileRowBody: NativeLayoutView {
       self.outline = outline
       super.init()
       outline.configure(columnID: columnID, indent: indent, label: label, id: id, owner: self) {
-        [weak self] row in self?.activate(row: row)
+        [weak self] in self?.activate(row: $0)
       }
     }
-
     func view(for node: OutlineNode<Value>) -> NSView? { nil }
     func didToggle(_ node: OutlineNode<Value>, expanded: Bool) {}
     func activate(row: Int) {}
@@ -294,37 +283,33 @@ private final class OutlineFileRowBody: NativeLayoutView {
       didToggle(node, expanded: expanded)
     }
   }
-
   final class PullRequestOutlineCell: NSTableCellView {
+    private static func dynamic(_ color: ThemeColor) -> NSColor {
+      NSColor(name: nil) { appearance in
+        MainActor.assumeIsolated {
+          var ctx = NativeViewContext()
+          ctx.colorScheme =
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
+          return color.resolve(in: ctx)
+        }
+      }
+    }
     private static let rowStyle = OutlineFileRowBody.Style(
       fileFont: .systemFont(ofSize: NSFont.systemFontSize),
       folderFont: .systemFont(ofSize: NSFont.systemFontSize, weight: .medium),
       statFont: .monospacedDigit(size: NSFont.smallSystemFontSize),
-      added: NSColor(name: nil) {
-        $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-          ? StatusColors.diffAdded.dark : StatusColors.diffAdded.light
-      },
-      removed: NSColor(name: nil) {
-        $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-          ? StatusColors.diffRemoved.dark : StatusColors.diffRemoved.light
-      },
-      selection: .quaternaryLabelColor)
-    private let body = OutlineFileRowBody()
-    private let button = NSButton()
+      added: dynamic(.diffAdded), removed: dynamic(.diffRemoved), selection: .quaternaryLabelColor)
+    private let (body, button) = (OutlineFileRowBody(), NSButton())
     var press: (() -> Void)?
     override var isFlipped: Bool { true }
-
     init() {
       super.init(frame: .zero)
       body.collapseHiddenMark = true
       button.configurePlainPress(target: self, action: #selector(activate))
-      addSubview(body)
-      addSubview(button)
+      addSubviews([body, button])
     }
-
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
     func show(_ node: PullRequestFileTree, active: String?, viewed: Set<String>, expanded: Bool) {
       let info = body.apply(
         node, active: active, viewed: viewed, expanded: expanded,
@@ -334,7 +319,6 @@ private final class OutlineFileRowBody: NativeLayoutView {
       button.setToolTip(info.path)
       needsLayout = true
     }
-
     @objc private func activate() { press?() }
     override func layout() {
       super.layout()
@@ -342,7 +326,6 @@ private final class OutlineFileRowBody: NativeLayoutView {
       button.place(in: bounds)
     }
   }
-
   extension PullRequestCheckOutline: NativeControlConfiguration {
     typealias Coordinator = CheckOutlineController
     typealias Control = NSOutlineView
@@ -359,45 +342,35 @@ private final class OutlineFileRowBody: NativeLayoutView {
         width: proposal.width ?? nsView.frame.width, height: CGFloat(rows) * nsView.rowHeight)
     }
   }
-
   struct CheckOutlineItem {
     let key: PullRequestCheckRow
     let title: String
     var bucket: PullRequestCheckGroup.Bucket { key.bucket }
     var run: PullRequestCheckGroup.Run? { key.job }
   }
-
   final class CheckOutlineController: OutlineTreeController<CheckOutlineItem> {
     private var shown: PullRequestCheckOutline?
     private var colors: [PullRequestCheckGroup.Bucket: NSColor] = [:]
     private var expanded: Set<PullRequestCheckGroup.Bucket> = []
-
     init() {
       super.init(outline: CheckOutlineView(), columnID: "check", indent: 14, label: "Checks")
     }
-
     override func view(for node: OutlineNode<CheckOutlineItem>) -> NSView? {
       let cell = outline.makeCell("check") { CheckOutlineCell() }
       configure(cell, node)
       return cell
     }
-
     override func didToggle(_ node: OutlineNode<CheckOutlineItem>, expanded: Bool) {
       guard let shown else { return }
-      if expanded {
-        self.expanded.insert(node.value.bucket)
-      } else {
-        self.expanded.remove(node.value.bucket)
-      }
+      self.expanded.setMember(node.value.bucket, present: expanded)
       shown.expanded = self.expanded
       if let cell: CheckOutlineCell = outline.cell(for: node) { configure(cell, node) }
     }
-
-    func update(_ model: PullRequestCheckOutline, environment: NativeViewContext) {
+    func update(_ model: PullRequestCheckOutline, environment env: NativeViewContext) {
       let previous = shown
       let palette = Dictionary(
         uniqueKeysWithValues: model.groups.map {
-          ($0.bucket, PullRequestChecksSection.color($0.bucket).resolve(in: environment))
+          ($0.bucket, PullRequestChecksSection.color($0.bucket).resolve(in: env))
         })
       let (recolor, reload) = (palette != colors, previous?.groups != model.groups)
       (shown, colors) = (model, palette)
@@ -428,11 +401,10 @@ private final class OutlineFileRowBody: NativeLayoutView {
           restore(selected)
         }
         if recolor && !reload {
-          forEachVisibleCell { if let cell = $0 as? CheckOutlineCell { configure(cell, $1) } }
+          forEachVisibleCell { (cell: CheckOutlineCell, item) in configure(cell, item) }
         }
       }
     }
-
     private func restore(_ selected: OutlineNode<CheckOutlineItem>?) {
       guard let selected else { return }
       guard let model = shown,
@@ -446,7 +418,6 @@ private final class OutlineFileRowBody: NativeLayoutView {
       let row = outline.row(forItem: target)
       if row >= 0 { outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
     }
-
     override func activate(row: Int) {
       guard let item = node(at: row) else { return }
       if let run = item.value.run {
@@ -455,7 +426,6 @@ private final class OutlineFileRowBody: NativeLayoutView {
         outline.toggleExpanded(item)
       }
     }
-
     private func configure(_ cell: CheckOutlineCell, _ item: OutlineNode<CheckOutlineItem>) {
       let value = item.value
       let symbol = value.run == nil ? PullRequestChecksSection.symbol(value.bucket) : nil
@@ -468,7 +438,6 @@ private final class OutlineFileRowBody: NativeLayoutView {
       }
     }
   }
-
   final class CheckOutlineView: PullRequestOutlineView {
     private weak var pressed: NSObject?
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -496,31 +465,26 @@ private final class OutlineFileRowBody: NativeLayoutView {
       if index >= 0, item(atRow: index) as? NSObject === pressed { activate?(index) }
     }
   }
-
   final class CheckOutlineCell: NSTableCellView {
     private let icon = NativeIcon()
     private let label = NativeLabel(lines: 1)
     private let row = prRow(spacing: Theme.Spacing.extraSmall)
     var activate: (() -> Void)?
     override var isFlipped: Bool { true }
-
     override init(frame: NSRect) {
       super.init(frame: frame)
-      for view in [icon, label] as [NativeView] { view.configureAccessibility(isElement: false) }
+      for view: NativeView in [icon, label] { view.configureAccessibility(isElement: false) }
       row.append(icon, fixed: 14)
       row.append(label, share: 1)
       addSubview(row)
       setAccessibilityElement(true)
     }
-
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
     func show(_ text: String, symbol: String?, color: NSColor?, url: URL?) {
       let enabled = symbol != nil || url != nil
-      (label.value, label.textColor) = (
-        text, symbol == nil ? (enabled ? .primaryLabel : .disabledLabel) : color
-      )
+      label.value = text
+      label.textColor = symbol == nil ? (enabled ? .primaryLabel : .disabledLabel) : color
       icon.isHidden = symbol == nil
       icon.show(symbol: symbol, tintColor: color)
       setToolTip(url.map { "\(text)\n\($0.absoluteString)" } ?? text)
@@ -529,7 +493,6 @@ private final class OutlineFileRowBody: NativeLayoutView {
       setAccessibilityEnabled(enabled)
       needsLayout = true
     }
-
     override func layout() {
       super.layout()
       row.place(in: bounds)
@@ -540,7 +503,6 @@ private final class OutlineFileRowBody: NativeLayoutView {
       return true
     }
   }
-
   extension PullRequestFileOutline: NativeControlConfiguration {
     typealias Coordinator = PullRequestFileOutlineController
     typealias Control = NSScrollView
@@ -550,7 +512,6 @@ private final class OutlineFileRowBody: NativeLayoutView {
     func makeControl(context: Context) -> NSScrollView { context.coordinator.scrollView }
     func refresh(_ scrollView: NSScrollView, context: Context) { context.coordinator.update(self) }
   }
-
   final class PullRequestFileOutlineController: OutlineTreeController<PullRequestFileTree> {
     lazy var scrollView: NSScrollView = {
       let scroll = NSScrollView()
@@ -560,41 +521,31 @@ private final class OutlineFileRowBody: NativeLayoutView {
       scroll.documentView = outline
       return scroll
     }()
-    private var files: [PullRequestTreeFile] = []
-    private var collapsed: Set<String> = []
+    private var (files, collapsed): ([PullRequestTreeFile], Set<String>) = ([], [])
     private var displayed: PullRequestFileOutline?
-
     init() {
       super.init(
         outline: PullRequestOutlineView(), columnID: "path", indent: 10, label: "Changed files",
         id: "pr-file-outline")
     }
-
     private static func makeNode(_ tree: PullRequestFileTree) -> OutlineNode<PullRequestFileTree> {
       if case .folder(_, _, let items) = tree {
-        return OutlineNode(tree, children: items.map { makeNode($0) })
+        return OutlineNode(tree, children: items.map(makeNode))
       }
       return OutlineNode(tree)
     }
-
     override func view(for node: OutlineNode<PullRequestFileTree>) -> NSView? {
       let cell = outline.makeCell("changed-file") { PullRequestOutlineCell() }
       configure(cell, for: node)
       return cell
     }
-
     override func didToggle(_ node: OutlineNode<PullRequestFileTree>, expanded: Bool) {
       guard let displayed, case .folder(_, let path, _) = node.value else { return }
-      if expanded {
-        collapsed.remove(path)
-        withRestoringExpansion { restoreExpansion(node.children) }
-      } else {
-        collapsed.insert(path)
-      }
+      collapsed.setMember(path, present: !expanded)
+      if expanded { withRestoringExpansion { restoreExpansion(node.children) } }
       displayed.collapsed = collapsed
       if let cell: PullRequestOutlineCell = outline.cell(for: node) { configure(cell, for: node) }
     }
-
     func update(_ next: PullRequestFileOutline) {
       let previous = displayed
       displayed = next
@@ -604,7 +555,7 @@ private final class OutlineFileRowBody: NativeLayoutView {
         withRestoringExpansion {
           if filesChanged {
             files = next.files
-            rootNodes = PullRequestFileTree.build(files).map { Self.makeNode($0) }
+            rootNodes = PullRequestFileTree.build(files).map(Self.makeNode)
             outline.reloadData()
           }
           if collapsed.isEmpty {
@@ -631,7 +582,6 @@ private final class OutlineFileRowBody: NativeLayoutView {
         }
       }
     }
-
     private func restoreExpansion(_ items: [OutlineNode<PullRequestFileTree>]) {
       for item in items {
         guard case .folder(_, let path, _) = item.value else { continue }
@@ -643,7 +593,6 @@ private final class OutlineFileRowBody: NativeLayoutView {
         }
       }
     }
-
     private func configure(
       _ cell: PullRequestOutlineCell, for item: OutlineNode<PullRequestFileTree>
     ) {
@@ -656,7 +605,6 @@ private final class OutlineFileRowBody: NativeLayoutView {
         activate(row: outline.row(forItem: item))
       }
     }
-
     override func activate(row: Int) {
       guard let item = node(at: row) else { return }
       switch item.value {
@@ -676,20 +624,17 @@ private final class OutlineFileRowBody: NativeLayoutView {
       view.update(self, environment: context.environment)
     }
   }
-
   final class MobilePullRequestCheckListView: NativeLayoutView {
-    private let stack = NativeStack(spacing: Theme.Spacing.extraSmall)
-
+    private let stack = prCol(spacing: Theme.Spacing.extraSmall)
     override init(frame: CGRect) {
       super.init(frame: frame)
       addSubview(stack)
       configureAccessibility(label: "Checks")
     }
-
-    func update(_ next: PullRequestCheckOutline, environment: NativeViewContext) {
+    func update(_ next: PullRequestCheckOutline, environment env: NativeViewContext) {
       stack.reset()
       for group in next.groups {
-        let color = PullRequestChecksSection.color(group.bucket).resolve(in: environment)
+        let color = PullRequestChecksSection.color(group.bucket).resolve(in: env)
         let expanded = next.expanded.contains(group.bucket)
         let title = "\(group.count) \(group.bucket.rawValue)"
         let row = prRow(spacing: Theme.Spacing.extraSmall)
@@ -697,15 +642,15 @@ private final class OutlineFileRowBody: NativeLayoutView {
           NativeIcon(
             symbol: PullRequestChecksSection.symbol(group.bucket), pointSize: 13, tintColor: color),
           fixed: 18)
-        row.append(prLabel(title, style: .body, color: color, in: environment), share: 1)
+        row.append(env.prLabel(title, style: .body, color: color), share: 1)
         if !group.runs.isEmpty {
           row.append(
             NativeIcon(
               symbol: expanded ? "chevron.down" : "chevron.forward", pointSize: 12,
               tintColor: .secondaryLabel), fixed: 18)
-          let press = PressableContent(row, label: title, in: environment) {
+          let press = PressableContent(row, label: title, in: env) {
             var updated = next.expanded
-            if !updated.insert(group.bucket).inserted { updated.remove(group.bucket) }
+            updated.setMember(group.bucket, present: !expanded)
             next.expanded = updated
           }
           press.button.configureAccessibility(value: expanded ? "Expanded" : "Collapsed")
@@ -715,14 +660,14 @@ private final class OutlineFileRowBody: NativeLayoutView {
         }
         guard expanded else { continue }
         for run in group.runs {
-          let label = prLabel(
-            run.name, style: .body, color: run.url == nil ? .disabledLabel : .primaryLabel,
-            in: environment)
-          let padded = NativeStack(insets: .init(leading: 26), views: [label])
+          let padded = NativeStack(
+            insets: .init(leading: 26),
+            views: [
+              env.prLabel(
+                run.name, style: .body, color: run.url == nil ? .disabledLabel : .primaryLabel)
+            ])
           if let url = run.url {
-            let link = PressableContent(padded, label: run.name, in: environment) {
-              next.open?(url)
-            }
+            let link = PressableContent(padded, label: run.name, in: env) { next.open?(url) }
             link.button.configureAccessibility(help: url.absoluteString, role: .link)
             stack.append(link)
           } else {
@@ -732,12 +677,10 @@ private final class OutlineFileRowBody: NativeLayoutView {
       }
       invalidateMeasurement()
     }
-
     override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
       stack.preferredSize(in: limit)
     }
   }
-
   extension PullRequestFileOutline: NativeControlConfiguration {
     typealias Coordinator = Void
     typealias Control = MobilePullRequestFileOutlineView
@@ -748,14 +691,12 @@ private final class OutlineFileRowBody: NativeLayoutView {
       view.update(self, environment: context.environment)
     }
   }
-
   final class MobilePullRequestFileOutlineView: NativeLayoutView {
     let list = NativeListView<Int, String>(style: .plain, rowHeight: .automatic(estimated: 30))
     private var outline = PullRequestOutlineRows()
     private var rowsByID: [String: PullRequestOutlineRows.Row] = [:]
     private var source: PullRequestFileOutline?
     private var style = MobilePullRequestOutlineRowView.makeStyle(.init())
-
     override init(frame: CGRect) {
       super.init(frame: frame)
       addSubview(list)
@@ -770,12 +711,10 @@ private final class OutlineFileRowBody: NativeLayoutView {
       }
       list.onActivate = { [weak self] id, _ in _ = self?.activate(id: id) }
     }
-
-    func update(_ next: PullRequestFileOutline, environment: NativeViewContext) {
-      (source, style) = (next, MobilePullRequestOutlineRowView.makeStyle(environment))
+    func update(_ next: PullRequestFileOutline, environment env: NativeViewContext) {
+      (source, style) = (next, MobilePullRequestOutlineRowView.makeStyle(env))
       syncRows(apply: outline.update(files: next.files, collapsed: next.collapsed), reload: true)
     }
-
     private func syncRows(apply: Bool, reload: Bool) {
       rowsByID = Dictionary(
         outline.rows.map { ($0.node.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -785,7 +724,6 @@ private final class OutlineFileRowBody: NativeLayoutView {
         list.reconfigureVisible()
       }
     }
-
     private func activate(id: String) -> Bool {
       guard let source, let index = outline.rows.firstIndex(where: { $0.node.id == id }) else {
         return false
@@ -802,28 +740,24 @@ private final class OutlineFileRowBody: NativeLayoutView {
       return true
     }
   }
-
   private final class MobilePullRequestOutlineRowView: PullRequestPressableRow {
     private let body = OutlineFileRowBody()
     var press: (() -> Bool)?
-
     override init(frame: CGRect) {
       super.init(frame: frame)
       isAccessibilityElement = true
       addSubview(body)
     }
-
-    static func makeStyle(_ environment: NativeViewContext) -> OutlineFileRowBody.Style {
-      let fileFont = environment.font(.callout)
-      let statFont = NativeFont.monospacedDigit(size: environment.font(.caption1).pointSize)
+    static func makeStyle(_ env: NativeViewContext) -> OutlineFileRowBody.Style {
+      let fileFont = env.font(.callout)
+      let statFont = NativeFont.monospacedDigit(size: env.font(.caption1).pointSize)
       return OutlineFileRowBody.Style(
         fileFont: fileFont, folderFont: .systemFont(ofSize: fileFont.pointSize, weight: .medium),
-        statFont: statFont, added: ThemeColor.diffAdded.resolve(in: environment),
-        removed: ThemeColor.diffRemoved.resolve(in: environment),
-        selection: Theme.selection.resolve(in: environment),
+        statFont: statFont, added: ThemeColor.diffAdded.resolve(in: env),
+        removed: ThemeColor.diffRemoved.resolve(in: env),
+        selection: Theme.selection.resolve(in: env),
         glyphPointSize: fileFont.pointSize, markPointSize: statFont.pointSize)
     }
-
     func show(
       _ row: PullRequestOutlineRows.Row, source: PullRequestFileOutline, collapsed: Set<String>,
       style: OutlineFileRowBody.Style
@@ -843,7 +777,6 @@ private final class OutlineFileRowBody: NativeLayoutView {
       setAccessibilityActive(info.isFolder || source.jump != nil)
       requestLayout()
     }
-
     override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
       CGSize(width: limit.width ?? bounds.width, height: max(30, body.name.font.lineHeight + 8))
     }

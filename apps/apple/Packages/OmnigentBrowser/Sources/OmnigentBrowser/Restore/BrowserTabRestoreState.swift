@@ -10,7 +10,6 @@ nonisolated public struct BrowserNavigationEntry: Codable, Hashable, Sendable {
   /// Creates an entry.
   public init(url: URL, title: String) { (self.url, self.title) = (url, title) }
 }
-
 /// A tab's back/forward list, engine-neutral.
 nonisolated public struct BrowserNavigationHistory: Codable, Hashable, Sendable {
   /// Entries, oldest first.
@@ -45,12 +44,10 @@ nonisolated public struct BrowserNavigationHistory: Codable, Hashable, Sendable 
     }
     let start = max(
       0, min(current - Self.maximumSavedEntries / 2, kept.count - Self.maximumSavedEntries))
-    return Self(
-      entries: Array(kept[start..<(start + Self.maximumSavedEntries)]),
+    return Self(entries: Array(kept[start..<(start + Self.maximumSavedEntries)]),
       currentIndex: current - start)
   }
 }
-
 /// Rebuilds back/forward history when an engine cannot restore it natively.
 nonisolated public enum BrowserRestorePlaceholder {
   static let marker = "omnigent-restore"
@@ -87,8 +84,7 @@ nonisolated public enum BrowserRestorePlaceholder {
   }
   /// Script that rebuilds `history` on the start page. Returns true.
   public static func rebuildScript(for history: BrowserNavigationHistory) throws(BrowserError)
-    -> String
-  {
+    -> String {
     let json = try AgentBrowserScripts.jsonText(
       history.entries.map(fragment(for:)), of: "the history to restore")
     return """
@@ -122,7 +118,6 @@ nonisolated public enum BrowserRestorePlaceholder {
     })()
     """
 }
-
 /// Everything needed to bring a browser tab back after a relaunch, a crash or "reopen closed tab".
 nonisolated public struct BrowserTabRestoreState: Codable, Hashable, Sendable, Identifiable {
   /// The version this build writes.
@@ -153,14 +148,11 @@ nonisolated public struct BrowserTabRestoreState: Codable, Hashable, Sendable, I
   public init(
     id: UUID = UUID(), profileID: UUID, url: URL?, title: String = "", faviconPNG: Data? = nil,
     history: BrowserNavigationHistory = .empty, webKitInteractionState: Data? = nil,
-    isPinned: Bool = false, isMuted: Bool = false, engine: BrowserEngineKind? = nil
-  ) {
+    isPinned: Bool = false, isMuted: Bool = false, engine: BrowserEngineKind? = nil) {
     (version, self.id, self.profileID, self.url, self.title, self.faviconPNG) = (
-      Self.currentVersion, id, profileID, url, title, faviconPNG
-    )
+      Self.currentVersion, id, profileID, url, title, faviconPNG)
     (self.history, self.webKitInteractionState, self.isPinned, self.isMuted, self.engine) = (
-      history, webKitInteractionState, isPinned, isMuted, engine
-    )
+      history, webKitInteractionState, isPinned, isMuted, engine)
   }
   enum CodingKeys: String, CodingKey {
     case version
@@ -203,7 +195,6 @@ nonisolated public struct BrowserTabRestoreState: Codable, Hashable, Sendable, I
       entries: [BrowserNavigationEntry(url: url, title: title)], currentIndex: 0)
   }
 }
-
 /// A window's browser tabs, for apps (and the proof app) that persist browser tabs on their own.
 nonisolated public struct BrowserSessionSnapshot: Codable, Hashable, Sendable {
   /// The tabs, in strip order.
@@ -215,10 +206,8 @@ nonisolated public struct BrowserSessionSnapshot: Codable, Hashable, Sendable {
     (self.tabs, self.selectedTabID) = (tabs, selectedTabID)
   }
 }
-
 /// Recently closed browser tabs, newest last, for "Reopen Closed Tab".
-@Observable
-public final class BrowserRecentlyClosedStore {
+@Observable public final class BrowserRecentlyClosedStore {
   /// Tabs kept.
   public static let capacity = 25
   /// Closed tabs, oldest first.

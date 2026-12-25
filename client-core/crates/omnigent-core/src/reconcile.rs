@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::macros::{pub_enums, pub_structs};
 use omnigent_protocol::events::SessionTodosEvent;
 use omnigent_protocol::sessions::{DEFAULT_FAILURE_MESSAGE, McpStartupStatus};
 use omnigent_protocol::{
@@ -157,6 +158,7 @@ impl SettingsPatch {
             settings.side_chat_allowed = prior.side_chat_allowed;
             settings.sandbox_profile.clone_from(&prior.sandbox_profile);
         }
+        self.apply_host(&mut settings);
         self.agent_id.apply_to(&mut settings.agent_id);
         self.harness.apply_to(&mut settings.harness);
         if self.labels.is_reported() {
@@ -193,39 +195,12 @@ impl SettingsPatch {
         if self.model_options.is_reported() {
             settings.model_options = self.model_options.into_value().unwrap_or_default();
         }
-        Self::apply_host(
-            &self.host_id,
-            self.host_online,
-            self.runner_online,
-            &self.runner_id,
-            self.host_resumable,
-            self.parent_id,
-            self.routing_mode,
-            &self.side_chat_allowed,
-            &self.sandbox_profile,
-            &mut settings,
-        );
         settings
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "disjoint fields from partially moved SettingsPatch"
-    )]
-    fn apply_host(
-        host_id: &Field<String>,
-        host_online: Field<bool>,
-        runner_online: Field<bool>,
-        runner_id: &Field<String>,
-        host_resumable: Field<bool>,
-        parent_id: Field<String>,
-        routing_mode: Field<String>,
-        side_chat_allowed: &Field<bool>,
-        sandbox_profile: &Field<Value>,
-        settings: &mut SessionSettings,
-    ) {
-        if host_id.is_reported() {
-            let host = host_id.value().cloned();
+    fn apply_host(&self, settings: &mut SessionSettings) {
+        if self.host_id.is_reported() {
+            let host = self.host_id.value().cloned();
             if settings.host_id != host {
                 settings.host_online = None;
                 settings.runner_online = None;
@@ -234,20 +209,29 @@ impl SettingsPatch {
             }
             settings.host_id = host;
         }
-        host_online.apply_to(&mut settings.host_online);
-        runner_online.apply_to(&mut settings.runner_online);
-        if runner_id.is_reported() {
-            settings.runner_bound = Some(runner_id.value().is_some_and(|id| !id.is_empty()));
+        self.host_online.clone().apply_to(&mut settings.host_online);
+        self.runner_online
+            .clone()
+            .apply_to(&mut settings.runner_online);
+        if self.runner_id.is_reported() {
+            settings.runner_bound = Some(self.runner_id.value().is_some_and(|id| !id.is_empty()));
         }
-        host_resumable.apply_to(&mut settings.host_resumable);
-        parent_id.apply_to(&mut settings.parent_id);
-        routing_mode.apply_to(&mut settings.routing_mode);
+        self.host_resumable
+            .clone()
+            .apply_to(&mut settings.host_resumable);
+        self.parent_id.clone().apply_to(&mut settings.parent_id);
+        self.routing_mode
+            .clone()
+            .apply_to(&mut settings.routing_mode);
         // `null` means the response did not compute it, so the last answer stands.
-        if let Some(allowed) = side_chat_allowed.value() {
+        if let Some(allowed) = self.side_chat_allowed.value() {
             settings.side_chat_allowed = Some(*allowed);
         }
-        if sandbox_profile.is_reported() {
-            settings.sandbox_profile = sandbox_profile.value().and_then(SandboxProfileName::of);
+        if self.sandbox_profile.is_reported() {
+            settings.sandbox_profile = self
+                .sandbox_profile
+                .value()
+                .and_then(SandboxProfileName::of);
         }
     }
 }
@@ -343,8 +327,25 @@ impl HeaderPatch<'_> {
     }
 }
 
+macro_rules! common_header_patch {
+    ($src:expr, $pending:expr, $shared:expr, $failure:expr, { $($extra:tt)* }) => {
+        HeaderPatch {
+            goal_observation: $src.native_goal.as_ref(), id: &$src.id, status: &$src.status,
+            pending: $pending, title: &$src.title, permission_level: &$src.permission_level,
+            shared_files: $shared, archived: &$src.archived, failure_message: $failure,
+            settings: SettingsPatch {
+                agent_id: $src.agent_id.clone(), harness: $src.harness.clone(), labels: $src.labels.clone(),
+                reported_reasoning_effort: $src.reported_reasoning_effort.clone(),
+                reasoning_effort: $src.reasoning_effort.clone(), host_id: $src.host_id.clone(),
+                host_online: $src.host_online.clone(), runner_online: $src.runner_online.clone(),
+                runner_id: $src.runner_id.clone(), parent_id: $src.parent_session_id.clone(),
+                $($extra)*
+            },
+        }
+    };
+}
+
 /// The header of a full session read, merged onto what is known.
-///
 /// # Errors
 /// The session status is one this client does not know.
 pub fn header_from_snapshot(
@@ -352,48 +353,23 @@ pub fn header_from_snapshot(
     previous: Option<&SessionHeader>,
 ) -> Result<SessionHeader, ProjectionError> {
     let previous = previous.filter(|header| header.id == session.id);
-    HeaderPatch {
-        goal_observation: session.native_goal.as_ref(),
-        id: &session.id,
-        status: &session.status,
-        pending: !session.pending_elicitations.is_empty(),
-        title: &session.title,
-        permission_level: &session.permission_level,
-        shared_files: Some(
-            session
-                .share_workspace_files
-                .value()
-                .copied()
-                .unwrap_or(false),
-        ),
-        archived: &session.archived,
-        failure_message: session.failure_message().map(str::to_owned),
-        settings: SettingsPatch {
-            agent_id: session.agent_id.clone(),
-            harness: session.harness.clone(),
-            labels: session.labels.clone(),
-            model_override: session.model_override.clone(),
-            base_model: session.llm_model.clone(),
-            reported_model: session.reported_model.clone(),
-            reported_reasoning_effort: session.reported_reasoning_effort.clone(),
-            reasoning_effort: session.reasoning_effort.clone(),
-            model_options: session.model_options.clone(),
-            host_id: session.host_id.clone(),
-            host_online: session.host_online.clone(),
-            runner_online: session.runner_online.clone(),
-            runner_id: session.runner_id.clone(),
-            host_resumable: session.host_resumable.clone(),
-            parent_id: session.parent_session_id.clone(),
-            routing_mode: session.cost_control_mode_override.clone(),
-            side_chat_allowed: session.side_chat_allowed.clone(),
-            sandbox_profile: session.sandbox_profile.clone(),
-        },
-    }
+    let shared = Some(
+        session
+            .share_workspace_files
+            .value()
+            .copied()
+            .unwrap_or(false),
+    );
+    common_header_patch!(session, !session.pending_elicitations.is_empty(), shared, session.failure_message().map(str::to_owned), {
+        model_override: session.model_override.clone(), base_model: session.llm_model.clone(),
+        reported_model: session.reported_model.clone(), model_options: session.model_options.clone(),
+        host_resumable: session.host_resumable.clone(), routing_mode: session.cost_control_mode_override.clone(),
+        side_chat_allowed: session.side_chat_allowed.clone(), sandbox_profile: session.sandbox_profile.clone(),
+    })
     .merge(previous)
 }
 
 /// The header of a session list row (REST page or WebSocket frame), merged onto what is known.
-///
 /// # Errors
 /// The session status is one this client does not know.
 pub fn header_from_list_item(
@@ -406,33 +382,13 @@ pub fn header_from_list_item(
             .and_then(|p| p.failure_message.clone())
             .unwrap_or_else(|| DEFAULT_FAILURE_MESSAGE.to_owned())
     });
-    HeaderPatch {
-        goal_observation: row.native_goal.as_ref(),
-        id: &row.id,
-        status: &row.status,
-        pending: row
-            .pending_elicitations_count
-            .value()
-            .is_some_and(|count| *count > 0),
-        title: &row.title,
-        permission_level: &row.permission_level,
-        shared_files: None,
-        archived: &row.archived,
-        failure_message,
-        settings: SettingsPatch {
-            agent_id: row.agent_id.clone(),
-            harness: row.harness.clone(),
-            labels: row.labels.clone(),
-            reported_reasoning_effort: row.reported_reasoning_effort.clone(),
-            reasoning_effort: row.reasoning_effort.clone(),
-            host_id: row.host_id.clone(),
-            host_online: row.host_online.clone(),
-            runner_online: row.runner_online.clone(),
-            runner_id: row.runner_id.clone(),
-            parent_id: row.parent_session_id.clone(),
-            ..SettingsPatch::default()
-        },
-    }
+    let pending = row
+        .pending_elicitations_count
+        .value()
+        .is_some_and(|c| *c > 0);
+    common_header_patch!(row, pending, None, failure_message, {
+        ..SettingsPatch::default()
+    })
     .merge(previous)
 }
 
@@ -489,7 +445,6 @@ pub fn event_state_from_snapshot(session: &SessionSnapshot) -> SessionEventState
 }
 
 /// Rows for history items in chronological order, de-duplicated by item id.
-///
 /// # Errors
 /// An item cannot be shown (see [`project_item`]).
 pub fn history_rows(items: &[ConversationItem]) -> Result<Vec<Row>, ProjectionError> {
@@ -540,7 +495,6 @@ fn project_history_rows<'a>(
 }
 
 /// The authoritative conversation for a session read plus its history (chronological).
-///
 /// # Errors
 /// An item cannot be shown (see [`project_item`]).
 pub fn history_snapshot(
@@ -699,83 +653,45 @@ impl MetadataLedger {
     }
 }
 
-/// A history read the host must perform: `GET /v1/sessions/{id}?include_items=false` plus the newest `/items` pages, then [`ConversationSync::finish_hydration`] with this request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HydrationRequest {
-    /// The session.
-    pub session_id: String,
-    generation: u64,
-    ticket: u64,
-    epoch: u64,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HydrationRequest => "A history read the host must perform: `GET /v1/sessions/{id}?include_items=false` plus the newest `/items` pages, then [`ConversationSync::finish_hydration`] with this request." {
+        pub session_id: String => "The session.",
+        generation: u64,
+        ticket: u64,
+        epoch: u64,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConfigurationRead => "A configuration read in flight (see [`ConversationSync::begin_configuration_read`])." {
+        pub session_id: String => "The session.",
+        generation: u64,
+        epoch: u64,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ListRead => "A session list read in flight (see [`ConversationSync::begin_list_read`])." {
+        epochs: BTreeMap<String, u64>,
+    }
 }
 
-/// A configuration read in flight (see [`ConversationSync::begin_configuration_read`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigurationRead {
-    /// The session.
-    pub session_id: String,
-    generation: u64,
-    epoch: u64,
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum SyncError => "Why the conversation sync could not apply an input." {
+        #[error(transparent)] Reducer(#[from] ReducerError) => "An event could not be decoded or applied.",
+        #[error(transparent)] Projection(#[from] ProjectionError) => "A history read could not be shown.",
+        #[error("more than {limit} events arrived while history was loading")] BufferOverflow { limit: usize => "The buffer limit." } => "More events arrived during one history read than can be buffered; reconnect.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ConfigurationReadError => "Why a configuration read was not accepted." {
+        #[error("settings changed elsewhere while they were being read")] ChangedElsewhere => "The configuration changed while the read was in flight; review the current settings.",
+        #[error("the conversation stream changed while settings were being read")] StreamChanged => "The stream was stopped or restarted while the read was in flight.",
+        #[error("asked for session `{expected}` but the server answered for `{received}`")] WrongSession { expected: String => "The requested session.", received: String => "The answered session." } => "The server answered for a different session.",
+        #[error(transparent)] Projection(#[from] ProjectionError) => "The read could not be shown.",
+    }
 }
 
-/// A session list read in flight (see [`ConversationSync::begin_list_read`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ListRead {
-    epochs: BTreeMap<String, u64>,
-}
-
-/// Why the conversation sync could not apply an input.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum SyncError {
-    /// An event could not be decoded or applied.
-    #[error(transparent)]
-    Reducer(#[from] ReducerError),
-    /// A history read could not be shown.
-    #[error(transparent)]
-    Projection(#[from] ProjectionError),
-    /// More events arrived during one history read than can be buffered; reconnect.
-    #[error("more than {limit} events arrived while history was loading")]
-    BufferOverflow {
-        /// The buffer limit.
-        limit: usize,
-    },
-}
-
-/// Why a configuration read was not accepted.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ConfigurationReadError {
-    /// The configuration changed while the read was in flight; review the current settings.
-    #[error("settings changed elsewhere while they were being read")]
-    ChangedElsewhere,
-    /// The stream was stopped or restarted while the read was in flight.
-    #[error("the conversation stream changed while settings were being read")]
-    StreamChanged,
-    /// The server answered for a different session.
-    #[error("asked for session `{expected}` but the server answered for `{received}`")]
-    WrongSession {
-        /// The requested session.
-        expected: String,
-        /// The answered session.
-        received: String,
-    },
-    /// The read could not be shown.
-    #[error(transparent)]
-    Projection(#[from] ProjectionError),
-}
-
-/// What a sync input changed and asks for.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SyncUpdate {
-    /// UI changes to the watched conversation.
-    pub changes: ChangeSet,
-    /// Host effects of the applied event.
-    pub effects: Effects,
-    /// A history read to start.
-    pub hydrate: Option<HydrationRequest>,
-    /// Headers learned from a list read or frame, in row order.
-    pub headers: Vec<SessionHeader>,
-    /// The conversation's revision after this update.
-    pub revision: u64,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct SyncUpdate => "What a sync input changed and asks for." {
+        pub changes: ChangeSet => "UI changes to the watched conversation.",
+        pub effects: Effects => "Host effects of the applied event.",
+        pub hydrate: Option<HydrationRequest> => "A history read to start.",
+        pub headers: Vec<SessionHeader> => "Headers learned from a list read or frame, in row order.",
+        pub revision: u64 => "The conversation's revision after this update.",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1096,7 +1012,6 @@ impl ConversationSync {
     }
 
     /// Applies one stream event payload (the SSE `data:` JSON).
-    ///
     /// # Errors
     /// The event does not decode or apply ([`SyncError::Reducer`]), or too many events arrived during one history read ([`SyncError::BufferOverflow`]).
     pub fn handle_event(&mut self, value: Value) -> Result<SyncUpdate, SyncError> {
@@ -1157,7 +1072,6 @@ impl ConversationSync {
     }
 
     /// [`Self::finish_hydration_page`] for a read that holds the whole history.
-    ///
     /// # Errors
     /// As [`Self::finish_hydration_page`].
     pub fn finish_hydration(
@@ -1170,7 +1084,6 @@ impl ConversationSync {
     }
 
     /// The history read for `request` finished with `session`, its newest `items` (chronological) and the cursor for older items.
-    ///
     /// # Errors
     /// The read cannot be shown or a buffered event no longer applies.
     pub fn finish_hydration_page(
@@ -1299,7 +1212,6 @@ impl ConversationSync {
     }
 
     /// Accepts a configuration read unless anything that could change the configuration was observed while it was in flight.
-    ///
     /// # Errors
     /// [`ConfigurationReadError::ChangedElsewhere`] when the configuration may have changed during the read; nothing is cached.
     pub fn finish_configuration_read(
@@ -1351,7 +1263,6 @@ impl ConversationSync {
     }
 
     /// The headers of a finished list read.
-    ///
     /// # Errors
     /// A row has a status this client does not know.
     pub fn finish_list_read(
@@ -1363,7 +1274,6 @@ impl ConversationSync {
     }
 
     /// A `snapshot` or `changed` frame from `WS /v1/sessions/updates`.
-    ///
     /// # Errors
     /// A row has a status this client does not know.
     pub fn handle_list_rows(

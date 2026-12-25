@@ -11,7 +11,6 @@ nonisolated public enum BrowserOmniboxInput: Hashable, Sendable {
     }
   }
 }
-
 /// One row under the omnibox.
 nonisolated public struct BrowserOmniboxSuggestion: Hashable, Identifiable, Sendable {
   /// Where a suggestion comes from.
@@ -33,7 +32,6 @@ nonisolated public struct BrowserOmniboxSuggestion: Hashable, Identifiable, Send
   /// The page to open.
   public let url: URL
 }
-
 /// A tab the omnibox can offer to switch to.
 nonisolated public struct BrowserOmniboxOpenTab: Hashable, Sendable {
   /// The tab's ID.
@@ -49,22 +47,18 @@ nonisolated public struct BrowserOmniboxOpenTab: Hashable, Sendable {
     (self.id, self.profileID, self.title, self.url) = (id, profileID, title, url)
   }
 }
-
 /// Search-or-URL detection and suggestions, Chrome-style.
 nonisolated public enum BrowserOmnibox {
   static let navigableSchemes: Set<String> = [
-    "http", "https", "file", "about", "data", "view-source", "ftp", "mailto", "blob",
-  ]
+    "http", "https", "file", "about", "data", "view-source", "ftp", "mailto", "blob"]
   static let localTLDs: Set<String> = ["localhost", "local", "test", "internal", "lan", "home"]
   /// Interprets omnibox text as a URL when it looks like one, otherwise as a search.
   public static func interpret(_ text: String, searchEngine: BrowserSearchEngine)
-    -> BrowserOmniboxInput?
-  {
+    -> BrowserOmniboxInput? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
     if let url = likelyURL(trimmed) { return .url(url) }
-    let query =
-      trimmed.hasPrefix("?")
+    let query = trimmed.hasPrefix("?")
       ? String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces) : trimmed
     guard !query.isEmpty, let url = searchEngine.url(for: query) else { return nil }
     return .search(query: query, url: url)
@@ -78,8 +72,7 @@ nonisolated public enum BrowserOmnibox {
         let candidate =
           trimmed.contains("://") ? trimmed.replacingOccurrences(of: " ", with: "%20") : trimmed
         guard !candidate.contains(where: \.isNewline), let url = URL(string: candidate),
-          !["http", "https", "ftp"].contains(scheme) || url.host() != nil
-        else { return nil }
+          !["http", "https", "ftp"].contains(scheme) || url.host() != nil else { return nil }
         return url
       }
       if scheme == "javascript" { return nil }
@@ -90,22 +83,18 @@ nonisolated public enum BrowserOmnibox {
   }
   static func hostURL(_ text: String) -> URL? {
     guard let probe = URL(string: "http://\(text)"),
-      let host = probe.host(percentEncoded: false)?.lowercased(), !host.isEmpty
-    else { return nil }
+      let host = probe.host(percentEncoded: false)?.lowercased(), !host.isEmpty else { return nil }
     let scheme: String
     if host == "localhost" || host.hasSuffix(".localhost") || isIPv4(host) || host.contains(":") {
       scheme = "http"
     } else if host.contains(".") {
       let labels = host.split(separator: ".", omittingEmptySubsequences: false)
       guard labels.allSatisfy(isHostLabel), let tld = labels.last.map(String.init),
-        tld.count >= 2, tld.allSatisfy(\.isLetter) || tld.hasPrefix("xn--")
-      else { return nil }
+        tld.count >= 2, tld.allSatisfy(\.isLetter) || tld.hasPrefix("xn--") else { return nil }
       scheme = localTLDs.contains(tld) ? "http" : "https"
     } else if probe.port != nil, isHostLabel(Substring(host)) {
       scheme = "http"
-    } else {
-      return nil
-    }
+    } else { return nil }
     return URL(string: "\(scheme)://\(text)")
   }
   /// Returns deduplicated omnibox suggestions for `text` across tabs, bookmarks, and history.
@@ -125,32 +114,27 @@ nonisolated public enum BrowserOmnibox {
       add(
         BrowserOmniboxSuggestion(kind: .navigate, title: trimmed, subtitle: "Go to site", url: url))
     case .search(let query, let url):
-      add(
-        BrowserOmniboxSuggestion(
+      add(BrowserOmniboxSuggestion(
           kind: .search, title: query, subtitle: "\(searchEngine.name) Search", url: url))
     }
     let words = trimmed.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-    for tab in openTabs
-    where words.allSatisfy({
+    for tab in openTabs where words.allSatisfy({
       tab.title.lowercased().contains($0) || tab.url.absoluteString.lowercased().contains($0)
     }) {
-      add(
-        BrowserOmniboxSuggestion(
+      add(BrowserOmniboxSuggestion(
           kind: .openTab(tab.id), title: tab.title.isEmpty ? tab.url.absoluteString : tab.title,
           subtitle: "Switch to tab", url: tab.url))
       if results.count >= 3 { break }
     }
     for bookmark in bookmarks?.search(trimmed, limit: 3) ?? [] {
       guard let url = bookmark.url else { continue }
-      add(
-        BrowserOmniboxSuggestion(
+      add(BrowserOmniboxSuggestion(
           kind: .bookmark, title: bookmark.title, subtitle: BrowserHistoryStore.displayAddress(url),
           url: url))
     }
     for entry in history?.search(trimmed, limit: limit) ?? [] {
       let address = BrowserHistoryStore.displayAddress(entry.url)
-      add(
-        BrowserOmniboxSuggestion(
+      add(BrowserOmniboxSuggestion(
           kind: .history, title: entry.title.isEmpty ? address : entry.title, subtitle: address,
           url: entry.url))
     }
@@ -160,16 +144,14 @@ nonisolated public enum BrowserOmnibox {
     guard let colon = text.firstIndex(of: ":") else { return nil }
     let scheme = text[..<colon]
     guard let first = scheme.first, first.isLetter,
-      scheme.allSatisfy({ $0.isLetter || $0.isNumber || "+-.".contains($0) })
-    else { return nil }
+      scheme.allSatisfy({ $0.isLetter || $0.isNumber || "+-.".contains($0) }) else { return nil }
     let rest = text[text.index(after: colon)...]
     if !rest.hasPrefix("//"), rest.first?.isNumber == true { return nil }
     return scheme.lowercased()
   }
   private static func isIPv4(_ host: String) -> Bool {
     let parts = host.split(separator: ".", omittingEmptySubsequences: false)
-    return parts.count == 4
-      && parts.allSatisfy {
+    return parts.count == 4 && parts.allSatisfy {
         !$0.isEmpty && $0.count <= 3 && $0.allSatisfy(\.isNumber) && (Int($0) ?? 256) <= 255
       }
   }
@@ -178,7 +160,6 @@ nonisolated public enum BrowserOmnibox {
       && label.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
   }
 }
-
 /// Compact non-editing address pill display showing domain and HTTPS security state.
 nonisolated public struct BrowserAddressDisplay: Hashable, Sendable {
   /// The domain without `www.`, or the whole address when it has no host; empty for no page.

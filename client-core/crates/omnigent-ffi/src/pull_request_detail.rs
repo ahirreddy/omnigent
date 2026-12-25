@@ -45,11 +45,9 @@ pub use omnigent_core::pull_requests::{
 };
 
 use crate::client::ClientCore;
-use crate::errors::CoreError;
 use crate::macros::{export_fns, ffi_enums, ffi_records, session_methods, struct_from};
 
 ffi_records! {
-    /// Live detail of the selected pull request.
     pub struct PullRequestDetail {
         number: u64, title: String, url: String, status: PullRequestStatus,
         condition: PullRequestCondition, author: Option<String>, base_ref: Option<String>,
@@ -59,10 +57,8 @@ ffi_records! {
         timeline_events: Vec<PullRequestTimelineEvent>, timeline_partial: bool,
         reviewers: Option<Vec<PullRequestReviewer>>, labels: Option<Vec<PullRequestLabel>>,
         merge_state_status: Option<String>, reports_merge_state: bool,
-        auto_merge_method: Option<String>,
-        #[uniffi(default)] head_repository_url: Option<String>,
+        auto_merge_method: Option<String>, ?head_repository_url: Option<String>,
     }
-    /// Session linked pull requests and the selected pull request's detail.
     [Clone, PartialEq]
     pub struct PullRequestInfo {
         availability: PullRequestAvailability, provider_name: Option<String>,
@@ -70,29 +66,19 @@ ffi_records! {
         base_ref: Option<String>, selected_url: Option<String>, tracking_available: bool,
         linked: Vec<SessionPullRequest>, warnings: Vec<String>,
         capabilities: PullRequestCapabilities, pull_request: Option<PullRequestDetail>,
-        polling: PullRequestPolling,
-        #[uniffi(default)] provider: Option<String>,
-        #[uniffi(default)] accounts: Vec<PullRequestAccount>,
-        #[uniffi(default)] selected_account: Option<String>,
-        #[uniffi(default)] base_remotes: Vec<PullRequestBaseRemote>,
-        #[uniffi(default)] request_name: Option<String>,
-        #[uniffi(default)] workspace_host: Option<String>,
+        polling: PullRequestPolling, ?provider: Option<String>,
+        ?accounts: Vec<PullRequestAccount>, ?selected_account: Option<String>,
+        ?base_remotes: Vec<PullRequestBaseRemote>, ?request_name: Option<String>,
+        ?workspace_host: Option<String>,
     }
-    /// Repository labels and whether more exist.
     pub struct RepositoryLabels { labels: Vec<PullRequestLabel>, has_more: bool }
-    /// Uploaded pull request description attachment.
-    pub struct PullRequestAttachment {
-        url: String, name: String, content_type: String, markdown: String,
-    }
-    /// Candidate reviewers and whether more exist.
+    pub struct PullRequestAttachment { url: String, name: String, content_type: String, markdown: String }
     pub struct ReviewCandidates { candidates: Vec<ReviewCandidate>, has_more: bool }
-    /// Discovered branch pull request candidates and whether more exist.
     [Clone, PartialEq, Eq]
     pub struct BranchPullRequests { candidates: Vec<DiscoveredPullRequest>, has_more: bool }
 }
 
 ffi_enums! {
-    /// Confirmed change on published pull request activity.
     pub enum PublishedPullRequestChange {
         AutoMerge { method: MergeMethod, head: String },
         Resolution { thread: String, resolved: bool },
@@ -110,11 +96,8 @@ struct_from!(core::PullRequestDetail => PullRequestDetail {
         timeline_events, timeline_partial, reviewers, labels, merge_state_status,
         reports_merge_state, head_repository_url,
     ],
-    set(detail): {
-        auto_merge_method: detail.auto_merge.map(|auto| auto.merge_method.unwrap_or_default()),
-    },
+    set(d): { auto_merge_method: d.auto_merge.map(|a| a.merge_method.unwrap_or_default()) },
 });
-
 struct_from!(core::PullRequestInfo => PullRequestInfo {
     same: [
         availability, provider_name, number_prefix, branch, repository, workspace_host,
@@ -123,33 +106,21 @@ struct_from!(core::PullRequestInfo => PullRequestInfo {
     ],
     opt_into: [pull_request],
 });
-
-macro_rules! capped_from {
-    ($( $Item:ty => $Dst:ident . $field:ident ),+ $(,)?) => {
-        $(
-            impl From<edits::Capped<$Item>> for $Dst {
-                fn from(capped: edits::Capped<$Item>) -> Self {
-                    Self { $field: capped.items, has_more: capped.has_more }
-                }
-            }
-        )+
-    };
-}
-
-capped_from! {
-    PullRequestLabel => RepositoryLabels.labels,
-    ReviewCandidate => ReviewCandidates.candidates,
-    DiscoveredPullRequest => BranchPullRequests.candidates,
-}
+struct_from!(edits::Capped<PullRequestLabel> => RepositoryLabels {
+    same: [has_more], set(c): { labels: c.items },
+});
+struct_from!(edits::Capped<ReviewCandidate> => ReviewCandidates {
+    same: [has_more], set(c): { candidates: c.items },
+});
+struct_from!(edits::Capped<DiscoveredPullRequest> => BranchPullRequests {
+    same: [has_more], set(c): { candidates: c.items },
+});
 
 export_fns! {
-    /// Returns polling intervals before any info has been loaded.
     #[allow(clippy::missing_const_for_fn, reason = "UniFFI exports plain functions")]
     fn pull_request_polling_without_info() -> PullRequestPolling => PullRequestPolling::WITHOUT_INFO;
-    /// Returns the composer polling cadence over linked PR statuses.
     fn pull_request_linked_poll_ms(statuses: Vec<PullRequestStatus>) -> Option<u64>
         => polling::linked_poll_ms(statuses);
-    /// Returns the maximum commits listed for one pull request.
     #[allow(clippy::missing_const_for_fn, reason = "UniFFI exports plain functions")]
     fn pull_request_commits_limit() -> u64 => pr_changes::PULL_REQUEST_COMMITS_LIMIT;
 }
@@ -165,55 +136,33 @@ fn revision<'a>(
 }
 
 session_methods! {
-    /// Reads right-panel feature flags from `/v1/info`.
     fwd panel_features() -> PanelFeatures;
-    /// Lists host workspace methods available for creating pull requests.
     fwd pull_request_host_methods(session_id: String = r) -> Vec<String>;
-    /// Lists pull requests linked to `session_id`.
     fwd session_pull_requests(session_id: String = r) -> SessionPullRequests;
-    /// Unlinks `url` from `session_id` on the server.
     fwd unlink_session_pull_request(session_id: String = r, url: String = r) -> ();
-    /// Reads linked pull requests and live detail of `pr_url`.
     fwd pull_request_info(session_id: String = r, pr_url: Option<String> = d) -> PullRequestInfo => into;
-    /// Links `url` to `session_id`.
     fwd link_pull_request(session_id: String = r, url: String = r) -> PullRequestInfo => into;
-    /// Unlinks `url` from `session_id`.
     fwd unlink_pull_request(session_id: String = r, url: String = r) -> PullRequestInfo => into;
-    /// Lists repository labels for `pr_url`.
     fwd pull_request_repository_labels(session_id: String = r, pr_url: String = r) -> RepositoryLabels => into;
-    /// Adds and removes labels on `pr_url`.
     fwd update_pull_request_labels(session_id: String = r, pr_url: String = r, add: Vec<String> = r, remove: Vec<String> = r) -> Vec<PullRequestLabel>;
-    /// Lists candidate reviewers for `pr_url`.
     fwd pull_request_review_candidates(session_id: String = r, pr_url: String = r) -> ReviewCandidates => into;
-    /// Updates reviewers on `pr_url`.
     fwd update_pull_request_reviewers(session_id: String = r, pr_url: String = r, add: Vec<ReviewerTarget> = r, remove: Vec<ReviewerTarget> = r) -> Vec<PullRequestReviewer>;
-    /// Reads allowed merge methods for `pr_url`.
     fwd pull_request_merge_options(session_id: String = r, pr_url: String = r) -> MergeOptions;
-    /// Merges `pr_url` if its head still matches `expected_head`.
     fwd merge_pull_request(session_id: String = r, pr_url: String = r, method: MergeMethod, expected_head: String = r) -> ();
-    /// Merges `pr_url` as `account`.
     async fn merge_pull_request_as(session_id: String, pr_url: String, method: MergeMethod, expected_head: String, account: String) -> ()
         => |s| s.merge_pull_request_as(&session_id, &pr_url, method, &expected_head, Some(&account));
-    /// Saves the provider account used for `session_id`'s PRs.
     fwd set_pull_request_account(session_id: String = r, pr_url: Option<String> = d, account: String = r) -> PullRequestInfo => into;
-    /// Saves the workspace base remote for PR operations.
     fwd set_pull_request_base_remote(session_id: String = r, remote: String = r, repository: String = r) -> PullRequestInfo => into;
-    /// Disables auto-merge on `pr_url`.
     fwd disable_pull_request_auto_merge(session_id: String = r, pr_url: String = r) -> ();
-    /// Updates title and/or body of `pr_url`.
     fwd update_pull_request_details(session_id: String = r, pr_url: String = r, title: Option<String> = d, body: Option<String> = d) -> PullRequestText;
-    /// Posts a conversation comment on `pr_url`.
     fwd post_pull_request_comment(session_id: String = r, pr_url: String = r, body: String = r) -> PullRequestComment;
 }
 
 session_methods! {
-    /// Reads changed files for `pr_url`.
     async fn pull_request_changes(session_id: String, pr_url: Option<String>, base_sha: Option<String>, head_sha: Option<String>) -> PullRequestChanges
         => |s| s.pull_request_changes(&session_id, pr_url.as_deref(), revision(base_sha.as_deref(), head_sha.as_deref()));
-    /// Reads the unified diff patch for `pr_url`.
     async fn pull_request_patch(session_id: String, pr_url: Option<String>, base_sha: Option<String>, head_sha: Option<String>) -> PullRequestPatch
         => |s| s.pull_request_patch(&session_id, pr_url.as_deref(), revision(base_sha.as_deref(), head_sha.as_deref()));
-    /// Reads before and after contents of one changed file in `pr_url`.
     #[allow(clippy::too_many_arguments, reason = "the route's query parameters, each optional")]
     async fn pull_request_file_contents(
         session_id: String, path: String, base: Option<String>, pr_url: Option<String>,
@@ -222,68 +171,47 @@ session_methods! {
         &session_id, &path, base.as_deref(), pr_url.as_deref(),
         previous_path.as_deref(), revision(base_sha.as_deref(), head_sha.as_deref()),
     );
-    /// Lists commits on `pr_url` at `head_sha`.
     fwd pull_request_commits(session_id: String = r, pr_url: String = r, head_sha: String = r) -> Option<PullRequestCommits>;
-    /// Reads one commit's patch on `pr_url`.
     fwd pull_request_commit_diff(session_id: String = r, pr_url: String = r, commit_sha: String = r) -> Option<PullRequestPatch>;
-    /// Reads changes between `from_sha` and `head_sha` on `pr_url`.
     fwd pull_request_compare_diff(session_id: String = r, pr_url: String = r, from_sha: String = r, head_sha: String = r) -> PullRequestPatch;
-    /// Lists a page of review threads on `pr_url`.
     async fn pull_request_review_threads(session_id: String, pr_url: String, after_cursor: Option<String>, head_sha: String, base_sha: String) -> ReviewThreadsPage
         => |s| s.pull_request_review_threads(&session_id, &pr_url, after_cursor.as_deref().map(|c| (c, head_sha.as_str(), base_sha.as_str())));
-    /// Lists older comments in a review thread.
     fwd review_thread_comments(session_id: String = r, pr_url: String = r, thread_id: String = r, cursor: String = r) -> ReviewCommentPage;
-    /// Replies to a review thread.
     fwd reply_to_review_thread(session_id: String = r, pr_url: String = r, thread_id: String = r, body: String = r) -> ReviewComment;
-    /// Starts a new review thread at `anchor`.
     fwd create_review_thread(session_id: String = r, pr_url: String = r, body: String = r, anchor: ReviewAnchor = r) -> ReviewThread;
-    /// Looks up PR candidates for `branch`.
     fwd branch_pull_requests(session_id: String = r, branch: String = r) -> BranchPullRequests => into;
-    /// Looks up an explicit PR reference without linking it.
     fwd lookup_pull_request(session_id: String = r, pr_url: String = r) -> DiscoveredPullRequest;
-    /// Reads list stats for a batch of PR URLs.
     fwd pull_request_list_stats(session_id: String = r, pr_urls: Vec<String> = r) -> Vec<PullRequestListStat>;
-    /// Searches people or PR reference completions for the editor.
     fwd pull_request_completions(session_id: String = r, pr_url: String = r, references: bool, query: String = r) -> Vec<PullRequestEditorCompletion>;
-    /// Searches candidate users and teams for review.
     fwd search_pull_request_reviewers(session_id: String = r, pr_url: String = r, text: String = r) -> ReviewCandidates => into;
-    /// Changes PR lifecycle state (close, reopen, draft, ready).
     fwd change_pull_request_lifecycle(session_id: String = r, pr_url: String = r, change: PullRequestLifecycleChange) -> ();
-    /// Reads the native or branch-derived PR stack.
     fwd pull_request_stack(session_id: String = r, pr_url: String = r, native: bool) -> Option<PullRequestStack>;
-    /// Reads the viewer's pending review and draft comments.
     fwd pending_pull_request_review(session_id: String = r, pr_url: String = r) -> PendingReviewPage;
-    /// Applies a pending review edit.
     fwd change_pending_pull_request_review(session_id: String = r, pr_url: String = r, change: PendingReviewChange = r) -> Option<String>;
-    /// Reads merge queue membership for `pr_url`.
     fwd pull_request_merge_queue(session_id: String = r, pr_url: String = r) -> PullRequestMergeQueue;
-    /// Enqueues or dequeues `pr_url` in the merge queue.
     fwd change_pull_request_queue(session_id: String = r, pr_url: String = r, enqueue_head: Option<String> = d) -> PullRequestMergeQueue;
-    /// Reads a protected Markdown image attachment through the session host.
     async fn read_pull_request_image(session_id: String, pr_url: String, image_url: String) -> Option<Vec<u8>> => raw |this| {
         match this.sessions().read_pull_request_image(&session_id, &pr_url, &image_url).await {
             Ok(bytes) => Ok(Some(bytes)),
             Err(omnigent_core::SessionError::HttpStatus { status: 404 }) => Ok(None),
-            Err(error) => Err(CoreError::from(error)),
+            Err(error) => Err(error.into()),
         }
     };
-    /// Publishes a scoped change on a pull request.
     async fn publish_pull_request_change(session_id: String, pr_url: String, change: PublishedPullRequestChange) -> () => raw |this| {
-        use PublishedPullRequestChange as Input;
-        let change = match &change {
-            Input::AutoMerge { method, head } => publication::Change::AutoMerge(*method, head),
-            Input::Resolution { thread, resolved } => publication::Change::Resolution(thread, *resolved),
-            Input::Edit { inline, number, original, body } => publication::Change::Edit { inline: *inline, number: *number, original, body },
-            Input::Delete { inline, number } => publication::Change::Delete(*inline, *number),
-            Input::React { inline, number, content, add } => publication::Change::React(*inline, *number, content, *add),
-            Input::Review { event, head, body } => publication::Change::Review(*event, head, body),
+        use PublishedPullRequestChange as I;
+        let c = match &change {
+            I::AutoMerge { method, head } => publication::Change::AutoMerge(*method, head),
+            I::Resolution { thread, resolved } => publication::Change::Resolution(thread, *resolved),
+            I::Edit { inline, number, original, body } => publication::Change::Edit { inline: *inline, number: *number, original, body },
+            I::Delete { inline, number } => publication::Change::Delete(*inline, *number),
+            I::React { inline, number, content, add } => publication::Change::React(*inline, *number, content, *add),
+            I::Review { event, head, body } => publication::Change::Review(*event, head, body),
         };
-        this.sessions().publish_pull_request_change(&session_id, &pr_url, change).await.map_err(CoreError::from)
+        Ok(this.sessions().publish_pull_request_change(&session_id, &pr_url, c).await?)
     };
-    /// Uploads a media attachment for `pr_url`'s description.
     async fn upload_pull_request_attachment(session_id: String, pr_url: String, file_name: String, content_type: String, bytes: Vec<u8>) -> PullRequestAttachment => raw |this| {
-        let boundary = this.multipart_boundary()?;
-        let a = this.sessions().upload_pull_request_attachment(&session_id, &pr_url, &file_name, &content_type, &bytes, &boundary).await.map_err(CoreError::from)?;
+        let boundary = this.inner.multipart_boundary()?;
+        let a = this.sessions().upload_pull_request_attachment(&session_id, &pr_url, &file_name, &content_type, &bytes, &boundary).await?;
         Ok(PullRequestAttachment { markdown: a.markdown(&file_name), url: a.url, name: a.name, content_type: a.content_type })
     };
 }

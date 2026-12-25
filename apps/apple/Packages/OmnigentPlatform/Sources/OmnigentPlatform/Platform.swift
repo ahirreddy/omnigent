@@ -1,4 +1,5 @@
 public import Foundation
+public import QuartzCore
 
 #if os(iOS)
   public import UIKit
@@ -6,11 +7,18 @@ public import Foundation
   public import AppKit
 #endif
 
-/// Failures of the platform shims.
+/// ProMotion frame-rate preferences for interactive display links.
+public enum DisplayCadence {
+  /// Prefers 120 Hz while allowing slower displays and power modes to reduce rate.
+  public static var interactive: CAFrameRateRange {
+    CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
+  }
+}
+
+/// Errors reported by platform shims.
 public enum PlatformError: Error, Equatable, CustomStringConvertible {
   case cannotOpenURL(URL)
-
-  /// A user-facing description.
+  /// Human-readable error message.
   public var description: String {
     switch self {
     case .cannotOpenURL(let url): "The system could not open \(url.absoluteString)"
@@ -18,12 +26,11 @@ public enum PlatformError: Error, Equatable, CustomStringConvertible {
   }
 }
 
-/// The general system pasteboard.
+/// Cross-platform access to the general system pasteboard.
 @MainActor
 public enum Pasteboard {
-  /// Replaces the pasteboard contents with `string`.
+  /// Replaces the pasteboard text with `string`.
   public static func copy(_ string: String) { _ = write(string) }
-
   /// Replaces the pasteboard text and returns whether the platform accepted it.
   public static func write(_ string: String) -> Bool {
     #if os(iOS)
@@ -35,8 +42,7 @@ public enum Pasteboard {
       return pasteboard.setString(string, forType: .string)
     #endif
   }
-
-  /// The pasteboard's current text, if any.
+  /// Current plain text on the pasteboard, if any.
   public static var string: String? {
     #if os(iOS)
       UIPasteboard.general.string
@@ -48,7 +54,7 @@ public enum Pasteboard {
 
 /// Application-level cross-platform notification constants.
 public enum NativeApplication {
-  /// Posted when the application becomes active.
+  /// Notification posted when the application becomes active.
   public static var didBecomeActiveNotification: Notification.Name {
     #if os(macOS)
       NSApplication.didBecomeActiveNotification
@@ -58,10 +64,10 @@ public enum NativeApplication {
   }
 }
 
-/// Opens URLs in the system's default handler (browser, Mail, another app).
+/// Opens URLs using the system's default external handler.
 @MainActor
 public enum ExternalURLOpener {
-  /// Opens `url` outside the app.
+  /// Opens `url` outside the app or throws ``PlatformError/cannotOpenURL(_:)``.
   public static func open(_ url: URL) async throws(PlatformError) {
     #if os(iOS)
       let opened = await UIApplication.shared.open(url)
@@ -70,8 +76,7 @@ public enum ExternalURLOpener {
     #endif
     guard opened else { throw .cannotOpenURL(url) }
   }
-
-  /// Opens `url` immediately via the platform handler, returning whether launch succeeded.
+  /// Opens `url` immediately and returns whether launch succeeded.
   @discardableResult
   public static func openImmediately(_ url: URL) -> Bool {
     #if os(macOS)
@@ -84,7 +89,7 @@ public enum ExternalURLOpener {
 }
 
 extension NativeImage {
-  /// Decodes raw image bytes and returns the image along with its pixel dimensions.
+  /// Decodes raw image bytes and returns the image with its pixel dimensions.
   public static func decode(_ data: Data) -> (image: NativeImage, size: CGSize)? {
     #if os(macOS)
       guard let image = NSImage(data: data) else { return nil }
@@ -100,3 +105,35 @@ extension NativeImage {
     #endif
   }
 }
+
+#if os(macOS)
+  /// Locates and decodes status output from a locally configured Mac sandbox provider CLI.
+  public nonisolated enum MacSandboxCLI {
+    /// Configured provider CLI executable in standard installation directories, if any.
+    public static let executable: URL? = {
+      let key = "OmnigentSandboxProvider"
+      guard ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] == nil,
+        let provider = UserDefaults.standard.string(forKey: key)
+          ?? (Bundle.main.object(forInfoDictionaryKey: key) as? String),
+        provider.first?.isLetter == true,
+        provider.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 })
+      else { return nil }
+      return ["/usr/local/bin", "/opt/homebrew/bin"]
+        .map { URL(filePath: $0).appending(path: provider) }
+        .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }()
+    /// Decodes provider-keyed machine status attributes from JSON `data`.
+    public static func decodeStatus<Status: Decodable>(
+      _ type: Status.Type, from data: Data, executable: URL
+    ) throws -> Status {
+      let response = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+      guard let machine = response?[executable.lastPathComponent] as? [String: Any] else {
+        throw DecodingError.dataCorrupted(
+          .init(codingPath: [], debugDescription: "Missing sandbox status for the local provider."))
+      }
+      let decoder = JSONDecoder()
+      decoder.keyDecodingStrategy = .convertFromSnakeCase
+      return try decoder.decode(type, from: JSONSerialization.data(withJSONObject: machine))
+    }
+  }
+#endif

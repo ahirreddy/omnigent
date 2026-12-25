@@ -1,14 +1,10 @@
 //! Approval-mode vocabulary tests mirroring the server's validation lists.
 
-use std::collections::BTreeMap;
-
-use omnigent_protocol::Field::{Absent, Null, Present};
-
 use super::*;
-
+use omnigent_protocol::Field::{Absent, Null, Present};
+use std::collections::BTreeMap;
 const CLAUDE: &str = "claude-code-native-ui";
 const CODEX: &str = "codex-native-ui";
-
 fn cfg(wrapper: &str, mode: Option<&str>) -> SessionConfiguration {
     SessionConfiguration {
         wrapper: Some(wrapper.into()),
@@ -40,7 +36,6 @@ fn approval_menus_reported_and_launch_modes() {
     let bypass = approval_mode_menu(&cfg(CLAUDE, Some("bypassPermissions"))).unwrap();
     assert!(!bypass.selected_option().unwrap().switchable && bypass.next().is_none());
     assert!(approval_mode_menu(&cfg("pi-native-ui", None)).is_none());
-
     let args = Present(words("--permission-mode plan"));
     let cl_lbl = Present(BTreeMap::from([(
         "omnigent.claude_native.permission_mode".into(),

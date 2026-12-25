@@ -5,24 +5,13 @@
   import Testing
 
   private final class DrawnTextView: NSView { @objc var drawnText: String? }
-
-  @MainActor
-  private final class ToolbarTitle: NSObject, NSToolbarDelegate {
+  @MainActor private final class ToolbarTitle: NSObject, NSToolbarDelegate {
     let label = NSTextField(labelWithString: "Old title")
-    private let itemID = NSToolbarItem.Identifier("title")
-    func install(in win: NSWindow) {
-      let bar = NSToolbar(identifier: "test")
-      bar.delegate = self
-      win.toolbar = bar
-    }
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-      [itemID]
-    }
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-      [itemID]
-    }
+    private let ids = [NSToolbarItem.Identifier("title")]
+    func toolbarAllowedItemIdentifiers(_ bar: NSToolbar) -> [NSToolbarItem.Identifier] { ids }
+    func toolbarDefaultItemIdentifiers(_ bar: NSToolbar) -> [NSToolbarItem.Identifier] { ids }
     func toolbar(
-      _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+      _ bar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
       willBeInsertedIntoToolbar flag: Bool
     ) -> NSToolbarItem? {
       let item = NSToolbarItem(itemIdentifier: id)
@@ -30,59 +19,54 @@
       return item
     }
   }
-
-  @MainActor
-  @Suite("Shown text", .serialized)
-  struct ShownTextTests {
+  @MainActor @Suite(.serialized) struct ShownTextTests {
     @Test func drawnTextKitVisibilityMutationAndToolbar() throws {
-      let root = NSView(frame: CGRect(x: 0, y: 0, width: 320, height: 260))
+      func rect(_ posY: CGFloat, _ wid: CGFloat, _ hgt: CGFloat) -> CGRect {
+        CGRect(x: 0, y: posY, width: wid, height: hgt)
+      }
+      let root = NSView(frame: rect(0, 320, 260))
       let readOnly = NSTextView(usingTextLayoutManager: true)
-      readOnly.isEditable = false
-      readOnly.string = "First\nCell one\tCell two \u{FFFC}"
-      readOnly.frame = CGRect(x: 0, y: 20, width: 300, height: 100)
+      (readOnly.isEditable, readOnly.string, readOnly.frame) = (
+        false, "First\nCell one\tCell two \u{FFFC}", rect(20, 300, 100)
+      )
       let editor = NSTextView(usingTextLayoutManager: true)
-      editor.string = "Typed draft"
-      editor.frame = CGRect(x: 0, y: 120, width: 300, height: 40)
-      let drawing = DrawnTextView(frame: CGRect(x: 0, y: 160, width: 300, height: 60))
+      (editor.string, editor.frame) = ("Typed draft", rect(120, 300, 40))
+      let drawing = DrawnTextView(frame: rect(160, 300, 60))
       drawing.drawnText = "Drawn paragraph\n\t1.\tA step\nCell\t\u{FFFC}"
       let label = NSTextField(labelWithString: "First result")
-      label.frame = CGRect(x: 0, y: 220, width: 180, height: 24)
+      label.frame = rect(220, 180, 24)
       for view in [NSTextField(labelWithString: "Native text"), readOnly, editor, drawing, label] {
         root.addSubview(view)
       }
       let screen = OffscreenWindow(root, width: 320, height: 260)
-      defer { screen.close() }
-      let shown = try screen.shownText()
-      let expected = [
+      let title = ToolbarTitle()
+      let barWin = OffscreenWindow(NSTextField(labelWithString: "Content"), width: 400, height: 200)
+      defer { for win in [screen, barWin] { win.close() } }
+      let exp = [
         "Native text", "First", "Cell one", "Cell two", "Drawn paragraph", "1.", "A step", "Cell",
       ]
-      #expect(Set(expected).isSubset(of: Set(shown)))
-      let showsDraft = try screen.shows("Typed draft")
-      let underLabel = try screen.shownText(under: label)
-      #expect(!showsDraft && underLabel == ["First result"])
+      #expect(Set(exp).isSubset(of: Set(try screen.shownText())))
+      #expect(try !screen.shows("Typed draft"))
+      #expect(try screen.shownText(under: label) == ["First result"])
       label.stringValue = "Next result"
       #expect(try screen.shownText(under: label) == ["Next result"])
       label.isEditable = true
       #expect(try screen.shownText(under: label).isEmpty)
       root.alphaValue = 0
       #expect(try screen.shownText().isEmpty)
-      root.alphaValue = 1
-      root.isHidden = true
+      (root.alphaValue, root.isHidden) = (1, true)
       #expect(try screen.shownText().isEmpty)
-      let title = ToolbarTitle()
-      let barWin = OffscreenWindow(NSTextField(labelWithString: "Content"), width: 400, height: 200)
-      defer { barWin.close() }
       #expect(try barWin.toolbarText().isEmpty)
       barWin.window.styleMask = [.titled, .resizable, .fullSizeContentView]
-      title.install(in: barWin.window)
+      let bar = NSToolbar(identifier: "test")
+      (bar.delegate, barWin.window.toolbar) = (title, bar)
       barWin.settle(0.5)
-      let oldBar = try barWin.toolbarText()
-      let inBody = try barWin.shows("Old title")
+      #expect(try barWin.toolbarText() == ["Old title"])
+      #expect(try !barWin.shows("Old title"))
       title.label.stringValue = "New title"
       barWin.settle(0.2)
-      let newBar = try barWin.toolbarText()
-      let body = try barWin.shownText()
-      #expect(oldBar == ["Old title"] && !inBody && newBar == ["New title"] && body == ["Content"])
+      #expect(try barWin.toolbarText() == ["New title"])
+      #expect(try barWin.shownText() == ["Content"])
     }
   }
 #endif

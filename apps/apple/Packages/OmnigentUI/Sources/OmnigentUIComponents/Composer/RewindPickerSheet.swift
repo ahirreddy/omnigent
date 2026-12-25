@@ -16,12 +16,8 @@ nonisolated public struct RewindPickerState: Hashable, Sendable {
     public var id: String
     /// Its text; empty for a prompt of attachments only.
     public var text: String
-
     /// Creates a prompt entry.
-    public init(id: String, text: String) {
-      self.id = id
-      self.text = text
-    }
+    public init(id: String, text: String) { (self.id, self.text) = (id, text) }
   }
 
   /// Loading state for the newest batch of prompts.
@@ -55,9 +51,7 @@ nonisolated public struct RewindPickerState: Hashable, Sendable {
 
   /// Creates rewind picker state.
   public init(phase: Phase, prompts: [Prompt] = [], older: Older = .none) {
-    self.phase = phase
-    self.prompts = prompts
-    self.older = older
+    (self.phase, self.prompts, self.older) = (phase, prompts, older)
   }
 
   /// Returns prompts containing every whitespace-separated word of `query`, or all when blank.
@@ -97,8 +91,7 @@ public struct RewindPickerSheet {
 
   /// Pairs the available prompts with selection, pagination and dismissal actions.
   public init(state: RewindPickerState, actions: RewindPickerActions) {
-    self.state = state
-    self.actions = actions
+    (self.state, self.actions) = (state, actions)
   }
 
   /// Hosts a native searchable list on either platform.
@@ -120,6 +113,14 @@ public struct RewindPickerSheet {
     }
   }
 
+  fileprivate var notice: (text: String, failure: Bool)? {
+    switch state.phase {
+    case .loading: ("Loading prompts\u{2026}", false)
+    case .failed(let message): (message, true)
+    case .loaded: nil
+    }
+  }
+
   static func label(_ prompt: RewindPickerState.Prompt) -> String {
     let text = prompt.text.trimmingCharacters(in: .whitespacesAndNewlines)
     return text.isEmpty ? "(attachment)" : text
@@ -127,19 +128,6 @@ public struct RewindPickerSheet {
 
   static func isAttachmentOnly(_ prompt: RewindPickerState.Prompt) -> Bool {
     prompt.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-  }
-}
-
-struct RewindPickerNotice {
-  let text: String
-  let failure: Bool
-
-  init?(phase: RewindPickerState.Phase) {
-    switch phase {
-    case .loading: (text, failure) = ("Loading prompts\u{2026}", false)
-    case .failed(let message): (text, failure) = (message, true)
-    case .loaded: return nil
-    }
   }
 }
 
@@ -151,31 +139,23 @@ nonisolated enum RewindRowID: Hashable, Sendable {
   case older
 }
 
-struct RewindList {
-  let state: RewindPickerState
-  var query: String?
-  let olderTitle: String?
-  let actions: RewindPickerActions
-}
-
-final class RewindListCore {
+private final class RewindListCore {
   let list: NativeListView<RewindSectionID, RewindRowID>
-  fileprivate var source: RewindList?
-  fileprivate var matches: [RewindPickerState.Prompt] = []
-  fileprivate var promptsByID: [String: RewindPickerState.Prompt] = [:]
+  private var source: RewindPickerSheet?
+  private var matches: [RewindPickerState.Prompt] = []
+  private var promptsByID: [String: RewindPickerState.Prompt] = [:]
   private var lastQuery: String?
-  fileprivate var locale = Locale.current
-  fileprivate var mirrored = false
-  fileprivate var enabled = true
-  fileprivate var currentRowHeight: CGFloat = 0
+  private var locale = Locale.current
+  private var mirrored = false
+  private var enabled = true
+  private var currentRowHeight: CGFloat = 0
 
   var firstMatchID: String? { matches.first?.id }
 
   init() {
     let list = NativeListView<RewindSectionID, RewindRowID>(style: .plain, scrolls: true)
     self.list = list
-    list.activationPolicy = .singleClick
-    list.highlightStyle = .system
+    (list.activationPolicy, list.highlightStyle) = (.singleClick, .system)
     list.canSelect = { [weak self] id in self?.canChoose(id) ?? false }
     list.onActivate = { [weak self] id, activation in
       guard let self else { return }
@@ -183,28 +163,65 @@ final class RewindListCore {
       _ = self.choose(id)
     }
     list.tableView.identify("rewind-prompts")
-    configurePlatformList()
+    #if os(macOS)
+      (list.selectionMode, list.activatesOnReturn, list.activatesOnSpace, list.showsSeparators) = (
+        .single(allowsEmpty: true), true, true, false
+      )
+      list.makeRow = { _ in RewindRowView(frame: .zero) }
+      list.configureRow = { [weak self] view, id, _ in
+        if let self, let cell = view as? RewindRowView { configureMacCell(cell, for: id) }
+      }
+      list.makeHeader = { _ in RewindRowView(frame: .zero) }
+      list.configureHeader = { [weak self] view, _ in
+        guard let self, let cell = view as? RewindRowView else { return }
+        cell.userInterfaceLayoutDirection = mirrored ? .rightToLeft : .leftToRight
+        cell.activate = nil
+        cell.show(
+          String(localized: "Continue from just before", locale: locale), symbol: nil, id: nil,
+          color: .secondaryLabelColor, enabled: false)
+      }
+    #else
+      (list.selectionMode, list.showsSeparators) = (.none, true)
+      list.makeUIKitCell = { _, key in RewindTouchCell(style: .default, reuseIdentifier: key) }
+      list.configureUIKitCell = { [weak self] cell, id, _ in
+        if let self, let row = cell as? RewindTouchCell { configureTouchCell(row, for: id) }
+      }
+    #endif
   }
 
   func update(
-    _ next: RewindList, query: String, environment: NativeViewContext, phaseChanged: Bool = false
+    _ next: RewindPickerSheet, query: String, environment: NativeViewContext,
+    phaseChanged: Bool = false
   ) {
     let previous = source
-    let heightChanged = updatePlatformStyle(environment)
+    #if os(macOS)
+      let nextHeight = max(25, ceil(environment.font(.body).pointSize + 12))
+      let heightChanged = currentRowHeight != nextHeight
+      if heightChanged {
+        currentRowHeight = nextHeight
+        list.rowHeight = .fixed(nextHeight)
+      }
+    #else
+      let direction: UISemanticContentAttribute =
+        environment.isRightToLeft ? .forceRightToLeft : .forceLeftToRight
+      if list.tableView.semanticContentAttribute != direction {
+        list.tableView.semanticContentAttribute = direction
+      }
+      let heightChanged = false
+    #endif
     let styleChanged =
       heightChanged || locale != environment.locale || enabled != environment.isEnabled
       || mirrored != environment.isRightToLeft
-    locale = environment.locale
-    enabled = environment.isEnabled
-    mirrored = environment.isRightToLeft
-    list.isEnabled = enabled
+    (locale, enabled, mirrored, list.isEnabled) = (
+      environment.locale, environment.isEnabled, environment.isRightToLeft, environment.isEnabled
+    )
     applyUpdate(
-      next, previous: previous, query: query, styleChanged: styleChanged,
-      phaseChanged: phaseChanged)
+      next, previous: previous, query: query, styleChanged: styleChanged, phaseChanged: phaseChanged
+    )
   }
 
-  fileprivate func applyUpdate(
-    _ next: RewindList, previous: RewindList?, query: String, styleChanged: Bool,
+  private func applyUpdate(
+    _ next: RewindPickerSheet, previous: RewindPickerSheet?, query: String, styleChanged: Bool,
     phaseChanged: Bool
   ) {
     source = next
@@ -221,12 +238,16 @@ final class RewindListCore {
       promptsByID = Dictionary(
         matches.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
-    if previous != nil, !phaseChanged, !styleChanged, !olderChanged, matches == oldMatches {
-      return
-    }
+    if previous != nil, !phaseChanged, !styleChanged, !olderChanged, matches == oldMatches { return }
+    #if os(macOS)
+      let header: NativeListHeader = .custom(reuseID: "rewind-header", height: currentRowHeight + 3)
+    #else
+      let header: NativeListHeader = .title(
+        String(localized: "Continue from just before", locale: locale))
+    #endif
     var sections = [
       NativeListSection<RewindSectionID, RewindRowID>(
-        id: .prompts, header: matches.isEmpty ? nil : promptsHeader(),
+        id: .prompts, header: matches.isEmpty ? nil : header,
         rows: matches.isEmpty ? [.empty] : matches.map { .prompt($0.id) })
     ]
     if next.olderTitle != nil { sections.append(NativeListSection(id: .older, rows: [.older])) }
@@ -238,7 +259,7 @@ final class RewindListCore {
     }
   }
 
-  fileprivate func canChoose(_ id: RewindRowID) -> Bool {
+  private func canChoose(_ id: RewindRowID) -> Bool {
     guard enabled, let source else { return false }
     switch id {
     case .prompt(let promptID): return promptsByID[promptID] != nil
@@ -247,15 +268,16 @@ final class RewindListCore {
     }
   }
 
-  fileprivate struct RowDisplay {
+  private struct RowDisplay {
     enum Tone { case primary, accent, secondary }
     let text: String
-    let symbol, id: String?
+    let symbol: String?
+    let id: String?
     let tone: Tone
     let enabled: Bool
   }
 
-  fileprivate func rowDisplay(for id: RewindRowID) -> RowDisplay? {
+  private func rowDisplay(for id: RewindRowID) -> RowDisplay? {
     switch id {
     case .prompt(let promptID):
       guard let prompt = promptsByID[promptID] else { return nil }
@@ -266,17 +288,17 @@ final class RewindListCore {
     case .older:
       guard let title = source?.olderTitle else { return nil }
       return RowDisplay(
-        text: title, symbol: "clock.arrow.circlepath", id: "rewind-load-older",
-        tone: .accent, enabled: canChoose(id))
+        text: title, symbol: "clock.arrow.circlepath", id: "rewind-load-older", tone: .accent,
+        enabled: canChoose(id))
     case .empty:
       return RowDisplay(
-        text: String(localized: "No prompts to rewind to", locale: locale),
-        symbol: nil, id: nil, tone: .secondary, enabled: false)
+        text: String(localized: "No prompts to rewind to", locale: locale), symbol: nil, id: nil,
+        tone: .secondary, enabled: false)
     }
   }
 
   @discardableResult
-  fileprivate func choose(_ id: RewindRowID) -> Bool {
+  private func choose(_ id: RewindRowID) -> Bool {
     guard canChoose(id), let source else { return false }
     switch id {
     case .prompt(let promptID): source.actions.choose(promptID)
@@ -285,11 +307,78 @@ final class RewindListCore {
     }
     return true
   }
+
+  #if os(macOS)
+    private func configureMacCell(_ cell: RewindRowView, for id: RewindRowID) {
+      cell.userInterfaceLayoutDirection = mirrored ? .rightToLeft : .leftToRight
+      cell.activate = { [weak self] in self?.choose(id) ?? false }
+      guard let display = rowDisplay(for: id) else { return }
+      let color: NSColor =
+        switch display.tone {
+        case .primary: display.enabled ? .labelColor : .disabledControlTextColor
+        case .accent: display.enabled ? .controlAccentColor : .disabledControlTextColor
+        case .secondary: .secondaryLabelColor
+        }
+      cell.show(
+        display.text, symbol: display.symbol, id: display.id, color: color, enabled: display.enabled
+      )
+    }
+  #else
+    func updateTouchRowHeight(traits: UITraitCollection) {
+      let line = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).lineHeight
+      let nextHeight = max(52, ceil(line) + 2 * Theme.Spacing.medium)
+      guard currentRowHeight != nextHeight else { return }
+      currentRowHeight = nextHeight
+      list.rowHeight = .fixed(nextHeight)
+    }
+
+    func clearForNotice(_ next: RewindPickerSheet) {
+      (source, matches, promptsByID) = (next, [], [:])
+      list.apply(sections: [])
+    }
+
+    func updateQuery(_ query: String) {
+      guard let source else { return }
+      applyUpdate(source, previous: source, query: query, styleChanged: false, phaseChanged: false)
+    }
+
+    private func configureTouchCell(_ cell: RewindTouchCell, for id: RewindRowID) {
+      guard let display = rowDisplay(for: id) else { return }
+      var content = cell.defaultContentConfiguration()
+      (content.textProperties.numberOfLines, content.textProperties.lineBreakMode, content.text) = (
+        1, .byTruncatingTail, display.text
+      )
+      content.image = display.symbol.flatMap(UIImage.init(systemName:))
+      let color: UIColor =
+        switch display.tone {
+        case .primary: display.enabled ? .label : .tertiaryLabel
+        case .accent: display.enabled ? .tintColor : .tertiaryLabel
+        case .secondary: .secondaryLabel
+        }
+      (content.textProperties.color, content.imageProperties.tintColor) = (
+        color, display.tone == .accent ? color : .secondaryLabel
+      )
+      (cell.contentConfiguration, cell.accessibilityIdentifier, cell.accessibilityLabel) = (
+        content, display.id, display.text
+      )
+      cell.accessibilityTraits =
+        display.symbol == nil ? .staticText : (display.enabled ? .button : [.button, .notEnabled])
+      cell.selectionStyle = display.enabled ? .default : .none
+      cell.activate = { [weak self] in self?.choose(id) ?? false }
+    }
+  #endif
 }
 
 private final class RewindPickerContent: NativeSlot {
-  fileprivate let list = NativeSlot(frame: .zero)
-  fileprivate var platform = RewindPickerPlatformState()
+  #if os(macOS)
+    private let list = NativeSlot(frame: .zero)
+    private let query = NativeValue.local("")
+    private let focus = NativeValue.local(true)
+    private let changes = NativeObservation()
+    private let search = NativeSlot(frame: .zero)
+    private let cancel = NativeSlot(frame: .zero)
+    private let core = RewindListCore()
+  #endif
 
   init(_ input: RewindPickerSheet, in context: NativeViewContext) {
     super.init(frame: .zero)
@@ -298,43 +387,28 @@ private final class RewindPickerContent: NativeSlot {
     explain(
       "Choose a prompt. The conversation continues in a new chat from just before it, with the prompt ready to edit."
     )
-    installPlatformContent()
+    #if os(macOS)
+      let stack = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large))
+      stack.append(search)
+      stack.append(list, share: 1)
+      let row = NativeStack(.horizontal)
+      row.appendSpace()
+      row.append(cancel)
+      stack.append(row)
+      content = stack
+    #endif
     apply(input, in: context)
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-}
 
-#if os(macOS)
-  private final class RewindPickerPlatformState {
-    let query = NativeValue.local("")
-    let focus = NativeValue.local(true)
-    let changes = NativeObservation()
-    let search = NativeSlot(frame: .zero)
-    let cancel = NativeSlot(frame: .zero)
-  }
-
-  extension RewindPickerContent {
-    fileprivate func installPlatformContent() {
-      let stack = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large))
-      stack.append(platform.search)
-      stack.append(list, share: 1)
-      let row = NativeStack(.horizontal)
-      row.appendSpace()
-      row.append(platform.cancel)
-      stack.append(row)
-      content = stack
-    }
-
-    fileprivate func apply(_ input: RewindPickerSheet, in context: NativeViewContext) {
-      let state = input.state
-      let actions = input.actions
-      let query = platform.query
-      platform.search.mount(
+  func apply(_ input: RewindPickerSheet, in context: NativeViewContext) {
+    #if os(macOS)
+      let (state, actions, query) = (input.state, input.actions, self.query)
+      search.mount(
         SearchField(
-          "Rewind to a prompt…", text: query, identifier: "rewind-search",
-          isFocused: platform.focus,
+          "Rewind to a prompt…", text: query, identifier: "rewind-search", isFocused: focus,
           submit: {
             guard state.phase == .loaded,
               let first = RewindPickerState.matching(state.prompts, query: query.value).first
@@ -347,95 +421,29 @@ private final class RewindPickerContent: NativeSlot {
           }), in: context)
       let button = ContentAction("Cancel", in: context, action: actions.dismiss)
       button.keyEquivalent = "\u{1b}"
-      platform.cancel.content = button
-      platform.changes.cancel()
-      if let notice = RewindPickerNotice(phase: state.phase) {
+      cancel.content = button
+      changes.cancel()
+      if let notice = input.notice {
         list.content =
           notice.failure
           ? contentCaption(
             notice.text, symbol: "exclamationmark.triangle.fill", in: context,
             color: Theme.failure.resolve(in: context)) : LoadingCaptionView(title: notice.text)
       } else {
-        platform.changes.bind(
+        if list.content !== core.list { list.content = core.list }
+        changes.bind(
           { query.value },
-          update: { [weak self] _ in
-            guard let self else { return }
-            self.list.mount(
-              RewindList(
-                state: state, query: self.platform.query.value, olderTitle: input.olderTitle,
-                actions: actions), in: context)
+          update: { [weak self] text in
+            self?.core.update(input, query: text, environment: context)
           })
       }
-    }
+    #else
+      mount(RewindTouchNavigation(sheet: input), in: context)
+    #endif
   }
+}
 
-  extension RewindList: NativeControlConfiguration {
-    typealias Coordinator = RewindListCore
-    typealias Control = NativeListView<RewindSectionID, RewindRowID>
-
-    func makeCoordinator() -> RewindListCore { RewindListCore() }
-    func makeControl(context: Context) -> NativeListView<RewindSectionID, RewindRowID> {
-      context.coordinator.list
-    }
-    func refresh(_ view: NativeListView<RewindSectionID, RewindRowID>, context: Context) {
-      context.coordinator.update(self, query: query ?? "", environment: context.environment)
-    }
-  }
-
-  extension RewindListCore {
-    fileprivate func configurePlatformList() {
-      list.selectionMode = .single(allowsEmpty: true)
-      list.activatesOnReturn = true
-      list.activatesOnSpace = true
-      list.showsSeparators = false
-      list.makeRow = { _ in RewindRowView(frame: .zero) }
-      list.configureRow = { [weak self] view, id, _ in
-        guard let self, let cell = view as? RewindRowView else { return }
-        self.configureMacCell(cell, for: id)
-      }
-      list.makeHeader = { _ in RewindRowView(frame: .zero) }
-      list.configureHeader = { [weak self] view, _ in
-        guard let self, let cell = view as? RewindRowView else { return }
-        self.configureMacHeader(cell)
-      }
-    }
-
-    fileprivate func updatePlatformStyle(_ environment: NativeViewContext) -> Bool {
-      let nextHeight = max(25, ceil(environment.font(.body).pointSize + 12))
-      guard currentRowHeight != nextHeight else { return false }
-      currentRowHeight = nextHeight
-      list.rowHeight = .fixed(nextHeight)
-      return true
-    }
-
-    fileprivate func promptsHeader() -> NativeListHeader {
-      .custom(reuseID: "rewind-header", height: currentRowHeight + 3)
-    }
-
-    private func configureMacHeader(_ cell: RewindRowView) {
-      cell.userInterfaceLayoutDirection = mirrored ? .rightToLeft : .leftToRight
-      cell.activate = nil
-      cell.show(
-        String(localized: "Continue from just before", locale: locale), symbol: nil, id: nil,
-        color: .secondaryLabelColor, enabled: false)
-    }
-
-    private func configureMacCell(_ cell: RewindRowView, for id: RewindRowID) {
-      cell.userInterfaceLayoutDirection = mirrored ? .rightToLeft : .leftToRight
-      cell.activate = { [weak self] in self?.choose(id) ?? false }
-      guard let display = rowDisplay(for: id) else { return }
-      let color: NSColor =
-        switch display.tone {
-        case .primary: display.enabled ? .labelColor : .disabledControlTextColor
-        case .accent: display.enabled ? .controlAccentColor : .disabledControlTextColor
-        case .secondary: .secondaryLabelColor
-        }
-      cell.show(
-        display.text, symbol: display.symbol, id: display.id, color: color,
-        enabled: display.enabled)
-    }
-  }
-
+#if os(macOS)
   private final class RewindRowView: NativeLayoutView {
     private let title = NativeLabel("", lines: 1)
     private let icon = NativeIcon()
@@ -450,8 +458,7 @@ private final class RewindPickerContent: NativeSlot {
     }
 
     func show(_ text: String, symbol: String?, id: String?, color: NSColor, enabled: Bool) {
-      title.value = text
-      title.textColor = color
+      (title.value, title.textColor) = (text, color)
       title.font =
         id == nil ? .preferredFont(forTextStyle: .subheadline) : .preferredFont(forTextStyle: .body)
       title.align(isLayoutRightToLeft ? .right : .left)
@@ -464,192 +471,103 @@ private final class RewindPickerContent: NativeSlot {
     override func accessibilityPerformPress() -> Bool { activate?() ?? false }
 
     override func arrange(in rect: CGRect) {
-      let inset = Theme.Spacing.small
-      let symbolWidth: CGFloat = 16
+      let (inset, symbolWidth, rtl) = (Theme.Spacing.small, CGFloat(16), isLayoutRightToLeft)
       let leading = inset + (icon.image == nil ? 0 : symbolWidth + Theme.Spacing.small)
       let height = ceil(title.intrinsicContentSize.height)
-      let mirrored = isLayoutRightToLeft
       title.place(
-        x: mirrored ? inset : leading, y: floor((rect.height - height) / 2),
-        width: max(0, rect.width - leading - inset), height: height)
-      icon.place(
-        x: mirrored ? rect.width - inset - symbolWidth : inset,
-        y: floor((rect.height - symbolWidth) / 2), width: symbolWidth, height: symbolWidth)
+        in: rect.horizontalSlot(
+          leading, width: max(0, rect.width - leading - inset), height: height, rtl: rtl))
+      icon.place(in: rect.horizontalSlot(inset, width: symbolWidth, height: symbolWidth, rtl: rtl))
     }
   }
 #else
-  private struct RewindPickerPlatformState {}
-
-  extension RewindPickerContent {
-    fileprivate func installPlatformContent() { content = list }
-
-    fileprivate func apply(_ input: RewindPickerSheet, in context: NativeViewContext) {
-      list.mount(
-        RewindList(state: input.state, olderTitle: input.olderTitle, actions: input.actions),
-        in: context)
-    }
-  }
-
-  extension RewindList: NativeControlConfiguration {
+  private struct RewindTouchNavigation: NativeControlConfiguration {
+    let sheet: RewindPickerSheet
     typealias Coordinator = Void
     typealias Control = UINavigationController
-
     func makeControl(context: Context) -> UINavigationController {
-      UINavigationController(rootViewController: Controller())
+      UINavigationController(rootViewController: RewindTouchController())
     }
-
     func refresh(_ navigation: UINavigationController, context: Context) {
-      (navigation.viewControllers.first as? Controller)?.show(
-        self, environment: context.environment)
-    }
-
-    final class Controller: UIViewController, UISearchResultsUpdating, UISearchBarDelegate {
-      private let core = RewindListCore()
-      private var source: RewindList?
-      private var query = ""
-      private var locale = Locale.current
-      private var enabled = true
-
-      override func viewDidLoad() {
-        super.viewDidLoad()
-        definesPresentationContext = true
-        let search = UISearchController(searchResultsController: nil)
-        search.obscuresBackgroundDuringPresentation = false
-        search.searchResultsUpdater = self
-        search.searchBar.delegate = self
-        navigationItem.searchController = search
-        navigationItem.preferredSearchBarPlacement = .stacked
-        navigationItem.hidesSearchBarWhenScrolling = false
-        navigationItem.largeTitleDisplayMode = .never
-        navigationItem.leftBarButtonItem = UIBarButtonItem(
-          systemItem: .cancel, primaryAction: UIAction { [weak self] _ in self?.cancel() })
-        core.list.frame = view.bounds
-        core.list.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.addSubview(core.list)
-        setContentScrollView(core.list.tableView, for: [.top, .bottom])
-        updateRowHeight()
-        registerForTraitChanges(
-          [UITraitPreferredContentSizeCategory.self], action: #selector(updateRowHeight))
-      }
-
-      @objc private func updateRowHeight() { core.updateTouchRowHeight(traits: traitCollection) }
-
-      func show(_ next: RewindList, environment: NativeViewContext) {
-        loadViewIfNeeded()
-        let previous = source
-        let styleChanged = locale != environment.locale || enabled != environment.isEnabled
-        locale = environment.locale
-        enabled = environment.isEnabled
-        source = next
-        if previous == nil || styleChanged {
-          navigationItem.title = String(localized: "Rewind conversation", locale: locale)
-          navigationItem.searchController?.searchBar.placeholder = String(
-            localized: "Rewind to a prompt\u{2026}", locale: locale)
-          navigationItem.searchController?.searchBar.searchTextField.isEnabled = enabled
-          navigationItem.leftBarButtonItem?.isEnabled = enabled
-        }
-        let phaseChanged = previous?.state.phase != next.state.phase
-        let tableView = core.list.tableView
-        if let notice = RewindPickerNotice(phase: next.state.phase) {
-          if phaseChanged { core.clearForNotice(next) }
-          let background = tableView.backgroundView as? MobileRewindNotice ?? MobileRewindNotice()
-          background.show(notice, environment: environment)
-          if tableView.backgroundView !== background {
-            tableView.backgroundView = background
-            tableView.accessibilityElements = [background]
-          }
-          return
-        }
-        if phaseChanged {
-          tableView.backgroundView = nil
-          tableView.accessibilityElements = nil
-        }
-        core.update(next, query: query, environment: environment, phaseChanged: phaseChanged)
-      }
-
-      func updateSearchResults(for searchController: UISearchController) {
-        let text = searchController.searchBar.text ?? ""
-        guard text != query else { return }
-        query = text
-        guard let source, source.state.phase == .loaded else { return }
-        core.updateQuery(text)
-      }
-
-      func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
-        if enabled, let first = core.firstMatchID { source?.actions.choose(first) }
-      }
-
-      private func cancel() { if enabled { source?.actions.dismiss() } }
+      (navigation.viewControllers.first as? RewindTouchController)?.show(
+        sheet, environment: context.environment)
     }
   }
 
-  extension RewindListCore {
-    fileprivate func configurePlatformList() {
-      list.selectionMode = .none
-      list.showsSeparators = true
-      list.makeUIKitCell = { _, key in RewindTouchCell(style: .default, reuseIdentifier: key) }
-      list.configureUIKitCell = { [weak self] cell, id, _ in
-        guard let self, let row = cell as? RewindTouchCell else { return }
-        self.configureTouchCell(row, for: id)
+  private final class RewindTouchController: UIViewController, UISearchResultsUpdating,
+    UISearchBarDelegate
+  {
+    private let core = RewindListCore()
+    private var source: RewindPickerSheet?
+    private var query = ""
+    private var locale = Locale.current
+    private var enabled = true
+
+    override func viewDidLoad() {
+      super.viewDidLoad()
+      definesPresentationContext = true
+      let search = UISearchController(searchResultsController: nil)
+      (search.obscuresBackgroundDuringPresentation, search.searchResultsUpdater) = (false, self)
+      search.searchBar.delegate = self
+      (navigationItem.searchController, navigationItem.preferredSearchBarPlacement) = (
+        search, .stacked
+      )
+      (navigationItem.hidesSearchBarWhenScrolling, navigationItem.largeTitleDisplayMode) = (
+        false, .never
+      )
+      navigationItem.leftBarButtonItem = UIBarButtonItem(
+        systemItem: .cancel, primaryAction: UIAction { [weak self] _ in self?.cancel() })
+      (core.list.frame, core.list.autoresizingMask) = (
+        view.bounds, [.flexibleWidth, .flexibleHeight]
+      )
+      view.addSubview(core.list)
+      setContentScrollView(core.list.tableView, for: [.top, .bottom])
+      updateRowHeight()
+      registerForTraitChanges(
+        [UITraitPreferredContentSizeCategory.self], action: #selector(updateRowHeight))
+    }
+
+    @objc private func updateRowHeight() { core.updateTouchRowHeight(traits: traitCollection) }
+
+    func show(_ next: RewindPickerSheet, environment: NativeViewContext) {
+      loadViewIfNeeded()
+      let previous = source
+      let styleChanged = locale != environment.locale || enabled != environment.isEnabled
+      (locale, enabled, source) = (environment.locale, environment.isEnabled, next)
+      if previous == nil || styleChanged {
+        navigationItem.title = String(localized: "Rewind conversation", locale: locale)
+        navigationItem.searchController?.searchBar.placeholder = String(
+          localized: "Rewind to a prompt\u{2026}", locale: locale)
+        navigationItem.searchController?.searchBar.searchTextField.isEnabled = enabled
+        navigationItem.leftBarButtonItem?.isEnabled = enabled
       }
-    }
-
-    fileprivate func updatePlatformStyle(_ environment: NativeViewContext) -> Bool {
-      let direction: UISemanticContentAttribute =
-        environment.isRightToLeft ? .forceRightToLeft : .forceLeftToRight
-      if list.tableView.semanticContentAttribute != direction {
-        list.tableView.semanticContentAttribute = direction
-      }
-      return false
-    }
-
-    fileprivate func promptsHeader() -> NativeListHeader {
-      .title(String(localized: "Continue from just before", locale: locale))
-    }
-
-    func updateTouchRowHeight(traits: UITraitCollection) {
-      let line = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits).lineHeight
-      let nextHeight = max(52, ceil(line) + 2 * Theme.Spacing.medium)
-      guard currentRowHeight != nextHeight else { return }
-      currentRowHeight = nextHeight
-      list.rowHeight = .fixed(nextHeight)
-    }
-
-    func clearForNotice(_ next: RewindList) {
-      source = next
-      matches.removeAll()
-      promptsByID.removeAll()
-      list.apply(sections: [])
-    }
-
-    func updateQuery(_ query: String) {
-      guard let source else { return }
-      applyUpdate(source, previous: source, query: query, styleChanged: false, phaseChanged: false)
-    }
-
-    private func configureTouchCell(_ cell: RewindTouchCell, for id: RewindRowID) {
-      guard let display = rowDisplay(for: id) else { return }
-      var content = cell.defaultContentConfiguration()
-      content.textProperties.numberOfLines = 1
-      content.textProperties.lineBreakMode = .byTruncatingTail
-      content.text = display.text
-      content.image = display.symbol.flatMap(UIImage.init(systemName:))
-      let color: UIColor =
-        switch display.tone {
-        case .primary: display.enabled ? .label : .tertiaryLabel
-        case .accent: display.enabled ? .tintColor : .tertiaryLabel
-        case .secondary: .secondaryLabel
+      let phaseChanged = previous?.state.phase != next.state.phase
+      let tableView = core.list.tableView
+      if let notice = next.notice {
+        if phaseChanged { core.clearForNotice(next) }
+        let background = tableView.backgroundView as? MobileRewindNotice ?? MobileRewindNotice()
+        background.show(text: notice.text, failure: notice.failure, environment: environment)
+        if tableView.backgroundView !== background {
+          (tableView.backgroundView, tableView.accessibilityElements) = (background, [background])
         }
-      content.textProperties.color = color
-      content.imageProperties.tintColor = display.tone == .accent ? color : .secondaryLabel
-      cell.contentConfiguration = content
-      cell.accessibilityIdentifier = display.id
-      cell.accessibilityLabel = display.text
-      cell.accessibilityTraits =
-        display.symbol == nil ? .staticText : (display.enabled ? .button : [.button, .notEnabled])
-      cell.selectionStyle = display.enabled ? .default : .none
-      cell.activate = { [weak self] in self?.choose(id) ?? false }
+        return
+      }
+      if phaseChanged { (tableView.backgroundView, tableView.accessibilityElements) = (nil, nil) }
+      core.update(next, query: query, environment: environment, phaseChanged: phaseChanged)
     }
+
+    func updateSearchResults(for searchController: UISearchController) {
+      let text = searchController.searchBar.text ?? ""
+      guard text != query else { return }
+      query = text
+      if source?.state.phase == .loaded { core.updateQuery(text) }
+    }
+
+    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+      if enabled, let first = core.firstMatchID { source?.actions.choose(first) }
+    }
+
+    private func cancel() { if enabled { source?.actions.dismiss() } }
   }
 
   private final class RewindTouchCell: UITableViewCell {
@@ -657,7 +575,7 @@ private final class RewindPickerContent: NativeSlot {
     override func accessibilityActivate() -> Bool { activate?() ?? false }
   }
 
-  final class MobileRewindNotice: NativeLayoutView {
+  private final class MobileRewindNotice: NativeLayoutView {
     private let progress = NativeSpinner(size: .small, spinning: false)
     private let warning = NativeIcon(symbol: "exclamationmark.triangle.fill")
     private let label = NativeLabel("", font: .preferredFont(forTextStyle: .callout), lines: 0)
@@ -672,15 +590,12 @@ private final class RewindPickerContent: NativeSlot {
       addSubview(row)
     }
 
-    func show(_ notice: RewindPickerNotice, environment: NativeViewContext) {
-      let color: UIColor = notice.failure ? Theme.failure.resolve(in: environment) : .secondaryLabel
-      label.textColor = color
-      label.value = notice.text
-      configureAccessibility(label: notice.text)
+    func show(text: String, failure: Bool, environment: NativeViewContext) {
+      let color: UIColor = failure ? Theme.failure.resolve(in: environment) : .secondaryLabel
+      (label.textColor, label.value) = (color, text)
+      configureAccessibility(label: text)
       warning.show(symbol: "exclamationmark.triangle.fill", tintColor: color)
-      warning.isHidden = !notice.failure
-      progress.isHidden = notice.failure
-      progress.isSpinning = !notice.failure
+      (warning.isHidden, progress.isHidden, progress.isSpinning) = (!failure, failure, !failure)
       requestLayout()
     }
 

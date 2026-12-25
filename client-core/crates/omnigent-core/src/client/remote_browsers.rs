@@ -19,7 +19,6 @@ pub(super) const fn invalid_request(detail: String) -> RemoteBrowserError {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Online managed hosts for the Sandbox menu.
-    ///
     /// # Errors
     /// The host list could not be read or the account changed.
     pub async fn sandbox_chrome_host_ids(
@@ -45,7 +44,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Resolve an owned session to its managed host using only the Mac's authenticated connection.
-    ///
     /// # Errors
     /// The account changed, or the session or host could not be read.
     pub async fn sandbox_chrome_host(
@@ -85,7 +83,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Every remote browser tab of `session_id`, oldest first.
-    ///
     /// # Errors
     /// [`RemoteBrowserError`]; [`RemoteBrowserError::MalformedResponse`] for a cursor that does not advance.
     pub async fn list_remote_browsers(
@@ -116,7 +113,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Opens a remote browser tab in `session_id`, at `url` (or a blank page), in `profile` (or `default`).
-    ///
     /// # Errors
     /// [`RemoteBrowserError`]; [`RemoteBrowserError::BrowserUnavailable`] when the session's machine has no browser host.
     pub async fn create_remote_browser(
@@ -131,7 +127,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Closes a remote browser tab.
-    ///
     /// # Errors
     /// [`RemoteBrowserError`].
     pub async fn delete_remote_browser(
@@ -146,7 +141,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The browser profiles on `session_id`'s machine; only `default` on servers without the profiles route.
-    ///
     /// # Errors
     /// [`RemoteBrowserError`].
     pub async fn list_remote_browser_profiles(
@@ -159,7 +153,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Whether the server offers a remote browser.
-    ///
     /// # Errors
     /// The read errors and [`SessionError::MalformedResponse`] for a non-boolean field.
     pub async fn remote_browsers_offered(&self) -> Result<bool, SessionError> {
@@ -167,7 +160,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Prefer the session Chrome stream when both protocols are available.
-    ///
     /// # Errors
     /// The read errors and [`SessionError::MalformedResponse`] for a non-boolean flag.
     pub async fn remote_browser_backend(&self) -> Result<Option<BrowserBackend>, SessionError> {
@@ -188,7 +180,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Builds an authenticated upgrade for the session's Chrome viewer.
-    ///
     /// # Errors
     /// [`RemoteBrowserError::NotConnected`], [`RemoteBrowserError::InvalidIdentifier`].
     pub fn chrome_browser_attach_request(
@@ -203,7 +194,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The attach WebSocket upgrade for `tab_id`, with the connection's current bearer and org header (a rotated bearer is used from the next attempt on).
-    ///
     /// # Errors
     /// [`RemoteBrowserError::NotConnected`], [`RemoteBrowserError::InvalidIdentifier`].
     pub fn remote_browser_attach_request(
@@ -219,7 +209,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The upgrade the Mac app dials so `session_id`'s runner on another machine reaches the app's agent `DevTools` gate through the server, with the connection's bearer and org header.
-    ///
     /// # Errors
     /// [`RemoteBrowserError::NotConnected`], [`RemoteBrowserError::InvalidIdentifier`].
     pub fn browser_devtools_tunnel_request(
@@ -236,14 +225,12 @@ impl<T: HttpTransport> ClientCore<T> {
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-    use omnigent_protocol::remote_browser::AttachMode;
-
     use super::*;
     use crate::client::test_support::{
         MOUNT, RouteTransport, connected, connected_hosted, header, still_pending,
     };
-
+    use futures::executor::block_on;
+    use omnigent_protocol::remote_browser::AttachMode;
     const BROWSERS: &str = "/api/2.0/omnigent/v1/sessions/conv_a/resources/browsers";
 
     #[test]
@@ -290,7 +277,6 @@ mod tests {
             block_on(c.list_remote_browser_profiles("conv_a")).unwrap()[0].name,
             "default"
         );
-
         let pg = |last: &str| {
             format!(r#"{{"object":"list","data":[],"has_more":true,"last_id":"{last}"}}"#)
         };
@@ -337,7 +323,6 @@ mod tests {
     #[test]
     fn auth_disconnect_and_attach_urls() {
         use RemoteBrowserError as E;
-
         let t1 = RouteTransport::with_prefix(MOUNT, false);
         t1.on("GET", BROWSERS, 401, r#"{"detail":"expired"}"#);
         let c1 = connected_hosted(t1);
@@ -371,7 +356,6 @@ mod tests {
             block_on(c1.list_remote_browsers("conv_a")),
             Err(E::NotConnected)
         );
-
         let t2 = RouteTransport::with_prefix(MOUNT, false);
         t2.ok(BROWSERS, r#"{"data":[],"has_more":false}"#);
         let gate = t2.gate("GET", BROWSERS);

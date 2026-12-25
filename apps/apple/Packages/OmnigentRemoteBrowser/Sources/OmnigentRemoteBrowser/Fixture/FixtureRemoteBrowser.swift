@@ -4,10 +4,8 @@ import Synchronization
 
 /// Errors from the fixture host.
 nonisolated public enum FixtureRemoteBrowserError: Error, Hashable, Sendable,
-  CustomStringConvertible
-{
+  CustomStringConvertible {
   case tabNotFound(String)
-
   /// A readable message.
   public var description: String {
     switch self {
@@ -15,54 +13,38 @@ nonisolated public enum FixtureRemoteBrowserError: Error, Hashable, Sendable,
     }
   }
 }
-
 /// A stand-in remote browser host for previews, the playground, the gallery and tests.
 public final class FixtureRemoteBrowser: RemoteBrowserConnecting {
   /// One host for the process, so tabs survive moving between windows.
   public static let shared = FixtureRemoteBrowser()
-
   private struct Tab: Sendable {
     var url: String
     var profile: String
   }
-
   private let tabs = Mutex<[String: Tab]>([:])
   private let profileList: [RemoteBrowserProfile]
   private let latency: Duration
   private let resources: Bundle
-
   /// Creates a host.
-  public nonisolated convenience init(
-    profiles: [RemoteBrowserProfile] = [
-      RemoteBrowserProfile(name: "default", running: true),
-      RemoteBrowserProfile(name: "work", running: false),
-    ],
+  public nonisolated convenience init(profiles: [RemoteBrowserProfile] = [
+      .init(name: "default", running: true), .init(name: "work", running: false)],
     latency: Duration = .milliseconds(120)
-  ) {
-    self.init(profiles: profiles, latency: latency, resources: .module)
-  }
-
+  ) { self.init(profiles: profiles, latency: latency, resources: .module) }
   nonisolated init(profiles: [RemoteBrowserProfile], latency: Duration, resources: Bundle) {
-    profileList = profiles
-    self.latency = latency
-    self.resources = resources
+    (profileList, self.latency, self.resources) = (profiles, latency, resources)
   }
-
   /// Adds a tab directly, for scenarios that start with one open.
   public nonisolated func addTab(id: String, url: String, profile: String = "default") {
     tabs.withLock { $0[id] = Tab(url: url, profile: profile) }
   }
-
   /// The profiles.
   public nonisolated func profiles(sessionID: String) async throws -> [RemoteBrowserProfile] {
     try await Task.sleep(for: latency)
     return profileList
   }
-
   /// Creates a tab.
   public nonisolated func createTab(sessionID: String, url: String?, profile: String?)
-    async throws -> RemoteBrowserTab
-  {
+    async throws -> RemoteBrowserTab {
     try await Task.sleep(for: latency)
     let id = "btab_" + UUID().uuidString.prefix(8).lowercased()
     let tab = Tab(url: url ?? "https://example.com/", profile: profile ?? "default")
@@ -73,28 +55,24 @@ public final class FixtureRemoteBrowser: RemoteBrowserConnecting {
       owner: .user, needsAttention: false, profile: tab.profile, createdBy: .user,
       canGoBack: false, canGoForward: false, thumbnailUrl: nil)
   }
-
   /// Closes a tab.
   public nonisolated func closeTab(sessionID: String, tabID: String) async throws {
     try await Task.sleep(for: latency)
-    let removed = tabs.withLock { $0.removeValue(forKey: tabID) }
-    guard removed != nil else { throw FixtureRemoteBrowserError.tabNotFound(tabID) }
+    guard tabs.withLock({ $0.removeValue(forKey: tabID) }) != nil else {
+      throw FixtureRemoteBrowserError.tabNotFound(tabID)
+    }
   }
-
   /// Attaches to a tab.
   public nonisolated func attach(
     sessionID: String, tabID: String, mode: RemoteBrowserMode, hostID: String?,
-    listener: any RemoteBrowserListener
-  ) -> any RemoteBrowserDriverProtocol {
+    listener: any RemoteBrowserListener) -> any RemoteBrowserDriverProtocol {
     let tab = tabs.withLock { $0[tabID] }
     var start = RemoteBrowserSnapshot.initial(url: tab?.url ?? "", profile: tab?.profile ?? "")
     start.nav?.title = tab.map { Self.title(for: $0.url) } ?? ""
     start.mode = mode
     return FixtureRemoteBrowserDriver(
-      start: start, tabExists: tab != nil, latency: latency, resources: resources,
-      listener: listener)
+      start: start, tabExists: tab != nil, latency: latency, resources: resources, listener: listener)
   }
-
   /// A page title for a fixture URL: its host without `www.`.
   public nonisolated static func title(for url: String) -> String {
     guard var host = URL(string: url)?.host(), !host.isEmpty else { return url }
@@ -102,7 +80,6 @@ public final class FixtureRemoteBrowser: RemoteBrowserConnecting {
     return host
   }
 }
-
 /// Plays a fixture stream as one attached tab.
 public final class FixtureRemoteBrowserDriver: RemoteBrowserDriverProtocol {
   private struct State: Sendable {
@@ -118,68 +95,79 @@ public final class FixtureRemoteBrowserDriver: RemoteBrowserDriverProtocol {
     var forward: [String] = []
     var inputLog: [String] = []
   }
-
   private let state: Mutex<State>
   private let listener: any RemoteBrowserListener
   private let latency: Duration
   private let resources: Bundle
   private static let frameInterval = Duration.milliseconds(66)
-
   nonisolated init(
     start: RemoteBrowserSnapshot, tabExists: Bool, latency: Duration, resources: Bundle,
-    listener: any RemoteBrowserListener
-  ) {
+    listener: any RemoteBrowserListener) {
     var snapshot = start
     snapshot.connection = .connecting
     let control = start.mode == .control
     snapshot.control = RemoteBrowserControl(
-      owner: control ? .user : .agent, holder: control ? .this : .nobody, userId: nil,
-      handoff: nil)
+      owner: control ? .user : .agent, holder: control ? .this : .nobody, userId: nil, handoff: nil)
     snapshot.capabilities = RemoteBrowserCapabilities(
       viewportScope: true, mobileEmulation: true, edit: true, selection: true,
       scrollMetrics: true, touch: true)
     state = Mutex(State(snapshot: snapshot, tabExists: tabExists))
-    self.latency = latency
-    self.resources = resources
-    self.listener = listener
+    (self.latency, self.resources, self.listener) = (latency, resources, listener)
   }
-
   /// What the driver received, oldest first, for tests and the gallery.
   public nonisolated var inputLog: [String] { state.withLock { $0.inputLog } }
-
   /// The recorded v1 host has no session-scoped pages.
   public nonisolated func chromeTab(action: ChromeBrowserAction) {}
-
+  /// Records the call; the fixture never waits to reconnect.
+  public nonisolated func foreground() { log("foreground") }
+  /// Records the key.
+  public nonisolated func key(input: KeyInput) throws { log("key \(input.kind) \(input.key)") }
+  /// Records the operation.
+  public nonisolated func ime(input: ImeInput) throws { log("ime \(input.op) \(input.text ?? "")") }
+  /// Records the size; the fixture viewport is fixed.
+  public nonisolated func resize(viewport: RemoteViewport) throws {
+    log("resize \(viewport.width)x\(viewport.height)")
+  }
+  /// Records the touch.
+  public nonisolated func touch(input: TouchInput) throws {
+    log("touch \(input.kind) \(Int(input.x)),\(Int(input.y))")
+  }
+  /// Gives this client control.
+  public nonisolated func takeControl() {
+    setControl(.init(owner: .user, holder: .this, userId: nil, handoff: nil))
+  }
+  /// Hands control to the agent.
+  public nonisolated func releaseControl() {
+    setControl(.init(owner: .agent, holder: .nobody, userId: nil, handoff: nil))
+  }
+  /// Records the reply.
+  public nonisolated func replyDialog(id: String, accept: Bool, text: String?) {
+    log("dialog \(id) \(accept)")
+  }
+  /// Records the call.
+  public nonisolated func updateSettings(update: RemoteBrowserSettingsUpdate) { log("settings") }
   /// Connects and starts playing.
   public nonisolated func start() {
-    let snapshot = state.withLock { state -> RemoteBrowserSnapshot? in
-      guard !state.running else { return nil }
-      state.running = true
-      return state.snapshot
-    }
-    guard let snapshot else { return }
+    guard
+      let snapshot = state.withLock({ state -> RemoteBrowserSnapshot? in
+        guard !state.running else { return nil }
+        state.running = true
+        return state.snapshot
+      }) else { return }
     listener.onState(snapshot: snapshot)
     let task = Task.detached { [self] in await play() }
     state.withLock { $0.playback = task }
   }
-
   /// Stops playing for good.
   public nonisolated func stop() {
     let (task, snapshot): (Task<Void, Never>?, RemoteBrowserSnapshot) = state.withLock { state in
-      state.running = false
-      state.snapshot.connection = .stopped
+      (state.running, state.snapshot.connection) = (false, .stopped)
       defer { state.playback = nil }
       return (state.playback, state.snapshot)
     }
     task?.cancel()
     listener.onState(snapshot: snapshot)
   }
-
-  /// Records the call; the fixture never waits to reconnect.
-  public nonisolated func foreground() {
-    log("foreground")
-  }
-
   /// Pauses or resumes video.
   public nonisolated func setVisible(visible: Bool) {
     state.withLock {
@@ -187,7 +175,6 @@ public final class FixtureRemoteBrowserDriver: RemoteBrowserDriverProtocol {
       if visible { $0.frameIndex = 0 }
     }
   }
-
   /// Restarts the stream at its keyframe.
   public nonisolated func requestKeyframe(reason: KeyframeReason) {
     state.withLock {
@@ -195,24 +182,16 @@ public final class FixtureRemoteBrowserDriver: RemoteBrowserDriverProtocol {
       $0.inputLog.append("keyframe \(reason)")
     }
   }
-
   /// Sends the fixture thumbnail.
   public nonisolated func requestStill(kind: StillKind) {
     guard let url = resources.url(forResource: "thumbnail_320x200", withExtension: "jpg") else {
-      listener.onNotice(
-        notice: RemoteBrowserNotice(
-          message: FixtureStreamError.missingResource("thumbnail_320x200.jpg").description,
-          userFacing: false))
+      notice(FixtureStreamError.missingResource("thumbnail_320x200.jpg").description)
       return
     }
     do {
       listener.onStill(still: StillImage(kind: kind, ptsUs: 0, jpeg: try Data(contentsOf: url)))
-    } catch {
-      listener.onNotice(
-        notice: RemoteBrowserNotice(message: String(describing: error), userFacing: false))
-    }
+    } catch { notice(String(describing: error)) }
   }
-
   /// Records clicks and changes the cursor by region.
   public nonisolated func mouse(input: MouseInput) throws {
     let cursor = input.y < 120 ? "pointer" : (input.x < 640 ? "text" : "default")
@@ -226,17 +205,6 @@ public final class FixtureRemoteBrowserDriver: RemoteBrowserDriverProtocol {
     }
     if let changed { listener.onState(snapshot: changed) }
   }
-
-  /// Records the key.
-  public nonisolated func key(input: KeyInput) throws {
-    log("key \(input.kind) \(input.key)")
-  }
-
-  /// Records the operation.
-  public nonisolated func ime(input: ImeInput) throws {
-    log("ime \(input.op) \(input.text ?? "")")
-  }
-
   /// Navigates the fixture history.
   public nonisolated func nav(op command: NavOp, url: String?) throws {
     var streamError: FixtureStreamError?
@@ -247,17 +215,8 @@ public final class FixtureRemoteBrowserDriver: RemoteBrowserDriverProtocol {
       return state.snapshot
     }
     listener.onState(snapshot: snapshot)
-    if let streamError {
-      listener.onNotice(
-        notice: RemoteBrowserNotice(message: streamError.description, userFacing: false))
-    }
+    if let streamError { notice(streamError.description) }
   }
-
-  /// Records the size; the fixture viewport is fixed.
-  public nonisolated func resize(viewport: RemoteViewport) throws {
-    log("resize \(viewport.width)x\(viewport.height)")
-  }
-
   /// Records the wanted viewport and reports it applied, as a v1.1 host does.
   public nonisolated func setViewport(request: RemoteViewportRequest?) throws {
     let snapshot = state.withLock { state in
@@ -265,22 +224,17 @@ public final class FixtureRemoteBrowserDriver: RemoteBrowserDriverProtocol {
       if let request {
         state.inputLog.append(
           "viewport \(request.viewport.width)x\(request.viewport.height) \(request.mobile)")
-        state.snapshot.viewport = request.viewport
-        state.snapshot.viewportScope = .control
-        state.snapshot.mobile = request.mobile
-        state.snapshot.agentViewport = agent
+        (state.snapshot.viewport, state.snapshot.viewportScope, state.snapshot.mobile,
+          state.snapshot.agentViewport) = (request.viewport, .control, request.mobile, agent)
       } else {
         state.inputLog.append("viewport agent")
-        state.snapshot.viewport = agent
-        state.snapshot.viewportScope = .tab
-        state.snapshot.mobile = .off
-        state.snapshot.agentViewport = nil
+        (state.snapshot.viewport, state.snapshot.viewportScope, state.snapshot.mobile,
+          state.snapshot.agentViewport) = (agent, .tab, .off, nil)
       }
       return state.snapshot
     }
     listener.onState(snapshot: snapshot)
   }
-
   /// Records the command; copy and cut answer with a fixed selection.
   public nonisolated func edit(op command: RemoteEditOp, text: String?) throws {
     log("edit \(command)\(text.map { " \($0)" } ?? "")")
@@ -288,107 +242,56 @@ public final class FixtureRemoteBrowserDriver: RemoteBrowserDriverProtocol {
       listener.onClipboard(op: command, text: "fixture selection")
     }
   }
-
-  /// Records the touch.
-  public nonisolated func touch(input: TouchInput) throws {
-    log("touch \(input.kind) \(Int(input.x)),\(Int(input.y))")
+  private nonisolated func notice(_ message: String) {
+    listener.onNotice(notice: RemoteBrowserNotice(message: message, userFacing: false))
   }
-
-  /// Gives this client control.
-  public nonisolated func takeControl() {
-    setControl(RemoteBrowserControl(owner: .user, holder: .this, userId: nil, handoff: nil))
-  }
-
-  /// Hands control to the agent.
-  public nonisolated func releaseControl() {
-    setControl(RemoteBrowserControl(owner: .agent, holder: .nobody, userId: nil, handoff: nil))
-  }
-
-  /// Records the reply.
-  public nonisolated func replyDialog(id: String, accept: Bool, text: String?) {
-    log("dialog \(id) \(accept)")
-  }
-
-  /// Records the call.
-  public nonisolated func updateSettings(update: RemoteBrowserSettingsUpdate) {
-    log("settings")
-  }
-
   private nonisolated func setControl(_ control: RemoteBrowserControl) {
-    let snapshot = state.withLock {
+    listener.onState(snapshot: state.withLock {
       $0.snapshot.control = control
       return $0.snapshot
-    }
-    listener.onState(snapshot: snapshot)
+    })
   }
-
-  private nonisolated func log(_ entry: String) {
-    state.withLock { $0.inputLog.append(entry) }
-  }
-
+  private nonisolated func log(_ entry: String) { state.withLock { $0.inputLog.append(entry) } }
   private nonisolated func play() async {
-    do {
-      try await Task.sleep(for: latency)
-    } catch {
-      return  // Stopped while connecting.
-    }
-    guard connect() else { return }
+    guard (try? await Task.sleep(for: latency)) != nil, connect() else { return }
     repeat {
-      let (frame, progressed) = state.withLock { state in Self.tick(&state) }
+      let (frame, progressed) = state.withLock { Self.tick(&$0) }
       if let progressed { listener.onState(snapshot: progressed) }
       if let frame { listener.onVideo(frame: frame) }
-    } while await Self.waitForNextFrame()
+    } while (try? await Task.sleep(for: Self.frameInterval)) != nil
   }
-
-  private nonisolated static func waitForNextFrame() async -> Bool {
-    do {
-      try await Task.sleep(for: frameInterval)
-      return true
-    } catch {
-      return false
-    }
-  }
-
   private nonisolated func connect() -> Bool {
     guard state.withLock({ $0.tabExists }) else {
-      let closed = state.withLock {
+      listener.onState(snapshot: state.withLock {
         $0.snapshot.connection = .closed(reason: .tabEnded(reason: .closed, detail: "tab_closed"))
         $0.running = false
         return $0.snapshot
-      }
-      listener.onState(snapshot: closed)
+      })
       listener.onClosed(reason: .closed)
       return false
     }
     do throws(FixtureStreamError) {
       let stream = try FixtureVideoStream(named: FixtureVideoStream.large, in: resources)
-      let attached = state.withLock {
+      listener.onState(snapshot: state.withLock {
         $0.stream = $0.stream ?? stream
         $0.snapshot.connection = .attached(mode: $0.snapshot.mode ?? .view)
-        $0.snapshot.viewport = Self.viewport(stream)
+        $0.snapshot.viewport = RemoteViewport(
+          width: UInt32(stream.width), height: UInt32(stream.height), dpr: 1)
         return $0.snapshot
-      }
-      listener.onState(snapshot: attached)
+      })
       return true
     } catch {
-      let failed = state.withLock {
+      listener.onState(snapshot: state.withLock {
         $0.snapshot.connection = .failed(
           failure: .unrecoverable(error: .InvalidState(message: error.description)),
           message: error.description, requiresSignIn: false)
         return $0.snapshot
-      }
-      listener.onState(snapshot: failed)
+      })
       return false
     }
   }
-}
-
-// MARK: State transitions
-
-extension FixtureRemoteBrowserDriver {
   private nonisolated static func navigate(_ state: inout State, _ command: NavOp, url: String?)
-    -> Bool
-  {
+    -> Bool {
     guard var nav = state.snapshot.nav else { return false }
     switch command {
     case .navigate:
@@ -403,50 +306,41 @@ extension FixtureRemoteBrowserDriver {
       guard let next = state.forward.popLast() else { return false }
       state.back.append(nav.url)
       nav.url = next
-    case .reload:
-      break
+    case .reload: break
     case .stop:
-      nav.loading = false
-      nav.progress = 1
-      state.snapshot.nav = nav
+      (nav.loading, nav.progress, state.snapshot.nav) = (false, 1, nav)
       return false
     }
-    nav.title = FixtureRemoteBrowser.title(for: nav.url)
-    nav.loading = true
-    nav.progress = 0.1
-    nav.canGoBack = !state.back.isEmpty
-    nav.canGoForward = !state.forward.isEmpty
+    (nav.title, nav.loading, nav.progress, nav.canGoBack, nav.canGoForward) = (
+      FixtureRemoteBrowser.title(for: nav.url), true, 0.1, !state.back.isEmpty, !state.forward.isEmpty
+    )
     state.snapshot.nav = nav
     state.inputLog.append("nav \(command) \(url ?? "")")
     return true
   }
-
   private nonisolated static func switchStreamIfNeeded(_ state: inout State, resources: Bundle)
-    -> FixtureStreamError?
-  {
+    -> FixtureStreamError? {
     let wantsSmall = state.snapshot.nav?.url.contains("small") == true
     guard wantsSmall != (state.stream?.width == 640) else { return nil }
-    state.streamID += 1
-    state.frameIndex = 0
+    (state.streamID, state.frameIndex) = (state.streamID + 1, 0)
     do throws(FixtureStreamError) {
       state.stream = try FixtureVideoStream(
         named: wantsSmall ? FixtureVideoStream.small : FixtureVideoStream.large,
         streamID: state.streamID, formatChanged: true, in: resources)
       return nil
-    } catch {
-      return error
-    }
+    } catch { return error }
   }
-
   private nonisolated static func tick(_ state: inout State)
-    -> (VideoFrame?, RemoteBrowserSnapshot?)
-  {
+    -> (VideoFrame?, RemoteBrowserSnapshot?) {
     var progressed: RemoteBrowserSnapshot?
     if var nav = state.snapshot.nav, nav.loading {
       nav.progress = min(1, nav.progress + 0.15)
       nav.loading = nav.progress < 1
       state.snapshot.nav = nav
-      state.snapshot.viewport = state.stream.map(viewport) ?? state.snapshot.viewport
+      if let stream = state.stream {
+        state.snapshot.viewport = RemoteViewport(
+          width: UInt32(stream.width), height: UInt32(stream.height), dpr: 1)
+      }
       progressed = state.snapshot
     }
     guard state.visible, let stream = state.stream, !stream.frames.isEmpty else {
@@ -456,17 +350,11 @@ extension FixtureRemoteBrowserDriver {
     state.frameIndex = (state.frameIndex + 1) % stream.frames.count
     return (frame, progressed)
   }
-
-  private nonisolated static func viewport(_ stream: FixtureVideoStream) -> RemoteViewport {
-    RemoteViewport(width: UInt32(stream.width), height: UInt32(stream.height), dpr: 1)
-  }
 }
-
 /// Why a fixture stream could not load.
 nonisolated public enum FixtureStreamError: Error, Hashable, Sendable, CustomStringConvertible {
   case missingResource(String)
   case malformed(String)
-
   /// A readable message.
   public var description: String {
     switch self {
@@ -475,7 +363,6 @@ nonisolated public enum FixtureStreamError: Error, Hashable, Sendable, CustomStr
     }
   }
 }
-
 /// A recorded H.264 stream from `client-core/fixtures/remote_browser/h264`.
 nonisolated public struct FixtureVideoStream: Sendable {
   /// The coded picture size.
@@ -484,63 +371,43 @@ nonisolated public struct FixtureVideoStream: Sendable {
   public var height: Int
   /// Frames in order, the first a keyframe.
   public var frames: [VideoFrame]
-
   /// The 1280×800 stream (30 frames).
   public static let large = "testsrc_1280x800"
   /// The 640×400 stream, a format change after ``large``.
   public static let small = "testsrc_640x400"
-
   /// Loads a bundled stream.
   public init(named name: String, streamID: UInt32 = 1, formatChanged: Bool = false)
     throws(FixtureStreamError)
-  {
-    try self.init(named: name, streamID: streamID, formatChanged: formatChanged, in: .module)
-  }
-
+  { try self.init(named: name, streamID: streamID, formatChanged: formatChanged, in: .module) }
   init(named name: String, streamID: UInt32 = 1, formatChanged: Bool = false, in resources: Bundle)
-    throws(FixtureStreamError)
-  {
+    throws(FixtureStreamError) {
     guard let streamURL = resources.url(forResource: name, withExtension: "annexb"),
       let indexURL = resources.url(forResource: name + ".frames", withExtension: "json")
     else { throw .missingResource(name) }
-    let stream: Data
-    let index: Data
-    do {
-      stream = try Data(contentsOf: streamURL)
-      index = try Data(contentsOf: indexURL)
-    } catch {
-      throw .malformed(String(describing: error))
-    }
-    try self.init(
-      annexB: stream, index: index, streamID: streamID, formatChanged: formatChanged)
+    let (stream, index): (Data, Data)
+    do { (stream, index) = (try Data(contentsOf: streamURL), try Data(contentsOf: indexURL)) }
+    catch { throw .malformed(String(describing: error)) }
+    try self.init(annexB: stream, index: index, streamID: streamID, formatChanged: formatChanged)
   }
-
   /// Parses a stream and its `.frames.json` index.
   public init(annexB: Data, index: Data, streamID: UInt32, formatChanged: Bool)
-    throws(FixtureStreamError)
-  {
+    throws(FixtureStreamError) {
     let manifest: Manifest
-    do {
-      manifest = try JSONDecoder().decode(Manifest.self, from: index)
-    } catch {
+    do { manifest = try JSONDecoder().decode(Manifest.self, from: index) } catch {
       throw .malformed(String(describing: error))
     }
-    width = manifest.width
-    height = manifest.height
-    frames = []
+    (width, height, frames) = (manifest.width, manifest.height, [])
     for entry in manifest.frames {
       guard entry.offset >= 0, entry.length > 0, entry.offset + entry.length <= annexB.count else {
         throw .malformed("frame \(entry.index) is outside the stream")
       }
       let start = annexB.startIndex + entry.offset
-      let unit = annexB[start..<start + entry.length]
-      frames.append(
-        try Self.frame(
-          unit, entry: entry, streamID: streamID, formatChanged: formatChanged && entry.keyframe))
+      frames.append(try Self.frame(
+          annexB[start..<start + entry.length], entry: entry, streamID: streamID,
+          formatChanged: formatChanged && entry.keyframe))
     }
     guard frames.first?.keyframe == true else { throw .malformed("the first frame is a delta") }
   }
-
   /// The NAL units of an Annex-B access unit, without start codes.
   public static func nalUnits(_ unit: Data) -> [Data] {
     let bytes = [UInt8](unit)
@@ -548,19 +415,15 @@ nonisolated public struct FixtureVideoStream: Sendable {
     var index = 0
     while index + 3 <= bytes.count {
       if bytes[index] == 0, bytes[index + 1] == 0, bytes[index + 2] == 1 {
-        let code = index > 0 && bytes[index - 1] == 0 ? index - 1 : index
-        starts.append((code, index + 3))
+        starts.append((index > 0 && bytes[index - 1] == 0 ? index - 1 : index, index + 3))
         index += 3
-      } else {
-        index += 1
-      }
+      } else { index += 1 }
     }
     return starts.enumerated().map { position, start in
       let end = position + 1 < starts.count ? starts[position + 1].code : bytes.count
       return Data(bytes[start.payload..<end])
     }
   }
-
   private static func frame(
     _ unit: Data, entry: FixtureFrameEntry, streamID: UInt32, formatChanged: Bool
   ) throws(FixtureStreamError) -> VideoFrame {
@@ -572,7 +435,7 @@ nonisolated public struct FixtureVideoStream: Sendable {
       switch header & 0x1F {
       case 7: sps = nal
       case 8: pps = nal
-      case 6, 9: continue  // SEI and access unit delimiters are not decoded.
+      case 6, 9: continue
       default:
         let length = UInt32(nal.count)
         avcc.append(contentsOf: [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: length >> $0) })
@@ -584,35 +447,32 @@ nonisolated public struct FixtureVideoStream: Sendable {
       guard let sps, let pps else { throw .malformed("keyframe \(entry.index) has no SPS/PPS") }
       parameterSets = H264ParameterSets(sps: sps, pps: pps)
     }
-    return VideoFrame(
-      streamId: streamID, keyframe: entry.keyframe, ptsUs: entry.ptsMicroseconds,
+    return VideoFrame(streamId: streamID, keyframe: entry.keyframe, ptsUs: entry.ptsMicroseconds,
       params: parameterSets, formatChanged: formatChanged, avcc: avcc)
   }
-
   private struct Manifest: Decodable {
     var width: Int
     var height: Int
     var frames: [FixtureFrameEntry]
   }
 }
-
 private nonisolated struct FixtureFrameEntry: Decodable {
   var index: Int
   var offset: Int
   var length: Int
   var keyframe: Bool
   var ptsMicroseconds: UInt64
-
   enum CodingKeys: String, CodingKey {
-    case index, offset, length, keyframe
+    case index
+    case offset
+    case length
+    case keyframe
     case ptsMicroseconds = "pts_us"
   }
 }
-
 extension RemoteBrowserTabController {
   /// A local fixture with recorded video. Navigating to a URL containing "small" plays 640×400.
-  public static func fixture(
-    id: String = "btab_fixture", url: String = "https://example.com/"
+  public static func fixture(id: String = "btab_fixture", url: String = "https://example.com/"
   ) -> RemoteBrowserTabController {
     FixtureRemoteBrowser.shared.addTab(id: id, url: url)
     let store = RemoteBrowserStore(sessionID: "fixture", tabID: id)

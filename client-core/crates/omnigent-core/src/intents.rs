@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::mem::discriminant;
 use std::task::Waker;
 
-use crate::macros::pub_enums;
+use crate::macros::{pub_enums, pub_structs};
 use crate::sessions::SessionSummary;
 
 /// How long an accepted intent keeps masking its field: three of the list socket's 4 s rescans.
@@ -29,9 +29,7 @@ impl IntentId {
 }
 
 pub_enums! {
-    /// A change to one field of a session's list row.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum SessionPatch {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum SessionPatch => "A change to one field of a session's list row." {
         Title(String) => "The title.",
         Pin(Option<String>) => "The pin's sort key, or `None` for unpinned.",
         Archived(bool) => "Archived or restored. Archiving also unpins, as the server does.",
@@ -103,56 +101,42 @@ impl SessionPatch {
 }
 
 pub_enums! {
-    /// Whether a write may be sent a second time.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub enum WritePolicy {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum WritePolicy => "Whether a write may be sent a second time." {
         Replayable => "Sending it twice ends in the same state (a metadata `PATCH`, or a `DELETE` whose `404` means done): it is sent once more after the link returns.",
         AtMostOnce => "Never sent again.",
     }
-    /// Where an intent is in its life.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub enum IntentState {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum IntentState => "Where an intent is in its life." {
         Queued => "Waiting for the intents ahead of it on the session's lane.",
         InFlight => "Its write is with the server.",
         Unclear => "Its write was lost with the link; it goes again when the link returns.",
         Held => "The server accepted it; it masks its field until a server row agrees or the hold ends.",
     }
-    /// Why an intent left the ledger before its caller sent it.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum Departure {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum Departure => "Why an intent left the ledger before its caller sent it." {
         Superseded(Box<SessionSummary>) => "A later intent for the same field replaced it; the row as the later one left it.",
         Gone => "The session was removed.",
         GaveUp => "The link did not return in time.",
     }
-    /// What [`IntentLedger::turn`] tells the caller of an intent.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum Turn {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum Turn => "What [`IntentLedger::turn`] tells the caller of an intent." {
         Go => "Send the write now.",
         Wait => "Not yet; the waker fires when that may have changed.",
         Left(Departure) => "The intent is no longer in the ledger.",
     }
-    /// What [`IntentLedger::begin`] did with a new intent.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum Begun {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum Begun => "What [`IntentLedger::begin`] did with a new intent." {
         Recorded(IntentId) => "Recorded; the caller sends its write when [`IntentLedger::turn`] says so.",
         Unneeded(Box<SessionSummary>) => "It put the field back to what the row said before a queued intent, so both were dropped and there is nothing to send.",
     }
-    /// Which of the host's two timers an intent needs.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub enum IntentTimerKind {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum IntentTimerKind => "Which of the host's two timers an intent needs." {
         Hold => "The hold after an accepted write.",
         ReindexHold => "The hold after an accepted mute, through the list's reindex window.",
         Unclear => "The wait for the link to return after a lost write.",
     }
 }
 
-/// A timer the host runs for one intent; when it fires the host reports it back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct IntentTimer {
-    /// The intent.
-    pub intent: IntentId,
-    /// Which wait it bounds.
-    pub kind: IntentTimerKind,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct IntentTimer => "A timer the host runs for one intent; when it fires the host reports it back." {
+        pub intent: IntentId => "The intent.",
+        pub kind: IntentTimerKind => "Which wait it bounds.",
+    }
 }
 
 impl IntentTimer {

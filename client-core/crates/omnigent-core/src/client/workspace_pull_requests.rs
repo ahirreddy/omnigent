@@ -32,24 +32,16 @@ pub(super) fn github_path(path: &str) -> Option<(&str, &str)> {
 }
 
 fn read_method(resource: &str) -> Option<&'static str> {
-    Some(match resource {
-        "" => "GetPullRequest",
-        "changes" => "ListPullRequestFiles",
-        "stack" => "GetPullRequestStack",
-        "native-stack" => "GetPullRequestNativeStack",
-        "pending-review" => "GetPendingReview",
-        "diff" => "GetPullRequestDiff",
-        "commits" => "ListPullRequestCommits",
-        "commit-diff" => "GetCommitDiff",
-        "compare-diff" => "ComparePullRequestRange",
-        "review-threads" => "ListReviewThreads",
-        "labels" => "ListLabels",
-        "reviewers" => "ListReviewerCandidates",
-        "merge-options" => "GetMergeOptions",
-        "merge-queue" => "GetMergeQueue",
-        _ if thread_id(resource).is_some() => "ListReviewThreadComments",
-        _ => return None,
-    })
+    crate::macros::str_table! { resource;
+        "" => "GetPullRequest", "changes" => "ListPullRequestFiles",
+        "stack" => "GetPullRequestStack", "native-stack" => "GetPullRequestNativeStack",
+        "pending-review" => "GetPendingReview", "diff" => "GetPullRequestDiff",
+        "commits" => "ListPullRequestCommits", "commit-diff" => "GetCommitDiff",
+        "compare-diff" => "ComparePullRequestRange", "review-threads" => "ListReviewThreads",
+        "labels" => "ListLabels", "reviewers" => "ListReviewerCandidates",
+        "merge-options" => "GetMergeOptions", "merge-queue" => "GetMergeQueue",
+    }
+    .or_else(|| thread_id(resource).map(|_| "ListReviewThreadComments"))
 }
 
 fn thread_id(resource: &str) -> Option<&str> {
@@ -88,7 +80,6 @@ pub(super) fn method_missing(method: &str) -> SessionError {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Refresh the methods granted to this account on the session's host.
-    ///
     /// # Errors
     /// Returns the connection or host error if the advertised capabilities could not be read.
     pub async fn pull_request_host_methods(

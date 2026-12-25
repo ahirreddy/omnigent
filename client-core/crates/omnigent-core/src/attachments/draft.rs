@@ -5,15 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::policy::{MAX_DRAFT_BYTES, MAX_FILES_PER_DRAFT, MAX_STORED_BYTES, UploadFile};
 use super::upload::{UploadError, UploadUncertainty, UploadedAttachment};
 use crate::ledger::SubmissionOutcome;
-use crate::macros::pub_enums;
+use crate::macros::{pub_enums, pub_structs};
 
-/// The draft a file belongs to: one session in one delivery scope (server plus account).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DraftKey {
-    /// Delivery scope (server plus account).
-    pub scope: String,
-    /// Session id.
-    pub session_id: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] pub struct DraftKey => "The draft a file belongs to: one session in one delivery scope (server plus account)." {
+        pub scope: String => "Delivery scope (server plus account).",
+        pub session_id: String => "Session id.",
+    }
 }
 
 impl DraftKey {
@@ -57,9 +55,7 @@ impl HoldId {
 }
 
 pub_enums! {
-    /// Where a staged file's upload stands.
-    #[derive(Debug, Clone, PartialEq)]
-    pub enum UploadState {
+    #[derive(Debug, Clone, PartialEq)] pub enum UploadState => "Where a staged file's upload stands." {
         Staged => "Not uploaded yet.",
         Uploading { progress: f64 => "Fraction sent." } => "Upload in flight; progress in `0.0..=1.0`, never decreasing.",
         Uploaded(UploadedAttachment) => "Stored on the server.",
@@ -188,9 +184,7 @@ impl AttachmentSubmission {
 }
 
 pub_enums! {
-    /// Why the store refused a request. Nothing changes when one is returned.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum DraftError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum DraftError => "Why the store refused a request. Nothing changes when one is returned." {
         #[error("keep at most {MAX_FILES_PER_DRAFT} attachments and 50 MB per draft (100 MB across drafts)")] DraftLimit => "Adding the file would exceed the per-draft count or byte cap, or the cap across drafts.",
         #[error("no such attachment in this draft")] UnknownItem => "No such file in this draft.",
         #[error("this attachment is part of a message that is being sent or needs review")] Locked => "The file is part of a send in flight or an unreviewed uncertain send.",
@@ -615,22 +609,17 @@ mod hold_tests;
 
 #[cfg(test)]
 mod tests {
-    use url::Url;
-
     use super::*;
     use crate::attachments::policy::MAX_PDF_BYTES;
     use crate::http::TransportError;
-
+    use url::Url;
     const SCOPE: &str = "server/account";
-
     fn key(session: &str) -> DraftKey {
         DraftKey::new(SCOPE, session)
     }
-
     fn file(name: &str) -> UploadFile {
         UploadFile::new(name, None, b"bytes".to_vec()).unwrap()
     }
-
     fn uploaded(session: &str, id: &str, name: &str) -> UploadedAttachment {
         UploadedAttachment {
             server_url: Url::parse("http://127.0.0.1:6767").unwrap(),
@@ -641,7 +630,6 @@ mod tests {
             is_image: false,
         }
     }
-
     fn upload_ok(
         s: &mut AttachmentDraftStore,
         k: &DraftKey,
@@ -656,7 +644,6 @@ mod tests {
     fn limits_and_empty_submission() {
         use DraftError as E;
         use SubmissionOutcome as O;
-
         let (mut s, k) = (AttachmentDraftStore::new(), key("session_a"));
         let b = s.begin_submission(&k).unwrap();
         assert_eq!(b.attachments(), []);
@@ -684,7 +671,6 @@ mod tests {
     #[test]
     fn upload_attempts_progress_cancellation_and_retry() {
         use DraftError as E;
-
         let (mut s, k) = (AttachmentDraftStore::default(), key("session_a"));
         let id = s.add(file("a.txt"), &k).unwrap();
         let att = s.begin_upload(&k, id).unwrap();
@@ -708,7 +694,6 @@ mod tests {
         assert_eq!(upload_ok(&mut s, &k, id), Err(E::UploadUncertain));
         assert_eq!(s.begin_submission(&k), Err(E::NotReady));
         s.remove(&k, id).unwrap();
-
         let ready = s.add(file("r.txt"), &k).unwrap();
         let failed = s.add(file("f.txt"), &k).unwrap();
         upload_ok(&mut s, &k, ready).unwrap();
@@ -733,7 +718,6 @@ mod tests {
     #[test]
     fn submission_reuse_snapshot_scoping_and_uncertainty() {
         use SubmissionOutcome as O;
-
         let (mut s, k) = (AttachmentDraftStore::new(), key("session_a"));
         let id = s.add(file("n.txt"), &k).unwrap();
         upload_ok(&mut s, &k, id).unwrap();

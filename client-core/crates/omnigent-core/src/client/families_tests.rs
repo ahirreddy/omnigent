@@ -1,10 +1,8 @@
-use serde_json::Value;
-
 use super::BatchRoute::{CarriedBy, Refused, Send};
 use super::*;
 use crate::client::test_support::{RouteTransport, connected, json_str, record, run};
 use crate::session_families::SessionFamily;
-
+use serde_json::Value;
 fn member(id: &str, rep: &str) -> SessionSummary {
     let mut s = SessionSummary::new(id, id, "");
     s.family = Some(SessionFamily {
@@ -55,7 +53,6 @@ fn family_changed_by_batch_routes_and_refresh_family() {
         rt(&[("other_peer", &proj), ("solo", &proj), ("lead", &arch)]),
         [Refused, Refused, Send]
     );
-
     let core = connected(RouteTransport::local());
     let api = core.transport();
     api.ok(

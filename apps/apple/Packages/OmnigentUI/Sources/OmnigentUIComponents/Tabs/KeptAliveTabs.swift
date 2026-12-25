@@ -62,10 +62,7 @@ public struct KeptAliveTabs<Item: Identifiable> {
     updateContent: @escaping (NativeView, Item, NativeViewContext) -> Void = { _, _, _ in },
     content: @escaping (Item, NativeViewContext) -> NativeView
   ) {
-    self.items = items
-    self.fraction = fraction
-    self.hinge = hinge
-    self.layout = layout
+    (self.items, self.fraction, self.hinge, self.layout) = (items, fraction, hinge, layout)
     self.place = place
     self.updateContent = updateContent
     self.content = content
@@ -95,24 +92,24 @@ private final class KeptTabSlot: NativeLayoutView {
     let hidden = parent.isTabContentHidden || place == .hidden
     let width = hidden ? lastVisibleWidth ?? parent.layoutWidth : parent.layoutWidth
     guard content == nil || !hidden || !isHidden || deliveredWidth != width else { return nil }
-    deliveredWidth = width
     let wasActive = active
-    active = !hidden && parent.isActiveTabPane && !place.isUnfocusedPane
+    (deliveredWidth, active, clipsToBounds) = (
+      width, !hidden && parent.isActiveTabPane && !place.isUnfocusedPane, place != .whole
+    )
     if isHidden != hidden {
       isHidden = hidden
       setAccessibilityHidden(hidden)
     }
-    clipsToBounds = place != .whole
     var context = parent
-    context.presentationAnchor = self
-    context.isActiveTabPane = active
+    (
+      context.presentationAnchor, context.isActiveTabPane, context.isTabContentHidden,
+      context.hostsConversationToolbar
+    ) = (self, active, hidden, !parent.hostsSessionChrome)
     if !active {
       context.titlebarTrailingItems = nil
     } else if !wasActive {
       context.titlebarTrailingItems?(nil)
     }
-    context.isTabContentHidden = hidden
-    context.hostsConversationToolbar = !parent.hostsSessionChrome
     if hidden { context.layoutWidth = width } else { lastVisibleWidth = parent.layoutWidth }
     return context
   }
@@ -144,8 +141,7 @@ final class KeptTabsSurface<Item: Identifiable>: NativeLayoutView {
   private var needsRefresh = false
 
   func show(_ next: KeptAliveTabs<Item>, in context: NativeViewContext, refresh: Bool = true) {
-    self.tabs = next
-    self.context = context
+    (tabs, self.context) = (next, context)
     if refresh { needsRefresh = true }
     arrange(in: bounds)
   }
@@ -174,10 +170,6 @@ final class KeptTabsSurface<Item: Identifiable>: NativeLayoutView {
       needsRefresh = false
       reconcile(tabs)
     }
-    position(tabs, in: rect)
-  }
-
-  private func position(_ tabs: KeptAliveTabs<Item>, in rect: CGRect) {
     let panes = TabSplitLayout(width: rect.width, fraction: tabs.fraction, hinge: tabs.hinge)
     let tiles = tabs.layout?.geometry(in: rect).panes
     for item in tabs.items {
@@ -227,7 +219,6 @@ nonisolated public struct SideChatTabState: Hashable, Sendable {
     /// Referenced row is no longer in the transcript.
     case unavailable
   }
-
   /// Current phase for the side chat.
   public var phase: Phase
   /// Parent session title.
@@ -235,8 +226,7 @@ nonisolated public struct SideChatTabState: Hashable, Sendable {
 
   /// Creates the side chat tab state.
   public init(phase: Phase, sessionTitle: String) {
-    self.phase = phase
-    self.sessionTitle = sessionTitle
+    (self.phase, self.sessionTitle) = (phase, sessionTitle)
   }
 }
 
@@ -301,47 +291,39 @@ private final class SideChatSurface: NativeLayoutView {
     let content: NativeView
     switch state.phase {
     case .loading:
-      content = LoadingCaptionView(title: "Loading the side chat\u{2026}")
-      scroll.centersShortContent = true
+      (content, scroll.centersShortContent) = (
+        LoadingCaptionView(title: "Loading the side chat\u{2026}"), true
+      )
     case .unavailable:
       let stack = NativeStack(
-        .vertical, spacing: Theme.Spacing.small, insets: .init(16), alignment: .center)
-      stack.append(contentIcon(TabKind.sideChat.systemImage, size: 28))
-      stack.append(
-        contentLabel("Side Chat Unavailable", font: context.font(.title2, weight: .semibold)))
-      stack.append(
-        contentLabel(
-          "This side question is no longer in the conversation's transcript.",
-          font: context.font(.callout), color: .secondaryText))
-      stack.append(ContentAction("Open Conversation", in: context) { [weak self] in self?.open?() })
-      content = stack
-      scroll.centersShortContent = true
+        .vertical, spacing: Theme.Spacing.small, insets: .init(16), alignment: .center,
+        views: [
+          contentIcon(TabKind.sideChat.systemImage, size: 28),
+          contentLabel("Side Chat Unavailable", font: context.font(.title2, weight: .semibold)),
+          contentLabel(
+            "This side question is no longer in the conversation's transcript.",
+            font: context.font(.callout), color: .secondaryText),
+          ContentAction("Open Conversation", in: context) { [weak self] in self?.open?() },
+        ])
+      (content, scroll.centersShortContent) = (stack, true)
     case .loaded(let question, let answer):
-      content = column.wrap(
-        answerView(state.sessionTitle, question: question, answer: answer, in: context))
-      scroll.centersShortContent = false
+      let origin = ContentAction(
+        "From \(state.sessionTitle)", symbol: "arrow.turn.up.left", in: context
+      ) { [weak self] in self?.open?() }
+      origin.explain("Open the conversation")
+      let body =
+        answer.map { SideAnswerMarkdown(answer: $0).makeView(in: context) }
+        ?? contentLabel("No answer yet.", font: context.font(.body), color: .secondaryText)
+      let stack = NativeStack(
+        .vertical, spacing: Theme.Spacing.large, alignment: .start,
+        views: [
+          origin.named("sidechat-tab-origin"),
+          contentLabel(question, font: context.font(.title2, weight: .semibold), selectable: true),
+          body,
+        ])
+      (content, scroll.centersShortContent) = (column.wrap(stack), false)
     }
     scroll.replaceContent(content)
-  }
-
-  private func answerView(
-    _ title: String, question: String, answer: String?, in context: NativeViewContext
-  ) -> NativeView {
-    let stack = NativeStack(.vertical, spacing: Theme.Spacing.large, alignment: .start)
-    let origin = ContentAction("From \(title)", symbol: "arrow.turn.up.left", in: context) {
-      [weak self] in
-      self?.open?()
-    }
-    origin.explain("Open the conversation")
-    stack.append(origin.named("sidechat-tab-origin"))
-    stack.append(
-      contentLabel(question, font: context.font(.title2, weight: .semibold), selectable: true))
-    if let answer {
-      stack.append(SideAnswerMarkdown(answer: answer).makeView(in: context))
-    } else {
-      stack.append(contentLabel("No answer yet.", font: context.font(.body), color: .secondaryText))
-    }
-    return stack
   }
 }
 
@@ -352,12 +334,13 @@ struct SideChatColumn {
   init(in context: NativeViewContext, padding: CGFloat = 0) {
     if context.hasDeviceHinge {
       let gutter = TranscriptColumnInsets(layoutWidth: context.layoutWidth, hasHinge: true)
-      maximum = context.transcriptAppearance.contentWidth.maxWidth
-      insets = ContentInsets(
-        top: padding, leading: gutter.leading, bottom: padding, trailing: gutter.trailing)
+      (maximum, insets) = (
+        context.transcriptAppearance.contentWidth.maxWidth,
+        ContentInsets(
+          top: padding, leading: gutter.leading, bottom: padding, trailing: gutter.trailing)
+      )
     } else {
-      maximum = Theme.transcriptWidth
-      insets = ContentInsets(padding)
+      (maximum, insets) = (Theme.transcriptWidth, ContentInsets(padding))
     }
   }
 
@@ -381,40 +364,15 @@ nonisolated public enum SideChatCopy {
 
 struct SideChatIntro {
   func makeView(in context: NativeViewContext) -> NativeView {
-    let stack = NativeStack(
+    NativeStack(
       .vertical, spacing: Theme.Spacing.small,
-      insets: .init(horizontal: 0, vertical: Theme.Spacing.section * 2), alignment: .center)
-    stack.append(contentIcon(TabKind.sideChat.systemImage, size: 28))
-    stack.append(contentLabel(SideChatCopy.title, font: context.font(.title2, weight: .semibold)))
-    stack.append(
-      contentLabel(SideChatCopy.detail, font: context.font(.callout), color: .secondaryText))
-    return stack.named("sidechat-empty")
-  }
-}
-
-struct SideChatAsked {
-  let question: String
-  var isLate = false
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let stack = NativeStack(
-      .vertical, spacing: Theme.Spacing.medium,
-      insets: .init(
-        horizontal: context.hasDeviceHinge ? 0 : Theme.Spacing.large, vertical: Theme.Spacing.large)
-    )
-    stack.append(
-      MessageRowView(
-        row: Row(id: "sidechat-asked", role: .user, text: question), decoration: MessageDecoration()
-      )
-      .makeView(in: context))
-    stack.append(
-      TurnStatusRow.make(
-        glyph: TypingIndicator.makeView(in: context),
-        label: contentLabel(
-          isLate ? SideChatCopy.stillStarting : "Starting the side chat\u{2026}",
-          font: context.font(.callout), color: .secondaryText)
-      ).named("sidechat-starting"))
-    return stack
+      insets: .init(horizontal: 0, vertical: Theme.Spacing.section * 2), alignment: .center,
+      views: [
+        contentIcon(TabKind.sideChat.systemImage, size: 28),
+        contentLabel(SideChatCopy.title, font: context.font(.title2, weight: .semibold)),
+        contentLabel(SideChatCopy.detail, font: context.font(.callout), color: .secondaryText),
+      ]
+    ).named("sidechat-empty")
   }
 }
 
@@ -460,15 +418,12 @@ public struct PendingSideChatView {
     settings: PendingSideChatSettings? = nil
   ) {
     _draft = draft
-    self.parent = parent
-    self.isStarting = isStarting
-    self.failure = failure
-    self.asked = asked
-    self.isLate = isLate
+    (self.parent, self.isStarting, self.failure, self.asked, self.isLate, self.settings) = (
+      parent, isStarting, failure, asked, isLate, settings
+    )
     self.send = send
     self.dismissFailure = dismissFailure
     self.openParent = openParent
-    self.settings = settings
   }
 
   /// Creates the first-message composer and its origin link.
@@ -481,24 +436,19 @@ public struct PendingSideChatView {
   /// Updates delivery and model choices without replacing the editor.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     guard let page = view as? PendingSideChatSurface else { return }
-    let composer = TranscriptComposer(
-      draft: ComposerDraft($draft), state: composerState,
-      actions: ComposerActions(
-        send: send, selectModel: settings?.selectModel, selectEffort: settings?.selectEffort,
-        dismissDeliveryError: dismissFailure),
-      focusRequest: 1, hasTextChanged: { _ in })
-    page.show(
-      origin: SessionOriginBar(relation: .sideChatOf, origin: parent, open: openParent),
-      composer: composer, question: asked, late: isLate, in: context)
-  }
-
-  private var composerState: ComposerViewState {
     let delivery: DeliveryState =
       if isStarting { .sending } else if let failure { .failed(message: failure) } else { .idle }
     var state = ComposerViewState(
       delivery: delivery, acceptsAttachments: false, placeholder: SideChatCopy.placeholder)
     state.configuration = settings?.configuration
-    return state
+    let composer = TranscriptComposer(
+      draft: ComposerDraft($draft), state: state,
+      actions: ComposerActions(
+        send: send, selectModel: settings?.selectModel, selectEffort: settings?.selectEffort,
+        dismissDeliveryError: dismissFailure), focusRequest: 1, hasTextChanged: { _ in })
+    page.show(
+      origin: SessionOriginBar(relation: .sideChatOf, origin: parent, open: openParent),
+      composer: composer, question: asked, late: isLate, in: context)
   }
 }
 
@@ -528,15 +478,31 @@ private final class PendingSideChatSurface: NativeLayoutView {
       composer.content = source.makeView(in: context)
     }
     let column = SideChatColumn(in: context)
-    if let question {
-      scroll.replaceContent(
-        column.wrap(SideChatAsked(question: question, isLate: late).makeView(in: context)))
-      if self.question != question { scrollToQuestion = true }
-    } else {
-      scroll.replaceContent(column.wrap(SideChatIntro().makeView(in: context)))
-    }
-    self.question = question
-    scroll.centersShortContent = question == nil
+    let body: NativeView =
+      if let question {
+        NativeStack(
+          .vertical, spacing: Theme.Spacing.medium,
+          insets: .init(
+            horizontal: context.hasDeviceHinge ? 0 : Theme.Spacing.large,
+            vertical: Theme.Spacing.large),
+          views: [
+            MessageRowView(
+              row: Row(id: "sidechat-asked", role: .user, text: question),
+              decoration: MessageDecoration()
+            ).makeView(in: context),
+            TurnStatusRow.make(
+              glyph: TypingIndicator.makeView(in: context),
+              label: contentLabel(
+                late ? SideChatCopy.stillStarting : "Starting the side chat\u{2026}",
+                font: context.font(.callout), color: .secondaryText)
+            ).named("sidechat-starting"),
+          ])
+      } else {
+        SideChatIntro().makeView(in: context)
+      }
+    scroll.replaceContent(column.wrap(body))
+    if question != nil, self.question != question { scrollToQuestion = true }
+    (self.question, scroll.centersShortContent) = (question, question == nil)
     requestLayout()
   }
 

@@ -8,6 +8,7 @@
     clippy::future_not_send,
     reason = "Send-ness follows the host transport; WASM transports are !Send by design"
 )]
+use crate::macros::pub_enums;
 
 macro_rules! dispatched {
     ($this:expr, { $($body:tt)* }) => {{
@@ -126,59 +127,18 @@ pub struct CoreConfig {
     pub allows_insecure_http: bool,
 }
 
-/// UI change event emitted in order after state updates.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClientEvent {
-    /// Connection state changed.
-    ConnectionChanged {
-        /// Whether connected now.
-        connected: bool,
-    },
-    /// Added or updated session summaries.
-    SessionsChanged {
-        /// Summaries in read order.
-        sessions: Vec<SessionSummary>,
-    },
-    /// Deleted or inaccessible sessions.
-    SessionsRemoved {
-        /// Removed session ids.
-        ids: Vec<String>,
-    },
-    /// Session list may be stale; refetch inventory when convenient.
-    InventoryInvalidated,
-    /// Re-hydrate this session if open.
-    HydrationRequested {
-        /// Target session id.
-        session_id: String,
-    },
-    /// Updated changed-files section for an open session.
-    ChangedFiles {
-        /// Target session id.
-        session_id: String,
-        /// Environment id (e.g. `default`).
-        environment_id: String,
-        /// Loaded entries or unavailability message.
-        update: ChangedFilesUpdate,
-    },
-    /// Host timer request; call [`ClientCore::intent_timer_elapsed`] after [`IntentTimer::delay_ms`].
-    IntentTimerRequested {
-        /// Requested timer.
-        timer: IntentTimer,
-    },
-    /// Outgoing message expects a turn on this session.
-    TurnExpected {
-        /// Target session id.
-        session_id: String,
-        /// Expectation identifier.
-        expectation: u64,
-    },
-    /// Expected turn was not accepted.
-    TurnExpectationEnded {
-        /// Target session id.
-        session_id: String,
-        /// Matching [`Self::TurnExpected`] identifier.
-        expectation: u64,
-    },
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ClientEvent => "UI change event emitted in order after state updates." {
+        ConnectionChanged { connected: bool => "Whether connected now." } => "Connection state changed.",
+        SessionsChanged { sessions: Vec<SessionSummary> => "Summaries in read order." } => "Added or updated session summaries.",
+        SessionsRemoved { ids: Vec<String> => "Removed session ids." } => "Deleted or inaccessible sessions.",
+        InventoryInvalidated => "Session list may be stale; refetch inventory when convenient.",
+        HydrationRequested { session_id: String => "Target session id." } => "Re-hydrate this session if open.",
+        ChangedFiles { session_id: String => "Target session id.", environment_id: String => "Environment id (e.g. `default`).", update: ChangedFilesUpdate => "Loaded entries or unavailability message." } => "Updated changed-files section for an open session.",
+        IntentTimerRequested { timer: IntentTimer => "Requested timer." } => "Host timer request; call [`ClientCore::intent_timer_elapsed`] after [`IntentTimer::delay_ms`].",
+        TurnExpected { session_id: String => "Target session id.", expectation: u64 => "Expectation identifier." } => "Outgoing message expects a turn on this session.",
+        TurnExpectationEnded { session_id: String => "Target session id.", expectation: u64 => "Matching [`Self::TurnExpected`] identifier." } => "Expected turn was not accepted.",
+    }
 }
 
 /// Non-blocking listener for [`ClientEvent`]s.
@@ -447,7 +407,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Normalizes `server_url` and reads the server manifest.
-    ///
     /// # Errors
     /// Returns [`CoreError`] on invalid URL, transport, or manifest failure.
     pub async fn discover_server(&self, server_url: &str) -> Result<ServerDiscovery, CoreError> {
@@ -500,7 +459,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Connects and confirms identity, replacing any previous connection.
-    ///
     /// # Errors
     /// Returns auth, transport, cancellation, or superseded-connection errors.
     pub async fn connect(
@@ -514,7 +472,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Connects using a recently fetched `/v1/info` body to avoid an extra round trip.
-    ///
     /// # Errors
     /// Returns the same errors as [`Self::connect`].
     pub async fn connect_knowing(
@@ -531,7 +488,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Reconnects with the current connection credentials and pinned identity.
-    ///
     /// # Errors
     /// Returns [`SessionError::NotConnected`] if never connected, then as [`Self::connect`].
     pub async fn reconnect(&self) -> Result<ConnectedServer, SessionError> {
@@ -594,7 +550,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Replaces the bearer token for the active connection without reconnecting.
-    ///
     /// # Errors
     /// Returns [`SessionError::NotConnected`] or [`SessionError::Auth`] on invalid bearer use.
     pub fn rotate_bearer(&self, bearer: SecretString) -> Result<(), SessionError> {

@@ -10,14 +10,12 @@ public protocol BrowserExtensionEngine: AnyObject {
   func runExtensionCommand(_ command: String, extensionID: String, in tab: any BrowserTab)
     async throws(BrowserError)
 }
-
 extension BrowserEngineProvider {
   /// The engine running extensions, if it has started; never starts one.
   public var runningExtensionEngine: (any BrowserExtensionEngine)? {
     runningEngine(for: .chromium) as? any BrowserExtensionEngine
   }
 }
-
 /// Parsed Chrome extension `manifest.json` metadata, permissions, and commands.
 nonisolated public struct BrowserExtensionManifest: Sendable, Hashable {
   /// The extension's name.
@@ -46,8 +44,7 @@ nonisolated public struct BrowserExtensionManifest: Sendable, Hashable {
   public let commands: [BrowserExtensionCommand]
   /// The name of `manifest.json`'s command that opens the action's popup, in MV3 and MV2.
   public static let actionCommands: Set<String> = [
-    "_execute_action", "_execute_browser_action", "_execute_page_action",
-  ]
+    "_execute_action", "_execute_browser_action", "_execute_page_action"]
   /// Reads `folder/manifest.json`.
   public static func load(from folder: URL) throws(BrowserError) -> Self {
     let data: Data
@@ -102,8 +99,7 @@ nonisolated public struct BrowserExtensionManifest: Sendable, Hashable {
     commands = (object["commands"] as? [String: Any] ?? [:]).compactMap { name, value in
       guard let command = value as? [String: Any] else { return nil }
       let keys = command["suggested_key"] as? [String: Any] ?? [:]
-      return BrowserExtensionCommand(
-        name: name, summary: text(command["description"]) ?? "",
+      return BrowserExtensionCommand(name: name, summary: text(command["description"]) ?? "",
         shortcut: ((keys["mac"] ?? keys["default"]) as? String).flatMap(
           BrowserExtensionShortcut.init(chromeKey:)))
     }.sorted { $0.name < $1.name }
@@ -134,20 +130,15 @@ nonisolated public struct BrowserExtensionManifest: Sendable, Hashable {
       let file = folder.appending(path: "_locales/\(locale)/messages.json")
       guard let data = FileManager.default.contents(atPath: file.path),
         let parsed = try? JSONSerialization.jsonObject(with: data, options: [.json5Allowed])
-          as? [String: Any]
-      else { continue }
+          as? [String: Any] else { continue }
       for (key, value) in parsed {
         if let message = (value as? [String: Any])?["message"] as? String,
-          result[key.lowercased()] == nil
-        {
-          result[key.lowercased()] = message
-        }
+          result[key.lowercased()] == nil { result[key.lowercased()] = message }
       }
     }
     return result
   }
 }
-
 /// One of an extension's keyboard commands.
 nonisolated public struct BrowserExtensionCommand: Sendable, Hashable, Identifiable {
   /// The command's name in the manifest, such as `_execute_action`.
@@ -161,7 +152,6 @@ nonisolated public struct BrowserExtensionCommand: Sendable, Hashable, Identifia
   /// Whether the command opens the action's popup.
   public var opensPopup: Bool { BrowserExtensionManifest.actionCommands.contains(name) }
 }
-
 /// macOS-mapped keyboard shortcut parsed from a manifest `suggested_key` string.
 nonisolated public struct BrowserExtensionShortcut: Sendable, Hashable {
   /// The key: a lowercased letter or digit, or a named key (`up`, `space`, `comma`, ...).
@@ -177,8 +167,7 @@ nonisolated public struct BrowserExtensionShortcut: Sendable, Hashable {
   static let namedKeys: [String: String] = [
     "comma": ",", "period": ".", "space": " ", "up": "↑", "down": "↓", "left": "←",
     "right": "→", "home": "↖", "end": "↘", "pageup": "⇞", "pagedown": "⇟", "delete": "⌦",
-    "insert": "Insert",
-  ]
+    "insert": "Insert"]
   /// Parses Chrome `suggested_key` syntax (e.g. `MacCtrl+Shift+Y`), or `nil`.
   public init?(chromeKey: String) {
     let parts = chromeKey.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -196,8 +185,7 @@ nonisolated public struct BrowserExtensionShortcut: Sendable, Hashable {
     let isChar = last.count == 1 && (last.first?.isLetter == true || last.first?.isNumber == true)
     guard isChar || Self.namedKeys[last] != nil, command || control || option else { return nil }
     (self.key, self.command, self.control, self.option, self.shift) = (
-      last, command, control, option, shift
-    )
+      last, command, control, option, shift)
   }
   /// The shortcut as the menu bar shows it, such as ⌃⇧Y.
   public var display: String {
@@ -205,14 +193,12 @@ nonisolated public struct BrowserExtensionShortcut: Sendable, Hashable {
       + (Self.namedKeys[key] ?? key.uppercased())
   }
 }
-
 /// Computes 32-letter (`a`–`p`) Chrome extension IDs from SHA-256 digests.
 nonisolated public enum BrowserExtensionID {
   /// The ID a manifest `key` (base64 SubjectPublicKeyInfo) gives, or nil when it is not base64.
   public static func from(publicKey: String) -> String? {
     guard let data = Data(base64Encoded: publicKey, options: .ignoreUnknownCharacters),
-      !data.isEmpty
-    else { return nil }
+      !data.isEmpty else { return nil }
     return encode(SHA256.hash(data: data))
   }
   /// The ID Chrome gives an unpacked extension without a key: a hash of its folder's real path.
@@ -229,37 +215,28 @@ nonisolated public enum BrowserExtensionID {
       .joined()
   }
 }
-
 /// Formats extension permissions into user-facing install review warnings.
 nonisolated public enum BrowserExtensionPermissions {
-  static let apiWarnings: [String: String] = [
-    "bookmarks": "Read and change your bookmarks",
-    "browsingData": "Delete your browsing data",
-    "clipboardRead": "Read data you copy and paste",
-    "clipboardWrite": "Modify data you copy and paste",
-    "contentSettings":
+  static let apiWarnings: [String: String] = ["bookmarks": "Read and change your bookmarks",
+    "browsingData": "Delete your browsing data", "clipboardRead": "Read data you copy and paste",
+    "clipboardWrite": "Modify data you copy and paste", "contentSettings":
       "Change your settings that control websites' access to features such as cookies, JavaScript, camera and microphone",
     "debugger": "Access the page debugger backend",
     "declarativeNetRequest": "Block content on any page",
     "declarativeNetRequestFeedback": "Read your browsing history",
-    "desktopCapture": "Capture content of your screen",
-    "downloads": "Manage your downloads",
+    "desktopCapture": "Capture content of your screen", "downloads": "Manage your downloads",
     "geolocation": "Detect your physical location",
     "history": "Read and change your browsing history",
     "management": "Manage your apps, extensions, and themes",
     "nativeMessaging": "Communicate with cooperating native applications",
-    "notifications": "Display notifications",
-    "privacy": "Change your privacy-related settings",
+    "notifications": "Display notifications", "privacy": "Change your privacy-related settings",
     "proxy": "Read and change all your data on all websites",
-    "tabCapture": "Capture content of your screen",
-    "tabGroups": "View and manage your tab groups",
+    "tabCapture": "Capture content of your screen", "tabGroups": "View and manage your tab groups",
     "tabs": "Read your browsing history",
     "topSites": "Read a list of your most frequently visited websites",
-    "webNavigation": "Read your browsing history",
-  ]
+    "webNavigation": "Read your browsing history"]
   static let everySite: Set<String> = [
-    "<all_urls>", "*://*/*", "http://*/*", "https://*/*", "*://*/", "http://*/", "https://*/",
-  ]
+    "<all_urls>", "*://*/*", "http://*/*", "https://*/*", "*://*/", "http://*/", "https://*/"]
   /// The warnings to show before installing, most far-reaching first.
   public static func warnings(for manifest: BrowserExtensionManifest) -> [String] {
     var warnings = hostWarning(manifest.hostPatterns).map { [$0] } ?? []
@@ -301,13 +278,11 @@ nonisolated public enum BrowserExtensionPermissions {
     return host.isEmpty ? nil : String(host)
   }
 }
-
 /// Where an installed extension came from.
 nonisolated public enum BrowserExtensionSource: Codable, Hashable, Sendable {
   case unpacked
   case chrome(profile: String)
 }
-
 /// One installed extension as saved in `extensions.json`.
 nonisolated public struct BrowserExtensionRecord: Codable, Hashable, Sendable {
   /// The extension ID.
@@ -319,7 +294,6 @@ nonisolated public struct BrowserExtensionRecord: Codable, Hashable, Sendable {
   /// Whether the browser loads it.
   public var enabled: Bool
 }
-
 /// An installed extension: its record and, when its folder is still usable, its manifest.
 nonisolated public struct BrowserExtension: Identifiable, Hashable, Sendable {
   /// What is saved.
@@ -345,7 +319,6 @@ nonisolated public struct BrowserExtension: Identifiable, Hashable, Sendable {
   /// A page of the extension, as Chromium addresses it.
   public func pageURL(_ path: String) -> URL? { URL(string: "chrome-extension://\(id)/\(path)") }
 }
-
 /// An extension the user picked, checked and ready to install once they confirm.
 nonisolated public struct BrowserExtensionCandidate: Identifiable, Hashable, Sendable {
   /// The ID it will have.
@@ -359,10 +332,8 @@ nonisolated public struct BrowserExtensionCandidate: Identifiable, Hashable, Sen
   /// What it may do, in Chrome's words.
   public var warnings: [String] { BrowserExtensionPermissions.warnings(for: manifest) }
 }
-
 /// Persists installed unpacked and imported Chrome extensions in `extensions.json`.
-@Observable
-public final class BrowserExtensionStore {
+@Observable public final class BrowserExtensionStore {
   /// The installed extensions, in install order.
   public private(set) var extensions: [BrowserExtension] = []
   /// Whether agents driving browser tabs may reach extensions' pages, frames and scripts.
@@ -400,8 +371,7 @@ public final class BrowserExtensionStore {
   public func `extension`(id: String) -> BrowserExtension? { extensions.first { $0.id == id } }
   /// Checks an extension folder before the user confirms installing it.
   public func inspect(folder: URL, source: BrowserExtensionSource) throws(BrowserError)
-    -> BrowserExtensionCandidate
-  {
+    -> BrowserExtensionCandidate {
     let real = folder.resolvingSymlinksInPath()
     let manifest = try BrowserExtensionManifest.load(from: real)
     if case .unpacked = source { try Self.checkLoadable(real) }
@@ -419,14 +389,11 @@ public final class BrowserExtensionStore {
       folder = try Self.copy(candidate.folder, to: Self.copiesURL(in: directory), id: id)
       id = BrowserExtensionID.of(candidate.manifest, in: folder)
     }
-    let installed = Self.resolve(
-      BrowserExtensionRecord(
+    let installed = Self.resolve(BrowserExtensionRecord(
         id: id, folderPath: folder.path, source: candidate.source, enabled: true))
     if let index = extensions.firstIndex(where: { $0.id == id }) {
       extensions[index] = installed
-    } else {
-      extensions.append(installed)
-    }
+    } else { extensions.append(installed) }
     save()
   }
   /// Turns an extension on or off.
@@ -444,11 +411,9 @@ public final class BrowserExtensionStore {
     save()
     guard case .chrome = removed.record.source, let directory,
       removed.folder.resolvingSymlinksInPath().path.hasPrefix(
-        Self.copiesURL(in: directory).resolvingSymlinksInPath().path + "/")
-    else { return }
+        Self.copiesURL(in: directory).resolvingSymlinksInPath().path + "/") else { return }
     do { try FileManager.default.removeItem(at: removed.folder) } catch {
-      throw .storageFailed(
-        "Could not delete \(removed.folder.path): \(error.localizedDescription)")
+      throw .storageFailed("Could not delete \(removed.folder.path): \(error.localizedDescription)")
     }
   }
   /// Writes pending changes now.
@@ -487,7 +452,6 @@ public final class BrowserExtensionStore {
     return destination.resolvingSymlinksInPath()
   }
 }
-
 #if os(macOS)
   /// An extension installed in one of Google Chrome's profiles.
   nonisolated public struct ChromeInstalledExtension: Identifiable, Hashable, Sendable {
@@ -502,7 +466,6 @@ public final class BrowserExtensionStore {
     /// Unique per profile.
     public var id: String { "\(profile)/\(extensionID)" }
   }
-
   /// What a look through Google Chrome's profiles found.
   nonisolated public struct ChromeExtensionListing: Sendable, Hashable {
     /// The extensions, by name.
@@ -510,7 +473,6 @@ public final class BrowserExtensionStore {
     /// Extensions that could not be read, each with the reason.
     public let problems: [String]
   }
-
   /// Lists extensions installed across profiles in Google Chrome's data directory.
   nonisolated public struct ChromeExtensionImporter: Sendable {
     /// Chrome's data folder.
@@ -544,9 +506,7 @@ public final class BrowserExtensionStore {
           let folder = extensionsFolder.appending(
             path: "\(id)/\(newest)", directoryHint: .isDirectory)
           do {
-            found.append(
-              ChromeInstalledExtension(
-                extensionID: id, profile: profile, folder: folder,
+            found.append(ChromeInstalledExtension(extensionID: id, profile: profile, folder: folder,
                 manifest: try BrowserExtensionManifest.load(from: folder)))
           } catch { problems.append("\(profile)/\(id): \(error.localizedDescription)") }
         }

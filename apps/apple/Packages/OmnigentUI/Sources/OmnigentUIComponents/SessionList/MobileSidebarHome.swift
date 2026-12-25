@@ -3,12 +3,67 @@
   import OmnigentPlatform
   import UIKit
 
+  final class MobileStringDragDrop: NSObject, UIDragInteractionDelegate, UIDropInteractionDelegate {
+    var dragProvider: (() -> NSItemProvider?)?
+    var canDrop: (() -> Bool)?
+    var highlight: ((Bool) -> Void)?
+    var prepareDrop: (() -> ((SidebarDragItem, CGPoint) -> Void)?)?
+
+    func configure(
+      on view: UIView, drag: Bool = false, drop: Bool = true,
+      dragProvider: (() -> NSItemProvider?)? = nil, canDrop: (() -> Bool)? = nil,
+      highlight: ((Bool) -> Void)? = nil,
+      prepareDrop: (() -> ((SidebarDragItem, CGPoint) -> Void)?)? = nil
+    ) {
+      self.dragProvider = dragProvider
+      self.canDrop = canDrop
+      self.highlight = highlight
+      self.prepareDrop = prepareDrop
+      if drag { view.addInteraction(UIDragInteraction(delegate: self)) }
+      if drop { view.addInteraction(UIDropInteraction(delegate: self)) }
+    }
+
+    func dragInteraction(
+      _ interaction: UIDragInteraction, itemsForBeginning session: any UIDragSession
+    ) -> [UIDragItem] { dragProvider?().map { [UIDragItem(itemProvider: $0)] } ?? [] }
+
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession)
+      -> Bool
+    { canDrop?() == true && session.canLoadObjects(ofClass: String.self) }
+
+    func dropInteraction(
+      _ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession
+    ) -> UIDropProposal {
+      let allowed = canDrop?() == true
+      highlight?(allowed)
+      return UIDropProposal(operation: allowed ? .copy : .cancel)
+    }
+
+    func dropInteraction(
+      _ interaction: UIDropInteraction, sessionDidExit session: any UIDropSession
+    ) { highlight?(false) }
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: any UIDropSession)
+    { highlight?(false) }
+
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
+      highlight?(false)
+      guard canDrop?() == true, let host = interaction.view, let deliver = prepareDrop?() else {
+        return
+      }
+      let location = session.location(in: host)
+      _ = session.loadObjects(ofClass: String.self) { objects in
+        if let payload = objects.first, let item = SidebarDragItem(payload: payload) {
+          deliver(item, location)
+        }
+      }
+    }
+  }
+
   struct MobileSidebarHome: NativeControlConfiguration {
     typealias Coordinator = Void
     typealias Control = MobileSidebarHomeController
     let sidebar: SidebarView
     @NativeValue var section: PhoneSidebarSection
-
     func makeControl(context: Context) -> MobileSidebarHomeController { .init(style: .plain) }
     func refresh(_ controller: MobileSidebarHomeController, context: Context) {
       controller.show(self, environment: context.environment)
@@ -17,7 +72,6 @@
 
   class MobileSessionTableController: UITableViewController {
     private var currentCells: Set<ObjectIdentifier> = []
-
     func beginCellUpdates() { currentCells.removeAll(keepingCapacity: true) }
     func didConfigure(_ cell: UITableViewCell) { currentCells.insert(ObjectIdentifier(cell)) }
     func refresh(_ cell: UITableViewCell, at path: IndexPath) {}
@@ -28,38 +82,67 @@
       }
     }
 
+    func registerProjectCells() {
+      tableView.register(MobileProjectHeaderCell.self, forCellReuseIdentifier: "folder")
+      tableView.register(MobileProjectMoreCell.self, forCellReuseIdentifier: "more")
+      tableView.register(MobileSidebarHomeController.Cell.self, forCellReuseIdentifier: "note")
+    }
+
+    func bindOpen<Item: Equatable>(
+      _ cell: UITableViewCell, key: Item,
+      lookup: @escaping @MainActor (IndexPath) -> Item?,
+      open: @escaping @MainActor (UITableViewCell, Item) -> Bool
+    ) {
+      (cell as? MobileSidebarHomeController.Cell)?.open = { [weak self, weak cell] in
+        guard let self, let cell, let path = tableView.indexPath(for: cell), lookup(path) == key
+        else { return false }
+        return open(cell, key)
+      }
+    }
+
+    func defaultContextMenu(at path: IndexPath) -> UIContextMenuConfiguration? {
+      let cell = tableView.cellForRow(at: path)
+      return (cell as? MobileProjectHeaderCell)?.menuConfiguration()
+        ?? (cell as? MobileRecentSessionCell)?.menuConfiguration()
+    }
+
+    func applySnapshot<Section: Hashable & Sendable, Item: Hashable & Sendable>(
+      to source: UITableViewDiffableDataSource<Section, Item>, sections: [(Section, [Item])]
+    ) {
+      var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
+      for (section, items) in sections {
+        snapshot.appendSections([section])
+        snapshot.appendItems(items, toSection: section)
+      }
+      source.apply(snapshot, animatingDifferences: false)
+    }
+
     override func tableView(
       _ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath
-    ) {
-      if !currentCells.contains(ObjectIdentifier(cell)) { refresh(cell, at: indexPath) }
-    }
+    ) { if !currentCells.contains(ObjectIdentifier(cell)) { refresh(cell, at: indexPath) } }
 
     override func viewDidLoad() {
       super.viewDidLoad()
       tableView.register(MobileRecentSessionCell.self, forCellReuseIdentifier: "sidebar-recent")
-      tableView.selfSizingInvalidation = .enabledIncludingConstraints
-      tableView.backgroundColor = .clear
-      tableView.separatorStyle = .none
-      tableView.keyboardDismissMode = .interactive
-      tableView.rowHeight = UITableView.automaticDimension
-      tableView.estimatedRowHeight = 48
-      tableView.sectionHeaderTopPadding = 0
-      tableView.selectionFollowsFocus = false
+      (
+        tableView.selfSizingInvalidation, tableView.backgroundColor, tableView.separatorStyle,
+        tableView.keyboardDismissMode, tableView.rowHeight, tableView.estimatedRowHeight,
+        tableView.sectionHeaderTopPadding, tableView.selectionFollowsFocus
+      ) = (
+        .enabledIncludingConstraints, .clear, .none, .interactive, UITableView.automaticDimension,
+        48, 0, false
+      )
     }
 
     override func tableView(
       _ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath
-    )
-      -> UISwipeActionsConfiguration?
-    {
+    ) -> UISwipeActionsConfiguration? {
       (tableView.cellForRow(at: indexPath) as? MobileRecentSessionCell)?.swipeActions(leading: true)
     }
 
     override func tableView(
       _ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
-    )
-      -> UISwipeActionsConfiguration?
-    {
+    ) -> UISwipeActionsConfiguration? {
       (tableView.cellForRow(at: indexPath) as? MobileRecentSessionCell)?.swipeActions(
         leading: false)
     }
@@ -72,7 +155,6 @@
       case session(String)
       case navigation(String)
     }
-
     private var content:
       (home: MobileSidebarHome, environment: NativeViewContext, recent: [String: SessionSummary])?
     private var home: MobileSidebarHome? { content?.home }
@@ -119,10 +201,7 @@
       next = next.map { $0.filter { seen.insert($0).inserted } }
       if sections != next {
         sections = next
-        var snapshot = NSDiffableDataSourceSnapshot<Group, Row>()
-        snapshot.appendSections(groups)
-        for (group, rows) in zip(groups, next) { snapshot.appendItems(rows, toSection: group) }
-        source.apply(snapshot, animatingDifferences: false)
+        applySnapshot(to: source, sections: Array(zip(groups, next)))
       }
       refreshVisibleCells()
     }
@@ -138,8 +217,9 @@
       guard let content else { return }
       let sidebar = content.home.sidebar
       cell.begin(row)
-      cell.accessoryType = row == .projects ? .disclosureIndicator : .none
-      cell.selectionStyle = .none
+      (cell.accessoryType, cell.selectionStyle) = (
+        row == .projects ? .disclosureIndicator : .none, .none
+      )
       var selected = false
       switch row {
       case .projects:
@@ -182,8 +262,7 @@
       case .session(let id):
         guard let session = content?.recent[id] else { return false }
         home.sidebar.select(home.sidebar.state.destination(of: session))
-      case .navigation(let key):
-        return routes[key]?.open(in: home.sidebar) ?? false
+      case .navigation(let key): return routes[key]?.open(in: home.sidebar) ?? false
       }
       return true
     }
@@ -192,9 +271,7 @@
       _ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath,
       point: CGPoint
     ) -> UIContextMenuConfiguration? {
-      if let recent = tableView.cellForRow(at: indexPath) as? MobileRecentSessionCell {
-        return recent.menuConfiguration()
-      }
+      if let menu = defaultContextMenu(at: indexPath) { return menu }
       guard case .navigation(let key) = source.itemIdentifier(for: indexPath), let home else {
         return nil
       }
@@ -212,14 +289,16 @@
       }
       let header = UITableViewHeaderFooterView(reuseIdentifier: nil)
       var label = UIListContentConfiguration.header()
-      label.text = title
-      label.textProperties.font = .preferredFont(
-        forTextStyle: .subheadline, compatibleWith: traitCollection)
-      label.textProperties.color = PhoneSidebarStyle.caption
-      label.directionalLayoutMargins.leading = 28
-      header.contentConfiguration = label
-      header.backgroundConfiguration = .clear()
-      header.accessibilityTraits = .header
+      (
+        label.text, label.textProperties.font, label.textProperties.color,
+        label.directionalLayoutMargins.leading
+      ) = (
+        title, .preferredFont(forTextStyle: .subheadline, compatibleWith: traitCollection),
+        PhoneSidebarStyle.caption, 28
+      )
+      (header.contentConfiguration, header.backgroundConfiguration, header.accessibilityTraits) = (
+        label, .clear(), .header
+      )
       return header
     }
 
@@ -242,13 +321,10 @@
       func begin(_ row: Row) {
         observation.cancel()
         guard identity != row else { return }
-        identity = row
-        navigation = nil
-        lastBadge = nil
-        accessoryView = nil
+        (identity, navigation, lastBadge, accessoryView, accessibilityValue, accessibilityHint) = (
+          row, nil, nil, nil, nil, nil
+        )
         accessibilityTraits.remove(.staticText)
-        accessibilityValue = nil
-        accessibilityHint = nil
       }
 
       override func prepareForReuse() {
@@ -262,19 +338,21 @@
 
       func showPagesFailure(_ failure: String, retry: (@MainActor () -> Void)?) {
         var label = UIListContentConfiguration.cell()
-        label.image = UIImage(systemName: "exclamationmark.circle")
-        label.imageProperties.tintColor = .secondaryLabel
-        label.text = SidebarNavigationItem.pagesFailureText
-        label.textProperties.color = .secondaryLabel
-        label.textProperties.font = .preferredFont(forTextStyle: .caption1)
-        label.textProperties.numberOfLines = 0
-        label.directionalLayoutMargins = .init(top: 8, leading: 28, bottom: 8, trailing: 12)
+        (
+          label.image, label.imageProperties.tintColor, label.text, label.textProperties.color,
+          label.textProperties.font, label.textProperties.numberOfLines,
+          label.directionalLayoutMargins
+        ) = (
+          UIImage(systemName: "exclamationmark.circle"), .secondaryLabel,
+          SidebarNavigationItem.pagesFailureText, .secondaryLabel,
+          .preferredFont(forTextStyle: .caption1), 0, .init(top: 8, leading: 28, bottom: 8, trailing: 12)
+        )
         if contentConfiguration as? UIListContentConfiguration != label {
           contentConfiguration = label
         }
-        accessibilityIdentifier = "sidebar-pages-failure"
-        accessibilityHint = failure
-        accessibilityTraits = retry == nil ? .staticText : .button
+        (accessibilityIdentifier, accessibilityHint, accessibilityTraits) = (
+          "sidebar-pages-failure", failure, retry == nil ? .staticText : .button
+        )
         guard retry != nil else {
           accessoryView = nil
           return
@@ -283,10 +361,9 @@
         let button = UIButton(
           configuration: .plain(),
           primaryAction: UIAction(title: String(localized: "Retry")) { [weak self] action in
-            guard let self, let button = action.sender as? UIButton, accessoryView === button else {
-              return
+            if let self, let button = action.sender as? UIButton, accessoryView === button {
+              _ = open?()
             }
-            _ = open?()
           })
         button.accessibilityIdentifier = "sidebar-pages-retry"
         button.sizeToFit()
@@ -296,14 +373,12 @@
       func markSelected(_ selected: Bool, environment: NativeViewContext) {
         var fill = UIBackgroundConfiguration.clear()
         if selected {
-          fill.cornerRadius = Theme.Radius.large
-          fill.backgroundInsets = NSDirectionalEdgeInsets(
-            top: 1, leading: 20, bottom: 1, trailing: 20)
-          fill.backgroundColor = UIColor.label.withAlphaComponent(
-            environment.colorScheme == .dark ? 0.16 : 0.05)
+          (fill.cornerRadius, fill.backgroundInsets, fill.backgroundColor) = (
+            Theme.Radius.large, .init(top: 1, leading: 20, bottom: 1, trailing: 20),
+            UIColor.label.withAlphaComponent(environment.colorScheme == .dark ? 0.16 : 0.05)
+          )
           if environment.colorSchemeContrast == .increased {
-            fill.strokeColor = ThemeColor.border.resolve(in: environment)
-            fill.strokeWidth = 1
+            (fill.strokeColor, fill.strokeWidth) = (ThemeColor.border.resolve(in: environment), 1)
           }
         }
         if backgroundConfiguration != fill { backgroundConfiguration = fill }
@@ -315,8 +390,7 @@
         let isFilter = if case .filter = model.item { true } else { false }
         let badge =
           model.liveBadge != nil && navigation == model.item ? lastBadge : model.snapshotBadge
-        lastBadge = badge
-        navigation = model.item
+        (lastBadge, navigation) = (badge, model.item)
         nativeLabel(
           title: label.title, symbol: label.symbol, id: label.identifier,
           badge: isFilter ? nil : badge, indent: model.item.indent,
@@ -347,40 +421,39 @@
         }
         let badge = accessoryView as? UILabel ?? UILabel()
         let font = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
-        badge.font = .monospacedDigitSystemFont(ofSize: font.pointSize, weight: .semibold)
-        badge.text = value
-        badge.textAlignment = .center
-        badge.isAccessibilityElement = false
-        badge.textColor =
+        (
+          badge.font, badge.text, badge.textAlignment, badge.isAccessibilityElement,
+          badge.textColor, badge.backgroundColor
+        ) = (
+          .monospacedDigitSystemFont(ofSize: font.pointSize, weight: .semibold), value, .center,
+          false,
           (navigation == .filter(.needsResponse) ? Theme.attention : Theme.secondary).resolve(
-            in: environment)
-        badge.backgroundColor = ThemeColor.hover.resolve(in: environment)
+            in: environment), ThemeColor.hover.resolve(in: environment)
+        )
         badge.sizeToFit()
         badge.frame.size.width += 2 * Theme.Spacing.small
         badge.frame.size.height += 2 * Theme.Spacing.tiny
-        badge.layer.cornerRadius = badge.bounds.height / 2
-        badge.clipsToBounds = true
+        (badge.layer.cornerRadius, badge.clipsToBounds) = (badge.bounds.height / 2, true)
         if accessoryView !== badge { accessoryView = badge }
         setNeedsLayout()
       }
 
       func nativeLabel(
-        title: String, symbol: String?, id: String, badge: String? = nil,
-        indent: CGFloat = 0, medium: Bool = false
+        title: String, symbol: String?, id: String, badge: String? = nil, indent: CGFloat = 0,
+        medium: Bool = false
       ) {
         var label = UIListContentConfiguration.valueCell()
-        label.text = title
-        label.secondaryText = badge
-        label.image = symbol.flatMap { UIImage(systemName: $0) }
-        label.imageProperties.tintColor = PhoneSidebarStyle.ink
-        label.imageProperties.reservedLayoutSize = CGSize(width: symbol == nil ? 0 : 24, height: 0)
-        label.imageToTextPadding = 16
-        label.textProperties.color = PhoneSidebarStyle.ink
         let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
-        label.textProperties.font =
-          medium ? .systemFont(ofSize: font.pointSize, weight: .medium) : font
-        label.directionalLayoutMargins = .init(
-          top: 12, leading: 28 + indent, bottom: 12, trailing: 28)
+        (
+          label.text, label.secondaryText, label.image, label.imageProperties.tintColor,
+          label.imageProperties.reservedLayoutSize, label.imageToTextPadding,
+          label.textProperties.color, label.textProperties.font, label.directionalLayoutMargins
+        ) = (
+          title, badge, symbol.flatMap { UIImage(systemName: $0) }, PhoneSidebarStyle.ink,
+          CGSize(width: symbol == nil ? 0 : 24, height: 0), 16, PhoneSidebarStyle.ink,
+          medium ? .systemFont(ofSize: font.pointSize, weight: .medium) : font,
+          .init(top: 12, leading: 28 + indent, bottom: 12, trailing: 28)
+        )
         if contentConfiguration as? UIListContentConfiguration != label {
           contentConfiguration = label
         }
@@ -400,9 +473,7 @@
       } else if let model = SidebarNavigationSource(
         self, state: sidebar.state, selection: sidebar.selection, actions: sidebar.actions,
         gadgets: sidebar.gadgets)
-      {
-        cell.showNavigation(model, environment: environment)
-      }
+      { cell.showNavigation(model, environment: environment) }
     }
 
     func open(in sidebar: SidebarView) -> Bool {
@@ -430,9 +501,7 @@
             children: [
               UIAction(
                 title: SidebarGadgets.refreshTitle, image: UIImage(systemName: "arrow.clockwise")
-              ) { _ in
-                gadgets.action.refresh()
-              }
+              ) { _ in gadgets.action.refresh() }
             ])
         }
       }
@@ -444,14 +513,22 @@
           UIAction(
             title: SidebarGrid.deleteTitle, image: UIImage(systemName: "trash"),
             attributes: .destructive
-          ) { _ in
-            remove()
-          }
+          ) { _ in remove() }
         ])
       }
     }
 
     var homeKey: String { labelInfo?.identifier ?? "sidebar-pages-failure" }
+  }
+
+  extension UIButton.Configuration {
+    mutating func setFont(_ font: UIFont) {
+      titleTextAttributesTransformer = .init {
+        var attrs = $0
+        attrs.font = font
+        return attrs
+      }
+    }
   }
 
   extension UIView {
@@ -487,32 +564,50 @@
       NSLayoutConstraint.activate(constraints)
     }
 
-    fileprivate func installFooter(_ views: [UIView], spacing: CGFloat = 0) {
-      isAccessibilityElement = false
-      selectionStyle = .none
-      backgroundConfiguration = .clear()
-      for case let button as UIButton in views {
-        button.isPointerInteractionEnabled = true
-        button.titleLabel?.adjustsFontForContentSizeCategory = true
-        let target = button.heightAnchor.constraint(
-          greaterThanOrEqualToConstant: Theme.Control.target)
-        target.priority = .defaultHigh
-        target.isActive = true
+    func showProjectBox(_ part: SidebarBoxPart, selected: Bool) {
+      var fill = UIBackgroundConfiguration.clear()
+      fill.backgroundInsets = .init(
+        top: part.opens ? SidebarBoxMetrics.gap : 0, leading: 12,
+        bottom: part.closes ? SidebarBoxMetrics.gap : 0, trailing: 12)
+      let box = backgroundConfiguration?.customView ?? UIView()
+      box.backgroundColor = selected ? .tertiarySystemFill : .quaternarySystemFill
+      var corners: CACornerMask = []
+      if part.opens { corners.formUnion([.layerMinXMinYCorner, .layerMaxXMinYCorner]) }
+      if part.closes { corners.formUnion([.layerMinXMaxYCorner, .layerMaxXMaxYCorner]) }
+      (
+        box.layer.cornerRadius, box.layer.cornerCurve, box.layer.maskedCorners, fill.customView,
+        fill.edgesAddingLayoutMarginsToBackgroundInsets
+      ) = (SidebarBoxMetrics.radius, .continuous, corners, box, [])
+      if backgroundConfiguration != fill { backgroundConfiguration = fill }
+      configureAccessibility(selected: selected)
+    }
+
+    func showProjectNote(title: String?, composing: String? = nil) {
+      var note = UIListContentConfiguration.cell()
+      note.text = title
+      note.directionalLayoutMargins = .init(
+        top: 12, leading: 28 + SessionFamilyMetrics.folderNoteIndent, bottom: 12, trailing: 28)
+      if let composing {
+        note.image = UIImage(systemName: "plus.bubble")
+        note.textProperties.font = .italicSystemFont(
+          ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize)
+        (accessibilityIdentifier, accessibilityTraits) = (
+          "sidebar-project-new-session-\(composing)", .button
+        )
+      } else {
+        (accessibilityIdentifier, note.textProperties.color, accessibilityTraits) = (
+          nil, .secondaryLabel, .staticText
+        )
       }
-      let stack = UIStackView(arrangedSubviews: views)
-      stack.axis = .vertical
-      stack.spacing = spacing
-      stack.translatesAutoresizingMaskIntoConstraints = false
-      contentView.addSubview(stack)
-      let guide = contentView.layoutMarginsGuide
-      NSLayoutConstraint.activate([
-        stack.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
-        stack.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
-        stack.topAnchor.constraint(
-          equalTo: contentView.topAnchor, constant: Theme.Spacing.extraSmall),
-        stack.bottomAnchor.constraint(
-          equalTo: contentView.bottomAnchor, constant: -Theme.Spacing.extraSmall),
-      ])
+      if let title {
+        (accessoryView, accessibilityLabel) = (nil, title)
+      } else {
+        let spinner =
+          (accessoryView as? UIActivityIndicatorView) ?? UIActivityIndicatorView(style: .medium)
+        spinner.startAnimating()
+        (accessoryView, accessibilityLabel) = (spinner, String(localized: "Loading sessions"))
+      }
+      if contentConfiguration as? UIListContentConfiguration != note { contentConfiguration = note }
     }
 
     fileprivate func updateFooter(_ environment: NativeViewContext) {
@@ -527,62 +622,19 @@
   }
 
   final class MobileSidebarPagingCell: UITableViewCell {
-    private let search = TouchPrimaryActionButton(configuration: .plain())
-    private let more = TouchPrimaryActionButton(configuration: .plain())
-    private var commands = SidebarPagingCommands()
+    private let pagingView = SidebarPagingView(frame: .zero)
     private var displaying = false
-    private let paging = SidebarPagingTracker()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
       super.init(style: style, reuseIdentifier: reuseIdentifier)
-      installFooter([search, more])
-      search.contentHorizontalAlignment = .leading
-      search.configuration?.image = UIImage(systemName: "magnifyingglass")
-      search.configuration?.imagePadding = Theme.Spacing.small
-      more.configuration?.baseForegroundColor = .secondaryLabel
-      search.configuration?.titleLineBreakMode = .byWordWrapping
-      more.configuration?.titleLineBreakMode = .byWordWrapping
-      search.addAction(
-        UIAction { [weak self] _ in if let self, search.isEnabled { commands.search?() } },
-        for: .primaryActionTriggered)
-      more.addAction(
-        UIAction { [weak self] _ in
-          if let self, more.isEnabled { paging.loadManually(commands.nextPage) }
-        },
-        for: .primaryActionTriggered)
+      (isAccessibilityElement, selectionStyle, backgroundConfiguration) = (false, .none, .clear())
+      pinToContentView(pagingView, leading: 0, trailing: 0)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func show(_ commands: SidebarPagingCommands, environment: NativeViewContext) {
-      let previous = self.commands.nextPage
-      let searchChanged = (self.commands.search == nil) != (commands.search == nil)
-      self.commands = commands
-      let page = commands.nextPage
-      paging.transition(from: previous, to: page)
       updateFooter(environment)
-      search.isHidden = commands.search == nil
-      search.isEnabled = environment.isEnabled && !search.isHidden
-      search.accessibilityIdentifier = search.isHidden ? nil : "sidebar-search-all"
-      let title = String(localized: "Search all sessions", locale: environment.locale)
-      if search.configuration?.title != title { search.configuration?.title = title }
-      more.isHidden = page == nil
-      more.isEnabled = environment.isEnabled && page?.isLoading == false
-      more.accessibilityIdentifier = more.isHidden ? nil : "sidebar-load-more"
-      more.accessibilityLabel = page?.accessibilityLabel
-      more.accessibilityValue = page?.accessibilityValue
-      let loading = page?.isLoading == true
-      let label = loading ? String(localized: "Loading…", locale: environment.locale) : page?.title
-      if searchChanged || more.configuration?.title != label
-        || more.configuration?.showsActivityIndicator != loading
-      {
-        var config = more.configuration
-        config?.title = label
-        config?.showsActivityIndicator = loading
-        more.configuration = config
-        invalidateIntrinsicContentSize()
-      }
+      if pagingView.show(commands, environment: environment) { invalidateIntrinsicContentSize() }
       scheduleRead()
     }
 
@@ -592,25 +644,24 @@
     }
     func didEndDisplaying() {
       displaying = false
-      paging.reset()
+      pagingView.reset()
     }
     override func didMoveToWindow() {
       super.didMoveToWindow()
-      if window == nil { paging.reset() } else { scheduleRead() }
+      if window == nil { pagingView.reset() } else { scheduleRead() }
     }
 
     private func scheduleRead() {
       guard displaying, window != nil else { return }
-      paging.triggerAutoLoad(
-        for: commands.nextPage,
-        isReady: { [weak self] in self?.displaying == true && self?.window != nil },
-        latest: { [weak self] in self?.commands.nextPage })
+      pagingView.triggerAutoLoad { [weak self] in
+        self?.displaying == true && self?.window != nil
+      }
     }
 
     override func prepareForReuse() {
       super.prepareForReuse()
-      didEndDisplaying()
-      commands = SidebarPagingCommands()
+      displaying = false
+      pagingView.reset(clearState: true)
     }
   }
 
@@ -624,26 +675,39 @@
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
       super.init(style: style, reuseIdentifier: reuseIdentifier)
-      installFooter([placeholder, message, clear], spacing: Theme.Spacing.small)
-      message.font = .preferredFont(forTextStyle: .callout)
-      message.adjustsFontForContentSizeCategory = true
-      message.numberOfLines = 0
-      message.textColor = .secondaryLabel
-      clear.contentHorizontalAlignment = .leading
+      (
+        isAccessibilityElement, selectionStyle, backgroundConfiguration, message.font,
+        message.adjustsFontForContentSizeCategory, message.numberOfLines, message.textColor,
+        clear.isPointerInteractionEnabled, clear.contentHorizontalAlignment
+      ) = (
+        false, .none, .clear(), .preferredFont(forTextStyle: .callout), true, 0, .secondaryLabel,
+        true, .leading
+      )
+      clear.titleLabel?.adjustsFontForContentSizeCategory = true
       clear.configuration?.contentInsets = .zero
       clear.configuration?.titleLineBreakMode = .byWordWrapping
-      clear.configuration?.titleTextAttributesTransformer = .init {
-        var attributes = $0
-        attributes.font = .preferredFont(forTextStyle: .callout)
-        return attributes
-      }
+      clear.configuration?.setFont(.preferredFont(forTextStyle: .callout))
+      let target = clear.heightAnchor.constraint(greaterThanOrEqualToConstant: Theme.Control.target)
+      (target.priority, target.isActive) = (.defaultHigh, true)
       clear.addAction(
         UIAction { [weak self] _ in if let self, clear.isEnabled { clearFilter?(nil) } },
         for: .primaryActionTriggered)
+      let stack = UIStackView(arrangedSubviews: [placeholder, message, clear])
+      (stack.axis, stack.spacing, stack.translatesAutoresizingMaskIntoConstraints) = (
+        .vertical, Theme.Spacing.small, false
+      )
+      contentView.addSubview(stack)
+      let guide = contentView.layoutMarginsGuide
+      NSLayoutConstraint.activate([
+        stack.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+        stack.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+        stack.topAnchor.constraint(
+          equalTo: contentView.topAnchor, constant: Theme.Spacing.extraSmall),
+        stack.bottomAnchor.constraint(
+          equalTo: contentView.bottomAnchor, constant: -Theme.Spacing.extraSmall),
+      ])
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func show(
       _ empty: SidebarEmptyState.Content, setQuickFilter: (@MainActor (SessionFilter?) -> Void)?,
@@ -655,10 +719,8 @@
       clear.isEnabled = environment.isEnabled && clearFilter != nil
       guard displayed != empty || locale != environment.locale || offered != (clearFilter != nil)
       else { return }
-      displayed = empty
-      locale = environment.locale
+      (displayed, locale, message.text) = (empty, environment.locale, nil)
       var config: UIContentUnavailableConfiguration?
-      message.text = nil
       switch empty {
       case .loading:
         config = .loading()
@@ -677,9 +739,9 @@
       case .nothing: break
       }
       placeholder.configuration = config ?? .empty()
-      placeholder.isHidden = config == nil
-      message.isHidden = message.text == nil
-      clear.isHidden = clearFilter == nil
+      (placeholder.isHidden, message.isHidden, clear.isHidden) = (
+        config == nil, message.text == nil, clearFilter == nil
+      )
       clear.accessibilityIdentifier = clear.isHidden ? nil : "sidebar-clear-filter"
       invalidateIntrinsicContentSize()
     }

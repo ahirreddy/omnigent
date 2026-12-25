@@ -11,54 +11,37 @@ use super::requests::{InfoReadMode, malformed, session_path, validate_identifier
 use super::{ClientCore, SessionError, lock};
 use crate::config::session::canonical_harness;
 use crate::http::HttpTransport;
+use crate::macros::{pub_enums, pub_structs};
 
 pub use super::session_mcp_rows::{
     McpAccount, McpLive, McpPanel, McpPanelRow, McpPanelSources, McpSignIn, SourceRead,
     live_name_for_host_server, mcp_panel,
 };
 
-/// One MCP server the session's agent declares.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentMcpServer {
-    /// Its name.
-    pub name: String,
-    /// What it does.
-    pub description: Option<String>,
-    /// `stdio`, `http` or `registry`.
-    pub transport: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AgentMcpServer => "One MCP server the session's agent declares." {
+        pub name: String => "Its name.",
+        pub description: Option<String> => "What it does.",
+        pub transport: String => "`stdio`, `http` or `registry`.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AgentMcp => "The session agent's MCP servers and whether a claude-sdk session loads user settings." {
+        pub servers: Vec<AgentMcpServer> => "Its servers.",
+        pub loads_user_settings: bool => "`false` for an agent with `skills: none`, whose claude-sdk sessions load only managed servers.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct LiveMcpServer => "One MCP server as the session's running harness reports it." {
+        pub name: String => "The harness's name; plugin servers read `plugin:<plugin>:<server>`.",
+        pub status: String => "`connected`, `failed`, `needs-auth`, `pending` or `disabled`; others pass through.",
+        pub error: Option<String> => "Why it failed.",
+    }
 }
 
-/// The session agent's MCP servers and whether a claude-sdk session loads user settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentMcp {
-    /// Its servers.
-    pub servers: Vec<AgentMcpServer>,
-    /// `false` for an agent with `skills: none`, whose claude-sdk sessions load only managed servers.
-    pub loads_user_settings: bool,
-}
-
-/// One MCP server as the session's running harness reports it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveMcpServer {
-    /// The harness's name; plugin servers read `plugin:<plugin>:<server>`.
-    pub name: String,
-    /// `connected`, `failed`, `needs-auth`, `pending` or `disabled`; others pass through.
-    pub status: String,
-    /// Why it failed.
-    pub error: Option<String>,
-}
-
-/// What the session's harness said about its MCP connections.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LiveMcpRead {
-    /// It answered with these.
-    Live(Vec<LiveMcpServer>),
-    /// It has not started.
-    NotRunning,
-    /// It can't report them, or the server predates the route.
-    Unsupported,
-    /// It could not be asked, with the server's reason.
-    Unavailable(Option<String>),
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum LiveMcpRead => "What the session's harness said about its MCP connections." {
+        Live(Vec<LiveMcpServer>) => "It answered with these.",
+        NotRunning => "It has not started.",
+        Unsupported => "It can't report them, or the server predates the route.",
+        Unavailable(Option<String>) => "It could not be asked, with the server's reason.",
+    }
 }
 
 /// Where the panel's "Go to Settings" leads, as the web links it.
@@ -113,7 +96,6 @@ fn agent_mcp_from(value: &Value) -> Result<AgentMcp, String> {
 }
 
 /// Decodes a live read's answer.
-///
 /// # Errors
 /// A description of the first field with the wrong shape.
 pub fn live_mcp_read_from(value: &Value) -> Result<LiveMcpRead, String> {
@@ -140,7 +122,6 @@ pub fn live_mcp_read_from(value: &Value) -> Result<LiveMcpRead, String> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The `/mcp` panel for `session`.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request.
     pub async fn session_mcp_panel(
@@ -240,7 +221,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Reconnects the session harness's MCP server `name`; `Ok(Some(reason))` when the harness refused.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`]; the write errors (`Rejected` carries the server's message: not running, unknown server, or a harness that can't reconnect).
     pub async fn reconnect_live_mcp_server(

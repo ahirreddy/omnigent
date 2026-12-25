@@ -5,149 +5,124 @@ public import OmnigentPlatform
 
 final class StatusPanelController: NSViewController {
   private static let panelWidth: CGFloat = 340
-
   private let desktop: DesktopController
   private let sessions: (any MenuBarSessionSource)?
   var openWorkspace: (ServerWindowID) -> Void
   var showSettings: () -> Void
   private let observation = NativeObservation()
   private let column = NativeStack(.vertical, spacing: 8, insets: ContentInsets(14))
-  private let badge = NativeLabel("", font: .preferredFont(forTextStyle: .caption1), lines: 1)
+  private let badge = NativeLabel.styled("", .caption1, lines: 1)
   private let serverRow = ServiceRow(title: "Local Server")
   private let hostRow = ServiceRow(title: "Host on This Mac")
   private let attention = NativeStack(.vertical, spacing: 3)
   private var attentionRows: [AttentionSession] = []
-
   init(
     desktop: DesktopController, sessions: (any MenuBarSessionSource)?,
     openWorkspace: @escaping (ServerWindowID) -> Void, showSettings: @escaping () -> Void
   ) {
-    self.desktop = desktop
-    self.sessions = sessions
-    self.openWorkspace = openWorkspace
-    self.showSettings = showSettings
+    (self.desktop, self.sessions, self.openWorkspace, self.showSettings) =
+      (desktop, sessions, openWorkspace, showSettings)
     super.init(nibName: nil, bundle: nil)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
   override func loadView() {
     view = column
     badge.textColor = .controlAccent
-    let header = NativeStack(.horizontal, alignment: .center)
-    header.append(
-      NativeLabel("Omnigent", font: .systemFont(ofSize: 16, weight: .semibold), lines: 1))
+    let header = NativeStack(
+      .horizontal, alignment: .center,
+      views: [NativeLabel("Omnigent", font: .systemFont(ofSize: 16, weight: .semibold), lines: 1)])
     header.appendSpace()
     header.append(badge)
     column.append(header)
     addServices()
     if sessions != nil {
-      column.append(NativeRule())
-      column.append(
-        NativeLabel(
-          String(localized: "Needs Attention"),
-          font: .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold), secondary: true,
-          lines: 1))
-      column.append(attention)
+      let heading = NativeLabel(
+        loc("Needs Attention"),
+        font: .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold), secondary: true,
+        lines: 1)
+      for item in [NativeRule(), heading, attention] as [NativeView] { column.append(item) }
       updateAttention([])
     }
-    column.append(NativeRule())
     let actions = NativeStack(.vertical, spacing: 2)
-    actions.append(
-      menuAction(String(localized: "New Session"), symbol: "square.and.pencil") { [weak self] in
-        self?.newSession()
-      })
-    actions.append(
-      menuAction(String(localized: "Open Omnigent"), symbol: "macwindow") { [weak self] in
-        self?.openOmnigent()
-      })
+    func add(
+      _ title: String.LocalizationValue, _ sym: String, _ fn: @escaping @MainActor () -> Void
+    ) { actions.append(menuAction(loc(title), symbol: sym, perform: fn)) }
+    add("New Session", "square.and.pencil") { [weak self] in self?.newSession() }
+    add("Open Omnigent", "macwindow") { [weak self] in self?.openOmnigent() }
     if desktop.localServer.capability.isAvailable {
-      actions.append(
-        menuAction(String(localized: "Show Server Logs"), symbol: "text.alignleft") { [weak self] in
-          guard let self else { return }
-          desktop.showServerLogs(openServerWindow: openWorkspace)
-        })
+      add("Show Server Logs", "text.alignleft") { [weak self] in
+        if let self { desktop.showServerLogs(openServerWindow: openWorkspace) }
+      }
     }
-    actions.append(
-      menuAction(String(localized: "Settings…"), symbol: "gearshape") { [weak self] in
-        NSApp.activate()
-        self?.showSettings()
-      })
-    column.append(actions)
-    column.append(NativeRule())
-    column.append(
-      menuAction(String(localized: "Quit Omnigent"), symbol: "power") { NSApp.terminate(nil) })
+    add("Settings…", "gearshape") { [weak self] in
+      NSApp.activate()
+      self?.showSettings()
+    }
+    let quit = menuAction(loc("Quit Omnigent"), symbol: "power") { NSApp.terminate(nil) }
+    for item in [NativeRule(), actions, NativeRule(), quit] as [NativeView] { column.append(item) }
     observation.observe { [weak self] in self?.refresh() }
   }
-
   private func addServices() {
-    let manager = desktop.localServer
-    if case .unavailable(let reason) = manager.capability {
+    let mgr = desktop.localServer
+    if case .unavailable(let reason) = mgr.capability {
       column.append(NativeLabel(reason.explanation, secondary: true))
       return
     }
     column.append(serverRow)
     column.append(hostRow)
     serverRow.button.onPress = {
-      if manager.server.canStop {
-        LocalServerActions.stopServer(manager)
-      } else if manager.server.canStart {
-        LocalServerActions.startServer(manager)
+      if mgr.server.canStop {
+        LocalServerActions.stopServer(mgr)
+      } else if mgr.server.canStart {
+        LocalServerActions.startServer(mgr)
       }
     }
     hostRow.button.onPress = { [weak self] in
-      if manager.host.canStop {
-        LocalServerActions.stopHost(manager)
-      } else if manager.host.canStart {
-        LocalServerActions.startHost(manager, fallback: self?.desktop.preferences.defaultServerURL)
+      if mgr.host.canStop {
+        LocalServerActions.stopHost(mgr)
+      } else if mgr.host.canStart {
+        LocalServerActions.startHost(mgr, fallback: self?.desktop.preferences.defaultServerURL)
       }
     }
   }
-
   override func viewWillAppear() {
     super.viewWillAppear()
     desktop.router.attachWindowOpener(openWorkspace)
   }
-
   private func refresh() {
-    let manager = desktop.localServer
-    let server = manager.server
-    let host = manager.host
-    let defaultURL = desktop.preferences.defaultServerURL
-    let count = sessions?.unreadCount ?? 0
-    let rows = sessions.map { Array($0.sessionsNeedingAttention.prefix(6)) }
-    badge.value = count > 0 ? String(localized: "\(count) need you") : ""
-    badge.isHidden = count == 0
-    if manager.capability.isAvailable {
+    let mgr = desktop.localServer
+    let (srv, host, count) = (mgr.server, mgr.host, sessions?.unreadCount ?? 0)
+    (badge.value, badge.isHidden) = (count > 0 ? loc("\(count) need you") : "", count == 0)
+    if mgr.capability.isAvailable {
       serverRow.apply(
-        tone: server.tone, summary: server.summary, startTitle: "Start", canStart: server.canStart,
-        canStop: server.canStop)
+        tone: srv.toneColor, summary: srv.summary, startTitle: "Start", canStart: srv.canStart,
+        canStop: srv.canStop)
+      let canHost =
+        host.canStart && (srv.endpoint?.url ?? desktop.preferences.defaultServerURL) != nil
       hostRow.apply(
-        tone: host.tone, summary: host.summary, startTitle: "Start…",
-        canStart: host.canStart && (server.endpoint?.url ?? defaultURL) != nil,
+        tone: host.toneColor, summary: host.summary, startTitle: "Start…", canStart: canHost,
         canStop: host.canStop)
       hostRow.button.configureAccessibility(
-        label: host.canStop ? String(localized: "Stop hosting") : hostRow.button.title)
+        label: host.canStop ? loc("Stop hosting") : hostRow.button.title)
     }
-    if let rows, rows != attentionRows {
+    if let rows = sessions.map({ Array($0.sessionsNeedingAttention.prefix(6)) }),
+      rows != attentionRows
+    {
       attentionRows = rows
       updateAttention(rows)
     }
     let size = column.contentSizeThatFits(width: Self.panelWidth)
     if preferredContentSize != size { preferredContentSize = size }
   }
-
   private func updateAttention(_ rows: [AttentionSession]) {
     attention.reset()
     guard !rows.isEmpty else {
-      attention.append(
-        NativeLabel(String(localized: "Nothing needs you right now."), secondary: true))
+      attention.append(NativeLabel(loc("Nothing needs you right now."), secondary: true))
       return
     }
     for session in rows {
       let info = session.panelInfo
-      let button = menuAction(session.title, symbol: info.symbol) { [weak self] in
+      let btn = menuAction(session.title, symbol: info.symbol) { [weak self] in
         NSApp.activate()
         self?.desktop.router.open(.conversation(sessionID: session.id), onServer: session.serverURL)
       }
@@ -159,16 +134,15 @@ final class StatusPanelController: NSViewController {
             .font: NSFont.preferredFont(forTextStyle: .caption1),
             .foregroundColor: NSColor.secondaryLabel,
           ]))
-      button.attributedTitle = title
-      button.cell?.wraps = true
-      button.cell?.lineBreakMode = .byTruncatingTail
-      button.configureAccessibility(label: session.title, help: info.detail)
-      button.image?.isTemplate = true
-      button.symbolConfiguration = NSImage.SymbolConfiguration(hierarchicalColor: info.tint)
-      attention.append(button, fixed: 36)
+      btn.attributedTitle = title
+      btn.cell?.wraps = true
+      btn.cell?.lineBreakMode = .byTruncatingTail
+      btn.configureAccessibility(label: session.title, help: info.detail)
+      btn.image?.isTemplate = true
+      btn.symbolConfiguration = NSImage.SymbolConfiguration(hierarchicalColor: info.tint)
+      attention.append(btn, fixed: 36)
     }
   }
-
   private func newSession() {
     NSApp.activate()
     if let url = desktop.localServer.server.endpoint?.url ?? desktop.preferences.defaultServerURL {
@@ -177,75 +151,58 @@ final class StatusPanelController: NSViewController {
       openWorkspace(.newWindow(serverURL: nil))
     }
   }
-
   private func openOmnigent() {
-    if let window = desktop.registry.workspaceToReopen(in: NSApp.orderedWindows) {
-      window.presentWithSheets()
-    } else {
-      NSApp.activate()
-      openWorkspace(.newWindow(serverURL: desktop.preferences.defaultServerURL))
+    if let win = desktop.registry.workspaceToReopen(in: NSApp.orderedWindows) {
+      return win.presentWithSheets()
     }
+    NSApp.activate()
+    openWorkspace(.newWindow(serverURL: desktop.preferences.defaultServerURL))
   }
-
   private func menuAction(
     _ title: String, symbol: String, perform: @escaping @MainActor () -> Void
   ) -> NativeButton {
-    let button = NativeButton(title, symbol: symbol, pressed: perform)
-    button.alignment = .left
-    button.bezelStyle = .accessoryBarAction
-    button.showsBorderOnlyWhileMouseInside = true
-    return button
+    let btn = NativeButton(title, symbol: symbol, pressed: perform)
+    (btn.alignment, btn.bezelStyle, btn.showsBorderOnlyWhileMouseInside) =
+      (.left, .accessoryBarAction, true)
+    return btn
   }
 }
 
-final class ServiceRow: NativeLayoutView {
+final class ServiceRow: StackRow {
   let button = NativeButton("")
-  private let stack = NativeStack(.horizontal, spacing: 8, alignment: .center)
   private let dot = NativeIcon(symbol: "circle.fill")
-  private let summary = NativeLabel("", font: .preferredFont(forTextStyle: .callout), lines: 3)
-
+  private let summary = NativeLabel.styled("", .callout, lines: 3)
   static func content(
-    title: String.LocalizationValue, tone: LocalServiceTone, summary: String,
+    title: String.LocalizationValue, tone: NSColor, summary: String,
     startTitle: String.LocalizationValue, canStart: Bool, canStop: Bool,
     start: @escaping @MainActor () -> Void, stop: @escaping @MainActor () -> Void
   ) -> NativeSettingsContent {
-    NativeSettingsContent.row(
-      reuseID: String(localized: title), make: { ServiceRow(title: title) },
-      update: { row, environment in
+    .row(
+      reuseID: loc(title), make: { ServiceRow(title: title) },
+      update: { row, env in
         row.apply(
-          tone: tone, summary: summary, startTitle: startTitle,
-          canStart: canStart, canStop: canStop)
-        row.button.isEnabled = environment.isEnabled && (canStart || canStop)
-        row.button.onPress = canStop ? stop : start
-        row.button.configureAccessibility(
-          help: String(localized: title, locale: environment.locale))
+          tone: tone, summary: summary, startTitle: startTitle, canStart: canStart, canStop: canStop
+        )
+        (row.button.isEnabled, row.button.onPress) =
+          (env.isEnabled && (canStart || canStop), canStop ? stop : start)
+        row.button.configureAccessibility(help: loc(title, env.locale))
       })
   }
-
   init(title: String.LocalizationValue) {
-    super.init(frame: .zero)
-    let label = NativeLabel(
-      String(localized: title), font: .preferredFont(forTextStyle: .headline), lines: 1)
-    summary.isSelectable = true
-    button.bezelStyle = .push
-    stack.append(dot, fixed: 8)
-    stack.append(NativeStack(.vertical, spacing: 2, views: [label, summary]), share: 1)
-    stack.append(button)
-    addSubview(stack)
+    super.init(.horizontal, spacing: 8, alignment: .center)
+    let label = NativeLabel.styled(loc(title), .headline, lines: 1)
+    (summary.isSelectable, button.bezelStyle) = (true, .push)
+    root.append(dot, fixed: 8)
+    root.append(NativeStack(.vertical, spacing: 2, views: [label, summary]), share: 1)
+    root.append(button)
   }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    stack.preferredSize(in: limit)
-  }
-
   func apply(
-    tone: LocalServiceTone, summary: String, startTitle: String.LocalizationValue,
-    canStart: Bool, canStop: Bool
+    tone: NSColor, summary: String, startTitle: String.LocalizationValue, canStart: Bool,
+    canStop: Bool
   ) {
-    dot.contentTintColor = tone.color
-    self.summary.value = summary
-    self.summary.textColor = tone == .bad ? .systemRed : .secondaryLabel
-    button.setTitle(canStop ? String(localized: "Stop") : String(localized: startTitle))
+    (dot.contentTintColor, self.summary.value) = (tone, summary)
+    self.summary.textColor = tone == .systemRed ? .systemRed : .secondaryLabel
+    button.setTitle(canStop ? loc("Stop") : loc(startTitle))
     button.isEnabled = canStart || canStop
     invalidateMeasurement()
   }
@@ -253,36 +210,27 @@ final class ServiceRow: NativeLayoutView {
 
 extension AttentionSession {
   fileprivate var panelInfo: (detail: String, symbol: String, tint: NSColor) {
-    let (description, symbol, tint): (String, String, NSColor) =
+    let (desc, sym, tint): (String, String, NSColor) =
       switch reason {
       case .awaitingInput:
-        (String(localized: "Waiting for your answer"), "questionmark.bubble.fill", .systemOrange)
-      case .failed:
-        (String(localized: "Turn failed"), "exclamationmark.triangle.fill", .systemRed)
+        (loc("Waiting for your answer"), "questionmark.bubble.fill", .systemOrange)
+      case .failed: (loc("Turn failed"), "exclamationmark.triangle.fill", .systemRed)
       case .unread(let count):
-        (
-          count == 1 ? String(localized: "1 unread") : String(localized: "\(count) unread"),
-          "circle.fill", .controlAccent
-        )
+        (count == 1 ? loc("1 unread") : loc("\(count) unread"), "circle.fill", .controlAccent)
       }
-    let detail =
-      "\(description) · \(serverURL.displayHost) · "
-      + "\(updatedAt.formatted(.relative(presentation: .named)))"
-    return (detail, symbol, tint)
+    let rel = updatedAt.formatted(.relative(presentation: .named))
+    return ("\(desc) · \(serverURL.displayHost) · \(rel)", sym, tint)
   }
 }
 
 /// Menu bar status item tracking service and unread state independently of workspace layout.
-@MainActor
-public final class OmnigentStatusItem: NSObject, NSPopoverDelegate {
+@MainActor public final class OmnigentStatusItem: NSObject, NSPopoverDelegate {
   private struct LabelState: Equatable {
     var isServerRunning: Bool
     var unreadCount: Int
   }
-
   private static let runningIcon = symbol("circle.hexagongrid.fill")
   private static let stoppedIcon = symbol("circle.hexagongrid")
-
   private let desktop: DesktopController
   private let sessions: (any MenuBarSessionSource)?
   private let openWorkspace: (ServerWindowID) -> Void
@@ -292,109 +240,92 @@ public final class OmnigentStatusItem: NSObject, NSPopoverDelegate {
   private(set) var item: NSStatusItem?
   private(set) var panel: NSPopover?
   private var label: LabelState?
-
   /// Installs the status item when the menu bar preference is enabled.
   public init(
     desktop: DesktopController, sessions: (any MenuBarSessionSource)? = nil,
     openWorkspace: @escaping (ServerWindowID) -> Void, showSettings: @escaping () -> Void
   ) {
-    self.desktop = desktop
-    self.sessions = sessions
-    self.openWorkspace = openWorkspace
-    self.showSettings = showSettings
+    (self.desktop, self.sessions, self.openWorkspace, self.showSettings) =
+      (desktop, sessions, openWorkspace, showSettings)
     super.init()
     observation.observe { [weak self] in self?.refresh() }
   }
-
   isolated deinit {
     visibility?.invalidate()
     if let item { NSStatusBar.system.removeStatusItem(item) }
   }
-
   private func refresh() {
     let state: LabelState? =
       desktop.localServerPreferences.showsMenuBarExtra
-      ? LabelState(
+      ? .init(
         isServerRunning: desktop.localServer.server.endpoint != nil,
-        unreadCount: sessions?.unreadCount ?? 0)
-      : nil
+        unreadCount: sessions?.unreadCount ?? 0) : nil
     guard label != state else { return }
     label = state
     guard let state else {
       visibility?.invalidate()
-      visibility = nil
       panel?.close()
-      panel = nil
       if let item { NSStatusBar.system.removeStatusItem(item) }
-      item = nil
+      (visibility, panel, item) = (nil, nil, nil)
       return
     }
-    guard let button = (item ?? install()).button else { return }
-    button.image = state.isServerRunning ? Self.runningIcon : Self.stoppedIcon
+    guard let btn = (item ?? install()).button else { return }
     let count = state.unreadCount
-    button.title = count > 0 ? count.formatted() : ""
-    button.imagePosition = count > 0 ? .imageLeading : .imageOnly
-    button.configureAccessibility(
-      label: count > 0 ? String(localized: "Omnigent, \(count) need you") : "Omnigent")
+    (btn.image, btn.title, btn.imagePosition) = (
+      state.isServerRunning ? Self.runningIcon : Self.stoppedIcon,
+      count > 0 ? count.formatted() : "", count > 0 ? .imageLeading : .imageOnly
+    )
+    btn.configureAccessibility(label: count > 0 ? loc("Omnigent, \(count) need you") : "Omnigent")
   }
-
   private func install() -> NSStatusItem {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     self.item = item
-    item.autosaveName = "Omnigent"
-    item.behavior = .removalAllowed
-    item.isVisible = true
+    (item.autosaveName, item.behavior, item.isVisible) = ("Omnigent", .removalAllowed, true)
     item.button?.target = self
     item.button?.action = #selector(toggle)
     visibility = item.observe(\.isVisible, options: .new) { [weak self] _, _ in
       Task { @MainActor in
-        guard let self, self.item?.isVisible == false else { return }
-        if self.desktop.localServerPreferences.showsMenuBarExtra {
-          self.desktop.localServerPreferences.showsMenuBarExtra = false
-        }
+        guard let self, self.item?.isVisible == false,
+          self.desktop.localServerPreferences.showsMenuBarExtra
+        else { return }
+        self.desktop.localServerPreferences.showsMenuBarExtra = false
       }
     }
     return item
   }
-
   @objc private func toggle() {
     if let panel, panel.isShown {
       panel.performClose(nil)
       return
     }
-    guard let button = item?.button else { return }
+    guard let btn = item?.button else { return }
     let content = StatusPanelController(
-      desktop: desktop, sessions: sessions,
-      openWorkspace: openWorkspace, showSettings: showSettings)
-    let panel = NSPopover()
-    panel.behavior = .transient
-    panel.delegate = self
+      desktop: desktop, sessions: sessions, openWorkspace: openWorkspace, showSettings: showSettings
+    )
+    let pop = NSPopover()
+    (pop.behavior, pop.delegate) = (.transient, self)
     content.loadViewIfNeeded()
-    panel.contentViewController = content
-    panel.contentSize = content.preferredContentSize
-    self.panel = panel
-    panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    (pop.contentViewController, pop.contentSize, panel) = (
+      content, content.preferredContentSize, pop
+    )
+    pop.show(relativeTo: btn.bounds, of: btn, preferredEdge: .minY)
   }
-
   /// Clears the retained popover reference as dismissal starts.
   public func popoverWillClose(_ notification: Notification) {
     if notification.object as? NSPopover === panel { panel = nil }
   }
-
   private static func symbol(_ name: String) -> NSImage {
-    let image = NSImage(systemSymbolName: name, accessibilityDescription: "Omnigent") ?? NSImage()
-    image.isTemplate = true
-    return image
+    let img = NSImage(systemSymbolName: name, accessibilityDescription: "Omnigent") ?? NSImage()
+    img.isTemplate = true
+    return img
   }
 }
 
 /// Alias for ``OmnigentStatusItem``.
 public typealias OmnigentMenuBarExtra = OmnigentStatusItem
-
 /// Standalone view hosting the status panel and its controller.
 public final class OmnigentMenuBarContent: NativeLayoutView {
   private let panel: StatusPanelController
-
   /// Creates a status panel with optional workspace and settings actions.
   public init(
     desktop: DesktopController, sessions: (any MenuBarSessionSource)?,
@@ -405,12 +336,10 @@ public final class OmnigentMenuBarContent: NativeLayoutView {
       desktop: desktop, sessions: sessions,
       openWorkspace: openWorkspace ?? router.primaryWindowOpener ?? { [weak router] _ in
         router?.requestWindow()
-      },
-      showSettings: showSettings ?? { [weak router] in router?.showSettings() })
+      }, showSettings: showSettings ?? { [weak router] in router?.showSettings() })
     super.init(frame: .zero)
     addSubview(panel.view)
   }
-
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     panel.preferredContentSize
   }
@@ -424,7 +353,6 @@ nonisolated public struct AttentionSession: Identifiable, Hashable, Sendable {
     case failed
     case unread(count: Int)
   }
-
   /// Session identifier (`/c/<id>` path component).
   public var id: String
   /// Display title.
@@ -435,69 +363,55 @@ nonisolated public struct AttentionSession: Identifiable, Hashable, Sendable {
   public var reason: Reason
   /// Timestamp of the last update.
   public var updatedAt: Date
-
   /// Creates an attention session record.
   public init(id: String, title: String, serverURL: URL, reason: Reason, updatedAt: Date) {
-    self.id = id
-    self.title = title
-    self.serverURL = serverURL
-    self.reason = reason
-    self.updatedAt = updatedAt
+    (self.id, self.title, self.serverURL, self.reason, self.updatedAt) =
+      (id, title, serverURL, reason, updatedAt)
   }
 }
-
 /// Observable session feed driving the menu bar popover and unread count.
 public protocol MenuBarSessionSource: AnyObject, Observable {
   var sessionsNeedingAttention: [AttentionSession] { get }
   var unreadCount: Int { get }
 }
-
 /// Mutable session source for previews, examples, and tests.
-@Observable
-public final class FakeMenuBarSessionSource: MenuBarSessionSource {
+@Observable public final class FakeMenuBarSessionSource: MenuBarSessionSource {
   /// Sessions needing attention.
   public var sessionsNeedingAttention: [AttentionSession]
   /// Unread count displayed beside the menu bar icon.
   public var unreadCount: Int
-
   /// Creates a mutable session source.
   public init(sessions: [AttentionSession] = [], unreadCount: Int = 0) {
-    sessionsNeedingAttention = sessions
-    self.unreadCount = unreadCount
+    (sessionsNeedingAttention, self.unreadCount) = (sessions, unreadCount)
   }
-
   /// Representative sample sessions on `serverURL`.
   public static func sample(serverURL: URL, now: Date = Date()) -> FakeMenuBarSessionSource {
     FakeMenuBarSessionSource(
       sessions: [
-        AttentionSession(
-          id: "conv_review", title: "Approve the database migration plan",
-          serverURL: serverURL, reason: .awaitingInput, updatedAt: now.addingTimeInterval(-90)),
-        AttentionSession(
+        .init(
+          id: "conv_review", title: "Approve the database migration plan", serverURL: serverURL,
+          reason: .awaitingInput, updatedAt: now.addingTimeInterval(-90)),
+        .init(
           id: "conv_tests", title: "Fix flaky checkout tests", serverURL: serverURL,
           reason: .failed, updatedAt: now.addingTimeInterval(-1_200)),
-        AttentionSession(
+        .init(
           id: "conv_docs", title: "Draft the 0.9 release notes", serverURL: serverURL,
           reason: .unread(count: 3), updatedAt: now.addingTimeInterval(-3_600)),
       ], unreadCount: 1)
   }
 }
 
-@Observable
-final class DeferredObservedValue<Value: Equatable> {
+@Observable final class DeferredObservedValue<Value: Equatable> {
   private(set) var value: Value
   @ObservationIgnored private let read: () -> Value
-
   init(_ read: @escaping () -> Value) {
-    self.read = read
-    value = read()
+    (self.read, value) = (read, read())
     observe()
   }
-
   private func observe() {
-    let current = withObservationTracking(read) { [weak self] in
+    let cur = withObservationTracking(read) { [weak self] in
       Task { @MainActor in self?.observe() }
     }
-    if current != value { value = current }
+    if cur != value { value = cur }
   }
 }

@@ -8,14 +8,7 @@ import QuartzCore
 
 /// Semantic accessibility roles mapped across AppKit and UIKit.
 public nonisolated enum NativeAccessibilityRole: Equatable, Sendable {
-  case button
-  case link
-  case header
-  case staticText
-  case image
-  case group
-  case list
-  case tab
+  case button, link, header, staticText, image, group, list, tab
 }
 
 #if os(iOS)
@@ -36,14 +29,11 @@ public final class NativeHoverTracker: NSObject {
   #endif
   private weak var view: NativeView?
   private let handler: @MainActor (Bool) -> Void
-
-  /// Whether the pointer is currently inside the tracked view.
+  /// Whether the pointer is currently over the tracked view.
   public private(set) var isHovered = false
-
-  /// Attaches hover tracking to `view` and invokes `onHover` on enter and exit transitions.
+  /// Attaches hover tracking to `view` and calls `onHover` on enter/exit transitions.
   public init(view: NativeView, onHover: @escaping @MainActor (Bool) -> Void) {
-    self.view = view
-    handler = onHover
+    (self.view, handler) = (view, onHover)
     super.init()
     #if os(macOS)
       let area = NSTrackingArea(
@@ -58,8 +48,7 @@ public final class NativeHoverTracker: NSObject {
       view.addGestureRecognizer(hover)
     #endif
   }
-
-  /// Removes hover tracking and resets the hovered state if active.
+  /// Removes hover tracking and resets ``isHovered``.
   public func invalidate() {
     setHovered(false)
     #if os(macOS)
@@ -74,13 +63,11 @@ public final class NativeHoverTracker: NSObject {
     #endif
     view = nil
   }
-
   private func setHovered(_ inside: Bool) {
     guard inside != isHovered else { return }
     isHovered = inside
     handler(inside)
   }
-
   #if os(macOS)
     @objc(mouseEntered:) private func mouseEntered(with event: NSEvent) { setHovered(true) }
     @objc(mouseExited:) private func mouseExited(with event: NSEvent) { setHovered(false) }
@@ -101,18 +88,18 @@ extension NativeView {
     // swiftlint:enable discouraged_optional_boolean
     if let id { identify(id) }
     #if os(macOS)
-      let controlCell = (self as? NSControl)?.cell
+      let cell = (self as? NSControl)?.cell
       if let label {
         setAccessibilityLabel(label)
-        controlCell?.setAccessibilityLabel(label)
+        cell?.setAccessibilityLabel(label)
       }
       if let value {
         setAccessibilityValue(value)
-        controlCell?.setAccessibilityValue(value)
+        cell?.setAccessibilityValue(value)
       }
       if let help {
         setAccessibilityHelp(help)
-        controlCell?.setAccessibilityHelp(help)
+        cell?.setAccessibilityHelp(help)
       }
       if let role {
         let mapped: NSAccessibility.Role =
@@ -127,7 +114,7 @@ extension NativeView {
           case .tab: .radioButton
           }
         setAccessibilityRole(mapped)
-        controlCell?.setAccessibilityRole(mapped)
+        cell?.setAccessibilityRole(mapped)
       }
       if let isElement { setAccessibilityElement(isElement) }
       if let selected { setAccessibilitySelected(selected) }
@@ -158,7 +145,6 @@ extension NativeView {
       }
     #endif
   }
-
   /// Styles layer background, border, and corner radius.
   public func setSurface(
     background: NativeColor? = nil, border: NativeColor? = nil, borderWidth: CGFloat = 0,
@@ -182,8 +168,7 @@ extension NativeView {
       layer.cornerCurve = curve
     #endif
   }
-
-  /// Sets the view's opacity (`0` transparent to `1` opaque).
+  /// Sets view opacity from `0` (transparent) to `1` (opaque).
   public func setOpacity(_ value: CGFloat) {
     #if os(macOS)
       alphaValue = value
@@ -191,8 +176,7 @@ extension NativeView {
       alpha = value
     #endif
   }
-
-  /// Marks the view as needing a display pass.
+  /// Marks the view as needing redraw.
   public func setNeedsRedraw() {
     #if os(macOS)
       needsDisplay = true
@@ -200,8 +184,7 @@ extension NativeView {
       setNeedsDisplay()
     #endif
   }
-
-  /// Sets or clears hover tooltip text on the view.
+  /// Sets or clears hover tooltip text.
   public func setToolTip(_ text: String?) {
     #if os(macOS)
       toolTip = text
@@ -212,8 +195,7 @@ extension NativeView {
       if let text, !text.isEmpty { addInteraction(UIToolTipInteraction(defaultToolTip: text)) }
     #endif
   }
-
-  /// Whether this view is currently mounted inside a window.
+  /// Whether this view is currently attached to a window.
   public var isAttachedToWindow: Bool {
     #if os(macOS)
       unsafe window != nil
@@ -221,8 +203,7 @@ extension NativeView {
       window != nil
     #endif
   }
-
-  /// Immediate superview without exposing `unsafe` at cross-platform call sites.
+  /// Immediate superview without exposing `unsafe` at call sites.
   public var parentView: NativeView? {
     #if os(macOS)
       unsafe superview
@@ -230,7 +211,6 @@ extension NativeView {
       superview
     #endif
   }
-
   /// Display scale factor of the containing window or screen.
   public var displayScale: CGFloat {
     #if os(macOS)
@@ -239,8 +219,7 @@ extension NativeView {
       traitCollection.displayScale
     #endif
   }
-
-  /// Forces an immediate layout pass on this view subtree.
+  /// Forces an immediate layout pass on this subtree.
   public func layoutNow() {
     #if os(macOS)
       layoutSubtreeIfNeeded()
@@ -248,7 +227,6 @@ extension NativeView {
       layoutIfNeeded()
     #endif
   }
-
   /// Inserts `child` behind all existing subviews.
   public func insertAtBack(_ child: NativeView) {
     #if os(macOS)
@@ -257,8 +235,7 @@ extension NativeView {
       insertSubview(child, at: 0)
     #endif
   }
-
-  /// Inserts `child` below `sibling`, or on top when `sibling` is nil.
+  /// Inserts `child` below `sibling`, or on top when `sibling` is `nil`.
   public func insert(_ child: NativeView, below sibling: NativeView?) {
     #if os(macOS)
       addSubview(child, positioned: sibling == nil ? .above : .below, relativeTo: sibling)
@@ -266,7 +243,6 @@ extension NativeView {
       if let sibling { insertSubview(child, belowSubview: sibling) } else { addSubview(child) }
     #endif
   }
-
   /// Returns `rect` inset by platform safe areas (no-op on macOS).
   public func safeContentRect(in rect: CGRect) -> CGRect {
     #if os(macOS)
@@ -275,8 +251,7 @@ extension NativeView {
       rect.inset(by: safeAreaInsets)
     #endif
   }
-
-  /// Requests keyboard focus for this view in its window.
+  /// Requests keyboard focus for this view.
   public func focusKeyboard() {
     #if os(macOS)
       unsafe window?.makeFirstResponder(self)
@@ -284,7 +259,6 @@ extension NativeView {
       _ = becomeFirstResponder()
     #endif
   }
-
   /// Applies an explicit layout direction on macOS (no-op on iOS).
   public func applyLayoutDirection(_ direction: InterfaceDirection) {
     #if os(macOS)
@@ -294,15 +268,13 @@ extension NativeView {
       }
     #endif
   }
-
-  /// Toggles user interaction on iOS (no-op on macOS).
+  /// Enables or disables touch interaction on iOS (no-op on macOS).
   public func setInteractionEnabled(_ enabled: Bool) {
     #if os(iOS)
       isUserInteractionEnabled = enabled
     #endif
   }
-
-  /// Configures this view as an accessible semantic group across AppKit and UIKit.
+  /// Marks this view as an accessible semantic group.
   public func configureSemanticGroup() {
     #if os(macOS)
       configureAccessibility(role: .group, isElement: true)
@@ -310,8 +282,7 @@ extension NativeView {
       accessibilityContainerType = .semanticGroup
     #endif
   }
-
-  /// Sets the ordered accessible child elements exposed to assistive technologies.
+  /// Sets the ordered accessible child elements.
   public func setAccessibleElements(_ children: [NativeView]) {
     #if os(macOS)
       setAccessibilityChildren(children)
@@ -320,8 +291,7 @@ extension NativeView {
       accessibilityElements = children
     #endif
   }
-
-  /// Exposes a boolean selection state to accessibility on both platforms.
+  /// Exposes a boolean selection state to accessibility.
   public func setAccessibilitySelectedValue(_ selected: Bool) {
     #if os(macOS)
       setAccessibilityValue(selected)
@@ -329,8 +299,7 @@ extension NativeView {
       configureAccessibility(selected: selected)
     #endif
   }
-
-  /// Replaces any prior hover handler attached via `onHover` and tracks pointer enter/exit events.
+  /// Replaces any prior hover handler attached via `onHover` and tracks pointer enter/exit.
   @discardableResult
   public func onHover(_ handler: @escaping @MainActor (Bool) -> Void) -> NativeHoverTracker {
     #if os(macOS)

@@ -3,17 +3,11 @@
 use crate::macros::pub_structs;
 
 pub_structs! {
-    /// One quoted selection and the text typed before it.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct ReplyQuote {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReplyQuote => "One quoted selection and the text typed before it." {
         pub before: String => "The text typed before the quote.",
         pub text: String => "The quoted text, with `\\n` line breaks.",
     }
-    /// A draft with quote blocks.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct ReplyDraft {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReplyDraft => "A draft with quote blocks." {
         pub quotes: Vec<ReplyQuote> => "The quotes, in order.",
         pub text: String => "The text after the last quote.",
     }
@@ -110,7 +104,6 @@ fn edge_breaks(chars: impl Iterator<Item = char>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     fn quote(before: &str, text: &str) -> ReplyQuote {
         ReplyQuote {
             before: before.into(),
@@ -124,7 +117,6 @@ mod tests {
         assert_eq!(quoted.message(), "> one\n> two");
         quoted.text = "Why?".into();
         assert_eq!(quoted.message(), "> one\n> two\n\nWhy?");
-
         let moved = ReplyDraft {
             quotes: Vec::new(),
             text: "Look:\n".into(),
@@ -133,7 +125,6 @@ mod tests {
         assert_eq!(moved.message(), "Look:\n\n> x");
         assert_eq!(moved.quoting("y").message(), "Look:\n\n> x\n\n> y");
         assert_eq!(moved.quoting(" \n "), moved);
-
         let draft = ReplyDraft {
             quotes: vec![quote("first", "a"), quote("second", "b")],
             text: "reply".into(),

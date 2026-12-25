@@ -1,12 +1,51 @@
 import Foundation
 import Observation
 import OmnigentCoreFFI
+import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 import UniformTypeIdentifiers
 
-@Observable
-final class NewSessionForm {
+struct NestedComposer: Equatable {
+  enum Phase: Equatable {
+    case loading, unavailable, sourceUnavailable
+    case ready(OmnigentCoreFFI.SessionSummary)
+  }
+  static let heading = "Add nested agent"
+  static let placeholder = "What should this agent work on?"
+  let sourceID: String
+  var phase = Phase.loading
+  var token = CreationStore.newCreateToken()
+  let draftKey = "nested-draft-\(UUID().uuidString.lowercased())"
+  var source: OmnigentCoreFFI.SessionSummary? {
+    if case .ready(let source) = phase { source } else { nil }
+  }
+  var sourceHostID: String? { source?.configuration?.hostId }
+  var notice: String {
+    switch phase {
+    case .unavailable: "Nested agents are not available on this server."
+    case .sourceUnavailable: "Source session is unavailable."
+    case .loading, .ready: "Loading source session\u{2026}"
+    }
+  }
+  var subtitle: String? {
+    source.map {
+      let title = $0.title.trimmedText
+      return
+        "A new conversation alongside \(title.isEmpty || title == "Untitled session" ? "Untitled" : title)"
+    }
+  }
+}
+struct NewSessionWorkflow: Hashable {
+  var launch: WorkflowLaunch
+  var reviewPlanFirst = false
+  var plannerDraft: String?
+}
+struct LaunchSkillsRequest: Hashable {
+  var target: LaunchCompletionsStore.Target?
+  var unavailable: String?
+}
+@Observable final class NewSessionForm {
   var selection = OmnigentCoreFFI.CreationSelection(
     hostId: "", agentId: "", workspace: "", model: nil)
   var folder = ""
@@ -93,19 +132,16 @@ final class NewSessionForm {
       chooseHost(rowID, creation)
     }
   }
-  func change(
-    _ creation: CreationStore, _ edit: (inout OmnigentCoreFFI.CreationSelection) -> Void
-  ) {
-    edit(&selection)
-    scheduleReload(creation)
-  }
   func selectAgent(_ agentID: String, _ creation: CreationStore) {
     agentWasChosen = true
-    change(creation) { resetAgent(agentID, in: &$0) }
+    resetAgent(agentID, in: &selection)
+    scheduleReload(creation)
   }
   func resetAgent(_ agentID: String, in selection: inout OmnigentCoreFFI.CreationSelection) {
-    (selection.agentId, selection.model, selection.reasoningEffort) = (agentID, nil, nil)
-    (selection.approvalMode, selection.planMode) = (nil, false)
+    (
+      selection.agentId, selection.model, selection.reasoningEffort, selection.approvalMode,
+      selection.planMode
+    ) = (agentID, nil, nil, nil, false)
   }
   func reloadCatalog(_ creation: CreationStore) async {
     await creation.loadCatalog()
@@ -131,15 +167,12 @@ final class NewSessionForm {
     (selection.git, selection.workspace) = (resolved.git, resolved.workspace)
   }
   func start(_ creation: CreationStore, text: String) {
-    if nested != nil {
-      startNested(creation, text: text)
-      return
-    }
+    if nested != nil { return startNested(creation, text: text) }
     rememberChoices()
     var selection = startingSelection(creation)
-    // A first-class project files the session at creation; a label-only one is moved after.
-    selection.projectId = project?.id
-    selection.mcpRegistryServices = mcpLaunchServices(creation)
+    (selection.projectId, selection.mcpRegistryServices) = (
+      project?.id, mcpLaunchServices(creation)
+    )
     let (title, message) = workflowStart(text: text, selection: &selection)
     if isSandbox {
       let target = sandbox.target(creation.catalog.value)
@@ -162,8 +195,9 @@ final class NewSessionForm {
     if creationUnavailableReason(catalog: catalog, agentId: agentID, hostId: hostID) != nil {
       return ("\(agent.name) isn't ready on \(host.name).", agent.name)
     }
-    return creationReadinessWarning(catalog: catalog, agentId: agentID, hostId: hostID)
-      .map { ($0, agent.name) }
+    return creationReadinessWarning(catalog: catalog, agentId: agentID, hostId: hostID).map {
+      ($0, agent.name)
+    }
   }
   func needsHost(_ creation: CreationStore) -> Bool {
     guard !isSandbox, let catalog = creation.catalog.value else { return false }
@@ -172,7 +206,6 @@ final class NewSessionForm {
   func waitForHost(_ creation: CreationStore) async {
     guard needsHost(creation) else { return }
     while needsHost(creation) {
-      // Cancelled: the screen left, or a host connected.
       guard (try? await Task.sleep(for: hostCheckInterval)) != nil else { return }
       await creation.refreshCatalog()
     }
@@ -182,8 +215,7 @@ final class NewSessionForm {
     }
   }
   func setupHarness(_ creation: CreationStore) -> String? {
-    guard let agent = selectedAgent(creation) else { return nil }
-    return agent.harness ?? (agent.harnessId.isEmpty ? nil : agent.harnessId)
+    selectedAgent(creation).flatMap { $0.harness ?? ($0.harnessId.isEmpty ? nil : $0.harnessId) }
   }
   func planToggle(_ creation: CreationStore) -> (@MainActor () -> Void)? {
     guard !isSandbox, let agent = selectedAgent(creation), let catalog = creation.catalog.value
@@ -227,19 +259,19 @@ final class NewSessionForm {
       offersWorktrees: !(creation.worktrees.value ?? []).isEmpty,
       worktrees: NewSessionAdapter.worktrees(creation.worktrees.value ?? []), worktree: worktree,
       harnessNotice: notice?.text, setUpName: notice?.name, isPlanMode: isPlanOn,
-      // A nested agent's worktree branches from the source checkout's branch.
       defaultBaseBranch: nested?.source?.configuration?.gitBranch ?? worktreeDefaults.base)
-    options.needsHost = needsHost(creation)
-    // A nested agent is filed in its source's project, so it offers none.
-    options.project = nested == nil ? project?.name : nil
-    options.projects = nested == nil ? projects.map(\.name) : []
-    (options.name, options.mcpServices) = (name, mcpChip(creation))
+    (options.needsHost, options.project, options.projects, options.name, options.mcpServices) = (
+      needsHost(creation), nested == nil ? project?.name : nil,
+      nested == nil ? projects.map(\.name) : [], name, mcpChip(creation)
+    )
     return options
   }
   private func defaultAgent(_ catalog: OmnigentCoreFFI.CreationCatalog) -> String {
     let ordered = NewSessionAdapter.agents(catalog, hostID: selection.hostId).choices
     let ready = ordered.filter { $0.unavailableReason == nil }.map(\.id)
-    let remembered = rememberedAgent(catalog)
+    let remembered = preferences.string(forKey: DefaultsKey.agent).flatMap { id in
+      catalog.agents.contains { $0.id == id } ? id : nil
+    }
     let configured = catalog.agents.first { $0.name == catalog.defaultAgentName }?.id
     if let remembered, ready.contains(remembered) { return remembered }
     if let configured, ready.contains(configured) { return configured }
@@ -247,17 +279,12 @@ final class NewSessionForm {
       ?? (ordered.contains { $0.id == selection.agentId } ? selection.agentId : ordered.first?.id)
       ?? ""
   }
-  func rememberedHost(_ catalog: OmnigentCoreFFI.CreationCatalog) -> String? {
+  private func rememberedHost(_ catalog: OmnigentCoreFFI.CreationCatalog) -> String? {
     preferences.string(forKey: DefaultsKey.host).flatMap { id in
       catalog.hosts.contains { $0.hostId == id && $0.isAvailable } ? id : nil
     }
   }
-  func rememberedAgent(_ catalog: OmnigentCoreFFI.CreationCatalog) -> String? {
-    preferences.string(forKey: DefaultsKey.agent).flatMap { id in
-      catalog.agents.contains { $0.id == id } ? id : nil
-    }
-  }
-  func defaultToSandbox(_ catalog: OmnigentCoreFFI.CreationCatalog) {
+  private func defaultToSandbox(_ catalog: OmnigentCoreFFI.CreationCatalog) {
     guard !didDefaultToSandbox else { return }
     didDefaultToSandbox = true
     let offered = sandboxProviderOptions(catalog: catalog)
@@ -266,12 +293,13 @@ final class NewSessionForm {
     else { return }
     let last = preferences.string(forKey: DefaultsKey.sandboxProvider)
     guard last != nil || !catalog.hosts.contains(where: \.isAvailable) else { return }
-    sandbox.provider = (offered.first { ($0.provider ?? "") == last } ?? offered[0]).provider
-    isSandbox = true
+    (sandbox.provider, isSandbox) = (
+      (offered.first { ($0.provider ?? "") == last } ?? offered[0]).provider, true
+    )
   }
-  func reloadChoices(
-    _ creation: CreationStore, _ selection: OmnigentCoreFFI.CreationSelection
-  ) async {
+  func reloadChoices(_ creation: CreationStore, _ selection: OmnigentCoreFFI.CreationSelection)
+    async
+  {
     guard isSandbox else {
       await creation.selectionChanged(selection)
       return
@@ -287,8 +315,10 @@ final class NewSessionForm {
       let provider = sandbox.profileProvider(catalog),
       let offered = sandbox.profilesState(catalog, sandboxes: sandboxes)?.profiles
     else { return }
-    let last = preferences.string(forKey: DefaultsKey.sandboxProfile)
-    let serverDefault = sandboxes.profiles[provider]?.value?.defaultProfileId
+    let (last, serverDefault) = (
+      preferences.string(forKey: DefaultsKey.sandboxProfile),
+      sandboxes.profiles[provider]?.value?.defaultProfileId
+    )
     let candidates = [last, serverDefault].compactMap(\.self)
     for id in candidates where !offered.contains(where: { $0.id == id }) {
       await sandboxes.checkProfile(provider, id: id)
@@ -322,7 +352,7 @@ final class NewSessionForm {
       preferences.set(selection.agentId, forKey: DefaultsKey.agent)
     }
   }
-  func rememberChoices() {
+  private func rememberChoices() {
     if isSandbox {
       preferences.set(sandbox.provider ?? "", forKey: DefaultsKey.sandboxProvider)
       if let profile = sandbox.profile {
@@ -334,12 +364,6 @@ final class NewSessionForm {
       preferences.removeObject(forKey: DefaultsKey.sandboxProvider)
     }
     rememberAgent()
-  }
-  static func recentFolder(hostID: String, sessions: [OmnigentCoreFFI.SessionSummary]) -> String? {
-    sessions
-      .filter { $0.configuration?.hostId == hostID && $0.workspace.hasPrefix("/") }
-      // The id settles a tie, so the choice doesn't depend on the order of the list.
-      .max { ($0.updatedAt, $0.id) < ($1.updatedAt, $1.id) }?.workspace
   }
   func folderSeedTrigger(_ creation: CreationStore, list: SessionListStore) -> String {
     let isOnline = creation.catalog.value?.hosts.contains {
@@ -355,12 +379,13 @@ final class NewSessionForm {
     else { return }
     if seedNestedFolder(creation, hostID: hostID) { return }
     let sessions = filterSessions(sessions: Array(list.sessionsByID.values), text: "", filter: .all)
-    if let recent = Self.recentFolder(hostID: hostID, sessions: sessions) {
+    if let recent = sessions.filter({
+      $0.configuration?.hostId == hostID && $0.workspace.hasPrefix("/")
+    }).max(by: { ($0.updatedAt, $0.id) < ($1.updatedAt, $1.id) })?.workspace {
       seededFolderHost = hostID
       selectFolder(creation, recent)
       return
     }
-    // The home listing's own path. Offline hosts retry once they come online.
     if case .success(let home) = await creation.directory(hostID: hostID, path: nil),
       let path = home.path, folder.isEmpty, selection.hostId == hostID
     {
@@ -369,8 +394,8 @@ final class NewSessionForm {
     }
   }
   func composerState(
-    _ creation: CreationStore, connection: ConnectionStore,
-    launch: LaunchCompletionsStore? = nil, submitWithCommandReturn: Bool = false
+    _ creation: CreationStore, connection: ConnectionStore, launch: LaunchCompletionsStore? = nil,
+    submitWithCommandReturn: Bool = false
   ) -> ComposerViewState {
     let catalog = creation.catalog.value
     let hostID =
@@ -383,53 +408,45 @@ final class NewSessionForm {
           InterfacePreferences.hideUnconfiguredHarnessesKey) ? selection.agentId : nil)
     }
     let agent = selectedAgent(creation)
-    var configuration = ComposerConfiguration(
+    var config = ComposerConfiguration(
       harness: agent?.harness, agentName: agent?.name,
       harnessChoices: PickerVisibility.shown(
         agents?.choices ?? [], name: \.name, id: \.id, selectedID: selection.agentId,
         hidden: PickerVisibility.hidden()) + (pendingChoice.map { [$0] } ?? []),
       selectedAgentId: selection.agentId,
-      modelOptions: startsPendingAgent
-        ? [] : NewSessionAdapter.models(creation.models.value ?? []),
+      modelOptions: startsPendingAgent ? [] : NewSessionAdapter.models(creation.models.value ?? []),
       selectedModelId: selection.model, selectedEffort: selection.reasoningEffort)
-    (configuration.agentGroups, configuration.smartRouting) = (
-      agents?.groups ?? [:], smartRouting(catalog)
-    )
-    if pendingChoice != nil { configuration.agentGroups[Self.pendingAgentID] = .custom }
-    var state = ComposerViewState(
-      availability: availability(creation), delivery: delivery(creation.phase),
-      attachments: attachmentChips(creation), acceptsAttachments: !isSandbox,
-      configuration: configuration, placeholder: placeholder,
-      hosts: ComposerHosts(hosts: hostRows(creation), selectedID: hostID),
-      approvalModes: approvalChoices(agent), purpose: .start,
-      context: context(creation, connection: connection))
-    state.submitWithCommandReturn = submitWithCommandReturn
-    state.sendsWithoutText = sendsWorkflowWithoutText
-    applyCompletions(launch, to: &state)
-    return state
-  }
-  private var placeholder: String {
-    if nested != nil { return NestedComposer.placeholder }
-    return workflowPlaceholder
-      ?? project.map { "Start a new session in \($0.name)" }
-      ?? "Describe a task to start a new session\u{2026}"
-  }
-  private func hostRows(_ creation: CreationStore) -> [ComposerHost] {
-    guard let choices = nestedChoices(creation) else {
-      return NewSessionAdapter.hosts(creation.catalog.value).filter {
+    (config.agentGroups, config.smartRouting) = (agents?.groups ?? [:], smartRouting(catalog))
+    if pendingChoice != nil { config.agentGroups[Self.pendingAgentID] = .custom }
+    let hosts =
+      nestedChoices(creation).map { NewSessionAdapter.nestedHosts(catalog, choices: $0) }
+      ?? NewSessionAdapter.hosts(catalog).filter {
         NewSessionAdapter.sandboxProvider(hostID: $0.id) != nil || offersMachine($0.id)
       }
+    let placeholder =
+      nested != nil
+      ? NestedComposer.placeholder
+      : workflowPlaceholder ?? project.map { "Start a new session in \($0.name)" }
+        ?? "Describe a task to start a new session\u{2026}"
+    var state = ComposerViewState(
+      availability: availability(creation), delivery: delivery(creation.phase),
+      attachments: attachmentChips(creation), acceptsAttachments: !isSandbox, configuration: config,
+      placeholder: placeholder, hosts: ComposerHosts(hosts: hosts, selectedID: hostID),
+      approvalModes: approvalChoices(agent), purpose: .start,
+      context: context(creation, connection: connection))
+    (state.submitWithCommandReturn, state.sendsWithoutText) = (
+      submitWithCommandReturn, sendsWorkflowWithoutText
+    )
+    if let launch {
+      (
+        state.slashCommands, state.slashCommandsNote, state.mentionCandidates, state.mentionsNote,
+        state.mentions
+      ) = (
+        launch.skills, launch.skillsNote, launch.mentionCandidates, launch.mentionProblem,
+        launch.mentions
+      )
     }
-    return NewSessionAdapter.nestedHosts(creation.catalog.value, choices: choices)
-  }
-  private func hostProblem(_ catalog: OmnigentCoreFFI.CreationCatalog) -> String? {
-    nested.map {
-      nestedUnavailableReason(
-        catalog: catalog, agentId: selection.agentId, hostId: selection.hostId,
-        sourceHostId: $0.sourceHostID)
-    }
-      ?? creationUnavailableReason(
-        catalog: catalog, agentId: selection.agentId, hostId: selection.hostId)
+    return state
   }
   func smartRouting(_ catalog: OmnigentCoreFFI.CreationCatalog?) -> SmartRoutingState {
     guard !isSandbox, !startsPendingAgent, let catalog,
@@ -441,6 +458,15 @@ final class NewSessionForm {
     let (catalog, host, server) = (
       creation.catalog.value, selectedHost(creation), connection.connectedServer
     )
+    let problem = catalog.flatMap { cat in
+      nested.map {
+        nestedUnavailableReason(
+          catalog: cat, agentId: selection.agentId, hostId: selection.hostId,
+          sourceHostId: $0.sourceHostID)
+      }
+        ?? creationUnavailableReason(
+          catalog: cat, agentId: selection.agentId, hostId: selection.hostId)
+    }
     return ExecutionContext(
       agent: nil, harness: selectedAgent(creation)?.harness,
       host: isSandbox
@@ -455,15 +481,13 @@ final class NewSessionForm {
         ? "Managed sandbox \u{00B7} \(sandbox.option(catalog)?.provider ?? "server default")"
         : host.map {
           $0.sandboxProvider.map { "Managed sandbox \u{00B7} \($0)" } ?? "None (runs on the host)"
-        },
-      unavailableReason: isSandbox || startsPendingAgent ? nil : catalog.flatMap(hostProblem))
+        }, unavailableReason: isSandbox || startsPendingAgent ? nil : problem)
   }
   private func availability(_ creation: CreationStore) -> ComposerAvailability {
     switch creation.catalog {
     case .idle, .loading: return .unavailable(reason: "Loading hosts and agents\u{2026}")
     case .failed(let error): return .unavailable(reason: error.message)
     case .loaded:
-      // Chosen MCP services wait for the registry, as the web's launch does.
       if nested == nil, let problem = mcpProblem(creation) { return .unavailable(reason: problem) }
       let problem: String? =
         if isSandbox {
@@ -501,34 +525,27 @@ final class NewSessionForm {
     (self.project, projectError) = (project, nil)
     if creation.catalog.value == nil { await creation.loadCatalog() }
     switch await creation.projectSettings(project) {
-    case .success(let settings): if self.project == project { apply(settings, creation) }
+    case .success(let settings):
+      if self.project == project { applyProjectSettings(settings, creation) }
     case .failure(let error):
       projectError = "Could not read \(project.name)'s defaults: \(error.message)"
     }
   }
-  func fileInLabelProject(_ sessionID: String, list: SessionListStore) {
-    guard let project, project.id == nil, filedSessionID != sessionID else { return }
-    filedSessionID = sessionID
-    Task { _ = await list.move(sessionID, to: project) }
-  }
-  private func apply(_ settings: ProjectSettings, _ creation: CreationStore) {
+  private func applyProjectSettings(_ settings: ProjectSettings, _ creation: CreationStore) {
     let catalog = creation.catalog.value
-    if let agentID = settings.agentId, catalog?.agents.contains(where: { $0.id == agentID }) == true
-    {
-      selectAgent(agentID, creation)
+    if let id = settings.agentId, catalog?.agents.contains(where: { $0.id == id }) == true {
+      selectAgent(id, creation)
     }
     if settings.hostId == projectSandboxHostChoice() {
       isSandbox = true
-    } else if let hostID = settings.hostId,
-      catalog?.hosts.contains(where: { $0.hostId == hostID }) == true
+    } else if let id = settings.hostId, catalog?.hosts.contains(where: { $0.hostId == id }) == true
     {
       isSandbox = false
-      chooseHost(hostID, creation)
+      chooseHost(id, creation)
     }
-    change(creation) {
-      if let model = settings.model { $0.model = model }
-      if let effort = settings.effort { $0.reasoningEffort = effort }
-    }
+    if let model = settings.model { selection.model = model }
+    if let effort = settings.effort { selection.reasoningEffort = effort }
+    scheduleReload(creation)
     guard !isSandbox else { return }
     if let workspace = settings.workspace, workspace.hasPrefix("/") {
       seededFolderHost = selection.hostId
@@ -539,6 +556,11 @@ final class NewSessionForm {
         branch: NewSessionAdapter.randomWorktreeBranch(), base: settings.baseBranch ?? "")
       applyWorktree()
     }
+  }
+  func fileInLabelProject(_ sessionID: String, list: SessionListStore) {
+    guard let project, project.id == nil, filedSessionID != sessionID else { return }
+    filedSessionID = sessionID
+    Task { _ = await list.move(sessionID, to: project) }
   }
   var worktreeDefaults: WorktreeDefaults {
     WorktreeDefaults(
@@ -554,5 +576,396 @@ final class NewSessionForm {
     guard seeded.choice != worktree else { return }
     worktree = seeded.choice
     applyWorktree()
+  }
+}
+extension NewSessionForm {
+  static let inheritMode = "inherit"
+  static let mcpServicesKey = "omnigent:last-mcp-services"
+  static let pendingAgentID = "omnigent.pending-custom-agent"
+  func startingSelection(_ creation: CreationStore) -> OmnigentCoreFFI.CreationSelection {
+    var selection = selection
+    selection.smartRouting = smartRouting(creation.catalog.value) == .enabled
+    if selection.approvalMode == nil, let agent = selectedAgent(creation) {
+      selection.approvalMode = approvalChoices(agent)?.selectedID
+    }
+    return selection
+  }
+  func approvalChoices(_ agent: OmnigentCoreFFI.CreationAgent?) -> ApprovalModes? {
+    guard var menu = NewSessionAdapter.approvalModes(agent, selected: selection.approvalMode)
+    else { return nil }
+    guard let agent, let parent = nested?.source?.configuration,
+      let inherited = nestedInheritedApprovalMode(
+        parent: parent, child: agent, sameHost: !isSandbox && parent.hostId == selection.hostId),
+      let option = menu.options.first(where: { $0.id == inherited })
+    else { return menu }
+    menu.options.insert(
+      ApprovalModeOption(
+        id: Self.inheritMode, label: "Inherit from parent", detail: option.label,
+        harnessLabel: option.harnessLabel, risk: option.risk), at: 0)
+    menu.selectedID = selection.approvalMode ?? Self.inheritMode
+    return menu
+  }
+  func heading(branded: String?) -> String? {
+    nested != nil ? NestedComposer.heading : workflowHeading ?? project?.name ?? branded
+  }
+  func loadNested(_ creation: CreationStore) async {
+    guard let sourceID = nested?.sourceID else { return }
+    didDefaultToSandbox = true
+    await creation.loadCatalog()
+    if creation.catalog.value?.siblingSessions == false {
+      nested?.phase = .unavailable
+      return
+    }
+    switch await creation.nestedSource(sourceID) {
+    case .success(let source):
+      guard nested?.sourceID == sourceID else { return }
+      nested?.phase = .ready(source)
+      showNestedDraft(creation)
+      snapToSource(creation)
+      if let catalog = creation.catalog.value { applyDefaults(catalog) }
+      await reloadChoices(creation, selection)
+    case .failure: nested?.phase = .sourceUnavailable
+    }
+  }
+  func resumeNested(_ sourceID: String, _ creation: CreationStore) async -> Bool {
+    guard nested?.sourceID == sourceID, nested?.source != nil else { return false }
+    showNestedDraft(creation)
+    await creation.loadCatalog()
+    if creation.catalog.value?.siblingSessions == false {
+      nested?.phase = .unavailable
+      return true
+    }
+    enforceNestedPolicy(creation)
+    await reloadChoices(creation, selection)
+    return true
+  }
+  func nestedChoices(_ creation: CreationStore) -> NestedHostChoices? {
+    guard let nested, nested.source != nil, let catalog = creation.catalog.value else { return nil }
+    return nestedHostChoices(catalog: catalog, sourceHostId: nested.sourceHostID)
+  }
+  func snapToSource(_ creation: CreationStore) {
+    guard let nested, let source = nested.source, let hostID = nested.sourceHostID else { return }
+    (isSandbox, hostWasChosen) = (false, true)
+    if hostID != selection.hostId { selection.hostId = hostID }
+    (folder, worktree, seededFolderHost) = ("", .none, hostID)
+    applyWorktree()
+    if source.workspace.hasPrefix("/") { selectFolder(creation, source.workspace) }
+  }
+  func enforceNestedPolicy(_ creation: CreationStore) {
+    guard let choices = nestedChoices(creation),
+      !(isSandbox ? choices.offersNewSandbox : choices.hostIds.contains(selection.hostId))
+    else { return }
+    snapToSource(creation)
+    scheduleReload(creation)
+  }
+  func seedNestedFolder(_ creation: CreationStore, hostID: String) -> Bool {
+    guard let nested else { return false }
+    if hostID == nested.sourceHostID, let source = nested.source, source.workspace.hasPrefix("/") {
+      seededFolderHost = hostID
+      selectFolder(creation, source.workspace)
+    }
+    return true
+  }
+  func startNested(_ creation: CreationStore, text: String) {
+    guard let nested, nested.source != nil else { return }
+    rememberAgent()
+    var selection = startingSelection(creation)
+    selection.projectId = nil
+    let title = name.trimmedText
+    let source = NestedSource(
+      sessionID: nested.sourceID, hostID: nested.sourceHostID, token: nested.token)
+    if isSandbox {
+      let target = sandbox.target(creation.catalog.value)
+      Task {
+        await creation.createNestedInSandbox(
+          selection, target: target, beside: source, title: title, firstMessage: text)
+      }
+    } else {
+      Task {
+        await creation.createNested(selection, beside: source, title: title, firstMessage: text)
+      }
+    }
+  }
+  func nestedCreateFailed(_ creation: CreationStore) {
+    nested?.token = CreationStore.newCreateToken()
+    showNestedDraft(creation)
+  }
+  func showNestedDraft(_ creation: CreationStore) {
+    if let nested, let source = nested.source {
+      creation.openNestedDraft(key: nested.draftKey, source: source, token: nested.token)
+    }
+  }
+  func nestedCreated(_ sessionID: String, _ creation: CreationStore) {
+    if let nested { creation.nestedDraftCreated(key: nested.draftKey, sessionID: sessionID) }
+  }
+  var workflowHeading: String? {
+    switch workflow?.launch {
+    case .run(let target): "Run \u{201C}\(target.name)\u{201D}"
+    case .plan(let target, _): "Plan \u{201C}\(target.name)\u{201D}"
+    case nil: nil
+    }
+  }
+  var workflowSubtitle: String? {
+    switch workflow?.launch {
+    case .run(let target): target.description
+    case .plan: "Starts a session where the agent drafts this workflow\u{2019}s plan with you."
+    case nil: nil
+    }
+  }
+  var workflowPlaceholder: String? {
+    if case .run = workflow?.launch {
+      "Optional. Instructions to customize the workflow."
+    } else {
+      nil
+    }
+  }
+  var sendsWorkflowWithoutText: Bool { if case .run = workflow?.launch { true } else { false } }
+  func takeWorkflowLaunch(_ creation: CreationStore) -> String? {
+    guard let launch = creation.workflowLaunch else { return nil }
+    (creation.workflowLaunch, workflow) = (nil, NewSessionWorkflow(launch: launch))
+    if case .plan(_, let prompt) = launch { return prompt }
+    return nil
+  }
+  func workflowStart(text: String, selection: inout OmnigentCoreFFI.CreationSelection) -> (
+    title: String, message: String
+  ) {
+    let typed = name.trimmedText
+    switch workflow?.launch {
+    case .run(let target):
+      selection.workflowId = target.id
+      return (
+        typed,
+        runSavedWorkflowPrompt(
+          workflowId: target.id, workflowName: target.name, details: text,
+          reviewPlanFirst: workflow?.reviewPlanFirst == true)
+      )
+    case .plan(let target, _):
+      let title = typed.isEmpty ? "Plan workflow: \(target.name)" : typed
+      guard !isSandbox else { return (title, text) }
+      workflow?.plannerDraft = text
+      return (title, "")
+    case nil: return (typed, text)
+    }
+  }
+  func workflowControls(
+    clearDraft: @escaping @MainActor () -> Void, openWorkflow: (@MainActor (String) -> Void)?
+  ) -> NewSessionWorkflowControls? {
+    guard let launch = workflow?.launch else { return nil }
+    var review: NativeValue<Bool>?
+    if case .run = launch {
+      review = NativeValue(
+        get: { self.workflow?.reviewPlanFirst == true },
+        set: { self.workflow?.reviewPlanFirst = $0 })
+    }
+    return NewSessionWorkflowControls(reviewPlanFirst: review) {
+      self.workflow = nil
+      clearDraft()
+      openWorkflow?(launch.target.id)
+    }
+  }
+  func planningStarted(
+    _ sessionID: String, creation: CreationStore, workflows: WorkflowsStore?,
+    openWorkflow: (@MainActor (String) -> Void)?
+  ) -> Bool {
+    guard case .plan(let target, _) = workflow?.launch, let workflows else { return false }
+    if let draft = workflow?.plannerDraft { creation.leaveDraft(draft, inSession: sessionID) }
+    Task {
+      await workflows.setPlanningSession(target.id, sessionID: sessionID)
+      openWorkflow?(target.id)
+    }
+    return true
+  }
+  func loadMcpServices(_ creation: CreationStore) async {
+    if !didReadMcpServices {
+      (didReadMcpServices, mcpServices) = (
+        true, preferences.stringArray(forKey: Self.mcpServicesKey) ?? []
+      )
+    }
+    await creation.loadMcpServices()
+  }
+  func toggleMcpService(_ id: String, enabled: Bool) {
+    if enabled {
+      if !mcpServices.contains(id) { mcpServices.append(id) }
+    } else {
+      mcpServices.removeAll { $0 == id }
+    }
+    preferences.set(mcpServices, forKey: Self.mcpServicesKey)
+  }
+  func mcpLaunchServices(_ creation: CreationStore) -> [String] {
+    guard creation.catalog.value?.mcpRegistry == true else { return [] }
+    return launchMcpServices(
+      selected: mcpServices, offered: creation.mcpServices.value?.map(\.id) ?? [])
+  }
+  func mcpProblem(_ creation: CreationStore) -> String? {
+    guard creation.catalog.value?.mcpRegistry == true else { return nil }
+    return launchMcpProblem(
+      selected: mcpServices, registryLoading: creation.mcpServices.isPending,
+      registryFailed: creation.mcpServices.error != nil)
+  }
+  func mcpChip(_ creation: CreationStore) -> McpLaunchServices? {
+    guard creation.catalog.value?.mcpRegistry == true, nested == nil else { return nil }
+    let selected = Set(mcpServices)
+    let services = (creation.mcpServices.value ?? []).map {
+      McpLaunchServices.Service(
+        id: $0.id, title: $0.title.isEmpty ? $0.id : $0.title, description: $0.description,
+        connection: $0.connected ? .connected : $0.acceptsToken ? .needsToken : .needsSignIn,
+        isSelected: selected.contains($0.id))
+    }
+    let phase: McpLaunchServices.Phase = creation.mcpServices.project(
+      loading: .loading, failed: { .failed($0.message) }, loaded: { _ in .loaded })
+    return McpLaunchServices(
+      phase: phase, services: services,
+      selectedCount: phase == .loaded ? services.count(where: \.isSelected) : mcpServices.count)
+  }
+  func skillsRequest(_ creation: CreationStore) -> LaunchSkillsRequest {
+    if isSandbox {
+      return LaunchSkillsRequest(
+        unavailable: "Host skills will be available after the sandbox starts.")
+    }
+    if startsPendingAgent {
+      return LaunchSkillsRequest(unavailable: "Skills will be available after this session starts.")
+    }
+    guard let host = selectedHost(creation) else {
+      return LaunchSkillsRequest(unavailable: "Choose a host to discover skills.")
+    }
+    if host.status != "online" {
+      return LaunchSkillsRequest(unavailable: "Skills unavailable while the host is offline.")
+    }
+    if !selection.workspace.hasPrefix("/") {
+      return LaunchSkillsRequest(unavailable: "Choose a working directory to discover skills.")
+    }
+    guard let harness = setupHarness(creation) else {
+      return LaunchSkillsRequest(unavailable: "Choose a harness to discover host skills.")
+    }
+    return LaunchSkillsRequest(
+      target: LaunchCompletionsStore.Target(
+        hostID: host.hostId, harness: harness, agentID: selection.agentId,
+        folder: selection.workspace))
+  }
+  func mentionTarget(_ creation: CreationStore) -> LaunchCompletionsStore.Target? {
+    guard let target = skillsRequest(creation).target, let harness = target.harness,
+      harness.hasSuffix("-native") || harness.hasPrefix("native-")
+    else { return nil }
+    return target
+  }
+  var startsPendingAgent: Bool { pendingAgent != nil && selection.agentId == Self.pendingAgentID }
+  func adoptPendingAgent(_ draft: OmnigentCoreFFI.AgentDraft) {
+    (pendingAgent, isSandbox) = (draft, false)
+    resetAgent(Self.pendingAgentID, in: &selection)
+  }
+  var pendingChoice: OmnigentUIComponents.HarnessChoice? {
+    guard let pendingAgent, !isSandbox else { return nil }
+    return OmnigentUIComponents.HarnessChoice(
+      id: Self.pendingAgentID, name: pendingAgent.name, harness: pendingAgent.harness,
+      builtin: false)
+  }
+  var pendingCreationAgent: OmnigentCoreFFI.CreationAgent? {
+    guard let pendingAgent, selection.agentId == Self.pendingAgentID else { return nil }
+    return OmnigentCoreFFI.CreationAgent(
+      id: Self.pendingAgentID, name: pendingAgent.name, harness: pendingAgent.harness,
+      description: pendingAgent.description.isEmpty ? nil : pendingAgent.description,
+      harnessId: pendingAgent.harness, harnessLabel: pendingAgent.harness, supportsCreation: true,
+      supportsModelPreview: false, builtin: false, mine: true, changedAt: nil,
+      pickerSection: .custom, isPrimaryHarness: false, pickerRank: 0)
+  }
+  func pendingAgentProblem(_ creation: CreationStore) -> String? {
+    if selectedHost(creation)?.isAvailable != true {
+      return "Connect this host before starting a session."
+    }
+    return selection.workspace.isEmpty ? "Choose the folder the session works in." : nil
+  }
+}
+final class NestedComposerDrafts {
+  private var forms: [String: NewSessionForm] = [:]
+  private var files: [String: [PendingAttachment]] = [:]
+  private var outside: [PendingAttachment] = []
+  private var shown: String?
+  func form(for sourceID: String) -> NewSessionForm {
+    if let kept = forms[sourceID] { return kept }
+    let form = NewSessionForm()
+    forms[sourceID] = form
+    return form
+  }
+  func arrive(_ sourceID: String, creation: CreationStore) {
+    if let shown, shown != sourceID {
+      keep(shown, creation)
+    } else if shown == nil {
+      outside += creation.takeAttachments()
+    }
+    creation.restoreAttachments(files.removeValue(forKey: sourceID) ?? [])
+    shown = sourceID
+  }
+  func leave(_ sourceID: String?, creation: CreationStore?) {
+    guard let sourceID, let creation, shown == sourceID else { return }
+    keep(sourceID, creation)
+    creation.restoreAttachments(outside)
+    (outside, shown) = ([], nil)
+  }
+  private func keep(_ sourceID: String, _ creation: CreationStore) {
+    let mine = creation.takeAttachments()
+    if forms[sourceID] != nil, !mine.isEmpty { files[sourceID] = mine }
+  }
+  func discard(_ sourceID: String) { (forms[sourceID], files[sourceID]) = (nil, nil) }
+}
+@MainActor @Observable
+final class NestPickerFlow: Identifiable {
+  typealias Search = @MainActor (String, String?) async throws(CoreError) -> SessionSearchPage
+  let session: OmnigentUIComponents.SessionSummary
+  var query = "" { didSet { if query != oldValue { schedule() } } }
+  private(set) var results = NestSearchResults()
+  @ObservationIgnored private var cursor: String?
+  @ObservationIgnored private var pending: Task<Void, Never>?
+  @ObservationIgnored private var reading: Task<Void, Never>?
+  @ObservationIgnored private let search: Search
+  @ObservationIgnored private let isOwned: @MainActor (OmnigentCoreFFI.SessionSummary) -> Bool
+  @ObservationIgnored private let debounce: Duration
+  nonisolated var id: String { session.id }
+  init(
+    session: OmnigentUIComponents.SessionSummary, debounce: Duration = .milliseconds(300),
+    search: @escaping Search, isOwned: @escaping @MainActor (OmnigentCoreFFI.SessionSummary) -> Bool
+  ) {
+    (self.session, self.debounce, self.search, self.isOwned) = (session, debounce, search, isOwned)
+  }
+  func more() {
+    guard !results.isSearching, results.hasMore || results.failed, !results.query.isEmpty
+    else { return }
+    read(results.query)
+  }
+  func close() {
+    pending?.cancel()
+    reading?.cancel()
+  }
+  private func schedule() {
+    pending?.cancel()
+    let text = query.trimmingCharacters(in: .whitespaces)
+    guard text != results.query else { return }
+    let debounce = debounce
+    pending = Task { [weak self] in
+      if (try? await Task.sleep(for: debounce)) != nil, !Task.isCancelled {
+        guard let self else { return }
+        reading?.cancel()
+        (cursor, results) = (nil, NestSearchResults(query: text))
+        if !text.isEmpty { read(text) }
+      }
+    }
+  }
+  private func read(_ text: String) {
+    let after = cursor
+    (results.isSearching, results.failed) = (true, false)
+    reading = Task { [weak self] in
+      guard let self else { return }
+      let outcome: Result<SessionSearchPage, CoreError>
+      do throws(CoreError) { outcome = .success(try await search(text, after)) } catch {
+        outcome = .failure(error)
+      }
+      guard !Task.isCancelled, results.query == text else { return }
+      results.isSearching = false
+      switch outcome {
+      case .success(let page):
+        results.found += page.sessions.filter(isOwned).map(OmnigentUIComponents.SessionSummary.init)
+        (cursor, results.hasMore) = (page.nextCursor, page.nextCursor != nil)
+      case .failure: results.failed = true
+      }
+    }
   }
 }

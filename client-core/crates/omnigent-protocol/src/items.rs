@@ -76,9 +76,7 @@ wire_enum! {
 }
 
 pub_structs! {
-    /// One persisted conversation item.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct ConversationItem {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConversationItem => "One persisted conversation item." {
         pub id: String => "Store-assigned item id.",
         pub status: Option<ItemStatus> => "Item status.",
         pub response_id: Option<String> => "The turn or response the item belongs to.",
@@ -89,9 +87,7 @@ pub_structs! {
 }
 
 pub_enums! {
-    /// The typed payload of an item, by its `type`.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum ItemData {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ItemData => "The typed payload of an item, by its `type`." {
         Message(MessageData) => "`message`.",
         FunctionCall(FunctionCallData) => "`function_call`.",
         FunctionCallOutput(FunctionCallOutputData) => "`function_call_output`.",
@@ -103,15 +99,9 @@ pub_enums! {
         RoutingDecision(RoutingDecisionData) => "`routing_decision`.",
         SlashCommand(SlashCommandData) => "`slash_command`.",
         TerminalCommand(TerminalCommandData) => "`terminal_command`.",
-        Unknown {
-            item_type: String => "The item `type`.",
-            raw: Value => "The whole item as sent.",
-        } => "A type this client does not know.",
+        Unknown { item_type: String => "The item `type`.", raw: Value => "The whole item as sent.", } => "A type this client does not know.",
     }
-    /// A tool result: a string on the current server; older and provider items may send blocks.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(untagged)]
-    pub enum ToolOutput {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(untagged)] pub enum ToolOutput => "A tool result: a string on the current server; older and provider items may send blocks." {
         Text(String) => "A string result (often JSON).",
         Structured(Value) => "Any other JSON result.",
     }
@@ -129,16 +119,11 @@ impl ToolOutput {
 }
 
 pub_enums! {
-    /// One block of a reasoning `summary`.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum ReasoningSummaryPart {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ReasoningSummaryPart => "One block of a reasoning `summary`." {
         SummaryText { text: String => "The summary text." } => "`summary_text`: public summary text.",
         Other { part_type: String => "The block type." } => "Any other block.",
     }
-    /// A compaction window id: an integer or a string.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(untagged)]
-    pub enum CompactionWindowId {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(untagged)] pub enum CompactionWindowId => "A compaction window id: an integer or a string." {
         Number(i64) => "Integer id.",
         Text(String) => "String id.",
     }
@@ -152,10 +137,7 @@ pub struct NativeToolData {
 }
 
 pub_enums! {
-    /// What a resource receipt records.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum ResourceAction {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)] #[serde(rename_all = "snake_case")] pub enum ResourceAction => "What a resource receipt records." {
         Created => "`*.created`.",
         Deleted => "`*.deleted`.",
         Updated => "Any other event.",

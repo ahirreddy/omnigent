@@ -47,15 +47,11 @@ pub const CLOSE_PROTOCOL_UNSUPPORTED: u16 = 4426;
 pub const CLOSE_SERVER_ERROR: u16 = 4500;
 
 pub_structs! {
-    /// Options for one attach.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct AttachOptions {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AttachOptions => "Options for one attach." {
         pub mode: AttachMode => "`view` or `control` (`?mode=`).",
         pub slice_key: Option<String> => "The session's host id, sent as `omnigent_slice_key`. Dropped after a 4400 close.",
     }
-    /// Tunables for [`RemoteBrowserAttach`].
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct AttachConfig {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AttachConfig => "Tunables for [`RemoteBrowserAttach`]." {
         pub retry: RetryConfig => "Reconnect policy.",
         pub max_reconnects: u32 => "Consecutive failed reconnects before the attach gives up.",
         pub ping_interval_ms: u64 => "How often to ping.",
@@ -79,9 +75,7 @@ impl Default for AttachConfig {
 }
 
 pub_enums! {
-    /// What a timer is for.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub enum TimerKind {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum TimerKind => "What a timer is for." {
         Reconnect => "The wait before the next connection attempt.",
         Ping => "The next `ping`.",
         Watchdog => "The silence check.",
@@ -89,48 +83,26 @@ pub_enums! {
     }
 }
 
-/// Identifies one scheduled timer. A fired token the machine no longer expects is dropped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct TimerToken {
-    /// What it is for.
-    pub kind: TimerKind,
-    /// Unique per machine.
-    pub id: u64,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct TimerToken => "Identifies one scheduled timer. A fired token the machine no longer expects is dropped." {
+        pub kind: TimerKind => "What it is for.",
+        pub id: u64 => "Unique per machine.",
+    }
 }
 
 pub_enums! {
-    /// Why the attach closed without an error.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteBrowserClosedReason"))]
-    pub enum ClosedReason {
-        TabEnded {
-            reason: Option<TabClosedReason> => "What `tab_closed` said, when it came first.",
-            detail: String => "The close reason.",
-        } => "4404: the tab is gone.",
-        ServerClosed {
-            code: u16 => "The close code.",
-            reason: String => "The close reason.",
-        } => "The server or host closed the attach on purpose with another code.",
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteBrowserClosedReason"))] pub enum ClosedReason => "Why the attach closed without an error." {
+        TabEnded { reason: Option<TabClosedReason> => "What `tab_closed` said, when it came first.", detail: String => "The close reason.", } => "4404: the tab is gone.",
+        ServerClosed { code: u16 => "The close code.", reason: String => "The close reason.", } => "The server or host closed the attach on purpose with another code.",
     }
-    /// A failure that stops the attach until the caller starts it again.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum AttachFailure {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum AttachFailure => "A failure that stops the attach until the caller starts it again." {
         #[error("sign in again to view this browser tab: {detail}")] AuthenticationRequired { detail: String => "What the server or platform said." } => "Sign in again (401, an auth challenge, or 1008 \"authentication required\").",
-        #[error("not allowed to attach to this browser tab in {mode} mode: {detail}")] AccessDenied {
-            detail: String => "What the server said.",
-            mode: AttachMode => "The mode that was denied; a `view` attach may still work after a denied `control`.",
-        } => "Not allowed to attach this way (403, 1008, or 4403 for a control attach).",
+        #[error("not allowed to attach to this browser tab in {mode} mode: {detail}")] AccessDenied { detail: String => "What the server said.", mode: AttachMode => "The mode that was denied; a `view` attach may still work after a denied `control`.", } => "Not allowed to attach this way (403, 1008, or 4403 for a control attach).",
         #[error("the server could not attach the browser tab: {reason}")] ServerError { reason: String => "The close reason." } => "4500: the server's relay failed.",
         #[error("no server replica could reach this browser tab's host")] WrongReplica => "4400 again after redialling without the slice key.",
         #[error("the browser host speaks an unsupported protocol: {detail}")] ProtocolUnsupported { detail: String => "Detail." } => "4426, or a host `hello` with another protocol version.",
-        #[error("the browser connection broke the protocol (close {code}): {reason}")] ProtocolViolation {
-            code: u16 => "The close code.",
-            reason: String => "The close reason.",
-        } => "1002 or 1009: one side broke the protocol.",
-        #[error("lost the browser connection after {attempts} reconnect attempts: {last}")] ReconnectBudgetExhausted {
-            last: LinkError => "Why the last attempt ended.",
-            attempts: u32 => "Attempts made.",
-        } => "The reconnect budget ran out.",
+        #[error("the browser connection broke the protocol (close {code}): {reason}")] ProtocolViolation { code: u16 => "The close code.", reason: String => "The close reason.", } => "1002 or 1009: one side broke the protocol.",
+        #[error("lost the browser connection after {attempts} reconnect attempts: {last}")] ReconnectBudgetExhausted { last: LinkError => "Why the last attempt ended.", attempts: u32 => "Attempts made.", } => "The reconnect budget ran out.",
         #[error("{0}")] Unrecoverable(LinkError) => "A failure retrying cannot fix.",
     }
 }
@@ -145,24 +117,16 @@ impl AttachFailure {
 }
 
 pub_enums! {
-    /// The connection's user-visible state.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum ConnectionState {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ConnectionState => "The connection's user-visible state." {
         Idle => "Never started.",
         Connecting => "The first attempt since `Start` is in flight.",
         Attached { mode: AttachMode => "The authoritative mode." } => "The host's `hello` arrived.",
-        Reconnecting {
-            reason: LinkError => "Why the last attempt ended.",
-            failures: u32 => "Consecutive failed attempts.",
-            delay_ms: u64 => "The wait before the next attempt, in ms.",
-        } => "The connection was lost; another attempt is pending or in flight.",
+        Reconnecting { reason: LinkError => "Why the last attempt ended.", failures: u32 => "Consecutive failed attempts.", delay_ms: u64 => "The wait before the next attempt, in ms.", } => "The connection was lost; another attempt is pending or in flight.",
         Closed { reason: ClosedReason => "Why." } => "Ended on purpose; nothing reconnects until the caller starts again.",
         Stopped => "The caller detached.",
         Failed { error: AttachFailure => "The failure." } => "A failure.",
     }
-    /// Which input was dropped.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub enum InputKind {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum InputKind => "Which input was dropped." {
         Mouse => "A mouse button or leave event.",
         Key => "A key event.",
         Ime => "An IME event.",
@@ -176,9 +140,7 @@ pub_enums! {
         Touch => "A touch event (v1.1).",
         MobileEmulation => "Mobile emulation (v1.1).",
     }
-    /// Why input was not sent.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub enum DropReason {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum DropReason => "Why input was not sent." {
         NotAttached => "Not attached; input is never buffered for a later connection.",
         ReadOnly => "A view-mode attach.",
         NotInControl => "Another connection, or the agent, holds control.",
@@ -186,19 +148,15 @@ pub_enums! {
     }
 }
 
-/// The viewport the client wants while it holds control (v1.1).
-#[derive(Debug, Clone, PartialEq)]
-pub struct ViewportRequest {
-    /// The viewport.
-    pub viewport: Viewport,
-    /// Mobile emulation.
-    pub mobile: MobileEmulation,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq)] pub struct ViewportRequest => "The viewport the client wants while it holds control (v1.1)." {
+        pub viewport: Viewport => "The viewport.",
+        pub mobile: MobileEmulation => "Mobile emulation.",
+    }
 }
 
 pub_enums! {
-    /// Something worth showing or logging that does not change the connection.
-    #[derive(Debug, Clone, PartialEq)]
-    pub enum Notice {
+    #[derive(Debug, Clone, PartialEq)] pub enum Notice => "Something worth showing or logging that does not change the connection." {
         ChromeNotice(String) => "The Chrome runner declined a viewer action.",
         UnknownMessage { message_type: String => "Its `type`." } => "A message type this client does not know.",
         MalformedMessage(MessageError) => "A text frame that could not be decoded.",
@@ -209,9 +167,7 @@ pub_enums! {
         InputDropped { input: InputKind => "What.", reason: DropReason => "Why." } => "Input that was not sent.",
         InvalidInput(InputError) => "Input that breaks the protocol, rejected before sending.",
     }
-    /// Inputs to [`RemoteBrowserAttach::handle`].
-    #[derive(Debug, Clone, PartialEq)]
-    pub enum AttachInput {
+    #[derive(Debug, Clone, PartialEq)] pub enum AttachInput => "Inputs to [`RemoteBrowserAttach::handle`]." {
         ChromeTab(ChromeTabAction) => "Act on a page of the session's Chrome browser.",
         Start => "Attach, or reattach after `Closed`, `Stopped` or `Failed`, with a fresh reconnect budget.",
         Stop => "Detach and close the socket.",
@@ -231,63 +187,25 @@ pub_enums! {
         TakeControl => "Take control.",
         ReleaseControl => "Hand control back to the agent.",
         UpdateSettings(SettingsUpdate) => "Change settings.",
-        ConnectFailed {
-            attempt: AttemptId => "The attempt.",
-            error: TransportError => "The host's error.",
-        } => "[`crate::realtime::WebSocketTransport::connect`] resolved `Err`.",
+        ConnectFailed { attempt: AttemptId => "The attempt.", error: TransportError => "The host's error.", } => "[`crate::realtime::WebSocketTransport::connect`] resolved `Err`.",
         Opened { attempt: AttemptId => "The attempt." } => "[`crate::realtime::MessageSink::opened`].",
-        Message {
-            attempt: AttemptId => "The attempt.",
-            message: SocketMessage => "The frame.",
-        } => "[`crate::realtime::MessageSink::message`].",
-        Ended {
-            attempt: AttemptId => "The attempt.",
-            end: SocketEnd => "How it ended.",
-        } => "[`crate::realtime::MessageSink::ended`].",
-        SendFailed {
-            attempt: AttemptId => "The attempt.",
-            error: TransportError => "The host's error.",
-        } => "Sending an [`AttachOutput::Send`] failed.",
+        Message { attempt: AttemptId => "The attempt.", message: SocketMessage => "The frame.", } => "[`crate::realtime::MessageSink::message`].",
+        Ended { attempt: AttemptId => "The attempt.", end: SocketEnd => "How it ended.", } => "[`crate::realtime::MessageSink::ended`].",
+        SendFailed { attempt: AttemptId => "The attempt.", error: TransportError => "The host's error.", } => "Sending an [`AttachOutput::Send`] failed.",
         TimerFired { token: TimerToken => "Its token." } => "A timer fired.",
     }
-    /// Work for the driver, in execution order.
-    #[derive(Debug, Clone, PartialEq)]
-    pub enum AttachOutput {
-        Connect {
-            attempt: AttemptId => "The new attempt.",
-            options: AttachOptions => "The options; the slice key is dropped after a 4400 close.",
-        } => "Build the upgrade request with these options (fresh credentials) and connect it.",
-        Send {
-            attempt: AttemptId => "The attempt.",
-            message: SocketMessage => "The frame.",
-        } => "Send `message` on `attempt`'s socket. Report a failure with [`AttachInput::SendFailed`].",
-        Close {
-            attempt: AttemptId => "The attempt.",
-            code: u16 => "The close code.",
-            reason: String => "The close reason.",
-        } => "Close `attempt`'s socket, or cancel its handshake.",
-        ScheduleTimer {
-            token: TimerToken => "The token.",
-            delay_ms: u64 => "Delay from the current `now_ms`.",
-        } => "Deliver [`AttachInput::TimerFired`] after `delay_ms`.",
+    #[derive(Debug, Clone, PartialEq)] pub enum AttachOutput => "Work for the driver, in execution order." {
+        Connect { attempt: AttemptId => "The new attempt.", options: AttachOptions => "The options; the slice key is dropped after a 4400 close.", } => "Build the upgrade request with these options (fresh credentials) and connect it.",
+        Send { attempt: AttemptId => "The attempt.", message: SocketMessage => "The frame.", } => "Send `message` on `attempt`'s socket. Report a failure with [`AttachInput::SendFailed`].",
+        Close { attempt: AttemptId => "The attempt.", code: u16 => "The close code.", reason: String => "The close reason.", } => "Close `attempt`'s socket, or cancel its handshake.",
+        ScheduleTimer { token: TimerToken => "The token.", delay_ms: u64 => "Delay from the current `now_ms`.", } => "Deliver [`AttachInput::TimerFired`] after `delay_ms`.",
         CancelTimer { token: TimerToken => "The token." } => "The timer is no longer needed.",
         ConnectionChanged { state: ConnectionState => "The new state." } => "The connection state changed ([`RemoteBrowserAttach::connection`]).",
         TabChanged => "The tab state changed ([`RemoteBrowserAttach::tab`]).",
         Video(VideoFrame) => "A video frame for the decoder.",
-        ChromeFrame {
-            width: u32 => "Page width.",
-            height: u32 => "Page height.",
-            jpeg: Vec<u8> => "JPEG image, potentially at a higher pixel density.",
-        } => "An independent Chrome frame. Dimensions describe the page in CSS pixels.",
-        Still {
-            kind: StillKind => "Still or thumbnail.",
-            pts_us: u64 => "Host capture time, µs.",
-            jpeg: Vec<u8> => "The JPEG.",
-        } => "A JPEG.",
-        Clipboard {
-            op: EditOp => "`Copy` or `Cut`.",
-            text: String => "The text.",
-        } => "Text the page copied or cut (v1.1), for the local pasteboard.",
+        ChromeFrame { width: u32 => "Page width.", height: u32 => "Page height.", jpeg: Vec<u8> => "JPEG image, potentially at a higher pixel density.", } => "An independent Chrome frame. Dimensions describe the page in CSS pixels.",
+        Still { kind: StillKind => "Still or thumbnail.", pts_us: u64 => "Host capture time, µs.", jpeg: Vec<u8> => "The JPEG.", } => "A JPEG.",
+        Clipboard { op: EditOp => "`Copy` or `Cut`.", text: String => "The text.", } => "Text the page copied or cut (v1.1), for the local pasteboard.",
         TabEnded { reason: Option<TabClosedReason> => "What `tab_closed` said, when it came first." } => "The tab ended (4404). Sent once, after `ConnectionChanged` to `Closed`.",
         Notice(Notice) => "Something to show or log.",
     }

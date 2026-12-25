@@ -20,9 +20,7 @@ nonisolated public struct WorkspaceFolderListing: Hashable, Sendable {
 
   /// Creates a workspace folder listing snapshot.
   public init(files: Set<String>, folders: Set<String> = [], isComplete: Bool = true) {
-    self.files = files
-    self.folders = folders
-    self.isComplete = isComplete
+    (self.files, self.folders, self.isComplete) = (files, folders, isComplete)
   }
 }
 
@@ -108,12 +106,11 @@ public final class WorkspaceFileLinks {
   private func prepareLocations(for cited: [CitedPath]) async {
     guard let loadLocations else { return }
     let known = scope
-    let needed = cited.contains { citation in
-      let homePath = citation.text.hasPrefix("~/")
-      return (known.root?.hasPrefix("/") != true && (homePath || citation.text.hasPrefix("/")))
+    guard cited.contains(where: {
+      let homePath = $0.text.hasPrefix("~/")
+      return (known.root?.hasPrefix("/") != true && (homePath || $0.text.hasPrefix("/")))
         || (homePath && known.home == nil)
-    }
-    guard needed else { return }
+    }) else { return }
     if let locationRequest {
       await locationRequest.value
       return
@@ -139,8 +136,7 @@ public final class WorkspaceFileLinks {
     guard !Task.isCancelled else { return }
     let checking = scope
     if listingScope != checking {
-      listingGeneration += 1
-      listingScope = checking
+      (listingGeneration, listingScope) = (listingGeneration + 1, checking)
       listings.removeAll()
       failures.removeAll()
     }
@@ -155,15 +151,13 @@ public final class WorkspaceFileLinks {
       do {
         let page = try await listFolder(folder)
         guard scope == checking && listingGeneration == generation else { return }
-        listings[folder] = .entries(page)
-        failures[folder] = nil
+        (listings[folder], failures[folder]) = (.entries(page), nil)
       } catch is CancellationError {
         if listingGeneration == generation { listings[folder] = nil }
         return
       } catch {
         guard scope == checking && listingGeneration == generation else { return }
-        listings[folder] = .failed(.now)
-        failures[folder] = String(describing: error)
+        (listings[folder], failures[folder]) = (.failed(.now), String(describing: error))
       }
     }
   }
@@ -179,7 +173,6 @@ public final class WorkspaceFileLinks {
   func copyPath(for citation: String) -> String {
     WorkspacePaths.copyPath(citation, root: root(), home: home())
   }
-
   var readsImages: Bool { readImage != nil }
 
   func imageKey(_ cited: String) -> String {
@@ -230,8 +223,7 @@ public final class WorkspaceFileLinks {
   }
 
   private static func name(of path: String) -> String {
-    guard let slash = path.lastIndex(of: "/") else { return path }
-    return String(path[path.index(after: slash)...])
+    path.lastIndex(of: "/").map { String(path[path.index(after: $0)...]) } ?? path
   }
 
   func linking(_ text: AttributedString) -> AttributedString {
@@ -254,9 +246,9 @@ public final class WorkspaceFileLinks {
       return nil
     }
     var components = URLComponents()
-    components.scheme = "omnigent-file-unavailable"
-    components.path = "explain"
-    components.queryItems = [URLQueryItem(name: "path", value: cited.text)]
+    (components.scheme, components.path, components.queryItems) = (
+      "omnigent-file-unavailable", "explain", [URLQueryItem(name: "path", value: cited.text)]
+    )
     return components.url
   }
 
@@ -277,9 +269,7 @@ public final class WorkspaceFileLinks {
       if !canBrowseHost(),
         WorkspacePaths.target(cited, explicit: true, root: root(), home: home(), allowHost: true)
           != nil
-      {
-        return nil
-      }
+      { return nil }
     }
     return "This file reference does not resolve — " + path
   }
@@ -340,18 +330,14 @@ nonisolated public struct WorkspaceFileTarget: Hashable, Sendable {
 
   /// Creates a workspace file or folder link target.
   public init(path: String, line: Int? = nil, column: Int? = nil, isFolder: Bool = false) {
-    self.path = path
-    self.line = line
-    self.column = column
-    self.isFolder = isFolder
+    (self.path, self.line, self.column, self.isFolder) = (path, line, column, isFolder)
   }
 
   static let scheme = "omnigent-file"
 
   var url: URL? {
     var components = URLComponents()
-    components.scheme = Self.scheme
-    components.path = "open"
+    (components.scheme, components.path) = (Self.scheme, "open")
     components.queryItems =
       [URLQueryItem(name: "path", value: path)]
       + [line.map { URLQueryItem(name: "line", value: String($0)) }].compactMap(\.self)
@@ -365,10 +351,11 @@ nonisolated public struct WorkspaceFileTarget: Hashable, Sendable {
       let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
       let path = items.first(where: { $0.name == "path" })?.value, !path.isEmpty
     else { return nil }
-    self.path = path
-    line = items.first(where: { $0.name == "line" })?.value.flatMap(Int.init)
-    column = items.first(where: { $0.name == "column" })?.value.flatMap(Int.init)
-    isFolder = items.contains { $0.name == "folder" && $0.value == "1" }
+    (self.path, line, column, isFolder) = (
+      path, items.first(where: { $0.name == "line" })?.value.flatMap(Int.init),
+      items.first(where: { $0.name == "column" })?.value.flatMap(Int.init),
+      items.contains { $0.name == "folder" && $0.value == "1" }
+    )
   }
 }
 
@@ -393,9 +380,7 @@ nonisolated enum WorkspacePaths {
     return Citation(path: text, line: nil, column: nil)
   }
 
-  private static func positive(_ digits: Substring) -> Int? {
-    Int(digits).flatMap { $0 > 0 ? $0 : nil }
-  }
+  private static func positive(_ digits: Substring) -> Int? { Int(digits).flatMap { $0 > 0 ? $0 : nil } }
 
   static func looksLikeRelativePath(_ text: String) -> Bool {
     guard !text.isEmpty, !text.hasPrefix("/"), !text.contains("://"), !text.contains("?"),
@@ -410,9 +395,7 @@ nonisolated enum WorkspacePaths {
   {
     if text.isEmpty || text.contains("://") || text.contains("?") || text.contains("#")
       || text.contains("\\") || text.firstMatch(of: /^[A-Za-z]:/) != nil
-    {
-      return nil
-    }
+    { return nil }
     var path = text
     if let home, path == "~" || path.hasPrefix("~/") {
       path = trimmingSlashes(home) + path.dropFirst()
@@ -467,9 +450,7 @@ nonisolated enum WorkspacePaths {
     if destination.hasPrefix("#") || destination.hasPrefix("//") { return false }
     if let scheme = destination.firstMatch(of: /^[A-Za-z][A-Za-z0-9+.-]*:/),
       destination[scheme.range.upperBound...].firstMatch(of: /^\d+(?::\d+|-\d+)?$/) == nil
-    {
-      return false
-    }
+    { return false }
     return !destination.isEmpty
   }
 
@@ -548,16 +529,13 @@ public actor WorkspaceMarkdownPreviews {
     entryLimit: Int = 4, byteLimit: Int = 4 * 1024 * 1024,
     parse: @escaping @Sendable (String) -> [MarkdownBlock] = MarkdownParser.parse
   ) {
-    self.entryLimit = entryLimit
-    self.byteLimit = byteLimit
+    (self.entryLimit, self.byteLimit) = (entryLimit, byteLimit)
     self.parse = parse
   }
 
   /// Returns cached preview groups for `source`, or `nil` when cancelled.
   nonisolated public static func cachedPreview(_ source: String) async -> WorkspaceMarkdownPreview?
-  {
-    await shared.prepare(source)
-  }
+  { await shared.prepare(source) }
 
   func prepare(_ source: String) -> WorkspaceMarkdownPreview? {
     guard !Task.isCancelled else { return nil }
@@ -604,9 +582,7 @@ public actor WorkspaceMarkdownPreviews {
       let heading: WorkspaceMarkdownPreview.Group =
         if case .heading(let level, let text) = blocks[start] {
           .init(id: result.count, title: String(text.characters), level: level)
-        } else {
-          .init(id: result.count)
-        }
+        } else { .init(id: result.count) }
       let group = Array(blocks[start..<end])
       result.append(
         BlockGroup(

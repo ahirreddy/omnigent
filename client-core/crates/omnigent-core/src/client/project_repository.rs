@@ -7,61 +7,35 @@ use super::projects::{ProjectSummary, project_from};
 use super::requests::{host_path, invalid_input, uncertain_ack};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::{pub_enums, pub_structs};
 use crate::sandbox::{
     derive_repo_name, fits_sandbox_workspace, is_valid_sandbox_branch, is_valid_sandbox_repo_url,
 };
 
 const SANDBOX_HOST: &str = "__sandbox__";
 
-/// Where a new project's sessions run.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "ProjectRunTarget"))]
-pub enum ProjectTarget {
-    /// One of the caller's hosts, by id.
-    Host {
-        /// The host.
-        host_id: String,
-    },
-    /// A new sandbox of this provider (`None` for the server's default) for each session.
-    Sandbox {
-        /// Its provider; `None` for the server's default.
-        provider: Option<String>,
-    },
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "ProjectRunTarget"))] pub enum ProjectTarget => "Where a new project's sessions run." {
+        Host { host_id: String => "The host." } => "One of the caller's hosts, by id.",
+        Sandbox { provider: Option<String> => "Its provider; `None` for the server's default." } => "A new sandbox of this provider (`None` for the server's default) for each session.",
+    }
 }
 
-/// What a project from a repository is made of.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "RepositoryProjectRequest"))]
-pub struct RepositoryProject {
-    /// The project's name.
-    pub name: String,
-    /// Its emoji icon.
-    pub icon: Option<String>,
-    /// Where it runs.
-    pub target: ProjectTarget,
-    /// The repository's HTTPS or SSH URL.
-    pub url: String,
-    /// The branch; blank for the default.
-    pub branch: String,
-    /// Where a host clones it, `~/`-relative or absolute; unused for a sandbox.
-    pub destination: String,
-}
-
-/// A project whose sessions start in a folder on a host (the web's Folder source).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "FolderProjectRequest"))]
-pub struct FolderProject {
-    /// The project's name.
-    pub name: String,
-    /// Its emoji icon.
-    pub icon: Option<String>,
-    /// The host its sessions run on; `None` leaves the host to each session.
-    pub host_id: Option<String>,
-    /// The sessions' working directory on that host.
-    pub workspace: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "RepositoryProjectRequest"))] pub struct RepositoryProject => "What a project from a repository is made of." {
+        pub name: String => "The project's name.",
+        pub icon: Option<String> => "Its emoji icon.",
+        pub target: ProjectTarget => "Where it runs.",
+        pub url: String => "The repository's HTTPS or SSH URL.",
+        pub branch: String => "The branch; blank for the default.",
+        pub destination: String => "Where a host clones it, `~/`-relative or absolute; unused for a sandbox.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "FolderProjectRequest"))] pub struct FolderProject => "A project whose sessions start in a folder on a host (the web's Folder source)." {
+        pub name: String => "The project's name.",
+        pub icon: Option<String> => "Its emoji icon.",
+        pub host_id: Option<String> => "The host its sessions run on; `None` leaves the host to each session.",
+        pub workspace: Option<String> => "The sessions' working directory on that host.",
+    }
 }
 
 /// Whether `name` can name a folder: one path component (`isSinglePathComponent`).
@@ -131,22 +105,17 @@ pub fn clone_failure_message(reason: &str) -> &'static str {
     if reason.contains("update this host") {
         "This host is too old to clone repositories. Update omnigent on it and try again."
     } else if reason.contains("already exists") {
-        "That destination already exists. It may be a checkout from an earlier attempt: create \
-         a folder project from it, or choose a different folder name."
+        "That destination already exists. It may be a checkout from an earlier attempt: create a folder project from it, or choose a different folder name."
     } else if reason.contains("lost contact") {
-        "The host stopped responding during the clone. The clone may have finished, so check \
-         the destination before retrying."
+        "The host stopped responding during the clone. The clone may have finished, so check the destination before retrying."
     } else if reason.contains("did not finish") {
-        "The host didn\u{2019}t finish the clone in time. It may still finish, so check the \
-         destination before retrying."
+        "The host didn\u{2019}t finish the clone in time. It may still finish, so check the destination before retrying."
     } else if reason.contains("took too long") {
         "The clone took too long and was stopped. Delete the partial folder, then try again."
     } else if reason.contains("doesn't exist or isn't writable") {
-        "The parent folder doesn\u{2019}t exist or can\u{2019}t be written to. Choose another \
-         location."
+        "The parent folder doesn\u{2019}t exist or can\u{2019}t be written to. Choose another location."
     } else if reason.contains("could not clone") {
-        "Git couldn\u{2019}t clone the repository. Check the URL, the branch, and the host\
-         \u{2019}s Git access."
+        "Git couldn\u{2019}t clone the repository. Check the URL, the branch, and the host\u{2019}s Git access."
     } else if reason.contains("host not found")
         || reason.contains("host is offline")
         || reason.contains("disconnected")
@@ -182,7 +151,6 @@ fn reason_of(error: &SessionError) -> String {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Clones `url` (at `branch`, else its default) onto `host_id` at `path`; returns the checkout's absolute path.
-    ///
     /// # Errors
     /// `InvalidIdentifier` before any request; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn clone_host_repository(
@@ -214,7 +182,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates the folder `~/<name>` on `host_id` for a new project's working directory and returns its absolute path.
-    ///
     /// # Errors
     /// [`SessionError::InvalidInput`] with the web's words for a name that isn't one folder or a folder the host refused.
     pub async fn create_project_folder(
@@ -240,7 +207,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Makes a project whose sessions start on a host, in a working directory when one is given, as the web's Folder source does.
-    ///
     /// # Errors
     /// [`SessionError::InvalidInput`] with the web's words for a missing name or a refused create.
     pub async fn create_folder_project(
@@ -288,7 +254,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Makes a project from a repository as the web does: checks the inputs, clones onto the host (a sandbox prepares it per session instead), then creates the project with the host, the checkout and the repository in its config.
-    ///
     /// # Errors
     /// [`SessionError::InvalidInput`] with the web's words for a bad name, repository or destination, a failed clone, or a refused create (which names a checkout that already finished).
     pub async fn create_repository_project(

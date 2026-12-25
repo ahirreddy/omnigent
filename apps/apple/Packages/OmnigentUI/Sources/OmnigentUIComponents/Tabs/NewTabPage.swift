@@ -70,20 +70,19 @@ nonisolated public struct NewTabPageState: Hashable, Sendable {
     usesRemoteChrome: Bool = false,
     remoteBrowserUnavailable: Bool = false, remoteBrowserIssue: RemoteBrowserLaunchIssue? = nil
   ) {
-    self.sessionTitle = sessionTitle
-    self.canOpenBrowser = canOpenBrowser
-    self.terminals = terminals
-    self.remoteBrowserProfiles = remoteBrowserProfiles
-    self.usesRemoteChrome = usesRemoteChrome
-    self.remoteBrowserIssue =
+    (
+      self.sessionTitle, self.canOpenBrowser, self.terminals, self.remoteBrowserProfiles,
+      self.usesRemoteChrome, self.remoteBrowserIssue
+    ) = (
+      sessionTitle, canOpenBrowser, terminals, remoteBrowserProfiles, usesRemoteChrome,
       remoteBrowserIssue ?? (remoteBrowserUnavailable ? .serverDisabled : nil)
+    )
   }
 
   /// Primary profile selected for remote browser launch.
   public var remoteBrowserProfile: String {
     remoteBrowserProfiles.contains("default") ? "default" : remoteBrowserProfiles.first ?? "default"
   }
-
   var otherRemoteBrowserProfiles: [String] {
     remoteBrowserProfiles.filter { $0 != remoteBrowserProfile }
   }
@@ -136,8 +135,7 @@ public struct NewTabOptions {
 
   /// Creates the new-tab options for a session.
   public init(state: NewTabPageState, actions: NewTabPageActions) {
-    self.state = state
-    self.actions = actions
+    (self.state, self.actions) = (state, actions)
   }
 }
 
@@ -148,8 +146,7 @@ public struct NewTabPage {
 
   /// Creates the new-tab page.
   public init(state: NewTabPageState, actions: NewTabPageActions) {
-    self.state = state
-    self.actions = actions
+    (self.state, self.actions) = (state, actions)
   }
 
   /// Builds the launcher grid for the current session.
@@ -168,39 +165,22 @@ public struct NewTabPage {
 enum NewTabLauncher: Equatable, Identifiable {
   case sideChat
   case terminal(NewTabTerminals, selected: String?)
-  case pullRequests
-  case browser
+  case pullRequests, browser
   case remote(profile: String, others: [String], chrome: Bool = false)
   case recovery(RemoteBrowserLaunchIssue, enabled: Bool)
 
-  var id: String {
-    switch self {
-    case .sideChat: "side-chat"
-    case .terminal: "terminal"
-    case .pullRequests: "pull-requests"
-    case .browser: "browser"
-    case .remote, .recovery: "remote-browser"
-    }
-  }
+  var id: String { descriptor.id }
+  var title: String { descriptor.title }
+  var symbol: String { descriptor.symbol }
 
-  var title: String {
+  private var descriptor: (id: String, title: String, symbol: String) {
     switch self {
-    case .sideChat: "Side Chat"
-    case .terminal: "Terminal"
-    case .pullRequests: "Pull Requests"
-    case .browser: "Browser"
-    case .remote(_, _, true): "Remote Chrome"
-    case .remote, .recovery: "Remote Browser"
-    }
-  }
-
-  var symbol: String {
-    switch self {
-    case .sideChat: TabKind.sideChat.systemImage
-    case .terminal: "terminal"
-    case .pullRequests: TabKind.pullRequest.systemImage
-    case .browser: "globe"
-    case .remote, .recovery: TabKind.remoteBrowser.systemImage
+    case .sideChat: ("side-chat", "Side Chat", TabKind.sideChat.systemImage)
+    case .terminal: ("terminal", "Terminal", "terminal")
+    case .pullRequests: ("pull-requests", "Pull Requests", TabKind.pullRequest.systemImage)
+    case .browser: ("browser", "Browser", "globe")
+    case .remote(_, _, true): ("remote-browser", "Remote Chrome", TabKind.remoteBrowser.systemImage)
+    case .remote, .recovery: ("remote-browser", "Remote Browser", TabKind.remoteBrowser.systemImage)
     }
   }
 
@@ -300,31 +280,29 @@ extension NewTabOptions {
       guard !launcher.choices.isEmpty else { return [open] }
       switch launcher {
       case .terminal(_, let selected):
-        let choices = launcher.choices.filter { $0 != selected }.map { name in
-          TabMenuEntry.action(
-            .init(title: name, identifier: "tab-new-terminal-\(name)") {
-              remember(name)
-              actions.newTerminal?(name)
-            })
-        }
         return [
           open,
           .submenu(
-            String(localized: "Other Terminals", locale: locale), choices,
-            symbol: "terminal", identifier: "tab-new-other-terminals"),
+            String(localized: "Other Terminals", locale: locale),
+            launcher.choices.filter { $0 != selected }.map { name in
+              .action(
+                .init(title: name, identifier: "tab-new-terminal-\(name)") {
+                  remember(name)
+                  actions.newTerminal?(name)
+                })
+            }, symbol: "terminal", identifier: "tab-new-other-terminals"),
         ]
       case .remote:
-        let choices = launcher.choices.map { profile in
-          TabMenuEntry.action(
-            .init(title: profile, identifier: "tab-new-remote-browser-\(profile)") {
-              actions.openRemoteBrowser?(profile)
-            })
-        }
         return [
           open,
           .submenu(
-            String(localized: "Other Browser Profiles", locale: locale), choices,
-            symbol: "person.2", identifier: "tab-new-remote-browser-profiles"),
+            String(localized: "Other Browser Profiles", locale: locale),
+            launcher.choices.map { profile in
+              .action(
+                .init(title: profile, identifier: "tab-new-remote-browser-\(profile)") {
+                  actions.openRemoteBrowser?(profile)
+                })
+            }, symbol: "person.2", identifier: "tab-new-remote-browser-profiles"),
         ]
       default: return [open]
       }
@@ -333,23 +311,29 @@ extension NewTabOptions {
 }
 
 private struct NewTabPageStyle: Equatable {
-  let title, body, label, caption: NativeFont
-  let primary, secondary, surface, border, hover: NativeColor
+  let title: NativeFont
+  let body: NativeFont
+  let label: NativeFont
+  let caption: NativeFont
+  let primary: NativeColor
+  let secondary: NativeColor
+  let surface: NativeColor
+  let border: NativeColor
+  let hover: NativeColor
   let borderWidth: CGFloat
   let rtl: Bool
 
   init(_ values: NativeViewContext) {
-    title = values.font(.title2, weight: .semibold)
-    body = values.font(.body)
-    label = values.font(.callout, weight: .medium)
-    caption = values.font(.caption1)
-    primary = ThemeColor.primary.resolve(in: values)
-    secondary = Theme.secondary.resolve(in: values)
-    surface = ThemeColor.surface.resolve(in: values)
-    border = ThemeColor.border.resolve(in: values)
-    borderWidth = values.colorSchemeContrast == .increased ? 1.5 : 0.5
-    hover = ThemeColor.hover.resolve(in: values)
-    rtl = values.isRightToLeft
+    (title, body, label, caption) = (
+      values.font(.title2, weight: .semibold), values.font(.body),
+      values.font(.callout, weight: .medium), values.font(.caption1)
+    )
+    (primary, secondary, surface, border, hover, borderWidth, rtl) = (
+      ThemeColor.primary.resolve(in: values), Theme.secondary.resolve(in: values),
+      ThemeColor.surface.resolve(in: values), ThemeColor.border.resolve(in: values),
+      ThemeColor.hover.resolve(in: values), values.colorSchemeContrast == .increased ? 1.5 : 0.5,
+      values.isRightToLeft
+    )
   }
 }
 
@@ -377,8 +361,7 @@ private final class NewTabSurface: NativeLayoutView {
         PreferredTerminal.key, default: "", store: context.settingsDefaults)
     }
     guard let selection else { return }
-    let style = NewTabPageStyle(context)
-    let compact = context.layoutWidth == .compact
+    let (style, compact) = (NewTabPageStyle(context), context.layoutWidth == .compact)
     observation.bind {
       selection.value
     } update: { [weak self] name in
@@ -419,20 +402,15 @@ private final class NewTabPageGrid: NativeLayoutView {
     let changed =
       self.title != title || self.launchers != launchers || self.compact != compact
       || self.style != style
-    self.title = title
-    self.launchers = launchers
-    self.actions = actions
-    self.compact = compact
+    (self.title, self.launchers, self.actions, self.compact) = (title, launchers, actions, compact)
     self.chooseTerminal = chooseTerminal
     guard changed else { return }
     self.style = style
-    apply(
-      heading, String(localized: "New Tab"), font: style.title, color: style.primary, style: style)
-    subtitle.isHidden = title == nil
+    apply(heading, String(localized: "New Tab"), font: style.title, color: style.primary, style: style)
+    (subtitle.isHidden, empty.isHidden) = (title == nil, !launchers.isEmpty)
     apply(
       subtitle, title.map { String(localized: "Opens in \($0)") } ?? "", font: style.body,
       color: style.secondary, style: style)
-    empty.isHidden = !launchers.isEmpty
     apply(
       empty, String(localized: "Nothing in this session opens in a tab."), font: style.body,
       color: style.secondary, style: style)
@@ -449,11 +427,10 @@ private final class NewTabPageGrid: NativeLayoutView {
           if let actions = self?.actions { item.open(using: actions) }
         }
         card.choose = { [weak self] item, name in
-          guard let self else { return }
           if case .terminal = item {
-            self.chooseTerminal(name)
+            chooseTerminal(name)
           } else {
-            self.actions.openRemoteBrowser?(name)
+            self?.actions.openRemoteBrowser?(name)
           }
         }
       }
@@ -470,9 +447,7 @@ private final class NewTabPageGrid: NativeLayoutView {
     _ label: NativeLabel, _ text: String, font: NativeFont, color: NativeColor,
     style: NewTabPageStyle
   ) {
-    label.font = font
-    label.textColor = color
-    label.value = text
+    (label.font, label.textColor, label.value) = (font, color, text)
     label.align(style.rtl ? .right : .left)
   }
 
@@ -480,7 +455,6 @@ private final class NewTabPageGrid: NativeLayoutView {
     let width = limit.width ?? 640
     return CGSize(width: width, height: layoutPass(width: width, placing: false))
   }
-
   override func arrange(in rect: CGRect) { _ = layoutPass(width: rect.width, placing: true) }
 
   private func layoutPass(width: CGFloat, placing: Bool) -> CGFloat {
@@ -550,16 +524,12 @@ private final class NewTabLauncherCard: NativeLayoutView {
 
   func show(_ next: NewTabLauncher, style: NewTabPageStyle) {
     guard launcher != next || self.style != style else { return }
-    measured = nil
-    launcher = next
-    self.style = style
+    (measured, launcher, self.style) = (nil, next, style)
     for (label, text, font, color) in [
       (title, next.title, style.label, style.primary),
       (detail, next.detail, style.caption, style.secondary),
     ] {
-      label.font = font
-      label.textColor = color
-      label.value = text
+      (label.font, label.textColor, label.value) = (font, color, text)
       label.align(style.rtl ? .right : .left)
     }
     symbol.show(symbol: next.symbol, pointSize: style.title.pointSize, tintColor: style.secondary)
@@ -594,8 +564,7 @@ private final class NewTabLauncherCard: NativeLayoutView {
     let pad = Theme.Spacing.large
     let width = max(0, rect.width - 2 * pad)
     let text = textHeights(width: width)
-    let rtl = style?.rtl == true
-    let side = min(width, symbolHeight)
+    let (rtl, side) = (style?.rtl == true, min(width, symbolHeight))
     symbol.place(x: rtl ? rect.width - pad - side : pad, y: pad, width: side, height: symbolHeight)
     title.place(
       x: pad, y: symbol.frame.maxY + Theme.Spacing.small, width: width, height: text.title)
@@ -606,8 +575,9 @@ private final class NewTabLauncherCard: NativeLayoutView {
     let inset = Theme.Spacing.medium
     let available = max(0, rect.width - inset - (pad + side + Theme.Spacing.small))
     let size = chooser.intrinsicContentSize
-    let choiceWidth = min(available, max(36, size.width))
-    let choiceHeight = max(TabPlatform.newTabChooserMinHeight, size.height)
+    let (choiceWidth, choiceHeight) = (
+      min(available, max(36, size.width)), max(TabPlatform.newTabChooserMinHeight, size.height)
+    )
     chooser.place(
       x: rtl ? inset : rect.width - choiceWidth - inset,
       y: max(0, pad + (symbolHeight - choiceHeight) / 2), width: choiceWidth, height: choiceHeight)
@@ -631,8 +601,7 @@ private final class NewTabLauncherCard: NativeLayoutView {
     let button: NativeView
     if let selected {
       let picker = (chooser as? NativeChoicePicker) ?? NativeChoicePicker(id: identifier)
-      picker.items = items
-      picker.selectedID = selected
+      (picker.items, picker.selectedID) = (items, selected)
       picker.onSelect = { [weak self] name in
         if let current = self?.launcher { self?.choose?(current, name) }
       }

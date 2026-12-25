@@ -10,9 +10,7 @@ use crate::http::{HttpRequest, HttpResponse};
 use crate::macros::{pub_enums, pub_structs};
 
 pub_enums! {
-    /// Host-based classification, independent of mount discovery.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub enum ServerAuthentication {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum ServerAuthentication => "Host-based classification, independent of mount discovery." {
         DatabricksWorkspace => "A Databricks workspace (`databricks.com`, `azuredatabricks.net`): native Databricks OAuth.",
         DatabricksApp => "A Databricks App (`databricksapps.com`): keeps the platform's inline SSO.",
         Oidc => "Anything else: the server's own sign-in.",
@@ -72,19 +70,15 @@ fn matches_domain(host: &str, domain: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
-/// Which first-page sidebar contract discovery confirmed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SidebarRead {
-    /// Separate sessions, pins, project index, order and folder page reads.
-    SeparatePages,
-    /// The server accepts a single request for the sidebar's initial pages.
-    Snapshot,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum SidebarRead => "Which first-page sidebar contract discovery confirmed." {
+        SeparatePages => "Separate sessions, pins, project index, order and folder page reads.",
+        Snapshot => "The server accepts a single request for the sidebar's initial pages.",
+    }
 }
 
 pub_structs! {
-    /// The authentication and session protocol fields of `GET /v1/info` (`ServerInfoResponse` in `omnigent/server/app.py`).
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct ServerInfo {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ServerInfo => "The authentication and session protocol fields of `GET /v1/info` (`ServerInfoResponse` in `omnigent/server/app.py`)." {
         pub single_user: bool => "The explicit single-user local runtime.",
         pub accounts_enabled: bool => "Built-in username/password accounts.",
         pub login_url: Option<String> => "`\"/auth/login\"` for OIDC, `\"/login\"` for accounts, `None` for header mode.",
@@ -151,10 +145,7 @@ fn malformed(detail: &impl ToString) -> HostedAuthError {
 }
 
 pub_enums! {
-    /// How a native client signs in to a server.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum AuthenticationMode {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AuthenticationMode => "How a native client signs in to a server." {
         LocalSingleUser => "An explicit single-user server on a loopback `http://` root: no credentials.",
         Accounts => "Username/password accounts.",
         Oidc => "The server's OIDC sign-in in the system browser.",
@@ -164,9 +155,7 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// The result of discovery.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct AuthenticationDiscovery {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AuthenticationDiscovery => "The result of discovery." {
         pub mode: AuthenticationMode => "How to sign in.",
         pub base_url: String => "The canonical API root.",
         pub needs_setup: bool => "Accounts mode with no admin yet: the user must run first-time setup in the web app.",
@@ -323,7 +312,6 @@ mod tests {
     fn host_classification_and_mode_resolution() {
         use AuthenticationMode as M;
         use ServerAuthentication as A;
-
         let ws_up = WORKSPACE_DOMAIN.to_ascii_uppercase();
         let app_up = APPS_DOMAIN.to_ascii_uppercase();
         let az = format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}:8443/omnigent?o=123");
@@ -338,16 +326,13 @@ mod tests {
         for o in ["https://databricksapps.com".into(), app] {
             assert_eq!(A::for_origin(Some(&o)), A::DatabricksApp, "{o}");
         }
-        let oidc_hosts = "https://example.com https://notdatabricks.com \
-            https://databricks.com.example.org https://databricksapps.com.example.org \
-            https://databricks.com@example.org";
+        let oidc_hosts = "https://example.com https://notdatabricks.com https://databricks.com.example.org https://databricksapps.com.example.org https://databricks.com@example.org";
         for o in oidc_hosts.split(' ').chain(["not a URL"]) {
             assert_eq!(A::for_origin(Some(o)), A::Oidc, "{o}");
         }
         assert!(A::DatabricksApp.uses_in_web_view_auth());
         assert!(!A::DatabricksWorkspace.uses_in_web_view_auth());
         assert!(!A::Oidc.uses_in_web_view_auth());
-
         let hosted = ServerEndpoint::new("https://h.example.com/api").unwrap();
         let local = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
         let org_u = format!("https://acme.cloud.{WORKSPACE_DOMAIN}/api?o=1");
@@ -395,7 +380,6 @@ mod tests {
     #[test]
     fn info_decoding_and_json_response_policy() {
         use HostedAuthError as E;
-
         assert!(matches!(
             ServerInfo::from_json(b"{}"),
             Err(E::MalformedResponse { .. })

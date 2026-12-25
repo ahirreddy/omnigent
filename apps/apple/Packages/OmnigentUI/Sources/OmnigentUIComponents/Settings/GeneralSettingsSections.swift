@@ -68,15 +68,11 @@ public struct LinksAndSessionsSettingsSection: SettingsContent {
     }
   }
 #endif
-
 struct SettingsSwitchGroup {
   let title: LocalizedStringResource
   let rows: [SettingsSwitchRow]
   enum Kind: CaseIterable {
-    case composer
-    case projects
-    case sessions
-    case links
+    case composer, projects, sessions, links
     func group(_ store: UserDefaults) -> SettingsSwitchGroup {
       func row(
         _ title: LocalizedStringResource, _ detail: LocalizedStringResource, _ id: String,
@@ -138,7 +134,6 @@ struct SettingsSwitchGroup {
     }
   }
 }
-
 final class SwitchGroupsView: NativeSlot {
   private let kinds: [SettingsSwitchGroup.Kind]
   private let monitor = SettingsDefaultsMonitor()
@@ -171,7 +166,6 @@ final class SwitchGroupsView: NativeSlot {
     invalidateMeasurement()
   }
 }
-
 /// Settings > Appearance sections for chat defaults, session list, workspace, and code typography.
 public struct InterfaceAppearanceSections: SettingsContent {
   /// Creates the interface appearance sections.
@@ -206,7 +200,7 @@ public struct InterfaceAppearanceSections: SettingsContent {
         "Whether terminal-backed chats open in Chat or Terminal. A terminal you open in a window stays open as its tab.",
         "default-transcript-view", TranscriptViewDefault.key, default: TranscriptViewDefault.chat,
         titleOf: \.title)
-      let (visibility, chat) = (NativeSlot(frame: .zero), NativeSlot(frame: .zero))
+      let (visibility, chat) = (NativeSlot(), NativeSlot())
       var showsVis = false
       col.onUpdate { ctx in
         let src = ctx.pickerVisibilitySource
@@ -299,36 +293,29 @@ public struct InterfaceAppearanceSections: SettingsContent {
     (view as? SettingsColumn)?.apply(context)
   }
 }
-
 struct PickerVisibilitySetting: SettingsContent {
   let source: PickerVisibilitySource
   func makeView(in ctx: NativeViewContext) -> NativeView {
     PickerVisibilityControls(source: source, in: ctx)
   }
 }
-
 final class PickerVisibilityControls: NativeSlot {
   private let summary: ContentLabel
-  private let edit: ContentAction
-  private let reset: ContentAction
-  private let retry: ContentAction
+  private let (edit, reset, retry): (ContentAction, ContentAction, ContentAction)
   private let actions: NativeStack
   private let monitor = SettingsDefaultsMonitor()
   private var ctx: NativeViewContext
   private var source: PickerVisibilitySource?
   private var entries: [PickerVisibilityEntry] = []
   private var isLoaded = false
-  private var failure: String?
-  private var task: Task<Void, Never>?
-
+  private var (failure, task): (String?, Task<Void, Never>?) = (nil, nil)
   init(source: PickerVisibilitySource, in ctx: NativeViewContext) {
     self.ctx = ctx
     summary = contentLabel("", font: ctx.font(.caption1)).named(
       "settings.picker-visibility-summary")
-    (edit, reset, retry) = (
-      ContentAction("Edit…", in: ctx) {}, ContentAction("Show All", in: ctx) {},
-      ContentAction("Retry", in: ctx) {}.named("settings.picker-visibility-retry")
-    )
+    edit = ContentAction("Edit…", in: ctx) {}
+    reset = ContentAction("Show All", in: ctx) {}
+    retry = ContentAction("Retry", in: ctx) {}.named("settings.picker-visibility-retry")
     actions = hStack(8, [retry, edit, reset])
     super.init(frame: .zero)
     edit.configureAccessibility(
@@ -337,10 +324,9 @@ final class PickerVisibilityControls: NativeSlot {
       id: "settings.picker-visibility-reset", label: "Show all agents in the pickers")
     edit.invoke = { [weak self] in
       guard let self else { return }
-      self.ctx.setting(\.presentationAnchor, self)
-        .presentSheet("Show in Agent Pickers", size: CGSize(width: 440, height: 520)) {
-          PickerVisibilityEditor(entries: self.entries, in: $0)
-        }
+      self.ctx.setting(\.presentationAnchor, self).presentSheet(
+        "Show in Agent Pickers", size: CGSize(width: 440, height: 520)
+      ) { PickerVisibilityEditor(entries: self.entries, in: $0) }
     }
     reset.invoke = { [weak self] in
       self?.ctx.settingsDefaults.removeObject(forKey: PickerVisibility.key)
@@ -350,14 +336,12 @@ final class PickerVisibilityControls: NativeSlot {
     let label = ctx.caption(
       "Show in agent pickers",
       detail:
-        "Choose which of this server's harnesses and agents appear when you start a chat or set a "
-        + "project default. Existing sessions are unaffected, and the entry you have selected "
-        + "always stays visible.")
+        "Choose which of this server's harnesses and agents appear when you start a chat or set a project default. Existing sessions are unaffected, and the entry you have selected always stays visible."
+    )
     content = ContentPair(vStack(3, [label, summary]), actions)
     update(source, in: ctx)
   }
   deinit { task?.cancel() }
-
   func update(_ source: PickerVisibilitySource, in ctx: NativeViewContext) {
     self.ctx = ctx
     monitor.watch(ctx.settingsDefaults) { [weak self] in self?.refresh() }
@@ -389,22 +373,17 @@ final class PickerVisibilityControls: NativeSlot {
           : PickerVisibility.summary(entries, hidden: hidden))
         : (failure.map { "Couldn't load this server's harnesses and agents: \($0)" }
           ?? "Loading agents…"))
-    (retry.isHidden, edit.isEnabled, reset.isEnabled) = (
-      failure == nil, ctx.isEnabled && !entries.isEmpty,
-      ctx.isEnabled && entries.contains { hidden.contains($0.name) }
-    )
+    (retry.isHidden, edit.isEnabled) = (failure == nil, ctx.isEnabled && !entries.isEmpty)
+    reset.isEnabled = ctx.isEnabled && entries.contains { hidden.contains($0.name) }
     actions.invalidateMeasurement()
   }
 }
-
 private final class PickerVisibilityEditor: NativeSlot {
   private let entries: [PickerVisibilityEntry]
   private let ctx: NativeViewContext
   private let results = NativeStack(spacing: 14, insets: ContentInsets(8))
-  private let filter = NativeValue.local("")
-  private let monitor = SettingsDefaultsMonitor()
+  private let (filter, monitor) = (NativeValue.local(""), SettingsDefaultsMonitor())
   private let selection: NativeValue<Set<String>>
-
   init(entries: [PickerVisibilityEntry], in ctx: NativeViewContext) {
     (self.entries, self.ctx) = (entries, ctx)
     let store = ctx.settingsDefaults
@@ -428,7 +407,6 @@ private final class PickerVisibilityEditor: NativeSlot {
     }
     reload()
   }
-
   private func reload() {
     let query = filter.value
     results.reset()
@@ -459,7 +437,6 @@ private final class PickerVisibilityEditor: NativeSlot {
     }
   }
 }
-
 /// Import, export, and reset controls for web-compatible settings JSON files.
 public struct SettingsDataSection: SettingsContent {
   private let flow: SettingsDataFlow
@@ -483,12 +460,9 @@ public struct SettingsDataSection: SettingsContent {
       return .imported("Imported \(count) setting\(count == 1 ? "" : "s").")
     } catch let error as SettingsPortability.ImportError {
       return .failed(error.description)
-    } catch {
-      return .failed("Could not read the file: \(error.localizedDescription)")
-    }
+    } catch { return .failed("Could not read the file: \(error.localizedDescription)") }
   }
 }
-
 @MainActor @Observable final class SettingsDataFlow {
   private(set) var exporting: SettingsFile?
   var isImporting = false
@@ -497,7 +471,6 @@ public struct SettingsDataSection: SettingsContent {
   @ObservationIgnored private let theme: ThemePreferences
   @ObservationIgnored private let defaults: UserDefaults
   @ObservationIgnored private let makeExport: () throws -> Data
-
   init(
     theme: ThemePreferences, defaults: UserDefaults = .standard,
     makeExport: (() throws -> Data)? = nil
@@ -545,12 +518,10 @@ public struct SettingsDataSection: SettingsContent {
     (self.status, self.failure) = (status, failure)
   }
 }
-
 struct SettingsFile {
   static let readableContentTypes: [UTType] = [.json]
   let data: Data
 }
-
 private final class SettingsDataControls: NativeSlot {
   private let flow: SettingsDataFlow
   init(_ flow: SettingsDataFlow, in ctx: NativeViewContext) {
@@ -570,24 +541,22 @@ private final class SettingsDataControls: NativeSlot {
         guard let self else { return }
         _ = ctx.setting(\.presentationAnchor, self).confirm(
           "Reset appearance?",
-          message: "This will reset every appearance choice back to its default.", accept: "Reset",
-          destructive: true, action: flow.resetAppearance)
+          message: "This will reset every appearance choice back to its default.",
+          accept: "Reset", destructive: true, action: flow.resetAppearance)
       },
     ]
     content = ctx.group(
       "Settings data", footer: "Settings files move between this app and Omnigent on the web.",
       platformValue(mac: [ContentPair(message, hStack(10, buttons))], ios: [message] + buttons))
   }
-
   #if os(macOS)
     private func save() {
       guard let window = unsafe window else { return }
       flow.beginExport()
       guard let file = flow.exporting else { return }
       let panel = NSSavePanel()
-      (panel.allowedContentTypes, panel.nameFieldStringValue) = (
-        [.json], SettingsPortability.fileName
-      )
+      panel.allowedContentTypes = [.json]
+      panel.nameFieldStringValue = SettingsPortability.fileName
       panel.beginSheetModal(for: window) { [flow] response in
         flow.isExporting = false
         guard response == .OK, let url = panel.url else { return }

@@ -22,10 +22,7 @@ const OCTET_STREAM: &str = "application/octet-stream";
 const TRANSPORT_STREAM: &str = "video/mp2t";
 
 pub_enums! {
-    /// A 3D model format the viewer reads (web `ModelFormat`).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum ModelFormat {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ModelFormat => "A 3D model format the viewer reads (web `ModelFormat`)." {
         Stl => "Stereolithography, binary or text.",
         ThreeMf => "3D Manufacturing Format.",
         Obj => "Wavefront OBJ text.",
@@ -124,10 +121,7 @@ const MAX_CHAPTERS: usize = 200;
 const MAX_CHAPTER_TITLE: usize = 500;
 
 pub_structs! {
-    /// One chapter of a recording: where it starts and ends, in seconds, and its title.
-    #[derive(Debug, Clone, PartialEq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct VideoChapter {
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct VideoChapter => "One chapter of a recording: where it starts and ends, in seconds, and its title." {
         pub time: f64 => "Start, in seconds.",
         pub end: f64 => "End, in seconds.",
         pub title: String => "The cue's text, trimmed.",
@@ -255,7 +249,6 @@ mod tests {
         }
         assert!(is_pdf_file("Report.PDF", None) && is_pdf_file("r", Some("application/pdf")));
         assert!(!is_pdf_file("r.pdf", oct));
-
         let vtt = "WEBVTT\r\n\r\nNOTE skip\r\n\r\n2\r\n00:05.250 --> 00:09.000 align:start\r\n  Open  \r\n\r\n1\r\n00:00.000 --> 00:05.250\r\nSign in\r\n\r\n01:00:00.000 --> 01:00:01.500\r\nLast\r\n\r\n00:00.000 --> 00:05.250\r\nSign in\r\n";
         let ch = parse_video_chapters(vtt);
         let titles: Vec<_> = ch.iter().map(|c| c.title.as_str()).collect();

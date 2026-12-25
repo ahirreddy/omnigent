@@ -8,22 +8,16 @@ use super::requests::{invalid_input, uncertain};
 use super::workspace_pull_requests::method_missing;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 
-/// The session host's merge queue read for one pull request.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestMergeQueue"))]
-pub struct MergeQueue {
-    /// Whether the provider uses a queue for this base branch.
-    pub enabled: Option<bool>,
-    /// Whether this pull request currently belongs to the queue.
-    pub queued: Option<bool>,
-    /// One-based queue position, where known.
-    pub position: Option<u64>,
-    /// Provider's state for the entry.
-    pub state: Option<String>,
-    /// The head the host observed.
-    pub head_sha: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestMergeQueue"))] pub struct MergeQueue => "The session host's merge queue read for one pull request." {
+        pub enabled: Option<bool> => "Whether the provider uses a queue for this base branch.",
+        pub queued: Option<bool> => "Whether this pull request currently belongs to the queue.",
+        pub position: Option<u64> => "One-based queue position, where known.",
+        pub state: Option<String> => "Provider's state for the entry.",
+        pub head_sha: Option<String> => "The head the host observed.",
+    }
 }
 
 fn parse(payload: &Value, url: &str) -> Option<MergeQueue> {
@@ -62,7 +56,6 @@ pub(super) fn confirmed(method: &str, request: &Value, payload: &Value) -> bool 
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Reads merge queue membership for a PR on a host advertising the service.
-    ///
     /// # Errors
     /// Returns the host error or an invalid membership response.
     pub async fn pull_request_merge_queue(
@@ -81,7 +74,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Adds the displayed head to the merge queue, or removes the PR when no head is provided.
-    ///
     /// # Errors
     /// Returns the provider refusal or an uncertain result when membership was not confirmed.
     pub async fn change_pull_request_queue(

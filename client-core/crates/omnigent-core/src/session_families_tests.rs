@@ -1,7 +1,5 @@
-use serde_json::{Value, json};
-
 use super::*;
-
+use serde_json::{Value, json};
 fn info(value: &Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
 }
@@ -42,7 +40,6 @@ fn info_destinations_pin_inheritance_and_group_movement() {
     assert!(!sibling_sessions_enabled(&info(
         &json!({"sibling_sessions": false})
     )));
-
     let lead_pin = row("lead", Some(family(Some("lead"), true)), true);
     let lead_unpin = row("lead", Some(family(Some("lead"), true)), false);
     let member = row("peer", Some(family(Some("lead"), false)), true);
@@ -54,7 +51,6 @@ fn info_destinations_pin_inheritance_and_group_movement() {
     assert!(shows_pinned(&member, Some(&lead_pin)) && !shows_pinned(&member, Some(&lead_unpin)));
     assert!(!shows_pinned(&member, None) && shows_pinned(&pin_member, None));
     assert!(!is_pin_unit(&headless) && !is_pin_unit(&member));
-
     let solo = row("solo", None, true);
     let mut arch = row("old", None, true);
     arch.is_archived = true;

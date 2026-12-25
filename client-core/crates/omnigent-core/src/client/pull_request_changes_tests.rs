@@ -1,7 +1,5 @@
 //! Changed files, pinned patches, file contents, commits, and compare diffs.
 
-use serde_json::json;
-
 use super::PullRequestInfo;
 use super::changes::{
     COMPARE_UNSUPPORTED, ChangedFileStatus as St, Revision, decode_changes, decode_commits,
@@ -11,7 +9,7 @@ use crate::client::test_support::{
     RouteTransport, connected, core_ok, json_str, path_of, query_value, run,
 };
 use crate::http::HttpRequest;
-
+use serde_json::json;
 const GITHUB: &str = "/v1/sessions/conv_a/resources/github";
 const PR: &str = "https://github.com/o/r/pull/7";
 const HEAD: &str = "1111111111111111111111111111111111111111";
@@ -22,7 +20,6 @@ const REV: Revision<'static> = Revision {
 };
 const CHANGES: &str = r#"{"object":"list","has_more":true,"total_count":5,"head_sha":"1111111111111111111111111111111111111111","base_sha":"2222222222222222222222222222222222222222","data":[{"path":"src/new.rs","name":"new.rs","status":"renamed","lines_added":2,"lines_removed":1,"previous_path":"src/old.rs"},{"path":"README.md","name":"README.md","status":"created"},{"path":"gone.txt","name":"gone.txt","status":"deleted","lines_added":0,"lines_removed":4},{"path":"x.py","name":"x.py","status":"modified","lines_added":1,"lines_removed":1}]}"#;
 const COMMITS: &str = r#"{"object":"list","has_more":true,"data":[{"sha":"2222222222222222222222222222222222222222","title":"Add parser","author":"Ann","head_of":[{"number":41,"url":"https://github.com/o/r/pull/41","state":"OPEN"}]},{"sha":"1111111111111111111111111111111111111111","title":"","author":null}]}"#;
-
 fn assert_qs(req: &HttpRequest, spec: &str) {
     for pair in spec.split(' ') {
         let (k, v) = pair.split_once('=').unwrap();
@@ -54,7 +51,6 @@ fn decodes_changes_commits_and_pins_revisions() {
             .as_deref(),
         Some("gitlab")
     );
-
     let t = RouteTransport::local();
     let diff =
         format!(r#"{{"patch":"diff --git a/x b/x\n","head_sha":"{HEAD}","base_sha":"{BASE}"}}"#);

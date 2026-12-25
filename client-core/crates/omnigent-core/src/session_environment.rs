@@ -7,10 +7,7 @@ use crate::deeplink::LOOPBACK_HOSTS;
 use crate::macros::pub_enums;
 
 pub_enums! {
-    /// A session's environment.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum SessionEnvironment {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SessionEnvironment => "A session's environment." {
         LocalMachine => "No host: the server runs it itself (\"Local machine\").",
         ThisMachine => "The host on the device showing the list (\"This Mac\").",
         Remote => "Another machine.",
@@ -158,7 +155,6 @@ mod tests {
         ] {
             assert_eq!(host_id_from_config(&bad), None);
         }
-
         let host = |hid: &str, st: &str, sb: Option<&str>| CreationHost {
             host_id: hid.into(),
             name: hid.into(),
@@ -185,7 +181,6 @@ mod tests {
         ] {
             assert_eq!(session_environment(hid, &hosts, this), want);
         }
-
         let one = [host("mac", "online", None), host("old", "offline", None)];
         let two = [host("a", "online", None), host("b", "online", None)];
         assert_eq!(this_machine_host_id(None, false, &one), None);

@@ -1,12 +1,10 @@
 //! Data table (CSV/TSV/spreadsheet) parsing, delimiter sniffing, encoding, type inference,
 //! cell sorting, and memory-cap tests.
 
-use std::cmp::Ordering;
-
 use super::*;
 use crate::workspace::WorkspacePath;
 use DataColumnType::{Date, Number, Text};
-
+use std::cmp::Ordering;
 fn table(text: &str, path: &str) -> DataTable {
     parse_data_table(text, path, UTF8).expect("table")
 }

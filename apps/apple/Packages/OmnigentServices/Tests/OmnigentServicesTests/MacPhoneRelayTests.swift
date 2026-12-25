@@ -15,7 +15,7 @@ import Testing
   @Test func proxyRoutingSecurityDowngradeRelaunchWorkspaceAndCancellation() async throws {
     try await withDefaults { defs in
       func send(_ routes: PhoneRelayRoutes, _ method: String = "GET", _ raw: String) async throws {
-        _ = try await URLSessionHttpTransport(routes: routes).send(request: httpReq(method, raw))
+        _ = try await URLSessionHttpTransport(routes: routes).send(request: httpReq(raw, method))
       }
       func expectErr(_ err: TransportError, _ body: () async throws -> Void) async {
         await #expect(throws: err) { try await body() }
@@ -59,7 +59,7 @@ import Testing
       ) { try await send(wsRoutes, "GET", base.absoluteString) }
       await expectErr(.Other(message: PairedTransportError.invalidRequest.localizedDescription)) {
         _ = try await URLSessionHttpTransport(pairedWorkspace: orig, routes: wsRoutes)
-          .send(request: httpReq("GET", "https://other.test/v1/sessions"))
+          .send(request: httpReq("https://other.test/v1/sessions"))
       }
       try wsRoutes.install(try makeLink())
       await expectErr(.Offline(message: "Scan the Mac sharing code to reconnect.")) {
@@ -70,7 +70,7 @@ import Testing
       await #expect(throws: CancellationError.self) {
         _ = try await wsRoutes.perform(to: tgt, held: false) { _ in
           wsRoutes.disconnect(serverURL: base)
-          return (Data("stale".utf8), URLResponse())
+          return (utf8Data("stale"), URLResponse())
         }
       }
     }
@@ -122,11 +122,10 @@ import Testing
     private func connected(_ link: PhoneRelayLink) async throws -> NWConnection {
       let params = NWParameters(tls: link.tlsOptions(), tcp: NWProtocolTCP.Options())
       params.requiredInterfaceType = .loopback
-      let port = try #require(NWEndpoint.Port(rawValue: link.port))
-      let conn = NWConnection(host: .ipv4(.loopback), port: port, using: params)
+      let conn = NWConnection(
+        host: .ipv4(.loopback), port: try #require(.init(rawValue: link.port)), using: params)
       let queue = DispatchQueue(label: "ai.omnigent.test.phone-relay")
       queue.asyncAfter(deadline: .now() + 5) { [weak conn] in conn?.forceCancel() }
-      let done = Mutex(false)
       return try await withCheckedThrowingContinuation { cont in
         conn.stateUpdateHandler = { state in
           let res: Result<NWConnection, NWError>? =
@@ -137,11 +136,6 @@ import Testing
             default: nil
             }
           guard let res else { return }
-          let first = done.withLock { cur in
-            defer { cur = true }
-            return !cur
-          }
-          guard first else { return }
           conn.stateUpdateHandler = nil
           if case .failure = res { conn.cancel() }
           cont.resume(with: res)
@@ -154,16 +148,12 @@ import Testing
       while out.count < 262_144 {
         let chunk: Data = try await withCheckedThrowingContinuation { cont in
           client.receive(minimumIncompleteLength: 1, maximumLength: 32_768) { data, _, _, err in
-            if let err {
-              cont.resume(throwing: err)
-            } else {
-              cont.resume(returning: data ?? Data())
-            }
+            cont.resume(with: err.map { .failure($0) } ?? .success(data ?? Data()))
           }
         }
         if chunk.isEmpty { break }
         out.append(chunk)
-        if marker == nil || (marker.map { out.contains($0) } == true) { break }
+        if marker == nil || marker.map(out.contains) == true { break }
       }
       return out
     }
@@ -172,15 +162,15 @@ import Testing
       let target = try PhoneRelayTarget(try testURL("https://example.com/chat"))
       let good = "CONNECT EXAMPLE.COM:443 HTTP/1.1\r\nHost: example.com:443"
       let ipv6 = try PhoneRelayTarget(try testURL("https://[::1]:8443"))
-      #expect(target.permits(head: Data(good.utf8)))
-      #expect(ipv6.permits(head: Data("CONNECT [::1]:8443 HTTP/1.1\r\nHost: [::1]:8443".utf8)))
+      #expect(target.permits(head: utf8Data(good)))
+      #expect(ipv6.permits(head: utf8Data("CONNECT [::1]:8443 HTTP/1.1\r\nHost: [::1]:8443")))
       for bad in [
         "CONNECT example.com:444 HTTP/1.1\r\nHost: example.com:443",
         "CONNECT other.example.com:443 HTTP/1.1\r\nHost: example.com:443",
         "GET EXAMPLE.COM:443 HTTP/1.1\r\nHost: example.com:443",
         good + "\r\nHost: example.com:443", good + "\r\nTransfer-Encoding: chunked",
         good + "\r\nAuthorization: sample",
-      ] { #expect(!target.permits(head: Data(bad.utf8))) }
+      ] { #expect(!target.permits(head: utf8Data(bad))) }
       let inspect = PhoneRelayClientHello.inspect
       let msg = RelayHelloFixture.handshake(for: "SERVER.example")
       let head = RelayHelloFixture.record(Array(msg.prefix(20)))
@@ -189,7 +179,7 @@ import Testing
       #expect(inspect(head.prefix(3), "server.example") == .readThrough(5))
       #expect(inspect(head + tail + Data([23]), "server.example") == .allowed)
       #expect(inspect(wrong, "server.example") == .denied)
-      #expect(inspect(Data("plain".utf8), "server.example") == .denied)
+      #expect(inspect(utf8Data("plain"), "server.example") == .denied)
       let origin = "https://server.example"
       let gwCfg = try PhoneRelayGateway.configured(
         for: origin, entries: [origin: "https://proxy.example:8443"])
@@ -199,9 +189,7 @@ import Testing
           try PhoneRelayGateway.configured(for: origin, entries: [origin: bad])
         }
       }
-      let denied = try await MockHTTPServer.start { _ in
-        .complete(status: 403, headers: [:], body: Data())
-      }
+      let denied = try await MockHTTPServer.start { _ in mockResp(403) }
       defer { denied.stop() }
       let remote = NWConnection(
         host: .ipv4(.loopback), port: try #require(.init(rawValue: denied.port)), using: .tcp)
@@ -215,9 +203,8 @@ import Testing
         "//other.example/team/v1/sessions", "https://other.example/team/v1/sessions",
         "/team-b/v1/sessions", "/team/%2e%2E/secrets", "/team/v1/items?access_token=sample",
       ] {
-        let cmd = try JSONDecoder().decode(
-          PairedTransportRequest.self,
-          from: Data(#"{"kind":"http","method":"GET","route":"\#(route)","headers":[]}"#.utf8))
+        let json = utf8Data(#"{"kind":"http","method":"GET","route":"\#(route)","headers":[]}"#)
+        let cmd = try JSONDecoder().decode(PairedTransportRequest.self, from: json)
         #expect(throws: PairedTransportError.invalidRequest) {
           try cmd.unsignedRequest(serverURL: base)
         }
@@ -251,20 +238,19 @@ import Testing
       await #expect(throws: NWError.self) { try await self.connected(wrongKey).cancel() }
       let blocked = try await connected(link)
       defer { blocked.cancel() }
-      try await sendNW(
-        Data("CONNECT other.example:443 HTTP/1.1\r\nHost: other.example:443\r\n\r\n".utf8),
-        to: blocked)
-      let blockedReply = try await read(blocked, until: Data("\r\n\r\n".utf8))
-      #expect(blockedReply.starts(with: Data("HTTP/1.1 403".utf8)) && received.withLock { $0 } == 0)
+      let badReq = "CONNECT other.example:443 HTTP/1.1\r\nHost: other.example:443\r\n\r\n"
+      try await sendNW(utf8Data(badReq), to: blocked)
+      let blockedReply = try await read(blocked, until: utf8Data("\r\n\r\n"))
+      #expect(blockedReply.starts(with: utf8Data("HTTP/1.1 403")) && received.withLock { $0 } == 0)
       let auth = "server.example:\(port)"
       let client = try await connected(link)
       defer { client.cancel() }
       let hello = RelayHelloFixture.record(RelayHelloFixture.handshake(for: "server.example"))
       try await sendNW(
-        Data("CONNECT \(auth) HTTP/1.1\r\nHost: \(auth)\r\n\r\n".utf8) + hello + body, to: client)
+        utf8Data("CONNECT \(auth) HTTP/1.1\r\nHost: \(auth)\r\n\r\n") + hello + body, to: client)
       let resp = try await read(client, until: body)
       let rotated = try await start(relay, srvURL)
-      #expect(resp == Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8) + hello + body)
+      #expect(resp == utf8Data("HTTP/1.1 200 Connection Established\r\n\r\n") + hello + body)
       #expect(received.withLock { $0 } == hello.count + body.count && rotated.key != link.key)
       do { #expect(try await read(client).isEmpty) } catch is NWError {}
       relay.stop()
@@ -295,8 +281,8 @@ import Testing
     }
 
     @Test func workspaceChunkedUploadFileScopeDenialsAndLiveRotation() async throws {
-      let server = try testURL("https://server.example/mount")
-      let base = server.absoluteString
+      let base = "https://server.example/mount"
+      let server = try testURL(base)
       let (bytes, writer) = AsyncStream<Data>.makeStream()
       defer { writer.finish() }
       let upstream = try await MockHTTPServer.start { req in
@@ -308,13 +294,15 @@ import Testing
           req.path.hasSuffix("bad")
           ? [:] : ["X-Omnigent-File-Scope": "workspace", "Set-Cookie": "p=v"]
         return .complete(
-          status: 200, headers: hdrs, body: req.body.isEmpty ? Data("file".utf8) : req.body)
+          status: 200, headers: hdrs, body: req.body.isEmpty ? utf8Data("file") : req.body)
       }
-      defer { upstream.stop() }
       let wsServer = try await MockWebSocketServer.start(echoPrefix: "echo ")
-      defer { wsServer.stop() }
       let relay = MacPhoneRelay(loopback: true)
-      defer { relay.stop() }
+      defer {
+        upstream.stop()
+        wsServer.stop()
+        relay.stop()
+      }
       let workspace = MacPhoneRelay.Workspace(
         available: { true },
         authorize: { kind, incoming in
@@ -325,13 +313,11 @@ import Testing
               deliveryUncertain: false)
           }
           var req = incoming
-          if kind == .socket {
-            req.url = wsServer.url
-          } else if path.hasSuffix("/stream") {
-            req.url = upstream.url(for: "/events")
-          } else {
+          req.url =
+            kind == .socket
+            ? wsServer.url : upstream.url(for: path.hasSuffix("/stream") ? "/events" : path)
+          if kind != .socket && !path.hasSuffix("/stream") {
             #expect(incoming.headers.isEmpty)
-            req.url = upstream.url(for: path)
             req.headers.append(.init(name: "Authorization", value: "Mac fixture"))
           }
           return req
@@ -344,36 +330,33 @@ import Testing
         let sse = URLSessionEventStreamTransport(pairedWorkspace: link, routes: routes)
         let sock = URLSessionWebSocketTransport(pairedWorkspace: link, routes: routes)
         let upload = Data(repeating: 0xff, count: 2 * PairedWorkspaceChannel.chunkLimit + 1)
-        let uploaded = try await http.send(
-          request: httpReq(
-            "POST", base + "/v1/sessions/one/resources/files",
-            headers: [.init(name: "Authorization", value: "Phone")], body: upload))
+        let upReq = httpReq(
+          base + "/v1/sessions/one/resources/files", "POST",
+          headers: [.init(name: "Authorization", value: "Phone")], body: upload)
+        let uploaded = try await http.send(request: upReq)
         let files = base + "/v1/sessions/one/resources/environments/env/filesystem/"
-        let file = try await http.send(request: httpReq("GET", files + "ok"))
-        #expect(uploaded.body == upload && file.body == Data("file".utf8))
+        let file = try await http.send(request: httpReq(files + "ok"))
+        #expect(uploaded.body == upload && file.body == utf8Data("file"))
         #expect(!uploaded.headers.contains { $0.name.lowercased() == "set-cookie" })
         #expect(upstream.requests.first?.headers["authorization"] == "Mac fixture")
         await #expect(throws: TransportError.self) {
-          try await http.send(request: httpReq("GET", files + "bad"))
+          try await http.send(request: httpReq(files + "bad"))
         }
-        let denyReq = httpReq("GET", base + "/v1/settings")
+        let denyReq = httpReq(base + "/v1/settings")
         let denyStatus = try await http.send(request: denyReq).status
-        let (denySSE, denyWS) = (RecordingByteSink(), RecordingMessageSink())
-        let (events, msgs) = (RecordingByteSink(), RecordingMessageSink())
+        let (denySSE, events) = (RecordingByteSink(), RecordingByteSink())
+        let (denyWS, msgs) = (RecordingMessageSink(), RecordingMessageSink())
+        let wss = "wss://server.example/mount/v1/"
         let denyS = try sse.startStream(request: denyReq, sink: denySSE)
-        let denyW = try sock.startSocket(
-          request: httpReq("GET", "wss://server.example/mount/v1/settings"), sink: denyWS)
+        let denyW = try sock.startSocket(request: httpReq(wss + "settings"), sink: denyWS)
         let stream = try sse.startStream(
-          request: httpReq("GET", base + "/v1/sessions/one/stream"), sink: events)
-        let liveWS = try sock.startSocket(
-          request: httpReq("GET", "wss://server.example/mount/v1/sessions/updates"), sink: msgs)
+          request: httpReq(base + "/v1/sessions/one/stream"), sink: events)
+        let liveWS = try sock.startSocket(request: httpReq(wss + "sessions/updates"), sink: msgs)
         defer {
-          denyS.cancel()
-          denyW.close(code: 1000, reason: "")
-          stream.cancel()
-          liveWS.close(code: 1000, reason: "")
+          for item in [denyS, stream] { item.cancel() }
+          for item in [denyW, liveWS] { item.close(code: 1000, reason: "") }
         }
-        let event = Data("data: ready\n\n".utf8)
+        let event = utf8Data("data: ready\n\n")
         writer.yield(event)
         let deniedAndLive = await eventually {
           denySSE.snapshot == [.response(status: 403, headers: []), .finish(nil)]
@@ -384,13 +367,14 @@ import Testing
         try await liveWS.sendText(text: "hello")
         #expect(await eventually { msgs.snapshot.last == .message(.text(text: "echo hello")) })
         _ = try await start(relay, server)
-        #expect(
-          await eventually {
-            if case .ended = msgs.snapshot.last, case .finish = events.snapshot.last {
-              return true
-            }
-            return false
-          })
+        let ended = await eventually {
+          if case .ended = msgs.snapshot.last, case .finish = events.snapshot.last {
+            true
+          } else {
+            false
+          }
+        }
+        #expect(ended)
       }
     }
   }

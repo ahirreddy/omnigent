@@ -8,7 +8,6 @@ nonisolated public enum RepositoryFileLink: Hashable, Sendable {
   /// Reason no pushed file URL is available.
   case unavailable(String)
 }
-
 /// Data source backing workspace tree, files, search, diffs, media, and review comments.
 public protocol WorkspaceDataSource: AnyObject {
   /// Whether host filesystem browsing above the workspace root is allowed.
@@ -17,7 +16,6 @@ public protocol WorkspaceDataSource: AnyObject {
   var workingFolder: String? { get }
   /// Preference key for persisting revision comparison choices.
   var comparisonPreferenceKey: String? { get }
-
   /// Loads any folder metadata not already supplied by the session.
   func prepareFolderNavigation() async
   /// Reads one page of `path` after `cursor`.
@@ -75,7 +73,6 @@ public protocol WorkspaceDataSource: AnyObject {
   /// Sends review comments to the agent and marks them sent.
   func sendCommentsToAgent(_ ids: [String]) async throws(WorkspaceFailure)
 }
-
 extension WorkspaceDataSource {
   /// Defaults to workspace-scoped browsing only.
   public var canBrowseHost: Bool { false }
@@ -95,20 +92,16 @@ extension WorkspaceDataSource {
   }
   /// Defaults to unavailable revision comparisons.
   public func comparison(_ choice: WorkspaceComparisonChoice) throws(WorkspaceFailure)
-    -> WorkspaceComparisonResult
-  {
+    -> WorkspaceComparisonResult {
     throw WorkspaceFailure(.unavailable, message: "This host does not offer revision comparisons.")
   }
   /// Defaults to no remote repository link.
   public func repositoryLink(for path: String) -> RepositoryFileLink? { nil }
-
   /// Searches paths matching `query` from the workspace root.
   public func searchPaths(_ query: String, include: String = "", exclude: String = "")
-    async throws(WorkspaceFailure) -> PathSearchResult
-  {
+    async throws(WorkspaceFailure) -> PathSearchResult {
     try await searchPaths(query, under: "", include: include, exclude: exclude)
   }
-
   /// Exports complete text or image preview content when available.
   public func fileContents(_ path: String) async throws(WorkspaceFailure) -> WorkspaceFileContents {
     let file = try await readFile(path)
@@ -121,34 +114,27 @@ extension WorkspaceDataSource {
         .unavailable, message: "\(WorkspacePaths.name(of: path)) cannot be exported from here.")
     }
   }
-
   /// Defaults download to `fileContents`.
   public func download(_ path: String) async throws(WorkspaceFailure) -> WorkspaceFileContents {
     try await fileContents(path)
   }
-
   // swiftlint:disable async_without_await
   /// Defaults video reads to unavailable.
   public func readVideo(_ path: String, offset: UInt64, length: UInt64)
-    async throws(WorkspaceFailure) -> WorkspaceVideoChunk
-  {
+    async throws(WorkspaceFailure) -> WorkspaceVideoChunk {
     throw WorkspaceFailure(
       .unavailable, message: "\(WorkspacePaths.name(of: path)) cannot be played from here.")
   }
-
   /// Defaults HTML source mapping to unavailable.
   public func htmlSourceRange(of selected: String, occurrence: Int, in html: String)
     -> Range<UInt64>?
   { nil }
-
   /// Defaults recording chapters to none.
   public func videoChapters(_ path: String) async -> VideoChapters { .none }
   // swiftlint:enable async_without_await
-
   /// Defaults edited data table parsing to unavailable.
   public func dataTable(_ text: String, path: String) -> DataTablePreview? { nil }
 }
-
 /// Comparison capabilities advertised by the session host.
 nonisolated public struct WorkspaceComparisonFeatures: Hashable, Sendable {
   /// Supports branch-point comparison.
@@ -159,18 +145,13 @@ nonisolated public struct WorkspaceComparisonFeatures: Hashable, Sendable {
   public var refs: Bool
   /// Supports commit suggestions.
   public var commits: Bool
-
   /// Creates host comparison capabilities.
   public init(
-    branchPoint: Bool = false, revisions: Bool = false, refs: Bool = false, commits: Bool = false
-  ) {
-    self.branchPoint = branchPoint
-    self.revisions = revisions
-    self.refs = refs
-    self.commits = commits
+    branchPoint: Bool = false, revisions: Bool = false, refs: Bool = false, commits: Bool = false) {
+    (self.branchPoint, self.revisions, self.refs, self.commits) = (
+      branchPoint, revisions, refs, commits)
   }
 }
-
 /// Selected comparison mode for the changed-files list.
 nonisolated public enum WorkspaceComparisonChoice: Hashable, Codable, Sendable {
   /// Host-selected default comparison.
@@ -181,17 +162,10 @@ nonisolated public enum WorkspaceComparisonChoice: Hashable, Codable, Sendable {
   case branchPoint
   /// Explicit base and head revision comparison.
   case revisions(base: String, head: String)
-
   /// Explicit base revision, or `nil` for presets.
-  public var base: String? {
-    if case .revisions(let base, _) = self { base } else { nil }
-  }
-
+  public var base: String? { if case .revisions(let base, _) = self { base } else { nil } }
   /// Explicit head revision, or empty for working copy.
-  public var head: String {
-    if case .revisions(_, let head) = self { head } else { "" }
-  }
-
+  public var head: String { if case .revisions(_, let head) = self { head } else { "" } }
   var title: String {
     switch self {
     case .automatic: "Automatic"
@@ -201,21 +175,17 @@ nonisolated public enum WorkspaceComparisonChoice: Hashable, Codable, Sendable {
     }
   }
 }
-
 /// Git ref or commit suggestion item.
 nonisolated public struct WorkspaceRevision: Hashable, Sendable {
   /// Ref name or commit SHA.
   public let revision: String
   /// Commit subject, or empty for refs.
   public let subject: String
-
   /// Creates a revision suggestion.
   public init(revision: String, subject: String) {
-    self.revision = revision
-    self.subject = subject
+    (self.revision, self.subject) = (revision, subject)
   }
 }
-
 /// Resolved comparison listing paired with its bound diff reader.
 public struct WorkspaceComparisonResult {
   /// Changed files in this comparison.
@@ -226,19 +196,13 @@ public struct WorkspaceComparisonResult {
   public let workingCopy: Bool
   /// Reads a file diff at the comparison's pinned commits.
   public let readDiff: (String) async throws(WorkspaceFailure) -> FileDiff
-
   /// Creates a comparison snapshot.
-  public init(
-    files: ChangesList, title: String, workingCopy: Bool,
-    readDiff: @escaping (String) async throws(WorkspaceFailure) -> FileDiff
-  ) {
-    self.files = files
-    self.title = title
-    self.workingCopy = workingCopy
-    self.readDiff = readDiff
+  public init(files: ChangesList, title: String, workingCopy: Bool,
+    readDiff: @escaping (String) async throws(WorkspaceFailure) -> FileDiff) {
+    (self.files, self.title, self.workingCopy, self.readDiff) = (files, title, workingCopy, readDiff
+    )
   }
 }
-
 /// Recording chapter marker.
 nonisolated public struct VideoChapter: Hashable, Sendable {
   /// Start time in seconds.
@@ -247,32 +211,24 @@ nonisolated public struct VideoChapter: Hashable, Sendable {
   public var end: Double
   /// Chapter title.
   public var title: String
-
   /// Creates a video chapter.
   public init(time: Double, end: Double, title: String) {
-    self.time = time
-    self.end = end
-    self.title = title
+    (self.time, self.end, self.title) = (time, end, title)
   }
 }
-
 /// Recording chapters and optional backing `.vtt` file path.
 nonisolated public struct VideoChapters: Hashable, Sendable {
   /// Path to the chapters `.vtt` file, if present.
   public var file: String?
   /// Chapters ordered by start time.
   public var chapters: [VideoChapter]
-
   /// Creates a chapters collection.
   public init(file: String?, chapters: [VideoChapter]) {
-    self.file = file
-    self.chapters = chapters
+    (self.file, self.chapters) = (file, chapters)
   }
-
   /// Empty chapters placeholder.
   public static let none = Self(file: nil, chapters: [])
 }
-
 /// Byte chunk returned for video streaming.
 nonisolated public struct WorkspaceVideoChunk: Hashable, Sendable {
   /// Chunk bytes.
@@ -283,16 +239,12 @@ nonisolated public struct WorkspaceVideoChunk: Hashable, Sendable {
   public var totalLength: UInt64?
   /// Allowed playback MIME type, or `nil` when unsupported.
   public var videoType: String?
-
   /// Creates a video byte chunk.
   public init(data: Data, offset: UInt64, totalLength: UInt64?, videoType: String?) {
-    self.data = data
-    self.offset = offset
-    self.totalLength = totalLength
-    self.videoType = videoType
+    (self.data, self.offset, self.totalLength, self.videoType) = (
+      data, offset, totalLength, videoType)
   }
 }
-
 /// Exportable file payload.
 nonisolated public struct WorkspaceFileContents: Hashable, Sendable {
   /// Workspace-relative file path.
@@ -301,15 +253,11 @@ nonisolated public struct WorkspaceFileContents: Hashable, Sendable {
   public var data: Data
   /// Whether the payload was truncated.
   public var truncated: Bool
-
   /// Creates exported file contents.
   public init(path: String, data: Data, truncated: Bool = false) {
-    self.path = path
-    self.data = data
-    self.truncated = truncated
+    (self.path, self.data, self.truncated) = (path, data, truncated)
   }
 }
-
 /// Host-supplied action hooks for workspace views.
 public struct WorkspaceActions {
   /// Builds a shareable link for a file comment.
@@ -330,20 +278,13 @@ public struct WorkspaceActions {
   public var ask: ((FileTextSpan) -> Void)?
   /// Enables file editing and review comments when true.
   public var canEdit = false
-
   /// Creates workspace host actions.
-  public init(
-    reveal: ((String) -> Void)? = nil, openExternally: ((String) -> Void)? = nil,
+  public init(reveal: ((String) -> Void)? = nil, openExternally: ((String) -> Void)? = nil,
     mention: ((String) -> Void)? = nil, share: ((String) -> Void)? = nil,
-    quickLook: ((String) -> Void)? = nil
-  ) {
-    self.reveal = reveal
-    self.openExternally = openExternally
-    self.mention = mention
-    self.share = share
-    self.quickLook = quickLook
+    quickLook: ((String) -> Void)? = nil) {
+    (self.reveal, self.openExternally, self.mention, self.share, self.quickLook) = (
+      reveal, openExternally, mention, share, quickLook)
   }
-
   /// Empty actions set.
   public static let none = Self()
 }

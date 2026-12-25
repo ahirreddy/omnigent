@@ -3,57 +3,67 @@ import Testing
 
 @testable import OmnigentAuthUI
 
+private func chk(_ flags: Bool...) { for ok in flags { #expect(ok) } }
+private func mod<Val>(_ val: Val, _ edit: (inout Val) throws -> Void) rethrows -> Val {
+  var copy = val
+  try edit(&copy)
+  return copy
+}
+@discardableResult private func applying<Val>(_ val: Val, _ act: (Val) throws -> Void) rethrows
+  -> Val
+{
+  try act(val)
+  return val
+}
+
 #if os(macOS)
   import AppKit
   import Foundation
   import OmnigentCoreFFI
   import OmnigentViewTextReading
 
-  @MainActor
   final class AuthSpy {
     var log: [String] = []
     var browser: [SignInOption] = []
     var creations: [AccountCreationRequest] = []
     var reachability: [String: ServerReachability] = [:]
     func reset() { (log, browser, creations) = ([], [], []) }
+    private func add(_ msg: String) { log.append(msg) }
     func actions(local: LocalSetupActions? = nil) -> AuthActions {
       AuthActions(
-        connect: { self.log.append("connect \($0)") },
-        submitCredentials: { self.log.append("cred \($0.username):\($0.password)") },
-        startBrowserSignIn: { self.browser.append($0) }, cancel: { self.log.append("cancel") },
-        signOut: { self.log.append("signOut") }, retry: { self.log.append("retry") },
-        forgetServer: { self.log.append("forget \($0)") },
-        createAccount: { self.creations.append($0) },
-        showAccountForm: { self.log.append("form \($0)") },
+        connect: { self.add("connect \($0)") },
+        submitCredentials: { self.add("cred \($0.username):\($0.password)") },
+        startBrowserSignIn: { self.browser.append($0) }, cancel: { self.add("cancel") },
+        signOut: { self.add("signOut") }, retry: { self.add("retry") },
+        forgetServer: { self.add("forget \($0)") }, createAccount: { self.creations.append($0) },
+        showAccountForm: { self.add("form \($0)") },
         checkServer: { self.reachability[$0] ?? .reachable }, localSetup: local)
     }
     func setup(canInstall: Bool = true) -> LocalSetupActions {
-      let installCLI: (@MainActor () -> Void)? =
-        canInstall ? { @MainActor in self.log.append("setup install") } : nil
-      return LocalSetupActions(
-        start: { self.log.append("setup start") }, recheckCLI: { self.log.append("setup recheck") },
-        hostAfterSignIn: { self.log.append("setup host \($0)") },
-        showLogs: { self.log.append("setup logs") },
-        installCLI: installCLI)
+      LocalSetupActions(
+        start: { self.add("setup start") }, recheckCLI: { self.add("setup recheck") },
+        hostAfterSignIn: { self.add("setup host \($0)") }, showLogs: { self.add("setup logs") },
+        installCLI: canInstall ? { @MainActor in self.add("setup install") } : nil)
     }
     var opts: AuthViewOptions {
-      var res = AuthViewOptions()
-      res.openURL = { self.log.append("open \($0.absoluteString)") }
-      return res
+      mod(AuthViewOptions()) { $0.openURL = { self.add("open \($0.absoluteString)") } }
     }
   }
 
   extension OffscreenWindow where Content == NSView {
     convenience init(
-      _ view: some AuthContent, opts: AuthViewOptions = .init(), width: CGFloat = 560,
-      height: CGFloat = 560
-    ) { self.init(view.makeView(options: opts), width: width, height: height) }
-    func show(_ content: some AuthContent) throws {
-      content.update(try #require(allViews.compactMap { $0 as? AuthView }.first))
+      _ view: some AuthContent, opts: AuthViewOptions = .init(), wid: CGFloat = 560,
+      hgt: CGFloat = 560
+    ) { self.init(view.makeView(options: opts), width: wid, height: hgt) }
+    @discardableResult func show(_ content: some AuthContent) throws -> Self {
+      try applying(self) {
+        content.update(try #require($0.allViews.compactMap { $0 as? AuthView }.first))
+      }
     }
-    func update(_ content: some AuthContent) async throws {
+    @discardableResult func update(_ content: some AuthContent) async throws -> Self {
       try show(content)
       await settleTasks()
+      return self
     }
   }
 
@@ -63,11 +73,11 @@ import Testing
         .sorted { $0.convert($0.bounds, to: host).minY < $1.convert($1.bounds, to: host).minY }
     }
     var authFrames: [CGRect] {
-      let enabled = controlFrames(including: {
+      let enabled = controlFrames {
         ($0 as? NSButton).map {
           $0.isEnabled && $0.alphaValue > 0 && $0.accessibilityIdentifier().hasPrefix("auth.")
         } ?? false
-      })
+      }
       let disabled = allViews.compactMap { view -> CGRect? in
         guard let btn = view as? NSButton, !btn.isEnabled,
           btn.accessibilityIdentifier().hasPrefix("auth.")
@@ -81,35 +91,59 @@ import Testing
       return authFrames.filter { $0.width > 300 && $0.minY > minY }
     }
     var aboveFields: [CGRect] {
-      guard let first = fields.first else { return [] }
-      return authFrames.filter { $0.maxY < first.convert(first.bounds, to: host).minY }
+      fields.first.map { first in
+        authFrames.filter { $0.maxY < first.convert(first.bounds, to: host).minY }
+      } ?? []
     }
     var wideButtons: [CGRect] { controlFrames.filter { $0.width > 300 } }
-    func fill(_ idx: Int, _ txt: String) throws {
-      try click(try #require(fields.dropFirst(idx).first))
-      try type(txt)
+    @discardableResult func fill(_ idx: Int, _ txt: String) throws -> Self {
+      try applying(self) {
+        try $0.click(try #require($0.fields.dropFirst(idx).first))
+        try $0.type(txt)
+      }
     }
-    func fillAll(_ vals: [String], from start: Int = 0) throws {
-      for (off, txt) in vals.enumerated() { try fill(start + off, txt) }
+    @discardableResult func fillAll(_ vals: [String], from start: Int = 0) throws -> Self {
+      try applying(self) { for (off, txt) in vals.enumerated() { try $0.fill(start + off, txt) } }
     }
     func allText() throws -> String { try shownText().joined(separator: "\n") }
     func has(_ sub: String) throws -> Bool { try allText().contains(sub) }
-    func clickEnd(_ idx: Int = 0) throws { try click(try #require(authFrames.dropLast(idx).last)) }
-    func tap(_ box: CGRect) async throws {
+    @discardableResult func check(_ sub: String, _ want: Bool = true) throws -> Self {
+      let matched = try has(sub)
+      #expect(matched == want)
+      return self
+    }
+    @discardableResult func clickEnd(_ idx: Int = 0) throws -> Self {
+      try applying(self) { try $0.click(try #require($0.authFrames.dropLast(idx).last)) }
+    }
+    @discardableResult func tap(_ box: CGRect) async throws -> Self {
       try click(box)
       await settleTasks()
+      return self
     }
-    func tapEnd(_ idx: Int = 0) async throws {
+    @discardableResult func tapEnd(_ idx: Int = 0) async throws -> Self {
       try clickEnd(idx)
       await settleTasks()
+      return self
     }
-    func click(_ box: CGRect) throws { try click(CGPoint(x: box.midX, y: box.midY)) }
-    func pressReturn() throws { try press(keyCode: 36, characters: "\r") }
-    func pressEscape() throws { try press(keyCode: 53, characters: "\u{1B}") }
+    @discardableResult func click(_ box: CGRect) throws -> Self {
+      try applying(self) { try $0.click(CGPoint(x: box.midX, y: box.midY)) }
+    }
+    @discardableResult func ret() throws -> Self {
+      try applying(self) { try $0.press(keyCode: 36, characters: "\r") }
+    }
+    @discardableResult func esc() throws -> Self {
+      try applying(self) { try $0.press(keyCode: 53, characters: "\u{1B}") }
+    }
+    @discardableResult func settled() async -> Self {
+      await settleTasks()
+      return self
+    }
     func wait(_ ready: () -> Bool) async -> Bool { await waitUntil(timeout: .seconds(5), ready) }
+    func pick(_ title: String, at box: CGRect) throws {
+      try choose(title, in: try openMenu(CGPoint(x: box.midX, y: box.midY)))
+    }
   }
 
-  @MainActor
   @Suite("Auth screens", .serialized)
   struct AuthScreensTests {
     private static let oidcUrl = "https://omnigent.example.com"
@@ -121,19 +155,17 @@ import Testing
     private static let accSrv = ServerIdentity(
       baseUrl: "https://agents.acme.dev/api/omnigent", serverName: "Acme Agents",
       serverVersion: "0.9.1", mode: .accounts)
-    private static func managedEntry(_ host: String, _ name: String? = nil) -> ManagedServerEntry {
-      let url = "https://\(host)"
-      return ManagedServerEntry(
-        url: url, name: name, origin: url, authority: host, displayName: name ?? host)
-    }
     private static let managed = [
-      managedEntry("omnigent.corp.example.com", "Acme Agents"),
-      managedEntry("staging.omnigent.corp.example.com"),
-    ]
-
+      ("omnigent.corp.example.com", "Acme Agents" as String?),
+      ("staging.omnigent.corp.example.com", nil),
+    ].map { host, name in
+      ManagedServerEntry(
+        url: "https://\(host)", name: name, origin: "https://\(host)", authority: host,
+        displayName: name ?? host)
+    }
     private func acct(_ signOut: Bool = true, _ name: String? = "Example Agents") -> SignedInAccount
     {
-      SignedInAccount(
+      .init(
         baseUrl: Self.oidcUrl, serverName: name, userId: "ada", accountId: "a1",
         mode: signOut ? .oidc : .localSingleUser)
     }
@@ -153,379 +185,332 @@ import Testing
         directory: dir, prefill: "", banner: nil, localSetup: local, validator: .preview,
         actions: spy.actions(local: spy.setup(canInstall: canInstall)))
     }
-    private func flowWin(_ view: some AuthContent, _ spy: AuthSpy) -> OffscreenWindow<NSView> {
-      OffscreenWindow(view, opts: spy.opts, width: 620, height: 820)
+    private func runFlow(
+      _ view: some AuthContent, _ spy: AuthSpy, _ exp: [String] = [],
+      _ body: (OffscreenWindow<NSView>) async throws -> Void
+    ) async throws {
+      spy.reset()
+      let win = OffscreenWindow(view, opts: spy.opts, wid: 620, hgt: 820)
+      defer { win.close() }
+      try await body(win)
+      #expect(spy.log == exp)
     }
 
     @Test func browserApprovalReauthWorkspaceUnsupportedSignedInAndPairing() async throws {
-      let spy = AuthSpy()
-      let srv = Self.oidcSrv
-      let host = "workspace.example.com"
+      let (spy, srv, host) = (AuthSpy(), Self.oidcSrv, "workspace.example.com")
+      let (act, loopback) = (spy.actions(), SignInOption.loopbackBrowser(path: "/cb"))
       let app = BrowserApproval(
         loginUrl: "\(Self.oidcUrl)/login?ticket=abc", userCode: "WXYZ-1234",
         expiresAtMs: 1_793_502_799_000)
-      let cause = ReauthCause(failure: .expired, message: "Your session expired.")
-      let wsErr = SignInError(category: .transport, message: "No route.")
-      let wsSrv = ServerIdentity(
-        baseUrl: "https://\(host)/omnigent?o=123", serverVersion: "0.9.2", mode: .proxy)
-      let act = spy.actions()
-      let loopback = SignInOption.loopbackBrowser(path: "/cb")
       let brView = BrowserSignInView(
         server: srv, option: loopback, alternatives: [.browserTicket], banner: nil, actions: act)
       let win = OffscreenWindow(brView, opts: spy.opts)
       defer { win.close() }
-      #expect(try win.has("Example Agents"))
-      try win.pressReturn()
-      try win.pressEscape()
-      for idx in [0, 1, 2] { try win.clickEnd(idx) }
-      #expect(spy.browser == [loopback, loopback, .browserTicket])
-      #expect(spy.log == ["cancel", "cancel"])
+      try win.check("Example Agents").ret().esc().clickEnd(0).clickEnd(1).clickEnd(2)
+      chk(spy.browser == [loopback, loopback, .browserTicket], spy.log == ["cancel", "cancel"])
       func verify(
         _ view: some AuthContent, _ show: [String], hide: [String] = [], _ clicks: [Int],
         _ log: [String] = [], opts: [SignInOption] = []
       ) throws {
         spy.reset()
-        try win.show(view)
-        let txt = try win.allText()
-        for sub in show { #expect(txt.contains(sub)) }
-        for sub in hide { #expect(!txt.contains(sub)) }
+        let txt = try win.show(view).allText()
         for idx in clicks { try win.clickEnd(idx) }
-        #expect(spy.log == log && spy.browser == opts)
+        chk(
+          show.allSatisfy(txt.contains), hide.allSatisfy { !txt.contains($0) }, spy.log == log,
+          spy.browser == opts)
       }
-      let appView = BrowserApprovalView(server: srv, approval: app, actions: act)
-      let reView = ReauthPromptView(server: srv, cause: cause, option: .browserTicket, actions: act)
-      let wsView = WorkspaceSignInView(
-        server: wsSrv, workspaceHost: host, banner: .error(wsErr), isSigningIn: false, actions: act)
-      let unsup = UnsupportedModeView(server: srv, mode: .unsupported(mode: "saml"), actions: act)
+      let wsSrv = ServerIdentity(
+        baseUrl: "https://\(host)/omnigent?o=123", serverVersion: "0.9.2", mode: .proxy)
       try verify(
-        appView, ["WXYZ-1234"], hide: ["ticket=abc"], [0, 1], ["open \(app.loginUrl)", "cancel"])
-      try verify(reView, ["Your session expired."], [1, 0], ["cancel"], opts: [.browserTicket])
+        BrowserApprovalView(server: srv, approval: app, actions: act), ["WXYZ-1234"],
+        hide: ["ticket=abc"], [0, 1], ["open \(app.loginUrl)", "cancel"])
       try verify(
-        wsView, ["Databricks workspace \(host)", "No route."], [0, 1, 2], ["cancel", "retry"],
-        opts: [.databricksWorkspace(workspaceHost: host)])
-      try verify(unsup, ["\u{201C}saml\u{201D}"], [0, 1], ["open \(Self.oidcUrl)", "cancel"])
+        ReauthPromptView(
+          server: srv, cause: .init(failure: .expired, message: "Your session expired."),
+          option: .browserTicket, actions: act), ["Your session expired."], [1, 0], ["cancel"],
+        opts: [.browserTicket])
+      try verify(
+        WorkspaceSignInView(
+          server: wsSrv, workspaceHost: host,
+          banner: .error(.init(category: .transport, message: "No route.")), isSigningIn: false,
+          actions: act), ["Databricks workspace \(host)", "No route."], [0, 1, 2],
+        ["cancel", "retry"], opts: [.databricksWorkspace(workspaceHost: host)])
+      try verify(
+        UnsupportedModeView(server: srv, mode: .unsupported(mode: "saml"), actions: act),
+        ["\u{201C}saml\u{201D}"], [0, 1], ["open \(Self.oidcUrl)", "cancel"])
       try verify(
         SignedInView(account: acct(), actions: act), ["connected to Example Agents"], [0],
         ["signOut"])
       let count = win.controlFrames.count
-      try win.show(SignedInView(account: acct(false), actions: act))
-      #expect(win.controlFrames.count == count - 1)
+      #expect(
+        try win.show(SignedInView(account: acct(false), actions: act)).controlFrames.count == count
+          - 1)
       spy.reset()
-      let chipWin = OffscreenWindow(
-        AccountChip(account: acct(), actions: act), width: 320, height: 120)
-      defer { chipWin.close() }
-      let chip = try #require(chipWin.controlFrames.first)
-      let menu = try chipWin.openMenu(CGPoint(x: chip.midX, y: chip.midY))
-      try chipWin.choose("Sign Out", in: menu)
-      #expect(menu.items.map(\.title).contains("Signed in as ada") && spy.log == ["signOut"])
-      try chipWin.show(AccountChip(account: acct(false, nil), actions: act))
-      let locChip = try #require(chipWin.controlFrames.first)
-      let titles = try chipWin.openMenu(CGPoint(x: locChip.midX, y: locChip.midY)).items.map(
-        \.title)
-      #expect(
-        !titles.contains("Sign Out") && titles.filter { $0 == "omnigent.example.com" }.count == 1)
-      let pairView = PairingSettingsView(servers: [
-        "https://team.example.com", "http://localhost:6767",
-      ])
-      let pairWin = OffscreenWindow(pairView, width: 520, height: 620)
-      defer { pairWin.close() }
-      #expect(try !pairWin.has("only reachable from this Mac"))
-      let pop = try #require(pairWin.allViews.compactMap { $0 as? NSPopUpButton }.first)
-      let box = pop.convert(pop.bounds, to: pairWin.host)
-      try pairWin.choose(
-        "localhost:6767", in: try pairWin.openMenu(CGPoint(x: box.midX, y: box.midY)))
-      await pairWin.settleTasks()
-      let pairTxt = try pairWin.allText()
-      #expect(
-        pairTxt.contains("http://localhost:6767")
-          && pairTxt.contains("only reachable from this Mac"))
+      let chip = OffscreenWindow(AccountChip(account: acct(), actions: act), wid: 320, hgt: 120)
+      defer { chip.close() }
+      func chipMenu() throws -> NSMenu {
+        let box = try #require(chip.controlFrames.first)
+        return try chip.openMenu(CGPoint(x: box.midX, y: box.midY))
+      }
+      let menu = try chipMenu()
+      try chip.choose("Sign Out", in: menu)
+      try chip.show(AccountChip(account: acct(false, nil), actions: act))
+      let titles = try chipMenu().items.map(\.title)
+      chk(
+        menu.items.map(\.title).contains("Signed in as ada"), spy.log == ["signOut"],
+        !titles.contains("Sign Out"), titles.count { $0 == "omnigent.example.com" } == 1)
+      let pair = OffscreenWindow(
+        PairingSettingsView(servers: ["https://team.example.com", "http://localhost:6767"]),
+        wid: 520, hgt: 620)
+      defer { pair.close() }
+      try pair.check("only reachable from this Mac", false)
+      let pop = try #require(pair.allViews.compactMap { $0 as? NSPopUpButton }.first)
+      try pair.pick("localhost:6767", at: pop.convert(pop.bounds, to: pair.host))
+      try await pair.settled().check("http://localhost:6767").check("only reachable from this Mac")
       var pairOut: [String] = []
       let info = PairingConfirmation(
         serverURL: "https://team.example.com/api", host: "team.example.com", isLoopback: false)
-      let confView = PairingConfirmationView(
+      let conf = PairingConfirmationView(
         confirmation: info, connect: { pairOut.append("c") }, cancel: { pairOut.append("x") })
-      try pairWin.show(confView)
-      let conf = try pairWin.allText()
-      try pairWin.clickEnd()
-      try pairWin.clickEnd(1)
-      #expect(
-        conf.contains("team.example.com") && conf.contains(info.serverURL) && pairOut == ["c", "x"])
+      try pair.show(conf).check("team.example.com").check(info.serverURL).clickEnd(0).clickEnd(1)
+      #expect(pairOut == ["c", "x"])
     }
 
     @Test func passwordAndCreateAccountForms() throws {
-      let spy = AuthSpy()
-      var setupSrv = Self.accSrv
-      setupSrv.needsSetup = true
+      let (spy, setupSrv) = (AuthSpy(), mod(Self.accSrv) { $0.needsSetup = true })
       let err = SignInError(category: .transport, failure: .transport, message: "Timed out.")
       let pwView = PasswordSignInView(
         server: setupSrv, banner: .error(err), isSubmitting: false, actions: spy.actions())
-      let form = OffscreenWindow(pwView, opts: spy.opts, height: 640)
+      let form = OffscreenWindow(pwView, opts: spy.opts, hgt: 640)
       defer { form.close() }
-      let above = form.aboveFields
-      try #require(above.count >= 3)
-      for idx in 0..<3 { try form.click(above[idx]) }
+      try #require(form.aboveFields.count >= 3)
+      for idx in 0..<3 { try form.click(form.aboveFields[idx]) }
       #expect(spy.log == ["form createAdmin", "open \(setupSrv.baseUrl)", "retry"])
       spy.reset()
       let before = form.authFrames.count
-      try form.clickEnd()
-      try form.clickEnd(1)
-      try form.fill(0, " ada ")
-      #expect(spy.log == ["cancel", "form register"] && form.authFrames.count == before)
-      try form.pressReturn()
-      #expect(form.fields[1].currentEditor() === form.window.firstResponder)
-      try form.fill(1, "hunter2")
-      #expect(form.authFrames.count == before + 1)
-      try form.pressReturn()
-      #expect(spy.log.last == "cred ada:hunter2" && form.fields[1].stringValue.isEmpty)
+      try form.clickEnd(0).clickEnd(1).fill(0, " ada ")
+      try chk(
+        spy.log == ["cancel", "form register"], form.authFrames.count == before,
+        form.ret().fields[1].currentEditor() === form.window.firstResponder,
+        form.fill(1, "hunter2").authFrames.count == before + 1,
+        form.ret().fields[1].stringValue.isEmpty, spy.log.last == "cred ada:hunter2")
       let mkCreate = { (kind: AccountForm, banner: AuthBanner?, invite: String?) in
-        let view = CreateAccountView(
-          server: Self.accSrv, form: kind, banner: banner, isSubmitting: false, inviteLink: invite,
-          actions: spy.actions())
-        return OffscreenWindow(view, height: 720)
+        OffscreenWindow(
+          CreateAccountView(
+            server: Self.accSrv, form: kind, banner: banner, isSubmitting: false,
+            inviteLink: invite, actions: spy.actions()), hgt: 720)
       }
       spy.reset()
       let admin = mkCreate(.createAdmin, .error(err), nil)
       defer { admin.close() }
       try admin.click(try #require(admin.aboveFields.first))
-      try admin.fillAll(["Ada", "correct-horse-1", "correct-horse-1"])
-      try admin.clickEnd()
+        .fillAll(["Ada", "correct-horse-1", "correct-horse-1"]).clickEnd()
       let req = try #require(spy.creations.first)
-      #expect(spy.log == ["retry"] && admin.fields.count == 3)
-      #expect(admin.fields[0].stringValue == "ada" && req.kind == .firstAdmin)
-      #expect(req.credentials.username == "ada" && admin.fields[1].stringValue.isEmpty)
-      #expect(admin.fields[2].stringValue.isEmpty)
+      chk(
+        spy.log == ["retry"], admin.fields.count == 3, req.kind == .firstAdmin,
+        admin.fields[0].stringValue == "ada", req.credentials.username == "ada",
+        admin.fields[1].stringValue.isEmpty, admin.fields[2].stringValue.isEmpty)
       let invite = "\(Self.oidcUrl)/register?invite=tok-1"
       for prefill in [nil, invite] {
         spy.reset()
         let reg = mkCreate(.register, nil, prefill)
         defer { reg.close() }
         if prefill == nil {
-          try reg.fill(0, "\(Self.oidcUrl)/register")
-          #expect(try reg.shows("That isn\u{2019}t an invite link."))
+          try reg.fill(0, "\(Self.oidcUrl)/register").check("That isn\u{2019}t an invite link.")
         } else {
           #expect(reg.fields[0].stringValue == invite)
         }
-        try reg.fillAll(["ada", "correct-horse-1", "correct-horse-1"], from: 1)
-        try reg.pressReturn()
+        try reg.fillAll(["ada", "correct-horse-1", "correct-horse-1"], from: 1).ret()
         #expect(spy.creations.first?.kind == (prefill == nil ? nil : .invited(token: "tok-1")))
       }
     }
 
     @Test func serverPickerUrlRecentsManagedAndLocalRouting() async throws {
       let spy = AuthSpy()
-      var joined: [String] = []
+      var (joined, started): ([String], Int) = ([], 0)
       let fail = SignInError(category: .transport, message: "Offline.")
       let valid = OffscreenWindow(
-        picker(banner: .error(fail), spy: spy, join: { joined.append($0) }), height: 820)
+        picker(banner: .error(fail), spy: spy, join: { joined.append($0) }), hgt: 820)
       defer { valid.close() }
-      try valid.click(try #require(valid.authFrames.first))
-      let before = valid.authFrames.count
-      try valid.fill(0, "agents.example.com/")
-      let hasHint = try valid.has("https://agents.example.com")
-      try valid.clickEnd()
-      try valid.pressReturn()
-      #expect(valid.authFrames.count == before + 1 && hasHint && spy.log == ["retry"])
-      #expect(joined == ["https://agents.example.com", "https://agents.example.com"])
+      let before = try valid.click(try #require(valid.authFrames.first)).authFrames.count
+      try valid.fill(0, "agents.example.com/").check("https://agents.example.com").clickEnd().ret()
+      chk(
+        valid.authFrames.count == before + 1, spy.log == ["retry"],
+        joined == ["https://agents.example.com", "https://agents.example.com"])
       spy.reset()
-      let rej = OffscreenWindow(picker(spy: spy), height: 820)
+      let rej = OffscreenWindow(picker(spy: spy), hgt: 820)
       defer { rej.close() }
       let msg = "This build requires https:// server URLs."
-      try rej.fill(0, "http://plain.example.com")
-      let initFlag = try rej.has(msg)
-      try rej.pressReturn()
-      let flagged = try rej.has(msg)
-      try rej.type("m")
-      let cleared = try !rej.has(msg)
-      #expect(!initFlag && flagged && cleared && spy.log.isEmpty)
+      try rej.fill(0, "http://plain.example.com").check(msg, false).ret().check(msg).type("m")
+      try rej.check(msg, false)
+      #expect(spy.log.isEmpty)
       spy.reset()
       spy.reachability = [
         Self.oidcUrl: .omnigent(name: "Team Agents"), "https://gone.example.com": .unreachable,
         "https://web.example.com": .reachable, Self.localUrl: .omnigent(name: nil),
       ]
-      let recents = [
-        Self.oidcUrl, "https://gone.example.com", "https://web.example.com", Self.localUrl,
-      ]
-      var started = 0
-      let dir = ServerDirectory(managed: Self.managed, recentServers: recents)
-      let list = OffscreenWindow(picker(dir, spy: spy, startLocal: { started += 1 }), height: 820)
+      let dir = ServerDirectory(
+        managed: Self.managed,
+        recentServers: [
+          Self.oidcUrl, "https://gone.example.com", "https://web.example.com", Self.localUrl,
+        ])
+      let list = OffscreenWindow(picker(dir, spy: spy, startLocal: { started += 1 }), hgt: 820)
       defer { list.close() }
       #expect(await list.wait { (try? list.has("Checking")) == false })
-      let txt = try list.allText()
-      #expect(list.serverRows.count == 6 && txt.contains("Team Agents (omnigent.example.com)"))
-      #expect(txt.contains("Can\u{2019}t reach"))
+      try list.check("Team Agents (omnigent.example.com)").check("Can\u{2019}t reach")
       for idx in [0, 4, 5] { try list.click(list.serverRows[idx]) }
       let row = list.serverRows[2]
-      let menu = try #require(try list.contextMenu(at: CGPoint(x: row.midX, y: row.midY)))
-      try list.choose("Forget Server", in: menu)
-      let exp = [
-        "connect https://omnigent.corp.example.com", "connect https://web.example.com",
-        "connect \(Self.localUrl)", "forget \(Self.oidcUrl)",
-      ]
-      #expect(started == 0 && spy.log == exp)
+      try list.choose(
+        "Forget Server",
+        in: try #require(try list.contextMenu(at: CGPoint(x: row.midX, y: row.midY))))
+      chk(
+        list.serverRows.count == 6, started == 0,
+        spy.log == [
+          "connect https://omnigent.corp.example.com", "connect https://web.example.com",
+          "connect \(Self.localUrl)", "forget \(Self.oidcUrl)",
+        ])
     }
 
     @Test func onboardingLocalAndRemoteFlows() async throws {
-      let spy = AuthSpy()
-      let start = flowWin(flow(spy: spy), spy)
-      defer { start.close() }
-      #expect(try start.has("Meet Omnigent"))
-      try await start.tap(start.wideButtons[0])
-      #expect(try start.has("Set up Omnigent locally"))
-      try await start.tapEnd()
-      let starting = try start.has("Starting Omnigent")
-      try await start.update(
-        flow(local: .init(cli: .found, server: .failed("Port busy")), spy: spy))
-      let retryShown = try start.has("Try Again")
-      try start.clickEnd()
-      #expect(starting && retryShown && spy.log == ["setup start", "setup start"])
-      spy.reset()
-      let cli = flowWin(flow(local: Self.missing, spy: spy, canInstall: false), spy)
-      defer { cli.close() }
-      try await cli.tap(cli.wideButtons[0])
-      try await cli.tapEnd()
-      #expect(spy.log.isEmpty)
-      try await cli.tapEnd()
-      try await cli.update(flow(local: Self.ready, spy: spy, canInstall: false))
-      let cliStarted = try cli.has("Starting Omnigent")
-      #expect(cliStarted && spy.log == ["setup recheck", "setup start"])
-      spy.reset()
-      spy.reachability = [Self.localUrl: .unreachable]
-      let fromList = flowWin(flow(.init(recentServers: [Self.localUrl]), spy: spy), spy)
-      defer { fromList.close() }
-      #expect(await fromList.wait { (try? fromList.has("Not running")) == true })
-      try await fromList.tap(fromList.serverRows[0])
-      let listStarted = try fromList.has("Starting Omnigent")
-      #expect(listStarted && spy.log == ["setup start"])
-      let team = "https://team.example.com"
-      for hostHere in [true, false] {
-        spy.reset()
-        let win = flowWin(flow(spy: spy), spy)
-        defer { win.close() }
-        try await win.tap(win.wideButtons[1])
-        try win.fill(0, team)
-        try win.pressReturn()
-        await win.settleTasks()
-        #expect(try win.has("Where do you work today?"))
-        if !hostHere { try await win.tap(win.wideButtons[0]) }
-        try win.clickEnd()
-        let exp = hostHere ? ["setup host \(team)", "connect \(team)"] : ["connect \(team)"]
-        #expect(spy.log == exp)
+      let (spy, team) = (AuthSpy(), "https://team.example.com")
+      try await runFlow(flow(spy: spy), spy, ["setup start", "setup start"]) { start in
+        try await start.check("Meet Omnigent").tap(start.wideButtons[0])
+          .check("Set up Omnigent locally").tapEnd().check("Starting Omnigent")
+          .update(flow(local: .init(cli: .found, server: .failed("Port busy")), spy: spy))
+          .check("Try Again").clickEnd()
       }
-      spy.reset()
+      try await runFlow(
+        flow(local: Self.missing, spy: spy, canInstall: false), spy,
+        ["setup recheck", "setup start"]
+      ) { cli in
+        try await cli.tap(cli.wideButtons[0]).tapEnd()
+        #expect(spy.log.isEmpty)
+        try await cli.tapEnd().update(flow(local: Self.ready, spy: spy, canInstall: false))
+          .check("Starting Omnigent")
+      }
+      spy.reachability = [Self.localUrl: .unreachable]
+      try await runFlow(flow(.init(recentServers: [Self.localUrl]), spy: spy), spy, ["setup start"])
+      { fromList in
+        #expect(await fromList.wait { (try? fromList.has("Not running")) == true })
+        try await fromList.tap(fromList.serverRows[0]).check("Starting Omnigent")
+      }
+      for hostHere in [true, false] {
+        let exp = hostHere ? ["setup host \(team)", "connect \(team)"] : ["connect \(team)"]
+        try await runFlow(flow(spy: spy), spy, exp) { win in
+          try await win.tap(win.wideButtons[1]).fill(0, team).ret().settled()
+            .check("Where do you work today?")
+          if !hostHere { try await win.tap(win.wideButtons[0]) }
+          try win.clickEnd()
+        }
+      }
       let runner = { (local: LocalSetupState) in
         OnboardingFlowView(
           step: .runnerInstall(serverUrl: team), directory: .init(), localSetup: local,
           actions: spy.actions(local: spy.setup()))
       }
-      var state = Self.missing
-      state.install = .installing
-      let instWin = flowWin(runner(state), spy)
-      defer { instWin.close() }
-      try await instWin.tapEnd()
-      let back = try instWin.has("How do you want to join?")
-      #expect(back && spy.log.isEmpty)
-      state.install = .failed("download failed")
-      let failWin = flowWin(runner(state), spy)
-      defer { failWin.close() }
-      try failWin.clickEnd()
-      try failWin.clickEnd(1)
-      try await failWin.update(runner(Self.ready))
-      let expRun = ["setup install", "connect \(team)", "setup host \(team)", "connect \(team)"]
-      #expect(spy.log == expRun)
-      spy.reset()
-      let orgWin = flowWin(flow(.init(managed: Self.managed), local: nil, spy: spy), spy)
-      defer { orgWin.close() }
-      let frames = orgWin.controlFrames
-      let topY = try #require(frames.first?.midY)
-      let chooser = try #require(frames.last { abs($0.midY - topY) < 8 })
-      let point = CGPoint(x: chooser.midX, y: chooser.midY)
-      for name in ["Acme Agents", "staging.omnigent.corp.example.com"] {
-        try orgWin.choose(name, in: try orgWin.openMenu(point))
-        await orgWin.settleTasks()
+      try await runFlow(runner(mod(Self.missing) { $0.install = .installing }), spy, []) {
+        try await $0.tapEnd().check("How do you want to join?")
       }
-      let expOrg = [
-        "connect https://omnigent.corp.example.com",
-        "connect https://staging.omnigent.corp.example.com",
-      ]
-      #expect(spy.log == expOrg)
+      try await runFlow(
+        runner(mod(Self.missing) { $0.install = .failed("download failed") }), spy,
+        ["setup install", "connect \(team)", "setup host \(team)", "connect \(team)"]
+      ) { try await $0.clickEnd(0).clickEnd(1).update(runner(Self.ready)) }
+      try await runFlow(
+        flow(.init(managed: Self.managed), local: nil, spy: spy), spy,
+        [
+          "connect https://omnigent.corp.example.com",
+          "connect https://staging.omnigent.corp.example.com",
+        ]
+      ) { org in
+        let topY = try #require(org.controlFrames.first?.midY)
+        let chooser = try #require(org.controlFrames.last { abs($0.midY - topY) < 8 })
+        for name in ["Acme Agents", "staging.omnigent.corp.example.com"] {
+          try org.pick(name, at: chooser)
+          await org.settleTasks()
+        }
+      }
     }
   }
 #elseif os(iOS)
   import UIKit
 
-  @MainActor
+  extension InProcessWindow {
+    @discardableResult func act(_ label: String) async throws -> Self {
+      try await activate(label)
+      return self
+    }
+    @discardableResult func check(_ sub: String) -> Self {
+      run(self) { #expect($0.labels.contains { $0.contains(sub) }) }
+    }
+  }
+
   @Suite(.serialized)
   struct PhoneRelayScannerTests {
     @Test func relayCameraPairedActionsAndScannerConfirmation() async throws {
-      let srv = "https://server.example"
-      var steps: [String] = []
-      let relay = ScannedPhoneRelay(host: "mac.local", origin: srv, serverURL: srv) {
-        steps.append("ok")
-      }
-      try relay.connect()
-      #expect(steps == ["ok"])
+      let (srv, one, two) = (
+        "https://server.example", "https://one.example.com", "https://two.example.com"
+      )
+      var (steps, calls, scan): ([String], [String], [String]) = ([], [], [])
+      try ScannedPhoneRelay(host: "mac.local", origin: srv, serverURL: srv) { steps.append("ok") }
+        .connect()
       #expect(throws: PairingCodeError.missingServer) {
         try ScannedPhoneRelay(host: "mac.local", origin: srv, serverURL: srv) {
           throw PairingCodeError.missingServer
         }.connect()
       }
       var dir = PairingCameraDirections(forward: ["outer"], backward: ["rear", "ultra"])
-      #expect(dir.canSwitch && dir.camera == .init(id: "rear", forward: false))
-      dir.prefersForward = true
-      #expect(dir.camera == .init(id: "outer", forward: true))
-      dir.forward = []
-      #expect(!dir.canSwitch && dir.camera == .init(id: "rear", forward: false))
-      dir.forward = ["outer"]
-      #expect(dir.camera == .init(id: "outer", forward: true))
-      let one = "https://one.example.com"
-      let two = "https://two.example.com"
-      var calls: [String] = []
-      var listOpts = AuthViewOptions()
-      listOpts.phonePairingActions = PhonePairingActions(
-        servers: [.init(origin: one, needsScan: false), .init(origin: two, needsScan: true)],
-        readCameraCode: { _ in nil }, disconnect: { calls.append("d " + $0) },
-        forget: { calls.append("f " + $0) })
+      let rear = PairingCameraChoice(id: "rear", forward: false)
+      let outer = PairingCameraChoice(id: "outer", forward: true)
+      chk(
+        steps == ["ok"], dir.canSwitch, dir.camera == rear,
+        mod(dir) { $0.prefersForward = true }.camera == outer)
+      (dir.prefersForward, dir.forward) = (true, [])
+      chk(!dir.canSwitch, dir.camera == rear, mod(dir) { $0.forward = ["outer"] }.camera == outer)
+      let listOpts = mod(AuthViewOptions()) {
+        $0.phonePairingActions = PhonePairingActions(
+          servers: [.init(origin: one, needsScan: false), .init(origin: two, needsScan: true)],
+          readCameraCode: { _ in nil }, disconnect: { calls.append("d " + $0) },
+          forget: { calls.append("f " + $0) })
+      }
       let list = try InProcessWindow(view: PairedMacsSection().makeView(options: listOpts))
       defer { list.close() }
       await list.settle()
-      try await list.activate("Disconnect " + one)
-      try await list.activate("Forget pairing for " + two)
-      #expect(!list.labels.contains("Disconnect " + two) && calls == ["d " + one, "f " + two])
-      var scan: [String] = []
-      var scanner = PairingScannerSheet(
-        validator: .init { .success($0) }, connect: { scan.append($0) })
-      scanner.camera = { receive in
-        let stack = UIStackView()
-        (stack.axis, stack.distribution) = (.vertical, .fillEqually)
-        for (title, code) in [("Bad", "bad"), ("Good", "good")] {
-          let act = UIAction(title: title) { _ in receive(code) }
-          let btn = UIButton(type: .system, primaryAction: act)
-          btn.accessibilityLabel = title
-          stack.addArrangedSubview(btn)
-        }
-        return stack
-      }
-      var scanOpts = AuthViewOptions()
-      scanOpts.phonePairingActions = PhonePairingActions(
-        servers: [],
-        readCameraCode: { raw in
-          if raw == "bad" { throw ServerURLRejection.unsupportedForMacSharing }
-          guard raw == "good" else { return nil }
-          return ScannedPhoneRelay(host: "example.local", origin: srv, serverURL: srv) {
-            scan.append("ok")
+      try await list.act("Disconnect " + one).act("Forget pairing for " + two)
+      chk(!list.labels.contains("Disconnect " + two), calls == ["d " + one, "f " + two])
+      let scanner = mod(
+        PairingScannerSheet(validator: .init { .success($0) }, connect: { scan.append($0) })
+      ) {
+        $0.camera = { receive in
+          let stack = UIStackView()
+          (stack.axis, stack.distribution) = (.vertical, .fillEqually)
+          for (title, code) in [("Bad", "bad"), ("Good", "good")] {
+            let btn = UIButton(
+              type: .system, primaryAction: UIAction(title: title) { _ in receive(code) })
+            btn.accessibilityLabel = title
+            stack.addArrangedSubview(btn)
           }
-        }, disconnect: { _ in }, forget: { _ in })
+          return stack
+        }
+      }
+      let scanOpts = mod(AuthViewOptions()) {
+        $0.phonePairingActions = PhonePairingActions(
+          servers: [],
+          readCameraCode: { raw in
+            if raw == "bad" { throw ServerURLRejection.unsupportedForMacSharing }
+            guard raw == "good" else { return nil }
+            return ScannedPhoneRelay(host: "example.local", origin: srv, serverURL: srv) {
+              scan.append("ok")
+            }
+          }, disconnect: { _ in }, forget: { _ in })
+      }
       let win = try InProcessWindow(view: scanner.makeView(options: scanOpts))
       defer { win.close() }
       await win.settle()
-      try await win.activate("Bad")
-      #expect(win.labels.contains { $0.contains("fully qualified DNS name") } && scan.isEmpty)
-      try await win.activate("Good")
-      #expect(win.labels.contains { $0.contains("example.local") })
-      try await win.activate("pairing.cancel")
+      try await win.act("Bad").check("fully qualified DNS name")
       #expect(scan.isEmpty)
-      try await win.activate("Good")
-      try await win.activate("pairing.connect")
+      try await win.act("Good").check("example.local").act("pairing.cancel")
+      #expect(scan.isEmpty)
+      try await win.act("Good").act("pairing.connect")
       #expect(scan == ["ok"])
     }
   }

@@ -30,9 +30,7 @@ pub(super) const UNIDENTIFIED: &str = "unidentified";
 const LIVE_RESPONSE_PREFIX: &str = "live:response:";
 
 pub_structs! {
-    /// What one event asks of the host besides re-rendering.
-    #[derive(Debug, Clone, PartialEq, Eq, Default)]
-    pub struct Effects {
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct Effects => "What one event asks of the host besides re-rendering." {
         pub changed: bool => "The conversation changed.",
         pub reconcile: bool => "Authoritative state should be re-read (re-hydrate).",
         pub consumed_item_id: Option<String> => "`session.input.consumed`: the persisted item id (matches a POST `item_id`).",
@@ -42,17 +40,13 @@ pub_structs! {
         pub browser_action: Option<BrowserActionRequest> => "`browser.action_request`: an agent browser action a capable host may claim and run.",
         pub journal_entry: Option<Value> => "`session.journal.appended`: the new entry, for the Tasks tab.",
     }
-    /// One agent browser action the server asked a desktop client to perform.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct BrowserActionRequest {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct BrowserActionRequest => "One agent browser action the server asked a desktop client to perform." {
         pub session_id: String => "The session whose stream delivered it; the claim and result go to this session.",
         pub action_id: String => "The server's correlation id, for example `baction_…`.",
         pub action: String => "The `browser_` tool name without the prefix, for example `navigate`.",
         pub args: serde_json::Map<String, Value> => "The tool arguments, as sent.",
     }
-    /// The result of applying one event.
-    #[derive(Debug, Clone, PartialEq, Eq, Default)]
-    pub struct Outcome {
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct Outcome => "The result of applying one event." {
         pub effects: Effects => "Host effects.",
         pub changes: ChangeSet => "UI changes.",
     }

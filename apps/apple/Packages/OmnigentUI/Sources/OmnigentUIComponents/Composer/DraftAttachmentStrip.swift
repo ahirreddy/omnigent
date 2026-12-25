@@ -42,9 +42,7 @@ struct DraftAttachmentStyle: Equatable {
   }
 
   var titleFont: NativeFont { .systemFont(ofSize: textSize, weight: bold ? .semibold : .regular) }
-  var detailFont: NativeFont {
-    .systemFont(ofSize: detailSize, weight: bold ? .semibold : .regular)
-  }
+  var detailFont: NativeFont { .systemFont(ofSize: detailSize, weight: bold ? .semibold : .regular) }
   var titleHeight: CGFloat { ceil(titleFont.lineHeight) }
   var detailHeight: CGFloat { ceil(detailFont.lineHeight) }
   var iconSize: CGFloat { max(Theme.Control.icon, textSize) }
@@ -54,9 +52,7 @@ struct DraftAttachmentStyle: Equatable {
 
   func width(of file: DraftAttachment, retry: Bool, remove: Bool) -> CGFloat {
     let status: String
-    if case .uploading = file.state {
-      status = "Uploading 100%"
-    } else {
+    if case .uploading = file.state { status = "Uploading 100%" } else {
       status = file.statusText(locale: locale)
     }
     let titleWidth = file.title.size(withAttributes: [.font: titleFont]).width
@@ -81,8 +77,7 @@ final class DraftAttachmentChip: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    name.lineBreakMode = .byTruncatingMiddle
-    status.lineBreakMode = .byTruncatingTail
+    (name.lineBreakMode, status.lineBreakMode) = (.byTruncatingMiddle, .byTruncatingTail)
     configureSemanticGroup()
     retry.onPress = { [weak self] in self?.invoke?(true) }
     remove.onPress = { [weak self] in self?.invoke?(false) }
@@ -102,30 +97,24 @@ final class DraftAttachmentChip: NativeLayoutView {
     let geometryChanged =
       style != nextStyle || retry.isHidden == canRetry || remove.isHidden == canRemove
       || file?.state.failureMessage != next.state.failureMessage
-    file = next
-    style = nextStyle
+    (file, style) = (next, nextStyle)
     let failure = next.state.failureMessage != nil
-    let ink = nextStyle.foreground
-    let secondary = nextStyle.secondary
-    let warning = nextStyle.failure
-    name.font = nextStyle.titleFont
-    status.font = nextStyle.detailFont
-    name.textColor = ink
-    status.textColor = failure ? warning : secondary
-    retry.isHidden = !canRetry
-    remove.isHidden = !canRemove
-    retry.isEnabled = nextStyle.enabled
-    remove.isEnabled = nextStyle.enabled
+    let (ink, secondary, warning) = (nextStyle.foreground, nextStyle.secondary, nextStyle.failure)
+    (name.font, status.font, name.textColor, status.textColor) = (
+      nextStyle.titleFont, nextStyle.detailFont, ink, failure ? warning : secondary
+    )
+    (retry.isHidden, remove.isHidden, retry.isEnabled, remove.isEnabled) = (
+      !canRetry, !canRemove, nextStyle.enabled, nextStyle.enabled
+    )
     updateLabels(
       next, detail: next.statusText(locale: nextStyle.locale), style: nextStyle,
       identityChanged: identityChanged)
-    let border =
-      failure && !nextStyle.highContrast
-      ? warning.withAlphaComponent(0.4) : nextStyle.border
     retry.setSymbolTint(ink)
     remove.setSymbolTint(secondary)
     setSurface(
-      background: nextStyle.surface, border: border,
+      background: nextStyle.surface,
+      border: failure && !nextStyle.highContrast
+        ? warning.withAlphaComponent(0.4) : nextStyle.border,
       borderWidth: nextStyle.highContrast ? 1.5 : 0.5, cornerRadius: Theme.Radius.medium,
       continuous: false)
     if geometryChanged { requestLayout() }
@@ -140,8 +129,7 @@ final class DraftAttachmentChip: NativeLayoutView {
     let alignment: NSTextAlignment = nextStyle.rtl ? .right : .left
     name.align(alignment)
     status.align(alignment)
-    name.value = next.title
-    status.value = detail
+    (name.value, status.value) = (next.title, detail)
     status.configureAccessibility(
       label: next.state.failureMessage == nil ? detail : "Failed, \(detail)")
     setToolTip("\(next.title)\n\(detail)")
@@ -191,9 +179,7 @@ final class DraftAttachmentIcon: NativeLayoutView {
     configureAccessibility(isElement: false)
     composerLayer?.addSublayer(ring)
     image.hideControlCellAccessibility()
-    ring.fillColor = nil
-    ring.lineWidth = 2
-    ring.lineCap = .round
+    (ring.fillColor, ring.lineWidth, ring.lineCap) = (nil, 2, .round)
     addSubview(image)
   }
 
@@ -205,16 +191,14 @@ final class DraftAttachmentIcon: NativeLayoutView {
     case .ready, .uploaded: symbol = file.kind == .image ? "photo" : "doc"
     case .failed, .uncertain: symbol = "exclamationmark.triangle.fill"
     case .uploading(let progress):
-      fraction = progress
-      spins = progress == nil && !reduceMotion
+      (fraction, spins) = (progress, progress == nil && !reduceMotion)
       symbol = progress == nil && reduceMotion ? "arrow.up.circle" : nil
     }
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    ring.isHidden = fraction == nil
-    ring.strokeColor = tint.cgColor
-    ring.strokeEnd = CGFloat(min(1, max(0, fraction ?? 0)))
-    CATransaction.commit()
+    withoutLayerAnimations {
+      ring.isHidden = fraction == nil
+      ring.strokeColor = tint.cgColor
+      ring.strokeEnd = CGFloat(min(1, max(0, fraction ?? 0)))
+    }
     image.show(symbol: symbol, tintColor: tint)
     if spins, spinner == nil {
       let progress = NativeSpinner(size: .small)
@@ -276,15 +260,14 @@ extension DraftAttachment {
 
   func statusText(locale: Locale) -> String {
     switch state {
-    case .failed(let message), .uncertain(let message): return message
+    case .failed(let message), .uncertain(let message): message
     case .uploading(let progress):
-      guard let progress else { return "Uploading" }
-      return
-        "Uploading \(progress.formatted(.percent.precision(.fractionLength(0)).locale(locale)))"
-    case .uploaded: return "Uploaded"
+      progress.map {
+        "Uploading \($0.formatted(.percent.precision(.fractionLength(0)).locale(locale)))"
+      } ?? "Uploading"
+    case .uploaded: "Uploaded"
     case .ready:
-      return byteCount.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
-        ?? "Ready"
+      byteCount.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "Ready"
     }
   }
 
@@ -370,11 +353,10 @@ final class DraftAttachmentStripView: NativeLayoutView {
       let inset = Theme.Spacing.tiny
       let viewport = viewportWidth > 0 ? viewportWidth : rect.width
       let chipHeight = max(1, min(items.style.height, rect.height - 2 * inset))
-      let rtl = items.style.rtl
       var cursor = inset
       for (index, id) in items.ids.enumerated() {
         let width = items.width(at: index, viewport: viewport)
-        let originX = rtl ? rect.width - cursor - width : cursor
+        let originX = items.style.rtl ? rect.width - cursor - width : cursor
         chips[id]?.place(x: originX, y: inset, width: width, height: chipHeight)
         cursor += width + Theme.Spacing.small
       }
@@ -392,8 +374,7 @@ final class DraftAttachmentItems: NSObject {
   private var widths: [String: CGFloat] = [:]
 
   init(_ strip: DraftAttachmentStrip, environment: NativeViewContext) {
-    self.strip = strip
-    style = DraftAttachmentStyle(environment)
+    (self.strip, style) = (strip, DraftAttachmentStyle(environment))
   }
 
   func update(_ next: DraftAttachmentStrip, environment: NativeViewContext) -> Bool {
@@ -404,8 +385,7 @@ final class DraftAttachmentItems: NSObject {
       || (strip.remove == nil) != (next.remove == nil)
     if metricsChanged { widths.removeAll(keepingCapacity: true) }
     let filesChanged = ids.isEmpty || strip.attachments != next.attachments
-    strip = next
-    style = nextStyle
+    (strip, style) = (next, nextStyle)
     guard filesChanged else { return metricsChanged }
     var ids: [String] = []
     var layoutChanged = metricsChanged
@@ -421,11 +401,7 @@ final class DraftAttachmentItems: NSObject {
       files[file.id] = file
     }
     if self.ids != ids {
-      let removed = Set(self.ids).subtracting(ids)
-      for id in removed {
-        files[id] = nil
-        widths[id] = nil
-      }
+      for id in Set(self.ids).subtracting(ids) { (files[id], widths[id]) = (nil, nil) }
       self.ids = ids
       layoutChanged = true
     }
@@ -448,14 +424,14 @@ final class DraftAttachmentItems: NSObject {
 
   func width(at index: Int, viewport: CGFloat) -> CGFloat {
     guard ids.indices.contains(index), let file = files[ids[index]] else { return 1 }
-    let width: CGFloat
-    if let measured = widths[file.id] {
-      width = measured
-    } else {
-      width = style.width(
-        of: file, retry: strip.retry != nil && file.canRetry, remove: strip.remove != nil)
-      widths[file.id] = width
-    }
+    let width =
+      widths[file.id]
+      ?? {
+        let measured = style.width(
+          of: file, retry: strip.retry != nil && file.canRetry, remove: strip.remove != nil)
+        widths[file.id] = measured
+        return measured
+      }()
     return max(1, min(width, viewport - 2 * Theme.Spacing.tiny))
   }
 }

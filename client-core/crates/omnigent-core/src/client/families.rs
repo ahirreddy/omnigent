@@ -124,7 +124,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Moves `session_id` into the nest of `destination_id`, or out of its nest with `None` (`PATCH /v1/sessions/{id}` with `nest_source_id`, servers that report `session_nest_moves`).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::ReadOnly`] for a session the caller doesn't own; [`SessionError::DeliveryUncertain`] for an unreadable acknowledgement; the write errors, such as the server's refusal of a session it can't move.
     pub async fn move_to_nest(

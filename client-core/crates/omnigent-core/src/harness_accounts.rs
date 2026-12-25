@@ -9,17 +9,12 @@ use crate::harness_setup::{HarnessAvailability, SetupFeatures, SetupHost, availa
 use crate::macros::{pub_enums, pub_structs};
 
 pub_structs! {
-    /// A provider a harness account uses (`harness_accounts[*].providers[]`).
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "HarnessAccountProvider"))]
-    pub struct AccountProvider {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "HarnessAccountProvider"))] pub struct AccountProvider => "A provider a harness account uses (`harness_accounts[*].providers[]`)." {
         pub id: String => "Provider id.",
         pub label: String => "Display label.",
         pub auth_type: String => "`api_key`, `oauth`, ...",
     }
-    /// The non-secret account a harness is signed in with on a host (`harness_accounts[key]`).
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct HarnessAccount {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct HarnessAccount => "The non-secret account a harness is signed in with on a host (`harness_accounts[key]`)." {
         pub kind: String => "`none`, `chatgpt`, `api_key`, `subscription`, `providers` or `unknown`.",
         pub email: Option<String> => "Account email.",
         pub org: Option<String> => "Organization.",
@@ -129,10 +124,7 @@ pub fn account_key(harness: &str) -> String {
 }
 
 pub_enums! {
-    /// What fixing a harness does.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "HarnessFixMode"))]
-    pub enum FixMode {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "HarnessFixMode"))] pub enum FixMode => "What fixing a harness does." {
         Install => "Install it.",
         Update => "Install the latest version.",
         Reconfigure => "Sign in or add a credential.",
@@ -207,10 +199,7 @@ pub fn shell_argument(value: &str) -> String {
 }
 
 pub_enums! {
-    /// What the credential row of a harness's details offers.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "HarnessCredentialAction"))]
-    pub enum CredentialAction {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "HarnessCredentialAction"))] pub enum CredentialAction => "What the credential row of a harness's details offers." {
         SwitchAccount => "Sign out and sign in with another account.",
         SignInAgain => "The sign-in expired: sign in again.",
         Reconfigure => "Add a credential or sign in.",
@@ -218,25 +207,18 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// The credential row of a harness's details.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct CredentialSummary {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct CredentialSummary => "The credential row of a harness's details." {
         pub label: String => "`Personal subscription`, `API key`, `Not signed in`, ...",
         pub description: String => "One line about it.",
         pub warning: bool => "A credential problem.",
         pub action: Option<CredentialAction> => "What the row offers.",
     }
-    /// The banner over a harness's details when it is not set up or out of date.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "HarnessDetailWarning"))]
-    pub struct HarnessWarning {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "HarnessDetailWarning"))] pub struct HarnessWarning => "The banner over a harness's details when it is not set up or out of date." {
         pub message: String => "What is wrong.",
         pub action_label: String => "The button: Install, Update, Reconfigure or Set Up.",
         pub mode: FixMode => "What the button does.",
     }
-    /// One harness's details on one host.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct HarnessDetail {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HarnessDetail => "One harness's details on one host." {
         pub ready: bool => "Ready.",
         pub status: Option<String> => "The status line: `Configured · you@example.com`, `Needs sign-in`, ...",
         pub can_fix: bool => "The fix offered from the details: the app can install and write credentials, and the host is not a managed sandbox.",
@@ -449,16 +431,11 @@ pub fn missing_credential_copy(harness: &str, name: &str, host_name: &str) -> St
 }
 
 pub_structs! {
-    /// An install's outcome: the host's refreshed readiness and the version installed.
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct InstallOutcome {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct InstallOutcome => "An install's outcome: the host's refreshed readiness and the version installed." {
         pub snapshot: HostSnapshot => "Readiness, accounts and gateway inference as the host reported them.",
         pub version: Option<String> => "The installed version, when reported.",
     }
-    /// A started device-code sign-in (`POST …/harnesses/{key}/login`).
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "HarnessLoginStart"))]
-    pub struct LoginStart {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "HarnessLoginStart"))] pub struct LoginStart => "A started device-code sign-in (`POST …/harnesses/{key}/login`)." {
         pub login_id: String => "The sign-in id, for polling and cancelling.",
         pub verification_url: String => "Where the user signs in; always `https`.",
         pub user_code: String => "The one-time code to enter there.",
@@ -467,10 +444,7 @@ pub_structs! {
 }
 
 pub_enums! {
-    /// What starting a device sign-in did.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "HarnessLoginStartOutcome"))]
-    pub enum LoginStartOutcome {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "HarnessLoginStartOutcome"))] pub enum LoginStartOutcome => "What starting a device sign-in did." {
         Started(#[cfg_attr(feature = "uniffi", uniffi(name = "login"))] LoginStart) => "A new sign-in.",
         Busy { login_id: String => "Its id." } => "Another sign-in is in progress on the host (`409 login_busy`); wait for it.",
     }
@@ -523,10 +497,7 @@ fn is_secure_link(value: &str) -> bool {
 }
 
 pub_enums! {
-    /// A device sign-in's state.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "HarnessLoginState"))]
-    pub enum LoginState {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "HarnessLoginState"))] pub enum LoginState => "A device sign-in's state." {
         Pending => "Waiting for the user.",
         Succeeded => "Signed in.",
         Failed => "Failed.",
@@ -536,9 +507,7 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// A device sign-in's status (`GET …/login/{id}`).
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct LoginStatus {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct LoginStatus => "A device sign-in's status (`GET …/login/{id}`)." {
         pub state: LoginState => "The state.",
         pub error: Option<String> => "Why it failed.",
         pub snapshot: HostSnapshot => "The host's readiness after it finished, when reported.",
@@ -567,9 +536,7 @@ impl LoginStatus {
 }
 
 pub_structs! {
-    /// A host's harness readiness and accounts as a fix reported them (login, logout, refresh).
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct HostSnapshot {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct HostSnapshot => "A host's harness readiness and accounts as a fix reported them (login, logout, refresh)." {
         pub harnesses: Option<BTreeMap<String, HarnessAvailability>> => "Readiness.",
         pub accounts: Option<BTreeMap<String, HarnessAccount>> => "Accounts.",
         pub gateway_inference: Option<BTreeMap<String, bool>> => "Gateway inference.",
@@ -612,16 +579,12 @@ impl HostSnapshot {
 }
 
 pub_enums! {
-    /// A harness's startup command, or why the host does not report it.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum StartupRead {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum StartupRead => "A harness's startup command, or why the host does not report it." {
         Loaded(HarnessStartup) => "The command.",
         NotReported => "The host does not report it (`404`).",
         HostOutdated => "The host is too old to report it (`501`).",
     }
-    /// Where a harness's startup command comes from.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub enum CommandSource {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum CommandSource => "Where a harness's startup command comes from." {
         Environment => "`OMNIGENT_<HARNESS>_PATH`.",
         Config => "`harness.<id>` in `~/.omnigent/config.yaml`.",
         Default => "The default command.",
@@ -629,9 +592,7 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// A harness's startup command on a host (`GET …/harnesses/{harness}/startup`).
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct HarnessStartup {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HarnessStartup => "A harness's startup command on a host (`GET …/harnesses/{harness}/startup`)." {
         pub command: String => "The command, resolved to its path when found.",
         pub found: bool => "The executable was found.",
         pub source: String => "Where the command comes from, said for the host.",

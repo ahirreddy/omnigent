@@ -9,39 +9,24 @@ use super::json::{
 use super::requests::{malformed, validate_identifier};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::{pub_enums, pub_structs};
 
 const PAGE_LIMIT: u32 = 100;
 const MAX_PAGES: usize = 20;
 
-/// What `GET /v1/info` says the right panel can offer.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent server capability flags, mirrored one to one from /v1/info"
-)]
-pub struct PanelFeatures {
-    /// `features.workspace_content_search`: the session workspace can be searched by content.
-    pub content_search: bool,
-    /// `session_pull_requests`: the server stores each session's linked pull requests.
-    pub pull_requests: bool,
-    /// The tab sidebar, pull request page, and server workspace route are enabled.
-    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
-    pub host_pull_requests: bool,
-    /// `comment_anchor_metadata`: session comments can carry a pull request's diff coordinates, so the Changes tab can leave local review comments for the agent.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub comment_anchors: bool,
-    /// `features.workflows` and `session_journal`: the server keeps session journals, whose plans the Tasks tab shows.
-    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
-    pub session_journal: bool,
-    /// `features.agent_browser_devtools`: session agents may drive the owner's browser, so the Mac app may open its access-gated debugging endpoint for them.
-    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
-    pub agent_browser_devtools: bool,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[allow(clippy::struct_excessive_bools, reason = "independent server capability flags, mirrored one to one from /v1/info")] pub struct PanelFeatures => "What `GET /v1/info` says the right panel can offer." {
+        pub content_search: bool => "`features.workspace_content_search`: the session workspace can be searched by content.",
+        pub pull_requests: bool => "`session_pull_requests`: the server stores each session's linked pull requests.",
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub host_pull_requests: bool => "The tab sidebar, pull request page, and server workspace route are enabled.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub comment_anchors: bool => "`comment_anchor_metadata`: session comments can carry a pull request's diff coordinates, so the Changes tab can leave local review comments for the agent.",
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub session_journal: bool => "`features.workflows` and `session_journal`: the server keeps session journals, whose plans the Tasks tab shows.",
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub agent_browser_devtools: bool => "`features.agent_browser_devtools`: session agents may drive the owner's browser, so the Mac app may open its access-gated debugging endpoint for them.",
+    }
 }
 
 impl PanelFeatures {
     /// Decodes the panel fields of a `/v1/info` body.
-    ///
     /// # Errors
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
@@ -64,20 +49,14 @@ impl PanelFeatures {
     }
 }
 
-/// Where a linked pull request stands, from the state its host last fetched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum PullRequestStatus {
-    /// Open and ready for review.
-    Open,
-    /// Open as a draft.
-    Draft,
-    /// Merged.
-    Merged,
-    /// Closed without merging.
-    Closed,
-    /// The host has not fetched the state yet, or reported one this client does not know.
-    Unknown,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PullRequestStatus => "Where a linked pull request stands, from the state its host last fetched." {
+        Open => "Open and ready for review.",
+        Draft => "Open as a draft.",
+        Merged => "Merged.",
+        Closed => "Closed without merging.",
+        Unknown => "The host has not fetched the state yet, or reported one this client does not know.",
+    }
 }
 
 impl PullRequestStatus {
@@ -94,45 +73,26 @@ impl PullRequestStatus {
     }
 }
 
-/// A pull request linked to a session, as the server stores it.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct SessionPullRequest {
-    /// The PR page; unique within the session.
-    pub url: String,
-    /// The forge host, for example `github.com`.
-    pub host: String,
-    /// The base repository, `owner/name`.
-    pub repository: String,
-    /// The PR number.
-    pub number: u64,
-    /// The title the host last looked up.
-    pub title: Option<String>,
-    /// How the PR joined the session: `created`, `worked_on`, `attached` or `inferred`.
-    pub relationship: String,
-    /// The git provider's display name ("GitHub"), when the server knows the provider.
-    pub provider_name: Option<String>,
-    /// What precedes the number: `#`, or `!` for a GitLab merge request.
-    #[cfg_attr(feature = "uniffi", uniffi(default = "#"))]
-    pub number_prefix: String,
-    /// Whether this provider uses a bare hash as a pull request reference in prose.
-    #[cfg_attr(feature = "uniffi", uniffi(default = true))]
-    pub hash_references: bool,
-    /// Where it stands.
-    pub status: PullRequestStatus,
-    /// Epoch seconds of the fetch that read the state.
-    pub state_checked_at: Option<f64>,
-    /// The git provider's id; a server that predates providers serves GitHub.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub provider: String,
-    /// What the provider calls a PR ("merge request"), when the server says.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub request_name: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionPullRequest => "A pull request linked to a session, as the server stores it." {
+        pub url: String => "The PR page; unique within the session.",
+        pub host: String => "The forge host, for example `github.com`.",
+        pub repository: String => "The base repository, `owner/name`.",
+        pub number: u64 => "The PR number.",
+        pub title: Option<String> => "The title the host last looked up.",
+        pub relationship: String => "How the PR joined the session: `created`, `worked_on`, `attached` or `inferred`.",
+        pub provider_name: Option<String> => "The git provider's display name (\"GitHub\"), when the server knows the provider.",
+        #[cfg_attr(feature = "uniffi", uniffi(default = "#"))] pub number_prefix: String => "What precedes the number: `#`, or `!` for a GitLab merge request.",
+        #[cfg_attr(feature = "uniffi", uniffi(default = true))] pub hash_references: bool => "Whether this provider uses a bare hash as a pull request reference in prose.",
+        pub status: PullRequestStatus => "Where it stands.",
+        pub state_checked_at: Option<f64> => "Epoch seconds of the fetch that read the state.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub provider: String => "The git provider's id; a server that predates providers serves GitHub.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub request_name: Option<String> => "What the provider calls a PR (\"merge request\"), when the server says.",
+    }
 }
 
 impl SessionPullRequest {
     /// Decodes one row of the list.
-    ///
     /// # Errors
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
@@ -177,19 +137,15 @@ impl SessionPullRequest {
     }
 }
 
-/// A session's linked pull requests, in the server's display order.
-#[derive(Debug, Clone, Default, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct SessionPullRequests {
-    /// The pull requests.
-    pub pull_requests: Vec<SessionPullRequest>,
-    /// Whether the server has imported the session's PRs from its host.
-    pub synced: bool,
+pub_structs! {
+    #[derive(Debug, Clone, Default, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionPullRequests => "A session's linked pull requests, in the server's display order." {
+        pub pull_requests: Vec<SessionPullRequest> => "The pull requests.",
+        pub synced: bool => "Whether the server has imported the session's PRs from its host.",
+    }
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// What the server's right panel can offer (`GET /v1/info`).
-    ///
     /// # Errors
     /// The read errors and [`SessionError::MalformedResponse`].
     pub async fn panel_features(&self) -> Result<PanelFeatures, SessionError> {
@@ -210,7 +166,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Every pull request linked to `session_id`, from the server (never the host).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::InvalidPagination`] for a cursor that does not advance; [`SessionError::MalformedResponse`].
     pub async fn session_pull_requests(
@@ -254,7 +209,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Unlinks `url` from `session_id` on the server, which answers while the host is offline and passes the unlink on to the host when it is reachable.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, and the write errors.
     pub async fn unlink_session_pull_request(

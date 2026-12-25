@@ -1,17 +1,14 @@
 //! Workspace comparison requests, immutable blob reads and content stream integrity.
 
-use base64::Engine as _;
-use serde_json::{Value, json};
-
 use super::test_support::{Reply, RouteTransport, body_json, connected, json_str, run};
 use super::workspace_connect::decode_text;
 use super::{ClientCore, SessionError as E};
-
+use base64::Engine as _;
+use serde_json::{Value, json};
 const SESSION: &str = "conv_a";
 const PREFIX: &str =
     "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/";
 const REF: &str = "COMPARISON_KIND_REVISIONS";
-
 fn rpc(c: &ClientCore<RouteTransport>, method: &str, body: &str) {
     c.transport()
         .queue_ok("POST", &format!("{PREFIX}{method}"), [body]);

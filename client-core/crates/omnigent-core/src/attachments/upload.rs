@@ -14,9 +14,7 @@ pub const MAX_UPLOAD_RESPONSE_BYTES: usize = 64 * 1024;
 pub const MAX_BOUNDARY_LEN: usize = 70;
 
 pub_structs! {
-    /// A file the server has stored, bound to the server, account and session it was uploaded to.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct UploadedAttachment {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct UploadedAttachment => "A file the server has stored, bound to the server, account and session it was uploaded to." {
         pub server_url: Url => "Server base URL (including any mount path) the file was uploaded to.",
         pub user_id: Option<String> => "Confirmed account the upload was made as; `None` on a local single-user server.",
         pub session_id: String => "Session the file belongs to.",
@@ -27,9 +25,7 @@ pub_structs! {
 }
 
 pub_enums! {
-    /// Why the outcome of an upload is unknown.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum UploadUncertainty {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum UploadUncertainty => "Why the outcome of an upload is unknown." {
         #[error("{0}")] Transport(TransportError) => "The host got no response.",
         #[error("the server redirected the upload (HTTP {status})")] Redirect { status: u16 => "The 3xx status." } => "The server answered with a redirect, which is never followed.",
         #[error("unexpected upload status HTTP {status}")] UnexpectedStatus { status: u16 => "The status." } => "A status that neither confirms nor rejects the upload (5xx, or a 2xx other than 201).",
@@ -39,9 +35,7 @@ pub_enums! {
         #[error("upload acknowledgement names session {returned:?}")] SessionMismatch { returned: String => "The session id as returned." } => "The acknowledgement names another session.",
         #[error("upload acknowledgement has an empty filename")] EmptyFilename => "Neither the server nor the request had a filename.",
     }
-    /// A failed upload, or a reference that cannot be sent.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum UploadError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum UploadError => "A failed upload, or a reference that cannot be sent." {
         #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String => "The rejected value." } => "A session or file id is not an identifier. Nothing was sent.",
         #[error("invalid multipart boundary {boundary:?}")] InvalidBoundary { boundary: String => "The rejected boundary." } => "The injected multipart boundary is not a valid RFC 2046 boundary. Nothing was sent.",
         #[error("the file contains the multipart boundary")] BoundaryInBody => "The file contains the boundary delimiter; build the request again with another boundary.",
@@ -64,9 +58,7 @@ impl UploadError {
 }
 
 pub_structs! {
-    /// The server, account and session an upload goes to.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct UploadTarget {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct UploadTarget => "The server, account and session an upload goes to." {
         pub server_url: Url => "Server base URL, including any mount path. Its query and fragment are not used.",
         pub session_id: String => "Session to upload into.",
         pub user_id: Option<String> => "The connection's confirmed account; `None` on a local single-user server.",
@@ -277,28 +269,24 @@ fn optional_string<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::attachments::tests::{fixture_json, fixture_lines, with_port};
+    use crate::testing::{chk, eqs, for_cases};
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use serde_json::json;
 
-    use super::*;
-    use crate::attachments::tests::{fixture_json, fixture_lines, with_port};
-
     const BOUNDARY: &str = "NativeLab-fixture";
-
     fn s(v: &Value) -> &str {
         v.as_str().unwrap()
     }
-
     fn local() -> UploadTarget {
-        let server_url = Url::parse("http://127.0.0.1:6767").unwrap();
         UploadTarget {
-            server_url,
+            server_url: Url::parse("http://127.0.0.1:6767").unwrap(),
             session_id: "session_a".into(),
             user_id: None,
         }
     }
-
     #[allow(clippy::unnecessary_wraps, reason = "shaped like transport result")]
     fn reply(status: u16, body: &Value) -> Result<HttpResponse, TransportError> {
         let body = match body {
@@ -311,7 +299,6 @@ mod tests {
             body,
         })
     }
-
     fn env_reply(e: &Value) -> Result<HttpResponse, TransportError> {
         match e["error"].as_str() {
             Some("networkConnectionLost") => Err(TransportError::Other {
@@ -329,111 +316,123 @@ mod tests {
 
     #[test]
     fn multipart_contract_and_fallback_filenames() {
-        let f =
-            "LocalServerUpload--Upload201UsesExactMultipartFieldBytesAndSafeSessionTransport.json";
-        let fix = fixture_json(f);
+        let fix = fixture_json(
+            "LocalServerUpload--Upload201UsesExactMultipartFieldBytesAndSafeSessionTransport.json",
+        );
         let p = &fix["request"]["body"]["multipart"]["part"];
-        let bytes = STANDARD.decode(s(&p["bytes_base64"])).unwrap();
-        let file = UploadFile::new(s(&p["raw_filename"]), None, bytes).unwrap();
+        let file = UploadFile::new(
+            s(&p["raw_filename"]),
+            None,
+            STANDARD.decode(s(&p["bytes_base64"])).unwrap(),
+        )
+        .unwrap();
         let target = local();
         let req = target.request(&file, BOUNDARY).unwrap();
-        assert_eq!(req.method, "POST");
-        assert!(req.url.ends_with(s(&fix["request"]["path"])));
-        let auth = ["Authorization", "Cookie", "Origin"];
-        assert!(!req.headers.iter().any(|h| auth.contains(&h.name.as_str())));
-        let mut body = format!(
-            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n",
-            s(&p["name"]), s(&p["filename"]), s(&p["content_type"]),
-        )
-        .into_bytes();
+        assert!(
+            req.url.ends_with(s(&fix["request"]["path"]))
+                && !req
+                    .headers
+                    .iter()
+                    .any(|h| ["Authorization", "Cookie", "Origin"].contains(&h.name.as_str()))
+        );
+        let mut body = format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n", s(&p["name"]), s(&p["filename"]), s(&p["content_type"])).into_bytes();
         body.extend_from_slice(file.data());
         body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
-        assert_eq!(req.body, Some(body));
-
         let up = target
             .response(&file, reply(201, &fix["response"]))
             .unwrap();
-        assert_eq!(up.id, "file_exact");
-        assert_eq!(up.filename, "server-name.png");
         assert!(up.is_image);
         let fb = fixture_json("LocalServerUpload--UploadFallbackFilenameMatchesWebContract.json");
         let src = UploadFile::new("actual.swift", None, Vec::new()).unwrap();
         let r1 = target.response(&src, reply(201, &fb["response"])).unwrap();
-        let leg = json!({"id": "f", "name": "notes.txt", "session_id": "session_a"});
-        let r2 = target.response(&src, reply(201, &leg)).unwrap();
-        assert_eq!(r1.filename, "actual.swift");
-        assert_eq!(r2.filename, "notes.txt");
+        let r2 = target
+            .response(
+                &src,
+                reply(
+                    201,
+                    &json!({"id": "f", "name": "notes.txt", "session_id": "session_a"}),
+                ),
+            )
+            .unwrap();
+        eqs! {
+            (req.method.as_str(), req.body) => ("POST", Some(body));
+            (up.id.as_str(), up.filename.as_str(), r1.filename.as_str(), r2.filename.as_str()) => ("file_exact", "server-name.png", "actual.swift", "notes.txt");
+        }
     }
 
     #[test]
-    fn upload_errors_and_pre_send_validation() {
+    fn upload_errors_and_request_validation() {
         use UploadError as E;
-
         let file = UploadFile::new("notes.txt", None, Vec::new()).unwrap();
         let t = local();
         let err = |r| t.response(&file, r).unwrap_err();
         let lines =
             fixture_lines("LocalServerUpload--IndeterminateUploadFailuresDoNotRetryPOST.jsonl");
-        assert_eq!(lines.len(), 6);
-        for env in lines {
-            assert!(err(env_reply(&env)).is_uncertain());
-        }
-        let over = Value::String(" ".repeat(MAX_UPLOAD_RESPONSE_BYTES + 1));
-        for (st, body) in [
-            (200, json!({"id": "f"})),
-            (201, json!({"id": "f", "session_id": "b"})),
-            (201, json!({"id": "f", "metadata": {"filename": ""}})),
-            (201, over),
-        ] {
-            assert!(err(reply(st, &body)).is_uncertain());
-        }
+        assert!(lines.len() == 6 && lines.iter().all(|env| err(env_reply(env)).is_uncertain()));
+        for_cases! { (st, body) in {
+            (200, json!({"id": "f"})); (201, json!({"id": "f", "session_id": "b"}));
+            (201, json!({"id": "f", "metadata": {"filename": ""}}));
+            (201, Value::String(" ".repeat(MAX_UPLOAD_RESPONSE_BYTES + 1)));
+        } { assert!(err(reply(st, &body)).is_uncertain()); }}
         let offline = TransportError::Offline {
             message: "down".into(),
         };
-        assert_eq!(err(Err(offline.clone())), E::Unreachable(offline));
-        let f2 =
-            "LocalServerUpload--RejectedUploadCanBeReportedWithoutSendingTranscriptMessage.jsonl";
-        let rej: Vec<_> = fixture_lines(f2)
-            .iter()
-            .map(|e| err(env_reply(e)))
-            .collect();
-        let r413 = E::Rejected { status: 413 };
-        let r415 = E::Rejected { status: 415 };
-        assert_eq!(rej, [E::Forbidden, r413, r415, E::Unauthorized]);
-
+        let rej: Vec<_> = fixture_lines(
+            "LocalServerUpload--RejectedUploadCanBeReportedWithoutSendingTranscriptMessage.jsonl",
+        )
+        .iter()
+        .map(|e| err(env_reply(e)))
+        .collect();
         let mut bad = local();
         bad.session_id = "../x".into();
-        assert!(matches!(
-            bad.request(&file, BOUNDARY),
-            Err(E::InvalidIdentifier { .. })
-        ));
         let long_b = "b".repeat(MAX_BOUNDARY_LEN + 1);
         for b in ["", "has space", "crlf\r\n", &long_b] {
-            let b_err = t.request(&file, b).unwrap_err();
-            assert!(matches!(b_err, E::InvalidBoundary { .. }));
+            chk! { t.request(&file, b) => Err(E::InvalidBoundary { .. }); }
         }
         let coll = UploadFile::new("n.txt", None, b"x\r\n--NativeLab-fixture--".to_vec()).unwrap();
-        assert_eq!(t.request(&coll, BOUNDARY), Err(E::BoundaryInBody));
         let mut mounted = local();
         mounted.server_url = Url::parse("https://h.example.com/api/2.0/omnigent/?o=1").unwrap();
-        let murl = mounted.request(&file, BOUNDARY).unwrap().url;
-        assert!(murl.ends_with("/api/2.0/omnigent/v1/sessions/session_a/resources/files"));
+        assert!(
+            mounted
+                .request(&file, BOUNDARY)
+                .unwrap()
+                .url
+                .ends_with("/api/2.0/omnigent/v1/sessions/session_a/resources/files")
+        );
+        eqs! {
+            err(Err(offline.clone())) => E::Unreachable(offline);
+            rej => [E::Forbidden, E::Rejected { status: 413 }, E::Rejected { status: 415 }, E::Unauthorized];
+            t.request(&coll, BOUNDARY) => Err(E::BoundaryInBody);
+        }
+        chk! { bad.request(&file, BOUNDARY) => Err(E::InvalidIdentifier { .. }); }
     }
 
     #[test]
     fn attachment_scope_and_limits() {
         use UploadError as E;
-
-        let f = "HostedServerAuthentication--AttachmentReferencesStayWithinMountAndIdentity.json";
-        let fix = fixture_json(f);
-        let root = with_port(s(&fix["server_root"]), "8443");
-        let base = Url::parse(&format!("{root}{}", s(&fix["mount"]))).unwrap();
+        let t = local();
+        let fix = fixture_json(
+            "HostedServerAuthentication--AttachmentReferencesStayWithinMountAndIdentity.json",
+        );
+        let base = Url::parse(&format!(
+            "{}{}",
+            with_port(s(&fix["server_root"]), "8443"),
+            s(&fix["mount"])
+        ))
+        .unwrap();
         let (sid, exp) = (s(&fix["session_id"]), s(&fix["expected_file_id"]));
         for (key, want) in [("accepted", Some(exp)), ("rejected", None)] {
             for raw in fix[key].as_array().unwrap() {
-                let r = with_port(s(raw), "8443");
-                let got = crate::attachments::attachment_file_id(&base, None, Some(&r), sid);
-                assert_eq!(got.as_deref(), want);
+                assert_eq!(
+                    crate::attachments::attachment_file_id(
+                        &base,
+                        None,
+                        Some(&with_port(s(raw), "8443")),
+                        sid
+                    )
+                    .as_deref(),
+                    want
+                );
             }
         }
         let mk = |u: &Url, user_id: Option<String>, sid: &str, id: &str| UploadedAttachment {
@@ -445,22 +444,31 @@ mod tests {
             is_image: false,
         };
         let mut hosted = local();
-        (hosted.server_url, hosted.session_id) = (base.clone(), sid.into());
-        hosted.user_id = Some("alice".into());
+        (hosted.server_url, hosted.session_id, hosted.user_id) =
+            (base.clone(), sid.into(), Some("alice".into()));
         for c in fix["identity_cases"].as_array().unwrap() {
-            let att = mk(&base, c["user_id"].as_str().map(str::to_owned), sid, exp);
-            let res = hosted.validate_message_attachments(&[att], false);
-            assert_eq!(res, Err(E::WrongSession));
+            assert_eq!(
+                hosted.validate_message_attachments(
+                    &[mk(
+                        &base,
+                        c["user_id"].as_str().map(str::to_owned),
+                        sid,
+                        exp
+                    )],
+                    false
+                ),
+                Err(E::WrongSession)
+            );
         }
-        let t = local();
         let val = |atts: &[UploadedAttachment]| t.validate_message_attachments(atts, true);
         let ok = mk(&t.server_url, None, "session_a", "file_x");
-        assert_eq!(val(std::slice::from_ref(&ok)), Ok(()));
-        let wrong = mk(&t.server_url, None, "b", "f");
-        assert_eq!(val(&[wrong]), Err(E::WrongSession));
-        let bad_id = val(&[mk(&t.server_url, None, "session_a", "../x")]);
-        assert!(matches!(bad_id, Err(E::InvalidIdentifier { .. })));
-        let many = vec![ok; MAX_FILES_PER_DRAFT + 1];
-        assert!(matches!(val(&many), Err(E::TooManyAttachments { .. })));
+        eqs! {
+            val(std::slice::from_ref(&ok)) => Ok(());
+            val(&[mk(&t.server_url, None, "b", "f")]) => Err(E::WrongSession);
+        }
+        chk! {
+            val(&[mk(&t.server_url, None, "session_a", "../x")]) => Err(E::InvalidIdentifier { .. });
+            val(&vec![ok; MAX_FILES_PER_DRAFT + 1]) => Err(E::TooManyAttachments { .. });
+        }
     }
 }

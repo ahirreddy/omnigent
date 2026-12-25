@@ -11,37 +11,25 @@ use crate::client::json::{as_object, opt_array, opt_object, opt_str, req_str};
 use crate::macros::pub_structs;
 
 pub_structs! {
-    /// One page an extension contributes, at `/extensions/<extension id>/<route>`.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct ExtensionPage {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionPage => "One page an extension contributes, at `/extensions/<extension id>/<route>`." {
         pub id: String => "Id, unique within the extension.",
         pub title: String => "Title: the frame's title and the error heading.",
         pub route: String => "The one path segment the page is at.",
         pub view: String => "The view its bundle renders.",
     }
-    /// A sidebar entry an extension contributes.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct ExtensionNavigation {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionNavigation => "A sidebar entry an extension contributes." {
         pub id: String => "Id.",
         pub label: String => "The row's label.",
         pub page: String => "The page it opens, by id.",
         pub icon: Option<String> => "The web's icon name (`dashboard`, `panels-top-left`, `puzzle`, `search`), if any.",
         pub order: i64 => "Where it sorts among extension entries, ascending.",
     }
-    /// An extension's browser bundle: content-addressed asset paths on the server.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct ExtensionBundle {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionBundle => "An extension's browser bundle: content-addressed asset paths on the server." {
         pub digest: String => "The bundle's content digest.",
         pub script_url: String => "`/v1/extensions/<id>/assets/<digest>/extension.js`.",
         pub style_url: Option<String> => "The stylesheet, when the bundle has one.",
     }
-    /// An installed, enabled extension.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct Extension {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct Extension => "An installed, enabled extension." {
         pub id: String => "Id, such as `example.hello-page`; it always contains a dot.",
         pub display_name: String => "Name to show.",
         pub version: String => "Version.",
@@ -61,10 +49,7 @@ impl Extension {
 }
 
 pub_structs! {
-    /// A sidebar entry with the page it opens.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct ExtensionNavigationEntry {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionNavigationEntry => "A sidebar entry with the page it opens." {
         pub extension_id: String => "The extension.",
         pub navigation: ExtensionNavigation => "The entry.",
         pub page: ExtensionPage => "The page it opens.",

@@ -12,10 +12,7 @@ use crate::macros::{pub_enums, pub_structs};
 use crate::markdown_preview::markdown_preview_text;
 
 pub_enums! {
-    /// What a task's menu asks for (`taskMenuAction`).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum TaskAction {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TaskAction => "What a task's menu asks for (`taskMenuAction`)." {
         Run => "Run a ready task.",
         Continue => "Continue a stopped task.",
         Proceed => "Go ahead with a task waiting for the user.",
@@ -38,34 +35,24 @@ impl TaskAction {
 }
 
 pub_enums! {
-    /// The line under a task's name (`stepDetail`).
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum TaskDetail {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TaskDetail => "The line under a task's name (`stepDetail`)." {
         Text { text: String => "The text." } => "Plain text: the start of the goal, the newest status text, or what the agent says it is doing.",
         CantStart { failed: String => "The failed tasks it waits on, joined (\"A and B\")." } => "\"Can't start · A and B failed\".",
         Ready { goal: Option<String> => "The start of the goal, as plain text." } => "\"Ready · goal\".",
         WaitingForYou { text: String => "The status text, else \"Respond in the chat\"." } => "\"Waiting for you · text\".",
-        Started {
-            at: i64 => "When it started, in epoch seconds.",
-            text: Option<String> => "The status text.",
-        } => "\"Started 3m ago · text\", for a stopped task.",
+        Started { at: i64 => "When it started, in epoch seconds.", text: Option<String> => "The status text.", } => "\"Started 3m ago · text\", for a stopped task.",
     }
 }
 
 pub_structs! {
-    /// One status in a task's history.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct TaskHistoryEntry {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TaskHistoryEntry => "One status in a task's history." {
         pub id: String => "The entry.",
         pub status: StepStatus => "The status.",
         pub text: Option<String> => "The text the agent gave.",
         pub created_at: i64 => "When, in epoch seconds.",
         pub restarted: bool => "A start after the task was done or failed: a line marks the new attempt.",
     }
-    /// One task's row.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct TaskRow {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TaskRow => "One task's row." {
         pub id: String => "The step or task id.",
         pub number: u32 => "Its place, from 1.",
         pub name: String => "Its name.",
@@ -83,21 +70,14 @@ pub_structs! {
         pub pending_names: Vec<String> => "The tasks it waits on that are not done, by name.",
         pub history: Vec<TaskHistoryEntry> => "Its statuses, oldest first.",
     }
-    /// What the viewer can do from the tab.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    #[allow(clippy::struct_excessive_bools, reason = "independent facts the app knows about the session")]
-    pub struct TasksContext {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[allow(clippy::struct_excessive_bools, reason = "independent facts the app knows about the session")] pub struct TasksContext => "What the viewer can do from the tab." {
         pub session_working: bool => "The session's work is in flight: its turn, a background task or a worker agent.",
         pub awaiting_user: bool => "A question or permission prompt waits for the user (not a workflow question).",
         pub can_send: bool => "The viewer can send to the session, so the menus and plan controls show.",
         pub journal_read: bool => "The journal could be read; without it only the agent's own list shows.",
         #[cfg_attr(feature = "uniffi", uniffi(default))] pub stopping: bool => "The user's Stop was taken and the session hasn't stopped yet.",
     }
-    /// The Tasks tab.
-    #[allow(clippy::struct_excessive_bools, reason = "independent facts the tab shows; mirrored one to one as an FFI record")]
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct TasksView {
+    #[allow(clippy::struct_excessive_bools, reason = "independent facts the tab shows; mirrored one to one as an FFI record")] #[derive(Debug, Clone, PartialEq, Eq)] pub struct TasksView => "The Tasks tab." {
         pub plan_name: Option<String> => "The plan's name, the tab's heading.",
         pub workflow_id: Option<String> => "The saved workflow the plan came from.",
         pub from_plan: bool => "The tasks come from a plan, the only tasks that say what they wait on.",

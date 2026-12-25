@@ -1,9 +1,6 @@
 // Ports of web harnessFix / HarnessFixDialog / SettingsHarnessesSection behavior.
-
-use serde_json::{Value, json};
-
 use super::*;
-
+use serde_json::{Value, json};
 fn parse(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap()
 }

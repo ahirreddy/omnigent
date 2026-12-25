@@ -6,26 +6,17 @@ use crate::macros::pub_structs;
 use crate::session_journal::PlanStep;
 
 pub_structs! {
-    /// One step's box in the graph.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct StepNode {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct StepNode => "One step's box in the graph." {
         pub id: String => "The step's id.",
         pub number: u32 => "Its place in the workflow, from 1.",
         pub row: u32 => "Its row, from 0: one below the lowest step it waits for.",
         pub half_column: u32 => "Its left edge in half columns, so each row is centered under the widest.",
     }
-    /// An arrow from a step to one that waits for it.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct StepEdge {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct StepEdge => "An arrow from a step to one that waits for it." {
         pub from: String => "The step waited for.",
         pub to: String => "The step that waits.",
     }
-    /// The steps laid out top to bottom by dependency (`layoutWorkflowSteps`).
-    #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct StepsLayout {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct StepsLayout => "The steps laid out top to bottom by dependency (`layoutWorkflowSteps`)." {
         pub nodes: Vec<StepNode> => "One per step, in the workflow's order.",
         pub edges: Vec<StepEdge> => "The dependencies no other path already implies.",
         pub rows: u32 => "How many rows.",

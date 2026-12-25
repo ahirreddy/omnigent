@@ -11,6 +11,7 @@ use super::pull_request_edits::MergeMethod;
 use super::requests::{invalid_input, uncertain};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 
 const REACTIONS: [&str; 8] = [
     "THUMBS_UP",
@@ -23,33 +24,19 @@ const REACTIONS: [&str; 8] = [
     "EYES",
 ];
 
-/// A published comment's reaction counts and the viewer's own choice.
-#[derive(Clone, Debug, Eq, PartialEq, Hash, Deserialize, Serialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "PublishedReaction"))]
-pub struct Reaction {
-    /// Provider reaction name.
-    pub content: String,
-    /// Number of people reacting.
-    pub count: u64,
-    /// True when the host says the signed-in account reacted.
-    pub viewer_reacted: Option<bool>,
-}
-
-/// The host's exact comment ID and explicit viewer rights.
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct CommentPublication {
-    /// Numeric provider ID for edits, reactions and deletion.
-    pub number: u64,
-    /// The host confirms the viewer authored and can edit the comment.
-    pub can_edit: bool,
-    /// The host confirms the viewer authored and can delete the comment.
-    pub can_delete: bool,
-    /// The viewer may react and the provider reported the reaction set.
-    pub can_react: bool,
-    /// Public reaction counts and the viewer's membership, when available.
-    pub reactions: Vec<Reaction>,
+pub_structs! {
+    #[derive(Clone, Debug, Eq, PartialEq, Hash, Deserialize, Serialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PublishedReaction"))] pub struct Reaction => "A published comment's reaction counts and the viewer's own choice." {
+        pub content: String => "Provider reaction name.",
+        pub count: u64 => "Number of people reacting.",
+        pub viewer_reacted: Option<bool> => "True when the host says the signed-in account reacted.",
+    }
+    #[derive(Clone, Debug, Eq, PartialEq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CommentPublication => "The host's exact comment ID and explicit viewer rights." {
+        pub number: u64 => "Numeric provider ID for edits, reactions and deletion.",
+        pub can_edit: bool => "The host confirms the viewer authored and can edit the comment.",
+        pub can_delete: bool => "The host confirms the viewer authored and can delete the comment.",
+        pub can_react: bool => "The viewer may react and the provider reported the reaction set.",
+        pub reactions: Vec<Reaction> => "Public reaction counts and the viewer's membership, when available.",
+    }
 }
 
 impl CommentPublication {
@@ -247,7 +234,6 @@ pub(super) fn confirmed(method: &str, request: &Value, answer: &Value) -> bool {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Sends exactly one published PR operation to the scope in which it was offered.
-    ///
     /// # Errors
     /// Reports lack of permission, refused or invalid input, and uncertain delivery distinctly.
     pub async fn publish_pull_request_change(

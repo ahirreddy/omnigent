@@ -20,9 +20,7 @@ pub const MAX_DPR: f64 = 3.0;
 pub const MAX_URL_LEN: usize = 8 * 1024;
 
 pub_enums! {
-    /// Why an input cannot be sent.
-    #[derive(Debug, Clone, PartialEq, thiserror::Error)]
-    pub enum InputError {
+    #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum InputError => "Why an input cannot be sent." {
         #[error("{field} must be a finite number")] NotFinite { field: &'static str => "The field." } => "A coordinate or delta is NaN or infinite.",
         #[error("mouse {kind} needs a button and a click count of 1 to 3")] MissingButton { kind: String => "The event kind." } => "`down` or `up` without a button, or a click count outside 1–3.",
         #[error("modifier bits {bits:#x} are not defined")] UnknownModifiers { bits: u32 => "The undefined bits." } => "Modifier bits the protocol does not define.",
@@ -31,11 +29,7 @@ pub_enums! {
         #[error("navigate needs an http(s) or about: URL of at most 8 KiB, not {url:?}")] BadUrl { url: Option<String> => "The URL given." } => "`navigate` without a URL, or with an unusable one.",
         #[error("paste needs text of at most 512 KiB, not {bytes} bytes")] BadPaste { bytes: usize => "The text's UTF-8 length (0 when absent)." } => "`paste` without text, or with more than 512 KiB.",
         #[error("touch {field} is out of range")] BadTouch { field: &'static str => "The field." } => "Touch pressure outside 0–1 or a negative radius.",
-        #[error("viewport {w}x{h} at DPR {dpr} is outside 200-3840 px and DPR 1-3")] BadViewport {
-            w: u32 => "Width.",
-            h: u32 => "Height.",
-            dpr: f64 => "Device pixel ratio.",
-        } => "A viewport outside 200–3840 px or DPR 1–3.",
+        #[error("viewport {w}x{h} at DPR {dpr} is outside 200-3840 px and DPR 1-3")] BadViewport { w: u32 => "Width.", h: u32 => "Height.", dpr: f64 => "Device pixel ratio.", } => "A viewport outside 200–3840 px or DPR 1–3.",
     }
 }
 
@@ -185,15 +179,11 @@ pub fn validate_viewport(viewport: &Viewport) -> Result<(), InputError> {
 }
 
 pub_structs! {
-    /// The result of feeding the coalescer.
-    #[derive(Debug, Clone, Default, PartialEq)]
-    pub struct Coalesced {
+    #[derive(Debug, Clone, Default, PartialEq)] pub struct Coalesced => "The result of feeding the coalescer." {
         pub send: Vec<MouseEvent> => "Mouse events to send now, in order.",
         pub arm_timer_ms: Option<u64> => "Arm the flush timer for this many ms (no timer is armed already).",
     }
-    /// Coalesces mouse moves and wheel events. Pure: the caller owns the timer.
-    #[derive(Debug, Clone)]
-    pub struct InputCoalescer {
+    #[derive(Debug, Clone)] pub struct InputCoalescer => "Coalesces mouse moves and wheel events. Pure: the caller owns the timer." {
         interval_ms: u64,
         pending: Option<MouseEvent>,
         last_sent_ms: Option<u64>,
@@ -306,10 +296,8 @@ fn merge(pending: MouseEvent, next: MouseEvent) -> Merge {
 
 #[cfg(test)]
 mod tests {
-    use omnigent_protocol::remote_browser::{KeyKind, MouseButton, TextRange, TouchKind};
-
     use super::*;
-
+    use omnigent_protocol::remote_browser::{KeyKind, MouseButton, TextRange, TouchKind};
     fn mouse(kind: MouseKind, x: f64) -> MouseEvent {
         MouseEvent {
             kind,
@@ -322,7 +310,6 @@ mod tests {
             dy: None,
         }
     }
-
     fn wheel(dy: f64) -> MouseEvent {
         MouseEvent {
             dy: Some(dy),
@@ -346,7 +333,6 @@ mod tests {
         assert!((c.timer_fired(116).unwrap().x - 3.0).abs() < f64::EPSILON);
         assert!(c.timer_fired(132).is_none());
         assert_eq!(c.mouse(140, mouse(MouseKind::Move, 4.0)).send.len(), 1);
-
         let mut w = InputCoalescer::new(16);
         for (t, dy) in [(0, 10.0), (2, 15.0), (4, -5.0)] {
             w.mouse(t, wheel(dy));
@@ -357,7 +343,6 @@ mod tests {
         assert_eq!((out.send.len(), out.send[0].dy), (2, Some(10.0)));
         assert_eq!(out.send[1], down);
         assert!(w.timer_fired(16).is_none());
-
         let mut m = InputCoalescer::new(16);
         m.mouse(0, wheel(1.0));
         m.mouse(1, wheel(2.0));
@@ -367,7 +352,6 @@ mod tests {
             (1, &MouseKind::Wheel, Some(2.0))
         );
         assert_eq!(m.flush(3).unwrap().kind, MouseKind::Move);
-
         let mut quiet = wheel(0.0);
         (quiet.dx, quiet.dy) = (None, None);
         let Merge::Merged(mg) = merge(quiet.clone(), quiet) else {
@@ -388,7 +372,6 @@ mod tests {
             Err(InputError::UnknownModifiers { .. })
         ));
         assert!(validate_mouse(&mouse(MouseKind::Move, f64::NAN)).is_err());
-
         let ch = KeyEvent {
             kind: KeyKind::Char,
             code: "KeyA".into(),
@@ -428,7 +411,6 @@ mod tests {
             text: Some("hi".into()),
         };
         assert_eq!(validate_edit(&paste), Ok(()));
-
         let touch = TouchEvent {
             kind: TouchKind::Start,
             id: 1,

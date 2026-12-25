@@ -5,20 +5,16 @@ nonisolated enum DecompressionFailure: Error {
   case tooLarge
   case malformed
 }
-
 nonisolated enum Decompression {
   enum Block {
     case lz4
     case brotli
-
     fileprivate var algorithm: compression_algorithm {
       self == .lz4 ? COMPRESSION_LZ4_RAW : COMPRESSION_BROTLI
     }
   }
-
   static func decode(_ input: ArraySlice<UInt8>, size: Int, format: Block)
-    throws(DecompressionFailure) -> [UInt8]
-  {
+    throws(DecompressionFailure) -> [UInt8] {
     guard size > 0 else { return [] }
     var output = [UInt8](repeating: 0, count: size + 1)
     guard decodeBuffer(input, into: &output, algorithm: format.algorithm) == size else {
@@ -27,10 +23,8 @@ nonisolated enum Decompression {
     output.removeLast()
     return output
   }
-
   static func zstandard(_ input: ArraySlice<UInt8>, size: Int) throws(DecompressionFailure)
-    -> [UInt8]
-  {
+    -> [UInt8] {
     guard size >= 0, !input.isEmpty else { throw .malformed }
     var output = [UInt8](repeating: 0, count: size)
     let written = output.withUnsafeMutableBytes { destination in
@@ -42,18 +36,14 @@ nonisolated enum Decompression {
     guard ZSTD_isError(written) == 0, written == size else { throw .malformed }
     return output
   }
-
   static func hadoopLZ4(_ input: ArraySlice<UInt8>, size: Int) throws(DecompressionFailure)
-    -> [UInt8]
-  {
+    -> [UInt8] {
     do { return try hadoopFrames(input, size: size) } catch {
       return try decode(input, size: size, format: .lz4)
     }
   }
-
   private static func hadoopFrames(_ input: ArraySlice<UInt8>, size: Int)
-    throws(DecompressionFailure) -> [UInt8]
-  {
+    throws(DecompressionFailure) -> [UInt8] {
     var output: [UInt8] = []
     var position = input.startIndex
     let bigEndian = { (start: Int) in input[start..<(start + 4)].reduce(0) { $0 << 8 | Int($1) } }
@@ -71,10 +61,8 @@ nonisolated enum Decompression {
     guard output.count == size else { throw .malformed }
     return output
   }
-
   static func inflate(_ input: ArraySlice<UInt8>, limit: Int, expected: Int = 0)
-    throws(DecompressionFailure) -> [UInt8]
-  {
+    throws(DecompressionFailure) -> [UInt8] {
     guard limit >= 0 else { throw .tooLarge }
     guard !input.isEmpty else { return [] }
     var capacity = min(max(expected, 64 * 1024), limit) + 1
@@ -89,24 +77,18 @@ nonisolated enum Decompression {
       capacity = min(capacity * 4, limit + 1)
     }
   }
-
-  static func gunzip(_ input: ArraySlice<UInt8>, limit: Int) throws(DecompressionFailure)
-    -> [UInt8]
+  static func gunzip(_ input: ArraySlice<UInt8>, limit: Int) throws(DecompressionFailure) -> [UInt8]
   {
     guard let start = deflateStart(input) else { throw .malformed }
     return try inflate(input[start...], limit: limit, expected: limit)
   }
-
   private static func deflateStart(_ input: ArraySlice<UInt8>) -> Int? {
     let base = input.startIndex
     let byte = { (offset: Int) -> Int? in
       input.indices.contains(base + offset) ? Int(input[base + offset]) : nil
     }
     if let first = byte(0), let second = byte(1), first & 0x0F == 8,
-      (first << 8 | second).isMultiple(of: 31)
-    {
-      return base + 2
-    }
+      (first << 8 | second).isMultiple(of: 31) { return base + 2 }
     guard byte(0) == 0x1F, byte(1) == 0x8B, byte(2) == 8, let flags = byte(3) else { return nil }
     var offset = 10
     if flags & 0x04 != 0 {
@@ -120,7 +102,6 @@ nonisolated enum Decompression {
     if flags & 0x02 != 0 { offset += 2 }
     return base + offset <= input.endIndex ? base + offset : nil
   }
-
   private static func decodeBuffer(
     _ input: ArraySlice<UInt8>, into output: inout [UInt8], algorithm: compression_algorithm
   ) -> Int {
@@ -135,88 +116,43 @@ nonisolated enum Decompression {
     }
   }
 }
-
 nonisolated enum Snappy {
   struct Malformed: Error {}
-
   static func decompress(_ input: ArraySlice<UInt8>, limit: Int) throws(Malformed) -> [UInt8] {
-    var reader = SnappyCursor(input: input)
-    let length = try reader.varint()
-    guard length <= limit else { throw Malformed() }
-    var output: [UInt8] = []
-    output.reserveCapacity(length)
-    while !reader.atEnd {
-      let tag = Int(try reader.byte())
-      if tag & 3 == 0 {
-        try reader.literal(tag: tag, into: &output)
-      } else {
-        let (count, offset) = try reader.copy(tag: tag)
-        guard offset > 0, offset <= output.count, output.count + count <= length else {
-          throw Malformed()
+    var cursor = ParquetCursor(input)
+    do {
+      let start = cursor.position
+      let rawLength = try cursor.varint()
+      guard cursor.position - start <= 5, rawLength <= UInt64(limit) else { throw Malformed() }
+      let length = Int(rawLength)
+      var output: [UInt8] = []
+      output.reserveCapacity(length)
+      while cursor.remaining > 0 {
+        let tag = Int(try cursor.byte())
+        if tag & 3 == 0 {
+          var count = tag >> 2
+          if count >= 60 { count = Int(try cursor.number(bytes: count - 59)) }
+          output.append(contentsOf: try cursor.take(count + 1))
+        } else {
+          let (count, offset): (Int, Int) = switch tag & 3 {
+            case 1: (4 + ((tag >> 2) & 7), (tag >> 5) << 8 | Int(try cursor.byte()))
+            case 2: ((tag >> 2) + 1, Int(try cursor.number(bytes: 2)))
+            default: ((tag >> 2) + 1, Int(try cursor.number(bytes: 4)))
+            }
+          guard offset > 0, offset <= output.count, output.count + count <= length else {
+            throw Malformed()
+          }
+          let copyStart = output.count - offset
+          for index in 0..<count { output.append(output[copyStart + index]) }
         }
-        let start = output.count - offset
-        for index in 0..<count { output.append(output[start + index]) }
+        guard output.count <= length else { throw Malformed() }
       }
-      guard output.count <= length else { throw Malformed() }
-    }
-    guard output.count == length else { throw Malformed() }
-    return output
+      guard output.count == length else { throw Malformed() }
+      return output
+    } catch { throw Malformed() }
   }
 }
-
-nonisolated private struct SnappyCursor {
-  let input: ArraySlice<UInt8>
-  var position: Int
-
-  init(input: ArraySlice<UInt8>) {
-    self.input = input
-    position = input.startIndex
-  }
-
-  var atEnd: Bool { position >= input.endIndex }
-
-  mutating func byte() throws(Snappy.Malformed) -> UInt8 {
-    guard position < input.endIndex else { throw Snappy.Malformed() }
-    defer { position += 1 }
-    return input[position]
-  }
-
-  mutating func varint() throws(Snappy.Malformed) -> Int {
-    var value = 0
-    for shift in stride(from: 0, to: 35, by: 7) {
-      let next = try byte()
-      value |= Int(next & 0x7F) << shift
-      if next & 0x80 == 0 { return value }
-    }
-    throw Snappy.Malformed()
-  }
-
-  mutating func number(bytes count: Int) throws(Snappy.Malformed) -> Int {
-    var value = 0
-    for index in 0..<count { value |= Int(try byte()) << (8 * index) }
-    return value
-  }
-
-  mutating func literal(tag: Int, into output: inout [UInt8]) throws(Snappy.Malformed) {
-    var length = tag >> 2
-    if length >= 60 { length = try number(bytes: length - 59) }
-    length += 1
-    guard length <= input.endIndex - position else { throw Snappy.Malformed() }
-    output.append(contentsOf: input[position..<(position + length)])
-    position += length
-  }
-
-  mutating func copy(tag: Int) throws(Snappy.Malformed) -> (Int, Int) {
-    switch tag & 3 {
-    case 1: (4 + ((tag >> 2) & 7), (tag >> 5) << 8 | Int(try byte()))
-    case 2: ((tag >> 2) + 1, try number(bytes: 2))
-    default: ((tag >> 2) + 1, try number(bytes: 4))
-    }
-  }
-}
-
 nonisolated struct ThriftMalformed: Error {}
-
 nonisolated enum ThriftValue {
   case bool(Bool)
   case int(Int64)
@@ -226,10 +162,8 @@ nonisolated enum ThriftValue {
   case structure(ThriftStruct)
   case map(Int)
 }
-
 nonisolated struct ThriftStruct {
   var fields: [Int16: ThriftValue] = [:]
-
   func int(_ id: Int16) -> Int64? { if case .int(let value) = fields[id] { value } else { nil } }
   func flag(_ id: Int16, default fallback: Bool) -> Bool {
     if case .bool(let value) = fields[id] { value } else { fallback }
@@ -248,104 +182,62 @@ nonisolated struct ThriftStruct {
   }
   var unionField: Int16? { fields.keys.min() }
 }
-
 nonisolated struct ThriftReader {
-  private let bytes: [UInt8]
-  private(set) var position: Int
-
-  init(bytes: [UInt8], position: Int) {
-    self.bytes = bytes
-    self.position = position
+  private var cursor: ParquetCursor
+  var position: Int { cursor.position }
+  init(bytes: [UInt8], position: Int) { cursor = ParquetCursor(bytes[position...]) }
+  mutating func readStruct() throws(ThriftMalformed) -> ThriftStruct {
+    do { return try structure(depth: 0) } catch { throw ThriftMalformed() }
   }
-
-  mutating func readStruct() throws(ThriftMalformed) -> ThriftStruct { try structure(depth: 0) }
-
-  private mutating func structure(depth: Int) throws(ThriftMalformed) -> ThriftStruct {
+  private mutating func structure(depth: Int) throws -> ThriftStruct {
     guard depth < 32 else { throw ThriftMalformed() }
     var result = ThriftStruct()
     var fieldID: Int16 = 0
     while true {
-      let header = try byte()
+      let header = try cursor.byte()
       if header == 0 { return result }
       let delta = Int16(header >> 4)
-      fieldID = delta == 0 ? Int16(truncatingIfNeeded: zigzag(try varint())) : fieldID &+ delta
+      fieldID = delta == 0 ? Int16(truncatingIfNeeded: try cursor.zigzag()) : fieldID &+ delta
       let type = header & 0x0F
-      switch type {
-      case 1: result.fields[fieldID] = .bool(true)
-      case 2: result.fields[fieldID] = .bool(false)
-      default: result.fields[fieldID] = try value(type: type, depth: depth)
-      }
+      result.fields[fieldID] =
+        type == 1 ? .bool(true) : type == 2 ? .bool(false) : try value(type: type, depth: depth)
     }
   }
-
-  private mutating func value(type: UInt8, depth: Int) throws(ThriftMalformed) -> ThriftValue {
+  private mutating func value(type: UInt8, depth: Int) throws -> ThriftValue {
     switch type {
-    case 1, 2: .bool(try byte() == 1)
-    case 3: .int(Int64(Int8(bitPattern: try byte())))
-    case 4, 5, 6: .int(zigzag(try varint()))
-    case 7: .double(Double(bitPattern: try fixed64()))
-    case 8: .binary(try binary())
-    case 9, 10: .list(try list(depth: depth))
-    case 11: .map(try skipMap(depth: depth))
-    case 12: .structure(try structure(depth: depth + 1))
+    case 1, 2: return .bool(try cursor.byte() == 1)
+    case 3: return .int(Int64(Int8(bitPattern: try cursor.byte())))
+    case 4, 5, 6: return .int(try cursor.zigzag())
+    case 7: return .double(Double(bitPattern: try cursor.number(bytes: 8)))
+    case 8:
+      let length = try cursor.varint()
+      guard length <= UInt64(cursor.remaining) else { throw ThriftMalformed() }
+      return .binary(try cursor.take(Int(length)))
+    case 9, 10: return .list(try list(depth: depth))
+    case 11: return .map(try skipMap(depth: depth))
+    case 12: return .structure(try structure(depth: depth + 1))
     default: throw ThriftMalformed()
     }
   }
-
-  private mutating func list(depth: Int) throws(ThriftMalformed) -> [ThriftValue] {
-    let header = try byte()
+  private mutating func list(depth: Int) throws -> [ThriftValue] {
+    let header = try cursor.byte()
     let shortCount = Int(header >> 4)
-    let count = shortCount == 15 ? Int(try varint()) : shortCount
-    guard count >= 0, count <= bytes.count - position else { throw ThriftMalformed() }
+    let count = shortCount == 15 ? Int(try cursor.varint()) : shortCount
+    guard count >= 0, count <= cursor.remaining else { throw ThriftMalformed() }
     var values: [ThriftValue] = []
     values.reserveCapacity(count)
     for _ in 0..<count { values.append(try value(type: header & 0x0F, depth: depth + 1)) }
     return values
   }
-
-  private mutating func skipMap(depth: Int) throws(ThriftMalformed) -> Int {
-    let count = Int(try varint())
-    guard count >= 0, count <= bytes.count - position else { throw ThriftMalformed() }
+  private mutating func skipMap(depth: Int) throws -> Int {
+    let count = Int(try cursor.varint())
+    guard count >= 0, count <= cursor.remaining else { throw ThriftMalformed() }
     guard count > 0 else { return 0 }
-    let types = try byte()
+    let types = try cursor.byte()
     for _ in 0..<count {
       _ = try value(type: types >> 4, depth: depth + 1)
       _ = try value(type: types & 0x0F, depth: depth + 1)
     }
     return count
-  }
-
-  private mutating func binary() throws(ThriftMalformed) -> ArraySlice<UInt8> {
-    let length = try varint()
-    guard length <= UInt64(bytes.count - position) else { throw ThriftMalformed() }
-    let end = position + Int(length)
-    defer { position = end }
-    return bytes[position..<end]
-  }
-
-  private mutating func byte() throws(ThriftMalformed) -> UInt8 {
-    guard position < bytes.count else { throw ThriftMalformed() }
-    defer { position += 1 }
-    return bytes[position]
-  }
-
-  private mutating func varint() throws(ThriftMalformed) -> UInt64 {
-    var value: UInt64 = 0
-    for shift in stride(from: UInt64(0), to: 64, by: 7) {
-      let next = try byte()
-      value |= UInt64(next & 0x7F) << shift
-      if next & 0x80 == 0 { return value }
-    }
-    throw ThriftMalformed()
-  }
-
-  private mutating func fixed64() throws(ThriftMalformed) -> UInt64 {
-    var value: UInt64 = 0
-    for index in 0..<8 { value |= UInt64(try byte()) << (8 * UInt64(index)) }
-    return value
-  }
-
-  private func zigzag(_ value: UInt64) -> Int64 {
-    Int64(bitPattern: value >> 1) ^ -Int64(bitPattern: value & 1)
   }
 }

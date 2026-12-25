@@ -314,13 +314,11 @@ pub fn is_databricks_workspace_host(host: &str) -> bool {
 mod tests {
     use super::*;
     use crate::auth::testing::{APPS_DOMAIN, AZURE_WORKSPACE_DOMAIN, WORKSPACE_DOMAIN, header};
-
     const MOUNT: &str = "/api/2.0/omnigent";
 
     #[test]
     fn url_canonicalization_org_selectors_and_rejections() {
         use HostedAuthError as E;
-
         assert!(
             ServerEndpoint::new("http://127.0.0.1:6767/")
                 .unwrap()
@@ -333,7 +331,6 @@ mod tests {
         );
         let canon = ServerEndpoint::new("https://EXAMPLE.invalid:443/api/2.0/").unwrap();
         assert_eq!(canon.base_url(), "https://example.invalid/api/2.0");
-
         let bad_urls = "http://localhost:6767 http://192.168.1.2:6767 http://127.0.0.1:6767/api http://127.0.0.1:6767?token=secret https://user:pass@example.invalid/api https://example.invalid/api/../other https://example.invalid/api/%2Fother https://example.invalid/#fragment";
         for bad in bad_urls.split(' ') {
             assert_eq!(ServerEndpoint::new(bad), Err(E::InvalidBaseUrl), "{bad}");
@@ -346,7 +343,6 @@ mod tests {
             let req = ep.request("/v1/me", &[], Some(&SecretString::new(tok)));
             assert_eq!(req, Err(E::Unauthorized { reason: None }));
         }
-
         for h in [
             format!("dbc-test.cloud.{WORKSPACE_DOMAIN}"),
             format!("adb-123.4.{AZURE_WORKSPACE_DOMAIN}"),
@@ -396,7 +392,6 @@ mod tests {
         );
         let ws = ep.websocket_url("/v1/sessions/updates", &q).unwrap();
         assert!(ws.starts_with(&format!("wss://{host}:8443{MOUNT}/v1/sessions/updates?")));
-
         let local = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
         let lws = local.websocket_url("/v1/sessions/updates", &[]).unwrap();
         assert_eq!(lws, "ws://127.0.0.1:6767/v1/sessions/updates");
@@ -406,7 +401,6 @@ mod tests {
         );
         let ore = off.request("/v1/info", &[], None).unwrap();
         assert_eq!(header(&ore, "Cookie"), Some(ADMIN_VIEW_OFF_COOKIE));
-
         let other = ServerEndpoint::new(&format!("https://{host}:8443{MOUNT}?o=456")).unwrap();
         assert_ne!(ep.identity_scope("alice"), other.identity_scope("alice"));
         assert_ne!(ep.identity_scope("alice"), ep.identity_scope("bob"));

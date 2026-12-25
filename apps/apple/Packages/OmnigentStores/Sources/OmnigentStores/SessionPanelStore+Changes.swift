@@ -4,11 +4,9 @@ public import OmnigentWorkspaceUI
 
 /// What the Changes tab shows.
 nonisolated public enum PullRequestChangesMode: Hashable, Sendable {
-  case changes
-  case commits
+  case changes, commits
   case commit(String)
 }
-
 /// The Changes tab's view of one pull request, kept while the app runs.
 nonisolated public struct PullRequestChangesTabState: Equatable, Sendable {
   /// What it shows.
@@ -54,7 +52,6 @@ nonisolated public struct PullRequestChangesTabState: Equatable, Sendable {
   /// The initial view.
   public init() {}
 }
-
 extension SessionPanelStore {
   static let diffLayoutKey = "omnigent.pullRequestDiffLayout"
   static let commentDestinationKey = "omnigent.pullRequestCommentDestination"
@@ -127,15 +124,12 @@ extension SessionPanelStore {
           provider: $0.provider, host: $0.host, repository: $0.repository, number: $0.number)
       }
   }
-  private struct ViewedKey {
-    let scope: PullRequestViewedScope
-    let identity: PullRequestViewedIdentity
-    let head: String
-  }
-  private var viewedKey: ViewedKey? {
+  private var viewedKey:
+    (scope: PullRequestViewedScope, identity: PullRequestViewedIdentity, head: String)?
+  {
     guard let scope = viewedScope?(), let identity = viewedIdentity, let head = renderedHead
     else { return nil }
-    return ViewedKey(scope: scope, identity: identity, head: head)
+    return (scope, identity, head)
   }
   /// Whether viewed marks can be read and set now.
   public var viewedAvailable: Bool { viewedKey != nil }
@@ -171,8 +165,9 @@ extension SessionPanelStore {
       view.markCollapsed = viewed.filter {
         !view.collapsed.contains($0) || view.markCollapsed.contains($0)
       }
-      view.collapsed = view.collapsed.subtracting(view.markCollapsed).union(viewed)
-      view.seededHead = head
+      (view.collapsed, view.seededHead) = (
+        view.collapsed.subtracting(view.markCollapsed).union(viewed), head
+      )
     }
   }
   /// Hides the "lost their viewed marks" notice for the rendered head.
@@ -261,9 +256,9 @@ extension SessionPanelStore {
   /// Clears the filters that hide matches: the path filter, and Hide viewed in Changes.
   public func showHiddenFiles() {
     let reviewing = isReviewing
-    updateChangesView { view in
-      view.pathFilter = ""
-      if reviewing { view.hideViewed = false }
+    updateChangesView {
+      $0.pathFilter = ""
+      if reviewing { $0.hideViewed = false }
     }
   }
   /// Shows the changed files or the commit list, leaving an open commit.
@@ -319,9 +314,10 @@ extension SessionPanelStore {
         previousPath: listedFiles.first { $0.path == path }?.renamedFrom,
         baseSha: pullRequest.baseSha, headSha: head)
       guard openPullRequest == url, filesHead == head else { return false }
-      state.text = DiffContextText(
-        lines: DiffContextState.lines(of: contents.after ?? contents.before ?? ""))
-      state.isLoading = false
+      (state.text, state.isLoading) = (
+        DiffContextText(lines: DiffContextState.lines(of: contents.after ?? contents.before ?? "")),
+        false
+      )
       fileContext[path] = state
       return true
     } catch {
@@ -346,20 +342,25 @@ extension SessionPanelStore {
       mutate(&$0.find)
       $0.findTarget = nil
     }
-    seedFindMatch()
+    let matches = findResults.visible.matches
+    guard !matches.isEmpty else { return }
+    show(
+      matches[
+        DiffFind.firstAtOrBelow(matches, paths: visibleFiles.map(\.path), top: changesView.topPath)]
+    )
   }
   /// The visible files the find bar searches.
   public var visibleFiles: [StackedDiffFile] {
-    let hidden = changesView.hideViewed && isReviewing ? viewedState.viewed : []
-    return ChangedPathFilter.visible(listedFiles, query: changesView.pathFilter, hiding: hidden)
+    ChangedPathFilter.visible(
+      listedFiles, query: changesView.pathFilter,
+      hiding: changesView.hideViewed && isReviewing ? viewedState.viewed : [])
   }
   /// The query's matches in the visible files, and in the files the filters hide.
   public var findResults: (visible: DiffFindResult, hidden: DiffFindResult) {
     let view = changesView
     guard view.find.isOpen, changesMode != .commits
     else { return (DiffFindResult(), DiffFindResult()) }
-    let visible = visibleFiles
-    let shown = Set(visible.map(\.path))
+    let (visible, shown) = (visibleFiles, Set(visibleFiles.map(\.path)))
     let search: ([StackedDiffFile]) -> DiffFindResult = {
       DiffFind.matches(
         in: DiffFind.corpus($0), query: view.find.query, matchCase: view.find.matchCase,
@@ -369,8 +370,9 @@ extension SessionPanelStore {
   }
   /// The active match's index among `matches`.
   public func activeFindIndex(_ matches: [DiffFindMatch]) -> Int? {
-    guard let target = changesView.findTarget, !matches.isEmpty else { return nil }
-    return DiffFind.refreshedIndex(matches, previous: target)
+    changesView.findTarget.flatMap {
+      matches.isEmpty ? nil : DiffFind.refreshedIndex(matches, previous: $0)
+    }
   }
   /// Steps to the next or previous match, wrapping.
   public func stepFind(forward: Bool) {
@@ -379,13 +381,6 @@ extension SessionPanelStore {
     show(
       matches[DiffFind.step(from: activeFindIndex(matches), forward: forward, count: matches.count)]
     )
-  }
-  private func seedFindMatch() {
-    let matches = findResults.visible.matches
-    guard !matches.isEmpty else { return }
-    let index = DiffFind.firstAtOrBelow(
-      matches, paths: visibleFiles.map(\.path), top: changesView.topPath)
-    show(matches[index])
   }
   private func show(_ match: DiffFindMatch) {
     let target = match.target
@@ -463,18 +458,17 @@ extension SessionPanelStore {
     rows.removeAll { $0["key"] == key }
     if choice != .automatic { rows.insert(["key": key, "choice": choice.rawValue], at: 0) }
     preferences.set(Array(rows.prefix(200)), forKey: Self.stackChoicesKey)
-    stackChoiceRevision += 1
+    (stackChoiceRevision, opensChangesTab) = (stackChoiceRevision + 1, true)
     setCommitsShown(false)
     setSinceSha(nil)
-    opensChangesTab = true
   }
   /// A comparison can be requested when the user is looking at the full PR’s changes.
   public var desiredStackDiff: PullRequestStackDiffBasis? {
     guard changesMode == .changes, sinceSha == nil, let basis = stackDiffBasis else { return nil }
-    switch stackDiffChoice {
-    case .all: return nil
-    case .automatic: return automaticStackDiff() && !basis.baseIsParent ? basis : nil
-    case .previous: return basis
+    return switch stackDiffChoice {
+    case .all: nil
+    case .automatic: automaticStackDiff() && !basis.baseIsParent ? basis : nil
+    case .previous: basis
     }
   }
   /// A previous comparison for this PR was invalidated by a revision or stack edit.
@@ -538,17 +532,13 @@ extension SessionPanelStore {
     comparedStackPatch = result
   }
 }
-
 extension OmnigentWorkspaceUI.FileDiff {
   static let empty = OmnigentWorkspaceUI.FileDiff(
     oldPath: nil, newPath: nil, change: .modified, hunks: [], splitRows: [], added: 0, removed: 0)
 }
-
 /// The reviewer's choice of base for the Changes tab of a stacked pull request.
 nonisolated public enum PullRequestStackDiffChoice: String, CaseIterable, Sendable {
-  case automatic
-  case previous
-  case all
+  case automatic, previous, all
   /// The label shown in the diff base picker.
   public var title: String {
     switch self {
@@ -558,7 +548,6 @@ nonisolated public enum PullRequestStackDiffChoice: String, CaseIterable, Sendab
     }
   }
 }
-
 /// The exact provider revision on which a previous-member comparison depends.
 nonisolated public struct PullRequestStackDiffBasis: Equatable, Hashable, Sendable {
   let scope: String

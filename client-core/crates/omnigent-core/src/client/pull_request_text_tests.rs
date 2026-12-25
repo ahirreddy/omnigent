@@ -1,8 +1,6 @@
 //! A PR's commit activity, capabilities, accounts, text edits, attachments, and base remotes.
 
 #![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use serde_json::Value;
-
 use super::TimelineEventKind::{Commit, ForcePush};
 use super::{PullRequestCapabilities, PullRequestInfo};
 use crate::client::SessionError::{DeliveryUncertain, InvalidInput, Rejected};
@@ -10,10 +8,9 @@ use crate::client::pull_request_edits::{
     MERGE_AS_UNSUPPORTED, MergeMethod, PullRequestAttachment, attachment_problem,
 };
 use crate::client::test_support::{RouteTransport, body_json, connected, header, json_str, run};
-
+use serde_json::Value;
 const INFO: &str = "/v1/sessions/conv_a/resources/github";
 const PR: &str = "https://github.com/o/r/pull/7";
-
 fn info(body: &Value) -> PullRequestInfo {
     PullRequestInfo::from_value(body).unwrap()
 }
@@ -52,7 +49,6 @@ fn timeline_capabilities_details_and_attachments() {
         ..PullRequestCapabilities::default()
     };
     assert_eq!(info(&legacy).capabilities, want);
-
     let mut pref = with_timeline();
     pref["auth"]["selected_account"] = json_str(r#""bot""#);
     let core = connected(RouteTransport::local());

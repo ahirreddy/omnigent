@@ -7,30 +7,21 @@
 /// One button choice presented by ``NativeViewContext/choose(_:message:choices:animated:)``.
 public struct NativeChoice {
   /// Visual and keyboard role for an alert choice.
-  public nonisolated enum Role: Equatable, Sendable {
-    case standard
-    case cancel
-    case destructive
-  }
-
+  public nonisolated enum Role: Equatable, Sendable { case standard, cancel, destructive }
   /// Button title shown in the alert.
   public let title: String
-  /// Semantic action role (default, cancel, or destructive).
+  /// Semantic action role.
   public let role: Role
-  /// Optional accessibility identifier for the button.
+  /// Optional accessibility identifier.
   public let identifier: String?
-  /// Invoked on the main actor when the user selects this choice.
+  /// Main-actor handler invoked when chosen.
   public let perform: @MainActor () -> Void
-
   /// Creates an alert choice.
   public init(
     _ title: String, role: Role = .standard, identifier: String? = nil,
     perform: @escaping @MainActor () -> Void
   ) {
-    self.title = title
-    self.role = role
-    self.identifier = identifier
-    self.perform = perform
+    (self.title, self.role, self.identifier, self.perform) = (title, role, identifier, perform)
   }
 }
 
@@ -51,7 +42,6 @@ extension NativeViewContext {
       return presenter
     }
   #endif
-
   /// Presents a multi-button alert in the originating window.
   @discardableResult
   public func choose(
@@ -95,8 +85,7 @@ extension NativeViewContext {
     #endif
     return true
   }
-
-  /// Blocks interactive closing during an in-flight operation. Its owner can still call dismiss.
+  /// Enables or disables interactive closing of the active presented sheet.
   public func setInteractiveDismissDisabled(_ disabled: Bool) {
     #if os(macOS)
       guard let panel = unsafe presentationAnchor?.window as? ContentPanel else { return }
@@ -104,15 +93,13 @@ extension NativeViewContext {
       panel.standardWindowButton(.closeButton)?.isEnabled = !disabled
     #else
       guard let controller = presentationAnchor?.containingController else { return }
-      let presenter = controller.navigationController ?? controller
-      presenter.isModalInPresentation = disabled
+      (controller.navigationController ?? controller).isModalInPresentation = disabled
       if controller is SheetContentController {
         controller.navigationItem.rightBarButtonItem?.isEnabled = !disabled
       }
     #endif
   }
-
-  /// A single acknowledgment, shared by session and workspace error handlers.
+  /// Presents a single-button OK acknowledgment alert.
   @discardableResult
   public func acknowledge(
     _ title: String, message: String, onDismiss: @escaping @MainActor () -> Void = {}
@@ -121,8 +108,7 @@ extension NativeViewContext {
       title, message: message, accept: nil, cancel: String(localized: "OK"),
       onCancel: onDismiss, action: onDismiss)
   }
-
-  /// Performs a sensitive change only after an explicit choice in the originating window.
+  /// Presents a confirmation alert in the originating window.
   @discardableResult
   public func confirm(
     _ title: String, message: String, accept: String?, identifier: String? = nil,
@@ -132,10 +118,8 @@ extension NativeViewContext {
     #if os(macOS)
       guard let window = sheetHostWindow else { return false }
       let alert = NSAlert()
-      alert.messageText = title
-      alert.informativeText = message
-      let cancelButton = alert.addButton(withTitle: cancel)
-      cancelButton.keyEquivalent = "\r"
+      (alert.messageText, alert.informativeText) = (title, message)
+      alert.addButton(withTitle: cancel).keyEquivalent = "\r"
       if let accept {
         let confirmButton = alert.addButton(withTitle: accept)
         confirmButton.hasDestructiveAction = destructive
@@ -156,55 +140,45 @@ extension NativeViewContext {
       return choose(title, message: message, choices: choices)
     #endif
   }
-
-  /// Presents in the originating window, even when another scene has keyboard focus.
+  /// Presents a modal sheet in the originating window and returns its dismissal handle.
   @discardableResult
   public func presentSheet(
-    _ title: String, size: CGSize = CGSize(width: 580, height: 540),
-    fullScreen: Bool = false, showsDone: Bool = true,
-    onDismiss: @escaping @MainActor () -> Void = {},
+    _ title: String, size: CGSize = CGSize(width: 580, height: 540), fullScreen: Bool = false,
+    showsDone: Bool = true, onDismiss: @escaping @MainActor () -> Void = {},
     content: @MainActor (NativeViewContext) -> NativeView
   ) -> NativeSheet? {
+    let handle = NativeSheet(onDismiss: onDismiss)
+    var environment = self
+    environment.dismiss = { [weak handle] in handle?.dismiss() }
     #if os(macOS)
       guard let parent = sheetHostWindow else { return nil }
       let panel = ContentPanel(
         contentRect: CGRect(origin: .zero, size: size),
         styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-      panel.isReleasedWhenClosed = false
-      panel.title = title
+      (panel.isReleasedWhenClosed, panel.title, panel.presentation) = (false, title, handle)
       let root = panel.installRoot(size: size)
-      let handle = NativeSheet(onDismiss: onDismiss)
-      panel.presentation = handle
       handle.close = { [weak parent, weak panel] in
         guard let parent, let panel, panel.sheetParent === parent else { return }
         parent.endSheet(panel)
       }
-      var environment = self
       environment.presentationAnchor = root
-      environment.dismiss = { [weak handle] in handle?.dismiss() }
       let body = content(environment)
       root.addSubview(showsDone ? panel.wrappingWithFooter(body) : body)
       parent.beginSheet(panel) { [handle] _ in handle.finish() }
     #else
       guard let presenter = modalPresenter else { return nil }
       let controller = SheetContentController()
-      let root = controller.body
-      controller.title = title
-      controller.showsDone = showsDone
+      (controller.title, controller.showsDone, controller.presentation) = (title, showsDone, handle)
       let navigation = UINavigationController(rootViewController: controller)
       navigation.isNavigationBarHidden = !showsDone && title.isEmpty
       navigation.modalPresentationStyle = fullScreen ? .fullScreen : .formSheet
       navigation.preferredContentSize = size
       controller.loadViewIfNeeded()
-      let handle = NativeSheet(onDismiss: onDismiss)
-      controller.presentation = handle
       handle.close = { [weak navigation, weak handle] in
         navigation?.dismiss(animated: true) { handle?.finish() }
       }
-      var environment = self
-      environment.presentationAnchor = root
-      environment.dismiss = { [weak handle] in handle?.dismiss() }
-      root.addSubview(content(environment))
+      environment.presentationAnchor = controller.body
+      controller.body.addSubview(content(environment))
       navigation.presentationController?.delegate = controller
       presenter.present(navigation, animated: true)
     #endif
@@ -212,22 +186,17 @@ extension NativeViewContext {
   }
 }
 
-/// A sheet can be closed from an action, a change in the model, or the system.
+/// Handle controlling dismissal of a sheet presented via ``NativeViewContext/presentSheet``.
 @MainActor public final class NativeSheet {
   fileprivate var close: (@MainActor () -> Void)?
   private var completion: (@MainActor () -> Void)?
-
-  fileprivate init(onDismiss: @escaping @MainActor () -> Void) {
-    completion = onDismiss
-  }
-
-  /// Starts dismissal once. The completion runs when the sheet is gone.
+  fileprivate init(onDismiss: @escaping @MainActor () -> Void) { completion = onDismiss }
+  /// Initiates dismissal at most once.
   public func dismiss() {
     let action = close
     close = nil
     action?()
   }
-
   fileprivate func finish() {
     close = nil
     let action = completion
@@ -239,12 +208,8 @@ extension NativeViewContext {
 #if os(macOS)
   private final class ContentPanel: NSPanel {
     var presentation: NativeSheet?
-
     weak var doneButton: NSButton?
-    var blocksDismissal = false {
-      didSet { doneButton?.isEnabled = !blocksDismissal }
-    }
-
+    var blocksDismissal = false { didSet { doneButton?.isEnabled = !blocksDismissal } }
     func installRoot(size: CGSize) -> NativeLayoutView {
       let container = NSViewController()
       let root = NativeLayoutView(frame: CGRect(origin: .zero, size: size))
@@ -253,7 +218,6 @@ extension NativeViewContext {
       setContentSize(size)
       return root
     }
-
     func wrappingWithFooter(_ content: NSView) -> NSView {
       let stack = NativeStack(.vertical)
       let footer = NativeStack(
@@ -271,7 +235,6 @@ extension NativeViewContext {
       stack.append(footer)
       return stack
     }
-
     override func cancelOperation(_ sender: Any?) {
       guard !blocksDismissal else { return }
       // A field editor can send cancelOperation before AppKit checks key equivalents.
@@ -286,7 +249,6 @@ extension NativeViewContext {
       }
       presentation?.dismiss()
     }
-
     override func performClose(_ sender: Any?) {
       guard !blocksDismissal else { return }
       if sheetParent != nil { presentation?.dismiss() } else { super.performClose(sender) }
@@ -299,7 +261,6 @@ extension NativeViewContext {
     let body = NativeLayoutView(frame: .zero)
     var showsDone = true
     var presentation: NativeSheet?
-
     override func viewDidLoad() {
       super.viewDidLoad()
       view.backgroundColor = .systemBackground
@@ -309,22 +270,19 @@ extension NativeViewContext {
         systemItem: .done,
         primaryAction: UIAction { [weak self] _ in self?.presentation?.dismiss() })
     }
-
     override func viewDidLayoutSubviews() {
       super.viewDidLayoutSubviews()
       let safe = view.safeAreaLayoutGuide.layoutFrame
       let bottom = max(safe.minY, min(safe.maxY, view.keyboardLayoutGuide.layoutFrame.minY))
-      body.place(
-        in: CGRect(x: safe.minX, y: safe.minY, width: safe.width, height: bottom - safe.minY))
+      body.place(x: safe.minX, y: safe.minY, width: safe.width, height: bottom - safe.minY)
     }
-
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
       presentation?.finish()
     }
   }
 #endif
 
-/// Retains one anchored popover and releases its content on programmatic or user dismissal.
+/// Retains one anchored popover and releases its content on dismissal.
 @MainActor
 public final class NativePopover: NSObject {
   private var onDismiss: (@MainActor () -> Void)?
@@ -333,8 +291,7 @@ public final class NativePopover: NSObject {
   #else
     private weak var controller: UIViewController?
   #endif
-
-  /// Whether a popover is currently shown.
+  /// Whether a popover is currently presented.
   public var isPresented: Bool {
     #if os(macOS)
       panel?.isShown == true
@@ -342,8 +299,7 @@ public final class NativePopover: NSObject {
       controller != nil
     #endif
   }
-
-  /// Shows `view` anchored to `anchor`, closing any previously presented popover first.
+  /// Presents `view` anchored to `anchor`, replacing any active popover.
   public func present(
     _ view: NativeView, size: CGSize, from anchor: NativeView, animated: Bool = true,
     dismiss: (@MainActor () -> Void)? = nil
@@ -353,16 +309,11 @@ public final class NativePopover: NSObject {
       guard unsafe anchor.window != nil else { return }
       let content = NSViewController()
       view.frame = NSRect(origin: .zero, size: size)
-      content.view = view
-      content.preferredContentSize = size
+      (content.view, content.preferredContentSize) = (view, size)
       let popover = NSPopover()
-      panel = popover
-      onDismiss = dismiss
-      popover.behavior = .transient
-      popover.animates = animated
-      popover.delegate = self
-      popover.contentViewController = content
-      popover.contentSize = size
+      (panel, onDismiss) = (popover, dismiss)
+      (popover.behavior, popover.animates, popover.delegate) = (.transient, animated, self)
+      (popover.contentViewController, popover.contentSize) = (content, size)
       popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
     #else
       guard let owner = anchor.containingController, owner.presentedViewController == nil else {
@@ -379,20 +330,16 @@ public final class NativePopover: NSObject {
         view.topAnchor.constraint(equalTo: guide.topAnchor),
         view.bottomAnchor.constraint(equalTo: content.view.keyboardLayoutGuide.topAnchor),
       ])
-      content.modalPresentationStyle = .popover
-      content.preferredContentSize = size
-      let popover = content.popoverPresentationController
-      popover?.sourceView = anchor
-      popover?.sourceRect = anchor.bounds
-      popover?.delegate = self
-      popover?.adaptiveSheetPresentationController.detents = [.medium(), .large()]
-      controller = content
-      onDismiss = dismiss
+      (content.modalPresentationStyle, content.preferredContentSize) = (.popover, size)
+      if let popover = content.popoverPresentationController {
+        (popover.sourceView, popover.sourceRect, popover.delegate) = (anchor, anchor.bounds, self)
+        popover.adaptiveSheetPresentationController.detents = [.medium(), .large()]
+      }
+      (controller, onDismiss) = (content, dismiss)
       owner.present(content, animated: animated)
     #endif
   }
-
-  /// Dismisses the active popover, if any, and fires the dismissal handler once.
+  /// Dismisses the active popover, if any, and invokes the dismissal callback once.
   public func close(animated: Bool = true) {
     #if os(macOS)
       panel?.delegate = nil
@@ -404,7 +351,6 @@ public final class NativePopover: NSObject {
     #endif
     finishDismiss()
   }
-
   private func finishDismiss() {
     let done = onDismiss
     onDismiss = nil
@@ -414,7 +360,7 @@ public final class NativePopover: NSObject {
 
 #if os(macOS)
   extension NativePopover: NSPopoverDelegate {
-    /// Clears popover state and invokes the dismissal handler when the user closes the popover.
+    /// Clears popover state when the user closes the popover.
     public func popoverDidClose(_ notification: Notification) {
       guard notification.object as? NSPopover === panel else { return }
       panel = nil
@@ -423,7 +369,7 @@ public final class NativePopover: NSObject {
   }
 #else
   extension NativePopover: UIPopoverPresentationControllerDelegate {
-    /// Clears popover state and invokes the dismissal handler when the user dismisses the popover.
+    /// Clears popover state when the user dismisses the popover.
     public func presentationControllerDidDismiss(
       _ presentationController: UIPresentationController
     ) {

@@ -7,33 +7,25 @@ use super::projects::ProjectSummary;
 use super::requests::{malformed, uncertain, uncertain_ack, validate_identifier};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::{pub_enums, pub_structs};
 
 /// The host choice that provisions a managed sandbox (the web's `SANDBOX_HOST_CHOICE`).
 pub const SANDBOX_HOST_CHOICE: &str = "__sandbox__";
 
-/// A project's new-session defaults; `None` is no default.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ProjectSettings {
-    /// The host id, or [`SANDBOX_HOST_CHOICE`].
-    pub host_id: Option<String>,
-    /// The working directory on that host.
-    pub workspace: Option<String>,
-    /// Start in a fresh worktree; `None` follows the user's global default.
-    pub use_worktree: Option<bool>,
-    /// The branch new worktrees fork from.
-    pub base_branch: Option<String>,
-    /// The agent id.
-    pub agent_id: Option<String>,
-    /// The model, for an agent that takes one.
-    pub model: Option<String>,
-    /// The reasoning effort, for an agent that takes one.
-    pub effort: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ProjectSettings => "A project's new-session defaults; `None` is no default." {
+        pub host_id: Option<String> => "The host id, or [`SANDBOX_HOST_CHOICE`].",
+        pub workspace: Option<String> => "The working directory on that host.",
+        pub use_worktree: Option<bool> => "Start in a fresh worktree; `None` follows the user's global default.",
+        pub base_branch: Option<String> => "The branch new worktrees fork from.",
+        pub agent_id: Option<String> => "The agent id.",
+        pub model: Option<String> => "The model, for an agent that takes one.",
+        pub effort: Option<String> => "The reasoning effort, for an agent that takes one.",
+    }
 }
 
 impl ProjectSettings {
     /// Reads the settings from a project's `config` object; a missing one has none.
-    ///
     /// # Errors
     /// A description of the first field with the wrong shape.
     pub fn from_config(config: Option<&Map<String, Value>>) -> Result<Self, String> {
@@ -105,20 +97,15 @@ impl ProjectSettings {
     }
 }
 
-/// How the sidebar orders projects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[serde(rename_all = "lowercase")]
-pub enum ProjectSortMode {
-    /// By name.
-    Alphabetical,
-    /// The caller's saved order.
-    Manual,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[serde(rename_all = "lowercase")] pub enum ProjectSortMode => "How the sidebar orders projects." {
+        Alphabetical => "By name.",
+        Manual => "The caller's saved order.",
+    }
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The stored defaults of `project`; a label-only project has none yet.
-    ///
     /// # Errors
     /// The read errors; [`SessionError::MalformedResponse`] for a malformed project or config.
     pub async fn project_settings(
@@ -131,7 +118,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Saves `settings` as `project`'s defaults, promoting a label-only project first, and returns the project with its id.
-    ///
     /// # Errors
     /// The promotion's errors (see [`Self::rename_project`]); the read and write errors.
     pub async fn save_project_settings(
@@ -147,7 +133,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Saves the viewer's project mute alongside its existing config.
-    ///
     /// # Errors
     /// As [`Self::save_project_settings`].
     pub async fn set_project_muted(
@@ -168,7 +153,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Sets or clears `project`'s emoji icon (`config.icon`), promoting a label-only project.
-    ///
     /// # Errors
     /// As [`Self::save_project_settings`].
     pub async fn set_project_icon(
@@ -189,7 +173,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// How projects are sorted (`GET /v1/projects/order`); a server without an order sorts them by name.
-    ///
     /// # Errors
     /// The read errors; [`SessionError::MalformedResponse`] for a malformed body.
     pub async fn project_sort_mode(&self) -> Result<ProjectSortMode, SessionError> {
@@ -210,7 +193,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Drops the saved project order, so projects sort by name again.
-    ///
     /// # Errors
     /// The write errors.
     pub async fn sort_projects_alphabetically(&self) -> Result<(), SessionError> {

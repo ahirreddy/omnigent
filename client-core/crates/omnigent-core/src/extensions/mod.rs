@@ -41,20 +41,14 @@ pub const HOST_REQUEST_TIMEOUT_SECONDS: u32 = 10;
 pub const MAX_ERROR_CHARS: usize = 512;
 
 pub_structs! {
-    /// Who a bridge message is for: one mount of one page. The nonce is new for every mount.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct ExtensionIdentity {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionIdentity => "Who a bridge message is for: one mount of one page. The nonce is new for every mount." {
         pub extension_id: String => "The extension.",
         pub page_id: String => "The page.",
         pub view: String => "The view the bundle renders for the page.",
         pub nonce: String => "The mount's nonce: lowercase hex.",
         pub api_version: u32 => "The bridge version, [`EXTENSION_RPC_VERSION`].",
     }
-    /// Why a host method failed, as the extension sees it.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
-    #[error("{code}: {message}")]
-    pub struct ExtensionHostError {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)] #[error("{code}: {message}")] pub struct ExtensionHostError => "Why a host method failed, as the extension sees it." {
         pub code: String => "The code the SDK raises.",
         pub message: String => "What went wrong.",
     }

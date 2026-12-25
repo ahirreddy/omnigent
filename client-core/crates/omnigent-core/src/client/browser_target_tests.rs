@@ -2,7 +2,6 @@
 
 use super::{BROWSER_TARGET_LABEL, BrowserTarget as T};
 use crate::client::test_support::{RouteTransport, connected, json_str, run};
-
 const SESS: &str = "/v1/sessions/conv_a";
 
 #[test]

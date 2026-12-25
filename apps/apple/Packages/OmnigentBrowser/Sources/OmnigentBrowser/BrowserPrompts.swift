@@ -49,10 +49,8 @@ public enum BrowserPrompt: Identifiable {
     }
   }
 }
-
 /// What every prompt shares.
-@Observable
-public class BrowserPromptBase {
+@Observable public class BrowserPromptBase {
   /// Identity.
   public let id = UUID()
   /// Whether it was answered or withdrawn.
@@ -70,7 +68,6 @@ public class BrowserPromptBase {
     isFinished = true
   }
 }
-
 /// Which JavaScript dialog the page opened.
 nonisolated public enum BrowserDialogKind: String, Sendable, Hashable {
   case alert
@@ -78,7 +75,6 @@ nonisolated public enum BrowserDialogKind: String, Sendable, Hashable {
   case prompt
   case beforeUnload = "beforeunload"
 }
-
 /// A JavaScript dialog. The page waits for the answer.
 public final class BrowserDialogPrompt: BrowserPromptBase {
   /// The dialog type.
@@ -90,20 +86,16 @@ public final class BrowserDialogPrompt: BrowserPromptBase {
   /// `prompt()` only: the initial text.
   public let defaultText: String
   private let answer: (_ accepted: Bool, _ text: String?) -> Void
-  package init(
-    kind: BrowserDialogKind, origin: URL?, message: String, defaultText: String,
-    answer: @escaping (_ accepted: Bool, _ text: String?) -> Void
-  ) {
+  package init(kind: BrowserDialogKind, origin: URL?, message: String, defaultText: String,
+    answer: @escaping (_ accepted: Bool, _ text: String?) -> Void) {
     (self.kind, self.origin, self.message, self.defaultText, self.answer) = (
-      kind, origin, message, defaultText, answer
-    )
+      kind, origin, message, defaultText, answer)
   }
   /// OK, Leave, or the prompt text.
   public func accept(text: String? = nil) { if finish() { answer(true, text) } }
   /// Cancel, Stay.
   public func cancel() { if finish() { answer(false, nil) } }
 }
-
 /// Permissions a page can ask for.
 nonisolated public struct BrowserPermissions: OptionSet, Sendable, Hashable {
   /// Raw bits.
@@ -134,19 +126,16 @@ nonisolated public struct BrowserPermissions: OptionSet, Sendable, Hashable {
     (.notifications, "notifications"), (.clipboard, "clipboard"),
     (.screenCapture, "screen capture"), (.midi, "MIDI devices"),
     (.localNetwork, "apps and devices on your computer and local network"),
-    (.other, "other features"),
-  ]
+    (.other, "other features")]
   /// The names of the permissions in this set.
   public var names: [String] { Self.named.filter { contains($0.0) }.map(\.1) }
 }
-
 /// The answer to a permission prompt.
 nonisolated public enum BrowserPermissionAnswer: Sendable, Hashable {
   case allow
   case deny
   case dismiss
 }
-
 /// A permission request. One decision covers every permission in it.
 public final class BrowserPermissionPrompt: BrowserPromptBase {
   /// The requesting origin, `scheme://host[:port]`.
@@ -154,8 +143,7 @@ public final class BrowserPermissionPrompt: BrowserPromptBase {
   /// What the page asked for.
   public let permissions: BrowserPermissions
   private let answer: (BrowserPermissionAnswer) -> Void
-  package init(
-    origin: String, permissions: BrowserPermissions,
+  package init(origin: String, permissions: BrowserPermissions,
     answer: @escaping (BrowserPermissionAnswer) -> Void
   ) { (self.origin, self.permissions, self.answer) = (origin, permissions, answer) }
   /// Grants the request.
@@ -165,7 +153,6 @@ public final class BrowserPermissionPrompt: BrowserPromptBase {
   /// Closes without deciding.
   public func dismiss() { if finish() { answer(.dismiss) } }
 }
-
 /// What a file chooser may pick.
 nonisolated public enum BrowserFileChooserMode: String, Sendable, Hashable {
   case open
@@ -173,7 +160,6 @@ nonisolated public enum BrowserFileChooserMode: String, Sendable, Hashable {
   case openFolder
   case save
 }
-
 /// A file chooser.
 public final class BrowserFileChooserPrompt: BrowserPromptBase {
   /// What may be picked.
@@ -187,18 +173,15 @@ public final class BrowserFileChooserPrompt: BrowserPromptBase {
   private let answer: ([URL]) -> Void
   package init(
     mode: BrowserFileChooserMode, allowedExtensions: [String], allowedMIMETypes: [String],
-    suggestedName: String, answer: @escaping ([URL]) -> Void
-  ) {
+    suggestedName: String, answer: @escaping ([URL]) -> Void) {
     (self.mode, self.allowedExtensions, self.allowedMIMETypes, self.suggestedName, self.answer) = (
-      mode, allowedExtensions, allowedMIMETypes, suggestedName, answer
-    )
+      mode, allowedExtensions, allowedMIMETypes, suggestedName, answer)
   }
   /// Answers with file URLs.
   public func choose(_ urls: [URL]) { if finish() { answer(urls) } }
   /// Cancels.
   public func cancel() { if finish() { answer([]) } }
 }
-
 /// A download waiting for a destination.
 public final class BrowserDownloadPrompt: BrowserPromptBase {
   /// What is downloaded.
@@ -210,20 +193,16 @@ public final class BrowserDownloadPrompt: BrowserPromptBase {
   /// The size, when known.
   public let totalBytes: Int64?
   private let answer: (URL?) -> Void
-  package init(
-    url: URL?, suggestedName: String, mimeType: String, totalBytes: Int64?,
-    answer: @escaping (URL?) -> Void
-  ) {
+  package init(url: URL?, suggestedName: String, mimeType: String, totalBytes: Int64?,
+    answer: @escaping (URL?) -> Void) {
     (self.url, self.suggestedName, self.mimeType, self.totalBytes, self.answer) = (
-      url, suggestedName, mimeType, totalBytes, answer
-    )
+      url, suggestedName, mimeType, totalBytes, answer)
   }
   /// Saves to `destination`. The engine then reports a `BrowserDownload`.
   public func save(to destination: URL) { if finish() { answer(destination) } }
   /// Cancels the download.
   public func cancel() { if finish() { answer(nil) } }
 }
-
 /// Where credentials apply.
 nonisolated public struct BrowserProtectionSpace: Sendable, Hashable {
   /// Host.
@@ -242,11 +221,9 @@ nonisolated public struct BrowserProtectionSpace: Sendable, Hashable {
   public init(host: String, port: Int, realm: String, scheme: String, isProxy: Bool, isSecure: Bool)
   {
     (self.host, self.port, self.realm, self.scheme, self.isProxy, self.isSecure) = (
-      host, port, realm, scheme, isProxy, isSecure
-    )
+      host, port, realm, scheme, isProxy, isSecure)
   }
 }
-
 /// A user name and password.
 nonisolated public struct BrowserCredential: Sendable, Hashable {
   /// The user name.
@@ -258,7 +235,6 @@ nonisolated public struct BrowserCredential: Sendable, Hashable {
     (self.username, self.password) = (username, password)
   }
 }
-
 /// HTTP or proxy authentication.
 public final class BrowserAuthPrompt: BrowserPromptBase {
   /// Where the credentials apply.
@@ -272,7 +248,6 @@ public final class BrowserAuthPrompt: BrowserPromptBase {
   /// Cancels.
   public func cancel() { if finish() { answer(nil) } }
 }
-
 /// A certificate error. Proceed only when `isOverridable` and the app's policy allows it.
 public final class BrowserCertificatePrompt: BrowserPromptBase {
   /// The URL that failed.
@@ -288,13 +263,10 @@ public final class BrowserCertificatePrompt: BrowserPromptBase {
   /// Whether proceeding is possible at all.
   public let isOverridable: Bool
   private let answer: (_ proceed: Bool) -> Void
-  package init(
-    url: URL?, message: String, errorCode: Int, subject: String, issuer: String,
-    isOverridable: Bool, answer: @escaping (Bool) -> Void
-  ) {
+  package init(url: URL?, message: String, errorCode: Int, subject: String, issuer: String,
+    isOverridable: Bool, answer: @escaping (Bool) -> Void) {
     (self.url, self.message, self.errorCode, self.subject, self.issuer, self.isOverridable) = (
-      url, message, errorCode, subject, issuer, isOverridable
-    )
+      url, message, errorCode, subject, issuer, isOverridable)
     self.answer = answer
   }
   /// Proceeds. Throws when the error is not overridable; the load then stays blocked.
@@ -308,7 +280,6 @@ public final class BrowserCertificatePrompt: BrowserPromptBase {
   /// Goes back to safety.
   public func cancel() { if finish() { answer(false) } }
 }
-
 /// `<input type=color>`.
 public final class BrowserColorPrompt: BrowserPromptBase {
   /// The current value, "#rrggbb".

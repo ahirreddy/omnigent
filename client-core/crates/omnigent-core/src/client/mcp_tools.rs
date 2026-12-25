@@ -8,60 +8,41 @@ use super::json::{
 use super::requests::{malformed, validate_identifier};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::{pub_enums, pub_structs};
 
-/// How the host's connection to the MCP server went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum McpConnection {
-    /// It answered with its tools.
-    Connected,
-    /// It needs a sign-in the harness's credentials can't stand in for.
-    NeedsAuth,
-    /// It couldn't be reached.
-    Unreachable,
-    /// It didn't answer in time.
-    Timeout,
-    /// Its configuration can't be probed from the host.
-    Unsupported,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum McpConnection => "How the host's connection to the MCP server went." {
+        Connected => "It answered with its tools.",
+        NeedsAuth => "It needs a sign-in the harness's credentials can't stand in for.",
+        Unreachable => "It couldn't be reached.",
+        Timeout => "It didn't answer in time.",
+        Unsupported => "Its configuration can't be probed from the host.",
+    }
 }
 
-/// One tool an MCP server offers.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct McpTool {
-    /// Its name.
-    pub name: String,
-    /// What it does.
-    pub description: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct McpTool => "One tool an MCP server offers." {
+        pub name: String => "Its name.",
+        pub description: Option<String> => "What it does.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct McpServerTools => "What the probe found." {
+        pub tools: Vec<McpTool> => "The tools, in the server's order.",
+        pub connection: McpConnection => "How the connection went.",
+        pub truncated: bool => "The host listed only the first 500.",
+    }
 }
 
-/// What the probe found.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpServerTools {
-    /// The tools, in the server's order.
-    pub tools: Vec<McpTool>,
-    /// How the connection went.
-    pub connection: McpConnection,
-    /// The host listed only the first 500.
-    pub truncated: bool,
-}
-
-/// The probe's outcome, or why the host couldn't probe.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum McpToolsRead {
-    /// The host probed the server.
-    Probed(McpServerTools),
-    /// The server has no probe route (`404`): rows stay static.
-    RouteMissing,
-    /// The host predates the probe (`501`).
-    HostOutdated,
-    /// The host is busy probing other servers (`503`).
-    Busy,
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum McpToolsRead => "The probe's outcome, or why the host couldn't probe." {
+        Probed(McpServerTools) => "The host probed the server.",
+        RouteMissing => "The server has no probe route (`404`): rows stay static.",
+        HostOutdated => "The host predates the probe (`501`).",
+        Busy => "The host is busy probing other servers (`503`).",
+    }
 }
 
 impl McpServerTools {
     /// Decodes the probe's answer.
-    ///
     /// # Errors
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
@@ -92,7 +73,6 @@ impl McpServerTools {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Asks `host_id` to connect to `harness`'s MCP server `server` (shipped by `plugin`, with the plugin entry `source_id`) and list its tools.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`], the read errors and `MalformedResponse`.
     pub async fn mcp_server_tools(

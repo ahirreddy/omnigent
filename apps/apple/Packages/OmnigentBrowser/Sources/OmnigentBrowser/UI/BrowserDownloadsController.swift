@@ -5,39 +5,39 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Downloads for all profiles or one tab's profile, including the save preferences.
 public final class BrowserDownloadsController: NativeViewController {
   private let list: BrowserDownloadsView
   /// Pass a profile identifier to restrict the list to that profile.
-  public init(
-    center: BrowserDownloadCenter, settings: BrowserDownloadSettings,
-    profileIdentifier: String? = nil
-  ) {
+  public init(center: BrowserDownloadCenter, settings: BrowserDownloadSettings,
+    profileIdentifier: String? = nil) {
     list = BrowserDownloadsView(
       center: center, settings: settings, profileIdentifier: profileIdentifier)
     super.init(nibName: nil, bundle: nil)
     preferredContentSize = CGSize(width: 380, height: 320)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
   public override func loadView() { view = list }
 }
-
 final class BrowserDownloadsButton: NativeLayoutView {
   private let presenter: BrowserPromptPresenter
   private let action = NativeButton.plain(
     "Downloads", symbol: "arrow.down.circle", id: "browser.downloads")
   private let observation = NativeObservation()
   private let popover = NativePopover()
-  var profileIdentifier: String? {
-    didSet { if profileIdentifier != oldValue { observe() } }
-  }
+  var profileIdentifier: String? { didSet { if profileIdentifier != oldValue { observe() } } }
   init(presenter: BrowserPromptPresenter, profileIdentifier: String? = nil) {
     (self.presenter, self.profileIdentifier) = (presenter, profileIdentifier)
     super.init(frame: .zero)
     addSubview(action)
-    action.onPress = { [weak self] in self?.showDownloads() }
+    action.onPress = { [weak self] in
+      guard let self else { return }
+      popover.toggle({
+          BrowserDownloadsView(
+            center: self.presenter.downloadCenter, settings: self.presenter.downloadSettings,
+            profileIdentifier: self.profileIdentifier)
+        }, size: CGSize(width: 380, height: 320), from: action)
+    }
     observe()
     attachmentDidChange = { [weak self] in if !$0 { self?.popover.close(animated: false) } }
   }
@@ -52,37 +52,21 @@ final class BrowserDownloadsButton: NativeLayoutView {
         title: "Downloads", symbol: active ? "arrow.down.circle.fill" : "arrow.down.circle")
     }
   }
-  private func showDownloads() {
-    if popover.isPresented {
-      popover.close()
-      return
-    }
-    let content = BrowserDownloadsView(
-      center: presenter.downloadCenter, settings: presenter.downloadSettings,
-      profileIdentifier: profileIdentifier)
-    popover.present(content, size: CGSize(width: 380, height: 320), from: action)
-  }
 }
-
 final class BrowserDownloadsView: NativeLayoutView {
   private let list = BrowserRowList(rowHeight: 78)
   private let preferences = DownloadSettingsControls(inForm: false)
   private let content = NativeStack(.vertical, spacing: 10)
   private let items = NativeObservation()
   private let selection = NativeObservation()
-  init(
-    center: BrowserDownloadCenter, settings: BrowserDownloadSettings,
-    profileIdentifier: String? = nil
-  ) {
+  init(center: BrowserDownloadCenter, settings: BrowserDownloadSettings,
+    profileIdentifier: String? = nil) {
     super.init(frame: CGRect(x: 0, y: 0, width: 380, height: 320))
     identify("browser.downloadsList")
     applyTouchBackground(.system)
-    let empty = NativeLabel.browser("No Downloads", style: .headline)
-    empty.align(.center)
-    list.emptyView = NativeStack.centered([empty])
+    list.setEmpty("No Downloads", lines: 1, style: .headline)
     content.append(list, share: 1)
-    content.append(
-      NativeStack(
+    content.append(NativeStack(
         .vertical, insets: ContentInsets(top: 0, leading: 10, bottom: 10, trailing: 10),
         views: [preferences]))
     addSubview(content)
@@ -98,7 +82,6 @@ final class BrowserDownloadsView: NativeLayoutView {
   }
   override func arrange(in rect: CGRect) { content.place(in: safeContentRect(in: rect)) }
 }
-
 final class BrowserDownloadRow: NativeLayoutView {
   private let name = NativeLabel.browser()
   private let status = NativeLabel.browser(secondary: true, style: .caption1)
@@ -112,8 +95,7 @@ final class BrowserDownloadRow: NativeLayoutView {
   private var download: BrowserDownload?
   init(download: BrowserDownload? = nil) {
     super.init(frame: .zero)
-    issue.textColor = .systemRed
-    issue.isHidden = true
+    (issue.textColor, issue.isHidden) = (.systemRed, true)
     action.onPress = { [weak self] in self?.perform() }
     let details = NativeStack(.vertical, spacing: 3)
     details.append(name)
@@ -128,9 +110,8 @@ final class BrowserDownloadRow: NativeLayoutView {
   }
   func show(_ download: BrowserDownload) {
     guard self.download !== download else { return }
-    self.download = download
-    name.value = download.destination.lastPathComponent
-    issue.isHidden = true
+    (self.download, name.value, issue.isHidden) = (
+      download, download.destination.lastPathComponent, true)
     observation.observe { [weak self] in self?.update(download) }
   }
   private func perform() {
@@ -138,8 +119,7 @@ final class BrowserDownloadRow: NativeLayoutView {
     if download.state == .complete && revealFileInFinder(download.destination) { return }
     guard !download.state.isFinal else { return }
     do { try download.cancel() } catch {
-      issue.value = error.localizedDescription
-      issue.isHidden = false
+      (issue.value, issue.isHidden) = (error.localizedDescription, false)
       requestLayout()
     }
   }
@@ -147,15 +127,13 @@ final class BrowserDownloadRow: NativeLayoutView {
     let fraction = download.fractionCompleted
     let indeterminate = fraction == nil && !download.state.isFinal
     let canReveal = browserValue(mac: true, touch: false) && download.state == .complete
-    status.value = Self.statusText(download)
-    action.isHidden = download.state.isFinal && !canReveal
-    action.update(
-      title: canReveal ? "Show in Finder" : "Cancel",
+    (status.value, action.isHidden, busy.isSpinning) = (
+      Self.statusText(download), download.state.isFinal && !canReveal, indeterminate)
+    action.update(title: canReveal ? "Show in Finder" : "Cancel",
       symbol: canReveal ? "magnifyingglass" : "xmark.circle")
     progress.update(
       visible: browserValue(mac: indeterminate || fraction != nil, touch: fraction != nil),
       value: fraction ?? 0, indeterminate: indeterminate)
-    busy.isSpinning = indeterminate
     requestLayout()
   }
   static func statusText(_ download: BrowserDownload) -> String {

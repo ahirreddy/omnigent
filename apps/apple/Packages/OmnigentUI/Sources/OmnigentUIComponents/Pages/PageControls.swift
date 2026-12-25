@@ -1,10 +1,11 @@
-import Foundation
+public import Foundation
 public import OmnigentPlatform
+import WebKit
 
 #if os(macOS)
-  import AppKit
+  public import AppKit
 #else
-  import UIKit
+  public import UIKit
 #endif
 
 extension ContentField {
@@ -16,42 +17,56 @@ extension ContentField {
     }
   }
 }
-
 func bindAction<Value>(
   _ value: Value?, to perform: (@MainActor (Value) -> Void)?
 ) -> (@MainActor () -> Void)? {
   guard let value, let perform else { return nil }
   return { perform(value) }
 }
-
 extension NativeValue where Value: Equatable {
   func onChange(_ handler: @escaping @MainActor (Value) -> Void) -> Self {
     NativeValue(
-      get: { value },
-      set: {
+      { value },
+      {
         guard value != $0 else { return }
         value = $0
         handler($0)
       })
   }
 }
-
 extension NativeValue where Value == String {
   func prefixing(_ limit: Int) -> Self {
-    NativeValue(get: { value }, set: { value = String($0.prefix(limit)) })
+    NativeValue({ value }, { value = String($0.prefix(limit)) })
   }
 }
-
 extension NativeValue where Value == String? {
-  func orEmpty() -> NativeValue<String> {
-    NativeValue<String>(get: { value ?? "" }, set: { value = $0 })
-  }
+  func orEmpty() -> NativeValue<String> { NativeValue<String>({ value ?? "" }, { value = $0 }) }
 }
-
 extension NativeSlot {
   func display(_ view: NativeView?) { (content, isHidden) = (view, view == nil) }
 }
-
+func vCol(
+  _ spacing: CGFloat = Theme.Spacing.small, insets: ContentInsets = .zero,
+  alignment: NativeStack.Alignment = .fill, _ views: [NativeView?] = []
+) -> NativeStack {
+  NativeStack.column(spacing: spacing, insets: insets, alignment: alignment, views)
+}
+func vCol(
+  _ views: [NativeView?], insets: ContentInsets = .zero, alignment: NativeStack.Alignment = .fill
+) -> NativeStack {
+  NativeStack.column(spacing: Theme.Spacing.small, insets: insets, alignment: alignment, views)
+}
+func hRow(
+  _ spacing: CGFloat = Theme.Spacing.small, insets: ContentInsets = .zero,
+  alignment: NativeStack.Alignment = .center, _ views: [NativeView?] = []
+) -> NativeStack {
+  NativeStack.row(spacing: spacing, insets: insets, alignment: alignment, views)
+}
+func hRow(
+  _ views: [NativeView?], insets: ContentInsets = .zero, alignment: NativeStack.Alignment = .center
+) -> NativeStack {
+  NativeStack.row(spacing: Theme.Spacing.small, insets: insets, alignment: alignment, views)
+}
 extension NativeStack {
   static func row(
     spacing: CGFloat = Theme.Spacing.small, insets: ContentInsets = .zero,
@@ -91,7 +106,6 @@ extension NativeStack {
   }
   func set(_ views: [NativeView?]) { setViews(views.compactMap(\.self)) }
 }
-
 extension TabMenuEntry {
   static func item(
     _ title: String, symbol: String? = nil, id: String? = nil, help: String? = nil,
@@ -101,13 +115,9 @@ extension TabMenuEntry {
       .init(title: title, symbol: symbol, identifier: id, help: help, enabled: enabled, run: run))
   }
 }
-
 enum PageButtonStyle {
-  case plain
-  case secondary
-  case primary
+  case plain, secondary, primary
 }
-
 final class PageSheet: NativeLayoutView {
   struct Validation {
     let enabled: Bool
@@ -123,7 +133,6 @@ final class PageSheet: NativeLayoutView {
   private let spinner = NativeSpinner(size: .small, spinning: false)
   private let actions = NativeStack.row(insets: .init(Theme.Spacing.large))
   private let context: NativeViewContext
-
   init(
     _ name: String, action: String, identifier: String, in context: NativeViewContext,
     cancel: @escaping @MainActor () -> Void, submit: @escaping @MainActor () -> Void
@@ -138,7 +147,6 @@ final class PageSheet: NativeLayoutView {
   }
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func validate(_ read: @escaping @MainActor () -> Validation) {
     validation.observe { [weak self] in
       guard let self else { return }
@@ -152,7 +160,6 @@ final class PageSheet: NativeLayoutView {
       syncNavigation()
     }
   }
-
   #if os(macOS)
     private func assembleBody(name: String, action: String, identifier: String) -> NativeStack {
       for btn in [cancel, submit] { (btn.bezelStyle, btn.controlSize) = (.push, .large) }
@@ -169,8 +176,7 @@ final class PageSheet: NativeLayoutView {
     }
     private func syncNavigation() {}
   #else
-    private var navigationItem: UINavigationItem?
-    private var confirmItem: UIBarButtonItem?
+    private var (navigationItem, confirmItem): (UINavigationItem?, UIBarButtonItem?) = (nil, nil)
     private func assembleBody(name: String, action: String, identifier: String) -> NativeStack {
       for item in [cancel, title, spinner, submit] as [NativeView] {
         actions.append(item, share: item === title ? 1 : 0)
@@ -198,15 +204,13 @@ final class PageSheet: NativeLayoutView {
     }
     private func syncNavigation() {
       guard let item = navigationItem else { return }
-      (item.leftBarButtonItem?.isEnabled, confirmItem?.isEnabled) = (
-        cancel.isEnabled, submit.isEnabled
-      )
+      item.leftBarButtonItem?.isEnabled = cancel.isEnabled
+      confirmItem?.isEnabled = submit.isEnabled
       item.rightBarButtonItem =
         spinner.isHidden ? confirmItem : UIBarButtonItem(customView: NativeSpinner(size: .small))
     }
   #endif
 }
-
 final class PageColumn: NativeLayoutView {
   let fields: NativeStack
   private let maximum: CGFloat
@@ -228,7 +232,6 @@ final class PageColumn: NativeLayoutView {
     fields.place(x: floor(rect.midX - width / 2), y: rect.minY, width: width, height: rect.height)
   }
 }
-
 class AdaptivePage: NativeLayoutView {
   private var lastContext = NativeViewContext()
   private(set) var context = NativeViewContext()
@@ -259,7 +262,6 @@ class AdaptivePage: NativeLayoutView {
     super.arrange(in: rect)
   }
 }
-
 class ScrollPage: AdaptivePage {
   let page: PageColumn
   var usesAdaptiveGutter: Bool { true }
@@ -278,7 +280,6 @@ class ScrollPage: AdaptivePage {
   }
   func renderContent() {}
 }
-
 final class PageCard: ContentMenuHost {
   private var hoverTracker: NativeHoverTracker?
   init(
@@ -294,7 +295,6 @@ final class PageCard: ContentMenuHost {
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 }
-
 extension NativeViewContext {
   func pageHeading(_ title: String) -> NativeView {
     let heading = text(title, style: .title1, weight: .bold)
@@ -310,6 +310,10 @@ extension NativeViewContext {
   func cardSection(_ title: String?, _ views: [NativeView?]) -> NativeStack {
     formSection(title, views: views.compactMap(\.self))
   }
+  func muted(
+    _ value: String, style: NativeFont.TextStyle = .callout, lines: Int = 0
+  ) -> ContentLabel { text(value, style: style, color: .secondaryText, lines: lines) }
+  func errDetail(_ value: String) -> NativeView { formDetail(value, color: .systemRed) }
   func text(
     _ value: String, style: NativeFont.TextStyle = .body, weight: NativeFont.Weight? = nil,
     color: NativeColor = .primaryText, lines: Int = 0
@@ -403,8 +407,8 @@ extension NativeViewContext {
     selection: NativeValue<Option>, id: String, onChange: (@MainActor (Option) -> Void)? = nil
   ) -> ContentSegments {
     let chosen = NativeValue<Int>(
-      get: { options.firstIndex(of: selection.value) ?? 0 },
-      set: { index in
+      { options.firstIndex(of: selection.value) ?? 0 },
+      { index in
         guard options.indices.contains(index), selection.value != options[index] else { return }
         selection.value = options[index]
         onChange?(options[index])
@@ -441,16 +445,12 @@ extension NativeViewContext {
     return grid
   }
 }
-
 final class PageDatePicker: NativeSlot {
   enum Component {
-    case date
-    case time
+    case date, time
   }
   private let selection: NativeValue<Date>
-  private let observation = NativeObservation()
-  private let picker = PlatformDatePicker()
-
+  private let (observation, picker) = (NativeObservation(), PlatformDatePicker())
   init(
     _ title: String, selection: NativeValue<Date>, component: Component = .date,
     identifier: String? = nil, showsTitle: Bool = true,
@@ -479,7 +479,6 @@ final class PageDatePicker: NativeSlot {
     if selection.value != value { selection.value = value }
   }
 }
-
 final class ScheduleStepper: NativeSlot {
   private let stepper: NativeStepper
   private let observation = NativeObservation()
@@ -508,7 +507,6 @@ final class ScheduleStepper: NativeSlot {
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 }
-
 #if os(macOS)
   private typealias PlatformDatePicker = NSDatePicker
   extension NSDatePicker {
@@ -519,9 +517,8 @@ final class ScheduleStepper: NativeSlot {
     fileprivate func configureDatePicker(
       component: PageDatePicker.Component, target: AnyObject, action: Selector
     ) {
-      (datePickerElements, datePickerStyle, self.target, self.action) = (
-        component == .date ? .yearMonthDay : .hourMinute, .textFieldAndStepper, target, action
-      )
+      datePickerElements = component == .date ? .yearMonthDay : .hourMinute
+      (datePickerStyle, self.target, self.action) = (.textFieldAndStepper, target, action)
     }
     fileprivate func setDateBounds(_ range: ClosedRange<Date>) {
       (minDate, maxDate) = (range.lowerBound, range.upperBound)
@@ -551,10 +548,8 @@ final class ScheduleStepper: NativeSlot {
   extension NativeLayoutView { func observeHorizontalSizeClass() {} }
   extension NativeScrollView {
     func configureTwoAxisScroll(document: NativeView) {
-      document.wantsLayer = true
-      (drawsBackground, hasVerticalScroller, hasHorizontalScroller, autohidesScrollers) = (
-        false, true, true, true
-      )
+      (document.wantsLayer, drawsBackground) = (true, false)
+      (hasVerticalScroller, hasHorizontalScroller, autohidesScrollers) = (true, true, true)
       documentView = document
     }
     func setCanvasContentSize(_ size: CGSize) {}
@@ -598,7 +593,8 @@ final class ScheduleStepper: NativeSlot {
     func styleWeekdayPill(selected: Bool, in context: NativeViewContext) {
       guard selected else { return }
       applyProminentChrome(primary: true, in: context)
-      (configuration?.cornerStyle, configuration?.contentInsets) = (.capsule, .zero)
+      configuration?.cornerStyle = .capsule
+      configuration?.contentInsets = .zero
     }
     func setCommandReturnShortcut() {}
   }
@@ -647,7 +643,6 @@ final class ScheduleStepper: NativeSlot {
     }
   }
 #endif
-
 /// A viewer's shortcut to a pinned gadget.
 nonisolated public struct GadgetPin: Hashable, Sendable, Identifiable {
   /// The identifier used to open the gadget.
@@ -657,7 +652,6 @@ nonisolated public struct GadgetPin: Hashable, Sendable, Identifiable {
   /// Creates a shortcut from a pinned directory entry.
   public init(id: String, name: String) { (self.id, self.name) = (id, name) }
 }
-
 /// Opens the native gadget directory for a signed-in viewer.
 public struct OpenGadgetsAction: Sendable {
   nonisolated struct ShelfID: Hashable, Sendable {
@@ -669,7 +663,6 @@ public struct OpenGadgetsAction: Sendable {
   let openPin: @MainActor @Sendable (String) -> Void
   let refresh: @MainActor @Sendable () -> Void
   private let open: @MainActor @Sendable (String?) -> Void
-
   /// Creates the gadget directory action for an account revision.
   public init(
     account: String, revision: Int, open: @escaping @MainActor @Sendable (String?) -> Void,
@@ -680,10 +673,9 @@ public struct OpenGadgetsAction: Sendable {
     shelfID = ShelfID(account: account, revision: revision)
     (self.loadPins, self.openPin, self.refresh, self.open) = (loadPins, openPin, refresh, open)
   }
-  /// Opens the library, or the gadgets linked to a session for this viewer.
+  /// Opens the gadget library or session-linked gadgets for this viewer.
   @MainActor public func callAsFunction(_ sessionID: String?) { open(sessionID) }
 }
-
 extension NativeViewContext {
   /// The server offers gadgets in this window.
   public var openGadgets: OpenGadgetsAction? {
@@ -692,5 +684,177 @@ extension NativeViewContext {
   }
   private enum OpenGadgetsOption: NativeContextKey {
     static let defaultValue: OpenGadgetsAction? = nil
+  }
+}
+/// Relays lifecycle events and JSON messages between an extension frame and its host.
+@MainActor
+public final class ExtensionFrameChannel {
+  /// The frame loaded for the first time and is ready for `init`.
+  public var loaded: () -> Void = {}
+  /// The frame loaded again unexpectedly.
+  public var reloaded: () -> Void = {}
+  /// The web content process terminated.
+  public var stopped: () -> Void = {}
+  /// A JSON message received from the extension.
+  public var received: (String) -> Void = { _ in }
+  weak var webView: WKWebView?
+  /// Creates an extension frame channel.
+  public init() {}
+  /// Sends the `init` message to the extension and returns whether initialization succeeded.
+  public func start(_ message: String) async -> Bool {
+    guard let webView else { return false }
+    let value = try? await webView.callAsyncJavaScript(
+      "return window.__omnigentHost.init(text) === true", arguments: ["text": message], in: nil,
+      contentWorld: .page)
+    return value as? Bool ?? false
+  }
+  /// Sends a JSON message to the extension in order.
+  public func send(_ message: String) {
+    guard let webView, let literal = Self.literal(message) else { return }
+    webView.evaluateJavaScript("window.__omnigentHost.post(\(literal))") { _, _ in }
+  }
+  /// Closes the extension's end of the channel.
+  public func close() {
+    webView?.evaluateJavaScript("window.__omnigentHost && window.__omnigentHost.close()") { _, _ in
+    }
+  }
+  nonisolated static func literal(_ text: String) -> String? {
+    (try? JSONEncoder().encode(text)).flatMap { String(bytes: $0, encoding: .utf8) }
+  }
+  func receive(_ body: Any) {
+    guard let fields = body as? [String: Any], let kind = fields["kind"] as? String else { return }
+    switch kind {
+    case "loaded": loaded()
+    case "reloaded": reloaded()
+    case "message": if let text = fields["text"] as? String { received(text) }
+    default: break
+    }
+  }
+}
+private struct ExtensionFrameView: NativeControlConfiguration {
+  static let handlerName = "omnigentExtension"
+  typealias Coordinator = ExtensionFrameCoordinator
+  typealias Control = WKWebView
+  let hostPage: String
+  let title: String
+  let channel: ExtensionFrameChannel
+  func makeCoordinator() -> ExtensionFrameCoordinator {
+    ExtensionFrameCoordinator(channel: channel)
+  }
+  func makeControl(context: Context) -> WKWebView {
+    let cfg = WKWebViewConfiguration()
+    cfg.websiteDataStore = .nonPersistent()
+    cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
+    cfg.userContentController.add(
+      ExtensionMessageProxy(coordinator: context.coordinator), name: Self.handlerName)
+    let view = WKWebView(frame: .zero, configuration: cfg)
+    (view.navigationDelegate, view.uiDelegate) = (context.coordinator, context.coordinator)
+    view.configureAccessibility(label: title)
+    view.makeTransparentDrawing()
+    channel.webView = view
+    view.loadHTMLString(hostPage, baseURL: nil)
+    return view
+  }
+  func refresh(_ view: WKWebView, context: Context) {}
+  static func releaseControl(_ view: WKWebView, coordinator: ExtensionFrameCoordinator) {
+    view.configuration.userContentController.removeScriptMessageHandler(forName: handlerName)
+    (view.navigationDelegate, view.uiDelegate) = (nil, nil)
+    view.stopLoading()
+  }
+}
+private final class ExtensionFrameCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+  let channel: ExtensionFrameChannel
+  init(channel: ExtensionFrameChannel) { self.channel = channel }
+  func receive(_ message: WKScriptMessage) {
+    if message.frameInfo.isMainFrame { channel.receive(message.body) }
+  }
+  func webView(
+    _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+    decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+  ) { decisionHandler(navigationAction.request.url?.scheme == "about" ? .allow : .cancel) }
+  func webView(
+    _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+    for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
+  ) -> WKWebView? { nil }
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { channel.stopped() }
+}
+private final class ExtensionMessageProxy: NSObject, WKScriptMessageHandler {
+  weak var coordinator: ExtensionFrameCoordinator?
+  init(coordinator: ExtensionFrameCoordinator) { self.coordinator = coordinator }
+  func userContentController(
+    _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
+  ) { coordinator?.receive(message) }
+}
+/// Hosts an extension page's loading, active, not-found, and retry states.
+public struct ExtensionPageView {
+  let state: ExtensionPageState
+  let channel: ExtensionFrameChannel
+  let actions: ExtensionPageActions
+  /// Creates the extension page with its current phase, relay channel, and actions.
+  public init(
+    state: ExtensionPageState, channel: ExtensionFrameChannel, actions: ExtensionPageActions
+  ) { (self.state, self.channel, self.actions) = (state, channel, actions) }
+  /// Builds an extension page with loading, retry, and active states.
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+    let page = ExtensionPageContent()
+    update(page, in: context)
+    return page
+  }
+  /// Updates the frame and its status as the extension loads or fails.
+  public func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? ExtensionPageContent)?.show(self, in: context)
+  }
+}
+private final class ExtensionPageContent: NativeLayoutView {
+  private let (frameSlot, overlay) = (NativeSlot(), NativeSlot())
+  private var mounted: String?
+  private weak var channel: ExtensionFrameChannel?
+  private var reported: InterfaceScheme?
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addSubview(frameSlot)
+    addSubview(overlay)
+  }
+  func show(_ input: ExtensionPageView, in context: NativeViewContext) {
+    let state = input.state
+    describeContent(state.title)
+    if state.phase == .activating || state.phase == .ready, let hostPage = state.hostPage {
+      if mounted != state.mountID || channel !== input.channel {
+        (mounted, channel) = (state.mountID, input.channel)
+        frameSlot.content = ExtensionFrameView(
+          hostPage: hostPage, title: state.title, channel: input.channel
+        ).makeView(in: context).named("extension-page-frame")
+      }
+    } else {
+      (mounted, channel, frameSlot.content) = (nil, nil, nil)
+    }
+    switch state.phase {
+    case .loading, .activating:
+      let spinner = NativeSpinner(size: .small)
+      spinner.configureAccessibility(label: "Loading extension")
+      let cover = NativeStack.column(spacing: 0, alignment: .center)
+      cover.backdrop = ThemeBackdrop(.canvas, in: context)
+      cover.appendSpace()
+      cover.append(spinner)
+      cover.appendSpace()
+      overlay.display(cover.named("extension-page-loading"))
+    case .ready: overlay.display(nil)
+    case .failed(let message):
+      overlay.display(
+        contentErrorState(
+          symbol: "exclamationmark.triangle", title: state.failureTitle, message: message,
+          retryID: "extension-page-retry", in: context, retry: input.actions.retry
+        ).named("extension-page-error"))
+    case .notFound:
+      overlay.display(
+        contentErrorState(
+          symbol: "puzzlepiece.extension", title: "Page not found",
+          message: "The URL you followed doesn’t match any route in this app.", in: context
+        ).named("extension-page-not-found"))
+    }
+    if reported != context.colorScheme {
+      reported = context.colorScheme
+      input.actions.themeChanged(context.isDark)
+    }
   }
 }

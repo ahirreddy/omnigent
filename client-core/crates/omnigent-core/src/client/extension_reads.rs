@@ -9,26 +9,20 @@ use crate::extensions::{
     decode_session_rows,
 };
 use crate::http::HttpTransport;
+use crate::macros::pub_enums;
 
 const CATALOG_PATH: &str = "/v1/extensions";
 const SESSIONS_PATH: &str = "/v1/sessions";
 
-/// A bundle asset as read.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum ExtensionAsset {
-    /// The asset's text.
-    Loaded {
-        /// The text.
-        text: String,
-    },
-    /// The server no longer has this digest (it restarted with another build): read the catalog again for the current one.
-    Stale,
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ExtensionAsset => "A bundle asset as read." {
+        Loaded { text: String => "The text." } => "The asset's text.",
+        Stale => "The server no longer has this digest (it restarted with another build): read the catalog again for the current one.",
+    }
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The enabled extensions.
-    ///
     /// # Errors
     /// The read errors and [`SessionError::MalformedResponse`].
     pub async fn extensions(&self) -> Result<Vec<Extension>, SessionError> {
@@ -42,7 +36,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Reads the asset at `url`, one of extension `extension_id`'s bundle assets.
-    ///
     /// # Errors
     /// [`SessionError::InvalidInput`] for a URL that is not one of the extension's assets; the read errors; [`SessionError::MalformedResponse`] for text that is not UTF-8.
     pub async fn extension_asset(
@@ -64,7 +57,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// A page of the caller's top-level, unarchived sessions, most recently changed first, as `sessions.listPage` reads it.
-    ///
     /// # Errors
     /// What the extension is told: `PermissionDenied` (401, 403), `Unavailable` (5xx), `StaleCursor` (the page before is gone), `HostError` otherwise.
     pub async fn extension_session_rows(

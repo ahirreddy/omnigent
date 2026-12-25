@@ -200,9 +200,7 @@ pub fn server_label(url: &Url, context: Option<&WebContext>) -> String {
 }
 
 pub_structs! {
-    /// A session cookie as the host's cookie store reports it.
-    #[derive(Clone, PartialEq, Eq)]
-    pub struct SessionCookie {
+    #[derive(Clone, PartialEq, Eq)] pub struct SessionCookie => "A session cookie as the host's cookie store reports it." {
         pub name: String => "Cookie name.",
         pub value: String => "Cookie value (a credential: `Debug` redacts it).",
         pub domain: String => "Domain attribute; a leading `.` allows subdomains.",
@@ -269,9 +267,7 @@ impl SessionCookie {
 }
 
 pub_structs! {
-    /// A created workspace session: the page to load, the cookies to install, and the origins the web view may stay on.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct WorkspaceSession {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct WorkspaceSession => "A created workspace session: the page to load, the cookies to install, and the origins the web view may stay on." {
         pub page_url: Url => "The page to load after installing the cookies.",
         pub cookies: Vec<SessionCookie> => "Cookie updates to install in the context's store.",
         pub allowed_origins: BTreeSet<String> => "Workspace origins (`https://host`) this session may navigate within.",
@@ -373,11 +369,9 @@ mod tests {
     use super::*;
     use crate::auth::databricks::test_support::{config, config_with, url};
     use crate::auth::testing::{APPS_DOMAIN, WORKSPACE_DOMAIN};
-
     fn host() -> String {
         format!("workspace.{WORKSPACE_DOMAIN}")
     }
-
     fn ws(path: &str) -> String {
         format!("https://{}{path}", host())
     }
@@ -402,7 +396,6 @@ mod tests {
         let other_cli =
             WebContext::new(&url(&ws("/omnigent?o=123")), &config_with("other-client")).unwrap();
         assert_ne!(first.store_identifier(), other_cli.store_identifier());
-
         let never = || -> Result<OAuthConfiguration, DatabricksError> {
             Err(DatabricksError::InvalidClientId)
         };
@@ -423,7 +416,6 @@ mod tests {
             server_label(&url(&ws("/omnigent?o=123")), Some(&first)),
             format!("{} · 123", host())
         );
-
         let sess = WorkspaceSession::for_context(&first, Vec::new());
         let nav = sess
             .navigation_url(&url(&ws("/omnigent/c/abc")))

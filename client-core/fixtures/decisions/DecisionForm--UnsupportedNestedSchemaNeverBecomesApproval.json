@@ -1,18 +1,1 @@
-{
-  "elicitation_id": "request",
-  "params": {
-    "requestedSchema": {
-      "type": "object",
-      "properties": {
-        "config": {
-          "type": "object",
-          "properties": {
-            "name": {
-              "type": "string"
-            }
-          }
-        }
-      }
-    }
-  }
-}
+{"elicitation_id":"request","params":{"requestedSchema":{"type":"object","properties":{"config":{"type":"object","properties":{"name":{"type":"string"}}}}}}}

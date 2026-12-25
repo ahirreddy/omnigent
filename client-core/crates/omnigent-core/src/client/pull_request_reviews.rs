@@ -9,18 +9,16 @@ use crate::client::json::{
 use crate::client::requests::{invalid_input, malformed, validate_identifier};
 use crate::client::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::{pub_enums, pub_structs};
 
 /// The provider's longest comment, in Unicode scalar values (the web's `MAX_PULL_REQUEST_COMMENT_CHARACTERS`).
 pub const MAX_REVIEW_COMMENT_CHARACTERS: usize = 65_536;
 
-/// Which side of the diff a thread anchors to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum ReviewSide {
-    /// The base: removed lines and the old numbers of unchanged ones.
-    Left,
-    /// The head: added lines and the new numbers of unchanged ones.
-    Right,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ReviewSide => "Which side of the diff a thread anchors to." {
+        Left => "The base: removed lines and the old numbers of unchanged ones.",
+        Right => "The head: added lines and the new numbers of unchanged ones.",
+    }
 }
 
 impl ReviewSide {
@@ -40,116 +38,55 @@ impl ReviewSide {
     }
 }
 
-/// One comment of a review thread.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ReviewComment {
-    /// Provider actions and reactions for this exact comment.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub publication: Option<crate::pull_request_publication::CommentPublication>,
-    /// Stable id.
-    pub id: String,
-    /// The author's login.
-    pub author: Option<String>,
-    /// Markdown.
-    pub body: String,
-    /// ISO-8601 creation time.
-    pub created_at: Option<String>,
-    /// Its page.
-    pub url: Option<String>,
-    /// The provider hides it.
-    pub minimized: bool,
-}
-
-/// A page of a thread's comments.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ReviewCommentPage {
-    /// The comments, oldest first.
-    pub comments: Vec<ReviewComment>,
-    /// Older comments remain.
-    pub has_more: bool,
-    /// Where the next page starts.
-    pub next_cursor: Option<String>,
-    /// Why some could not be read.
-    pub warning: Option<String>,
-}
-
-/// An inline review thread.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent facts the host reports about one thread"
-)]
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ReviewThread {
-    /// Stable id.
-    pub id: String,
-    /// The file.
-    pub path: String,
-    /// The side it anchors to; `None` for one this client does not know.
-    pub side: Option<ReviewSide>,
-    /// Its last line at the current revision; `None` once outdated.
-    pub line: Option<u64>,
-    /// Its first line, for a range.
-    pub start_line: Option<u64>,
-    /// The first line's side, when it differs.
-    pub start_side: Option<ReviewSide>,
-    /// Its last line when it was written.
-    pub original_line: Option<u64>,
-    /// Its first line when it was written.
-    pub original_start_line: Option<u64>,
-    /// About the whole file rather than lines.
-    pub on_file: bool,
-    /// Resolved on the provider.
-    pub resolved: bool,
-    /// The lines changed since it was written.
-    pub outdated: bool,
-    /// The viewer may change this thread’s current resolved state.
-    #[cfg_attr(feature = "uniffi", uniffi(default = false))]
-    pub can_change_resolution: bool,
-    /// The account can reply.
-    pub can_reply: bool,
-    /// The patch lines it was written on.
-    pub diff_hunk: String,
-    /// Its newest comments.
-    pub comments: ReviewCommentPage,
-}
-
-/// A page of the PR's threads at one revision.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ReviewThreadsPage {
-    /// The threads.
-    pub threads: Vec<ReviewThread>,
-    /// More threads remain.
-    pub has_more: bool,
-    /// Where the next page starts.
-    pub next_cursor: Option<String>,
-    /// Why some could not be read.
-    pub warning: Option<String>,
-    /// The head the threads were read at.
-    pub head_sha: String,
-    /// The base the threads were read at.
-    pub base_sha: String,
-}
-
-/// Where a new thread goes: a line, or a range of one side, at the revision on screen.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ReviewAnchor {
-    /// The file.
-    pub path: String,
-    /// The side.
-    pub side: ReviewSide,
-    /// The last line.
-    pub line: u64,
-    /// The first line of a range.
-    pub start_line: Option<u64>,
-    /// The head on screen.
-    pub head_sha: String,
-    /// The base on screen.
-    pub base_sha: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewComment => "One comment of a review thread." {
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub publication: Option<crate::pull_request_publication::CommentPublication> => "Provider actions and reactions for this exact comment.",
+        pub id: String => "Stable id.",
+        pub author: Option<String> => "The author's login.",
+        pub body: String => "Markdown.",
+        pub created_at: Option<String> => "ISO-8601 creation time.",
+        pub url: Option<String> => "Its page.",
+        pub minimized: bool => "The provider hides it.",
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewCommentPage => "A page of a thread's comments." {
+        pub comments: Vec<ReviewComment> => "The comments, oldest first.",
+        pub has_more: bool => "Older comments remain.",
+        pub next_cursor: Option<String> => "Where the next page starts.",
+        pub warning: Option<String> => "Why some could not be read.",
+    }
+    #[allow(clippy::struct_excessive_bools, reason = "independent facts the host reports about one thread")] #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewThread => "An inline review thread." {
+        pub id: String => "Stable id.",
+        pub path: String => "The file.",
+        pub side: Option<ReviewSide> => "The side it anchors to; `None` for one this client does not know.",
+        pub line: Option<u64> => "Its last line at the current revision; `None` once outdated.",
+        pub start_line: Option<u64> => "Its first line, for a range.",
+        pub start_side: Option<ReviewSide> => "The first line's side, when it differs.",
+        pub original_line: Option<u64> => "Its last line when it was written.",
+        pub original_start_line: Option<u64> => "Its first line when it was written.",
+        pub on_file: bool => "About the whole file rather than lines.",
+        pub resolved: bool => "Resolved on the provider.",
+        pub outdated: bool => "The lines changed since it was written.",
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub can_change_resolution: bool => "The viewer may change this thread’s current resolved state.",
+        pub can_reply: bool => "The account can reply.",
+        pub diff_hunk: String => "The patch lines it was written on.",
+        pub comments: ReviewCommentPage => "Its newest comments.",
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewThreadsPage => "A page of the PR's threads at one revision." {
+        pub threads: Vec<ReviewThread> => "The threads.",
+        pub has_more: bool => "More threads remain.",
+        pub next_cursor: Option<String> => "Where the next page starts.",
+        pub warning: Option<String> => "Why some could not be read.",
+        pub head_sha: String => "The head the threads were read at.",
+        pub base_sha: String => "The base the threads were read at.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewAnchor => "Where a new thread goes: a line, or a range of one side, at the revision on screen." {
+        pub path: String => "The file.",
+        pub side: ReviewSide => "The side.",
+        pub line: u64 => "The last line.",
+        pub start_line: Option<u64> => "The first line of a range.",
+        pub head_sha: String => "The head on screen.",
+        pub base_sha: String => "The base on screen.",
+    }
 }
 
 /// Why `body` cannot be posted as a review comment, or `None` when it can.
@@ -218,7 +155,6 @@ fn decode_thread(object: &Map<String, Value>) -> Result<ReviewThread, String> {
 }
 
 /// Decodes a page of threads.
-///
 /// # Errors
 /// A description of the first malformed field.
 pub fn decode_threads_page(value: &Value) -> Result<ReviewThreadsPage, String> {
@@ -238,7 +174,6 @@ pub fn decode_threads_page(value: &Value) -> Result<ReviewThreadsPage, String> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// A page of `pr_url`'s review threads: the first, or the one after `after`'s cursor at its revision (`after` = cursor, head, base).
-    ///
     /// # Errors
     /// The host read errors (see [`ClientCore::pull_request_info`]) and [`SessionError::MalformedResponse`].
     pub async fn pull_request_review_threads(
@@ -260,7 +195,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The page of `thread_id`'s comments after `cursor`.
-    ///
     /// # Errors
     /// As [`ClientCore::pull_request_review_threads`].
     pub async fn review_thread_comments(
@@ -304,7 +238,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Replies to `thread_id`; answers the reply as the provider stored it.
-    ///
     /// # Errors
     /// [`SessionError::InvalidInput`] for a blank or too-long reply; the write errors, with the host's reason in [`SessionError::Rejected`].
     pub async fn reply_to_review_thread(
@@ -322,7 +255,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Starts a review thread at `anchor`; answers the thread as the provider stored it.
-    ///
     /// # Errors
     /// As [`ClientCore::reply_to_review_thread`].
     pub async fn create_review_thread(

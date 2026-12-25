@@ -1,18 +1,15 @@
 //! Smoke tests for [`DemoTransport`] exercised through [`ClientCore`].
 
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
-use std::future::{Future, ready};
-
-use omnigent_protocol::{ItemData, ItemStatus};
-
 use super::*;
 use crate::client::sessions::{SessionChange, SummaryStatus};
 use crate::client::test_support::{DEBUG, record, run};
 use crate::creation::CreationSelection;
 use crate::workspace_store::{WorkspaceStorage, WorkspaceStore, decode, encode};
 use crate::{ClientCore, ClientEvent, SessionError};
-
+use omnigent_protocol::{ItemData, ItemStatus};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, ready};
 fn demo_core(transport: DemoTransport) -> ClientCore<DemoTransport> {
     let core = ClientCore::new(transport, DEBUG);
     run(core.connect(demo_endpoint().unwrap(), None, None)).unwrap();
@@ -44,10 +41,8 @@ fn texts(session: &WorkspaceSession) -> Vec<String> {
         })
         .collect()
 }
-
 #[derive(Debug, Default)]
 struct MemoryFile(RefCell<Option<Vec<u8>>>);
-
 impl WorkspaceStorage for MemoryFile {
     fn read(&self) -> impl Future<Output = Result<Option<Vec<u8>>, WorkspaceError>> {
         ready(Ok(self.0.borrow().clone()))

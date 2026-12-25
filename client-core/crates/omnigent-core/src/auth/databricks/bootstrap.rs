@@ -13,39 +13,19 @@ use super::web_context::{SessionCookie, StoreIdentifier, WebContext, WorkspaceSe
 use crate::macros::pub_enums;
 
 pub_enums! {
-    /// Why a bootstrap runs.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum ConnectionIntent {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum ConnectionIntent => "Why a bootstrap runs." {
         Connect => "A user-initiated connection: an interactive sign-in is allowed.",
         Recover => "Silent recovery: never present the browser.",
     }
-    /// The next thing the host must do for a bootstrap.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    #[allow(clippy::large_enum_variant, reason = "one step per bootstrap phase, moved straight to the host; boxing buys nothing")]
-    pub enum BootstrapStep {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[allow(clippy::large_enum_variant, reason = "one step per bootstrap phase, moved straight to the host; boxing buys nothing")] pub enum BootstrapStep => "The next thing the host must do for a bootstrap." {
         FinishPendingSignOut => "Finish this store's pending sign-out (see [`SignOutTracker`]) and report it with [`WorkspaceBootstrap::sign_out_finished`].",
         LoadTokens { scope: CredentialScope => "The scope to look up." } => "Look up the saved grant (cached mode) and report it with [`WorkspaceBootstrap::tokens_loaded`].",
         ResetWebStore => "Reset (clear) the selected web store, calling [`WorkspaceBootstrap::check_active`] immediately before mutating it, and report with [`WorkspaceBootstrap::web_store_reset`].",
-        SignIn {
-            workspace_url: Url => "The page the user selected; its `o=` stays in the sign-in.",
-            configuration: OAuthConfiguration => "The client configuration.",
-        } => "Present interactive sign-in and report with [`WorkspaceBootstrap::signed_in`].",
-        CreateSession {
-            context: WebContext => "The destination context (the recovery page when one was given).",
-            tokens: DatabricksTokens => "The bearer to use.",
-        } => "Create a cookie session and report with [`WorkspaceBootstrap::session_created`].",
-        RefreshRejected {
-            scope: CredentialScope => "The scope.",
-            tokens: DatabricksTokens => "The rejected bundle.",
-        } => "Refresh this server-rejected token once (rejected mode) and report with [`WorkspaceBootstrap::refreshed`].",
-        CheckCredential {
-            scope: CredentialScope => "The scope.",
-            tokens: DatabricksTokens => "The bundle the session was created with.",
-        } => "Read the saved record, ask [`super::TokenManager::is_current`] about `tokens`, and report with [`WorkspaceBootstrap::credential_checked`].",
-        InstallCookies {
-            cookies: Vec<SessionCookie> => "The cookie updates.",
-            tokens: DatabricksTokens => "The bundle the session was created with (for the pre-mutation check).",
-        } => "Install `cookies` (replacing same-named and `DBAUTH` cookies, without a reset), calling [`WorkspaceBootstrap::install_allowed`] immediately before mutating the store; then report the store's cookies with [`WorkspaceBootstrap::cookies_installed`].",
+        SignIn { workspace_url: Url => "The page the user selected; its `o=` stays in the sign-in.", configuration: OAuthConfiguration => "The client configuration.", } => "Present interactive sign-in and report with [`WorkspaceBootstrap::signed_in`].",
+        CreateSession { context: WebContext => "The destination context (the recovery page when one was given).", tokens: DatabricksTokens => "The bearer to use.", } => "Create a cookie session and report with [`WorkspaceBootstrap::session_created`].",
+        RefreshRejected { scope: CredentialScope => "The scope.", tokens: DatabricksTokens => "The rejected bundle.", } => "Refresh this server-rejected token once (rejected mode) and report with [`WorkspaceBootstrap::refreshed`].",
+        CheckCredential { scope: CredentialScope => "The scope.", tokens: DatabricksTokens => "The bundle the session was created with.", } => "Read the saved record, ask [`super::TokenManager::is_current`] about `tokens`, and report with [`WorkspaceBootstrap::credential_checked`].",
+        InstallCookies { cookies: Vec<SessionCookie> => "The cookie updates.", tokens: DatabricksTokens => "The bundle the session was created with (for the pre-mutation check).", } => "Install `cookies` (replacing same-named and `DBAUTH` cookies, without a reset), calling [`WorkspaceBootstrap::install_allowed`] immediately before mutating the store; then report the store's cookies with [`WorkspaceBootstrap::cookies_installed`].",
         Ready(WorkspaceSession) => "Done: load the session's page.",
     }
 }
@@ -357,9 +337,7 @@ impl WorkspaceBootstrap {
 }
 
 pub_enums! {
-    /// What a sign-out request needs.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum SignOutStart {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum SignOutStart => "What a sign-out request needs." {
         Run { scope: CredentialScope => "The credentials to clear." } => "Persist [`SignOutTracker::pending_markers`], clear `scope`'s tokens, reset the store, and report with [`SignOutTracker::finished`].",
         AlreadyRunning => "This store's cleanup is already running; wait for it.",
     }
@@ -496,13 +474,11 @@ impl RecoveryPolicy {
     }
 }
 
-/// What to do about a main-frame HTTP status on a workspace page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WorkspaceStatusAction {
-    /// 401: the session expired; start one silent recovery.
-    Recover,
-    /// 403: a permission error, not a reason to sign in again. Show it.
-    Fail(DatabricksError),
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum WorkspaceStatusAction => "What to do about a main-frame HTTP status on a workspace page." {
+        Recover => "401: the session expired; start one silent recovery.",
+        Fail(DatabricksError) => "403: a permission error, not a reason to sign in again. Show it.",
+    }
 }
 
 /// The action for a main-frame response status, or `None` to let the page load.
@@ -518,17 +494,13 @@ pub const fn workspace_http_status_action(status: u16) -> Option<WorkspaceStatus
 }
 
 pub_enums! {
-    /// A debug-menu fault for watching recovery against a real workspace.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum DebugFault {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum DebugFault => "A debug-menu fault for watching recovery against a real workspace." {
         SessionCookie => "Delete the session cookie: expect a silent repair.",
         AccessToken => "Clear the access token: expect a silent refresh and no browser.",
         RejectedAccessToken => "Keep an unusable, unexpired access token: expect one rejection, one refresh and retry.",
         RefreshToken => "Clear both tokens: expect a Sign In prompt instead of a silent retry.",
     }
-    /// How to inject a [`DebugFault`].
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum DebugFaultPlan {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum DebugFaultPlan => "How to inject a [`DebugFault`]." {
         ClearSessionCookie => "Delete the session cookie from the context's store, through the same serialized queue as cookie installation.",
         Credentials(CredentialFault) => "Load the saved bundle (none: report that nothing was injected), apply the fault with [`CredentialFault::apply`], and save it with [`super::TokenManager::save`].",
     }

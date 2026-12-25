@@ -208,7 +208,6 @@ fn exact_count(count: usize) -> f64 {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Moves `session_id` into `target_id`'s slot of the Pinned section, pinning it there when it is not pinned yet (the web's drag onto a pinned row).
-    ///
     /// # Errors
     /// [`SessionError::ReadOnly`] without view permission; [`SessionError::InvalidInput`] for a nested family member, which moves with its family; the write errors.
     pub async fn move_pin(
@@ -237,7 +236,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Puts the pins named in `order` into that order, in the slots they hold now in the Pinned section; pins that are not named keep their place (see [`pin_sequence_writes`]).
-    ///
     /// # Errors
     /// [`SessionError::ReadOnly`] without view permission; the write errors.
     pub async fn set_pin_order(&self, order: &[String], now_ms: u64) -> Result<(), SessionError> {

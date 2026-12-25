@@ -222,7 +222,7 @@ fn remote_browser_attach_control_reconnect_rest_and_drop() {
     h.pump();
     sink.message(message("control_user_this"));
     h.pump();
-    let click = MouseInput {
+    drv.mouse(MouseInput {
         kind: MouseKind::Down,
         x: 640.0,
         y: 400.0,
@@ -231,8 +231,8 @@ fn remote_browser_attach_control_reconnect_rest_and_drop() {
         modifiers: 0,
         dx: 0.0,
         dy: 0.0,
-    };
-    drv.mouse(click).unwrap();
+    })
+    .unwrap();
     drv.key(KeyInput {
         kind: KeyKind::RawKeyDown,
         mac_key_code: Some(0x7E),
@@ -295,16 +295,17 @@ fn remote_browser_attach_control_reconnect_rest_and_drop() {
         (0, 1)
     );
 
-    let list: Value = serde_json::from_slice(&fixture_bytes("rest/list.json")).unwrap();
-    h.http.route(
-        "/v1/sessions/conv_a/resources/browsers",
-        json(200, &list["body"].to_string()),
+    h.http.route_method(
+        "DELETE",
+        "/v1/sessions/conv_a/resources/browsers/btab_7f3a9c2e",
+        json(404, r#"{"detail":"gone"}"#),
     );
-    assert_eq!(
-        h.call(|c| async move { c.list_remote_browsers("conv_a".into()).await })
-            .unwrap()
-            .len(),
-        2
+    assert!(
+        !h.call(|c| async move {
+            c.delete_remote_browser("conv_a".into(), "btab_7f3a9c2e".into())
+                .await
+        })
+        .unwrap()
     );
     assert!(matches!(
         h.call(|c| async move {

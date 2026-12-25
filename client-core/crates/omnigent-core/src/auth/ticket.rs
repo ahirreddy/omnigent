@@ -12,7 +12,7 @@ use super::mode::{
 use super::pkce::{CODE_CHALLENGE_METHOD, PkcePair};
 use super::{EntropySource, SecretString};
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport};
-use crate::macros::pub_structs;
+use crate::macros::{pub_enums, pub_structs};
 
 /// The header carrying the PKCE verifier on a poll (kept out of access logs, unlike the query).
 pub const CODE_VERIFIER_HEADER: &str = "X-Omnigent-Code-Verifier";
@@ -28,9 +28,7 @@ const LOGIN_PATHS: [&str; 2] = ["/auth/login", "/auth/cli-consent"];
 type LoginQuery = Vec<(&'static str, String)>;
 
 pub_structs! {
-    /// A started browser login. `Debug` is redacted: the ticket and verifier are secrets.
-    #[derive(Clone, PartialEq, Eq)]
-    pub struct BrowserLogin {
+    #[derive(Clone, PartialEq, Eq)] pub struct BrowserLogin => "A started browser login. `Debug` is redacted: the ticket and verifier are secrets." {
         pub login_url: String => "The page to open in the system browser, mapped through the API mount.",
         pub user_code: Option<String> => "The code the browser's consent page shows, when the server sent one.",
         pub expires_at_ms: u64 => "When the ticket stops working, in ms since the Unix epoch.",
@@ -47,13 +45,11 @@ impl std::fmt::Debug for BrowserLogin {
     }
 }
 
-/// The outcome of one poll.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PollStatus {
-    /// The user has not finished in the browser yet.
-    Pending,
-    /// Signed in.
-    Complete(AccountCredential),
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum PollStatus => "The outcome of one poll." {
+        Pending => "The user has not finished in the browser yet.",
+        Complete(AccountCredential) => "Signed in.",
+    }
 }
 
 /// Discovers the mode and, only for OIDC, starts a browser ticket with a fresh PKCE pair.
@@ -287,17 +283,14 @@ pub fn is_jwt_shaped(token: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-
     use super::*;
     use crate::auth::pkce::code_challenge_s256;
     use crate::auth::testing::{FixedEntropy, ScriptedTransport, body_text, header, response};
-
+    use futures::executor::block_on;
     const MOUNT: &str = "/api/2.0/omnigent";
     const NOW: u64 = 1_700_000_000_000;
     const OIDC_INFO: &str =
         r#"{"single_user":false,"accounts_enabled":false,"login_url":"/auth/login"}"#;
-
     fn ep() -> ServerEndpoint {
         ServerEndpoint::new(&format!("https://127.0.0.1:8443{MOUNT}")).unwrap()
     }
@@ -305,7 +298,6 @@ mod tests {
     #[test]
     fn pkce_ticket_polling_validation_and_retry_policy() {
         use HostedAuthError as E;
-
         let t = ScriptedTransport::new();
         t.json(200, OIDC_INFO)
             .json(
@@ -350,7 +342,6 @@ mod tests {
             block_on(poll_browser_login(&t, &ep(), &login, login.expires_at_ms)),
             Err(E::BrowserLoginExpired { reason: None })
         );
-
         for bad in [
             "https://other.invalid/auth/login?ticket=t1",
             "/auth/login?ticket=t1&return_to=x",

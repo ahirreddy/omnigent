@@ -1,7 +1,1 @@
-{
-  "type": "control",
-  "owner": "user",
-  "holder": "this",
-  "user_id": "user_1",
-  "reason": "take"
-}
+{"type":"control","owner":"user","holder":"this","user_id":"user_1","reason":"take"}

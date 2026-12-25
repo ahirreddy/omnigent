@@ -862,18 +862,15 @@ fn redact_query(url: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use std::pin::pin;
-
-    use futures::executor::block_on;
-    use serde_json::json;
-
     use super::super::test_support::{
         Reply, RouteTransport, connected, lines_after_connect, still_pending,
     };
     use super::*;
-
+    use crate::testing::{chk, eqs, for_cases};
+    use futures::executor::block_on;
+    use serde_json::json;
+    use std::pin::pin;
     const WRITE_PATH: &str = "/v1/sessions/conv_a/read-state";
-
     fn write_core(reply: Reply) -> ClientCore<RouteTransport> {
         let t = RouteTransport::local();
         t.respond(Some("POST"), WRITE_PATH, None, reply);
@@ -883,21 +880,10 @@ mod tests {
     #[test]
     fn write_delivery_uncertainty_disconnect_and_malformed_read() {
         use SessionError as E;
-
         let post = |reply| block_on(write_core(reply).write_json("POST", WRITE_PATH, &json!({})));
-        assert!(
-            matches!(post(Reply::json(302, "")), Err(E::DeliveryUncertain { detail }) if detail.contains("HTTP 302"))
-        );
-        assert!(
-            matches!(post(Reply::json(200, "bad")), Err(E::DeliveryUncertain { detail }) if detail.contains("unreadable"))
-        );
         let c401 = write_core(Reply::json(401, r#"{"detail":"expired"}"#));
-        assert!(matches!(
-            block_on(c401.write_json("POST", WRITE_PATH, &json!({}))),
-            Err(E::Unauthorized { .. })
-        ));
+        let r401 = block_on(c401.write_json("POST", WRITE_PATH, &json!({})));
         assert!(!lock(&c401.state).is_connected());
-
         let msg = || "no answer".to_owned();
         let failed = |err: TransportError| {
             let core = write_core(Reply::Fail(err));
@@ -907,19 +893,9 @@ mod tests {
         };
         let offline = TransportError::Offline { message: msg() };
         assert_eq!(failed(offline.clone()), E::Transport(offline));
-        for sent in [
-            TransportError::Timeout { message: msg() },
-            TransportError::Cancelled,
-            TransportError::Tls { message: msg() },
-        ] {
-            assert_eq!(
-                failed(sent.clone()),
-                E::DeliveryUncertain {
-                    detail: sent.to_string()
-                }
-            );
-        }
-
+        for_cases! { sent in {
+            TransportError::Timeout { message: msg() }; TransportError::Cancelled; TransportError::Tls { message: msg() };
+        } { assert_eq!(failed(sent.clone()), E::DeliveryUncertain { detail: sent.to_string() }); }}
         let disc = write_core(Reply::json(200, "{}"));
         let gate = disc.transport().gate("POST", WRITE_PATH);
         let body = json!({});
@@ -927,53 +903,27 @@ mod tests {
         assert!(still_pending(w.as_mut()));
         disc.disconnect();
         gate.open();
-        assert!(
-            matches!(block_on(w), Err(E::DeliveryUncertain { detail }) if detail.contains("in flight"))
-        );
-
         let rt = RouteTransport::local();
         rt.ok("/v1/odd", "bad");
-        assert!(
-            matches!(block_on(connected(rt).get_json("/v1/odd", &[])), Err(E::MalformedResponse { detail }) if detail.starts_with("/v1/odd: "))
-        );
+        chk! {
+            post(Reply::json(302, "")) => Err(E::DeliveryUncertain { detail }) if detail.contains("HTTP 302");
+            post(Reply::json(200, "bad")) => Err(E::DeliveryUncertain { detail }) if detail.contains("unreadable");
+            r401 => Err(E::Unauthorized { .. });
+            block_on(w) => Err(E::DeliveryUncertain { detail }) if detail.contains("in flight");
+            block_on(connected(rt).get_json("/v1/odd", &[])) => Err(E::MalformedResponse { detail }) if detail.starts_with("/v1/odd: ");
+        }
     }
 
     #[test]
     fn query_identifiers_turns_error_codes_and_rejections() {
         use SessionError as E;
-
-        assert_eq!(page_query(None, 0), Err(E::InvalidPageLimit { limit: 0 }));
-        assert_eq!(
-            page_query(None, 1001),
-            Err(E::InvalidPageLimit { limit: 1001 })
-        );
-        assert_eq!(page_query(Some(""), 5), Err(E::InvalidPagination));
-        let want_q = vec![
-            ("limit", "1000".into()),
-            ("order", "desc".into()),
-            ("after", "c".into()),
-        ];
-        assert_eq!(page_query(Some("c"), 1000).unwrap(), want_q);
-
         for id in ["", "../info", "a/b", "a?x", "a#f", "a b"] {
             assert!(validate_identifier(id).is_err(), "{id:?}");
         }
-        assert_eq!(validate_identifier("conv_A-1"), Ok(()));
-
-        for (m, p, want) in [
-            ("POST", "/v1/sessions", true),
-            ("POST", "/v1/sessions/c1/events", true),
-            ("GET", "/v1/sessions", false),
-            ("POST", "/v1/sessions/c1/fork", false),
-            ("POST", "/v1/sessions//events", false),
-        ] {
-            assert_eq!(starts_session_turn(m, p), want);
-        }
-
-        let off = br#"{"error":{"code":"host_offline","message":"off"}}"#;
-        assert_eq!(error_code(off).as_deref(), Some("host_offline"));
-        assert_eq!(error_code(br#"{"error":"busy"}"#), None);
-
+        for_cases! { (m, p, want) in {
+            ("POST", "/v1/sessions", true); ("POST", "/v1/sessions/c1/events", true);
+            ("GET", "/v1/sessions", false); ("POST", "/v1/sessions/c1/fork", false); ("POST", "/v1/sessions//events", false);
+        } { assert_eq!(starts_session_turn(m, p), want); }}
         let gone = E::SessionNotFound {
             session_id: "c".into(),
         };
@@ -981,17 +931,15 @@ mod tests {
             status,
             message: "no".into(),
         };
-        assert_eq!(refused_write("c")(E::Forbidden), E::ReadOnly);
-        assert_eq!(refused_write("c")(rej(404)), gone);
-        assert_eq!(missing_session("c")(rej(404)), gone);
-        assert_eq!(
-            rejection_message(br#"{"error":{"message":"busy"}}"#, 409),
-            "busy"
-        );
-        assert_eq!(rejection_message(br#"{"detail":"nope"}"#, 422), "nope");
-        assert_eq!(
-            rejection_message(b"<html>", 400),
-            "The server refused this request (HTTP 400)."
-        );
+        eqs! {
+            (page_query(None, 0), page_query(None, 1001), page_query(Some(""), 5)) => (Err(E::InvalidPageLimit { limit: 0 }), Err(E::InvalidPageLimit { limit: 1001 }), Err(E::InvalidPagination));
+            page_query(Some("c"), 1000).unwrap() => [("limit", "1000".into()), ("order", "desc".into()), ("after", "c".into())];
+            validate_identifier("conv_A-1") => Ok(());
+            (error_code(br#"{"error":{"code":"host_offline","message":"off"}}"#).as_deref(), error_code(br#"{"error":"busy"}"#)) => (Some("host_offline"), None);
+            (refused_write("c")(E::Forbidden), refused_write("c")(rej(404)), missing_session("c")(rej(404))) => (E::ReadOnly, gone.clone(), gone);
+            rejection_message(br#"{"error":{"message":"busy"}}"#, 409) => "busy";
+            rejection_message(br#"{"detail":"nope"}"#, 422) => "nope";
+            rejection_message(b"<html>", 400) => "The server refused this request (HTTP 400).";
+        }
     }
 }

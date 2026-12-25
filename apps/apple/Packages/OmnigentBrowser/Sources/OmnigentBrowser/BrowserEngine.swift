@@ -4,8 +4,7 @@ public import Observation
 
 /// The web engines the embedded browser can host.
 nonisolated public enum BrowserEngineKind: String, CaseIterable, Codable, Hashable, Sendable,
-  Identifiable
-{
+  Identifiable {
   case chromium
   case system
   /// Stable identifier for lists and pickers.
@@ -19,7 +18,6 @@ nonisolated public enum BrowserEngineKind: String, CaseIterable, Codable, Hashab
   /// Engines the user may choose on this platform, in display order.
   public static var supportedOnThisPlatform: [Self] { allCases.filter(\.isSupportedOnThisPlatform) }
 }
-
 /// Whether an engine can be used right now.
 nonisolated public enum BrowserEngineAvailability: Hashable, Sendable {
   case available
@@ -27,7 +25,6 @@ nonisolated public enum BrowserEngineAvailability: Hashable, Sendable {
   /// Whether the engine can be used.
   public var isAvailable: Bool { self == .available }
 }
-
 /// A started engine that creates tabs.
 public protocol BrowserEngine: AnyObject {
   var kind: BrowserEngineKind { get }
@@ -37,7 +34,6 @@ public protocol BrowserEngine: AnyObject {
   ) async throws(BrowserError)
   func deleteProfileData(_ profile: BrowserProfile) async throws(BrowserError)
 }
-
 /// Resolves engine kinds to engines. Inject a fake in tests.
 public protocol BrowserEngineProvider: AnyObject {
   var offeredEngines: [BrowserEngineKind] { get }
@@ -45,7 +41,6 @@ public protocol BrowserEngineProvider: AnyObject {
   func engine(for kind: BrowserEngineKind) throws(BrowserError) -> any BrowserEngine
   func runningEngine(for kind: BrowserEngineKind) -> (any BrowserEngine)?
 }
-
 extension BrowserEngineProvider {
   /// Every engine this platform supports. Providers that ship fewer engines override this.
   public var offeredEngines: [BrowserEngineKind] { BrowserEngineKind.supportedOnThisPlatform }
@@ -66,14 +61,12 @@ extension BrowserEngineProvider {
     }
   }
 }
-
 /// An engine that is not part of the core package, such as Chromium from `OmnigentBrowserChromium`.
 public protocol BrowserEngineFactory: AnyObject {
   var kind: BrowserEngineKind { get }
   func availability() -> BrowserEngineAvailability
   func start() throws(BrowserError) -> any BrowserEngine
 }
-
 /// The production provider: the system engine, plus any engines the app registers.
 public final class DefaultBrowserEngineProvider: BrowserEngineProvider {
   private var systemEngine: SystemBrowserEngine?
@@ -128,11 +121,9 @@ public final class DefaultBrowserEngineProvider: BrowserEngineProvider {
     .engineNotBundled(kind, reason: "This edition of the app ships only the system engine.")
   }
 }
-
 /// Where an agent's DevTools proxy reaches an engine: `ws://127.0.0.1:<port><path>`.
 nonisolated public struct BrowserAgentDevToolsEndpoint: Sendable, Equatable,
-  CustomStringConvertible, CustomDebugStringConvertible
-{
+  CustomStringConvertible, CustomDebugStringConvertible {
   /// The loopback TCP port.
   public let port: Int
   /// The WebSocket path, with the session's secret.
@@ -144,7 +135,6 @@ nonisolated public struct BrowserAgentDevToolsEndpoint: Sendable, Equatable,
   /// Creates an endpoint.
   public init(port: Int, path: String) { (self.port, self.path) = (port, path) }
 }
-
 /// Engine exposing an access-gated loopback Chrome DevTools endpoint (Chromium).
 public protocol BrowserAgentDevToolsGate: AnyObject {
   func agentDevToolsEndpoint(scope: String) async throws(BrowserError)
@@ -153,7 +143,6 @@ public protocol BrowserAgentDevToolsGate: AnyObject {
   func addAgentDevToolsTarget(_ target: String, scope: String)
   func closeAgentDevToolsEndpoint()
 }
-
 /// Kinds of browsing data that "Clear Browsing Data" removes.
 nonisolated public struct BrowserDataTypes: OptionSet, Sendable, Hashable, Codable {
   /// Raw bits.
@@ -177,7 +166,6 @@ nonisolated public struct BrowserDataTypes: OptionSet, Sendable, Hashable, Codab
   /// Everything.
   public static let all: Self = [.cookies, .cache, .siteData, .history, .siteSettings, .downloads]
 }
-
 /// Storage identity for browser tabs.
 nonisolated public struct BrowserProfile: Hashable, Sendable {
   /// How long profile data lives.
@@ -211,17 +199,13 @@ nonisolated public struct BrowserProfile: Hashable, Sendable {
     var bytes = Array(digest.prefix(16))
     bytes[6] = (bytes[6] & 0x0F) | 0x80
     bytes[8] = (bytes[8] & 0x3F) | 0x80
-    return UUID(
-      uuid: (
+    return UUID(uuid: (
         bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
-      ))
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
   }
 }
-
 /// The user's engine choice, persisted in `UserDefaults`.
-@Observable
-public final class BrowserPreferences {
+@Observable public final class BrowserPreferences {
   /// `UserDefaults` key holding the chosen engine's raw value.
   public static let engineDefaultsKey = "ai.omnigent.browser.engine"
   @ObservationIgnored private let defaults: UserDefaults
@@ -240,35 +224,26 @@ public final class BrowserPreferences {
     }
   }
   /// Creates preferences with an explicit default and allowed engines.
-  public init(
-    defaults: UserDefaults = .standard, defaultEngine: BrowserEngineKind,
-    allowedEngines: [BrowserEngineKind] = BrowserEngineKind.supportedOnThisPlatform
-  ) {
+  public init(defaults: UserDefaults = .standard, defaultEngine: BrowserEngineKind,
+    allowedEngines: [BrowserEngineKind] = BrowserEngineKind.supportedOnThisPlatform) {
     (self.defaults, self.defaultEngine, self.allowedEngines) = (
-      defaults, defaultEngine, allowedEngines
-    )
+      defaults, defaultEngine, allowedEngines)
     if let raw = defaults.string(forKey: Self.engineDefaultsKey),
       let kind = BrowserEngineKind(rawValue: raw), kind.isSupportedOnThisPlatform,
-      allowedEngines.contains(kind)
-    {
-      storedEngine = kind
-    }
+      allowedEngines.contains(kind) { storedEngine = kind }
   }
   /// Creates preferences whose default and allowed engines reflect what the provider offers.
   public convenience init(defaults: UserDefaults = .standard, provider: any BrowserEngineProvider) {
     let offered = provider.offeredEngines
-    let chromium: BrowserEngineAvailability =
-      offered.contains(.chromium)
+    let chromium: BrowserEngineAvailability = offered.contains(.chromium)
       ? provider.availability(of: .chromium)
       : .unavailable(.engineNotBundled(.chromium, reason: "Not offered by this build."))
-    self.init(
-      defaults: defaults, defaultEngine: Self.defaultEngine(chromiumAvailability: chromium),
+    self.init(defaults: defaults, defaultEngine: Self.defaultEngine(chromiumAvailability: chromium),
       allowedEngines: offered)
   }
   /// Chromium when supported and available, otherwise the system engine.
   public static func defaultEngine(chromiumAvailability: BrowserEngineAvailability)
-    -> BrowserEngineKind
-  {
+    -> BrowserEngineKind {
     BrowserEngineKind.chromium.isSupportedOnThisPlatform && chromiumAvailability.isAvailable
       ? .chromium : .system
   }
@@ -278,7 +253,6 @@ public final class BrowserPreferences {
     defaults.removeObject(forKey: Self.engineDefaultsKey)
   }
 }
-
 /// Every failure the embedded browser can report.
 nonisolated public enum BrowserError: Error, Hashable, Sendable {
   case engineUnsupported(BrowserEngineKind)
@@ -318,7 +292,6 @@ nonisolated public enum BrowserError: Error, Hashable, Sendable {
     return false
   }
 }
-
 extension BrowserError: LocalizedError {
   /// Human-readable description for alerts and inline banners.
   nonisolated public var errorDescription: String? {
@@ -368,7 +341,6 @@ extension BrowserError: LocalizedError {
     }
   }
 }
-
 /// A JavaScript value returned from script evaluation, normalized across engines.
 nonisolated public enum BrowserScriptValue: Hashable, Sendable {
   case undefined

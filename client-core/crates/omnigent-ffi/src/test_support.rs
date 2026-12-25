@@ -36,18 +36,15 @@ pub(crate) fn fixture(path: &str) -> String {
     let full = format!("{}/../../fixtures/{path}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{full}: {e}"))
 }
-
 pub(crate) fn envelope_response(path: &str) -> String {
     serde_json::from_str::<Value>(&fixture(path)).unwrap()["response"].to_string()
 }
-
 pub(crate) fn hdr(name: &str, value: &str) -> HttpHeader {
     HttpHeader {
         name: name.into(),
         value: value.into(),
     }
 }
-
 pub(crate) fn json(status: u16, body: &str) -> HttpResponse {
     HttpResponse {
         status,
@@ -55,29 +52,24 @@ pub(crate) fn json(status: u16, body: &str) -> HttpResponse {
         body: body.as_bytes().to_vec(),
     }
 }
-
 pub(crate) fn event_stream_head() -> Vec<HttpHeader> {
     vec![hdr("Content-Type", "text/event-stream")]
 }
-
 pub(crate) fn locked() -> SecureStoreError {
     SecureStoreError::Unavailable {
         message: "device locked".into(),
     }
 }
-
 pub(crate) fn offline() -> TransportError {
     TransportError::Offline {
         message: "no route".into(),
     }
 }
-
 pub(crate) fn offline_failure() -> ConnectionFailure {
     ConnectionFailure::Offline {
         message: "gone".into(),
     }
 }
-
 pub(crate) fn row_json(id: &str, pinned: bool) -> Value {
     let mut r =
         jv!({"id": id, "status": "idle", "created_at": 1, "updated_at": 1, "permission_level": 4});
@@ -86,12 +78,10 @@ pub(crate) fn row_json(id: &str, pinned: bool) -> Value {
     }
     r
 }
-
 pub(crate) fn list_json(rows: &[Value], has_more: bool) -> String {
     jv!({"data": rows, "last_id": rows.last().map(|r| r["id"].clone()), "has_more": has_more})
         .to_string()
 }
-
 pub(crate) fn go_live(h: &mut Harness) {
     let (sink, _, _) = h.streams.last();
     sink.response(200, event_stream_head());
@@ -107,12 +97,16 @@ pub(crate) fn rows_from(events: &[CoreEvent], session_id: &str) -> Vec<Row> {
                 session_id: id,
                 rows: reset,
                 ..
-            } if id == session_id => rows.clone_from(reset),
+            } if id == session_id => {
+                rows.clone_from(reset);
+            }
             CoreEvent::TranscriptChanged {
                 session_id: id,
                 change,
                 ..
-            } if id == session_id => rows = apply_row_ops(rows, change.rows.clone()).unwrap(),
+            } if id == session_id => {
+                rows = apply_row_ops(rows, change.rows.clone()).unwrap();
+            }
             _ => {}
         }
     }
@@ -132,39 +126,51 @@ pub(crate) fn resets(events: &[CoreEvent]) -> Vec<Vec<String>> {
 }
 
 #[derive(Default)]
+struct HttpRoutes {
+    routes: HashMap<String, HttpResponse>,
+    method_routes: HashMap<(String, String), HttpResponse>,
+    query_routes: HashMap<(String, String, String), HttpResponse>,
+    gates: HashMap<String, VecDeque<oneshot::Receiver<()>>>,
+    failures: HashMap<String, VecDeque<TransportError>>,
+}
+
+#[derive(Default)]
 pub(crate) struct FakeHttp {
-    routes: Mutex<HashMap<String, HttpResponse>>,
-    method_routes: Mutex<HashMap<(String, String), HttpResponse>>,
-    query_routes: Mutex<HashMap<(String, String, String), HttpResponse>>,
-    gates: Mutex<HashMap<String, VecDeque<oneshot::Receiver<()>>>>,
-    failures: Mutex<HashMap<String, VecDeque<TransportError>>>,
+    state: Mutex<HttpRoutes>,
     pub(crate) requests: Mutex<Vec<HttpRequest>>,
     pub(crate) offline: AtomicBool,
 }
 
 impl FakeHttp {
     pub(crate) fn route(&self, path: &str, response: HttpResponse) {
-        lock(&self.routes).insert(path.to_owned(), response);
+        lock(&self.state).routes.insert(path.to_owned(), response);
+    }
+    pub(crate) fn ok(&self, path: &str, body: &str) {
+        self.route(path, json(200, body));
     }
     pub(crate) fn route_method(&self, method: &str, path: &str, response: HttpResponse) {
-        lock(&self.method_routes).insert((method.to_owned(), path.to_owned()), response);
+        lock(&self.state)
+            .method_routes
+            .insert((method.to_owned(), path.to_owned()), response);
     }
     pub(crate) fn route_query(&self, path: &str, name: &str, value: &str, response: HttpResponse) {
-        lock(&self.query_routes).insert(
+        lock(&self.state).query_routes.insert(
             (path.to_owned(), name.to_owned(), value.to_owned()),
             response,
         );
     }
     pub(crate) fn hold(&self, path: &str) -> oneshot::Sender<()> {
         let (tx, rx) = oneshot::channel();
-        lock(&self.gates)
+        lock(&self.state)
+            .gates
             .entry(path.to_owned())
             .or_default()
             .push_back(rx);
         tx
     }
     pub(crate) fn fail_next(&self, path: &str, error: TransportError) {
-        lock(&self.failures)
+        lock(&self.state)
+            .failures
             .entry(path.to_owned())
             .or_default()
             .push_back(error);
@@ -181,28 +187,28 @@ impl FakeHttp {
 impl HttpTransport for FakeHttp {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
         let url = url::Url::parse(&request.url).unwrap();
-        let path = url.path().to_owned();
-        let query_route = {
-            let routes = lock(&self.query_routes);
-            url.query_pairs().find_map(|(k, v)| {
-                routes
+        let (path, method) = (url.path().to_owned(), request.method.clone());
+        let (query_route, gate) = {
+            let mut s = lock(&self.state);
+            let q = url.query_pairs().find_map(|(k, v)| {
+                s.query_routes
                     .get(&(path.clone(), k.into_owned(), v.into_owned()))
                     .cloned()
-            })
+            });
+            let g = s.gates.get_mut(&path).and_then(VecDeque::pop_front);
+            drop(s);
+            (q, g)
         };
-        let method = request.method.clone();
         lock(&self.requests).push(request);
-        let gate = lock(&self.gates)
-            .get_mut(&path)
-            .and_then(VecDeque::pop_front);
         if let Some(gate) = gate {
             gate.await.unwrap_or(());
         }
-        let failure = lock(&self.failures)
+        let failure = lock(&self.state)
+            .failures
             .get_mut(&path)
             .and_then(VecDeque::pop_front);
-        if let Some(error) = failure {
-            return Err(error);
+        if let Some(err) = failure {
+            return Err(err);
         }
         if self.offline.load(Ordering::SeqCst) {
             return Err(offline());
@@ -210,13 +216,14 @@ impl HttpTransport for FakeHttp {
         if let Some(resp) = query_route {
             return Ok(resp);
         }
-        if let Some(resp) = lock(&self.method_routes).get(&(method, path.clone())) {
-            return Ok(resp.clone());
-        }
-        Ok(lock(&self.routes)
-            .get(&path)
-            .cloned()
-            .unwrap_or_else(|| json(404, r#"{"detail":"not found"}"#)))
+        let resp = {
+            let s = lock(&self.state);
+            s.method_routes
+                .get(&(method, path.clone()))
+                .or_else(|| s.routes.get(&path))
+                .cloned()
+        };
+        Ok(resp.unwrap_or_else(|| json(404, r#"{"detail":"not found"}"#)))
     }
 }
 
@@ -428,11 +435,9 @@ pub(crate) fn phases(events: &[CoreEvent]) -> Vec<ConnectionPhase> {
         })
         .collect()
 }
-
 pub(crate) fn last_phase(h: &Harness) -> ConnectionPhase {
     phases(&h.events.all()).pop().expect("a phase")
 }
-
 pub(crate) fn connection_errors(events: &[CoreEvent]) -> Vec<CoreError> {
     events
         .iter()
@@ -571,7 +576,9 @@ impl Harness {
             for task in ready {
                 self.pool
                     .spawner()
-                    .spawn_local(async move { task.run().await })
+                    .spawn_local(async move {
+                        task.run().await;
+                    })
                     .unwrap();
             }
             self.pool.run_until_stalled();
@@ -631,34 +638,29 @@ impl Harness {
             .map(|(_, v)| v.into_owned())
     }
     pub(crate) fn route_recorded_session(&self, session_id: &str, items: &str) {
-        self.http.route(
+        self.http.ok(
             &format!("/v1/sessions/{session_id}"),
-            json(
-                200,
-                &envelope_response("sessions/recorded-session-get-no-items.json"),
-            ),
+            &envelope_response("sessions/recorded-session-get-no-items.json"),
         );
-        self.http.route(
-            &format!("/v1/sessions/{session_id}/items"),
-            json(200, items),
-        );
-        self.http.route(
+        self.http
+            .ok(&format!("/v1/sessions/{session_id}/items"), items);
+        self.http.ok(
             &format!("/v1/sessions/{session_id}/resources/environments/default/changes"),
-            json(200, r#"{"entries":[]}"#),
+            r#"{"entries":[]}"#,
         );
     }
     pub(crate) fn writable_session(&self, session_id: &str) {
-        self.http.route(
+        self.http.ok(
             &format!("/v1/sessions/{session_id}"),
-            json(200, &format!(r#"{{"id":"{session_id}","status":"idle","created_at":1,"permission_level":4,"pending_elicitations":[]}}"#)),
+            &format!(r#"{{"id":"{session_id}","status":"idle","created_at":1,"permission_level":4,"pending_elicitations":[]}}"#),
         );
-        self.http.route(
+        self.http.ok(
             &format!("/v1/sessions/{session_id}/items"),
-            json(200, r#"{"data":[],"has_more":false}"#),
+            r#"{"data":[],"has_more":false}"#,
         );
-        self.http.route(
+        self.http.ok(
             &format!("/v1/sessions/{session_id}/events"),
-            json(200, r#"{"queued":true,"item_id":"i1","pending_id":"p1"}"#),
+            r#"{"queued":true,"item_id":"i1","pending_id":"p1"}"#,
         );
         self.core.sessions().set_live_session(session_id, true);
     }
@@ -667,25 +669,35 @@ impl Harness {
         self.pump();
     }
     pub(crate) fn local_server(&self) {
-        self.http.route(
+        self.http.ok(
             "/.well-known/omnigent.json",
-            json(
-                200,
-                &envelope_response("sessions/recorded-well-known-manifest.json"),
-            ),
+            &envelope_response("sessions/recorded-well-known-manifest.json"),
         );
-        self.http.route(
+        self.http.ok(
             "/v1/info",
-            json(200, r#"{"single_user":true,"accounts_enabled":false}"#),
+            r#"{"single_user":true,"accounts_enabled":false}"#,
         );
-        self.http
-            .route("/v1/me", json(200, r#"{"user_id":"local"}"#));
-        self.http.route(
+        self.http.ok("/v1/me", r#"{"user_id":"local"}"#);
+        self.http.ok(
             "/v1/sessions",
-            json(
-                200,
-                &envelope_response("sessions/recorded-sessions-list.json"),
-            ),
+            &envelope_response("sessions/recorded-sessions-list.json"),
+        );
+    }
+    pub(crate) fn route_project_server(&self) {
+        self.local_server();
+        self.http
+            .ok("/v1/sessions", &list_json(&[row_json("a", false)], false));
+        self.http
+            .ok("/v1/sessions/projects", r#"[{"id":"p1","name":"Alpha"}]"#);
+        self.http.ok(
+            "/v1/projects/order",
+            r#"{"sort_mode":"manual","ordered_project_ids":["p1"]}"#,
+        );
+        self.http.route_query(
+            "/v1/sessions",
+            "project",
+            "Alpha",
+            json(200, &list_json(&[row_json("f1", false)], false)),
         );
     }
 }
@@ -706,22 +718,18 @@ pub(crate) fn databricks() -> Harness {
 
 pub(crate) fn route_databricks(h: &Harness, access: &str, expires_in: u64) {
     let host = workspace_host();
-    h.http.route(
+    h.http.ok(
         "/oidc/.well-known/openid-configuration",
-        json(
-            200,
-            &format!(r#"{{"issuer":"{host}/oidc","token_endpoint":"{host}/oidc/v1/token"}}"#),
-        ),
+        &format!(r#"{{"issuer":"{host}/oidc","token_endpoint":"{host}/oidc/v1/token"}}"#),
     );
-    h.http.route("/oidc/v1/token", json(200, &format!(r#"{{"access_token":"{access}","refresh_token":"refresh-{access}","token_type":"Bearer","expires_in":{expires_in}}}"#)));
-    h.http.route(
+    h.http.ok("/oidc/v1/token", &format!(r#"{{"access_token":"{access}","refresh_token":"refresh-{access}","token_type":"Bearer","expires_in":{expires_in}}}"#));
+    h.http.ok(
         "/api/2.0/omnigent/v1/info",
-        json(200, r#"{"single_user":false,"accounts_enabled":false}"#),
+        r#"{"single_user":false,"accounts_enabled":false}"#,
     );
-    h.http
-        .route("/api/2.0/omnigent/v1/me", json(200, r#"{"user_id":"ada"}"#));
-    h.http.route(
+    h.http.ok("/api/2.0/omnigent/v1/me", r#"{"user_id":"ada"}"#);
+    h.http.ok(
         "/api/2.0/omnigent/v1/sessions",
-        json(200, r#"{"object":"list","data":[],"has_more":false}"#),
+        r#"{"object":"list","data":[],"has_more":false}"#,
     );
 }

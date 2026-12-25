@@ -1,10 +1,6 @@
 //! Workspace session creation tests, ported from web/ios `DatabricksSessionClientTests`.
 
-use std::cell::RefCell;
-use std::future::{Future, ready};
-
-use url::Url;
-
+#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::DatabricksError as E;
 use super::*;
 use crate::auth::SecretString;
@@ -12,12 +8,13 @@ use crate::auth::databricks::config::OAuthConfiguration;
 use crate::auth::databricks::issuer::OAuthIssuer;
 use crate::auth::testing::WORKSPACE_DOMAIN;
 use crate::client::test_support::{header, run};
-
+use crate::testing::{asserts, chk, eqs, for_cases};
+use std::cell::RefCell;
+use std::future::{Future, ready};
+use url::Url;
 const NOW: u64 = 1_700_000_000_000;
-
 type Handler = Box<dyn Fn(&HttpRequest) -> Result<HttpResponse, TransportError>>;
 struct Srv(Handler, RefCell<Vec<HttpRequest>>);
-
 impl Srv {
     fn ok(f: impl Fn(&HttpRequest) -> HttpResponse + 'static) -> Self {
         Self(Box::new(move |r| Ok(f(r))), RefCell::default())
@@ -33,7 +30,6 @@ impl HttpTransport for Srv {
         ready(res)
     }
 }
-
 fn host(label: &str) -> String {
     format!("{label}.cloud.{WORKSPACE_DOMAIN}")
 }
@@ -41,13 +37,12 @@ fn ws_url(label: &str, suffix: &str) -> String {
     format!("https://{}{suffix}", host(label))
 }
 fn resp(status: u16, headers: &[(&str, &str)]) -> HttpResponse {
-    let headers = headers
-        .iter()
-        .map(|(n, v)| HttpHeader::new(*n, *v))
-        .collect();
     HttpResponse {
         status,
-        headers,
+        headers: headers
+            .iter()
+            .map(|(n, v)| HttpHeader::new(*n, *v))
+            .collect(),
         body: Vec::new(),
     }
 }
@@ -55,8 +50,10 @@ fn redir(loc: &str) -> HttpResponse {
     resp(302, &[("Location", loc)])
 }
 fn cookie(domain: Option<&str>, path: &str, val: &str) -> String {
-    let dom = domain.map_or_else(String::new, |d| format!("; Domain={d}"));
-    format!("DBAUTH={val}; Path={path}; Secure; HttpOnly; SameSite=Lax; Max-Age=3600{dom}")
+    format!(
+        "DBAUTH={val}; Path={path}; Secure; HttpOnly; SameSite=Lax; Max-Age=3600{}",
+        domain.map_or_else(String::new, |d| format!("; Domain={d}"))
+    )
 }
 fn ok_ck(domain: Option<&str>) -> HttpResponse {
     resp(
@@ -74,12 +71,15 @@ fn on_create(loc: &'static str, then: impl Fn(&HttpRequest) -> HttpResponse + 's
     })
 }
 fn ctx(raw: &str) -> WebContext {
-    let cfg = OAuthConfiguration::new(
-        "test-client",
-        "https://login.databricks.com/mobile-redirect",
+    WebContext::new(
+        &Url::parse(raw).unwrap(),
+        &OAuthConfiguration::new(
+            "test-client",
+            "https://login.databricks.com/mobile-redirect",
+        )
+        .unwrap(),
     )
-    .unwrap();
-    WebContext::new(&Url::parse(raw).unwrap(), &cfg).unwrap()
+    .unwrap()
 }
 fn toks(issuer: Option<&str>) -> DatabricksTokens {
     DatabricksTokens {
@@ -101,10 +101,12 @@ fn session_create_exchanges_bearer_redirects_and_chooses_issuer_origin() {
     let srv = Srv::ok(|req| {
         if url_of(req).path() == "/auth/session/create" {
             assert_eq!(header(req, "Authorization"), Some("Bearer test-access"));
-            let ck = cookie(None, "/", "synthetic-session");
             return resp(
                 302,
-                &[("Location", "/omnigent/c/abc?o=123"), ("Set-Cookie", &ck)],
+                &[
+                    ("Location", "/omnigent/c/abc?o=123"),
+                    ("Set-Cookie", &cookie(None, "/", "synthetic-session")),
+                ],
             );
         }
         assert_eq!(
@@ -115,11 +117,6 @@ fn session_create_exchanges_bearer_redirects_and_chooses_issuer_origin() {
     });
     let page = ws_url("workspace", "/omnigent/c/abc?o=123#message");
     let s = go(&srv, &page, None).unwrap();
-    assert!(
-        s.page_url.as_str() == page
-            && s.cookies[0].http_only
-            && s.cookies[0].expires_at_ms == Some(NOW + 3_600_000)
-    );
     let shared_srv = Srv::ok(|req| {
         if url_of(req).host_str() == Some(host("workspace").as_str()) {
             return redir(&ws_url("shared", "/omnigent?o=123"));
@@ -133,11 +130,6 @@ fn session_create_exchanges_bearer_redirects_and_chooses_issuer_origin() {
         Some(&ws_url("workspace", "/oidc")),
     )
     .unwrap();
-    assert_eq!(
-        r.page_url.as_str(),
-        ws_url("shared", "/omnigent/c/abc?o=123#message")
-    );
-    assert_eq!(r.cookies[0].domain, format!(".{}", host("shared")));
     let iss_srv = Srv::ok(|req| {
         if url_of(req).host_str() == Some(host("issuer").as_str()) {
             redir(&ws_url("shared", "/omnigent?o=123"))
@@ -157,46 +149,44 @@ fn session_create_exchanges_bearer_redirects_and_chooses_issuer_origin() {
             Some(host(want).as_str())
         );
     }
-    let unused = Srv::ok(|_| panic!("unsent"));
-    let acct = "https://accounts.cloud.databricks.com/oidc/accounts/test-account";
-    assert_eq!(
-        go(&unused, &ws_url("workspace", ""), Some(acct)),
-        Err(E::WorkspaceRequired)
-    );
+    assert!(s.cookies[0].http_only);
+    eqs! {
+        (s.page_url.as_str(), s.cookies[0].expires_at_ms) => (page.as_str(), Some(NOW + 3_600_000));
+        (r.page_url.as_str(), r.cookies[0].domain.as_str()) => (ws_url("shared", "/omnigent/c/abc?o=123#message").as_str(), format!(".{}", host("shared")).as_str());
+        go(&Srv::ok(|_| panic!("unsent")), &ws_url("workspace", ""), Some("https://accounts.cloud.databricks.com/oidc/accounts/test-account")) => Err(E::WorkspaceRequired);
+    }
 }
 
 #[test]
 fn session_blocks_unsafe_redirects_cookies_and_errors() {
-    let ws = ws_url("workspace", "");
-    let org = ws_url("workspace", "/omnigent?o=123");
-    for (raw, want) in [
-        ("https://example.org/omnigent", E::UnsafeRedirect),
-        ("http://workspace.{D}/omnigent", E::UnsafeRedirect),
-        ("/omnigent?o=456", E::WorkspaceChanged),
-    ] {
-        let loc = raw.replace("{D}", WORKSPACE_DOMAIN);
-        assert_eq!(
-            go(&Srv::ok(move |_| redir(&loc)), &org, None),
-            Err(want),
-            "{raw}"
-        );
-    }
+    let (ws, org) = (
+        ws_url("workspace", ""),
+        ws_url("workspace", "/omnigent?o=123"),
+    );
+    for_cases! { (raw, want) in {
+        ("https://example.org/omnigent", E::UnsafeRedirect);
+        ("http://workspace.{D}/omnigent", E::UnsafeRedirect);
+        ("/omnigent?o=456", E::WorkspaceChanged);
+    } { let loc = raw.replace("{D}", WORKSPACE_DOMAIN); assert_eq!(go(&Srv::ok(move |_| redir(&loc)), &org, None), Err(want), "{raw}"); }}
     let looping = Srv::ok(|_| redir("/again"));
-    assert!(go(&looping, &ws, None) == Err(E::UnsafeRedirect) && looping.1.borrow().len() == 9);
+    let loop_res = go(&looping, &ws, None);
     for raw in ["", "DBAUTH=x; Path=/; HttpOnly", "DBAUTH=x; Path=/; Secure"] {
         let srv = on_create("/omnigent", move |_| {
             let hdrs = [("Set-Cookie", raw)];
             resp(200, if raw.is_empty() { &[] } else { &hdrs })
         });
-        assert!(matches!(
-            go(&srv, &ws, None),
-            Err(E::MissingCookie | E::UnsafeCookie)
-        ));
+        chk! { go(&srv, &ws, None) => Err(E::MissingCookie | E::UnsafeCookie); }
     }
     let url = Url::parse(&ws_url("workspace", "/omnigent")).unwrap();
     for dom in ["example.org".to_owned(), host("sibling")] {
-        let r = resp(200, &[("Set-Cookie", &cookie(Some(&dom), "/", "v"))]);
-        assert_eq!(response_cookies(&r, &url, NOW), Err(E::UnsafeCookie));
+        assert_eq!(
+            response_cookies(
+                &resp(200, &[("Set-Cookie", &cookie(Some(&dom), "/", "v"))]),
+                &url,
+                NOW
+            ),
+            Err(E::UnsafeCookie)
+        );
     }
     let ck = response_cookies(
         &resp(200, &[("Set-Cookie", &cookie(None, "/omnigent", "v"))]),
@@ -205,42 +195,15 @@ fn session_blocks_unsafe_redirects_cookies_and_errors() {
     )
     .unwrap()
     .remove(0);
-    assert!(ck.applies_to(
-        &Url::parse(&ws_url("workspace", "/omnigent/c/abc")).unwrap(),
-        NOW
-    ));
-    assert!(!ck.applies_to(
-        &Url::parse(&ws_url("workspace", "/omnigent-other")).unwrap(),
-        NOW
-    ));
-    assert_eq!(
-        go(&Srv::ok(|_| resp(401, &[])), &ws, None),
-        Err(E::Rejected { status: 401 })
-    );
-    assert_eq!(
-        go(&on_create("/login", |_| ok_ck(None)), &ws, None),
-        Err(E::UnexpectedLanding)
-    );
     let bad = DatabricksTokens {
         access_token: SecretString::new("has space"),
         ..toks(None)
     };
-    assert_eq!(
-        run(create_workspace_session(
-            &Srv::ok(|_| panic!()),
-            &ctx(&ws),
-            &bad,
-            NOW
-        )),
-        Err(E::InvalidSessionResponse)
-    );
-    assert_eq!(
-        go(&Srv::fail(TransportError::Cancelled), &ws, None),
-        Err(E::Cancelled)
-    );
-    assert_eq!(
-        parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT"),
-        Some(1_445_412_480_000)
-    );
-    assert_eq!(parse_http_date("Thu, 01 Jan 2026 00:00:00 PST"), None);
+    asserts! { ck.applies_to(&Url::parse(&ws_url("workspace", "/omnigent/c/abc")).unwrap(), NOW); !ck.applies_to(&Url::parse(&ws_url("workspace", "/omnigent-other")).unwrap(), NOW); }
+    eqs! {
+        (loop_res, looping.1.borrow().len()) => (Err(E::UnsafeRedirect), 9);
+        (go(&Srv::ok(|_| resp(401, &[])), &ws, None), go(&on_create("/login", |_| ok_ck(None)), &ws, None)) => (Err(E::Rejected { status: 401 }), Err(E::UnexpectedLanding));
+        (run(create_workspace_session(&Srv::ok(|_| panic!()), &ctx(&ws), &bad, NOW)), go(&Srv::fail(TransportError::Cancelled), &ws, None)) => (Err(E::InvalidSessionResponse), Err(E::Cancelled));
+        (parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT"), parse_http_date("Thu, 01 Jan 2026 00:00:00 PST")) => (Some(1_445_412_480_000), None);
+    }
 }

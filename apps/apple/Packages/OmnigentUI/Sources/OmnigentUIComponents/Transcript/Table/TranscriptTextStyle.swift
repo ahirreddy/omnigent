@@ -6,13 +6,14 @@ import OmnigentPlatform
 #if os(macOS)
   import AppKit
   typealias TranscriptTableTextStyle = TranscriptNativeTextStyle
+  typealias TranscriptTableAvatarView = TranscriptAvatarView
 #else
   import UIKit
   typealias TranscriptCollectionTextStyle = TranscriptNativeTextStyle
+  typealias TranscriptCollectionAvatar = TranscriptAvatarView
 #endif
 
-@MainActor
-final class TranscriptNativeTextStyle {
+@MainActor final class TranscriptNativeTextStyle {
   let environment: TranscriptTableEnvironment
   let disclosures: TranscriptDisclosures
   let streaming = TranscriptTableStreamingText()
@@ -24,11 +25,11 @@ final class TranscriptNativeTextStyle {
   private(set) var promptCommands: [SlashCommand] = []
   private(set) var canOpenAttachments = false
   private(set) var bubble = NativeColor.clear
+  private(set) var locale = Locale.current
   private(set) var isEnabled = false
   private(set) var scale: CGFloat = 0
   private(set) var rasterStyle: MessageTextRasterStyle?
   private(set) var serial = 0
-
   #if os(macOS)
     let markdownImages = TranscriptTableImageSizes()
     private(set) var layoutWidth = LayoutWidth.regular
@@ -38,7 +39,6 @@ final class TranscriptNativeTextStyle {
     private(set) var increasedContrast = false
     private var previews: AttachmentPreviews?
     private(set) var controlsEnabled = true
-    private var accessoryLocale: Locale?
     private var textSize: InterfaceTextSize?
     private var textWeight: InterfaceTextWeight?
     private(set) var labelSize = TypeRamp.defaultBody
@@ -52,8 +52,6 @@ final class TranscriptNativeTextStyle {
     private(set) var layoutWidth = LayoutWidth.compact
     private(set) var cli: TranscriptCollectionCLIStyle?
     private(set) var hasHinge = false
-    private(set) var locale = Locale.current
-    private var bubbleColor: NativeColor?
     private(set) var captionFont = UIFont.preferredFont(forTextStyle: .caption1)
     private(set) var captionHeight: CGFloat = 0
     private(set) var wrapsCode = true
@@ -83,8 +81,42 @@ final class TranscriptNativeTextStyle {
     }
     return typeset
   }
+  static func typesetTask(_ math: [String], ramp: TypeRamp, onDone: @escaping @MainActor () -> Void)
+    -> Task<Void, Never>?
+  {
+    guard !math.isEmpty else { return nil }
+    return Task {
+      var typeset = false
+      for tex in math {
+        let request = mathRequest(tex, ramp: ramp)
+        do {
+          MessageTextTypesetMath.shared.store(
+            try await RichBlockRenderer.shared.render(request), for: request)
+          typeset = true
+        } catch is CancellationError { return } catch { continue }
+      }
+      if typeset, !Task.isCancelled { onDone() }
+    }
+  }
   nonisolated static func mathRequest(_ tex: String, ramp: TypeRamp) -> RichBlockRequest {
     RichBlockRequest(kind: .math(display: false, size: ramp.body), source: tex)
+  }
+  fileprivate func applyCommonStyle(
+    _ nextStyle: MessageTextStyle, isEnabled: Bool, canOpenAttachments: Bool, maxWidth: CGFloat,
+    bubble: NativeColor, values: NativeViewContext
+  ) {
+    if nextStyle != style {
+      palette = MessageTextPalette(nextStyle)
+      makeRasterStyle()
+    }
+    (style, ramp, self.isEnabled, self.canOpenAttachments) = (
+      nextStyle, nextStyle.ramp, isEnabled, canOpenAttachments
+    )
+    (layoutWidth, layoutDirection, locale, self.maxWidth, self.bubble, promptCommands) = (
+      values.layoutWidth, values.layoutDirection, values.locale, maxWidth, bubble,
+      values.promptCommands
+    )
+    serial += 1
   }
   fileprivate func makeRasterStyle() {
     guard let palette else { return }
@@ -100,15 +132,14 @@ final class TranscriptNativeTextStyle {
 #if os(macOS)
   extension TranscriptNativeTextStyle {
     var codeWrapBinding: NativeValue<Bool> { environment.toolCodeWrapBinding }
-    fileprivate func rasterChromeStamps(for palette: MessageTextPalette)
-      -> (MessageTextChromeStamp?, MessageTextChromeStamp?)
-    {
+    fileprivate func rasterChromeStamps(for palette: MessageTextPalette) -> (
+      MessageTextChromeStamp?, MessageTextChromeStamp?
+    ) {
       guard surface == .raster else { return (nil, nil) }
       let stamps = MessageTextChromeStamps.stamps(for: palette, scale: scale)
       return (stamps.code, stamps.table)
     }
-    @discardableResult
-    func refresh() -> Bool {
+    @discardableResult func refresh() -> Bool {
       guard let values = environment.values else { return false }
       let imageScopeChanged = markdownImages.refreshScope(values)
       let appearance = values.transcriptAppearance
@@ -127,51 +158,42 @@ final class TranscriptNativeTextStyle {
         imageScopeChanged || style != self.style || isEnabled != self.isEnabled
           || values.attachmentPreviews !== previews || values.isEnabled != controlsEnabled
           || canOpenAttachments != self.canOpenAttachments
-          || increasedContrast != self.increasedContrast
-          || values.layoutWidth != layoutWidth || usesNativeTableGrid != self.usesNativeTableGrid
-          || values.locale != accessoryLocale || values.layoutDirection != layoutDirection
-          || values.dynamicTypeSize != textSize || values.legibilityWeight != textWeight
-          || maxWidth != self.maxWidth || bubble != self.bubble || labelSize != self.labelSize
+          || increasedContrast != self.increasedContrast || values.layoutWidth != layoutWidth
+          || usesNativeTableGrid != self.usesNativeTableGrid || values.locale != locale
+          || values.layoutDirection != layoutDirection || values.dynamicTypeSize != textSize
+          || values.legibilityWeight != textWeight || maxWidth != self.maxWidth
+          || bubble != self.bubble || labelSize != self.labelSize
           || values.promptCommands != promptCommands
       else { return false }
-      if style != self.style {
-        palette = MessageTextPalette(style)
-        makeRasterStyle()
-      }
-      (self.style, ramp, previews, controlsEnabled) =
-        (style, style.ramp, values.attachmentPreviews, values.isEnabled)
-      (self.canOpenAttachments, self.increasedContrast, self.isEnabled, self.usesNativeTableGrid) =
-        (canOpenAttachments, increasedContrast, isEnabled, usesNativeTableGrid)
-      (accessoryLocale, layoutDirection, textSize, textWeight, layoutWidth) =
-        (
-          values.locale, values.layoutDirection, values.dynamicTypeSize, values.legibilityWeight,
-          values.layoutWidth
-        )
-      (self.maxWidth, self.bubble, self.labelSize, promptCommands) =
-        (maxWidth, bubble, labelSize, values.promptCommands)
-      serial += 1
+      (previews, controlsEnabled, self.increasedContrast, self.usesNativeTableGrid) = (
+        values.attachmentPreviews, values.isEnabled, increasedContrast, usesNativeTableGrid
+      )
+      (textSize, textWeight, self.labelSize) = (
+        values.dynamicTypeSize, values.legibilityWeight, labelSize
+      )
+      applyCommonStyle(
+        style, isEnabled: isEnabled, canOpenAttachments: canOpenAttachments, maxWidth: maxWidth,
+        bubble: bubble, values: values)
       return true
     }
-    @discardableResult
-    func setScale(_ scale: CGFloat) -> Bool {
+    @discardableResult func setScale(_ scale: CGFloat) -> Bool {
       guard scale > 0, scale != self.scale else { return false }
       self.scale = scale
       makeRasterStyle()
       serial += 1
       return true
     }
-    @discardableResult
-    func setLiveResizing(_ resizing: Bool, restyles: Bool = true) -> Bool {
+    @discardableResult func setLiveResizing(_ resizing: Bool, restyles: Bool = true) -> Bool {
       guard resizing != isLiveResizing else { return false }
       isLiveResizing = resizing
       if restyles { serial += 1 }
       return true
     }
     func metrics(width: CGFloat) -> TranscriptTableTextMetrics {
-      guard isLiveResizing else { return exactMetrics(width: width) }
-      return TranscriptTableTextMetrics(
-        width: width, layoutWidth: layoutWidth, maxWidth: maxWidth, snap: Self.liveResizeSnap,
-        ceiling: columnCeiling ?? .infinity)
+      isLiveResizing
+        ? TranscriptTableTextMetrics(
+          width: width, layoutWidth: layoutWidth, maxWidth: maxWidth, snap: Self.liveResizeSnap,
+          ceiling: columnCeiling ?? .infinity) : exactMetrics(width: width)
     }
     func exactMetrics(width: CGFloat) -> TranscriptTableTextMetrics {
       TranscriptTableTextMetrics(width: width, layoutWidth: layoutWidth, maxWidth: maxWidth)
@@ -260,14 +282,15 @@ final class TranscriptNativeTextStyle {
   }
 
   struct TranscriptAwaitingPrompt: Equatable {
+    let state: PromptRunState
     let title: String
+    let attributedTitle: NSAttributedString
     let identifier: String
     let width: CGFloat
     let captionHeight: CGFloat
     let labelFrame: CGRect
     let buttonFrame: CGRect?
     let submission: Submission?
-
     struct Submission: Equatable {
       let title: String
       let identifier: String
@@ -277,10 +300,10 @@ final class TranscriptNativeTextStyle {
         guard let values, let action = values.conversationActions.pendingSubmission?(rowID) else {
           return nil
         }
-        title = action.title(locale: values.locale)
-        identifier = "message-submit-now-\(rowID)"
-        isEnabled = values.isEnabled && action.isEnabled
-        unavailableReason = action.unavailableReason
+        (title, identifier, isEnabled, unavailableReason) = (
+          action.title(locale: values.locale), "message-submit-now-\(rowID)",
+          values.isEnabled && action.isEnabled, action.unavailableReason
+        )
       }
     }
     private static let measuringButton = makeButton()
@@ -305,23 +328,34 @@ final class TranscriptNativeTextStyle {
     var height: CGFloat { captionHeight + Theme.Spacing.tiny + Theme.Control.target }
     init?(_ message: TranscriptTableTextMessage, style: TranscriptTableTextStyle, width: CGFloat) {
       guard message.row.awaitingAgentSince != nil else { return nil }
-      let values = style.environment.values
-      submission = Submission(rowID: message.row.id, values: values)
+      let values = style.environment.values ?? NativeViewContext()
+      let resolvedState =
+        message.decoration.promptState ?? (message.row.isQueuedPending ? .queued : .submitted)
+      submission = Submission(rowID: message.row.id, values: style.environment.values)
+      state = resolvedState
       title = MessageActionRow.awaitingCaption(
-        locale: values?.locale ?? .current, reason: submission?.unavailableReason)
-      identifier = "awaiting-agent-\(message.row.id)"
-      self.width = width
-      Self.measuringLabel.stringValue = title
+        state: resolvedState, locale: values.locale, reason: submission?.unavailableReason)
+      let attributed = NSMutableAttributedString(
+        attributedString: MessageActionRow.awaitingAttributed(
+          state: resolvedState, reason: submission?.unavailableReason,
+          font: values.font(.caption1), locale: values.locale, in: values))
+      let paragraph = NSMutableParagraphStyle()
+      paragraph.alignment = values.isRightToLeft ? .left : .right
+      attributed.addAttribute(
+        .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: attributed.length))
+      attributedTitle = attributed
+      (identifier, self.width) = ("awaiting-agent-\(message.row.id)", width)
+      Self.measuringLabel.attributedStringValue = attributed
       guard let submission else {
         captionHeight = RoutingText.height(Self.measuringLabel, width: width)
-        labelFrame = CGRect(x: 0, y: 0, width: width, height: captionHeight)
-        buttonFrame = nil
+        (labelFrame, buttonFrame) = (CGRect(x: 0, y: 0, width: width, height: captionHeight), nil)
         return
       }
       Self.measuringButton.title = submission.title
       let size = Self.measuringButton.intrinsicContentSize
-      let buttonWidth = min(width, ceil(size.width))
-      let buttonHeight = max(Theme.Control.target, ceil(size.height))
+      let (buttonWidth, buttonHeight) = (
+        min(width, ceil(size.width)), max(Theme.Control.target, ceil(size.height))
+      )
       let remaining = width - buttonWidth - Theme.Spacing.small
       let stacked = remaining < 120
       let textWidth = stacked ? width : remaining
@@ -329,8 +363,8 @@ final class TranscriptNativeTextStyle {
       captionHeight =
         stacked ? textHeight + Theme.Spacing.tiny + buttonHeight : max(textHeight, buttonHeight)
       labelFrame = CGRect(
-        x: 0, y: stacked ? 0 : floor((captionHeight - textHeight) / 2),
-        width: textWidth, height: textHeight)
+        x: 0, y: stacked ? 0 : floor((captionHeight - textHeight) / 2), width: textWidth,
+        height: textHeight)
       buttonFrame = CGRect(
         x: width - buttonWidth,
         y: stacked ? captionHeight - buttonHeight : floor((captionHeight - buttonHeight) / 2),
@@ -351,9 +385,8 @@ final class TranscriptNativeTextStyle {
     var height: CGFloat = 0
     init(
       role: TranscriptTableTextMessage.Role, gaps: [CGFloat], sizes: [CGSize],
-      metrics: TranscriptTableTextMetrics, workedHeight: CGFloat?,
-      belowBubbleSize: CGSize? = nil, hasAvatar: Bool = false, hasFooter: Bool = true,
-      awaitingHeight: CGFloat = 0
+      metrics: TranscriptTableTextMetrics, workedHeight: CGFloat?, belowBubbleSize: CGSize? = nil,
+      hasAvatar: Bool = false, hasFooter: Bool = true, awaitingHeight: CGFloat = 0
     ) {
       actionsTrailing = metrics.columnX + metrics.columnWidth
       switch role {
@@ -378,7 +411,7 @@ final class TranscriptNativeTextStyle {
         height = (bottom + Theme.Spacing.row).rounded(.up)
       case .user:
         if hasAvatar {
-          let size = TranscriptTableAvatarView.size
+          let size = TranscriptAvatarView.size
           avatar = CGRect(x: actionsTrailing - size, y: 0, width: size, height: size)
         }
         let bubbleWidth = (sizes.map(\.width).max() ?? 0) + 2 * Theme.Spacing.large
@@ -419,8 +452,7 @@ final class TranscriptNativeTextStyle {
   extension TranscriptTableTextCell {
     static func measuredHeight(
       of message: TranscriptTableTextMessage, style: TranscriptTableTextStyle, width: CGFloat,
-      version: Int = 0,
-      blockHeight: (MarkdownBlock, Int, CGFloat) -> CGFloat,
+      version: Int = 0, blockHeight: (MarkdownBlock, Int, CGFloat) -> CGFloat,
       accessorySize: ((TranscriptTableAccessory, String, CGFloat) -> CGSize)? = nil
     ) -> CGFloat? {
       guard let textStyle = style.style else { return nil }
@@ -438,8 +470,8 @@ final class TranscriptNativeTextStyle {
           switch piece.content {
           case .text(let blocks):
             let document = MessageTextBlocksView.document(
-              source: MessageTextSource(text: message.markdown, piece: piece.id),
-              blocks: blocks, linked: [], math: typesetMath(piece.inlineMath, ramp: textStyle.ramp),
+              source: MessageTextSource(text: message.markdown, piece: piece.id), blocks: blocks,
+              linked: [], math: typesetMath(piece.inlineMath, ramp: textStyle.ramp),
               style: textStyle, links: nil)
             let size = runSize(document, width: textWidth)
             let hugs = !isAnswer && !document.hasWideBlocks
@@ -450,8 +482,8 @@ final class TranscriptNativeTextStyle {
             let height =
               equation?.height(width: textWidth, scroller: NSScroller.preferredScrollerStyle)
               ?? MacMermaidCard.cachedHeight(for: block, style: style, width: textWidth)
-              ?? MacPullRequestImage.linkHeight(block, width: textWidth, style: style)
-              ?? style.markdownImages.height(
+              ?? MacPullRequestImage.linkHeight(block, width: textWidth, style: style) ?? style
+              .markdownImages.height(
                 for: block, key: .init(row: message.row.id, version: version, piece: piece.id),
                 width: textWidth, environment: style.environment)
               ?? blockHeight(block, piece.id, textWidth)
@@ -469,8 +501,8 @@ final class TranscriptNativeTextStyle {
         workedHeight: isAnswer ? message.decoration.workedFor.map { _ in workedLabelHeight } : nil,
         belowBubbleSize: message.belowBubble.map(measureAccessory),
         hasAvatar: message.avatar != nil,
-        awaitingHeight: TranscriptAwaitingPrompt(
-          message, style: style, width: metrics.columnWidth)?.height ?? 0
+        awaitingHeight: TranscriptAwaitingPrompt(message, style: style, width: metrics.columnWidth)?
+          .height ?? 0
       ).height
     }
     static func typesetMath(_ math: [String], ramp: TypeRamp) -> [String: RenderedRichBlock] {
@@ -513,20 +545,21 @@ final class TranscriptNativeTextStyle {
     }
   }
 
-  final class TranscriptTableAvatarView: TranscriptFlippedView {
+  final class TranscriptAvatarView: TranscriptFlippedView {
     static let size: CGFloat = 24
     static let minimumScale: CGFloat = 0.8
     private(set) var initials = ""
     private var color = NSColor.clear
-    init() {
-      super.init(frame: .zero)
+    override init(frame: CGRect = .zero) {
+      super.init(frame: frame)
       configureAccessibility(role: .staticText, isElement: true)
     }
     required init?(coder: NSCoder) { nil }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     func show(author: String) {
-      let initials = AuthorAvatar.initials(author)
-      let color = NativeColor(hex: AuthorAvatar.color(for: author))
+      let (initials, color) = (
+        AuthorAvatar.initials(author), NativeColor(hex: AuthorAvatar.color(for: author))
+      )
       setToolTip(author)
       configureAccessibility(label: author)
       guard initials != self.initials || color != self.color else { return }
@@ -561,20 +594,44 @@ final class TranscriptNativeTextStyle {
     }
   }
 #else
+  final class TranscriptAvatarView: UILabel {
+    private var author = ""
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      let bold = UIFont.systemFont(ofSize: 11, weight: .bold)
+      font =
+        bold.fontDescriptor.withDesign(.rounded).map { UIFont(descriptor: $0, size: 11) } ?? bold
+      (textAlignment, textColor, adjustsFontSizeToFitWidth, minimumScaleFactor) = (
+        .center, .white, true, 0.8
+      )
+      (baselineAdjustment, clipsToBounds) = (.alignCenters, true)
+      setSurface(cornerRadius: frame.height / 2, continuous: false)
+      setInteractionEnabled(true)
+      configureAccessibility(role: .staticText, isElement: true)
+    }
+    required init?(coder: NSCoder) { nil }
+    func show(author: String) {
+      guard self.author != author else { return }
+      self.author = author
+      text = AuthorAvatar.initials(author)
+      backgroundColor = NativeColor(hex: AuthorAvatar.color(for: author))
+      setToolTip(author)
+      configureAccessibility(label: author)
+    }
+  }
+
   extension TranscriptNativeTextStyle {
     var codeWrapBinding: NativeValue<Bool> {
       NativeValue(get: { self.wrapsCode }, set: { self.setCodeWrap($0) })
     }
-    fileprivate func rasterChromeStamps(for _: MessageTextPalette)
-      -> (MessageTextChromeStamp?, MessageTextChromeStamp?)
-    { (nil, nil) }
+    fileprivate func rasterChromeStamps(for _: MessageTextPalette) -> (
+      MessageTextChromeStamp?, MessageTextChromeStamp?
+    ) { (nil, nil) }
     func unwrapCode() { setCodeWrap(false) }
-    @discardableResult
-    func refresh() -> Bool {
+    @discardableResult func refresh() -> Bool {
       environment.values.map { refresh(from: $0, wrapsCode: wrapsCode) } ?? false
     }
-    @discardableResult
-    func refresh(from values: NativeViewContext, wrapsCode: Bool) -> Bool {
+    @discardableResult func refresh(from values: NativeViewContext, wrapsCode: Bool) -> Bool {
       let readerChanged = images.refresh(values)
       let appearance = values.transcriptAppearance
       let traits = UITraitCollection(preferredContentSizeCategory: values.dynamicTypeSize.category)
@@ -587,36 +644,27 @@ final class TranscriptNativeTextStyle {
       let isEnabled = !appearance.isCLI && appearance.outputRendering == .rich
       let cli = TranscriptCollectionCLIStyle(values, bodyScale: percent / 100)
       let maxWidth = appearance.contentWidth.maxWidth
-      let bubbleColor = ThemeColor.userBubble.resolve(in: values)
+      let bubble = ThemeColor.userBubble.resolve(in: values)
       let captionFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
+      let canOpenAttachments = values.conversationActions.openAttachment != nil
       guard
         readerChanged || style != self.style || cli != self.cli || isEnabled != self.isEnabled
           || wrapsCode != self.wrapsCode || values.layoutWidth != layoutWidth
           || values.hasDeviceHinge != hasHinge || values.layoutDirection != layoutDirection
-          || values.locale != locale || maxWidth != self.maxWidth
-          || bubbleColor != self.bubbleColor || values.promptCommands != promptCommands
-          || (values.conversationActions.openAttachment != nil) != canOpenAttachments
+          || values.locale != locale || maxWidth != self.maxWidth || bubble != self.bubble
+          || values.promptCommands != promptCommands
+          || canOpenAttachments != self.canOpenAttachments
           || captionFont.pointSize != self.captionFont.pointSize
       else { return false }
-      if style != self.style {
-        palette = MessageTextPalette(style)
-        makeRasterStyle()
-      }
-      (self.cli, cliMessages, self.style, ramp) =
-        (cli, BoundedCache(limit: 256), style, style.ramp)
-      (self.isEnabled, self.wrapsCode, layoutWidth, hasHinge, layoutDirection, locale) =
-        (
-          isEnabled, wrapsCode, values.layoutWidth, values.hasDeviceHinge, values.layoutDirection,
-          values.locale
-        )
-      (self.maxWidth, promptCommands, canOpenAttachments) =
-        (maxWidth, values.promptCommands, values.conversationActions.openAttachment != nil)
-      (self.bubbleColor, bubble, self.captionFont, captionHeight, scale, messages) =
-        (
-          bubbleColor, bubbleColor, captionFont, captionFont.lineHeight.rounded(.up), style.scale,
-          [:]
-        )
-      serial += 1
+      (self.cli, cliMessages, self.wrapsCode, hasHinge) = (
+        cli, BoundedCache(limit: 256), wrapsCode, values.hasDeviceHinge
+      )
+      (self.captionFont, captionHeight, scale, messages) = (
+        captionFont, captionFont.lineHeight.rounded(.up), style.scale, [:]
+      )
+      applyCommonStyle(
+        style, isEnabled: isEnabled, canOpenAttachments: canOpenAttachments, maxWidth: maxWidth,
+        bubble: bubble, values: values)
       return true
     }
     func metrics(width: CGFloat) -> TranscriptTableTextMetrics {
@@ -624,7 +672,6 @@ final class TranscriptNativeTextStyle {
         width: width, layoutWidth: layoutWidth, maxWidth: maxWidth, hasHinge: hasHinge,
         isRightToLeft: layoutDirection == .rightToLeft)
     }
-
     enum MessageContent {
       case single(TranscriptTableTextMessage)
       indirect case foldable(preview: TranscriptTableTextMessage, full: TranscriptTableTextMessage)
@@ -672,8 +719,8 @@ final class TranscriptNativeTextStyle {
     }
     func keepHosted(_ id: String, version: Int) { messages[id] = (version, nil) }
     static func draws(_ message: TranscriptTableTextMessage) -> Bool {
-      (message.role == .answer || !message.decoration.showsActions)
-        && message.supportsPromptStatus && message.promptFold == nil && message.hasSingleTextBody
+      (message.role == .answer || !message.decoration.showsActions) && message.supportsPromptStatus
+        && message.promptFold == nil && message.hasSingleTextBody
     }
     func document(for message: TranscriptTableTextMessage, linked: [URL?] = [])
       -> MessageTextDocument?
@@ -764,8 +811,9 @@ final class TranscriptNativeTextStyle {
       _ size: MessageTextSize, of document: MessageTextDocument,
       role: TranscriptTableTextMessage.Role, textWidth: CGFloat
     ) -> CGSize {
-      let hugs = role == .user && !document.hasWideBlocks
-      return CGSize(width: hugs ? min(textWidth, size.usedWidth) : textWidth, height: size.height)
+      CGSize(
+        width: role == .user && !document.hasWideBlocks
+          ? min(textWidth, size.usedWidth) : textWidth, height: size.height)
     }
     func frames(of message: TranscriptTableTextMessage, runSize size: CGSize, width: CGFloat)
       -> TranscriptCollectionTextFrames
@@ -777,9 +825,9 @@ final class TranscriptNativeTextStyle {
         workedHeight: message.role == .answer && !message.decoration.showsActions
           ? message.decoration.workedFor.map { _ in captionHeight } : nil)
     }
-    func measuredHeight(
-      of message: TranscriptTableTextMessage, width: CGFloat, draws: Bool = false
-    ) -> CGFloat? {
+    func measuredHeight(of message: TranscriptTableTextMessage, width: CGFloat, draws: Bool = false)
+      -> CGFloat?
+    {
       guard message.usesDrawingHeight else { return nil }
       let textWidth = self.textWidth(of: message, width: width)
       guard let document = document(for: message), canDraw(document, width: textWidth) else {
@@ -789,8 +837,10 @@ final class TranscriptNativeTextStyle {
       let drawn = known == nil && draws ? raster(for: document, width: textWidth)?.size : nil
       let size = known ?? drawn ?? self.size(of: document, width: textWidth)
       guard size.height * scale <= Self.tallestDrawing else { return nil }
-      let run = runSize(size, of: document, role: message.role, textWidth: textWidth)
-      return frames(of: message, runSize: run, width: width).height
+      return frames(
+        of: message, runSize: runSize(size, of: document, role: message.role, textWidth: textWidth),
+        width: width
+      ).height
     }
     var hasPrewarms: Bool { isEnabled && MessageTextRunPrewarm.answers.context != nil }
     func notePrewarms(width: CGFloat) {
@@ -832,9 +882,9 @@ final class TranscriptNativeTextStyle {
     var content: CGRect = .zero
     var height: CGFloat = 0
     init(
-      role: TranscriptTableTextMessage.Role, runSize: CGSize,
-      metrics: TranscriptTableTextMetrics, stripLayout: TranscriptCollectionStripLayout? = nil,
-      mirrored: Bool = false, hasAvatar: Bool = false, workedHeight: CGFloat?
+      role: TranscriptTableTextMessage.Role, runSize: CGSize, metrics: TranscriptTableTextMetrics,
+      stripLayout: TranscriptCollectionStripLayout? = nil, mirrored: Bool = false,
+      hasAvatar: Bool = false, workedHeight: CGFloat?
     ) {
       self.stripLayout = stripLayout
       let bottom: CGFloat
@@ -898,8 +948,8 @@ final class TranscriptNativeTextStyle {
     }
     var hasSingleTextBody: Bool {
       let hasStatus = role == .answer && (row.isStreaming || row.interrupted)
-      guard entries.count == (hasStatus ? 2 : 1),
-        case .piece(let piece) = entries[0], case .text = piece.content
+      guard entries.count == (hasStatus ? 2 : 1), case .piece(let piece) = entries[0],
+        case .text = piece.content
       else { return false }
       return true
     }
@@ -908,7 +958,7 @@ final class TranscriptNativeTextStyle {
     }
     var supportsPromptStatus: Bool {
       switch belowBubble {
-      case nil, .interrupted: true
+      case nil, .interrupted, .promptState: true
       case .startupDelivery: !row.interrupted
       default: false
       }
@@ -931,13 +981,8 @@ final class TranscriptNativeTextStyle {
 
   extension MessageTextSelectionView {
     func configureForTranscript(delegate: any UITextViewDelegate) {
-      isEditable = false
-      isSelectable = true
-      isScrollEnabled = false
-      backgroundColor = .clear
-      textContainer.lineFragmentPadding = 0
-      linkTextAttributes = [:]
-      self.delegate = delegate
+      (isEditable, isSelectable, isScrollEnabled, backgroundColor) = (false, true, false, .clear)
+      (textContainer.lineFragmentPadding, linkTextAttributes, self.delegate) = (0, [:], delegate)
     }
     func updateTranscript(
       _ next: MessageTextDocument, replacing previous: MessageTextDocument?, appends: Bool
@@ -998,10 +1043,9 @@ final class TranscriptNativeTextStyle {
         textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
       textView.frame = CGRect(x: 0, y: 0, width: width, height: textHeight)
       if message.role == .user {
-        responding?.removeFromSuperview()
-        actionFooter?.removeFromSuperview()
-        (responding, actionFooter, accessibilityElements, frame.size) =
-          (nil, nil, nil, textView.frame.size)
+        detachView(&responding)
+        detachView(&actionFooter)
+        (accessibilityElements, frame.size) = (nil, textView.frame.size)
       } else {
         layoutFooter(message, owner: owner, width: width)
       }
@@ -1013,32 +1057,28 @@ final class TranscriptNativeTextStyle {
       let footer: UIView?
       let height: CGFloat
       if message.row.isStreaming {
-        actionFooter?.removeFromSuperview()
-        actionFooter = nil
-        let status = responding ?? TranscriptRespondingView(style: style)
-        if responding == nil {
-          responding = status
-          addSubview(status)
-          status.sizeChanged = { [weak self] in self?.owner?.showAgain() }
+        detachView(&actionFooter)
+        let status = mount(&responding) {
+          let view = TranscriptRespondingView(style: style)
+          view.sizeChanged = { [weak self] in self?.owner?.showAgain() }
+          return view
         }
         status.show(width: width, preparing: message.isPreparing)
         status.accessibilityCustomActions =
           message.isPreparing ? owner.messageAccessibilityActions() : nil
         (footer, height) = (status, status.lineHeight)
       } else {
-        responding?.removeFromSuperview()
-        responding = nil
+        detachView(&responding)
         if message.decoration.showsActions || message.decoration.workedFor != nil {
-          let actions = actionFooter ?? TranscriptCollectionAnswerFooter(style: style)
-          if actionFooter == nil {
-            actionFooter = actions
-            addSubview(actions)
-            actions.sizeChanged = { [weak self] in self?.owner?.showAgain() }
+          let actions = mount(&actionFooter) {
+            let view = TranscriptCollectionAnswerFooter(style: style)
+            view.sizeChanged = { [weak self] in self?.owner?.showAgain() }
+            return view
           }
           height = actions.show(message.row, decoration: message.decoration, width: width)
         } else {
-          actionFooter?.removeFromSuperview()
-          (actionFooter, height) = (nil, 0)
+          detachView(&actionFooter)
+          height = 0
         }
         footer = actionFooter
       }
@@ -1046,8 +1086,9 @@ final class TranscriptNativeTextStyle {
       let statusHeight = owner.placeStatus(message, in: self, column: column)
       if owner.fileCards != nil || owner.messageStatus != nil {
         setAccessibleElements(
-          ([textView, owner.fileCards, owner.messageStatus, footer] as [NativeView?])
-            .compactMap { $0 })
+          ([textView, owner.fileCards, owner.messageStatus, footer] as [NativeView?]).compactMap {
+            $0
+          })
       } else if accessibilityElements != nil {
         accessibilityElements = nil
       }
@@ -1070,8 +1111,7 @@ final class TranscriptNativeTextStyle {
       _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
     ) -> UIMenu? {
       guard let owner, let document, range.length > 0 else { return nil }
-      let actions = owner.selectionMenu(
-        for: document.text.messageCopyText(in: range), range: range)
+      let actions = owner.selectionMenu(for: document.text.messageCopyText(in: range), range: range)
       guard !actions.isEmpty else { return nil }
       return UIMenu(
         children: Array(suggestedActions.prefix(1)) + [

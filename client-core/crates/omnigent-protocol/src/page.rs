@@ -25,9 +25,7 @@ pub struct Page<T> {
 }
 
 pub_structs! {
-    /// Where a session list page stopped selecting rows (`page_boundary`).
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct PageBoundary {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] pub struct PageBoundary => "Where a session list page stopped selecting rows (`page_boundary`)." {
         pub id: String => "The row's id.",
         pub created_at: i64 => "Its creation time, Unix seconds.",
         pub updated_at: i64 => "Its last activity, Unix seconds.",
@@ -50,9 +48,7 @@ impl<T> Page<T> {
 }
 
 pub_enums! {
-    /// A page that claims more rows but gives no usable cursor.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum PageCursorError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum PageCursorError => "A page that claims more rows but gives no usable cursor." {
         #[error("page has more rows but no cursor")] MissingCursor => "`has_more` is true and `last_id` is missing or empty.",
         #[error("page repeated cursor {cursor:?}")] RepeatedCursor { cursor: String => "The repeated cursor." } => "`has_more` is true and `last_id` repeats the cursor this page was requested with.",
     }

@@ -8,7 +8,6 @@ pub mod updates;
 
 #[cfg(test)]
 pub mod test_support;
-
 pub use backoff::{BackoffConfig, JitterSource, RetryConfig, SplitMix64};
 pub use host::{
     ByteSink, Clock, ConnectionFailure, EventStreamTransport, MessageSink, Scheduler, SocketEnd,

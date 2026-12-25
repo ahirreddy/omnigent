@@ -209,8 +209,6 @@ pub fn token_request(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
     use crate::auth::databricks::test_support::{
         ACCOUNT_ISSUER, REDIRECT, attempt_for, config, config_with, form_fields, url,
@@ -218,7 +216,7 @@ mod tests {
     use crate::auth::testing::{
         APPS_DOMAIN, AZURE_WORKSPACE_DOMAIN, FixedEntropy, WORKSPACE_DOMAIN, header,
     };
-
+    use std::collections::BTreeMap;
     fn ws() -> String {
         format!("https://dbc-123.cloud.{WORKSPACE_DOMAIN}")
     }
@@ -226,7 +224,6 @@ mod tests {
     #[test]
     fn authorize_url_pkce_entropy_and_workspace_rejection() {
         use DatabricksError as E;
-
         let entropy = FixedEntropy::counting();
         let raw =
             format!("https://DBC-123.cloud.{WORKSPACE_DOMAIN}/omnigent/c/abc?o=123&view=chat");
@@ -248,7 +245,6 @@ mod tests {
             pkce::code_challenge_s256(att.verifier().expose())
         );
         assert!(!q.contains_key("view") && !q.contains_key("code_verifier"));
-
         let second = attempt_for(&ws(), &entropy);
         assert_ne!(att.state(), second.state());
         assert!(!format!("{att:?}").contains(att.verifier().expose()));
@@ -277,7 +273,6 @@ mod tests {
     #[test]
     fn callback_validation_and_token_request_encoding() {
         use DatabricksError as E;
-
         let att = attempt_for(&ws(), &FixedEntropy::counting());
         let st = att.state().expose().to_owned();
         let cb = |q: &str| att.authorization_response(&url(&format!("{REDIRECT}?{q}")));
@@ -287,7 +282,6 @@ mod tests {
         let enc_iss = pkce::percent_encode(ACCOUNT_ISSUER);
         let with_iss = cb(&format!("state={st}&code=c&iss={enc_iss}")).unwrap();
         assert_eq!(with_iss.issuer.as_str(), ACCOUNT_ISSUER);
-
         for bad in [
             format!("https://example.org/mobile-redirect?state={st}&code=v"),
             format!("{REDIRECT}?state=wrong&code=v"),
@@ -311,7 +305,6 @@ mod tests {
         ))
         .unwrap_err();
         assert!(denied == E::AuthorizationDenied && !denied.to_string().contains("secret"));
-
         let az = format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}");
         let az_u = url(&format!("{az}/omnigent"));
         let az_att = OAuthAttempt::new(

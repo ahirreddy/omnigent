@@ -24,10 +24,8 @@ nonisolated public struct BrowserBookmark: Codable, Hashable, Identifiable, Send
   /// This item and everything under it, depth first.
   public var flattened: [Self] { [self] + (children ?? []).flatMap(\.flattened) }
 }
-
 /// One profile's bookmarks: a bookmarks bar and "Other Bookmarks", like Chrome.
-@Observable
-public final class BrowserBookmarkStore {
+@Observable public final class BrowserBookmarkStore {
   /// The file format version.
   public static let fileVersion = 1
   /// The bookmarks bar folder.
@@ -64,8 +62,7 @@ public final class BrowserBookmarkStore {
   public func search(_ text: String, limit: Int = 5) -> [BrowserBookmark] {
     let words = text.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
     guard !words.isEmpty else { return [] }
-    return Array(
-      allBookmarks.filter { bookmark in
+    return Array(allBookmarks.filter { bookmark in
         let haystack = "\(bookmark.title) \(bookmark.url?.absoluteString ?? "")".lowercased()
         return words.allSatisfy(haystack.contains)
       }.prefix(limit))
@@ -73,8 +70,7 @@ public final class BrowserBookmarkStore {
   /// Adds a bookmark to a folder (the bar by default).
   @discardableResult
   public func add(url: URL, title: String, to folderID: UUID? = nil) throws(BrowserError)
-    -> BrowserBookmark
-  {
+    -> BrowserBookmark {
     let bookmark = BrowserBookmark(title: title.isEmpty ? url.absoluteString : title, url: url)
     try insert(bookmark, into: folderID ?? bar.id)
     return bookmark
@@ -82,15 +78,13 @@ public final class BrowserBookmarkStore {
   /// Adds a folder.
   @discardableResult
   public func addFolder(title: String, to folderID: UUID? = nil) throws(BrowserError)
-    -> BrowserBookmark
-  {
+    -> BrowserBookmark {
     let folder = BrowserBookmark(folder: title)
     try insert(folder, into: folderID ?? bar.id)
     return folder
   }
   /// Bookmarks `url` in the bar, or removes every bookmark of it.
-  @discardableResult
-  public func toggle(url: URL, title: String) throws(BrowserError) -> Bool {
+  @discardableResult public func toggle(url: URL, title: String) throws(BrowserError) -> Bool {
     let existing = allBookmarks.filter { $0.url == url }
     if existing.isEmpty {
       try add(url: url, title: title)
@@ -133,13 +127,11 @@ public final class BrowserBookmarkStore {
   }
   /// Removes every bookmark.
   public func removeAll() throws(BrowserError) {
-    try commit(
-      bar: BrowserBookmark(id: bar.id, folder: bar.title),
+    try commit(bar: BrowserBookmark(id: bar.id, folder: bar.title),
       other: BrowserBookmark(id: other.id, folder: other.title))
   }
   /// Imports a Netscape bookmark file, as Chrome, Safari and Firefox export.
-  @discardableResult
-  public func importHTML(_ data: Data) throws(BrowserError) -> Int {
+  @discardableResult public func importHTML(_ data: Data) throws(BrowserError) -> Int {
     let parsed = try BrowserBookmarkHTML.parse(data)
     var (nextBar, nextOther) = (bar, other)
     nextBar.children?.append(contentsOf: parsed.toolbar)
@@ -155,8 +147,7 @@ public final class BrowserBookmarkStore {
     }
   }
   private func mutate(missing: String, _ change: (inout BrowserBookmark) -> Bool)
-    throws(BrowserError)
-  {
+    throws(BrowserError) {
     var (nextBar, nextOther) = (bar, other)
     guard change(&nextBar) || change(&nextOther) else { throw .notAllowed(missing) }
     try commit(bar: nextBar, other: nextOther)
@@ -172,16 +163,13 @@ public final class BrowserBookmarkStore {
     }
   }
   private static func append(
-    _ item: BrowserBookmark, to folder: inout BrowserBookmark, at index: Int?
-  ) {
+    _ item: BrowserBookmark, to folder: inout BrowserBookmark, at index: Int?) {
     guard folder.isFolder else { return }
     let count = folder.children?.count ?? 0
     folder.children?.insert(item, at: min(max(0, index ?? count), count))
   }
-  @discardableResult
-  private static func modify(
-    _ root: inout BrowserBookmark, id: UUID, _ change: (inout BrowserBookmark) -> Void
-  ) -> Bool {
+  @discardableResult private static func modify(
+    _ root: inout BrowserBookmark, id: UUID, _ change: (inout BrowserBookmark) -> Void) -> Bool {
     if root.id == id {
       change(&root)
       return true
@@ -209,7 +197,6 @@ public final class BrowserBookmarkStore {
     return nil
   }
 }
-
 nonisolated enum BrowserBookmarkHTML {
   struct Result {
     var toolbar: [BrowserBookmark]
@@ -223,8 +210,7 @@ nonisolated enum BrowserBookmarkHTML {
   }
   private struct Builder {
     var stack: [(folder: BrowserBookmark, isToolbar: Bool)] = [
-      (BrowserBookmark(folder: "root"), false)
-    ]
+      (BrowserBookmark(folder: "root"), false)]
     var pendingFolder: (title: String, isToolbar: Bool)?
     var toolbar: [BrowserBookmark] = []
     mutating func apply(_ token: Token) {
@@ -247,9 +233,7 @@ nonisolated enum BrowserBookmarkHTML {
       let (folder, isToolbar) = stack.removeLast()
       if isToolbar {
         toolbar.append(contentsOf: folder.children ?? [])
-      } else {
-        stack[stack.count - 1].folder.children?.append(folder)
-      }
+      } else { stack[stack.count - 1].folder.children?.append(folder) }
     }
   }
   static func parse(_ data: Data) throws(BrowserError) -> Result {
@@ -265,8 +249,7 @@ nonisolated enum BrowserBookmarkHTML {
   }
   static let tokenPattern = #"<H3([^>]*)>(.*?)</H3>|<DL[^>]*>|</DL>|<A\s([^>]*)>(.*?)</A>"#
   static func tokenize(_ html: String, pattern: String = tokenPattern) throws(BrowserError)
-    -> [Token]
-  {
+    -> [Token] {
     let regex: NSRegularExpression
     do {
       regex = try NSRegularExpression(
@@ -289,8 +272,7 @@ nonisolated enum BrowserBookmarkHTML {
     }
     if let attributes = group(3) {
       guard let href = attribute("HREF", in: attributes), let url = URL(string: href),
-        url.scheme != nil
-      else { return nil }
+        url.scheme != nil else { return nil }
       let title = unescape(group(4) ?? "")
       return .link(title.isEmpty ? href : title, url)
     }
@@ -301,8 +283,7 @@ nonisolated enum BrowserBookmarkHTML {
       let range = attributes.range(
         of: "\(name)\\s*=\\s*\"([^\"]*)\"", options: [.regularExpression, .caseInsensitive]),
       let open = attributes[range].firstIndex(of: "\""),
-      let close = attributes[range].lastIndex(of: "\""), open < close
-    else { return nil }
+      let close = attributes[range].lastIndex(of: "\""), open < close else { return nil }
     return unescape(String(attributes[range][attributes.index(after: open)..<close]))
   }
   static func unescape(_ text: String) -> String {
@@ -314,7 +295,6 @@ nonisolated enum BrowserBookmarkHTML {
     return result
   }
 }
-
 /// One visit to a page.
 nonisolated public struct BrowserHistoryVisit: Codable, Hashable, Identifiable, Sendable {
   /// Identity.
@@ -332,7 +312,6 @@ nonisolated public struct BrowserHistoryVisit: Codable, Hashable, Identifiable, 
     (self.id, self.url, self.title, self.date, self.typed) = (id, url, title, date, typed)
   }
 }
-
 /// A page's visits rolled up, for omnibox suggestions.
 nonisolated public struct BrowserHistoryEntry: Hashable, Identifiable, Sendable {
   /// The page's URL; also the identity.
@@ -353,10 +332,8 @@ nonisolated public struct BrowserHistoryEntry: Hashable, Identifiable, Sendable 
       / (1 + max(0, now.timeIntervalSince(lastVisit) / 86_400) / 7)
   }
 }
-
 /// One profile's browsing history, newest first.
-@Observable
-public final class BrowserHistoryStore {
+@Observable public final class BrowserHistoryStore {
   /// Visits kept; older ones are dropped.
   public static let maximumVisits = 20_000
   /// The file format version.
@@ -395,8 +372,7 @@ public final class BrowserHistoryStore {
   /// Sets the title of the newest visit to `url`, once the page reports it.
   public func updateTitle(_ title: String, for url: URL) {
     guard !title.isEmpty, let index = visits.firstIndex(where: { $0.url == url }),
-      visits[index].title != title
-    else { return }
+      visits[index].title != title else { return }
     visits[index].title = title
     entriesByURL[url]?.title = title
     file?.schedule(visits)
@@ -421,8 +397,7 @@ public final class BrowserHistoryStore {
     }
   }
   static func visitsByDay(_ visits: [BrowserHistoryVisit], calendar: Calendar)
-    -> [(day: Date, visits: [BrowserHistoryVisit])]
-  {
+    -> [(day: Date, visits: [BrowserHistoryVisit])] {
     var groups: [Date: [BrowserHistoryVisit]] = [:]
     var interval: DateInterval?
     for visit in visits {
@@ -470,8 +445,7 @@ public final class BrowserHistoryStore {
     return text
   }
   private func accumulateEntry(url: URL, title: String, typed: Bool, date: Date) {
-    var entry =
-      entriesByURL[url]
+    var entry = entriesByURL[url]
       ?? BrowserHistoryEntry(url: url, title: title, visitCount: 0, typedCount: 0, lastVisit: date)
     entry.visitCount += 1
     entry.typedCount += typed ? 1 : 0

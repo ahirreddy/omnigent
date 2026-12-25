@@ -10,7 +10,6 @@ const CATCH_UP_MAX_PAGES: usize = 5;
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The session's journal as the Tasks tab reads it, in position order.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; the read errors (`404` on servers without journals); [`SessionError::MalformedResponse`].
     pub async fn session_journal(
@@ -39,7 +38,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The entries after `after_id`, oldest first; `None` when more than a few pages were missed, so the caller reads the journal again.
-    ///
     /// # Errors
     /// As [`ClientCore::session_journal`].
     pub async fn session_journal_since(

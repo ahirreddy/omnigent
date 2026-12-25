@@ -5,13 +5,11 @@ use super::path::WorkspacePath;
 use crate::http::HttpResponse;
 use crate::macros::pub_structs;
 
-/// Bytes `offset..offset + length` of a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ByteRange {
-    /// The first byte.
-    pub offset: u64,
-    /// How many bytes, at least one.
-    pub length: u64,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct ByteRange => "Bytes `offset..offset + length` of a file." {
+        pub offset: u64 => "The first byte.",
+        pub length: u64 => "How many bytes, at least one.",
+    }
 }
 
 impl ByteRange {
@@ -24,10 +22,7 @@ impl ByteRange {
 }
 
 pub_structs! {
-    /// What a download returned.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspaceFileDownload"))]
-    pub struct FileDownload {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspaceFileDownload"))] pub struct FileDownload => "What a download returned." {
         pub path: WorkspacePath => "Environment-root-relative path.",
         pub content_type: Option<String> => "The runner's MIME guess for the file's name.",
         pub offset: u64 => "Where [`FileDownload::bytes`] start in the file: the range's start, or 0 for the whole file (also when the server ignored the range).",
@@ -108,9 +103,7 @@ mod tests {
     use super::{ByteRange, content_range, file_download};
     use crate::http::{HttpHeader, HttpResponse};
     use crate::workspace::{WorkspaceError, WorkspacePath};
-
     const ATT: (&str, &str) = ("Content-Disposition", "attachment; filename=\"demo.mp4\"");
-
     fn dl(
         status: u16,
         headers: &[(&str, &str)],
@@ -131,7 +124,6 @@ mod tests {
     #[test]
     fn ranges_downloads_and_error_policy() {
         use WorkspaceError as E;
-
         let range = ByteRange {
             offset: 10,
             length: 5,

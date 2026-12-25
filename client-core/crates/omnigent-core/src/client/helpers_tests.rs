@@ -1,7 +1,5 @@
 //! Request, URL, credential-header and error-mapping helpers.
 
-use serde_json::Value;
-
 use super::events::{add_connection_headers, malformed_answer};
 use super::requests::{connected_base_url, encoded_body};
 use super::{SessionError as E, remote_browsers, terminals};
@@ -12,6 +10,7 @@ use crate::decisions::ResolveError;
 use crate::http::HttpRequest;
 use crate::remote_browser::RemoteBrowserError;
 use crate::terminal::TerminalError;
+use serde_json::Value;
 
 #[test]
 fn encoding_url_error_and_connection_header_helpers() {

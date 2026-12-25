@@ -6,7 +6,6 @@ use super::super::test_support::{RouteTransport, connected, core_ok, json_str, r
 use super::ProjectSortMode::{Alphabetical, Manual};
 use super::{ProjectSettings, SANDBOX_HOST_CHOICE};
 use crate::client::projects::ProjectSummary;
-
 fn project(id: Option<&str>, name: &str) -> ProjectSummary {
     ProjectSummary {
         id: id.map(str::to_owned),
@@ -46,7 +45,6 @@ fn reads_merges_icons_mute_and_sort_mode() {
         run(bad.project_settings(&alpha)),
         Err(MalformedResponse { .. })
     ));
-
     let core = connected(RouteTransport::local());
     stored(
         core.transport(),
@@ -75,7 +73,6 @@ fn reads_merges_icons_mute_and_sort_mode() {
         sb.merged_into(&serde_json::Map::new(), false),
         json_str(&sb_w)
     );
-
     let core = connected(RouteTransport::local());
     let api = core.transport();
     api.on_ok("GET", "/v1/sessions", r#"{"data":[],"has_more":false}"#)

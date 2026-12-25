@@ -7,17 +7,14 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Content search panel with case, regex, and glob filters plus grouped match results.
 public struct ContentSearchPanel: WorkspaceScreen {
   let model: ContentSearchModel
   let source: any WorkspaceDataSource
   let actions: WorkspaceActions
   let onOpen: (ContentMatch) -> Void
-
   /// Creates a content search panel screen.
-  public init(
-    model: ContentSearchModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
+  public init(model: ContentSearchModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
     onOpen: @escaping (ContentMatch) -> Void
   ) { (self.model, self.source, self.actions, self.onOpen) = (model, source, actions, onOpen) }
   /// Creates the native content search panel.
@@ -30,38 +27,30 @@ public struct ContentSearchPanel: WorkspaceScreen {
     }
   }
 }
-
 struct ContentSearchStatus: Equatable {
   var symbol: String?
   var title = ""
   var message = ""
   var busy = false
   var selectable = false
-
   init(_ model: ContentSearchModel) {
     switch model.state {
     case .idle:
       (symbol, title, message) = (
-        "text.magnifyingglass", "Search File Contents", "Find text across the session's workspace."
-      )
+        "text.magnifyingglass", "Search File Contents", "Find text across the session's workspace.")
     case .loading: (busy, title) = (true, "Searching")
     case .failed(let error):
       (symbol, title, message, selectable) = (
-        error.symbol, error.presentationTitle, error.displayMessage, true
-      )
+        error.symbol, error.presentationTitle, error.displayMessage, true)
     case .loaded(let result):
-      (symbol, title) = ("magnifyingglass", "No Matches")
-      message =
-        result.truncated
-        ? "The search stopped early, so a match may still exist."
-        : "Nothing matches \"\(model.searchedQuery?.query ?? "")\"."
+      (symbol, title, message) = ("magnifyingglass", "No Matches",
+        result.truncated ? "The search stopped early, so a match may still exist."
+          : "Nothing matches \"\(model.searchedQuery?.query ?? "")\".")
     }
   }
 }
-
 /// Compatibility alias preserving the AppKit inspector view type name.
 public typealias MacContentSearchView = ContentSearchView
-
 /// Cross-platform content search form, status banner, and grouped match results.
 public final class ContentSearchView: WorkspaceSurface {
   private let query = WorkspaceInput("Search file contents", id: "workspace.search.query")
@@ -81,7 +70,6 @@ public final class ContentSearchView: WorkspaceSurface {
   private var results: SearchResultsTable?
   private var model: ContentSearchModel?
   private var mode: ContentSearchStatus?
-
   /// Creates the content search view.
   public override init(frame: CGRect) {
     super.init(frame: frame)
@@ -97,12 +85,8 @@ public final class ContentSearchView: WorkspaceSurface {
     regex.invoke = { [weak self] in self?.model?.query.regex.toggle() }
     filters.invoke = { [weak self] in self?.model?.showsFilters.toggle() }
     query.changed = { [weak self] in self?.model?.query.query = $0 }
-    include.changed = { [weak self] in
-      self?.model?.query.include = splitWorkspaceGlobs(raw: $0)
-    }
-    exclude.changed = { [weak self] in
-      self?.model?.query.exclude = splitWorkspaceGlobs(raw: $0)
-    }
+    include.changed = { [weak self] in self?.model?.query.include = splitWorkspaceGlobs(raw: $0) }
+    exclude.changed = { [weak self] in self?.model?.query.exclude = splitWorkspaceGlobs(raw: $0) }
     for field in [query, include, exclude] {
       field.configureReturnKey(search: true)
       field.submitted = { [weak self, weak field] in
@@ -114,11 +98,8 @@ public final class ContentSearchView: WorkspaceSurface {
   }
   /// Refreshes the view when attached to a window.
   public override func attached(_ visible: Bool) { if visible { refresh() } }
-
-  func show(
-    model: ContentSearchModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
-    onOpen: @escaping (ContentMatch) -> Void, environment: NativeViewContext
-  ) {
+  func show(model: ContentSearchModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
+    onOpen: @escaping (ContentMatch) -> Void, environment: NativeViewContext) {
     self.model = model
     for field in [query, include, exclude] { field.isEnabled = environment.isEnabled }
     for button in [matchCase, regex, filters] { button.isEnabled = environment.isEnabled }
@@ -132,8 +113,7 @@ public final class ContentSearchView: WorkspaceSurface {
     matchCase.toggle(model.query.caseSensitive)
     regex.toggle(model.query.regex)
     filters.toggle(model.showsFilters)
-    filters.setSymbol(
-      model.query.hasFilters
+    filters.setSymbol(model.query.hasFilters
         ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
     display(include, when: model.showsFilters)
     display(exclude, when: model.showsFilters)
@@ -146,8 +126,7 @@ public final class ContentSearchView: WorkspaceSurface {
     status.removeFromSuperview()
     let table = results ?? SearchResultsTable(frame: .zero)
     installChild(&results, table)
-    table.update(
-      result: result, model: model, source: source, actions: actions, onOpen: onOpen,
+    table.update(result: result, model: model, source: source, actions: actions, onOpen: onOpen,
       environment: environment)
     count.value = "\(result.matchCount) results in \(result.files.count) files"
     display(count, when: true)
@@ -162,9 +141,7 @@ public final class ContentSearchView: WorkspaceSurface {
     display(status, when: true)
     guard mode != state else { return }
     mode = state
-    if state.busy {
-      status.loading(state.title)
-    } else {
+    if state.busy { status.loading(state.title) } else {
       status.show(
         state.title, symbol: state.symbol, detail: state.message, selectable: state.selectable)
     }
@@ -173,8 +150,7 @@ public final class ContentSearchView: WorkspaceSurface {
     let (width, inner) = (bounds.width, max(0, bounds.width - 20))
     let fieldHeight = platformValue(
       mac: CGFloat(22), touch: max(38, ceil(query.intrinsicContentSize.height)))
-    let gap: CGFloat = platformValue(mac: 6, touch: 0)
-    let touchAction = min(44, inner / 3)
+    let (gap, touchAction): (CGFloat, CGFloat) = (platformValue(mac: 6, touch: 0), min(44, inner / 3))
     let widths: [CGFloat] = platformValue(
       mac: [min(30, inner / 5), min(28, inner / 5), min(19, inner / 5)],
       touch: [touchAction, touchAction, touchAction])
@@ -205,8 +181,6 @@ public final class ContentSearchView: WorkspaceSurface {
       count.place(x: 10, y: top + 4, width: inner, height: count.height(for: inner))
       top = count.frame.maxY + 4
       results.place(x: 0, y: top, width: width, height: max(0, bounds.height - top))
-    } else {
-      status.place(x: 0, y: top, width: width, height: max(0, bounds.height - top))
-    }
+    } else { status.place(x: 0, y: top, width: width, height: max(0, bounds.height - top)) }
   }
 }

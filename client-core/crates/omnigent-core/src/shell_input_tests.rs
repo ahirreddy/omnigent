@@ -28,7 +28,6 @@ fn detects_offsets_and_enforces_context_and_ownership() {
     let def = ShellSendContext::default();
     assert_eq!(shell_input("!ls", Some("codex"), None, def), None);
     assert_eq!(shell_input("!ls", None, None, def), None);
-
     let cl = shell_input("!ls", Some("claude-native"), Some(2), def).unwrap();
     assert_eq!((cl.offset, cl.refusal), (0, None));
     for (m, q, r, want) in [
@@ -48,7 +47,6 @@ fn detects_offsets_and_enforces_context_and_ownership() {
             Some(want)
         );
     }
-
     let cx = |lvl| {
         shell_input("!ls", Some("codex-native"), lvl, def)
             .unwrap()

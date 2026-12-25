@@ -8,9 +8,7 @@ use omnigent_protocol::remote_browser::{
 };
 
 pub_structs! {
-    /// What the client shows for one remote tab.
-    #[derive(Debug, Clone, PartialEq)]
-    pub struct TabState {
+    #[derive(Debug, Clone, PartialEq)] pub struct TabState => "What the client shows for one remote tab." {
         pub profile: Option<String> => "The tab's profile, from `hello`.",
         pub host_version: Option<String> => "The host build, from `hello`.",
         pub mode: Option<AttachMode> => "The authoritative mode, from `hello`.",
@@ -159,10 +157,7 @@ impl TabState {
 }
 
 pub_structs! {
-    /// A decoded custom cursor image.
-    #[derive(Debug, Clone, PartialEq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteCursorImage"))]
-    pub struct CursorImage {
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteCursorImage"))] pub struct CursorImage => "A decoded custom cursor image." {
         pub png: Vec<u8> => "PNG bytes.",
         pub hotspot_x: f64 => "Hotspot x in image px.",
         pub hotspot_y: f64 => "Hotspot y in image px.",
@@ -225,7 +220,6 @@ pub const KNOWN_CURSORS: [&str; 27] = [
 mod tests {
     use super::*;
     use crate::remote_browser::test_support::message_text;
-
     fn host(name: &str) -> HostMessage {
         HostMessage::decode(&message_text(&format!("host_to_client/{name}"))).unwrap()
     }

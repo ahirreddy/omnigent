@@ -180,8 +180,6 @@ nonisolated enum LinkGeometry {
       self.observer = observer
     }
 
-    func endTurn() { if isWatching { turnEnded() } }
-
     private func stop() {
       if let observer { CFRunLoopObserverInvalidate(observer) }
       observer = nil
@@ -227,9 +225,7 @@ nonisolated enum LinkGeometry {
 
     @MainActor init(url: URL, range: NSRange, field: MacMarkdownLinkField, parent: NSTextFieldCell)
     {
-      self.url = url
-      self.range = range
-      self.field = field
+      (self.url, self.range, self.field) = (url, range, field)
       super.init()
       setAccessibilityRole(.link)
       setAccessibilitySubrole(NSAccessibility.Subrole(rawValue: "AXTextLink"))

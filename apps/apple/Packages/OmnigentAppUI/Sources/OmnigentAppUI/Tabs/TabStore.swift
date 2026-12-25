@@ -4,16 +4,14 @@ public import Observation
 public import OmnigentUIComponents
 
 /// One session's tabs, like a browser's.
-@Observable
-public final class TabStore {
+@Observable public final class TabStore {
   /// Where a new tab goes.
-  public enum Placement: Sendable {
-    case afterSelected
-    case end
-    case endOfStrip
-  }
+  public enum Placement: Sendable { case afterSelected, end, endOfStrip }
   /// How many closed tabs Reopen Closed Tab remembers.
   public static let closedLimit = 25
+  /// How many conversations stay built at most, shown ones included.
+  public static let keptAliveLimit = AppPlatform.isMac ? 8 : 3
+  private static let recentLimit = 16
   @ObservationIgnored weak var previews: TabPreviewCapture?
   /// Tabs in strip order: per pane (left first), pinned first.
   public internal(set) var tabs: [AppTab]
@@ -79,8 +77,7 @@ public final class TabStore {
   public var selected: AppTab? { tabs.first { $0.id == selectedID } }
   /// The tabs on screen: the selected one and, when split, the other pane's.
   public var visibleIDs: Set<String> {
-    if let layout { return Set(layout.keys) }
-    return Set([selectedID, split?.otherSelectedID].compactMap(\.self))
+    layout.map { Set($0.keys) } ?? Set([selectedID, split?.otherSelectedID].compactMap(\.self))
   }
   /// The window's state to save.
   public var snapshot: TabWindowSnapshot {
@@ -96,11 +93,12 @@ public final class TabStore {
   }
   /// The split view's state for the strip and the panes.
   public var splitState: TabSplitState? {
-    guard let split else { return nil }
-    let leading = split.focused == .leading ? selectedID : split.otherSelectedID
-    let trailing = split.focused == .trailing ? selectedID : split.otherSelectedID
-    return TabSplitState(
-      leadingID: leading, trailingID: trailing, focused: split.focused, fraction: split.fraction)
+    split.map {
+      TabSplitState(
+        leadingID: $0.focused == .leading ? selectedID : $0.otherSelectedID,
+        trailingID: $0.focused == .trailing ? selectedID : $0.otherSelectedID, focused: $0.focused,
+        fraction: $0.fraction)
+    }
   }
   /// Sessions that a built tab needs open (their conversation, terminals and workspace).
   public var liveSessionIDs: Set<String> {
@@ -122,8 +120,7 @@ public final class TabStore {
     changed()
   }
   /// Opens `content`, or focuses the tab already showing it when the content is one per window.
-  @discardableResult
-  public func open(
+  @discardableResult public func open(
     _ content: AppTabContent, placement: Placement = .afterSelected, select: Bool = true,
     title: String? = nil, browserState: Data? = nil, browserLinkSessionID: String? = nil
   ) -> AppTab {
@@ -139,12 +136,11 @@ public final class TabStore {
   }
   @discardableResult
   func open(_ content: AppTabContent, replacing id: String?, browserState: Data?) -> AppTab {
-    if let id, let tab = replace(id, with: content, browserState: browserState) { return tab }
-    return open(content, browserState: browserState)
+    id.flatMap { replace($0, with: content, browserState: browserState) }
+      ?? open(content, browserState: browserState)
   }
   /// Shows `content` in the selected replaceable tab, focuses existing one-per-window, or opens a tab.
-  @discardableResult
-  public func navigate(
+  @discardableResult public func navigate(
     to content: AppTabContent, replacing replaceable: (AppTabContent) -> Bool = { _ in false }
   ) -> AppTab {
     if let current = selected, current.content == .newTab || replaceable(current.content),
@@ -155,8 +151,7 @@ public final class TabStore {
     return open(content)
   }
   /// Changes what a tab shows, keeping its place and pinning.
-  @discardableResult
-  public func replace(
+  @discardableResult public func replace(
     _ id: String, with content: AppTabContent, title: String? = nil, browserState: Data? = nil
   ) -> AppTab? {
     guard let index = tabs.firstIndex(where: { $0.id == id }) else { return nil }
@@ -213,7 +208,7 @@ public final class TabStore {
   /// Selects a tab, focusing its pane in a split window, and builds its content.
   public func select(_ id: String) {
     guard tabs.contains(where: { $0.id == id }) else { return }
-    if !materialized.contains(id) { materialized.insert(id) }
+    materialized.insert(id)
     if let layout, let selectedID, !layout.keys.contains(id) {
       self.layout = layout.replacing(selectedID, with: id)
     }
@@ -246,17 +241,14 @@ public final class TabStore {
     if let id = tab.content.discoverableChildID { dismissedSideChats.remove(id) }
     if placement == .endOfStrip || split?.focused == .trailing { split?.trailing.insert(tab.id) }
     let bounds = segment(of: tab, in: tabs)
-    let index: Int =
-      switch placement {
-      case .end, .endOfStrip: bounds.upperBound
-      case .afterSelected:
-        (tabs.firstIndex { $0.id == selectedID }).map { $0 + 1 } ?? bounds.upperBound
-      }
+    let index =
+      placement == .afterSelected
+      ? (tabs.firstIndex { $0.id == selectedID }).map { $0 + 1 } ?? bounds.upperBound
+      : bounds.upperBound
     tabs.insert(tab, at: min(max(index, bounds.lowerBound), bounds.upperBound))
     tabs = arranged(tabs)
   }
   func changed(locally: Bool = true) {
-    // Showing a tab reads it; a closed one has nothing left to read.
     let read = unread.subtracting(visibleIDs).intersection(Set(tabs.map(\.id)))
     if read != unread { unread = read }
     if locally { changedAt = .now }
@@ -276,10 +268,7 @@ public final class TabStore {
       guard stoppingSideChats.insert(id).inserted else { return }
       Task {
         defer { stoppingSideChats.remove(id) }
-        guard await stopSideChat(childID), tab(id)?.content.conversationID == childID else {
-          return
-        }
-        close(id)
+        if await stopSideChat(childID), tab(id)?.content.conversationID == childID { close(id) }
       }
     } else {
       close(id)
@@ -342,10 +331,8 @@ public final class TabStore {
     if removed { changed() }
   }
   /// Reopens the most recently closed tab, or a specific tab from history.
-  @discardableResult
-  public func reopenClosed(_ id: String? = nil) -> AppTab? {
-    guard let id = id ?? closed.last?.id,
-      let index = closed.lastIndex(where: { $0.id == id })
+  @discardableResult public func reopenClosed(_ id: String? = nil) -> AppTab? {
+    guard let id = id ?? closed.last?.id, let index = closed.lastIndex(where: { $0.id == id })
     else { return nil }
     let tab = closed.remove(at: index)
     if tab.content.focusesExisting, let existing = tabs.first(where: { $0.content == tab.content })
@@ -446,20 +433,19 @@ public final class TabStore {
   var splitLayout: PaneLayout<String>? {
     guard tilingEnabled else { return nil }
     if let layout { return layout }
-    guard let state = splitState, let left = state.leadingID, let right = state.trailingID else {
-      return nil
-    }
+    guard let state = splitState, let left = state.leadingID, let right = state.trailingID
+    else { return nil }
     return .split(
-      axis: .columns, ratio: PaneLayout<String>.clamped(state.fraction),
-      first: .pane(left), second: .pane(right))
+      axis: .columns, ratio: PaneLayout<String>.clamped(state.fraction), first: .pane(left),
+      second: .pane(right))
   }
   var currentLayout: PaneLayout<String>? {
     tilingEnabled ? (splitLayout ?? selectedID.map { .pane($0) }) : nil
   }
   func arrangePanes(_ tree: PaneLayout<String>, focus: String) {
-    guard tilingEnabled, tree.isValid, Set(tree.keys) == visibleIDs, visibleIDs.contains(focus)
-    else { return }
-    setLayout(tree, focus: focus)
+    if tilingEnabled, tree.isValid, Set(tree.keys) == visibleIDs, visibleIDs.contains(focus) {
+      setLayout(tree, focus: focus)
+    }
   }
   /// Start an empty pane so the user can choose its content.
   public func splitPane(_ id: String, axis: TerminalSplitAxis) {
@@ -471,17 +457,17 @@ public final class TabStore {
   }
   /// Move an open tab to an edge of another pane, collapsing its old position.
   public func movePane(_ id: String, beside anchor: String, edge: TabPaneEdge) {
-    guard id != anchor, tab(id) != nil, let tree = currentLayout,
-      tree.keys.contains(anchor), let rest = tree.removing(id)
+    guard id != anchor, tab(id) != nil, let tree = currentLayout, tree.keys.contains(anchor),
+      let rest = tree.removing(id)
     else { return }
     setLayout(rest.splitting(anchor, with: id, axis: edge.axis, before: edge.isBefore), focus: id)
   }
   func showTab(_ id: String, inPane target: String) {
-    guard id != target, tab(id) != nil, let tree = currentLayout, tree.keys.contains(target) else {
-      return
-    }
-    let next = tree.keys.contains(id) ? tree.swapping(id, target) : tree.replacing(target, with: id)
-    setLayout(next, focus: id)
+    guard id != target, tab(id) != nil, let tree = currentLayout, tree.keys.contains(target)
+    else { return }
+    setLayout(
+      tree.keys.contains(id) ? tree.swapping(id, target) : tree.replacing(target, with: id),
+      focus: id)
   }
   func hidePane(_ id: String) {
     guard let tree = currentLayout, tree.keys.contains(id), let remaining = tree.removing(id)
@@ -509,16 +495,315 @@ public final class TabStore {
     changed()
   }
 }
-
+extension TabStore {
+  /// Shows a tab in a pane and focuses it, splitting the window when it is not.
+  public func show(_ id: String, in target: TabPane) {
+    guard tab(id) != nil else { return }
+    if let layout {
+      let keys = layout.keys
+      if let anchor = (target == .leading ? keys.first : keys.last), anchor != id {
+        movePane(id, beside: anchor, edge: target == .leading ? .left : .right)
+      } else {
+        select(id)
+      }
+      return
+    }
+    if split == nil {
+      let others = tabs.filter { $0.id != id }.map(\.id)
+      split = Split(
+        trailing: target == .trailing ? [id] : Set(others), focused: target,
+        otherSelectedID: (selectedID == id ? nil : selectedID) ?? others.first, fraction: 0.5)
+      if others.isEmpty {
+        let blank = AppTab(content: .newTab)
+        tabs.append(blank)
+        if target == .leading { split?.trailing.insert(blank.id) }
+        split?.otherSelectedID = blank.id
+      }
+      selectedID = id
+      materialized.formUnion([id, split?.otherSelectedID].compactMap(\.self))
+      tabs = arranged(tabs)
+      changed()
+      return
+    }
+    guard let source = pane(of: id), source != target else {
+      select(id)
+      return
+    }
+    let (sourceTabs, sourceActive) = (ids(in: source).filter { $0 != id }, activeID(source))
+    let traded = sourceTabs.isEmpty ? activeID(target) : nil
+    place(id, in: target)
+    if let traded { place(traded, in: source) }
+    let replacement =
+      traded ?? (sourceActive == id ? neighbour(of: id, among: sourceTabs) : sourceActive)
+    split?.focused = target
+    split?.otherSelectedID = replacement
+    selectedID = id
+    materialized.formUnion([id, replacement].compactMap(\.self))
+    tabs = arranged(tabs)
+    changed()
+  }
+  private func place(_ id: String, in pane: TabPane) {
+    if pane == .trailing { split?.trailing.insert(id) } else { split?.trailing.remove(id) }
+  }
+  /// Splits the window, the selected tab staying on the left and the tab after it on the right.
+  public func toggleSplit() {
+    if split != nil || layout != nil {
+      closeSplit()
+      return
+    }
+    guard let selectedID else { return }
+    if let partner = neighbour(of: selectedID, among: tabs.map(\.id).filter { $0 != selectedID }) {
+      show(partner, in: .trailing)
+      focus(.leading)
+    } else {
+      show(selectedID, in: .leading)
+      focus(.trailing)
+    }
+  }
+  /// Back to one pane, showing the focused pane's tab.
+  public func closeSplit() {
+    guard split != nil || layout != nil else { return }
+    layout = nil
+    joinTabGroups()
+    changed()
+  }
+  func joinTabGroups() {
+    guard split != nil else { return }
+    split = nil
+    tabs = arranged(tabs)
+  }
+  /// Focuses a pane of a split window.
+  public func focus(_ pane: TabPane) {
+    guard let split, split.focused != pane else { return }
+    self.split?.otherSelectedID = selectedID
+    self.split?.focused = pane
+    selectedID = split.otherSelectedID
+    changed()
+  }
+  /// Sets the left pane's share of the width.
+  public func setSplitFraction(_ fraction: Double) {
+    let clamped = TabSplitState.clamp(fraction)
+    guard let split, split.fraction != clamped else { return }
+    self.split?.fraction = clamped
+    changed()
+  }
+  func activeID(_ pane: TabPane) -> String? {
+    split?.focused == pane ? selectedID : split?.otherSelectedID
+  }
+  func ids(in pane: TabPane) -> [String] { tabs.filter { self.pane(of: $0.id) == pane }.map(\.id) }
+  func firstID(in pane: TabPane) -> String? { tabs.first { self.pane(of: $0.id) == pane }?.id }
+  func neighbour(of id: String, among candidates: [String]) -> String? {
+    let order = tabs.map(\.id)
+    guard let position = order.firstIndex(of: id) else { return candidates.first }
+    let wanted = Set(candidates)
+    return order[(position + 1)...].first(where: wanted.contains)
+      ?? order[..<position].last(where: wanted.contains)
+  }
+  func rank(_ tab: AppTab) -> Int {
+    (pane(of: tab.id) == .trailing ? 2 : 0) + (tab.isPinned ? 0 : 1)
+  }
+  func segment(of tab: AppTab, in others: [AppTab]) -> ClosedRange<Int> {
+    let own = rank(tab)
+    let lower = others.count { rank($0) < own }
+    return lower...(lower + others.count { rank($0) == own })
+  }
+  func arranged(_ tabs: [AppTab]) -> [AppTab] {
+    (0..<4).flatMap { group in Self.leadingChats(tabs.filter { rank($0) == group }) }
+  }
+  static func leadingChats(_ tabs: [AppTab]) -> [AppTab] {
+    let chats = Set(tabs.filter(\.content.isPrimaryChat).compactMap(\.content.sessionID))
+    var (emitted, waiting, result): (Set<String>, [String: [AppTab]], [AppTab]) = ([], [:], [])
+    for tab in tabs {
+      guard let session = tab.content.sessionID, chats.contains(session) else {
+        result.append(tab)
+        continue
+      }
+      if tab.content.isPrimaryChat {
+        result.append(tab)
+        result += waiting.removeValue(forKey: session) ?? []
+        emitted.insert(session)
+      } else if emitted.contains(session) {
+        result.append(tab)
+      } else {
+        waiting[session, default: []].append(tab)
+      }
+    }
+    return result
+  }
+  func leaveSplit(_ id: String, at index: Int, split: Split) {
+    let pane: TabPane = split.trailing.contains(id) ? .trailing : .leading
+    self.split?.trailing.remove(id)
+    let remaining = ids(in: pane)
+    guard !remaining.isEmpty else {
+      self.split = nil
+      if selectedID == id { selectedID = split.otherSelectedID ?? tabs.first?.id }
+      if let selectedID { materialized.insert(selectedID) }
+      return
+    }
+    guard split.focused == pane ? selectedID == id : split.otherSelectedID == id else { return }
+    let next =
+      tabs.indices.contains(index) && remaining.contains(tabs[index].id)
+      ? tabs[index].id : remaining.last
+    if split.focused == pane { selectedID = next } else { self.split?.otherSelectedID = next }
+    if let next { materialized.insert(next) }
+  }
+  func load(_ snapshot: TabWindowSnapshot) {
+    var seen: Set<String> = []
+    let unique = snapshot.tabs.filter { seen.insert($0.id).inserted }
+    dismissedSideChats = snapshot.dismissedSideChats
+    closed = Array(snapshot.closed.filter { !$0.content.isPrimaryChat }.suffix(Self.closedLimit))
+    if let previews {
+      let restored = unique.keyed(by: \.id, value: \.content)
+      for old in tabs where restored[old.id] != old.content { previews.forget(old.id) }
+    }
+    (tabs, materialized) = (unique, [])
+    let previousMode =
+      snapshot.alternatePanes.map { !$0.tiling }
+      ?? (snapshot.layout != nil || (snapshot.split == nil && tilingEnabled))
+    let primary = SavedTabPanes(snapshot, tiling: previousMode)
+    if previousMode == tilingEnabled {
+      alternatePanes = snapshot.alternatePanes
+      restorePanes(primary)
+    } else {
+      alternatePanes = primary
+      restorePanes(snapshot.alternatePanes ?? primary.forMode(tilingEnabled))
+    }
+  }
+  func restorePanes(_ panes: SavedTabPanes) {
+    (split, layout) = (nil, nil)
+    let seen = Set(tabs.map(\.id))
+    if let saved = panes.split {
+      let trailing = Set(saved.trailingIDs).intersection(seen)
+      if !trailing.isEmpty, trailing.count < tabs.count {
+        split = Split(
+          trailing: trailing, focused: saved.focused, otherSelectedID: saved.otherSelectedID,
+          fraction: TabSplitState.clamp(saved.fraction))
+      }
+    }
+    tabs = arranged(tabs)
+    selectedID = seen.contains(panes.selectedID ?? "") ? panes.selectedID : nil
+    if split == nil, selectedID == nil, let other = panes.split?.otherSelectedID,
+      seen.contains(other)
+    {
+      selectedID = other
+    }
+    if let split {
+      if selectedID.flatMap(pane(of:)) != split.focused { selectedID = firstID(in: split.focused) }
+      let other =
+        if let savedOther = split.otherSelectedID, seen.contains(savedOther),
+          pane(of: savedOther) == split.focused.other
+        {
+          savedOther
+        } else { firstID(in: split.focused.other) }
+      self.split?.otherSelectedID = other
+      if let other { materialized.insert(other) }
+    }
+    if tilingEnabled { restoreLayout(panes.layout, validIDs: seen) }
+    if selectedID == nil { selectedID = tabs.first?.id }
+    if let selectedID { materialized.insert(selectedID) }
+  }
+  private func restoreLayout(_ saved: PaneLayout<String>?, validIDs: Set<String>) {
+    guard var tree = saved, tree.isValid else { return }
+    for key in tree.keys where !validIDs.contains(key) {
+      guard let remaining = tree.removing(key) else { return }
+      tree = remaining
+    }
+    if case .pane(let survivor) = tree {
+      selectedID = survivor
+      return
+    }
+    (layout, split) = (tree, nil)
+    if !tree.keys.contains(selectedID ?? "") { selectedID = tree.keys.first }
+    materialized.formUnion(tree.keys)
+  }
+  var shownTabs: [AppTab] {
+    guard let selected else { return [] }
+    if let layout { return [selected] + layout.keys.filter { $0 != selected.id }.compactMap(tab) }
+    return [selected] + (split?.otherSelectedID.flatMap(tab).map { [$0] } ?? [])
+  }
+  /// The tabs whose content stays built.
+  public func keptAlive(limit: Int = keptAliveLimit) -> [AppTab] {
+    let shown = shownTabs
+    var remaining = limit
+    var kept = Set(shown.map(\.id))
+    let isConversation: (AppTabContent) -> Bool = {
+      switch $0 {
+      case .chat, .sideChat, .sideChatSession, .subagent: true
+      default: false
+      }
+    }
+    for tab in shown where isConversation(tab.content) && remaining > 0 { remaining -= 1 }
+    for id in recentIDs where remaining > 0 && !kept.contains(id) {
+      if let tab = tab(id), isConversation(tab.content) {
+        remaining -= 1
+        kept.insert(id)
+      }
+    }
+    return tabs.filter { kept.contains($0.id) }
+  }
+  func noteShown(_ id: String) {
+    recentIDs.removeAll { $0 == id }
+    recentIDs.insert(id, at: 0)
+    if recentIDs.count > Self.recentLimit {
+      let open = Set(tabs.map(\.id))
+      recentIDs = Array(recentIDs.filter(open.contains).prefix(Self.recentLimit))
+    }
+  }
+}
+/// A window's saved split view. Versioned: a newer layout restores as one pane.
+nonisolated public struct TabSplitSnapshot: Hashable, Sendable, Codable {
+  /// The layout's format version.
+  public static let version = 1
+  /// The format this layout was written in.
+  public var version: Int
+  /// The right pane's tabs, in strip order; the others are in the left pane.
+  public var trailingIDs: [String]
+  /// The focused pane, whose tab is the window's selected tab.
+  public var focused: TabPane
+  /// The tab the other pane shows.
+  public var otherSelectedID: String?
+  /// The left pane's share of the width.
+  public var fraction: Double
+  /// Creates a layout.
+  public init(trailingIDs: [String], focused: TabPane, otherSelectedID: String?, fraction: Double) {
+    (version, self.trailingIDs, self.focused, self.otherSelectedID, self.fraction) = (
+      Self.version, trailingIDs, focused, otherSelectedID, fraction
+    )
+  }
+}
+nonisolated struct SavedTabPanes: Codable, Hashable, Sendable {
+  var tiling: Bool
+  var selectedID: String?
+  var split: TabSplitSnapshot?
+  var layout: PaneLayout<String>?
+  init(_ snapshot: TabWindowSnapshot, tiling: Bool) {
+    (self.tiling, selectedID, split, layout) = (
+      tiling, snapshot.selectedID, snapshot.split, snapshot.layout
+    )
+  }
+  func forMode(_ enabled: Bool) -> Self {
+    var next = self
+    next.tiling = enabled
+    guard !enabled else { return next }
+    next.layout = nil
+    if layout?.isValid == true, case .split(let axis, let ratio, let left, let right) = layout {
+      let onRight = selectedID.map(right.keys.contains) == true
+      next.split = TabSplitSnapshot(
+        trailingIDs: right.keys, focused: onRight ? .trailing : .leading,
+        otherSelectedID: (onRight ? left : right).keys.first,
+        fraction: axis == .columns ? ratio : 0.5)
+    }
+    return next
+  }
+}
 extension PaneLayout where Key == String {
   func focus(retaining key: String, from previous: Self) -> String {
     if case .pane(let only) = self { return only }
     let survivors = keys
     if survivors.contains(key) { return key }
     let area = CGRect(x: 0, y: 0, width: 1, height: 1)
-    guard let old = previous.geometry(in: area).panes.first(where: { $0.key == key }) else {
-      return survivors[0]
-    }
+    guard let old = previous.geometry(in: area).panes.first(where: { $0.key == key })
+    else { return survivors[0] }
     let center = CGPoint(x: old.frame.midX, y: old.frame.midY)
     return geometry(in: area).panes.first { $0.frame.contains(center) }?.key ?? survivors[0]
   }

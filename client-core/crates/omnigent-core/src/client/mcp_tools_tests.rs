@@ -1,9 +1,8 @@
 //! MCP tool probe: request payload, connection states and status mapping.
 
-use serde_json::json;
-
 use super::mcp_tools::{McpConnection as Conn, McpToolsRead as R};
 use super::test_support::{RouteTransport, connected, run};
+use serde_json::json;
 
 #[test]
 fn probe_lists_tools_and_maps_connection_and_error_states() {

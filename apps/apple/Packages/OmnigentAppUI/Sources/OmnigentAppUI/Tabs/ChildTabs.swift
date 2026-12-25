@@ -1,31 +1,35 @@
-import Foundation
+import CoreGraphics
+public import Foundation
 import OSLog
 import Observation
 import OmnigentCoreFFI
-import OmnigentPlatform
-import OmnigentStores
+public import OmnigentPlatform
+import OmnigentRemoteBrowser
+public import OmnigentStores
 public import OmnigentUIComponents
 import OmnigentWorkspaceUI
 
+#if os(macOS)
+  public import AppKit
+#else
+  public import UIKit
+#endif
 // Sub-agents and forked side chats live in tabs of their parent session's strip, never top-level.
-
 nonisolated struct ListedChild: Hashable, Sendable {
   let id: String
   let name: String
   let isSideChat: Bool
 }
-
 extension ConversationStore {
   var listedChildren: [ListedChild] {
     sections.compactMap { section in
       guard section.id.hasPrefix("child-"), let id = section.sessionId else { return nil }
-      let isSideChat = section.detail("kind") == "side_chat"
-      let name = section.detail("child-name") ?? section.title
-      return ListedChild(id: id, name: name, isSideChat: isSideChat)
+      return ListedChild(
+        id: id, name: section.detail("child-name") ?? section.title,
+        isSideChat: section.detail("kind") == "side_chat")
     }
   }
 }
-
 struct KnownChildren {
   private(set) var parents: [String: String] = [:]
   private(set) var names: [String: String] = [:]
@@ -50,8 +54,7 @@ struct KnownChildren {
     guard cards.contains(where: { $0.isMirrored && $0.carryingSessionId == ancestor }) else {
       return
     }
-    let known = Self(Array(connection.conversations.values))
-    let list = connection.sessionList
+    let (known, list) = (Self(Array(connection.conversations.values)), connection.sessionList)
     for index in cards.indices {
       let card = cards[index]
       guard card.isMirrored, card.carryingSessionId == ancestor,
@@ -62,9 +65,9 @@ struct KnownChildren {
         ?? list.sessionWithoutActivity(card.targetSessionId)?.title
     }
   }
-  func runs(
-    _ sessionID: String, under ancestorID: String, listedParent: (String) -> String?
-  ) -> Bool {
+  func runs(_ sessionID: String, under ancestorID: String, listedParent: (String) -> String?)
+    -> Bool
+  {
     var current = sessionID
     for _ in 0..<32 {
       guard let parent = parents[current] ?? listedParent(current) else { return false }
@@ -74,7 +77,6 @@ struct KnownChildren {
     return false
   }
 }
-
 final class ForkedSideChats {
   typealias WaitID = UUID
   typealias Withdraw = @MainActor () -> Void
@@ -97,8 +99,7 @@ final class ForkedSideChats {
   }
   private var parents: [String: Parent] = [:]
   var patience: Duration = .seconds(60)
-  @discardableResult
-  func awaitFork(
+  @discardableResult func awaitFork(
     of conversation: ConversationStore, late: @escaping @MainActor () -> Void = {},
     gaveUp: @escaping @MainActor () -> Void, forked: @escaping @MainActor (String) -> Void
   ) -> WaitID {
@@ -111,7 +112,14 @@ final class ForkedSideChats {
       Wait(
         id: id, before: Set(conversation.listedChildren.map(\.id)), forked: forked, late: late,
         gaveUp: gaveUp, timeout: timeout))
-    if parent.watch == nil { parent.watch = watch(conversation) }
+    if parent.watch == nil {
+      parent.watch = Task { [weak self] in
+        for await children in Observations({ conversation.listedChildren }) {
+          guard !Task.isCancelled, let self else { return }
+          pair(children, of: parentID)
+        }
+      }
+    }
     parents[parentID] = parent
     return id
   }
@@ -132,15 +140,6 @@ final class ForkedSideChats {
   }
   func isLate(_ id: WaitID, of parentID: String) -> Bool {
     parents[parentID]?.waits.contains { $0.id == id && $0.isLate } == true
-  }
-  private func watch(_ conversation: ConversationStore) -> Task<Void, Never> {
-    let parentID = conversation.sessionID
-    return Task { [weak self] in
-      for await children in Observations({ conversation.listedChildren }) {
-        guard !Task.isCancelled, let self else { return }
-        pair(children, of: parentID)
-      }
-    }
   }
   private func pair(_ children: [ListedChild], of parentID: String) {
     guard var parent = parents[parentID] else { return }
@@ -173,7 +172,6 @@ final class ForkedSideChats {
     }
   }
 }
-
 extension WindowTabs {
   func open(_ content: AppTabContent, in ownerID: String, title: String? = nil) {
     groups.group(ownerID).open(content, title: title)
@@ -206,8 +204,8 @@ extension WindowTabs {
     let list = session.connection.sessionList
     if sessionID == ownerID {
       groups.showChat(ownerID)
-    } else if knownChildren(of: ownerID, and: sourceID)
-      .runs(sessionID, under: ownerID, listedParent: { list.parent(of: $0) })
+    } else if knownChildren(of: ownerID, and: sourceID).runs(
+      sessionID, under: ownerID, listedParent: { list.parent(of: $0) })
     {
       openChild(sessionID)
     } else {
@@ -232,8 +230,10 @@ extension WindowTabs {
   func openPendingSideChat(
     _ sessionID: String, draft: String, sendNow: Bool, replacing id: String? = nil
   ) {
-    let content = AppTabContent.sideChatSession(parentID: sessionID, childID: nil)
-    guard let tab = show(content, in: sessionID, replacing: id) else { return }
+    guard
+      let tab = show(
+        .sideChatSession(parentID: sessionID, childID: nil), in: sessionID, replacing: id)
+    else { return }
     session.sideChatDrafts.update(tab.id) { $0.text = draft }
     if sendNow {
       PendingSideChatTab.start(session: session, tabID: tab.id, parentID: sessionID, fail: fail)
@@ -243,10 +243,8 @@ extension WindowTabs {
     KnownChildren(Set([ownerID, sourceID]).compactMap(session.connection.openConversation))
   }
 }
-
 extension SessionTabGroups {
-  @discardableResult
-  func openChild(
+  @discardableResult func openChild(
     _ childID: String, in ownerID: String, isSideChat: Bool, name: String?, select: Bool = true
   ) -> AppTab {
     let group = group(ownerID)
@@ -275,15 +273,13 @@ extension SessionTabGroups {
     }
   }
 }
-
 struct SessionChatPage: PageContent {
   let chat: ConversationContainer
   let session: ServerSession
   let ownerID: String
   let source: String?
   func makeView(in context: NativeViewContext) -> NativeView {
-    let surface = ChatSurface(content: nil)
-    let stack = NativeStack()
+    let (surface, stack) = (ChatSurface(content: nil), NativeStack())
     stack.append(surface.discovery, fixed: 0)
     stack.append(surface.chatSlot, share: 1)
     surface.content = stack
@@ -319,7 +315,6 @@ struct SessionChatPage: PageContent {
     weak var conversation: ConversationStore?
   }
 }
-
 struct DiscoverSideChats: PageAdapter {
   let session: ServerSession
   let conversation: ConversationStore
@@ -335,7 +330,6 @@ struct DiscoverSideChats: PageAdapter {
     else { return nil }
     return Scope(server: server, parentID: conversation.sessionID, ownerID: ownerID)
   }
-  var local: Void = ()
   var identity: AnyHashable { TabPageOwner(session, conversation.sessionID, ownerID) }
   func render(in page: PageAdapterContent<Self>) {
     let scope = scope
@@ -349,13 +343,12 @@ struct DiscoverSideChats: PageAdapter {
         else { return }
         group.restoreSideChats(ids, ownerID: scope.ownerID)
       } catch  where !Task.isCancelled {
-        Logger(subsystem: "ai.omnigent.app", category: "side-chats")
-          .debug("Side chat discovery failed: \(String(describing: error), privacy: .private)")
+        Logger(subsystem: "ai.omnigent.app", category: "side-chats").debug(
+          "Side chat discovery failed: \(String(describing: error), privacy: .private)")
       } catch {}
     }
   }
 }
-
 extension TabStore {
   func restoreSideChats(_ ids: [String], ownerID: String) {
     var known = Set(tabs.compactMap(\.content.conversationID)).union(dismissedSideChats)
@@ -366,14 +359,8 @@ extension TabStore {
     }
   }
 }
-
-struct ChildPlacement: Equatable {
-  var ownerID: String
-  var isSideChat: Bool
-  var name: String?
-}
-
 extension ServerSession {
+  private typealias ChildPlacement = (ownerID: String, isSideChat: Bool, name: String?)
   /// Shows the session a deep link or notification names, its chat in front.
   @discardableResult
   public func showLinkedSession(_ sessionID: String) async -> SidebarDestination {
@@ -408,7 +395,7 @@ extension ServerSession {
     }
     return destination
   }
-  func childPlacement(of sessionID: String) async -> ChildPlacement? {
+  private func childPlacement(of sessionID: String) async -> ChildPlacement? {
     if let known = knownPlacement(of: sessionID) { return known }
     guard connection.sessionList.sessionWithoutActivity(sessionID) == nil,
       let core = connection.core
@@ -421,16 +408,13 @@ extension ServerSession {
     }
     guard tree.rootId != sessionID else { return nil }
     let node = tree.nodes.first { $0.sessionId == sessionID }
-    return ChildPlacement(
-      ownerID: tree.rootId, isSideChat: node?.isSideChat ?? false, name: node?.name)
+    return (tree.rootId, node?.isSideChat ?? false, node?.name)
   }
-  func knownPlacement(of sessionID: String) -> ChildPlacement? {
+  private func knownPlacement(of sessionID: String) -> ChildPlacement? {
     for (ownerID, group) in tabs.groups {
       if let tab = group.tabs.first(where: { $0.content.discoverableChildID == sessionID }) {
-        if case .sideChatSession = tab.content {
-          return ChildPlacement(ownerID: ownerID, isSideChat: true, name: nil)
-        }
-        return ChildPlacement(ownerID: ownerID, isSideChat: false, name: tab.title)
+        if case .sideChatSession = tab.content { return (ownerID, true, nil) }
+        return (ownerID, false, tab.title)
       }
     }
     let known = KnownChildren(openSessionIDs.compactMap(connection.openConversation))
@@ -438,8 +422,9 @@ extension ServerSession {
     let parent: (String) -> String? = { id in
       if let parent = known.parents[id] ?? list.parent(of: id) { return parent }
       let settings = connection.openConversation(id)?.header?.settings
-      return [settings?.parentId, settings?.sideChatSourceId].lazy.compactMap(\.self)
-        .first { !$0.isEmpty && $0 != id }
+      return [settings?.parentId, settings?.sideChatSourceId].lazy.compactMap(\.self).first {
+        !$0.isEmpty && $0 != id
+      }
     }
     guard var ownerID = parent(sessionID) else { return nil }
     for _ in 0..<32 {
@@ -447,17 +432,14 @@ extension ServerSession {
       ownerID = next
     }
     let settings = connection.openConversation(sessionID)?.header?.settings
-    return ChildPlacement(
-      ownerID: ownerID,
-      isSideChat: known.sideChats.contains(sessionID) || settings?.isSideChat == true,
-      name: known.names[sessionID])
+    return (
+      ownerID, known.sideChats.contains(sessionID) || settings?.isSideChat == true,
+      known.names[sessionID]
+    )
   }
 }
-
 extension PendingSideChatView: PageContent {}
-
-@Observable
-final class SideChatDrafts {
+@Observable final class SideChatDrafts {
   struct Draft: Equatable {
     var text = ""
     var isStarting = false
@@ -480,27 +462,23 @@ final class SideChatDrafts {
   }
   func remove(_ tabID: String) { if drafts[tabID] != nil { drafts[tabID] = nil } }
 }
-
 struct SideChatNumbers {
   private var titles: [String: String] = [:]
   init(_ tabs: [AppTab]) {
     var counts: [String: Int] = [:]
     for tab in tabs {
       guard case .sideChatSession(let parentID, _) = tab.content else { continue }
-      let number = counts[parentID, default: 0] + 1
-      counts[parentID] = number
-      titles[tab.id] = "\(TabKind.sideChat.label) \(number)"
+      counts[parentID, default: 0] += 1
+      titles[tab.id] = "\(TabKind.sideChat.label) \(counts[parentID, default: 1])"
     }
   }
   subscript(_ tabID: String) -> String? { titles[tabID] }
 }
-
 struct PendingSideChatTab: PageAdapter {
   let session: ServerSession
   let tabID: String
   let parentID: String
   let fail: @MainActor (String) -> Void
-  var local: Void = ()
   var identity: AnyHashable { TabPageOwner(session, parentID, tabID) }
   func render(in page: PageAdapterContent<Self>) {
     let (drafts, tabID) = (session.sideChatDrafts, tabID)
@@ -563,9 +541,9 @@ struct PendingSideChatTab: PageAdapter {
         tabID, with: .sideChatSession(parentID: parentID, childID: created.sessionId))
     }
   }
-  private static func awaitFork(
-    of parent: ConversationStore, session: ServerSession, tabID: String
-  ) -> ForkedSideChats.WaitID {
+  private static func awaitFork(of parent: ConversationStore, session: ServerSession, tabID: String)
+    -> ForkedSideChats.WaitID
+  {
     let (drafts, parentID) = (session.sideChatDrafts, parent.sessionID)
     return session.forkedSideChats.awaitFork(
       of: parent, late: { drafts.update(tabID) { $0.isLate = true } },
@@ -594,7 +572,12 @@ struct PendingSideChatTab: PageAdapter {
       ? parent.header?.settings.map(ComposerAdapter.configuration)
       : ComposerAdapter.configuration(parent.composer)
     guard var configuration = inherited, !configuration.modelOptions.isEmpty else { return nil }
-    configuration = choice(over: configuration, draft: draft)
+    (configuration.harnessChoices, configuration.smartRouting) = ([], .unavailable)
+    (configuration.errorMessage, configuration.busyReason, configuration.isApplying) = (
+      nil, nil, draft.isStarting
+    )
+    if let model = draft.model { configuration.selectedModelId = model }
+    if let effort = draft.effort { configuration.selectedEffort = effort }
     let options = configuration.modelOptions
     return PendingSideChatSettings(
       configuration: configuration,
@@ -604,18 +587,515 @@ struct PendingSideChatTab: PageAdapter {
           let efforts = options.first { $0.id == model }?.supportedReasoningEfforts ?? []
           if let effort = draft.effort, !efforts.contains(effort) { draft.effort = nil }
         }
-      },
-      selectEffort: { effort in update { $0.effort = effort } })
+      }, selectEffort: { effort in update { $0.effort = effort } })
   }
-  static func choice(over configuration: ComposerConfiguration, draft: SideChatDrafts.Draft)
-    -> ComposerConfiguration
-  {
-    var configuration = configuration
-    (configuration.harnessChoices, configuration.smartRouting) = ([], .unavailable)
-    (configuration.errorMessage, configuration.busyReason) = (nil, nil)
-    configuration.isApplying = draft.isStarting
-    if let model = draft.model { configuration.selectedModelId = model }
-    if let effort = draft.effort { configuration.selectedEffort = effort }
-    return configuration
+}
+/// What a tab shows, with the identifiers that are persisted to restore it.
+nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
+  case newTab, newSession, inbox, canvas, automations, workflows, usage
+  case nestedSession(sourceID: String)
+  case extensionPage(extensionID: String, route: String)
+  case project(folderID: String)
+  case grid(id: String)
+  case chat(sessionID: String)
+  case pullRequest(sessionID: String, url: String?, commit: String? = nil)
+  case terminal(sessionID: String, terminalID: String)
+  case harness(sessionID: String)
+  case sideChat(sessionID: String, rowID: String)
+  case sideChatSession(parentID: String, childID: String?)
+  case subagent(parentID: String, childID: String)
+  case browser(browserID: UUID)
+  case agentBrowser(sessionID: String)
+  case remoteBrowser(sessionID: String, tabID: String)
+  /// A session's primary chat: one per session in a window, closed only with its session.
+  public var isPrimaryChat: Bool { if case .chat = self { true } else { false } }
+  /// The session the tab belongs to.
+  public var sessionID: String? {
+    switch self {
+    case .chat(let id), .harness(let id), .agentBrowser(let id), .terminal(let id, _),
+      .sideChat(let id, _), .remoteBrowser(let id, _), .pullRequest(let id, _, _),
+      .sideChatSession(let id, _), .subagent(let id, _):
+      id
+    default: nil
+    }
+  }
+  /// The session whose conversation the tab shows: a chat's own, a side chat's or a sub-agent's.
+  public var conversationID: String? {
+    switch self {
+    case .chat(let id): id
+    case .sideChatSession(_, let childID): childID
+    case .subagent(_, let childID): childID
+    default: nil
+    }
+  }
+  /// The session a window of its own can show in place of the tab.
+  public var ownWindowSessionID: String? {
+    if case .subagent(_, let childID) = self { childID } else { nil }
+  }
+  /// The strip's kind.
+  public var kind: TabKind {
+    switch self {
+    case .newTab: .newTab
+    case .newSession, .nestedSession: .newSession
+    case .inbox: .inbox
+    case .canvas: .canvas
+    case .automations: .automations
+    case .workflows: .workflows
+    case .usage: .usage
+    case .extensionPage: .extensionPage
+    case .grid: .grid
+    case .project: .project
+    case .chat, .subagent: .chat
+    case .terminal: .terminal
+    case .harness: .agentTerminal
+    case .sideChat, .sideChatSession: .sideChat
+    case .browser: .browser
+    case .agentBrowser: .agentBrowser
+    case .remoteBrowser: .remoteBrowser
+    case .pullRequest: .pullRequest
+    }
+  }
+  /// Whether opening this content again focuses the tab that already shows it.
+  public var focusesExisting: Bool {
+    switch self {
+    case .newTab, .newSession, .nestedSession, .browser: false
+    case .sideChatSession(_, let childID): childID != nil
+    default: true
+    }
+  }
+  var discoverableChildID: String? {
+    switch self {
+    case .sideChatSession(_, let id): id
+    case .subagent(_, let id): id
+    default: nil
+    }
+  }
+  /// The sessions a built tab keeps open: its session's, and a side chat's or sub-agent's own.
+  public var openSessionIDs: [String] {
+    switch self {
+    case .sideChatSession(let parentID, let childID): [parentID] + (childID.map { [$0] } ?? [])
+    case .subagent(let parentID, let childID): [parentID, childID]
+    default: sessionID.map { [$0] } ?? []
+    }
+  }
+  /// The sidebar row that shows this content, when there is one.
+  public var destination: SidebarDestination? {
+    switch self {
+    case .chat(let id): .session(id)
+    case .newSession: .newSession
+    case .nestedSession(let sourceID): .nestedSession(sourceID: sourceID)
+    case .inbox: .inbox
+    case .canvas: .canvas
+    case .automations: .automations
+    case .workflows: .workflows
+    case .usage: .usage
+    case .extensionPage(let extensionID, let route):
+      .extensionPage(extensionID: extensionID, route: route)
+    case .grid(let id): .grid(id)
+    case .project(let id): .project(id)
+    default: nil
+    }
+  }
+  /// The content a sidebar row opens.
+  public init(_ destination: SidebarDestination) {
+    self =
+      switch destination {
+      case .session(let id): .chat(sessionID: id)
+      case .grid(let id): .grid(id: id)
+      case .newSession: .newSession
+      case .nestedSession(let sourceID): .nestedSession(sourceID: sourceID)
+      case .inbox: .inbox
+      case .canvas: .canvas
+      case .automations: .automations
+      case .workflows: .workflows
+      case .usage: .usage
+      case .extensionPage(let extensionID, let route):
+        .extensionPage(extensionID: extensionID, route: route)
+      case .project(let id): .project(folderID: id)
+      }
+  }
+}
+/// One tab of a window.
+nonisolated public struct AppTab: Hashable, Sendable, Codable, Identifiable {
+  /// Stable id, kept across relaunches and windows.
+  public var id: String
+  /// What it shows.
+  public var content: AppTabContent
+  /// Pinned tabs come first and are icon-only.
+  public var isPinned: Bool
+  /// The last title shown, for the strip before the content is built.
+  public var title: String?
+  /// The browser host's opaque restore state for browser tabs.
+  public var browserState: Data?
+  /// The nested conversation that opened this browser link in its parent's strip.
+  public var browserLinkSessionID: String?
+  /// Creates a tab.
+  public init(
+    id: String = UUID().uuidString, content: AppTabContent, isPinned: Bool = false,
+    title: String? = nil, browserState: Data? = nil
+  ) {
+    (self.id, self.content, self.isPinned, self.title, self.browserState) = (
+      id, content, isPinned, title, browserState
+    )
+  }
+}
+/// A window's tabs as they are saved.
+nonisolated public struct TabWindowSnapshot: Hashable, Sendable, Codable {
+  /// Tabs in strip order, pinned first.
+  public var tabs: [AppTab]
+  /// The selected tab (the focused pane's, when split).
+  public var selectedID: String?
+  /// Closed tabs, oldest first; Reopen Closed Tab takes the last.
+  public var closed: [AppTab]
+  /// Side chats explicitly dismissed here, including those no longer in the reopen history.
+  public var dismissedSideChats: Set<String>
+  /// The split view, when the window has two panes.
+  public var split: TabSplitSnapshot?
+  /// Visible tabs in a recursively divided workspace.
+  public var layout: PaneLayout<String>?
+  var alternatePanes: SavedTabPanes?
+  /// Restores saved tabs, including snapshots written before dismissed side chats were recorded.
+  public init(from decoder: any Decoder) throws {
+    self = try LenientSnapshot.decode(from: decoder).0
+  }
+  /// Creates a snapshot.
+  public init(
+    tabs: [AppTab] = [], selectedID: String? = nil, closed: [AppTab] = [],
+    split: TabSplitSnapshot? = nil, layout: PaneLayout<String>? = nil,
+    dismissedSideChats: Set<String> = []
+  ) {
+    (self.tabs, self.selectedID, self.closed, self.dismissedSideChats, self.split, self.layout) = (
+      tabs, selectedID, closed, dismissedSideChats, split, layout
+    )
+  }
+}
+/// A window's Back and Forward over the pages it showed.
+public struct PageHistory: Hashable, Sendable {
+  /// The most pages kept behind or ahead of the shown one.
+  public static let limit = 50
+  /// The pages behind the shown one, the oldest first.
+  public private(set) var back: [SidebarDestination] = []
+  /// The pages ahead of the shown one, the nearest last.
+  public private(set) var forward: [SidebarDestination] = []
+  /// An empty history.
+  public init() {}
+  /// Back has a page to go to.
+  public var canGoBack: Bool { !back.isEmpty }
+  /// Forward has a page to go to.
+  public var canGoForward: Bool { !forward.isEmpty }
+  /// Records `left` as the page before a newly shown one; what was ahead is gone.
+  public mutating func leave(_ left: SidebarDestination) {
+    if back.last != left { back.append(left) }
+    if back.count > Self.limit { back.removeFirst(back.count - Self.limit) }
+    forward.removeAll()
+  }
+  /// Steps back from `current`, which goes ahead.
+  public mutating func goBack(from current: SidebarDestination?) -> SidebarDestination? {
+    guard let target = back.popLast() else { return nil }
+    if let current { forward.append(current) }
+    return target
+  }
+  /// Steps forward from `current`, which goes behind.
+  public mutating func goForward(from current: SidebarDestination?) -> SidebarDestination? {
+    guard let target = forward.popLast() else { return nil }
+    if let current { back.append(current) }
+    return target
+  }
+  /// Forgets pages of sessions that left, and the repeats that leaves side by side.
+  public mutating func remove(sessions sessionIDs: Set<String>, grids: Set<String> = []) {
+    let gone: (SidebarDestination) -> Bool = {
+      if case .grid(let id) = $0 { return grids.contains(id) }
+      return $0.sessionID.map(sessionIDs.contains) ?? false
+    }
+    let collapse: ([SidebarDestination]) -> [SidebarDestination] = {
+      $0.filter { !gone($0) }.reduce(into: []) { if $0.last != $1 { $0.append($1) } }
+    }
+    (back, forward) = (collapse(back), collapse(forward))
+  }
+}
+/// What a browser tab shows in the strip.
+nonisolated public struct BrowserTabStatus: Hashable, Sendable {
+  /// The page title, or the host while it loads.
+  public var title: String
+  /// The committed URL.
+  public var url: URL?
+  /// Loading.
+  public var isLoading: Bool
+  /// Playing (or muted) audio.
+  public var isAudible: Bool
+  /// The page failed to load.
+  public var hasError: Bool
+  /// The favicon (PNG).
+  public var favicon: Data?
+  /// The browser profile's color.
+  public var profileColor: NativeColor?
+  /// An agent driving the page over DevTools.
+  public var agentControl: TabAgentControl?
+  /// Creates a status.
+  public init(
+    title: String, url: URL? = nil, isLoading: Bool = false, isAudible: Bool = false,
+    hasError: Bool = false, favicon: Data? = nil, profileColor: NativeColor? = nil,
+    agentControl: TabAgentControl? = nil
+  ) {
+    (self.title, self.url, self.isLoading, self.isAudible) = (title, url, isLoading, isAudible)
+    (self.hasError, self.favicon, self.profileColor, self.agentControl) = (
+      hasError, favicon, profileColor, agentControl
+    )
+  }
+}
+/// Controls a browser page shows beside its address field when the app's navigation bar is hidden.
+public struct BrowserTabNavigation {
+  /// Shows the session list.
+  public var showSessions: @MainActor () -> Void
+  /// The tab overview button, with the tab count.
+  public var tabsButton: @MainActor (NativeViewContext) -> NativeView
+  /// Creates the controls.
+  public init(
+    showSessions: @escaping @MainActor () -> Void,
+    tabsButton: @escaping @MainActor (NativeViewContext) -> NativeView
+  ) { (self.showSessions, self.tabsButton) = (showSessions, tabsButton) }
+}
+/// The app's browser, for browser tabs.
+@MainActor public protocol BrowserTabHosting: AnyObject {
+  func makePage(url: URL?) -> (id: UUID, state: Data?)
+  func content(
+    for id: UUID, restoring state: Data?, navigation: BrowserTabNavigation?,
+    in context: NativeViewContext, onChange: @escaping @MainActor () -> Void
+  ) -> NativeView
+  func update(_ view: NativeView, in context: NativeViewContext)
+  func status(of id: UUID) -> BrowserTabStatus?
+  func reusableLinkURL(of id: UUID) -> URL?
+  func snapshot(of id: UUID) throws -> Data?
+  func close(_ id: UUID) throws -> Data?
+  func agentContent(for sessionID: String, in context: NativeViewContext) -> NativeView?
+  func attach(window: UUID, tabs: SessionTabGroups)
+  func isPageShown(_ id: UUID, outside window: UUID) -> Bool
+  func detach(window: UUID)
+  func attachDesignRequests(window: UUID, outbox: DesignRequestOutbox)
+  func canStep(_ id: UUID, by offset: Int) -> Bool
+  func finishHandoff(on id: UUID)
+  func step(_ id: UUID, by offset: Int)
+}
+extension BrowserTabHosting {
+  /// A single-profile host can match any live, healthy page a person controls.
+  public func reusableLinkURL(of id: UUID) -> URL? {
+    status(of: id).flatMap { $0.agentControl == nil && !$0.hasError ? $0.url : nil }
+  }
+  /// Hosts without agent input have no page ownership to return.
+  public func finishHandoff(on id: UUID) {}
+  /// A host whose pages have no design tools.
+  public func attachDesignRequests(window: UUID, outbox: DesignRequestOutbox) {}
+  /// A host whose pages keep no history.
+  public func canStep(_ id: UUID, by offset: Int) -> Bool { false }
+  /// A host whose pages keep no history.
+  public func step(_ id: UUID, by offset: Int) {}
+}
+struct SessionlessNewTab: PageAdapter {
+  let tabs: WindowTabs
+  let isPresented: NativeValue<Bool>
+  var identity: AnyHashable { ObjectIdentifier(tabs.session) }
+  func render(in page: PageAdapterContent<Self>) {
+    guard isPresented.value else {
+      page.dismissSheet()
+      return
+    }
+    let dismiss: @MainActor () -> Void = { isPresented.value = false }
+    page.present(
+      SessionlessNewTabPage(tabs: tabs, close: dismiss), id: identity,
+      title: String(localized: "New Tab", locale: page.context.locale),
+      size: CGSize(width: 460, height: 500), onDismiss: dismiss)
+  }
+}
+struct SessionlessTabOption: Equatable, Identifiable {
+  let id: String
+  let title: String
+  let workspace: String
+  init(id: String, title: String, workspace: String) {
+    (self.id, self.title, self.workspace) = (id, title, workspace)
+  }
+  init(_ session: OmnigentCoreFFI.SessionSummary) {
+    self.init(id: session.id, title: session.title, workspace: session.workspace)
+  }
+  func matches(_ search: String) -> Bool {
+    search.isEmpty || title.localizedCaseInsensitiveContains(search)
+      || workspace.localizedCaseInsensitiveContains(search)
+      || id.localizedCaseInsensitiveContains(search)
+  }
+}
+extension WindowTabs {
+  func sessionlessTabOptions(matching search: String = "") -> [SessionlessTabOption] {
+    let sandbox = session.remoteBrowsers?.backend == nil && !session.sandboxChromeHosts.isEmpty
+    let chrome = session.remoteBrowsers?.backend == .chrome || sandbox
+    return session.connection.sessionList.sessionsByID.values.filter {
+      !$0.isArchived && !$0.id.hasPrefix("temp:") && $0.configuration?.parentId == nil
+        && (!chrome || remoteBrowserMode(permissionLevel: $0.permissionLevel) == .control)
+        && (!sandbox || session.sandboxChromeHosts.contains($0.configuration?.hostId ?? ""))
+        && (search.isEmpty || SessionlessTabOption($0).matches(search))
+    }.sortedNewestFirst.map(SessionlessTabOption.init)
+  }
+}
+private struct SessionlessNewTabPage: PageContent {
+  let tabs: WindowTabs
+  let close: @MainActor () -> Void
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let picker = SessionlessPicker(in: context)
+    picker.show(self, in: context)
+    return picker
+  }
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? SessionlessPicker)?.show(self, in: context)
+  }
+}
+private final class SessionlessPicker: NativeSlot {
+  private let heading: NativeLabel
+  private let done = NativeButton("Done")
+  private let newSession = NativeButton("New Session", symbol: "square.and.pencil")
+  private let browser: NativeLabel
+  private let instruction: NativeLabel
+  private let search = NativeSearchField("", id: "newtab-session-search")
+  private let list = NativeListView<Int, String>(style: .plain, rowHeight: .fixed(46))
+  private let emptyLabel: NativeLabel
+  private let empty: NativeStack
+  private var options: [SessionlessTabOption] = []
+  private var filtered: [SessionlessTabOption] = []
+  private var filteredByID: [String: SessionlessTabOption] = [:]
+  private var query = ""
+  private var locale = Locale.current
+  private var hasShown = false
+  private var screen: SessionlessNewTabPage?
+  init(in context: NativeViewContext) {
+    (heading, browser) = (
+      NativeLabel("", font: context.font(.title2), lines: 1),
+      NativeLabel("", font: context.font(.headline), lines: 1)
+    )
+    instruction = NativeLabel("", font: context.font(.callout), secondary: true)
+    emptyLabel = NativeLabel("", font: context.font(.callout), secondary: true)
+    emptyLabel.align(.center)
+    empty = NativeStack.centered(insets: .init(0), views: [emptyLabel])
+    empty.hitTestBehavior = .ignoreAll
+    let (titleFont, pathFont) = (context.font(.body), context.font(.caption1))
+    super.init(frame: .zero)
+    identify("newtab-session-picker")
+    heading.isHeading = true
+    done.onPress = { [weak self] in self?.screen?.close() }
+    newSession.onPress = { [weak self] in
+      guard let screen = self?.screen else { return }
+      screen.close()
+      screen.tabs.groups.show(.newSession)
+    }
+    search.onChange = { [weak self] in
+      guard let self, query != $0 else { return }
+      query = $0
+      refreshList()
+    }
+    search.onMoveSelection = { [weak self] down in
+      guard let self, list.isEnabled, !filtered.isEmpty else { return }
+      _ = list.moveSelection(by: list.selection.isEmpty ? 1 : (down ? 1 : -1))
+    }
+    search.onSubmit = { [weak self] in
+      guard let self,
+        let target = filtered.first(where: { list.selection.contains($0.id) })?.id
+          ?? filtered.first?.id
+      else { return }
+      activate(target)
+    }
+    search.onEscape = { [weak self] in self?.screen?.close() }
+    list.intercellSpacing = CGSize(width: 0, height: 2)
+    (list.selectionMode, list.activationPolicy) = (.single(allowsEmpty: true), .singleClick)
+    (list.activatesOnReturn, list.activatesOnSpace, list.emptyView) = (true, true, empty)
+    list.dismissKeyboardOnDrag()
+    list.makeRow = { _ in SessionlessRowView(titleFont: titleFont, pathFont: pathFont) }
+    list.configureRow = { [weak self] view, id, state in
+      guard let self, let option = filteredByID[id], let row = view as? SessionlessRowView
+      else { return }
+      row.show(option, enabled: state.isEnabled, locale: locale)
+    }
+    list.onActivate = { [weak self] id, _ in self?.activate(id) }
+    let header = NativeStack(.horizontal, spacing: 8, alignment: .center)
+    header.append(heading, share: 1)
+    header.append(done)
+    let column = NativeStack(
+      spacing: 12, insets: .init(16),
+      views: [
+        header, newSession, NativeRule(.horizontal),
+        NativeStack(
+          .horizontal, spacing: 6, alignment: .center,
+          views: [NativeIcon(symbol: TabKind.remoteBrowser.systemImage, pointSize: 16), browser]),
+        instruction, search,
+      ])
+    column.append(list, share: 1)
+    content = column
+    if AppPlatform.isMac {
+      attachmentDidChange = { [weak self] attached in if attached { self?.search.focus() } }
+    }
+  }
+  private func loc(_ key: String.LocalizationValue) -> String {
+    String(localized: key, locale: locale)
+  }
+  func show(_ source: SessionlessNewTabPage, in context: NativeViewContext) {
+    screen = source
+    let (issue, localeChanged) = (
+      source.tabs.session.remoteBrowserLaunchIssue, !hasShown || locale != context.locale
+    )
+    if localeChanged {
+      locale = context.locale
+      (heading.value, browser.value) = (loc("New Tab"), loc("Remote Browser"))
+      done.setTitle(loc("Done"))
+      newSession.setTitle(loc("New Session"))
+      let placeholder = loc("Find a session")
+      search.placeholder = placeholder
+      search.searchField.configureAccessibility(label: placeholder)
+      list.tableView.configureAccessibility(label: loc("Sessions"))
+    }
+    let message = issue?.detail ?? loc("Choose the session whose host will stream the browser.")
+    if instruction.value != message {
+      instruction.value = message
+      invalidateMeasurement()
+    }
+    let (rows, canOpen) = (source.tabs.sessionlessTabOptions(), issue != .missingConnector)
+    guard !hasShown || localeChanged || rows != options || list.isEnabled != canOpen else { return }
+    (hasShown, options, list.isEnabled) = (true, rows, canOpen)
+    refreshList()
+  }
+  private func refreshList() {
+    filtered = query.isEmpty ? options : options.filter { $0.matches(query) }
+    filteredByID = filtered.keyed(by: \.id)
+    let kept = list.selection.filter { filteredByID[$0] != nil }
+    emptyLabel.value =
+      query.isEmpty
+      ? loc("Open or create a session to use its remote browser.") : loc("No matching sessions.")
+    empty.requestLayout()
+    list.apply(rows: filtered.map(\.id))
+    list.setSelection(kept)
+    if kept.isEmpty, let first = filtered.first { list.reveal(first.id, position: .nearest) }
+  }
+  private func activate(_ id: String) {
+    guard list.isEnabled, filteredByID[id] != nil, let screen else { return }
+    screen.close()
+    screen.tabs.openRemoteBrowserFromPicker(in: id)
+  }
+}
+private final class SessionlessRowView: NativeSlot {
+  private let name: NativeLabel
+  private let path: NativeLabel
+  init(titleFont: NativeFont, pathFont: NativeFont) {
+    (name, path) = (
+      NativeLabel("", font: titleFont, lines: 1),
+      NativeLabel("", font: pathFont, secondary: true, lines: 1)
+    )
+    super.init(frame: .zero)
+    for label in [name, path] { label.configureAccessibility(isElement: false) }
+    content = NativeStack(
+      spacing: 2, insets: ContentInsets(horizontal: 6, vertical: 4), views: [name, path])
+    configureAccessibility(role: .button, isElement: true)
+  }
+  func show(_ option: SessionlessTabOption, enabled: Bool, locale: Locale) {
+    (name.value, path.value) = (
+      option.title.isEmpty ? String(localized: "Untitled session", locale: locale) : option.title,
+      option.workspace.isEmpty ? option.id : option.workspace
+    )
+    setOpacity(enabled ? 1 : 0.45)
+    configureAccessibility(
+      id: "newtab-remote-session/" + option.id, label: "\(name.value), \(path.value)")
   }
 }

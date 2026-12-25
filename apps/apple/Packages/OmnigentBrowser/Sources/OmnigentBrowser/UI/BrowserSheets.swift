@@ -5,27 +5,22 @@ internal import OmnigentPlatform
 #else
   internal import UIKit
 #endif
-
 enum BrowserSheets {
   private static var sheets: [ObjectIdentifier: NativeSheet] = [:]
   private static var completions: [ObjectIdentifier: () -> Void] = [:]
   static func present(
     _ content: NativeView, from source: NativeView, width: CGFloat, height: CGFloat,
-    initialFocus: NativeView? = nil
-  ) {
+    initialFocus: NativeView? = nil) {
     let key = ObjectIdentifier(content)
     guard
       let handle = NativeViewContext(view: source).presentSheet(
-        "", size: CGSize(width: width, height: height), showsDone: false,
-        onDismiss: {
+        "", size: CGSize(width: width, height: height), showsDone: false, onDismiss: {
           sheets.removeValue(forKey: key)
           if let completed = completions.removeValue(forKey: key) {
             // AppKit clears attachedSheet after returning from beginSheet's completion.
             Task { @MainActor in completed() }
           }
-        },
-        content: { _ in content })
-    else { return }
+        }, content: { _ in content }) else { return }
     sheets[key] = handle
     if let panel = content as? BrowserSheetPanel {
       panel.closed = { [weak panel] in if let panel { dismiss(from: panel) } }
@@ -43,60 +38,57 @@ enum BrowserSheets {
     }
     content.dismissContainingSheet(completion: completion)
   }
-  static func confirm(
-    from source: NativeView, title: String, message: String, destructive: String,
-    perform: @escaping @MainActor () -> Void
-  ) {
-    NativeViewContext(view: source).choose(
-      title, message: message,
-      choices: [
-        NativeChoice(destructive, role: .destructive, perform: perform),
-        NativeChoice("Cancel", role: .cancel) {},
-      ])
+  static func confirm(from source: NativeView, title: String, message: String, destructive: String,
+    perform: @escaping @MainActor () -> Void) {
+    NativeViewContext(view: source).choose(title, message: message,
+      choices: [NativeChoice(destructive, role: .destructive, perform: perform),
+        NativeChoice("Cancel", role: .cancel) {}])
   }
 }
-
 class BrowserSheetPanel: NativeLayoutView {
   let heading: NativeLabel
   let done: NativeButton
   let cancel = NativeButton.bordered("Cancel", role: .cancel)
   let issue = NativeLabel.browser("", lines: 0, style: .callout)
   var closed: (() -> Void)?
+  private var bodyView: NativeView?
+  private var leadingAction: NativeView?
   var controlHeight: CGFloat { browserValue(mac: 30, touch: 44) }
-  init(title: String, action: String = "Done", cancelable: Bool = false) {
-    heading = .browser(title, lines: 0, style: .title2)
-    done = .bordered(action, role: .primary)
+  init(title: String, action: String = "Done", cancelable: Bool = false, body: NativeView? = nil) {
+    (heading, done) = (.browser(title, lines: 0, style: .title2), .bordered(action, role: .primary))
     super.init(frame: .zero)
-    issue.textColor = .systemRed
-    issue.isHidden = true
-    cancel.isHidden = !cancelable
+    (issue.textColor, issue.isHidden, cancel.isHidden) = (.systemRed, true, !cancelable)
     cancel.onPress = { [weak self] in self?.dismissSheet() }
     done.onPress = { [weak self] in self?.dismissSheet() }
     addSubviews([heading, issue, cancel, done])
+    if let body { setBody(body) }
+  }
+  func setBody(_ body: NativeView, leading: NativeView? = nil) {
+    (bodyView, leadingAction) = (body, leading)
+    addSubview(body)
+    if let leading { addSubview(leading) }
   }
   func dismissSheet() { if let closed { closed() } else { BrowserSheets.dismiss(from: self) } }
   func showIssue(_ text: String?) {
-    issue.value = text ?? ""
-    issue.isHidden = text == nil
+    (issue.value, issue.isHidden) = (text ?? "", text == nil)
     requestLayout()
+  }
+  override func arrange(in rect: CGRect) {
+    let frame = placeSheet(in: rect, leading: leadingAction)
+    bodyView?.place(in: frame)
   }
   func placeSheet(in rect: CGRect, leading: NativeView? = nil) -> CGRect {
     let pad: CGFloat = browserValue(mac: 20, touch: 16)
     let frame = safeContentRect(in: rect).insetBy(dx: pad, dy: pad)
-    let width = max(1, frame.width)
-    heading.place(
-      x: frame.minX, y: frame.minY, width: width,
+    let (width, bottom, rtl) = (max(1, frame.width), frame.maxY - controlHeight, isLayoutRightToLeft)
+    heading.place(x: frame.minX, y: frame.minY, width: width,
       height: heading.isHidden ? 0 : heading.height(for: width))
-    let bottom = frame.maxY - controlHeight
     let doneWidth = min(width, max(76, ceil(done.intrinsicContentSize.width) + 8))
-    let rtl = isLayoutRightToLeft
-    done.place(
-      x: rtl ? frame.minX : frame.maxX - doneWidth, y: bottom, width: doneWidth,
+    done.place(x: rtl ? frame.minX : frame.maxX - doneWidth, y: bottom, width: doneWidth,
       height: controlHeight)
     if !cancel.isHidden {
       let cancelWidth = max(76, ceil(cancel.intrinsicContentSize.width))
-      cancel.place(
-        x: rtl ? done.frame.maxX + 8 : done.frame.minX - 8 - cancelWidth, y: bottom,
+      cancel.place(x: rtl ? done.frame.maxX + 8 : done.frame.minX - 8 - cancelWidth, y: bottom,
         width: cancelWidth, height: controlHeight)
     }
     if let leading {
@@ -112,7 +104,6 @@ class BrowserSheetPanel: NativeLayoutView {
       x: frame.minX, y: top, width: width, height: max(0, bottom - top - issueHeight - 12))
   }
 }
-
 final class BrowserToolbar: NativeLayoutView {
   private let controller: BrowserController
   private let back = NativeButton.plain("Back", symbol: "chevron.backward")
@@ -129,8 +120,7 @@ final class BrowserToolbar: NativeLayoutView {
   init(controller: BrowserController) {
     self.controller = controller
     super.init(frame: .zero)
-    issue.textColor = .systemRed
-    issue.isHidden = true
+    (issue.textColor, issue.isHidden) = (.systemRed, true)
     address.setReturnKey(go: true)
     for button in [back, forward, load] { row.append(button, fixed: step) }
     row.append(address, share: 1)
@@ -144,9 +134,7 @@ final class BrowserToolbar: NativeLayoutView {
       if tab.state.isLoading { tab.stopLoading() } else { tab.reload() }
     }
     address.submitted = { [weak self] in self?.submitAddress() }
-    url.bind {
-      controller.tab?.state.url ?? controller.requestedURL
-    } update: { [weak self] in
+    url.bind { controller.tab?.state.url ?? controller.requestedURL } update: { [weak self] in
       self?.address.value = $0?.absoluteString ?? ""
     }
     navigation.observe { [weak self] in self?.update() }
@@ -154,9 +142,8 @@ final class BrowserToolbar: NativeLayoutView {
   private func update() {
     let state = controller.tab?.state
     let loading = state?.isLoading == true
-    back.isEnabled = state?.canGoBack == true
-    forward.isEnabled = state?.canGoForward == true
-    load.isEnabled = state != nil
+    (back.isEnabled, forward.isEnabled, load.isEnabled) = (
+      state?.canGoBack == true, state?.canGoForward == true, state != nil)
     load.update(title: loading ? "Stop" : "Reload", symbol: loading ? "xmark" : "arrow.clockwise")
     progress.update(visible: loading, value: state?.estimatedProgress ?? 0)
   }
@@ -165,10 +152,7 @@ final class BrowserToolbar: NativeLayoutView {
       try controller.load(addressText: address.value)
       issue.isHidden = true
       address.resignFocus()
-    } catch {
-      issue.value = error.localizedDescription
-      issue.isHidden = false
-    }
+    } catch { (issue.value, issue.isHidden) = (error.localizedDescription, false) }
     invalidateMeasurement()
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -183,7 +167,6 @@ final class BrowserToolbar: NativeLayoutView {
     progress.place(x: 0, y: rect.height - 3, width: rect.width, height: 3)
   }
 }
-
 final class BrowserEnginePicker: NativeLayoutView {
   private let controller: BrowserController
   private let observation = NativeObservation()

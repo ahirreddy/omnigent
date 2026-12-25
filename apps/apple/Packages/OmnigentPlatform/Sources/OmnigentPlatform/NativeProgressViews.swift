@@ -6,15 +6,16 @@ public import Foundation
   import UIKit
 #endif
 
-/// Visual size variant for ``NativeSpinner``.
-public nonisolated enum NativeSpinnerSize: Equatable, Sendable {
-  case mini
-  case small
-  case regular
+/// Shared timing for native reconnect notices and terminal status rows.
+public enum HostReconnectNotice {
+  /// Grace period before showing reconnect chrome for brief disconnects.
+  public static let gracePeriod = Duration.seconds(3)
 }
 
-/// Cross-platform indeterminate activity spinner that pauses animation while detached from a
-/// window.
+/// Visual size variant for ``NativeSpinner``.
+public nonisolated enum NativeSpinnerSize: Equatable, Sendable { case mini, small, regular }
+
+/// Cross-platform indeterminate activity spinner that pauses while detached from a window.
 @MainActor
 public final class NativeSpinner: NativeLayoutView {
   #if os(macOS)
@@ -22,16 +23,13 @@ public final class NativeSpinner: NativeLayoutView {
   #else
     private let indicator: UIActivityIndicatorView
   #endif
-
   /// Fixed visual size of the spinner.
   public let spinnerSize: NativeSpinnerSize
-  /// Whether the spinner should animate when attached to a window.
+  /// Whether the spinner animates while attached to a window.
   public var isSpinning: Bool { didSet { if isSpinning != oldValue { syncAnimation() } } }
-
   /// Creates an indeterminate spinning indicator.
   public init(size: NativeSpinnerSize = .small, spinning: Bool = true) {
-    spinnerSize = size
-    isSpinning = spinning
+    (spinnerSize, isSpinning) = (size, spinning)
     #if os(iOS)
       indicator = UIActivityIndicatorView(style: size == .regular ? .large : .medium)
     #endif
@@ -49,7 +47,6 @@ public final class NativeSpinner: NativeLayoutView {
     attachmentDidChange = { [weak self] _ in self?.syncAnimation() }
     syncAnimation()
   }
-
   private var preferredDimension: CGFloat {
     let raw = indicator.intrinsicContentSize.width
     #if os(macOS)
@@ -60,13 +57,10 @@ public final class NativeSpinner: NativeLayoutView {
       return ceil(spinnerSize == .mini ? base * 0.75 : base)
     #endif
   }
-
   public override var intrinsicContentSize: CGSize {
     CGSize(width: preferredDimension, height: preferredDimension)
   }
-
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize { intrinsicContentSize }
-
   public override func arrange(in rect: CGRect) {
     let side = min(preferredDimension, min(rect.width, rect.height))
     #if os(macOS)
@@ -79,7 +73,6 @@ public final class NativeSpinner: NativeLayoutView {
       }
     #endif
   }
-
   private func syncAnimation() {
     let shouldAnimate = isSpinning && isAttachedToWindow
     indicator.isHidden = !isSpinning
@@ -91,22 +84,15 @@ public final class NativeSpinner: NativeLayoutView {
   }
 }
 
-/// A centered progress indicator with a caption that stays visible at narrow widths.
+/// Centered progress indicator with a caption that stays visible at narrow widths.
 @MainActor
 public final class LoadingCaptionView: NativeLayoutView {
   private let spinner = NativeSpinner(size: .small)
   private let label = NativeLabel(font: .preferredFont(forTextStyle: .body), secondary: true)
   private let stack: NativeStack
-
-  /// Text announced for the progress indicator.
-  public var title: String {
-    didSet {
-      guard oldValue != title else { return }
-      applyTitle()
-    }
-  }
-
-  /// Shows progress while the pane waits for content.
+  /// Text displayed beneath and announced for the progress indicator.
+  public var title: String { didSet { if oldValue != title { applyTitle() } } }
+  /// Creates a centered loading indicator with `title`.
   public init(title: String) {
     self.title = title
     stack = NativeStack(.vertical, spacing: 8, alignment: .center, views: [spinner, label])
@@ -117,19 +103,15 @@ public final class LoadingCaptionView: NativeLayoutView {
     addSubview(stack)
     applyTitle()
   }
-
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     stack.preferredSize(in: limit)
   }
-
   public override func arrange(in rect: CGRect) {
-    let size = stack.preferredSize(in: .init(width: rect.width))
-    let height = min(rect.height, size.height)
+    let height = min(rect.height, stack.preferredSize(in: .init(width: rect.width)).height)
     stack.place(
       x: rect.minX, y: floor(rect.minY + (rect.height - height) / 2), width: rect.width,
       height: height)
   }
-
   private func applyTitle() {
     label.value = title
     spinner.configureAccessibility(label: title)
@@ -137,26 +119,24 @@ public final class LoadingCaptionView: NativeLayoutView {
   }
 }
 
-/// Keeps an attached pane's last frame unobstructed during a brief reconnect.
+/// Overlay capsule prompting to retry a reconnecting host without obstructing the last frame.
 @MainActor
 public final class HostReconnectView: NativeLayoutView {
-  /// Immediately retries the pane's current connection.
+  /// Retries the pane's current connection immediately.
   public var retry: @MainActor () -> Void
   private var delay: Task<Void, Never>?
   private let capsule: NativeBlurSurface
-
-  /// Shows a retry immediately on first connection and after a grace period on reconnect.
+  /// Shows retry immediately on initial connect and after a grace period on reconnect.
   public init(wasAttached: Bool, retry: @escaping @MainActor () -> Void) {
     self.retry = retry
-    let spinner = NativeSpinner(size: .small)
-    let label = NativeLabel(
-      "Reconnecting to the host…", font: .preferredFont(forTextStyle: .callout))
     let button = NativeButton("Retry")
     let content = NativeStack(
       .horizontal, spacing: 8, insets: .init(top: 8, leading: 12, bottom: 8, trailing: 10),
       alignment: .center)
-    content.append(spinner)
-    content.append(label, share: 1)
+    content.append(NativeSpinner(size: .small))
+    content.append(
+      NativeLabel("Reconnecting to the host…", font: .preferredFont(forTextStyle: .callout)),
+      share: 1)
     content.append(button)
     capsule = NativeBlurSurface(style: .popover, cornerRadius: 18, content: content)
     super.init(frame: .zero)
@@ -171,14 +151,11 @@ public final class HostReconnectView: NativeLayoutView {
       }
     }
   }
-
   deinit { delay?.cancel() }
-
   public override func arrange(in rect: CGRect) {
     let maxWidth = max(0, rect.width)
     let size = capsule.contentSizeThatFits(width: maxWidth)
-    let width = min(maxWidth, size.width)
-    let height = max(40, size.height)
+    let (width, height) = (min(maxWidth, size.width), max(40, size.height))
     capsule.place(
       x: floor(rect.minX + (rect.width - width) / 2),
       y: floor(rect.minY + (rect.height - height) / 2), width: width, height: height)

@@ -14,15 +14,11 @@ const MAX_TITLE_CHARS: usize = 256;
 const MAX_WORKSPACE_CHARS: usize = 512;
 const STATUSES: [&str; 4] = ["idle", "running", "waiting", "failed"];
 
-/// Where a page starts and how many sessions it has.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "ExtensionSessionPageRequest"))]
-pub struct SessionPageRequest {
-    /// The cursor of the page before; `None` for the first page.
-    pub after: Option<String>,
-    /// 1 to 1,000 sessions.
-    pub limit: u32,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "ExtensionSessionPageRequest"))] pub struct SessionPageRequest => "Where a page starts and how many sessions it has." {
+        pub after: Option<String> => "The cursor of the page before; `None` for the first page.",
+        pub limit: u32 => "1 to 1,000 sessions.",
+    }
 }
 
 /// The page `params` asks for.
@@ -64,10 +60,7 @@ pub fn session_page_request(
 }
 
 pub_structs! {
-    /// One session as an extension sees it.
-    #[derive(Debug, Clone, PartialEq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct ExtensionSessionRow {
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionSessionRow => "One session as an extension sees it." {
         pub id: String => "Id.",
         pub title: Option<String> => "Title, cut to 256 characters; `None` before the server names it.",
         pub title_provisional: bool => "The title is the client's placeholder, not the server's.",
@@ -99,10 +92,7 @@ impl ExtensionSessionRow {
 }
 
 pub_structs! {
-    /// A page of the server's session list.
-    #[derive(Debug, Clone, PartialEq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ExtensionSessionRows"))]
-    pub struct SessionRows {
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ExtensionSessionRows"))] pub struct SessionRows => "A page of the server's session list." {
         pub rows: Vec<ExtensionSessionRow> => "The sessions, newest change first; none is unread yet.",
         pub has_more: bool => "More follow.",
         pub last_id: Option<String> => "Where the next page starts, when the server says.",

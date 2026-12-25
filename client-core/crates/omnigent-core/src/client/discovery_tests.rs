@@ -1,18 +1,15 @@
 //! Server discovery through [`ClientCore::discover_server`].
 
-use std::cell::RefCell;
-use std::future::{Future, ready};
-
 use super::test_support::{DEBUG, fixture_text, run};
 use super::*;
 use crate::AuthMode;
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
-
+use std::cell::RefCell;
+use std::future::{Future, ready};
 struct Fake(
     Result<HttpResponse, TransportError>,
     RefCell<Vec<HttpRequest>>,
 );
-
 impl Fake {
     fn ok(status: u16, ct: &str, body: &[u8]) -> Self {
         let headers = vec![HttpHeader::new("CONTENT-TYPE", ct)];
@@ -24,18 +21,15 @@ impl Fake {
         Self(Ok(r), RefCell::new(Vec::new()))
     }
 }
-
 impl HttpTransport for Fake {
     fn send(&self, req: HttpRequest) -> impl Future<Output = Result<HttpResponse, TransportError>> {
         self.1.borrow_mut().push(req);
         ready(self.0.clone())
     }
 }
-
 const REL: CoreConfig = CoreConfig {
     allows_insecure_http: false,
 };
-
 fn fx(name: &str) -> Vec<u8> {
     fixture_text(&format!("manifest/{name}")).into_bytes()
 }
@@ -80,7 +74,6 @@ fn fetches_manifests_falls_back_and_maps_errors() {
     )
     .unwrap();
     assert!(matches!(unk.auth_mode, Some(AuthMode::Unknown { value }) if value == "saml"));
-
     let u = "https://h.example.com";
     let (json, html) = ("application/json", "text/html; charset=utf-8");
     assert!(

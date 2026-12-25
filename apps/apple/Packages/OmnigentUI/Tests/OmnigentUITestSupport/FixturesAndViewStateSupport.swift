@@ -245,36 +245,24 @@ enum PreviewData {
   static var boardState: ProjectBoardViewState {
     let proj = SessionProject(
       id: "proj_docs", name: "Docs site", sessionIds: [], projectID: "proj_docs")
+    let cards = [
+      boardCard("board_draft", "Write migration guide", .draft, .idle, 3),
+      boardCard(
+        "board_approval", "Fix flaky SSE reconnect test", .needsAttention, .needsYou, 0.4, reqs: 2),
+      boardCard(
+        "board_failed", "Nightly dependency bump", .needsAttention, .failed, 2,
+        fail: "Invalid API key"),
+      boardCard(
+        "board_working", "Refactor token refresh", .working, .working, 0.05,
+        members: ["board_working", "board_nested_a", "board_nested_b"]),
+      boardCard("board_unread", "Port session query", .unread, .unread, 1, unread: true),
+      boardCard("board_done", "Add screenshots", .done, .idle, 26),
+    ]
     var state = ProjectBoardViewState(
       project: proj,
-      columns: [
-        .init(
-          lane: .draft, cards: [boardCard("board_draft", "Write migration guide", .draft, .idle, 3)]
-        ),
-        .init(
-          lane: .needsAttention,
-          cards: [
-            boardCard(
-              "board_approval", "Fix flaky SSE reconnect test", .needsAttention, .needsYou, 0.4,
-              reqs: 2),
-            boardCard(
-              "board_failed", "Nightly dependency bump", .needsAttention, .failed, 2,
-              fail: "Invalid API key"),
-          ]),
-        .init(
-          lane: .working,
-          cards: [
-            boardCard(
-              "board_working", "Refactor token refresh", .working, .working, 0.05,
-              members: ["board_working", "board_nested_a", "board_nested_b"])
-          ]),
-        .init(
-          lane: .unread,
-          cards: [
-            boardCard("board_unread", "Port session query", .unread, .unread, 1, unread: true)
-          ]),
-        .init(lane: .done, cards: [boardCard("board_done", "Add screenshots", .done, .idle, 26)]),
-      ])
+      columns: ProjectBoardLane.allCases.map { lane in
+        .init(lane: lane, cards: cards.filter { $0.lane == lane })
+      })
     (state.details, state.projects, state.now) = (
       [.updated, .environment, .repo, .branch], [proj] + projects, now
     )
@@ -398,46 +386,48 @@ enum ComposerSamples {
 }
 
 @MainActor final class TabSpy {
-  var calls: [String] = []
+  private let log = ActionLog()
+  var calls: [String] {
+    get { log.entries }
+    set {
+      log.clear()
+      for item in newValue { log.record(item) }
+    }
+  }
   init() {
     #if os(macOS)
       SystemSideEffects.reset()
     #endif
   }
-  func take() -> [String] {
-    defer { calls.removeAll() }
-    return calls
-  }
-  private func rec(_ name: String) -> @MainActor () -> Void { { [self] in calls.append(name) } }
-  private func rec<Value>(_ name: String) -> @MainActor (Value) -> Void {
-    { [self] in calls.append("\(name) \($0)") }
-  }
+  func take() -> [String] { log.take() }
   var actions: TabActions {
     var acts = basicActions
     (
       acts.reopenClosed, acts.reopenTab, acts.moveToNewWindow, acts.setSplitFraction,
       acts.renameSession
-    ) =
-      (rec("reopen"), rec("reopen"), rec("new window"), rec("fraction"), rec("rename"))
+    ) = (
+      log.tap("reopen"), log.tap("reopen"), log.tap("new window"), log.tap("fraction"),
+      log.tap("rename")
+    )
     (acts.showInPane, acts.focusPane, acts.setViewMode) = (
-      { [self] in calls.append("show \($0) \($1.rawValue)") },
-      { [self] in calls.append("focus \($0.rawValue)") },
-      { [self] in calls.append("view \($0) \($1.rawValue)") }
+      { [log] in log.record("show \($0) \($1.rawValue)") },
+      { [log] in log.record("focus \($0.rawValue)") },
+      { [log] in log.record("view \($0) \($1.rawValue)") }
     )
     return acts
   }
   var newTabActions: NewTabPageActions {
-    NewTabPageActions(
-      newSideChat: rec("side chat"),
-      newTerminal: { [self] in calls.append("terminal \($0 ?? "-")") },
-      openBrowser: rec("browser"), openRemoteBrowser: rec("remote"))
+    .init(
+      newSideChat: log.tap("side chat"),
+      newTerminal: { [log] in log.record("terminal \($0 ?? "-")") },
+      openBrowser: log.tap("browser"), openRemoteBrowser: log.tap("remote"))
   }
   var basicActions: TabActions {
-    TabActions(
-      select: rec("select"), close: rec("close"), newTab: rec("new tab"),
-      move: { [self] in calls.append("move \($0) \($1)") },
-      setPinned: { [self] in calls.append("pin \($0) \($1)") }, duplicate: rec("duplicate"),
-      closeOthers: rec("close others"), closeToRight: rec("close right"))
+    .init(
+      select: log.tap("select"), close: log.tap("close"), newTab: log.tap("new tab"),
+      move: { [log] in log.record("move \($0) \($1)") },
+      setPinned: { [log] in log.record("pin \($0) \($1)") }, duplicate: log.tap("duplicate"),
+      closeOthers: log.tap("close others"), closeToRight: log.tap("close right"))
   }
 }
 
@@ -619,39 +609,37 @@ enum FamilyFixture {
   }
 
   @MainActor final class PullRequestSpy {
-    var calls: [String] = []
+    private let log = ActionLog()
+    var calls: [String] {
+      get { log.entries }
+      set {
+        log.clear()
+        for item in newValue { log.record(item) }
+      }
+    }
     var opened: [URL] = []
     var (linkFinished, commentFinished):
       ((@MainActor (Bool) -> Void)?, (@MainActor (Bool) -> Void)?) = (nil, nil)
     var open: @MainActor (URL) -> Void { { [self] in opened.append($0) } }
-    func take() -> [String] {
-      defer { calls.removeAll() }
-      return calls
-    }
-    private func rec(_ name: String) -> @MainActor () -> Void { { [self] in calls.append(name) } }
-    private func rec<Value>(_ name: String) -> @MainActor (Value) -> Void {
-      { [self] in calls.append("\(name) \($0)") }
-    }
+    func take() -> [String] { log.take() }
     var actions: PullRequestPanelActions {
       var acts = PullRequestPanelActions()
-      (acts.select, acts.showList, acts.unlink, acts.refresh) = (
-        rec("select"), rec("show list"), rec("unlink"), rec("refresh")
+      (
+        acts.select, acts.showList, acts.unlink, acts.refresh, acts.loadLabels, acts.loadReviewers,
+        acts.loadMergeMethods, acts.merge, acts.disableAutoMerge, acts.dismissError
+      ) = (
+        log.tap("select"), log.tap("show list"), log.tap("unlink"), log.tap("refresh"),
+        log.tap("load labels"), log.tap("load reviewers"), log.tap("load methods"),
+        log.tap("merge"), log.tap("disable auto-merge"), log.tap("dismiss error")
       )
       acts.link = { [self] address, done in
-        calls.append("link \(address)")
+        log.record("link \(address)")
         linkFinished = done
       }
-      (
-        acts.loadLabels, acts.loadReviewers, acts.loadMergeMethods, acts.merge,
-        acts.disableAutoMerge, acts.dismissError
-      ) = (
-        rec("load labels"), rec("load reviewers"), rec("load methods"), rec("merge"),
-        rec("disable auto-merge"), rec("dismiss error")
-      )
-      acts.setLabel = { [self] in calls.append("label \($0) \($1)") }
-      acts.setReviewer = { [self] in calls.append("reviewer \($0) \($1)") }
+      acts.setLabel = { [log] in log.record("label \($0) \($1)") }
+      acts.setReviewer = { [log] in log.record("reviewer \($0) \($1)") }
       acts.comment = { [self] text, done in
-        calls.append("comment \(text)")
+        log.record("comment \(text)")
         commentFinished = done
       }
       return acts

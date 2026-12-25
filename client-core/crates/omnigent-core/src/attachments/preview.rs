@@ -5,7 +5,7 @@ use url::Url;
 use super::policy::is_identifier;
 use super::session_resource_url;
 use crate::http::{HttpHeader, HttpRequest, HttpResponse};
-use crate::macros::pub_enums;
+use crate::macros::{pub_enums, pub_structs};
 
 /// Largest attachment previewed natively.
 pub const MAX_PREVIEW_BYTES: usize = 10 * 1024 * 1024;
@@ -31,19 +31,15 @@ pub const PREVIEW_EXTENSIONS: &[(&str, &str)] = &[
     ("video/quicktime", "mov"),
 ];
 
-/// A previewable attachment.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttachmentPreview {
-    /// The exact bytes the server returned.
-    pub data: Vec<u8>,
-    /// Safe extension for the media type, from [`PREVIEW_EXTENSIONS`].
-    pub file_extension: &'static str,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AttachmentPreview => "A previewable attachment." {
+        pub data: Vec<u8> => "The exact bytes the server returned.",
+        pub file_extension: &'static str => "Safe extension for the media type, from [`PREVIEW_EXTENSIONS`].",
+    }
 }
 
 pub_enums! {
-    /// Why an attachment cannot be previewed.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum PreviewError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum PreviewError => "Why an attachment cannot be previewed." {
         #[error("this attachment is not a file of this session")] NotASessionFile => "The reference is not a file of this session on the connected server. Nothing was sent.",
         #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String => "The rejected value." } => "A session or file id is not an identifier. Nothing was sent.",
         #[error("the server redirected the attachment request (HTTP {status})")] RedirectNotAllowed { status: u16 => "The 3xx status." } => "The server redirected; redirects are never followed.",
@@ -236,21 +232,17 @@ pub(crate) fn declared_size_exceeds(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::attachments::tests::{fixture_json, fixture_lines, with_port};
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use serde_json::Value;
-
-    use super::*;
-    use crate::attachments::tests::{fixture_json, fixture_lines, with_port};
-
     fn s(v: &Value) -> &str {
         v.as_str().unwrap()
     }
-
     fn local() -> Url {
         Url::parse("http://127.0.0.1:6767").unwrap()
     }
-
     fn resp(status: u16, headers: &[(&str, &str)], body: Vec<u8>) -> HttpResponse {
         let headers = headers
             .iter()
@@ -262,7 +254,6 @@ mod tests {
             body,
         }
     }
-
     fn env_resp(env: &Value) -> HttpResponse {
         let headers = env["headers"].as_object().map_or_else(Vec::new, |h| {
             h.iter()
@@ -307,7 +298,6 @@ mod tests {
             attachment_file_id(&b80, None, p80, "fixture").as_deref(),
             Some("f")
         );
-
         let f2 = "DatabricksRouting--AttachmentReferencesResolveWithScopeQueryAndRejectDifferentOrg.json";
         let org_fix = fixture_json(f2);
         let root = with_port(s(&org_fix["server_root"]), "8443");
@@ -325,7 +315,6 @@ mod tests {
     #[test]
     fn fetch_mime_size_limits_and_http_errors() {
         use PreviewError as E;
-
         let dec = preview_from_response;
         let req = preview_request(&local(), "fixture", "file_1").unwrap();
         assert_eq!(req.method, "GET");
@@ -336,7 +325,6 @@ mod tests {
         let img = dec(env_resp(&fixture_json(f1))).unwrap();
         assert_eq!(img.file_extension, "png");
         assert_eq!(img.data, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
-
         let f2 = "LocalAttachment--SupportedMIMETypesHaveFixedSafeExtensions--mime-table.json";
         let mime = fixture_json(f2);
         let body = s(&mime["response_text"]).as_bytes();

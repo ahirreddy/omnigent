@@ -1,25 +1,21 @@
 //! OIDC PKCE sign-in, refresh-flight coalescing, grant persistence, and revocation tests.
 
 #![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use std::rc::Rc;
-
-use futures::executor::block_on;
-
 use super::*;
 use crate::auth::testing::{
     FixedEntropy, GatedTransport, MemoryStore, ScriptedTransport, body_text, header, join2,
     poll_once,
 };
-
+use crate::testing::{asserts, chk, eqs, for_cases};
+use futures::executor::block_on;
+use std::rc::Rc;
 type Creds = OidcCredentials<ScriptedTransport, MemoryStore>;
 type OidcRes<T> = Result<T, OidcError>;
 type OErr = OidcError;
-
 const NOW: u64 = 1_700_000_000_000;
 const SERVER: &str = "http://localhost:6767/omnigent/";
 const HOST: &str = "localhost:6767";
 const CB: &str = "ai.omnigent.ios:/oauth/callback";
-
 fn srv() -> OidcServer {
     OidcServer::new(SERVER).unwrap()
 }
@@ -87,25 +83,21 @@ fn sign_in_pkce_loopback_and_callback_validation() {
         r#"{"token":"session-1","user_id":"u1","expires_in":3600,"refresh_token":"r1"}"#,
     );
     let att = attempt();
-    let parsed = Url::parse(att.authorize_url()).unwrap();
-    let q: Vec<_> = parsed.query_pairs().into_owned().collect();
+    let q: Vec<_> = Url::parse(att.authorize_url())
+        .unwrap()
+        .query_pairs()
+        .into_owned()
+        .collect();
     let (state, challenge) = (&q[1].1, &q[2].1);
-    assert!(!format!("{att:?}").contains(state));
     let signed = done(
         &creds,
         &att,
         Some(&format!("{CB}?code=the-code&state={state}")),
     )
     .unwrap();
-    assert_eq!(signed.session.token.expose(), "session-1");
-    assert_eq!(signed.session.expires_at_ms, Some(NOW + 3_600_000));
     let ex = creds.transport().take().remove(0);
     let body = body_text(&ex);
     let pairs: Vec<_> = url::form_urlencoded::parse(body.as_bytes()).collect();
-    assert_eq!(ex.url, "http://localhost:6767/omnigent/auth/native-token");
-    assert_eq!(pkce::code_challenge_s256(&pairs[1].1), *challenge);
-    assert_eq!(stored(&creds), Some(grant("r1", Some("u1"))));
-
     let desk = begin_sign_in(
         &srv(),
         "http://127.0.0.1:53682/callback",
@@ -113,18 +105,6 @@ fn sign_in_pkce_loopback_and_callback_validation() {
     )
     .unwrap();
     let dst = state_of(&desk);
-    assert_eq!(
-        desk.authorization_code(&format!(
-            "http://127.0.0.1:53682/callback?code=c1&state={dst}"
-        ))
-        .unwrap()
-        .expose(),
-        "c1"
-    );
-    assert!(
-        desk.authorization_code(&format!("http://127.0.0.1:1/callback?code=c1&state={dst}"))
-            .is_err()
-    );
     let rng = FixedEntropy::counting();
     for bad in [
         "https://example.com/cb",
@@ -136,11 +116,6 @@ fn sign_in_pkce_loopback_and_callback_validation() {
             Err(OErr::RedirectNotAccepted { host: HOST.into() })
         );
     }
-    assert_eq!(
-        begin_sign_in(&srv(), IOS_NATIVE_REDIRECT_URI, &FixedEntropy::failing()),
-        Err(OErr::BrowserUnavailable { host: HOST.into() })
-    );
-
     let invalid = Err(OErr::InvalidCallback { host: HOST.into() });
     for pat in [
         "C?code=c&state=other",
@@ -156,15 +131,14 @@ fn sign_in_pkce_loopback_and_callback_validation() {
             invalid
         );
     }
-    let refused_url = format!("{CB}?error=access_denied&error_description=denied&state={state}");
-    assert_eq!(
-        done(&creds, &att, Some(&refused_url)),
-        Err(OErr::SignInRefused {
-            host: HOST.into(),
-            description: Some("denied".into())
-        })
-    );
-    assert!(form_items(Some("code=%zz")).is_none());
+    asserts! { !format!("{att:?}").contains(state); desk.authorization_code(&format!("http://127.0.0.1:1/callback?code=c1&state={dst}")).is_err(); form_items(Some("code=%zz")).is_none(); }
+    eqs! {
+        (signed.session.token.expose(), signed.session.expires_at_ms, stored(&creds)) => ("session-1", Some(NOW + 3_600_000), Some(grant("r1", Some("u1"))));
+        (ex.url.as_str(), pkce::code_challenge_s256(&pairs[1].1).as_str()) => ("http://localhost:6767/omnigent/auth/native-token", challenge.as_str());
+        desk.authorization_code(&format!("http://127.0.0.1:53682/callback?code=c1&state={dst}")).unwrap().expose() => "c1";
+        begin_sign_in(&srv(), IOS_NATIVE_REDIRECT_URI, &FixedEntropy::failing()) => Err(OErr::BrowserUnavailable { host: HOST.into() });
+        done(&creds, &att, Some(&format!("{CB}?error=access_denied&error_description=denied&state={state}"))) => Err(OErr::SignInRefused { host: HOST.into(), description: Some("denied".into()) });
+    }
 }
 
 #[test]
@@ -177,12 +151,8 @@ fn exchange_caps_store_failures_unsafe_tokens_and_redirects() {
         200,
         r#"{"token":"session-1","expires_in":20000000000}"#,
     );
-    assert_eq!(
-        done(&creds, &att, None).unwrap().session.expires_at_ms,
-        Some(NOW + MAX_SESSION_LIFETIME_MS)
-    );
-    assert_eq!(stored(&creds), None);
-
+    let exp_ms = done(&creds, &att, None).unwrap().session.expires_at_ms;
+    let cleared = stored(&creds);
     let fail = new_creds();
     fail.store().fail_set.set(true);
     tx(&fail, 200, r#"{"token":"session-1","refresh_token":"r1"}"#);
@@ -190,50 +160,38 @@ fn exchange_caps_store_failures_unsafe_tokens_and_redirects() {
     let OErr::GrantNotSaved { revocation, .. } = done(&fail, &att, None).unwrap_err() else {
         panic!()
     };
-    assert_eq!(revocation, RevokeOutcome::Revoked);
-    assert_eq!(body_text(&fail.transport().take()[1]), "refresh_token=r1");
-
-    let creds = new_creds();
+    let rev_body = body_text(&fail.transport().take()[1]);
+    let creds2 = new_creds();
     let kept = grant("r1", None);
     for tok in ["", "a b", "a\nb"] {
-        put(&creds, "r1", None);
+        put(&creds2, "r1", None);
         tx(
-            &creds,
+            &creds2,
             200,
             &json!({"token": tok, "refresh_token": "r2"}).to_string(),
         );
-        assert_eq!(
-            done(&creds, &att, None),
-            Err(OErr::ExchangeFailed {
-                host: HOST.into(),
-                cause: ExchangeFailure::InvalidToken
-            })
-        );
-        tx(&creds, 200, &json!({"access_token": tok}).to_string());
-        assert_eq!(
-            refresh(&creds),
-            Err(OErr::Network {
-                host: HOST.into(),
-                cause: NetworkCause::InvalidToken
-            })
-        );
-        assert_eq!(stored(&creds), Some(kept.clone()));
+        let e1 = done(&creds2, &att, None);
+        tx(&creds2, 200, &json!({"access_token": tok}).to_string());
+        eqs! {
+            e1 => Err(OErr::ExchangeFailed { host: HOST.into(), cause: ExchangeFailure::InvalidToken });
+            refresh(&creds2) => Err(OErr::Network { host: HOST.into(), cause: NetworkCause::InvalidToken });
+            stored(&creds2) => Some(kept.clone());
+        }
     }
-    creds.transport().push(Ok(resp(302, "/omnigent/leak", &[])));
-    assert_eq!(
-        refresh(&creds),
-        Err(OErr::Network {
-            host: HOST.into(),
-            cause: NetworkCause::Status(302)
-        })
-    );
+    creds2
+        .transport()
+        .push(Ok(resp(302, "/omnigent/leak", &[])));
+    eqs! {
+        (exp_ms, cleared, revocation, rev_body.as_str()) => (Some(NOW + MAX_SESSION_LIFETIME_MS), None, RevokeOutcome::Revoked, "refresh_token=r1");
+        refresh(&creds2) => Err(OErr::Network { host: HOST.into(), cause: NetworkCause::Status(302) });
+    }
 }
 
 #[test]
 fn refresh_rotation_coalescing_handover_and_sign_out() {
     let creds = new_creds();
     let missing = OErr::NoStoredGrant { host: HOST.into() };
-    assert_eq!(refresh(&creds), Err(missing.clone()));
+    let r_miss = refresh(&creds);
     put(&creds, "r1", Some("u1"));
     tx(
         &creds,
@@ -241,83 +199,66 @@ fn refresh_rotation_coalescing_handover_and_sign_out() {
         r#"{"access_token":"session-2","refresh_token":"r2","expires_in":600}"#,
     );
     let sess = refresh(&creds).unwrap();
-    assert!(
-        sess.renewal_delay_ms(NOW) == Some(540_000)
-            && stored(&creds) == Some(grant("r2", Some("u1")))
-    );
+    let rot = stored(&creds);
     tx(&creds, 500, r#"{"error":"server_error"}"#);
-    assert!(matches!(refresh(&creds), Err(OErr::Network { .. })) && stored(&creds).is_some());
-    for (status, body, want) in [
-        (
-            400,
-            r#"{"error":"invalid_grant"}"#,
-            OErr::GrantRejected { host: HOST.into() },
-        ),
-        (
-            400,
-            r#"{"error":"expired_token"}"#,
-            OErr::GrantExpired { host: HOST.into() },
-        ),
-        (404, r#"{"detail":"Not Found"}"#, missing.clone()),
-    ] {
+    let r500 = refresh(&creds);
+    assert!(stored(&creds).is_some());
+    for_cases! { (status, body, want) in {
+        (400, r#"{"error":"invalid_grant"}"#, OErr::GrantRejected { host: HOST.into() });
+        (400, r#"{"error":"expired_token"}"#, OErr::GrantExpired { host: HOST.into() });
+        (404, r#"{"detail":"Not Found"}"#, missing.clone());
+    } {
         put(&creds, "r2", None);
         tx(&creds, status, body);
         assert!(refresh(&creds) == Err(want) && stored(&creds).is_none());
-    }
-
-    let creds = gated(&[r#"{"access_token":"session-2"}"#]);
-    let gate = Rc::clone(&creds.transport().gate);
+    }}
+    let cg1 = gated(&[r#"{"access_token":"session-2"}"#]);
+    let g1 = Rc::clone(&cg1.transport().gate);
     let (s1, s2) = (srv(), OidcServer::new("http://LOCALHOST:6767/").unwrap());
-    let both = join2(creds.refresh(&s1, NOW), creds.refresh(&s2, NOW));
-    let ((a, b), ()) = block_on(join2(both, async { gate.open() }));
-    assert!(a.unwrap().token.expose() == "session-2" && b.unwrap().token.expose() == "session-2");
-    assert_eq!(creds.transport().inner.take().len(), 1);
-
-    let creds = gated(&[
+    let ((a, b), ()) = block_on(join2(
+        join2(cg1.refresh(&s1, NOW), cg1.refresh(&s2, NOW)),
+        async { g1.open() },
+    ));
+    let cg2 = gated(&[
         r#"{"access_token":"never"}"#,
         r#"{"access_token":"session-3"}"#,
     ]);
-    let gate = Rc::clone(&creds.transport().gate);
+    let g2 = Rc::clone(&cg2.transport().gate);
     let server = srv();
     let res = block_on(async {
-        let mut leader = Box::pin(creds.refresh(&server, NOW));
+        let mut leader = Box::pin(cg2.refresh(&server, NOW));
         assert!(poll_once(leader.as_mut()).await.is_pending());
-        let mut joiner = Box::pin(creds.refresh(&server, NOW));
+        let mut joiner = Box::pin(cg2.refresh(&server, NOW));
         assert!(poll_once(joiner.as_mut()).await.is_pending());
         drop(leader);
-        gate.open();
+        g2.open();
         joiner.await
     });
-    assert_eq!(res.unwrap().token.expose(), "session-3");
-
-    let creds = gated(&[
+    let cg3 = gated(&[
         r#"{"access_token":"s2","refresh_token":"r2"}"#,
         r#"{"revoked":true}"#,
     ]);
-    let gate = Rc::clone(&creds.transport().gate);
-    let (in_flight, (report, after)) = block_on(join2(creds.refresh(&srv(), NOW), async {
-        let r = creds.sign_out(&srv()).await;
-        let a = creds.refresh(&srv(), NOW).await;
-        gate.open();
+    let g3 = Rc::clone(&cg3.transport().gate);
+    let (in_flight, (report, after)) = block_on(join2(cg3.refresh(&srv(), NOW), async {
+        let r = cg3.sign_out(&srv()).await;
+        let a = cg3.refresh(&srv(), NOW).await;
+        g3.open();
         (r, a)
     }));
-    assert!(report.is_complete() && in_flight == Err(OErr::Cancelled) && after == Err(missing));
-
-    let creds = new_creds();
-    creds
-        .transport()
+    let cc = new_creds();
+    cc.transport()
         .push(Ok(resp(200, "https://idp.example.com", b"{}")));
-    let cookie = SessionPresentation::Cookie("ap_session");
-    assert_eq!(
-        block_on(creds.is_accepted(&srv(), &SecretString::new("s1"), cookie)),
-        Ok(true)
-    );
-    assert_eq!(
-        header(&creds.transport().take()[0], "Cookie"),
-        Some("ap_session=s1")
-    );
-    assert_eq!(
-        OidcGrant::from_record(br#"{"version":2,"refreshToken":"r"}"#),
-        None
-    );
+    let accepted = block_on(cc.is_accepted(
+        &srv(),
+        &SecretString::new("s1"),
+        SessionPresentation::Cookie("ap_session"),
+    ));
+    assert!(report.is_complete());
+    chk! { r500 => Err(OErr::Network { .. }); }
+    eqs! {
+        (r_miss, sess.renewal_delay_ms(NOW), rot) => (Err(missing.clone()), Some(540_000), Some(grant("r2", Some("u1"))));
+        (a.unwrap().token.expose(), b.unwrap().token.expose(), cg1.transport().inner.take().len()) => ("session-2", "session-2", 1);
+        (res.unwrap().token.expose(), in_flight, after) => ("session-3", Err(OErr::Cancelled), Err(missing));
+        (accepted, header(&cc.transport().take()[0], "Cookie"), OidcGrant::from_record(br#"{"version":2,"refreshToken":"r"}"#)) => (Ok(true), Some("ap_session=s1"), None);
+    }
 }

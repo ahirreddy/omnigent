@@ -17,18 +17,12 @@ mod input;
 pub(super) use input::send_input;
 
 pub_structs! {
-    /// A page advertised by the current runner.
-    #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ChromeBrowserPage"))]
-    pub struct ChromePage {
+    #[derive(Debug, Clone, Deserialize, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ChromeBrowserPage"))] pub struct ChromePage => "A page advertised by the current runner." {
         pub id: String => "Opaque page identifier.",
         #[serde(default)] pub title: String => "Document title.",
         #[serde(default)] pub url: String => "Page address.",
     }
-    /// The host's page list and capabilities for this connection.
-    #[derive(Debug, Default, Clone, PartialEq, Eq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ChromeBrowserState"))]
-    pub struct ChromeState {
+    #[derive(Debug, Default, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ChromeBrowserState"))] pub struct ChromeState => "The host's page list and capabilities for this connection." {
         pub tab_controls: bool => "Whether this runner understands new and close.",
         pub selected: Option<String> => "Currently shown page.",
         pub pages: Vec<ChromePage> => "Pages belonging to the session.",
@@ -36,10 +30,7 @@ pub_structs! {
 }
 
 pub_enums! {
-    /// A user action on the host's pages.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "ChromeBrowserAction"))]
-    pub enum ChromeTabAction {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "ChromeBrowserAction"))] pub enum ChromeTabAction => "A user action on the host's pages." {
         New => "Create and show a blank page.",
         Select(#[cfg_attr(feature = "uniffi", uniffi(name = "id"))] String) => "Show a page from the latest state.",
         Close(#[cfg_attr(feature = "uniffi", uniffi(name = "id"))] String) => "Close a page from the latest state.",

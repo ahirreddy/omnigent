@@ -23,18 +23,19 @@ struct WorkflowsAdapter: PageAdapter {
     let sharing = offered?.workflowSharing == true
     page.load("lists", key: sharing) { await store.loadLists(sharing: sharing) }
     if page.isVisible, let requested = store.requestedWorkflowID {
-      store.requestedWorkflowID = nil
-      local.detailID = requested
+      (store.requestedWorkflowID, local.detailID) = (nil, requested)
     }
     if let detailID = local.detailID {
-      let adapter = WorkflowDetailAdapter(
-        connection: connection, store: store, workflowID: detailID,
-        routes: routes, back: { local.detailID = nil }, open: { local.detailID = $0 })
-      page.show(adapter, id: detailID)
+      page.show(
+        WorkflowDetailAdapter(
+          connection: connection, store: store, workflowID: detailID, routes: routes,
+          back: { local.detailID = nil }, open: { local.detailID = $0 }), id: detailID)
     } else {
-      let state = WorkflowsMapping.list(
-        store, offered: offered, search: local.search, deletePrompt: local.deletePrompt)
-      page.show(WorkflowsView(state: state, actions: actions(store)), retain: true)
+      page.show(
+        WorkflowsView(
+          state: WorkflowsMapping.list(
+            store, offered: offered, search: local.search, deletePrompt: local.deletePrompt),
+          actions: actions(store)), retain: true)
     }
   }
   private var offered: ServerPages? { connection.pages?.offered }
@@ -44,7 +45,9 @@ struct WorkflowsAdapter: PageAdapter {
     actions.create = {
       await store.createDraft(name: $0.name, description: $0.description).errorMessage
     }
-    actions.nameTaken = { workflowNameTaken(taken: WorkflowsMapping.takenNames(store), name: $0) }
+    actions.nameTaken = {
+      workflowNameTaken(taken: (store.owned.value ?? []).map(\.name), name: $0)
+    }
     actions.open = { local.detailID = $0 }
     actions.run = { if let workflow = store.listed($0) { routes.run(workflow) } }
     if offered?.automations == true {
@@ -62,11 +65,13 @@ struct WorkflowsAdapter: PageAdapter {
       if let prompt = local.deletePrompt { checkDelete(store, id: prompt.id) }
     }
     actions.cancelDelete = { local.deletePrompt = nil }
-    actions.retry = asyncAction(store.loadOwned)
-    actions.loadMore = asyncAction(store.loadMoreOwned)
+    (actions.retry, actions.loadMore) = (
+      asyncAction(store.loadOwned), asyncAction(store.loadMoreOwned)
+    )
     if offered?.workflowSharing == true {
-      actions.retryShared = asyncAction(store.loadShared)
-      actions.loadMoreShared = asyncAction(store.loadMoreShared)
+      (actions.retryShared, actions.loadMoreShared) = (
+        asyncAction(store.loadShared), asyncAction(store.loadMoreShared)
+      )
     }
     actions.dismissError = { store.actionError = nil }
     return actions
@@ -83,7 +88,9 @@ struct WorkflowsAdapter: PageAdapter {
       guard local.deletePrompt?.id == id else { return }
       local.deletePrompt =
         pages.automations.value.map {
-          .ready(id: id, name: name, automations: WorkflowsMapping.automationNames($0, running: id))
+          .ready(
+            id: id, name: name,
+            automations: $0.filter { WorkflowsMapping.runsWorkflow($0, id: id) }.map(\.name))
         } ?? .checkFailed(id: id, name: name)
     }
   }
@@ -97,100 +104,79 @@ struct WorkflowRoutes {
   var plan: @MainActor (WorkflowDetail) -> Void
   var chat: @MainActor (String) -> NativeView?
 }
-
 enum WorkflowsMapping {
   static func list(
     _ store: WorkflowsStore, offered: ServerPages?, search: String,
     deletePrompt: WorkflowDeletePrompt?
   ) -> WorkflowsViewState {
-    var state = WorkflowsViewState(
-      yours: list(
-        store.owned, search: search, cursor: store.ownedCursor,
-        isLoadingMore: store.isLoadingMoreOwned, busy: store.busyIDs))
-    if offered?.workflowSharing == true {
-      state.shared = list(
-        store.shared, search: search, cursor: store.sharedCursor,
-        isLoadingMore: store.isLoadingMoreShared, busy: store.busyIDs)
-    }
-    (state.actionError, state.isCloning) = (store.actionError?.message, store.isCloning)
-    (state.offersAutomations, state.deletePrompt) = (offered?.automations == true, deletePrompt)
-    return state
-  }
-  private static func list(
-    _ load: CreationLoad<[SavedWorkflow]>, search: String, cursor: String?, isLoadingMore: Bool,
-    busy: Set<String>
-  ) -> WorkflowListState {
-    .from(load, cursor: cursor, isLoadingMore: isLoadingMore) { all in
-      matchingWorkflows(workflows: all, query: search).map {
-        WorkflowRowState($0, isBusy: busy.contains($0.id))
+    func project(_ load: CreationLoad<[SavedWorkflow]>, cursor: String?, loadingMore: Bool)
+      -> WorkflowListState
+    {
+      .from(load, cursor: cursor, isLoadingMore: loadingMore) { all in
+        matchingWorkflows(workflows: all, query: search).map {
+          WorkflowRowState($0, isBusy: store.busyIDs.contains($0.id))
+        }
       }
     }
+    var state = WorkflowsViewState(
+      yours: project(store.owned, cursor: store.ownedCursor, loadingMore: store.isLoadingMoreOwned))
+    if offered?.workflowSharing == true {
+      state.shared = project(
+        store.shared, cursor: store.sharedCursor, loadingMore: store.isLoadingMoreShared)
+    }
+    (state.actionError, state.isCloning, state.offersAutomations, state.deletePrompt) = (
+      store.actionError?.message, store.isCloning, offered?.automations == true, deletePrompt
+    )
+    return state
   }
-  static func takenNames(_ store: WorkflowsStore) -> [String] {
-    (store.owned.value ?? []).map(\.name)
-  }
-  static func automationNames(_ automations: [Automation], running workflowID: String) -> [String] {
-    automations.filter { runsWorkflow($0, id: workflowID) }.map(\.name)
-  }
-  private static func runsWorkflow(_ automation: Automation, id: String) -> Bool {
+  static func runsWorkflow(_ automation: Automation, id: String) -> Bool {
     automation.workflowId.map { $0 == id }
       ?? promptRunsWorkflow(prompt: automation.prompt, workflowId: id)
   }
-
-  struct RunContext {
-    var workflowID: String
-    var stopping: Set<String>
-    var acting: Set<String>
-    var parentSessionID: String?
-    var descendants: (WorkflowRun) -> [WorkflowRun]
-    var hasMoreDescendants: (WorkflowRun) -> Bool
-    var loadingDescendants: Set<String>
-  }
-  static func run(_ run: WorkflowRun, owned: Bool, context: RunContext) -> WorkflowRunRowState {
-    let (working, stopping) = (isWorkflowRunWorking(run: run), context.stopping.contains(run.id))
+  static func run(
+    _ run: WorkflowRun, owned: Bool, store: WorkflowsStore, stopping: Set<String>,
+    parentSessionID: String? = nil
+  ) -> WorkflowRunRowState {
+    let (working, isStopping) = (isWorkflowRunWorking(run: run), stopping.contains(run.id))
     let described = describeWorkflowRun(run: run, sessionWorking: working)
     var row = WorkflowRunRowState(
       id: run.id, sessionID: run.sessionId,
-      title: run.title.isEmpty ? "Untitled session" : run.title,
-      startedAt: run.startedAt.unixDate, glyph: workflowRunGlyphState(kind: described.kind),
-      stateLabel: described.label)
+      title: run.title.isEmpty ? "Untitled session" : run.title, startedAt: run.startedAt.unixDate,
+      glyph: workflowRunGlyphState(kind: described.kind), stateLabel: described.label)
     (row.isWaiting, row.isArchived) = (described.kind == .waiting, run.archived)
-    if var starter = workflowRunStarterShown(run: run, parentSessionId: context.parentSessionID) {
+    if var starter = workflowRunStarterShown(run: run, parentSessionId: parentSessionID) {
       if starter.title.isEmpty { starter.title = "Untitled session" }
       row.startedBy = starter
     }
     row.control = workflowRunControl(
-      run: run, sessionWorking: working, stopping: stopping, owned: owned)
-    row.isActing = context.acting.contains(run.id)
+      run: run, sessionWorking: working, stopping: isStopping, owned: owned)
+    row.isActing = store.runActions.contains(run.id)
     let graph = WorkflowGraphState(
       steps: run.steps,
       runSteps: workflowRunSteps(
-        run: run, sessionWorking: working, stopping: stopping, owned: owned))
+        run: run, sessionWorking: working, stopping: isStopping, owned: owned))
     (row.steps, row.graph) = (graph.steps, graph)
-    if context.parentSessionID != nil, owned, !run.workflowId.isEmpty {
+    if parentSessionID != nil, owned, !run.workflowId.isEmpty {
       row.workflowLinkID = run.workflowId
     }
-    if context.parentSessionID == nil, !run.descendantRuns.isEmpty {
-      row.descendants = descendants(of: run, context: context)
+    if parentSessionID == nil, !run.descendantRuns.isEmpty {
+      let all = store.descendants(of: run)
+      var descendants = WorkflowDescendantsState(
+        label: ranWorkflowsLabel(
+          count: run.descendantRunCount > 0 ? run.descendantRunCount : UInt32(all.count)),
+        startsOpen: descendantRunsActive(run: run, descendants: all),
+        rows: all.map {
+          Self.run(
+            $0, owned: $0.workflowName != nil, store: store, stopping: stopping,
+            parentSessionID: run.sessionId)
+        })
+      (descendants.hasMore, descendants.isLoadingMore) = (
+        store.hasMoreDescendants(of: run), store.loadingDescendants.contains(run.id)
+      )
+      row.descendants = descendants
     }
     return row
   }
-  private static func descendants(of run: WorkflowRun, context: RunContext)
-    -> WorkflowDescendantsState
-  {
-    let all = context.descendants(run)
-    var nested = context
-    nested.parentSessionID = run.sessionId
-    let rows = all.map { Self.run($0, owned: $0.workflowName != nil, context: nested) }
-    var state = WorkflowDescendantsState(
-      label: ranWorkflowsLabel(
-        count: run.descendantRunCount > 0 ? run.descendantRunCount : UInt32(all.count)),
-      startsOpen: descendantRunsActive(run: run, descendants: all), rows: rows)
-    state.hasMore = context.hasMoreDescendants(run)
-    state.isLoadingMore = context.loadingDescendants.contains(run.id)
-    return state
-  }
-
   static func automations(_ load: CreationLoad<[Automation]>, workflowID: String, now: Date)
     -> WorkflowSectionLoad<WorkflowAutomationRowState>
   {
@@ -218,7 +204,6 @@ enum WorkflowsMapping {
       })
   }
 }
-
 enum WorkflowComposerAdapter {
   static func runSource(
     composer: ComposerStore, store: WorkflowsStore?, sharing: Bool,
@@ -229,49 +214,44 @@ enum WorkflowComposerAdapter {
     }
     let prefix = skillInvocationPrefix(harness: composer.configuration?.harness)
     return WorkflowRunSource(
-      choices: { choices(store, search: $0) },
+      choices: { search in
+        let all = (store.owned.value ?? []) + (store.shared.value ?? [])
+        var choices = RunWorkflowChoices()
+        (choices.rows, choices.hasAny, choices.hasMore, choices.isLoadingMore) = (
+          runnableWorkflows(workflows: all, query: search).map { WorkflowRowState($0) },
+          !runnableWorkflows(workflows: all, query: "").isEmpty,
+          store.ownedCursor != nil || store.sharedCursor != nil,
+          store.isLoadingMoreOwned || store.isLoadingMoreShared
+        )
+        return choices
+      },
       loadMore: asyncAction {
         if store.ownedCursor != nil {
           await store.loadMoreOwned()
         } else {
           await store.loadMoreShared()
         }
-      },
-      refresh: asyncAction { await store.loadLists(sharing: sharing) },
+      }, refresh: asyncAction { await store.loadLists(sharing: sharing) },
       blockedReason: blockedReason,
-      run: asyncAction {
-        await composer.sendWorkflowMessage(runMessage($0, prefix: prefix, store: store))
-      },
-      draft: { composer.text })
-  }
-  static func choices(_ store: WorkflowsStore, search: String) -> RunWorkflowChoices {
-    let all = (store.owned.value ?? []) + (store.shared.value ?? [])
-    var choices = RunWorkflowChoices()
-    choices.rows = runnableWorkflows(workflows: all, query: search).map { WorkflowRowState($0) }
-    choices.hasAny = !runnableWorkflows(workflows: all, query: "").isEmpty
-    choices.hasMore = store.ownedCursor != nil || store.sharedCursor != nil
-    choices.isLoadingMore = store.isLoadingMoreOwned || store.isLoadingMoreShared
-    return choices
-  }
-  static func runMessage(_ request: RunWorkflowRequest, prefix: String, store: WorkflowsStore)
-    -> String
-  {
-    if let id = request.savedWorkflowID, let workflow = store.listed(id) {
-      return savedWorkflowMessage(
-        skillPrefix: prefix, workflowId: id, workflowName: workflow.name,
-        details: request.description, reviewPlanFirst: request.reviewPlanFirst)
-    }
-    return workflowMessage(
-      skillPrefix: prefix, description: request.description,
-      reviewPlanFirst: request.reviewPlanFirst)
+      run: asyncAction { request in
+        let message =
+          if let id = request.savedWorkflowID, let workflow = store.listed(id) {
+            savedWorkflowMessage(
+              skillPrefix: prefix, workflowId: id, workflowName: workflow.name,
+              details: request.description, reviewPlanFirst: request.reviewPlanFirst)
+          } else {
+            workflowMessage(
+              skillPrefix: prefix, description: request.description,
+              reviewPlanFirst: request.reviewPlanFirst)
+          }
+        await composer.sendWorkflowMessage(message)
+      }, draft: { composer.text })
   }
   static func saveSource(
     composer: ComposerStore, offered: Bool, planName: String?, workflowID: String?,
     blockedReason: @escaping @MainActor () -> String?
   ) -> WorkflowSaveSource? {
-    guard offered, workflowSkills(skillNames: composer.skills.map(\.name)).saves else {
-      return nil
-    }
+    guard offered, workflowSkills(skillNames: composer.skills.map(\.name)).saves else { return nil }
     let prefix = skillInvocationPrefix(harness: composer.configuration?.harness)
     return WorkflowSaveSource(
       initialName: planName ?? "",
@@ -283,8 +263,7 @@ enum WorkflowComposerAdapter {
       })
   }
 }
-
-struct WorkflowDetailAdapter: PageAdapter {
+private struct WorkflowDetailAdapter: PageAdapter {
   let connection: ConnectionStore
   let store: WorkflowsStore
   let workflowID: String
@@ -294,12 +273,8 @@ struct WorkflowDetailAdapter: PageAdapter {
   var local = Fields()
   var identity: AnyHashable { workflowID }
   @Observable final class Fields {
-    enum PlannerChoice {
-      case open
-      case closed
-    }
     var acceptedProposalID: String?
-    var planner: PlannerChoice?
+    var plannerOpen: Bool?
     let expanded = NativeValue.local(false)
     var sharing = false
     let banner = NativeValue<TransientBanner?>.local(nil)
@@ -307,6 +282,12 @@ struct WorkflowDetailAdapter: PageAdapter {
     @ObservationIgnored weak var chat: NativeView?
     @ObservationIgnored var chatID: String?
   }
+  private var offered: ServerPages? { connection.pages?.offered }
+  private var detail: WorkflowDetail? { store.details[workflowID]?.value }
+  private var planningSessionID: String? {
+    detail.flatMap { $0.workflow.sharedWithMe ? nil : $0.planningSessionId }
+  }
+  private var planningJournal: SessionTasksStore? { planningSessionID.flatMap { connection.tasks($0) } }
   func render(in page: PageAdapterContent<Self>) {
     page.banner(local.banner)
     page.load("workflow", key: workflowID) { await store.loadDetail(workflowID) }
@@ -315,9 +296,11 @@ struct WorkflowDetailAdapter: PageAdapter {
     }
     if let planningSessionID {
       page.load("journal", key: planningSessionID) { await planningJournal?.load() }
-      if let sourceToPlace {
-        page.load("position", key: [planningSessionID, sourceToPlace]) {
-          await store.placeSource(sessionID: planningSessionID, entryID: sourceToPlace)
+      if let source = detail.flatMap({
+        descriptionSourceToPlace(workflow: $0, entries: planningJournal?.entries ?? [])
+      }) {
+        page.load("position", key: [planningSessionID, source]) {
+          await store.placeSource(sessionID: planningSessionID, entryID: source)
         }
       }
     }
@@ -327,63 +310,52 @@ struct WorkflowDetailAdapter: PageAdapter {
     if local.sharing {
       page.load("grants", key: workflowID) { await store.loadGrants(workflowID) }
       page.present(
-        shareSheet, id: workflowID, title: "Share this workflow",
-        size: CGSize(width: 480, height: 460), onDismiss: dismissShare)
+        AutomationShareSheet.make(
+          grants: store.grants[workflowID], subject: .workflow, isSaving: store.isSavingGrant,
+          error: store.grantError, add: { _ = await store.grant(workflowID, to: $0) },
+          remove: { _ = await store.revoke(workflowID, from: $0) }, done: dismissShare),
+        id: workflowID, title: "Share this workflow", size: CGSize(width: 480, height: 460),
+        onDismiss: dismissShare)
     } else {
       page.dismissSheet()
     }
     switch store.details[workflowID] {
     case .loaded(let detail):
-      let proposal = proposal(detail)
+      let proposal = planningJournal.flatMap { journal in
+        workflowPlanProposal(
+          workflow: detail, entries: journal.entries,
+          sourcePosition: detail.descriptionSource.flatMap { store.sourcePositions[$0] } ?? .unknown
+        )
+      }
       let showsPlanner =
-        !detail.workflow.sharedWithMe
-        && (local.planner.map { $0 == .open } ?? detail.workflow.isDraft)
+        !detail.workflow.sharedWithMe && (local.plannerOpen ?? detail.workflow.isDraft)
       page.show(
         WorkflowDetailView(
           state: state(detail, proposal: proposal), actions: actions(detail, proposal: proposal),
           plannerExpanded: local.expanded,
           planner: showsPlanner ? planner(detail, in: page.context) : nil))
-    case .failed(let error): failure(error, in: page)
+    case .failed(let error):
+      let missing = if case .HttpStatus(404, _) = error { true } else { false }
+      var actions: [NativeView] = [
+        ContentAction("Workflows", symbol: "chevron.backward", in: page.context, action: back)
+      ]
+      if !missing {
+        actions.append(
+          ContentAction(
+            "Try Again", in: page.context,
+            action: asyncAction { await store.loadDetail(workflowID) }))
+      }
+      page.unavailable(
+        missing ? "This workflow couldn’t be found." : "Couldn’t load this workflow.",
+        symbol: "flowchart",
+        message: missing ? "It may have been deleted, or the link is out of date." : nil,
+        actions: actions,
+        identifier: missing ? "workflow-detail-not-found" : "workflow-detail-load-error")
     case .idle, .loading, nil:
       let spinner = LoadingCaptionView(title: "Loading workflow…")
       spinner.identify("workflow-detail-loading")
       page.show(spinner)
     }
-  }
-  private func failure(_ error: CoreError, in page: PageAdapterContent<Self>) {
-    let missing = if case .HttpStatus(404, _) = error { true } else { false }
-    var actions: [NativeView] = [
-      ContentAction("Workflows", symbol: "chevron.backward", in: page.context, action: back)
-    ]
-    if !missing {
-      actions.append(
-        ContentAction(
-          "Try Again", in: page.context, action: asyncAction { await store.loadDetail(workflowID) })
-      )
-    }
-    page.unavailable(
-      missing ? "This workflow couldn’t be found." : "Couldn’t load this workflow.",
-      symbol: "flowchart",
-      message: missing ? "It may have been deleted, or the link is out of date." : nil,
-      actions: actions,
-      identifier: missing ? "workflow-detail-not-found" : "workflow-detail-load-error")
-  }
-  private var offered: ServerPages? { connection.pages?.offered }
-  private var detail: WorkflowDetail? { store.details[workflowID]?.value }
-  private var planningSessionID: String? {
-    detail.flatMap { $0.workflow.sharedWithMe ? nil : $0.planningSessionId }
-  }
-  private var planningJournal: SessionTasksStore? {
-    planningSessionID.flatMap { connection.tasks($0) }
-  }
-  private var entries: [JournalEntry] { planningJournal?.entries ?? [] }
-  private var sourceToPlace: String? {
-    detail.flatMap { descriptionSourceToPlace(workflow: $0, entries: entries) }
-  }
-  private func proposal(_ detail: WorkflowDetail) -> PlanProposal? {
-    guard planningJournal != nil else { return nil }
-    let position = detail.descriptionSource.flatMap { store.sourcePositions[$0] } ?? .unknown
-    return workflowPlanProposal(workflow: detail, entries: entries, sourcePosition: position)
   }
   private func state(_ detail: WorkflowDetail, proposal: PlanProposal?) -> WorkflowDetailState {
     let workflow = detail.workflow
@@ -392,16 +364,20 @@ struct WorkflowDetailAdapter: PageAdapter {
     state.isDraft = workflow.isDraft
     if workflow.sharedWithMe { state.sharedBy = workflow.ownerDisplayName ?? "another user" }
     let hasChanges = proposal?.hasChanges == true
-    (state.canRun, state.share) = (!workflow.isDraft && !hasChanges, shareButton(workflow))
-    (state.isCloning, state.offersAutomations) = (store.isCloning, offered?.automations == true)
+    (state.canRun, state.share, state.isCloning, state.offersAutomations) = (
+      !workflow.isDraft && !hasChanges, shareButton(workflow), store.isCloning,
+      offered?.automations == true
+    )
     if let proposed = proposal?.newDescription {
-      state.proposedDescription = proposed
-      state.usesProposedDescription = local.acceptedProposalID == proposal?.entryId
+      (state.proposedDescription, state.usesProposedDescription) = (
+        proposed, local.acceptedProposalID == proposal?.entryId
+      )
     }
     let shownSteps = proposal.flatMap { $0.steps.isEmpty ? nil : $0.steps } ?? detail.steps
-    (state.graph, state.hasUnsavedPlan) = (WorkflowGraphState(steps: shownSteps), hasChanges)
-    state.isSavingPlan = store.busyIDs.contains(workflow.id)
-    state.planError = store.planErrors[workflow.id]?.message
+    (state.graph, state.hasUnsavedPlan, state.isSavingPlan, state.planError) = (
+      WorkflowGraphState(steps: shownSteps), hasChanges, store.busyIDs.contains(workflow.id),
+      store.planErrors[workflow.id]?.message
+    )
     if case .failed(let error) = planningJournal?.journal { state.proposalError = error.message }
     if offered?.automations == true, !workflow.isDraft, !workflow.sharedWithMe,
       let pages = connection.pages
@@ -409,26 +385,23 @@ struct WorkflowDetailAdapter: PageAdapter {
       state.automations = WorkflowsMapping.automations(
         pages.automations, workflowID: workflow.id, now: .now)
     }
-    if !workflow.isDraft { state.runs = runs(workflow) }
-    state.hasMoreRuns = store.runCursors[workflow.id] != nil
-    state.isLoadingMoreRuns = store.loadingMoreRuns.contains(workflow.id)
-    state.hasPlanningSession = planningSessionID != nil
-    state.actionError = store.actionError?.message
+    if !workflow.isDraft {
+      state.runs = CreationLoad.project(
+        store.runs[workflow.id], loading: .loading, failed: { .failed($0.message) },
+        loaded: { runs in
+          let stopping = connection.stoppingRuns(runs + runs.flatMap { store.descendants(of: $0) })
+          return .loaded(
+            runs.map {
+              WorkflowsMapping.run(
+                $0, owned: !workflow.sharedWithMe, store: store, stopping: stopping)
+            })
+        })
+    }
+    (state.hasMoreRuns, state.isLoadingMoreRuns, state.hasPlanningSession, state.actionError) = (
+      store.runCursors[workflow.id] != nil, store.loadingMoreRuns.contains(workflow.id),
+      planningSessionID != nil, store.actionError?.message
+    )
     return state
-  }
-  private func runs(_ workflow: SavedWorkflow) -> WorkflowSectionLoad<WorkflowRunRowState> {
-    CreationLoad.project(
-      store.runs[workflow.id], loading: .loading, failed: { .failed($0.message) },
-      loaded: { runs in
-        let shown = runs + runs.flatMap { store.descendants(of: $0) }
-        let context = WorkflowsMapping.RunContext(
-          workflowID: workflow.id, stopping: connection.stoppingRuns(shown),
-          acting: store.runActions, descendants: { store.descendants(of: $0) },
-          hasMoreDescendants: { store.hasMoreDescendants(of: $0) },
-          loadingDescendants: store.loadingDescendants)
-        return .loaded(
-          runs.map { WorkflowsMapping.run($0, owned: !workflow.sharedWithMe, context: context) })
-      })
   }
   private func shareButton(_ workflow: SavedWorkflow) -> WorkflowShareButton? {
     guard offered?.workflowSharing == true, !workflow.sharedWithMe else { return nil }
@@ -451,19 +424,33 @@ struct WorkflowDetailAdapter: PageAdapter {
     actions.clone = asyncAction { await store.clone(workflow.id) }
     if !workflow.sharedWithMe {
       actions.delete = asyncAction { if await store.delete(workflow.id) { back() } }
-      (actions.editPlan, actions.closePlanner) = ({ local.planner = .open }, closePlanner)
+      actions.editPlan = { local.plannerOpen = true }
+      actions.closePlanner = closePlanner
       actions.share = { local.sharing = true }
       actions.saveDescription = { await saveDescription($0, detail, proposal) }
     } else {
-      (actions.editPlan, actions.delete) = ({}, {})
+      actions.editPlan = {}
+      actions.delete = {}
     }
     if let proposal {
-      actions.savePlan = { savePlan(detail, proposal) }
+      actions.savePlan = {
+        let description = planSaveDescription(
+          workflow: detail, proposal: proposal,
+          useProposed: local.acceptedProposalID == proposal.entryId)
+        Task {
+          if await store.savePlan(
+            detail.workflow.id, steps: proposal.steps, description: description)
+          {
+            local.banner.value = TransientBanner(message: "Plan saved")
+          }
+        }
+      }
       actions.chooseProposedDescription = { local.acceptedProposalID = $0 ? proposal.entryId : nil }
     }
     actions.retryProposal = asyncAction { await planningJournal?.retry() }
-    (actions.openSession, actions.openTask) = (routes.openSession, routes.openTask)
-    (actions.openAutomation, actions.openWorkflow) = (routes.openAutomation, open)
+    (actions.openSession, actions.openTask, actions.openAutomation, actions.openWorkflow) = (
+      routes.openSession, routes.openTask, routes.openAutomation, open
+    )
     actions.runControl = asyncAction { runID, control in
       if let run = run(runID) {
         await connection.applyWorkflowControl(
@@ -486,25 +473,15 @@ struct WorkflowDetailAdapter: PageAdapter {
     store.dismissGrantError()
     local.sharing = false
   }
-  private func closePlanner() { (local.planner, local.expanded.value) = (.closed, false) }
+  private func closePlanner() { (local.plannerOpen, local.expanded.value) = (false, false) }
   private func run(_ id: String) -> WorkflowRun? {
     let listed = store.runs[workflowID]?.value ?? []
     return listed.first { $0.id == id }
       ?? listed.lazy.flatMap { store.descendants(of: $0) }.first { $0.id == id }
   }
-  private func savePlan(_ detail: WorkflowDetail, _ proposal: PlanProposal) {
-    let description = planSaveDescription(
-      workflow: detail, proposal: proposal,
-      useProposed: local.acceptedProposalID == proposal.entryId)
-    Task {
-      if await store.savePlan(detail.workflow.id, steps: proposal.steps, description: description) {
-        local.banner.value = TransientBanner(message: "Plan saved")
-      }
-    }
-  }
-  private func saveDescription(
-    _ text: String, _ detail: WorkflowDetail, _ proposal: PlanProposal?
-  ) async -> String? {
+  private func saveDescription(_ text: String, _ detail: WorkflowDetail, _ proposal: PlanProposal?)
+    async -> String?
+  {
     switch workflowDescriptionEdit(
       draft: text, current: detail.workflow.description, proposed: proposal?.newDescription)
     {
@@ -519,16 +496,15 @@ struct WorkflowDetailAdapter: PageAdapter {
       return await store.saveDescription(detail.workflow.id, description)?.message
     }
   }
-  private var shareSheet: AutomationShareSheet {
-    .make(
-      grants: store.grants[workflowID], subject: .workflow, isSaving: store.isSavingGrant,
-      error: store.grantError, add: { _ = await store.grant(workflowID, to: $0) },
-      remove: { _ = await store.revoke(workflowID, from: $0) }, done: dismissShare)
-  }
   private func planner(_ detail: WorkflowDetail, in context: NativeViewContext) -> NativeView {
+    let chatView: NativeView? = planningSessionID.flatMap { id in
+      if local.chatID == id, let view = local.chat { return view }
+      let view = routes.chat(id)
+      (local.chatID, local.chat) = (id, view)
+      return view
+    }
     let chat =
-      planningSessionID.flatMap(sessionChat)
-      ?? WorkflowPlannerStart(start: { routes.plan(detail) }).makeView(in: context)
+      chatView ?? WorkflowPlannerStart(start: { routes.plan(detail) }).makeView(in: context)
     let openSession: (@MainActor () -> Void)? =
       if let id = planningSessionID { { routes.openSession(id) } } else { nil }
     let model = WorkflowPlannerPanel(
@@ -542,10 +518,406 @@ struct WorkflowDetailAdapter: PageAdapter {
     local.panel = panel
     return panel
   }
-  private func sessionChat(_ id: String) -> NativeView? {
-    if local.chatID == id, let view = local.chat { return view }
-    let view = routes.chat(id)
-    (local.chatID, local.chat) = (id, view)
-    return view
+}
+enum HarnessCatalogAdapter {
+  static func offersCatalog(_ detail: HarnessDetail) -> Bool {
+    harnessInventoryFamily(harness: detail.harness) != nil && (detail.ready || detail.canFix)
+  }
+  static func catalog(_ load: CreationLoad<HarnessInventoryRecord>?, detail: HarnessDetail)
+    -> HarnessCatalogState?
+  {
+    guard offersCatalog(detail) else { return nil }
+    let (harness, host) = (detail.harness, detail.hostName)
+    var state = HarnessCatalogState()
+    state.firstTab = detail.ready ? .mcpServers : .settings
+    guard let read = load?.value else {
+      let failed = if case .failed = load { true } else { false }
+      state.isLoading = !failed
+      let note = { (noun: String) in
+        failed ? "Couldn\u{2019}t load \(noun) from \(host)." : "Loading \(noun)\u{2026}"
+      }
+      (state.serversNotice, state.skillsNotice, state.pluginsNotice) = (
+        note("MCP servers"), note("skills"), note("plugins")
+      )
+      return state
+    }
+    func notice(_ read: InventoryReadState, _ noun: String, empty: Bool) -> String? {
+      switch read {
+      case .unsupported where noun == "MCP servers":
+        "Please update host \(host) to list MCP servers."
+      case .failed, .unsupported: "Couldn\u{2019}t load \(noun) from \(host)."
+      case .loaded: empty ? "No \(noun) found on \(host)." : nil
+      }
+    }
+    state.skillsOpen = harnessInventoryFamily(harness: harness).map(harnessSkillPagesOpen) ?? false
+    (state.servers, state.skills) = (read.mcpServers, read.skills)
+    state.plugins = read.plugins.map { row in
+      var plugin = row
+      (plugin.skillsNotice, plugin.mcpNotice) = (
+        row.skillsNotice?.replacingOccurrences(of: "{host}", with: host),
+        row.mcpNotice?.replacingOccurrences(of: "{host}", with: host)
+      )
+      return plugin
+    }
+    (state.serversNotice, state.skillsNotice, state.pluginsNotice) = (
+      notice(read.mcpRead, "MCP servers", empty: state.servers.isEmpty),
+      notice(read.skillsRead, "skills", empty: state.skills.isEmpty),
+      notice(read.pluginsRead, "plugins", empty: state.plugins.isEmpty)
+    )
+    return state
+  }
+  static func switching(_ catalog: HarnessCatalogState, _ switching: [String: Bool], prefix: String)
+    -> HarnessCatalogState
+  {
+    var shown = catalog
+    shown.servers = catalog.servers.map { server in
+      guard server.switchHarness != nil, let asked = switching[prefix + server.id] else {
+        return server
+      }
+      var updated = server
+      updated.isOff = !asked
+      shown.serverSwitches[server.id] = HarnessMcpSwitch(
+        isOn: asked, isLocked: server.switchLocked, isSaving: true)
+      return updated
+    }
+    return shown
+  }
+  static func skillPage(
+    _ skill: InventorySkill, load: CreationLoad<SkillContentRecord>?, host: String
+  ) -> HarnessSkillPageState {
+    let plugin = skill.name.split(separator: ":", maxSplits: 1).first.map(String.init)
+    var page = HarnessSkillPageState(
+      name: skill.name, backTitle: skill.name.contains(":") ? plugin ?? "Skills" : "Skills")
+    switch load {
+    case .loaded(let content):
+      (page.description, page.content, page.truncated) = (
+        content.description, content.content, content.truncated
+      )
+    case .failed(let error):
+      page.notice =
+        error.message.contains("HTTP 501")
+        ? "Update \(host) to see skill contents." : "Couldn\u{2019}t load skill contents."
+    case .idle, .loading, nil: page.notice = "Loading skill contents\u{2026}"
+    }
+    return page
+  }
+  static func probing(
+    _ catalog: HarnessCatalogState, tools: [String: CreationLoad<McpToolsRead>], prefix: String,
+    harness: String, host: String
+  ) -> HarnessCatalogState {
+    guard let family = harnessInventoryFamily(harness: harness),
+      harnessSkillPagesOpen(family: family)
+    else { return catalog }
+    let probes = catalog.servers.map { tools[prefix + $0.id] }
+    if probes.contains(where: { $0 == .loaded(.routeMissing) }) { return catalog }
+    var probed = catalog
+    probed.probesServers = true
+    for (server, load) in zip(catalog.servers, probes) {
+      let (result, status) = probeOutcome(load, serverTitle: server.title, host: host)
+      (probed.serverProbes[server.id], probed.serverStatuses[server.id]) = (result, status)
+    }
+    return probed
+  }
+  private static func probeOutcome(
+    _ load: CreationLoad<McpToolsRead>?, serverTitle: String, host: String
+  ) -> (HarnessMcpProbe?, HarnessMcpStatus?) {
+    switch load {
+    case nil, .idle, .loaded(.routeMissing): (nil, nil)
+    case .loading: (.loading, nil)
+    case .failed: (.notice("Couldn\u{2019}t reach \(serverTitle)."), nil)
+    case .loaded(.hostOutdated): (.notice("Update \(host) to list tools."), nil)
+    case .loaded(.busy):
+      (.notice("Host is busy probing other MCP servers. Collapse and reopen to retry."), nil)
+    case .loaded(.probed(let tools, let connection, let truncated)):
+      probedOutcome(tools: tools, connection: connection, truncated: truncated)
+    }
+  }
+  private static func probedOutcome(
+    tools: [McpTool], connection: McpConnection, truncated: Bool
+  ) -> (HarnessMcpProbe?, HarnessMcpStatus?) {
+    let failed = HarnessMcpStatus(label: "Failed to connect", tone: .failed)
+    return switch connection {
+    case .connected:
+      (
+        .tools(
+          tools.map { HarnessMcpTool(name: $0.name, description: $0.description) },
+          truncated: truncated),
+        HarnessMcpStatus(
+          label: "Connected", tone: .connected,
+          toolCount: "\(tools.count)\(truncated ? "+" : "") \(tools.count == 1 ? "tool" : "tools")")
+      )
+    case .needsAuth:
+      (
+        .notice(
+          "Authentication required. Harness sign-in credentials cannot be reused for this probe."),
+        HarnessMcpStatus(label: "Needs auth", tone: .attention)
+      )
+    case .unreachable: (.notice("Couldn\u{2019}t reach this MCP server."), failed)
+    case .timeout: (.notice("MCP probe timed out."), failed)
+    case .unsupported: (.notice("This MCP configuration cannot be probed from the host."), failed)
+    }
+  }
+}
+enum HarnessFixAdapter {
+  static func detail(
+    _ detail: HarnessDetail, startup: CreationLoad<HarnessStartupRead>?, notice: String?
+  ) -> HarnessDetailState {
+    let host = detail.hostName
+    let startupSection: HarnessDetailState.Startup =
+      switch startup {
+      case nil, .idle, .loading: .loading
+      case .failed: .unavailable("Couldn\u{2019}t load launch settings from \(host).")
+      case .loaded(.notReported): .hidden
+      case .loaded(.hostOutdated): .unavailable("Update \(host) to see launch settings.")
+      case .loaded(.loaded(let loaded)): .loaded(startupState(loaded, hostName: host))
+      }
+    let credAction: String? = detail.credentialAction.map {
+      switch $0 {
+      case .switchAccount: "Switch Account"
+      case .signInAgain: "Sign In Again"
+      case .reconfigure: "Reconfigure"
+      }
+    }
+    return HarnessDetailState(
+      harness: detail.harness, name: detail.name, hostName: host, status: detail.status,
+      isReady: detail.ready,
+      warning: detail.warning.map {
+        HarnessDetailState.Warning(
+          message: $0.message, action: detail.canFix ? $0.actionLabel : nil)
+      }, credentialLabel: detail.credentialLabel,
+      credentialDescription: detail.credentialDescription,
+      credentialWarning: detail.credentialWarning, credentialAction: credAction, notice: notice,
+      startup: startupSection)
+  }
+  static func mode(for action: HarnessCredentialAction, detail: HarnessDetail) -> HarnessFixMode {
+    action == .switchAccount ? .switch : detail.mode
+  }
+  private static func startupState(_ startup: HarnessStartup, hostName: String)
+    -> HarnessStartupState
+  {
+    var envNote: String
+    if startup.environment == nil {
+      envNote =
+        startup.hostOutdated
+        ? "Update \(hostName) to see environment settings."
+        : "Cannot separate environment values for this env wrapper. Command and arguments are shown unchanged."
+    } else {
+      envNote =
+        startup.inheritsEnvironment
+        ? "Inherited values are not listed." : "Inherited environment cleared."
+      if !startup.unset.isEmpty {
+        envNote += " Removed before applying overrides: \(startup.unset.joined(separator: ", "))."
+      }
+    }
+    let count = startup.argCount
+    let argsNote =
+      startup.args == nil && count > 0
+      ? "\(count) configured argument\(count == 1 ? "" : "s"). Update \(hostName) to view values."
+      : "None configured"
+    return HarnessStartupState(
+      command: startup.command, found: startup.found, source: startup.source,
+      listsEnvironment: startup.environment != nil,
+      environment: (startup.environment ?? []).map {
+        HarnessStartupState.Variable(name: $0.name, value: $0.value)
+      }, environmentNote: envNote, arguments: startup.args ?? [], argumentsNote: argsNote)
+  }
+  static func sheet(
+    _ phase: HarnessFixPhase, mode: HarnessFixMode, detail: HarnessDetail, isChecking: Bool
+  ) -> HarnessFixSheetState? {
+    let (name, host, isClaude) = (detail.name, detail.hostName, detail.harness.contains("claude"))
+    guard let sheetPhase = sheetPhase(phase, name: name, isClaude: isClaude) else { return nil }
+    return HarnessFixSheetState(
+      title: sheetTitle(phase, mode: mode, name: name, host: host), hostName: host,
+      phase: sheetPhase, isChecking: isChecking)
+  }
+  private static func sheetPhase(_ phase: HarnessFixPhase, name: String, isClaude: Bool)
+    -> HarnessFixSheetState.Phase?
+  {
+    switch phase {
+    case .idle: nil
+    case .confirmSwitch(let account): .confirmSwitch(account: account, asksForEmail: isClaude)
+    case .working(let message): .working(message)
+    case .deviceCode(let login):
+      .deviceCode(
+        link: URL(string: login.verificationUrl).flatMap {
+          $0.scheme == "https" && $0.host() != nil ? $0 : nil
+        }, code: login.userCode, expiresAt: login.expiresAt.unixDate)
+    case .waitingForOtherSignIn: .waitingForOtherSignIn
+    case .runCommand(let command, let stillNotReady):
+      .runCommand(
+        command: command,
+        hint: isClaude
+          ? "Open the link it prints, then paste the code from your browser back into the terminal."
+          : "Open the link it prints and enter the one-time code.", stillNotReady: stillNotReady)
+    default: terminalSheetPhase(phase, name: name)
+    }
+  }
+  private static func terminalSheetPhase(_ phase: HarnessFixPhase, name: String)
+    -> HarnessFixSheetState.Phase?
+  {
+    switch phase {
+    case .managedGateway(let stillNotReady):
+      .runCommand(
+        command: "omni setup",
+        hint: "Choose \(name), then select the Databricks Unity Gateway credential.",
+        stillNotReady: stillNotReady)
+    case .needsSetup(let message): .needsSetup(message)
+    case .failed(let message): .failed(message)
+    case .done(let message): .done(message)
+    default: nil
+    }
+  }
+  private static func sheetTitle(
+    _ phase: HarnessFixPhase, mode: HarnessFixMode, name: String, host: String
+  ) -> String {
+    switch phase {
+    case .confirmSwitch: "Switch \(name) Account?"
+    case .deviceCode, .waitingForOtherSignIn, .runCommand: "Sign In to \(name) on \(host)"
+    case .managedGateway: "Set Up Managed Gateway on \(host)"
+    case .failed:
+      switch mode {
+      case .update: "Couldn\u{2019}t Update \(name)"
+      case .install: "Couldn\u{2019}t Install \(name)"
+      case .reconfigure, .switch: "Couldn\u{2019}t Reconfigure \(name)"
+      }
+    case .working: workingTitle(mode: mode, name: name)
+    case .idle, .needsSetup, .done: "Set Up \(name) on \(host)"
+    }
+  }
+  private static func workingTitle(mode: HarnessFixMode, name: String) -> String {
+    switch mode {
+    case .switch: "Switching \(name) Account\u{2026}"
+    case .update: "Updating \(name)\u{2026}"
+    case .install: "Installing \(name)\u{2026}"
+    case .reconfigure: "Reconfiguring \(name)\u{2026}"
+    }
+  }
+}
+enum HarnessSetupAdapter {
+  struct Progress {
+    var catalog: CreationLoad<HarnessSetupCatalog>
+    var detected: [DetectedCredential] = []
+    var isInstalling = false
+    var isSaving = false
+    var notice: String?
+    var error: String?
+  }
+  static func sheet(_ plan: HarnessSetupPlan?, progress: Progress) -> HarnessSetupSheetState {
+    guard let plan else {
+      let loadError = progress.catalog.errorMessage
+      return HarnessSetupSheetState(
+        name: "Harness", hostName: "Host", isLoading: loadError == nil,
+        errorMessage: loadError ?? progress.error)
+    }
+    let steps = plan.steps.map { step -> HarnessSetupStepState in
+      let status: HarnessSetupStepState.Status =
+        switch step.status {
+        case .done: .done
+        case .todo: .todo
+        case .unknown: .unknown
+        }
+      let control: HarnessSetupStepState.Control =
+        switch step.control {
+        case .none: .none
+        case .install: .install
+        case .credential(let enabled): .credential(enabled: enabled)
+        case .command(let command): .command(command)
+        }
+      return HarnessSetupStepState(
+        id: step.kind, title: step.title, detail: step.detail, status: status, control: control,
+        loginCommand: step.command)
+    }
+    return HarnessSetupSheetState(
+      name: plan.label, hostName: plan.hostName ?? "the host", steps: steps, allDone: plan.allDone,
+      needsOmniSetup: plan.needsOmniSetup, isInstalling: progress.isInstalling,
+      isSavingCredential: progress.isSaving,
+      adoptableSource: adoptableHarnessCredential(
+        harness: plan.harness, detected: progress.detected)?.source, notice: progress.notice,
+      errorMessage: progress.error)
+  }
+  static func credential(
+    _ choice: HarnessCredentialChoice, harness: String, detected: [DetectedCredential]
+  ) -> HarnessCredentialInput? {
+    switch choice {
+    case .apiKey(let key): .key(secret: key)
+    case .gateway(let url, let key): .gateway(baseUrl: url, secret: key)
+    case .adopt:
+      adoptableHarnessCredential(harness: harness, detected: detected)?.envVar.map {
+        .adopt(envVar: $0)
+      }
+    }
+  }
+  static func rows(_ inventory: [HarnessInventoryRow]) -> [HarnessesSettingsRow] {
+    inventory.map {
+      HarnessesSettingsRow(
+        id: $0.harness, name: $0.name, description: $0.description, status: $0.status,
+        isReady: $0.ready, needsSetup: $0.needsSetup)
+    }
+  }
+}
+enum CustomAgentsAdapter {
+  static var harnesses: [AgentHarnessOption] {
+    agentHarnessChoices().map { AgentHarnessOption(id: $0.id, label: $0.label) }
+  }
+  static func draft(_ form: AgentForm) -> AgentDraft {
+    AgentDraft(
+      name: form.name, description: form.description, instructions: form.instructions,
+      harness: form.harness, model: form.model,
+      mcpServers: form.mcpServers.map {
+        McpServerForm(
+          name: $0.name, transport: $0.transport == .http ? .http : .stdio, command: $0.command,
+          arguments: $0.arguments, environment: $0.environment, url: $0.url, headers: $0.headers)
+      })
+  }
+  static func problem(_ form: AgentForm) -> String? { agentDraftProblem(draft: draft(form)) }
+  static func rows(_ agents: [ManagedAgent]) -> [CustomAgentRow] {
+    agents.map {
+      CustomAgentRow(
+        id: $0.id, name: $0.name, description: $0.description, harness: $0.harnessLabel,
+        created: $0.createdAt?.unixDate, edited: $0.updatedAt?.unixDate)
+    }
+  }
+  static func form(_ config: AgentConfig) -> CustomAgentConfigForm {
+    CustomAgentConfigForm(
+      id: config.id, name: config.name, description: config.description ?? "",
+      instructions: config.instructions ?? "", model: config.model ?? "",
+      harness: config.harness ?? "",
+      mcpServers: config.mcpServers.map { server in
+        let target = server.url ?? ([server.command ?? ""] + server.args).joined(separator: " ")
+        let edit =
+          server.editable
+          ? MCPServerEdit(
+            name: server.name, originalName: server.name, isNew: false, transport: server.transport,
+            description: server.description, url: server.url ?? "", command: server.command ?? "",
+            arguments: server.args.joined(separator: " "),
+            credentials: server.credentialNames.map { MCPCredentialEdit(name: $0, existing: true) })
+          : nil
+        return CustomAgentMCPServer(
+          id: server.name, summary: "\(server.transport) \u{00B7} \(target)",
+          isEditable: server.editable, edit: edit)
+      })
+  }
+  static func edit(_ form: CustomAgentConfigForm) -> AgentConfigEdit {
+    AgentConfigEdit(
+      description: form.description, instructions: form.instructions, model: form.model,
+      harness: form.harness, removedMcpServers: form.removedMCPServers.sorted(),
+      mcpServers: form.mcpEdits.values.filter { !form.removedMCPServers.contains($0.name) }.sorted {
+        $0.name < $1.name
+      }.map { edit in
+        McpServerEdit(
+          name: edit.name, transport: edit.transport, description: edit.description, url: edit.url,
+          command: edit.command,
+          args: edit.arguments.split(whereSeparator: \.isWhitespace).map(String.init),
+          credentials: edit.credentials.map {
+            let action: CredentialAction =
+              switch $0.action {
+              case .keep: .keep
+              case .replace: .replace
+              case .remove: .remove
+              }
+            return CredentialEdit(
+              name: $0.name, value: $0.value, action: action, existing: $0.existing)
+          })
+      })
   }
 }

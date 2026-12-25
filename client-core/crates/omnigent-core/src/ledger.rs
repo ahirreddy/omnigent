@@ -1,6 +1,6 @@
 //! Submission ledger for sends whose outcome is uncertain.
 
-use crate::macros::pub_enums;
+use crate::macros::{pub_enums, pub_structs};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Identifies one [`SubmissionOperation`]. Ids are unique within one ledger.
@@ -51,28 +51,22 @@ impl SubmissionOperation {
 }
 
 pub_enums! {
-    /// How a send ended.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub enum SubmissionOutcome {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum SubmissionOutcome => "How a send ended." {
         Accepted => "The server acknowledged the send.",
         Rejected => "The server definitely did not take the send (for example a denied acknowledgement or a 4xx).",
         Uncertain => "The outcome is unknown (connection lost, cancelled, malformed acknowledgement).",
     }
 }
 
-/// What the composer should show after [`SubmissionLedger::complete`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubmissionResolution {
-    /// The draft to keep in the composer: cleared after an accepted send of an unedited draft, otherwise the current draft unchanged.
-    pub draft: String,
-    /// The session is blocked by an uncertain send until the user acknowledges it.
-    pub is_uncertain: bool,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SubmissionResolution => "What the composer should show after [`SubmissionLedger::complete`]." {
+        pub draft: String => "The draft to keep in the composer: cleared after an accepted send of an unedited draft, otherwise the current draft unchanged.",
+        pub is_uncertain: bool => "The session is blocked by an uncertain send until the user acknowledges it.",
+    }
 }
 
 pub_enums! {
-    /// Why the ledger refused a request.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum LedgerError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum LedgerError => "Why the ledger refused a request." {
         #[error("a message to session {session_id} is already being sent")] SendInFlight { session_id: String => "The blocked session." } => "A send for this scope and session is already in flight.",
         #[error("the last message to session {session_id} may already have been delivered; review it before sending again")] DeliveryUncertain { session_id: String => "The blocked session." } => "A previous send's outcome is uncertain and has not been reviewed.",
         #[error("operation {} is not the send in flight", operation.get())] StaleOperation { operation: OperationId => "The operation that was completed." } => "The completion is for an operation that is no longer the one in flight (a duplicate or late completion).",
@@ -211,7 +205,6 @@ impl SubmissionLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     const SCOPE: &str = "http://127.0.0.1:6767|local";
     const OTHER: &str = "http://127.0.0.1:7777|other";
 
@@ -227,11 +220,9 @@ mod tests {
             l.begin(SCOPE, "s", "Dup"),
             Err(E::SendInFlight { .. })
         ));
-
         let ok = l.complete(&first, O::Accepted, "Hello").unwrap();
         assert_eq!(ok.draft, "");
         assert!(!ok.is_uncertain);
-
         let edited = l.begin(SCOPE, "s", "Hello").unwrap();
         assert!(matches!(
             l.complete(&first, O::Uncertain, "X"),
@@ -241,11 +232,9 @@ mod tests {
             l.complete(&edited, O::Accepted, "New").unwrap().draft,
             "New"
         );
-
         let rej = l.begin(SCOPE, "s", "R").unwrap();
         assert_eq!(l.complete(&rej, O::Rejected, "R").unwrap().draft, "R");
         assert!(!l.is_blocked(SCOPE, "s"));
-
         let (op, other) = (
             l.begin(SCOPE, "s", "U").unwrap(),
             l.begin(OTHER, "s", "O").unwrap(),

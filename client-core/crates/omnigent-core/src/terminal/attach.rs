@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 use super::codec::{ClientFrame, FrameError, GridSize, ServerFrame};
 use super::rest::AttachOptions;
 use crate::http::TransportError;
-use crate::macros::pub_enums;
+use crate::macros::{pub_enums, pub_structs};
 use crate::realtime::backoff::{BackoffConfig, JitterSource, Retry, RetryConfig, RetryDecision};
 use crate::realtime::link::{AttemptId, Ids, LinkError, TimerKind, TimerToken};
 use crate::realtime::{ConnectionFailure, SocketEnd, SocketMessage};
@@ -29,13 +29,11 @@ pub const fn is_transport_close(code: u16) -> bool {
     matches!(code, 1001 | 1005 | 1006 | 1011 | 1012 | 1013 | 1014)
 }
 
-/// Tunables for [`TerminalAttach`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AttachConfig {
-    /// Reconnect policy.
-    pub retry: RetryConfig,
-    /// Consecutive failed reconnects before the attach gives up.
-    pub max_reconnects: u32,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct AttachConfig => "Tunables for [`TerminalAttach`]." {
+        pub retry: RetryConfig => "Reconnect policy.",
+        pub max_reconnects: u32 => "Consecutive failed reconnects before the attach gives up.",
+    }
 }
 
 pub(crate) const DEFAULT_RETRY: RetryConfig = RetryConfig {
@@ -58,31 +56,17 @@ impl Default for AttachConfig {
 }
 
 pub_enums! {
-    /// Why the terminal attach closed without an error.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "TerminalClosedReason"))]
-    pub enum ClosedReason {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "TerminalClosedReason"))] pub enum ClosedReason => "Why the terminal attach closed without an error." {
         TerminalEnded { reason: String => "The server's close reason." } => "4404: the terminal is gone or not running (its process exited, or it was deleted).",
         Detached { reason: String => "The server's close reason." } => "4405: this attach was detached; the terminal still runs and can be reattached.",
-        ServerClosed {
-            code: u16 => "The close code.",
-            reason: String => "The close reason.",
-        } => "The server closed the attach on purpose with another code.",
+        ServerClosed { code: u16 => "The close code.", reason: String => "The close reason.", } => "The server closed the attach on purpose with another code.",
     }
-    /// A failure that stops the attach until the caller starts it again.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum AttachFailure {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum AttachFailure => "A failure that stops the attach until the caller starts it again." {
         #[error("sign in again to attach to this terminal: {detail}")] AuthenticationRequired { detail: String => "What the server or platform said." } => "The credentials were missing or rejected (401, an auth challenge, or 1008 \"authentication required\").",
-        #[error("not allowed to attach to this terminal: {detail}")] AccessDenied {
-            detail: String => "What the server said.",
-            read_only: bool => "Whether the denied attach was already read-only.",
-        } => "The caller may not attach this way (403, or 1008 \"not authorized\").",
+        #[error("not allowed to attach to this terminal: {detail}")] AccessDenied { detail: String => "What the server said.", read_only: bool => "Whether the denied attach was already read-only.", } => "The caller may not attach this way (403, or 1008 \"not authorized\").",
         #[error("the server could not attach the terminal: {reason}")] ServerError { reason: String => "The close reason." } => "4500: the server's bridge failed.",
         #[error("no server replica could reach this terminal's host")] WrongReplica => "4400 again after redialling without the slice key.",
-        #[error("lost the terminal connection after {attempts} reconnect attempts: {last}")] ReconnectBudgetExhausted {
-            last: LinkError => "Why the last attempt ended.",
-            attempts: u32 => "Attempts made.",
-        } => "The reconnect budget ran out.",
+        #[error("lost the terminal connection after {attempts} reconnect attempts: {last}")] ReconnectBudgetExhausted { last: LinkError => "Why the last attempt ended.", attempts: u32 => "Attempts made.", } => "The reconnect budget ran out.",
         #[error("{0}")] Unrecoverable(LinkError) => "A failure retrying cannot fix: a redirect, TLS, platform cancellation, a run of 404s, or a host contract violation.",
     }
 }
@@ -96,100 +80,46 @@ impl AttachFailure {
 }
 
 pub_enums! {
-    /// The user-visible attach state.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum AttachState {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum AttachState => "The user-visible attach state." {
         Idle => "Never started.",
         Connecting => "The first attempt since [`AttachInput::Start`] is in flight.",
         Attached { read_only: bool => "Whether input is disabled." } => "The socket is open and the terminal is streaming.",
-        Reconnecting {
-            reason: LinkError => "Why the last attempt ended.",
-            failures: u32 => "Consecutive failed attempts, 0 after a healthy attach (which redials at once).",
-            delay_ms: u64 => "The wait before the next attempt, in ms.",
-        } => "The connection was lost; another attempt is pending or in flight.",
+        Reconnecting { reason: LinkError => "Why the last attempt ended.", failures: u32 => "Consecutive failed attempts, 0 after a healthy attach (which redials at once).", delay_ms: u64 => "The wait before the next attempt, in ms.", } => "The connection was lost; another attempt is pending or in flight.",
         Closed { reason: ClosedReason => "Why." } => "The server ended the attach deliberately.",
         Stopped => "The caller detached.",
         Failed { error: AttachFailure => "The failure." } => "A failure.",
     }
-}
-
-/// Why input was not sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    feature = "uniffi",
-    derive(uniffi::Enum),
-    uniffi(name = "TerminalInputDropReason")
-)]
-pub enum DropReason {
-    /// The socket is not open.
-    NotAttached,
-    /// The attach is read-only.
-    ReadOnly,
-}
-
-pub_enums! {
-    /// Inputs to [`TerminalAttach::handle`].
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum AttachInput {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "TerminalInputDropReason"))] pub enum DropReason => "Why input was not sent." {
+        NotAttached => "The socket is not open.",
+        ReadOnly => "The attach is read-only.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum AttachInput => "Inputs to [`TerminalAttach::handle`]." {
         Start => "Attach, or reattach after `Closed`, `Stopped` or `Failed`, with a fresh reconnect budget.",
         Stop => "Detach and close the socket.",
         Foreground => "The app (or window) became visible.",
         Input { bytes: Vec<u8> => "The bytes." } => "Bytes the user typed, pasted or produced with the mouse, already encoded by the renderer.",
         Resize { size: GridSize => "The new size." } => "The renderer's grid size changed.",
-        ConnectFailed {
-            attempt: AttemptId => "The attempt.",
-            error: TransportError => "The host's error.",
-        } => "[`crate::realtime::WebSocketTransport::connect`] resolved `Err`.",
+        ConnectFailed { attempt: AttemptId => "The attempt.", error: TransportError => "The host's error.", } => "[`crate::realtime::WebSocketTransport::connect`] resolved `Err`.",
         Opened { attempt: AttemptId => "The attempt." } => "[`crate::realtime::MessageSink::opened`].",
-        Message {
-            attempt: AttemptId => "The attempt.",
-            message: SocketMessage => "The frame.",
-        } => "[`crate::realtime::MessageSink::message`].",
-        Ended {
-            attempt: AttemptId => "The attempt.",
-            end: SocketEnd => "How it ended.",
-        } => "[`crate::realtime::MessageSink::ended`].",
-        SendFailed {
-            attempt: AttemptId => "The attempt it was sent on.",
-            error: TransportError => "The host's error.",
-        } => "Sending an [`AttachOutput::Send`] failed.",
+        Message { attempt: AttemptId => "The attempt.", message: SocketMessage => "The frame.", } => "[`crate::realtime::MessageSink::message`].",
+        Ended { attempt: AttemptId => "The attempt.", end: SocketEnd => "How it ended.", } => "[`crate::realtime::MessageSink::ended`].",
+        SendFailed { attempt: AttemptId => "The attempt it was sent on.", error: TransportError => "The host's error.", } => "Sending an [`AttachOutput::Send`] failed.",
         TimerFired { token: TimerToken => "Its token." } => "A timer scheduled with [`AttachOutput::ScheduleTimer`] fired.",
     }
-    /// Work for the driver, in execution order.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum AttachOutput {
-        Connect {
-            attempt: AttemptId => "The new attempt.",
-            options: AttachOptions => "The options for this attempt; the slice key is dropped after a 4400 close.",
-        } => "Build the upgrade request with [`super::TerminalEndpoint::attach_request`] and these options (fresh credentials), and connect it with a sink for `attempt`.",
-        Send {
-            attempt: AttemptId => "The attempt.",
-            message: SocketMessage => "The frame.",
-        } => "Send `message` (binary input or a text control frame) on `attempt`'s socket.",
-        Close {
-            attempt: AttemptId => "The attempt.",
-            code: u16 => "The close code.",
-            reason: String => "The close reason.",
-        } => "Close `attempt`'s socket, or cancel its handshake.",
-        ScheduleTimer {
-            token: TimerToken => "The token.",
-            delay_ms: u64 => "The delay from the current `now_ms`.",
-        } => "Deliver [`AttachInput::TimerFired`] with `token` after `delay_ms`.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum AttachOutput => "Work for the driver, in execution order." {
+        Connect { attempt: AttemptId => "The new attempt.", options: AttachOptions => "The options for this attempt; the slice key is dropped after a 4400 close.", } => "Build the upgrade request with [`super::TerminalEndpoint::attach_request`] and these options (fresh credentials), and connect it with a sink for `attempt`.",
+        Send { attempt: AttemptId => "The attempt.", message: SocketMessage => "The frame.", } => "Send `message` (binary input or a text control frame) on `attempt`'s socket.",
+        Close { attempt: AttemptId => "The attempt.", code: u16 => "The close code.", reason: String => "The close reason.", } => "Close `attempt`'s socket, or cancel its handshake.",
+        ScheduleTimer { token: TimerToken => "The token.", delay_ms: u64 => "The delay from the current `now_ms`.", } => "Deliver [`AttachInput::TimerFired`] with `token` after `delay_ms`.",
         CancelTimer { token: TimerToken => "The token." } => "The timer `token` is no longer needed.",
         StateChanged { state: AttachState => "The new state." } => "The public state changed.",
         ResetScreen => "A reattach is starting: clear the renderer's screen before the next output (the server's seed of the current screen).",
         Output { bytes: Vec<u8> => "The bytes." } => "Pane output for the renderer.",
         TmuxReplies { queries: Vec<String> => "Query identifiers." } => "The queries tmux answers itself on this attach.",
         ClipboardWrite { data: Vec<u8> => "UTF-8 bytes." } => "tmux copied a selection: offer it to the local clipboard.",
-        UnknownFrame {
-            frame_type: String => "Its `type`.",
-            raw: Map<String, Value> => "The frame.",
-        } => "A control frame this client does not know. Log it.",
+        UnknownFrame { frame_type: String => "Its `type`.", raw: Map<String, Value> => "The frame.", } => "A control frame this client does not know. Log it.",
         FrameRejected { error: FrameError => "Why." } => "A control frame that could not be decoded. The attach continues; log it.",
-        InputDropped {
-            len: usize => "How many bytes.",
-            reason: DropReason => "Why.",
-        } => "Input that was not sent. Show it (for example \"Not connected\" or \"Read-only\").",
+        InputDropped { len: usize => "How many bytes.", reason: DropReason => "Why.", } => "Input that was not sent. Show it (for example \"Not connected\" or \"Read-only\").",
     }
 }
 

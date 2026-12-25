@@ -25,12 +25,8 @@ nonisolated public struct SidebarGrid: Hashable, Sendable, Identifiable {
   public var id: String
   /// Displayed title.
   public var title: String
-
   /// Creates a sidebar grid or session target.
-  public init(id: String, title: String) {
-    self.id = id
-    self.title = title
-  }
+  public init(id: String, title: String) { (self.id, self.title) = (id, title) }
 }
 
 extension SidebarGrid {
@@ -38,10 +34,10 @@ extension SidebarGrid {
     .init(title: title, symbol: "square.grid.2x2", identifier: "sidebar-grid-\(id)")
   }
   static var deleteTitle: String { String(localized: "Delete Grid") }
-
   @MainActor func deleteAction(in actions: SidebarActions) -> (@MainActor () -> Void)? {
     guard let delete = actions.deleteGrid else { return nil }
-    return { delete(id) }
+    let gridID = id
+    return { delete(gridID) }
   }
 }
 
@@ -81,15 +77,12 @@ public final class SessionGridDropView: NativeSlot {
   public init(content: NativeView) {
     super.init(frame: .zero)
     self.content = content
-    highlight.isHidden = true
-    highlight.borderWidth = 2
-    highlight.zPosition = 1
+    (highlight.isHidden, highlight.borderWidth, highlight.zPosition) = (true, 2, 1)
     installDropSurface()
   }
 
   /// Unavailable coder initializer.
-  @available(*, unavailable)
-  public required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) public required init?(coder: NSCoder) { nil }
 
   /// Configures accepted drops for this grid and account.
   public func configure(
@@ -97,9 +90,7 @@ public final class SessionGridDropView: NativeSlot {
     move: (@MainActor (String, TabPaneEdge?) -> Void)? = nil,
     split: @escaping @MainActor (String, TabPaneEdge) -> Void
   ) {
-    self.account = account
-    self.grid = grid
-    self.acceptsSessions = acceptsSessions
+    (self.account, self.grid, self.acceptsSessions) = (account, grid, acceptsSessions)
     self.move = move
     self.split = split
     updateDropRegistration()
@@ -109,16 +100,14 @@ public final class SessionGridDropView: NativeSlot {
     TabTileDrop.find(in: .pane("cell"), size: bounds.size, at: location)
   }
 
-  @discardableResult
-  func perform(_ cell: GridCellDrag, at location: CGPoint) -> Bool {
+  @discardableResult func perform(_ cell: GridCellDrag, at location: CGPoint) -> Bool {
     guard cell.account == account, cell.grid == grid, let move, let target = target(at: location)
     else { return false }
     move(cell.id, target.isCenter ? nil : target.edge)
     return true
   }
 
-  @discardableResult
-  func perform(_ row: GridSessionDrag, at location: CGPoint) -> Bool {
+  @discardableResult func perform(_ row: GridSessionDrag, at location: CGPoint) -> Bool {
     guard acceptsSessions, row.account == account, let split, let target = target(at: location)
     else { return false }
     split(row.id, target.edge)
@@ -131,20 +120,18 @@ public final class SessionGridDropView: NativeSlot {
       return false
     }
     let tint = NativeColor.systemAccent
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    highlight.backgroundColor = tint.withAlphaComponent(0.18).cgColor
-    highlight.borderColor = tint.cgColor
-    highlight.frame = cell ? target.highlight : target.preview
-    highlight.isHidden = false
-    CATransaction.commit()
+    withoutLayerAnimations {
+      (highlight.backgroundColor, highlight.borderColor, highlight.frame, highlight.isHidden) = (
+        tint.withAlphaComponent(0.18).cgColor, tint.cgColor, cell ? target.highlight : target.preview,
+        false
+      )
+    }
     return true
   }
 
   #if os(macOS)
     private static let cellType = NSPasteboard.PasteboardType(UTType.gridCell.identifier)
     private static let sessionType = NSPasteboard.PasteboardType(UTType.gridSession.identifier)
-
     private func installDropSurface() {
       wantsLayer = true
       layer?.addSublayer(highlight)
@@ -186,13 +173,10 @@ public final class SessionGridDropView: NativeSlot {
     /// Applies the dropped cell or session to the targeted edge.
     public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
       highlight.isHidden = true
-      let point = convert(sender.draggingLocation, from: nil)
-      let board = sender.draggingPasteboard
+      let (point, board) = (convert(sender.draggingLocation, from: nil), sender.draggingPasteboard)
       if let data = board.data(forType: Self.cellType),
         let cell = try? JSONDecoder().decode(GridCellDrag.self, from: data)
-      {
-        return perform(cell, at: point)
-      }
+      { return perform(cell, at: point) }
       guard let data = board.data(forType: Self.sessionType),
         let row = try? JSONDecoder().decode(GridSessionDrag.self, from: data)
       else { return false }
@@ -227,12 +211,9 @@ public struct SessionGridPaneBar {
     switchMode: @escaping (SessionViewMode) -> Void, expand: @escaping () -> Void,
     remove: @escaping () -> Void
   ) {
-    self.cell = cell
-    self.number = number
-    self.grid = grid
-    self.account = account
-    self.focused = focused
-    self.mode = mode
+    (self.cell, self.number, self.grid, self.account, self.focused, self.mode) = (
+      cell, number, grid, account, focused, mode
+    )
     self.select = select
     self.switchMode = switchMode
     self.expand = expand
@@ -257,20 +238,20 @@ public struct SessionGridPaneBar {
   }
 
   fileprivate func modeSpec(locale: Locale) -> ButtonSpec? {
-    guard let mode else { return nil }
-    let terminal = mode == .terminal
-    return ButtonSpec(
-      id: "grid-pane-mode-\(cell.id)", symbol: terminal ? "bubble.left" : "terminal",
-      label: terminal
-        ? String(localized: "Chat", locale: locale) : String(localized: "Terminal", locale: locale))
+    mode.map { current in
+      let terminal = current == .terminal
+      return ButtonSpec(
+        id: "grid-pane-mode-\(cell.id)", symbol: terminal ? "bubble.left" : "terminal",
+        label: terminal
+          ? String(localized: "Chat", locale: locale)
+          : String(localized: "Terminal", locale: locale))
+    }
   }
-
   fileprivate func expandSpec(locale: Locale) -> ButtonSpec {
     ButtonSpec(
       id: "grid-pane-expand-\(cell.id)", symbol: "arrow.up.left.and.arrow.down.right",
       label: String(localized: "Open Full Screen", locale: locale))
   }
-
   fileprivate func removeSpec(locale: Locale) -> ButtonSpec {
     ButtonSpec(
       id: "grid-pane-remove-\(cell.id)", symbol: "xmark",
@@ -280,30 +261,35 @@ public struct SessionGridPaneBar {
 }
 
 private final class SessionGridPaneBarView: NativeLayoutView {
-  fileprivate let mode = GridPaneActionButton(frame: .zero)
-  fileprivate let expand = GridPaneActionButton(frame: .zero)
-  fileprivate let remove = GridPaneActionButton(frame: .zero)
-  fileprivate var source: SessionGridPaneBar
-  fileprivate var rtl = false
-  fileprivate let platform = SessionGridPaneBarPlatform()
+  private let title = GridPaneTitleButton(frame: .zero)
+  private let mode = GridPaneActionButton(frame: .zero)
+  private let expand = GridPaneActionButton(frame: .zero)
+  private let remove = GridPaneActionButton(frame: .zero)
+  private var source: SessionGridPaneBar
+  private var rtl = false
 
   init(source: SessionGridPaneBar, context: NativeViewContext) {
     self.source = source
     super.init(frame: .zero)
     mode.onPress = { [weak self] in
-      guard let source = self?.source, let current = source.mode else { return }
-      source.switchMode(current == .terminal ? .chat : .terminal)
+      if let source = self?.source, let current = source.mode {
+        source.switchMode(current == .terminal ? .chat : .terminal)
+      }
     }
     expand.onPress = { [weak self] in self?.source.expand() }
     remove.onPress = { [weak self] in self?.source.remove() }
-    platform.install(in: self)
+    let children: [NativeView] = [title, mode, expand, remove]
+    for view in children { addSubview(view) }
+    configureAccessibility(isElement: false)
+    #if os(macOS)
+      setAccessibleElements(children)
+    #endif
     show(source, in: context)
   }
 
   func show(_ next: SessionGridPaneBar, in context: NativeViewContext) {
     source = next
-    let locale = context.locale
-    let accent = NativeColor.systemAccent.resolved(in: context)
+    let (locale, accent) = (context.locale, NativeColor.systemAccent.resolved(in: context))
     setSurface(background: next.focused ? accent.withAlphaComponent(0.16) : .clear)
     let direction = context.layoutDirection == .rightToLeft
     if rtl != direction {
@@ -318,13 +304,45 @@ private final class SessionGridPaneBarView: NativeLayoutView {
     if let modeSpec { mode.show(modeSpec, accent: accent, enabled: context.isEnabled) }
     expand.show(next.expandSpec(locale: locale), accent: accent, enabled: context.isEnabled)
     remove.show(next.removeSpec(locale: locale), accent: accent, enabled: context.isEnabled)
-    platform.updateTitle(next, in: self, context: context)
+    if title.show(next, in: context) { invalidateMeasurement() }
+  }
+
+  private var actions: [(GridPaneActionButton, CGSize)] {
+    #if os(macOS)
+      [
+        (remove, CGSize(width: 15, height: 13)), (expand, CGSize(width: 17, height: 15)),
+        (mode, CGSize(width: 19, height: 14)),
+      ]
+    #else
+      [remove, expand, mode].map { ($0, $0.intrinsicContentSize) }
+    #endif
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    platform.preferredSize(in: self, limit: limit)
+    let visible = actions.filter { !$0.0.isHidden }
+    let idealWidth = 16 + title.idealSize.width + visible.reduce(CGFloat(0)) { $0 + 8 + $1.1.width }
+    #if os(macOS)
+      let height: CGFloat = 24
+    #else
+      let height = max(title.idealSize.height, visible.map(\.1.height).max() ?? 0) + 8
+    #endif
+    return CGSize(
+      width: limit.width.flatMap { $0.isFinite ? $0 : nil } ?? idealWidth, height: height)
   }
-  override func arrange(in rect: CGRect) { platform.arrange(in: self, rect: rect) }
+
+  override func arrange(in rect: CGRect) {
+    var trailing = max(0, rect.width - 8)
+    for (button, size) in actions where !button.isHidden {
+      let width = min(size.width, trailing)
+      trailing -= width
+      button.place(in: rect.horizontalSlot(trailing, width: width, height: size.height, rtl: rtl))
+      trailing = max(0, trailing - 8)
+    }
+    title.place(
+      in: rect.horizontalSlot(
+        min(8, rect.width), width: min(title.idealSize.width, max(0, trailing - 8)),
+        height: title.idealSize.height, rtl: rtl))
+  }
 }
 
 private final class GridPaneActionButton: ContentButton {
@@ -333,7 +351,10 @@ private final class GridPaneActionButton: ContentButton {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    configurePlatform()
+    #if os(macOS)
+      (cell, isBordered, imagePosition) = (AccessibleCell(textCell: ""), false, .imageOnly)
+    #endif
+    bindSelfAction(#selector(trigger), press: true)
   }
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
@@ -341,224 +362,192 @@ private final class GridPaneActionButton: ContentButton {
     isEnabled = enabled
     configureAccessibility(id: spec.id, label: spec.label, help: spec.help)
     setToolTip(spec.help)
-    applyPlatformAppearance(symbol: spec.symbol, accent: accent)
-  }
-
-  @objc fileprivate func trigger() { onPress?() }
-}
-
-#if os(macOS)
-  private final class SessionGridPaneBarPlatform {
-    let title = MacGridPaneTitle(frame: .zero)
-
-    func install(in bar: SessionGridPaneBarView) {
-      let children: [NSView] = [title, bar.mode, bar.expand, bar.remove]
-      for view in children { bar.addSubview(view) }
-      bar.configureAccessibility(isElement: false)
-      bar.setAccessibleElements(children)
-    }
-
-    func updateTitle(
-      _ next: SessionGridPaneBar, in bar: SessionGridPaneBarView, context: NativeViewContext
-    ) {
-      let oldWidth = title.idealWidth
-      title.show(next, in: context)
-      if oldWidth != title.idealWidth { bar.invalidateMeasurement() }
-    }
-
-    func preferredSize(in bar: SessionGridPaneBarView, limit: ControlSizeLimit) -> CGSize {
-      let idealWidth = 16 + title.idealWidth + 8 + 17 + 8 + 15 + (bar.mode.isHidden ? 0 : 27)
-      return CGSize(width: limit.width.flatMap { $0.isFinite ? $0 : nil } ?? idealWidth, height: 24)
-    }
-
-    func arrange(in bar: SessionGridPaneBarView, rect: CGRect) {
-      var trailing = max(0, rect.width - 8)
-      func frame(leading: CGFloat, width: CGFloat, height: CGFloat) -> CGRect {
-        CGRect(
-          x: bar.rtl ? rect.width - leading - width : leading, y: floor((rect.height - height) / 2),
-          width: width, height: height)
-      }
-      for (button, width, height) in [
-        (bar.remove, CGFloat(15), CGFloat(13)), (bar.expand, 17, 15), (bar.mode, 19, 14),
-      ] where !button.isHidden {
-        let clamped = min(width, trailing)
-        trailing -= clamped
-        button.place(in: frame(leading: trailing, width: clamped, height: height))
-        trailing = max(0, trailing - 8)
-      }
-      title.place(
-        in: frame(
-          leading: min(8, rect.width), width: min(title.idealWidth, max(0, trailing - 8)),
-          height: 16))
-    }
-  }
-
-  extension GridPaneActionButton {
-    fileprivate func configurePlatform() {
-      cell = AccessibleCell(textCell: "")
-      isBordered = false
-      imagePosition = .imageOnly
-      target = self
-      action = #selector(trigger)
-    }
-
-    fileprivate func applyPlatformAppearance(symbol: String, accent: NSColor) {
-      if symbolName != symbol {
-        symbolName = symbol
-        image = NativeImage.symbol(symbol, pointSize: 13)
+    #if os(macOS)
+      if symbolName != spec.symbol {
+        (symbolName, image) = (spec.symbol, NativeImage.symbol(spec.symbol, pointSize: 13))
       }
       if contentTintColor != accent { contentTintColor = accent }
-    }
+    #else
+      if symbolName != spec.symbol {
+        symbolName = spec.symbol
+        var style = UIButton.Configuration.plain()
+        (style.image, style.contentInsets) = (
+          UIImage(systemName: spec.symbol), .init(top: 6, leading: 4, bottom: 6, trailing: 4)
+        )
+        configuration = style
+      }
+      if tintColor != accent { tintColor = accent }
+    #endif
   }
+  @objc private func trigger() { onPress?() }
+}
 
-  final class MacGridPaneTitle: MacPressButton, NSDraggingSource {
-    private var cellID = ""
-    private var grid = ""
-    private var account: String?
-    private var select: (() -> Void)?
-    private var start: CGPoint?
-    private var number = ""
-    private var name = ""
-    private var rtl = false
-    private var textFont = NSFont.preferredFont(forTextStyle: .body)
-    private var badgeFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
-    private var badgeWidth: CGFloat = 0
-    private(set) var idealWidth: CGFloat = 0
+private final class GridPaneTitleButton: ContentButton {
+  private let badge = NativeLabel("", lines: 1)
+  private let name = NativeLabel("", lines: 1)
+  private var cellID = ""
+  private var grid = ""
+  private var account: String?
+  private var select: (() -> Void)?
+  private var rtl = false
+  private var badgeWidth: CGFloat = 0
+  private(set) var idealSize = CGSize(width: 0, height: 16)
+  #if os(macOS)
+    private var dragStart: CGPoint?
+  #endif
 
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      cell = AccessibleCell(textCell: "")
-      isBordered = false
-      target = self
-      action = #selector(activate)
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    badge.align(.center)
+    (badge.textColor, name.textColor) = (.primaryLabel, .primaryLabel)
+    for view in [badge, name] {
+      view.configureAccessibility(isElement: false)
+      #if os(iOS)
+        view.isUserInteractionEnabled = false
+      #endif
+      addSubview(view)
     }
+    #if os(macOS)
+      (cell, isBordered) = (AccessibleCell(textCell: ""), false)
+    #else
+      let drag = UIDragInteraction(delegate: self)
+      drag.isEnabled = true
+      addInteraction(drag)
+    #endif
+    bindSelfAction(#selector(activate), press: true)
+  }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
-    @available(*, unavailable) required init?(coder: NSCoder) {
-      fatalError("init(coder:) is unavailable")
-    }
-
-    func show(_ source: SessionGridPaneBar, in environment: NativeViewContext) {
-      select = source.select
+  func show(_ source: SessionGridPaneBar, in context: NativeViewContext) -> Bool {
+    select = source.select
+    #if os(macOS)
       if cellID != source.cell.id || grid != source.grid || account != source.account {
         cancelPress()
-        start = nil
+        dragStart = nil
       }
-      cellID = source.cell.id
-      grid = source.grid
-      account = source.account
-      let name = source.cell.title
-      let number = source.number.map(String.init) ?? ""
-      let rtl = environment.layoutDirection == .rightToLeft
-      let font = NSFont.systemFont(
-        ofSize: NSFont.preferredFont(forTextStyle: .body).pointSize,
-        weight: environment.legibilityWeight == .bold ? .semibold : .regular)
-      let badgeFont = NSFont.monospacedDigitSystemFont(
-        ofSize: NSFont.preferredFont(forTextStyle: .caption2).pointSize, weight: .semibold)
-      if self.name != name || self.number != number || self.textFont != font
-        || self.badgeFont != badgeFont || self.rtl != rtl
-      {
-        self.name = name
-        self.number = number
-        self.textFont = font
-        self.badgeFont = badgeFont
-        self.rtl = rtl
-        badgeWidth =
-          number.isEmpty
-          ? 0 : max(14, ceil(number.size(withAttributes: [.font: badgeFont]).width) + 6)
-        idealWidth =
-          (badgeWidth == 0 ? 0 : badgeWidth + 5)
-          + ceil(name.size(withAttributes: [.font: font]).width)
-        needsDisplay = true
-      }
-      let label =
-        source.number.map {
-          String(localized: "Pane \($0)", locale: environment.locale) + ", " + name
-        } ?? name
-      configureAccessibility(id: "grid-pane-title-\(cellID)", label: label)
+    #endif
+    (cellID, grid, account, isEnabled) = (
+      source.cell.id, source.grid, source.account, context.isEnabled
+    )
+    let (number, direction, bodyFont) = (
+      source.number.map(String.init) ?? "", context.layoutDirection == .rightToLeft,
+      context.font(.body)
+    )
+    let badgeFont = NativeFont.monospacedDigitSystemFont(
+      ofSize: context.font(.caption2).pointSize, weight: .semibold)
+    badge.setSurface(
+      background: NativeColor.primaryText.applyingOpacity(0.1).resolved(in: context),
+      cornerRadius: 3)
+    let changed =
+      name.value != source.cell.title || badge.value != number || name.font != bodyFont
+      || badge.font != badgeFont || rtl != direction
+    if changed {
+      (name.value, badge.value, name.font, badge.font, rtl, badge.isHidden) = (
+        source.cell.title, number, bodyFont, badgeFont, direction, number.isEmpty
+      )
+      name.align(direction ? .right : .left)
+      let badgeFit = number.isEmpty ? .zero : badge.contentSizeThatFits()
+      badgeWidth = number.isEmpty ? 0 : max(14, ceil(badgeFit.width) + 6)
+      let nameFit = name.contentSizeThatFits()
+      idealSize = CGSize(
+        width: (badgeWidth == 0 ? 0 : badgeWidth + 5) + ceil(nameFit.width),
+        height: max(16, ceil(nameFit.height)))
+      #if os(macOS)
+        needsLayout = true
+      #else
+        setNeedsLayout()
+      #endif
     }
+    let label =
+      source.number.map {
+        String(localized: "Pane \($0)", locale: context.locale) + ", " + source.cell.title
+      } ?? source.cell.title
+    configureAccessibility(id: "grid-pane-title-\(cellID)", label: label)
+    return changed
+  }
 
+  private func arrangeContent() {
+    let badgeSpan = min(badgeWidth, bounds.width)
+    if badgeSpan > 0 {
+      badge.place(in: bounds.horizontalSlot(0, width: badgeSpan, height: 15, rtl: rtl))
+    }
+    let start = badgeSpan == 0 ? 0 : min(bounds.width, badgeSpan + 5)
+    name.place(
+      in: bounds.horizontalSlot(
+        start, width: max(0, bounds.width - start), height: ceil(name.contentSizeThatFits().height),
+        rtl: rtl))
+  }
+
+  private func dragPayload() -> GridCellDrag? {
+    account.map { GridCellDrag(id: cellID, grid: grid, account: $0) }
+  }
+  @objc private func activate() { select?() }
+
+  #if os(macOS)
     override var isFlipped: Bool { true }
-
+    override func layout() {
+      super.layout()
+      arrangeContent()
+    }
     override func draw(_ dirtyRect: NSRect) {
-      if isHighlighted {
-        NSColor.selectedControlColor.withAlphaComponent(0.14).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3).fill()
-      }
-      let badge = min(badgeWidth, bounds.width)
-      if badge > 0 {
-        let frame = CGRect(
-          x: rtl ? bounds.width - badge : 0, y: floor((bounds.height - 15) / 2), width: badge,
-          height: 15)
-        NSColor.quaternaryLabelColor.setFill()
-        NSBezierPath(roundedRect: frame, xRadius: 3, yRadius: 3).fill()
-        draw(number, in: frame, font: badgeFont, alignment: .center)
-      }
-      let start = badge == 0 ? 0 : min(bounds.width, badge + 5)
-      draw(
-        name,
-        in: CGRect(x: rtl ? 0 : start, y: 0, width: bounds.width - start, height: bounds.height),
-        font: textFont, alignment: rtl ? .right : .left)
+      guard isHighlighted else { return }
+      NSColor.selectedControlColor.withAlphaComponent(0.14).setFill()
+      NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3).fill()
     }
-
-    private func draw(_ text: String, in rect: CGRect, font: NSFont, alignment: NSTextAlignment) {
-      guard !rect.isEmpty else { return }
-      let paragraph = NSMutableParagraphStyle()
-      paragraph.alignment = alignment
-      paragraph.lineBreakMode = .byTruncatingTail
-      let height = ceil(font.ascender - font.descender)
-      text.draw(
-        in: CGRect(
-          x: rect.minX, y: floor(rect.midY - height / 2), width: rect.width, height: height),
-        withAttributes: [
-          .font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph,
-        ])
-    }
-
-    @objc private func activate() { select?() }
     override func mouseDown(with event: NSEvent) {
-      start = event.locationInWindow
+      dragStart = event.locationInWindow
       super.mouseDown(with: event)
     }
     override func mouseUp(with event: NSEvent) {
-      start = nil
+      dragStart = nil
       super.mouseUp(with: event)
     }
-
     override func mouseDragged(with event: NSEvent) {
       let point = event.locationInWindow
-      guard let start, hypot(point.x - start.x, point.y - start.y) >= 4, let item = draggingItem()
+      guard let start = dragStart, hypot(point.x - start.x, point.y - start.y) >= 4,
+        let payload = dragPayload(), let data = try? JSONEncoder().encode(payload)
       else {
         super.mouseDragged(with: event)
         return
       }
-      self.start = nil
+      dragStart = nil
       cancelPress()
-      _ = beginDraggingSession(with: [item], event: event, source: self)
-    }
-
-    func draggingItem() -> NSDraggingItem? {
-      guard let account,
-        let data = try? JSONEncoder().encode(GridCellDrag(id: cellID, grid: grid, account: account))
-      else { return nil }
       let pasteboard = NSPasteboardItem()
       pasteboard.setData(data, forType: .init(UTType.gridCell.identifier))
-      let item = NSDraggingItem(pasteboardWriter: pasteboard)
-      let image = NSImage(size: bounds.size)
+      let (item, image) = (NSDraggingItem(pasteboardWriter: pasteboard), NSImage(size: bounds.size))
       if let bitmap = bitmapImageRepForCachingDisplay(in: bounds) {
         cacheDisplay(in: bounds, to: bitmap)
         image.addRepresentation(bitmap)
       }
       item.setDraggingFrame(bounds, contents: image)
-      return item
+      _ = beginDraggingSession(with: [item], event: event, source: self)
     }
+  #else
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      arrangeContent()
+    }
+  #endif
+}
 
+#if os(macOS)
+  extension GridPaneTitleButton: NSDraggingSource {
     func draggingSession(
       _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
-    ) -> NSDragOperation {
-      context == .withinApplication ? .move : []
-    }
+    ) -> NSDragOperation { context == .withinApplication ? .move : [] }
   }
 #else
+  extension GridPaneTitleButton: UIDragInteractionDelegate {
+    func dragInteraction(
+      _ interaction: UIDragInteraction, itemsForBeginning session: any UIDragSession
+    ) -> [UIDragItem] {
+      guard isEnabled, let payload = dragPayload() else { return [] }
+      let provider = NSItemProvider()
+      provider.register(payload)
+      return [UIDragItem(itemProvider: provider)]
+    }
+  }
+
   extension SessionGridDropView: UIDropInteractionDelegate {
     private func provider(_ session: any UIDropSession, type: UTType) -> NSItemProvider? {
       session.items.first { $0.itemProvider.hasItemConformingToTypeIdentifier(type.identifier) }?
@@ -569,9 +558,9 @@ private final class GridPaneActionButton: ContentButton {
     public func dropInteraction(
       _ interaction: UIDropInteraction, canHandle session: any UIDropSession
     ) -> Bool {
-      guard account != nil else { return false }
-      if grid != nil, move != nil, provider(session, type: .gridCell) != nil { return true }
-      return acceptsSessions && provider(session, type: .gridSession) != nil
+      account != nil
+        && ((grid != nil && move != nil && provider(session, type: .gridCell) != nil)
+          || (acceptsSessions && provider(session, type: .gridSession) != nil))
     }
 
     /// Updates split or swap preview as the drag crosses an edge.
@@ -579,10 +568,8 @@ private final class GridPaneActionButton: ContentButton {
       _ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession
     ) -> UIDropProposal {
       let cell = provider(session, type: .gridCell) != nil
-      guard preview(cell: cell, at: session.location(in: self)) else {
-        return UIDropProposal(operation: .cancel)
-      }
-      return UIDropProposal(operation: cell ? .move : .copy)
+      return preview(cell: cell, at: session.location(in: self))
+        ? UIDropProposal(operation: cell ? .move : .copy) : UIDropProposal(operation: .cancel)
     }
 
     /// Clears the edge highlight when the pointer leaves.
@@ -614,73 +601,6 @@ private final class GridPaneActionButton: ContentButton {
           }
         }
       }
-    }
-  }
-
-  private final class SessionGridPaneBarPlatform: NSObject, UIDragInteractionDelegate {
-    private let row = NativeStack(
-      .horizontal, spacing: 8, insets: .init(horizontal: 8, vertical: 4))
-    private let title = TouchPrimaryActionButton(type: .custom)
-    private let badge = NativeSlot(frame: .zero)
-    private weak var bar: SessionGridPaneBarView?
-
-    func install(in bar: SessionGridPaneBarView) {
-      self.bar = bar
-      bar.addSubview(row)
-      row.append(badge)
-      row.append(title, share: 1)
-      for action in [bar.mode, bar.expand, bar.remove] { row.append(action) }
-      title.titleLabel?.lineBreakMode = .byTruncatingTail
-      title.contentHorizontalAlignment = .leading
-      title.addTarget(self, action: #selector(selectPane), for: .primaryActionTriggered)
-      let drag = UIDragInteraction(delegate: self)
-      drag.isEnabled = true
-      title.addInteraction(drag)
-    }
-
-    @objc private func selectPane() { bar?.source.select() }
-
-    func updateTitle(
-      _ next: SessionGridPaneBar, in bar: SessionGridPaneBarView, context: NativeViewContext
-    ) {
-      badge.isHidden = next.number == nil
-      badge.content = next.number.map { PaneNumberBadge($0).makeView(in: context) }
-      title.setTitle(next.cell.title, for: .normal)
-      title.setTitleColor(.label, for: .normal)
-      title.titleLabel?.font = context.font(.body)
-      title.accessibilityIdentifier = "grid-pane-title-\(next.cell.id)"
-      title.isEnabled = context.isEnabled
-      row.invalidateMeasurement()
-    }
-
-    func preferredSize(in bar: SessionGridPaneBarView, limit: ControlSizeLimit) -> CGSize {
-      row.preferredSize(in: limit)
-    }
-    func arrange(in bar: SessionGridPaneBarView, rect: CGRect) { row.place(in: rect) }
-
-    func dragInteraction(
-      _ interaction: UIDragInteraction, itemsForBeginning session: any UIDragSession
-    ) -> [UIDragItem] {
-      guard let source = bar?.source, let account = source.account, title.isEnabled else {
-        return []
-      }
-      let provider = NSItemProvider()
-      provider.register(GridCellDrag(id: source.cell.id, grid: source.grid, account: account))
-      return [UIDragItem(itemProvider: provider)]
-    }
-  }
-
-  extension GridPaneActionButton {
-    fileprivate func configurePlatform() {
-      addTarget(self, action: #selector(trigger), for: .primaryActionTriggered)
-    }
-
-    fileprivate func applyPlatformAppearance(symbol: String, accent: UIColor) {
-      var style = UIButton.Configuration.plain()
-      style.image = UIImage(systemName: symbol)
-      style.contentInsets = .init(top: 6, leading: 4, bottom: 6, trailing: 4)
-      configuration = style
-      tintColor = accent
     }
   }
 #endif

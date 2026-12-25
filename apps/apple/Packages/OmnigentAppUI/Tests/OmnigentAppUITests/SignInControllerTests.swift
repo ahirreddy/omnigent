@@ -36,19 +36,17 @@ private func launchAccounts(
   try SignInController(store: accountsStore(secure, routes: routes), defaults: defaults)
 }
 private func waitTen(_ desc: String, _ cond: () -> Bool) async {
-  await eventually(desc, timeout: .seconds(10), cond)
+  await wait(desc, timeout: .seconds(10), cond)
 }
 private func isSignInRequired(_ phase: ConnectionPhase) -> Bool {
-  if case .signInRequired = phase { return true }
-  return false
+  if case .signInRequired = phase { true } else { false }
 }
 
 @Suite("Sign-in controller", .timeLimit(.minutes(1)))
 struct SignInControllerTests {
   @Test func passwordSignInRestoreReportingAndRevocation() async throws {
-    let defaults = try scratchDefaults()
-    let secure = InMemorySecureStore()
-    let first = try launchAccounts(secure, defaults: defaults)
+    let (defs, secure) = (try scratchDefaults(), InMemorySecureStore())
+    let first = try launchAccounts(secure, defaults: defs)
     #expect(first.state.screen == .serverPicker(banner: nil))
     var reports: [String] = []
     first.onSignedIn = { reports.append($0.baseUrl) }
@@ -67,17 +65,18 @@ struct SignInControllerTests {
     first.actions.submitCredentials(AccountCredentials(username: "ada", password: "pw"))
     await waitTen("sign-in") { first.store.isSignedIn && first.method == nil && !reports.isEmpty }
     #expect(first.flowError == nil && reports.count == 1)
-    #expect(RememberedAccounts(defaults: defaults).user(for: accountsURL) == "u1")
-    let second = try launchAccounts(secure, defaults: defaults)
+    #expect(RememberedAccounts(defaults: defs).user(for: accountsURL) == "u1")
+    let second = try launchAccounts(secure, defaults: defs)
     var restored: [String] = []
     second.onSignedIn = { restored.append($0.baseUrl) }
     await second.connectNow(accountsURL)
     await waitTen("restore") { second.store.isSignedIn }
-    #expect(restored.count == 1 && second.store.connectedServer?.userId == "u1")
-    #expect(second.flowError == nil)
+    #expect(
+      restored.count == 1 && second.store.connectedServer?.userId == "u1" && second.flowError == nil
+    )
     var revoked = accountsRoutes
     revoked["/v1/me"] = .json(#"{"detail":"Token revoked"}"#, status: 401)
-    let third = try launchAccounts(secure, defaults: defaults, routes: revoked)
+    let third = try launchAccounts(secure, defaults: defs, routes: revoked)
     await third.connectNow(accountsURL)
     await waitTen("password form") { isSignInRequired(third.store.phase) }
     #expect(third.flowError != nil && !third.store.isSignedIn)
@@ -95,7 +94,7 @@ struct SignInControllerTests {
     "/api/2.0/omnigent/v1/sessions": .json(#"{"object":"list","data":[],"has_more":false}"#),
   ]
 
-  @MainActor private final class FakeBrowser {
+  private final class FakeBrowser {
     private(set) var opened: [URL] = []
     private(set) var redirectError: (any Error)?
     func open(_ url: URL) -> Bool {
@@ -120,11 +119,10 @@ struct SignInControllerTests {
     private func workspaceController(
       _ opener: @escaping @MainActor @Sendable (URL) -> Bool
     ) async throws -> SignInController {
-      let config = HostConfig(
+      let cfg = HostConfig(
         urlPolicy: .development, oidcRedirect: .none,
         databricks: DatabricksOAuthSettings(clientId: "omnigent", redirectUrl: "http://localhost"))
-      let core = try makeClientCore(
-        http: FakeHttpTransport(routes: workspaceRoutes), config: config)
+      let core = try makeClientCore(http: FakeHttpTransport(routes: workspaceRoutes), config: cfg)
       let ctrl = SignInController(
         store: ConnectionStore(core: core), opener: ExternalURLOpener(open: opener),
         defaults: try scratchDefaults())
@@ -134,8 +132,9 @@ struct SignInControllerTests {
     }
 
     @Test func databricksLoopbackRefusalAndCancel() async throws {
-      let method = SignInOption.databricksWorkspace(workspaceHost: TestWorkspace.host)
-      let browser = FakeBrowser()
+      let (method, browser) = (
+        SignInOption.databricksWorkspace(workspaceHost: TestWorkspace.host), FakeBrowser()
+      )
       let ctrl = try await workspaceController { browser.open($0) }
       ctrl.actions.startBrowserSignIn(method)
       await waitTen("databricks sign-in") { ctrl.store.isSignedIn && ctrl.method == nil }
@@ -144,8 +143,8 @@ struct SignInControllerTests {
         .first { $0.name == "redirect_uri" }?.value
       #expect(ctrl.flowError == nil && browser.redirectError == nil)
       #expect(ctrl.store.connectedServer?.userId == "ada" && opened.host() == TestWorkspace.host)
-      #expect(opened.path() == "/oidc/v1/authorize")
-      #expect(redirect?.hasPrefix("http://localhost:") == true)
+      #expect(
+        opened.path() == "/oidc/v1/authorize" && redirect?.hasPrefix("http://localhost:") == true)
       let refused = try await workspaceController { _ in false }
       refused.actions.startBrowserSignIn(method)
       await waitTen("refusal") { refused.flowError != nil }
@@ -164,14 +163,14 @@ struct SignInControllerTests {
 #endif
 
 #if os(iOS)
-  @MainActor @Suite("Phone relay pairing", .timeLimit(.minutes(1)))
+  @Suite("Phone relay pairing", .timeLimit(.minutes(1)))
   struct PhoneRelayPairingTests {
     @Test func localFailureConfirmedWorkspaceAndForgetAcrossScenes() async throws {
       let signIn = try launchAccounts(InMemorySecureStore(), defaults: scratchDefaults())
-      let message = "The connection to your Mac timed out."
-      signIn.pairedConnect = { _ in throw CoreError.Transport(kind: .offline, message: message) }
+      let msg = "The connection to your Mac timed out."
+      signIn.pairedConnect = { _ in throw CoreError.Transport(kind: .offline, message: msg) }
       await signIn.connectNow("https://team.example.com")
-      #expect(signIn.flowError == SignInError(category: .transport, message: message))
+      #expect(signIn.flowError == SignInError(category: .transport, message: msg))
       let routes = try PhoneRelayRoutes(defaults: scratchDefaults())
       let session = try ServerSession(connection: accountsStore(InMemorySecureStore()))
       var saved: URL? = URL(string: "https://previous.example")
@@ -180,8 +179,7 @@ struct SignInControllerTests {
       let ctrl = PhoneRelayPairingController(routes: routes)
       var opened: PhoneRelayLink?
       let controls = ctrl.actions(for: session) { opened = $0 }
-      let origin = "https://team.example.com"
-      let server = try testURL(origin)
+      let (origin, server) = ("https://team.example.com", try testURL("https://team.example.com"))
       let link = try PhoneRelayLink(
         serverURL: server, host: "desk.local", port: 443, key: PhoneRelayLink.generateKey(),
         sharesAccount: true)
@@ -201,9 +199,10 @@ struct SignInControllerTests {
         await waitTen("sign in") { store.isSignedIn }
         return ServerSession(connection: store)
       }
-      let firstScene = try await scene(origin)
-      let secondScene = try await scene(origin)
-      let otherScene = try await scene("https://other.example.com")
+      let (firstScene, secondScene, otherScene) = (
+        try await scene(origin), try await scene(origin),
+        try await scene("https://other.example.com")
+      )
       for item in [firstScene, secondScene, otherScene] { _ = ctrl.actions(for: item) { _ in } }
       controls.forget(origin)
       await waitTen("disconnect") {
@@ -214,7 +213,7 @@ struct SignInControllerTests {
   }
 #endif
 
-@MainActor @Suite("Browser sign-in", .serialized, .timeLimit(.minutes(1)))
+@Suite("Browser sign-in", .serialized, .timeLimit(.minutes(1)))
 struct SignInBrowserTests {
   private let tokPath = "/auth/native-token"
   private let pollPath = "/auth/cli-poll"
@@ -224,7 +223,7 @@ struct SignInBrowserTests {
       "/.well-known/omnigent.json": ManifestFixtures.oidc,
       "/v1/info": #"{"single_user":false,"accounts_enabled":false}"#,
     ])
-    srv.json("/v1/me", #"{"detail":"sign in"}"#, 401)
+    srv.err("/v1/me", "sign in", 401)
     return srv
   }
   private func controller(_ srv: AppServer) throws -> (SignInController, Opened) {
@@ -249,13 +248,13 @@ struct SignInBrowserTests {
     await ctrl.connectNow(localBase)
     browser.succeeds = false
     ctrl.actions.startBrowserSignIn(method)
-    await eventually("open failure") { reason(ctrl) != nil }
+    await wait { reason(ctrl) != nil }
     #expect(reason(ctrl)?.hasPrefix("Could not open the sign-in page in your browser") == true)
     browser.succeeds = true
     func startLoopback() async throws -> URLComponents {
       let before = browser.urls.count
       ctrl.actions.startBrowserSignIn(method)
-      await eventually("loopback page") {
+      await wait {
         if browser.urls.count > before, case .signingIn = ctrl.state.phase { return true }
         return false
       }
@@ -269,19 +268,20 @@ struct SignInBrowserTests {
       let chosen = state ?? query.first { $0.name == "native_state" }?.value
       callback.queryItems = [
         URLQueryItem(name: "code", value: "abc"), URLQueryItem(name: "state", value: chosen),
-      ].filter { $0.value != nil }
+      ]
+      .filter { $0.value != nil }
       _ = try await URLSession.shared.data(from: try #require(callback.url))
     }
     _ = try await startLoopback()
     ctrl.actions.cancel()
-    await eventually("cancel") { isSignInRequired(ctrl.store.phase) }
+    await wait { isSignInRequired(ctrl.store.phase) }
     #expect(ctrl.state.notice == "Sign-in was cancelled.")
     try await answer(try await startLoopback(), state: "someone-elses")
-    await eventually("forged") { reason(ctrl) != nil }
+    await wait { reason(ctrl) != nil }
     #expect(!srv.has("POST", tokPath))
-    srv.json(tokPath, #"{"detail":"bad code"}"#, 400)
+    srv.err(tokPath, "bad code", 400)
     try await answer(try await startLoopback())
-    await eventually("bad code") { reason(ctrl) != nil }
+    await wait { reason(ctrl) != nil }
     #expect(ctrl.state.notice == nil && srv.count("POST", tokPath) == 1)
     srv.json(tokPath, #"{"token":"session-1","refresh_token":"r1","user_id":"u1"}"#)
     let good = try await startLoopback()
@@ -294,9 +294,9 @@ struct SignInBrowserTests {
     ctrl.onSignedIn = { signedIn.append($0) }
     srv.json("/v1/me", #"{"user_id":"u1"}"#)
     try await answer(good)
-    await eventually("sign in") { !signedIn.isEmpty }
-    #expect(signedIn.first?.userId == "u1" && ctrl.state.notice == nil)
-    #expect(srv.count("POST", tokPath) == 2)
+    await wait { !signedIn.isEmpty }
+    #expect(
+      signedIn.first?.userId == "u1" && ctrl.state.notice == nil && srv.count("POST", tokPath) == 2)
     let tickSrv = oidcServer()
     tickSrv.post(
       "/auth/cli-login",
@@ -306,17 +306,17 @@ struct SignInBrowserTests {
     let (tickCtrl, tickBrowser) = try controller(tickSrv)
     await tickCtrl.connectNow(localBase)
     tickCtrl.actions.startBrowserSignIn(.browserTicket)
-    await eventually("page") { tickBrowser.urls.count == 1 }
-    tickSrv.json(pollPath, #"{"detail":"expired"}"#, 410)
-    await eventually("expired") { reason(tickCtrl) != nil }
+    await wait { tickBrowser.urls.count == 1 }
+    tickSrv.err(pollPath, "expired", 410)
+    await wait { reason(tickCtrl) != nil }
     #expect(tickCtrl.method == nil)
     tickSrv.json(pollPath, "{}", 202)
     var left: [URL?] = []
     tickCtrl.onServerChange = { left.append($0) }
     tickCtrl.actions.startBrowserSignIn(.browserTicket)
-    await eventually("cancel page") { tickBrowser.urls.count == 2 }
+    await wait { tickBrowser.urls.count == 2 }
     tickCtrl.actions.cancel()
-    await eventually("disconnected") { tickCtrl.store.phase == .disconnected }
+    await wait { tickCtrl.store.phase == .disconnected }
     #expect(left == [nil])
     await tickCtrl.connectNow(localBase)
     tickSrv.json(pollPath, #"{"token":"session-1","user_id":"u1","expires_in":60}"#, 200)
@@ -324,18 +324,19 @@ struct SignInBrowserTests {
     var tickSignedIn: [ConnectedServer] = []
     tickCtrl.onSignedIn = { tickSignedIn.append($0) }
     tickCtrl.actions.startBrowserSignIn(.browserTicket)
-    await eventually("ticket sign in") { !tickSignedIn.isEmpty }
-    #expect(tickBrowser.urls.last?.query?.contains("ticket=t1") == true)
-    #expect(tickSignedIn.first?.userId == "u1")
+    await wait { !tickSignedIn.isEmpty }
+    #expect(
+      tickBrowser.urls.last?.query?.contains("ticket=t1") == true
+        && tickSignedIn.first?.userId == "u1")
     let (outCtrl, _) = try controller(AppServer())
     await outCtrl.connectNow(localBase)
     outCtrl.actions.signOut()
-    await eventually("notice") { outCtrl.state.notice != nil }
+    await wait { outCtrl.state.notice != nil }
     #expect(outCtrl.state.notice?.contains("signed out") == true)
   }
 }
 
-@MainActor @Suite("Fork flow")
+@Suite("Fork flow")
 struct ForkFlowTests {
   private let forkPath = "/v1/sessions/conv_src/fork"
   private let fsPath = "/v1/hosts/host_a/filesystem"
@@ -359,11 +360,10 @@ struct ForkFlowTests {
     srv.route(forkPath, fork)
     srv.route(runPath, launch)
     let conn = try await signedInStore(srv)
-    let store = try #require(conn.makeForkStore())
-    let flow = ForkFlow()
-    let cfg = ConversationFixtures.configuration(
+    let (store, flow) = (try #require(conn.makeForkStore()), ForkFlow())
+    let cfg = Fix.configuration(
       agentID: "ag_clone", harness: "codex-native", hostID: hostID, unreported: true)
-    let src = ConversationFixtures.summary(
+    let src = Fix.summary(
       "conv_src", title: "Plan", updatedAt: 1, workspace: "/work/project",
       agentName: "codex-native-ui", permission: 4, editable: true, configuration: cfg)
     let ctx = ForkContext(source: src, upToResponseID: upTo, kind: kind)
@@ -380,62 +380,61 @@ struct ForkFlowTests {
     _ srv: AppServer, _ flow: ForkFlow, dir: String = "", start: Bool = false,
     holdPath: String? = nil
   ) async -> (RouteGate, Opened, Task<Void, Never>) {
-    let gate = srv.hold(holdPath ?? forkPath)
-    let shown = Opened()
+    let (gate, shown) = (srv.hold(holdPath ?? forkPath), Opened())
     let task = Task { await runFork(flow, dir: dir, start: start, shown: shown) }
-    await eventually("gate") { gate.arrivals == 1 }
+    await wait { gate.arrivals == 1 }
     return (gate, shown, task)
   }
 
-  @Test(arguments: [true, false])
-  func detachedOutcomeAndReattach(succeeds: Bool) async throws {
-    let resp = succeeds ? forked : .json(#"{"detail":"Missing response"}"#, status: 400)
-    let (srv, _, flow, _) = try await beginFlow(fork: resp)
-    let (gate, shown, task) = await holdFork(srv, flow)
-    defer { gate.release() }
-    let reqs = flow.requests
-    flow.sheet = nil
-    #expect(reqs.notice?.kind == .creating)
-    gate.release()
-    await task.value
-    #expect(shown.sessions.isEmpty && shown.reports.isEmpty)
-    let notice = try #require(reqs.notice)
-    if succeeds {
-      #expect(notice.banner.message == "Session created" && notice.banner.actionTitle == "Open")
-      for _ in 0..<2 { reqs.open(notice.banner) { shown.sessions.append($0) } }
-      #expect(shown.sessions == ["conv_fork"])
-    } else {
-      #expect(notice.kind == .failed && notice.banner.message.contains("Missing response"))
-      #expect(notice.banner.actionTitle == nil)
-      reqs.dismiss(notice.banner)
-    }
-    #expect(reqs.notice == nil)
-    let reResp = succeeds ? forked : .json(#"{"detail":"No such response"}"#, status: 400)
-    let (reSrv, _, orig, ctx) = try await beginFlow(
-      fork: reResp, kind: .fromMessage(rowID: "row_a"), upTo: "resp_a")
-    let (reGate, old, opTask) = await holdFork(reSrv, orig)
-    defer { reGate.release() }
-    let disappeared = orig.actions(open: { _ in }, report: { _ in }).disappeared
-    disappeared?()
-    #expect(orig.context == nil)
-    let fresh = Opened()
-    let other = ForkFlow()
-    let route = ForkResultRoute(
-      open: { fresh.sessions.append($0) }, report: { fresh.reports.append($0) })
-    await other.begin(ctx, requests: orig.requests, route: route) {
-      Issue.record("duplicate store")
-      return nil
-    }
-    #expect(other.viewState?.isForking == true && orig.requests.notice == nil)
-    await runFork(other, shown: Opened())
-    disappeared?()
-    reGate.release()
-    await opTask.value
-    #expect(reGate.arrivals == 1 && old.sessions.isEmpty && orig.requests.notice == nil)
-    if succeeds {
-      #expect(fresh.sessions == ["conv_fork"] && other.viewState == nil)
-    } else {
-      #expect(fresh.sessions.isEmpty && other.viewState?.errorMessage == "No such response")
+  @Test func detachedOutcomeAndReattach() async throws {
+    for succeeds in [true, false] {
+      let resp = succeeds ? forked : .json(#"{"detail":"Missing response"}"#, status: 400)
+      let (srv, _, flow, _) = try await beginFlow(fork: resp)
+      let (gate, shown, task) = await holdFork(srv, flow)
+      defer { gate.release() }
+      let reqs = flow.requests
+      flow.sheet = nil
+      #expect(reqs.notice?.kind == .creating)
+      gate.release()
+      await task.value
+      #expect(shown.sessions.isEmpty && shown.reports.isEmpty)
+      let notice = try #require(reqs.notice)
+      if succeeds {
+        #expect(notice.banner.message == "Session created" && notice.banner.actionTitle == "Open")
+        for _ in 0..<2 { reqs.open(notice.banner) { shown.sessions.append($0) } }
+        #expect(shown.sessions == ["conv_fork"])
+      } else {
+        #expect(notice.kind == .failed && notice.banner.message.contains("Missing response"))
+        #expect(notice.banner.actionTitle == nil)
+        reqs.dismiss(notice.banner)
+      }
+      #expect(reqs.notice == nil)
+      let reResp = succeeds ? forked : .json(#"{"detail":"No such response"}"#, status: 400)
+      let (reSrv, _, orig, ctx) = try await beginFlow(
+        fork: reResp, kind: .fromMessage(rowID: "row_a"), upTo: "resp_a")
+      let (reGate, old, opTask) = await holdFork(reSrv, orig)
+      defer { reGate.release() }
+      let disappeared = orig.actions(open: { _ in }, report: { _ in }).disappeared
+      disappeared?()
+      #expect(orig.context == nil)
+      let (fresh, other) = (Opened(), ForkFlow())
+      let route = ForkResultRoute(
+        open: { fresh.sessions.append($0) }, report: { fresh.reports.append($0) })
+      await other.begin(ctx, requests: orig.requests, route: route) {
+        Issue.record("duplicate store")
+        return nil
+      }
+      #expect(other.viewState?.isForking == true && orig.requests.notice == nil)
+      await runFork(other, shown: Opened())
+      disappeared?()
+      reGate.release()
+      await opTask.value
+      #expect(reGate.arrivals == 1 && old.sessions.isEmpty && orig.requests.notice == nil)
+      if succeeds {
+        #expect(fresh.sessions == ["conv_fork"] && other.viewState == nil)
+      } else {
+        #expect(fresh.sessions.isEmpty && other.viewState?.errorMessage == "No such response")
+      }
     }
   }
 
@@ -497,8 +496,8 @@ struct ForkFlowTests {
     let probes = srv.http.requests.filter { $0.url.contains("/filesystem") }
     let body = try runBody(srv)
     #expect(shown.sessions == ["conv_fork"] && probes.count == 3)
-    #expect(probes.allSatisfy { $0.url.contains("limit=1") })
-    #expect(body?.contains("/home/user/repo") == true)
+    #expect(
+      probes.allSatisfy { $0.url.contains("limit=1") } && body?.contains("/home/user/repo") == true)
     let (recSrv, _, recFlow, _) = try await beginFlow(
       fork: forked, launch: okRun, kind: .anotherDirectory, hostID: nil)
     let rec = Opened()

@@ -7,9 +7,7 @@ use super::search::TextRange;
 use crate::macros::{pub_enums, pub_structs};
 
 pub_structs! {
-    /// Limits and presentation for computed diffs.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct DiffOptions {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct DiffOptions => "Limits and presentation for computed diffs." {
         pub context_lines: u32 => "Unchanged lines shown around each change.",
         pub max_lines: u64 => "Above this many differing lines on either side, no hunks are computed.",
         pub max_edit_cost: u64 => "The largest edit distance computed exactly. Memory grows with its square.",
@@ -27,10 +25,7 @@ impl Default for DiffOptions {
 }
 
 pub_enums! {
-    /// What a diff line is.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum DiffLineKind {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum DiffLineKind => "What a diff line is." {
         Context => "Unchanged.",
         Added => "Only in the new text.",
         Removed => "Only in the old text.",
@@ -38,19 +33,14 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// One line of a hunk.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct DiffLine {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct DiffLine => "One line of a hunk." {
         pub kind: DiffLineKind => "What it is.",
         pub old_number: Option<u64> => "1-based line number in the old text, for context and removed lines.",
         pub new_number: Option<u64> => "1-based line number in the new text, for context and added lines.",
         pub text: String => "The text, without its `\\n`.",
         pub missing_newline: bool => "The line ends its side without a newline.",
     }
-    /// One `@@` hunk.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct DiffHunk {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct DiffHunk => "One `@@` hunk." {
         pub old_start: u64 => "First old line (the line before the hunk when `old_count` is 0).",
         pub old_count: u64 => "Old lines covered.",
         pub new_start: u64 => "First new line (the line before the hunk when `new_count` is 0).",
@@ -85,10 +75,7 @@ impl DiffHunk {
 }
 
 pub_enums! {
-    /// How the file changed.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum FileChangeKind {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum FileChangeKind => "How the file changed." {
         Added => "A new file.",
         Deleted => "A removed file.",
         Modified => "Changed in place.",
@@ -98,9 +85,7 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// The diff of one file.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct FileDiff {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct FileDiff => "The diff of one file." {
         pub old_path: Option<String> => "The old path; `None` for an added file.",
         pub new_path: Option<String> => "The new path; `None` for a deleted file.",
         pub change: FileChangeKind => "How it changed.",
@@ -109,35 +94,21 @@ pub_structs! {
         pub approximate: bool => "The edit budget ran out: the changed region is one removal and one addition.",
         pub too_large: bool => "The changed region is too large to diff; there are no hunks.",
     }
-    /// Added and removed line counts.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-    pub struct DiffStats {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] pub struct DiffStats => "Added and removed line counts." {
         pub added: u64 => "Added lines.",
         pub removed: u64 => "Removed lines.",
     }
 }
 
 pub_enums! {
-    /// One row of a side-by-side view.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum SplitRow {
-        Hunk {
-            index: u64 => "Index into [`FileDiff::hunks`].",
-            header: String => "[`DiffHunk::header`].",
-        } => "The start of hunk `index`.",
-        Line {
-            left: Option<SplitCell> => "The old side.",
-            right: Option<SplitCell> => "The new side.",
-        } => "A line pair. A missing side is blank.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SplitRow => "One row of a side-by-side view." {
+        Hunk { index: u64 => "Index into [`FileDiff::hunks`].", header: String => "[`DiffHunk::header`].", } => "The start of hunk `index`.",
+        Line { left: Option<SplitCell> => "The old side.", right: Option<SplitCell> => "The new side.", } => "A line pair. A missing side is blank.",
     }
 }
 
 pub_structs! {
-    /// One side of a [`SplitRow::Line`].
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct SplitCell {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SplitCell => "One side of a [`SplitRow::Line`]." {
         pub kind: DiffLineKind => "What the line is.",
         pub number: u64 => "1-based line number on its side.",
         pub text: String => "The text.",
@@ -676,14 +647,11 @@ fn hunk(steps: &[Step], old: &[(&str, bool)], new: &[(&str, bool)]) -> DiffHunk 
 
 // Parsing.
 
-/// Why a patch could not be read.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("The diff could not be read (line {line}): {message}")]
-pub struct DiffParseError {
-    /// The 1-based patch line.
-    pub line: usize,
-    /// What was wrong.
-    pub message: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] #[error("The diff could not be read (line {line}): {message}")] pub struct DiffParseError => "Why a patch could not be read." {
+        pub line: usize => "The 1-based patch line.",
+        pub message: String => "What was wrong.",
+    }
 }
 
 /// Parses `git diff` / `gh pr diff` output, or a plain unified diff, into one [`FileDiff`] per file.

@@ -45,15 +45,12 @@ struct ToolGroupView: Equatable {
     }
     let item: TranscriptItem =
       summarizesSingleCall
-      ? .toolFragment(.summary(entries))
-      : .tools(id: Self.disclosureKey(entries), entries: entries)
+      ? .toolFragment(.summary(entries)) : .tools(id: Self.disclosureKey(entries), entries: entries)
     let row = TranscriptTableRow(
       .segment(.init(segment: .item(item), decorations: [:], duration: nil)))
     return TranscriptInlineStep(.summary(row), in: context)
   }
-  static func disclosureKey(_ entries: [ToolEntry]) -> String {
-    "tools-\(entries.first?.id ?? "")"
-  }
+  static func disclosureKey(_ entries: [ToolEntry]) -> String { "tools-\(entries.first?.id ?? "")" }
   static func title(_ entries: [ToolEntry], isRunning: Bool) -> String {
     isRunning ? "Working with \(entries.count) tools" : ToolRunSummary.text(for: entries)
   }
@@ -68,8 +65,9 @@ struct ToolRowView {
 
 extension ToolTitle {
   func fileAction(using fileLinks: WorkspaceFileLinks?) -> ToolFileAction? {
-    guard let file, let fileLinks, let target = fileLinks.toolFileTarget(file.path)
-    else { return nil }
+    guard let file, let fileLinks, let target = fileLinks.toolFileTarget(file.path) else {
+      return nil
+    }
     return ToolFileAction(verb: file.verb, path: target.path) {
       guard let current = fileLinks.toolFileTarget(file.path) else { return }
       fileLinks.open(current)
@@ -193,8 +191,9 @@ nonisolated struct ToolTitle {
     return Self(body: String(firstLine.prefix(titleCharacters)))
   }
   private static func commandTitle(_ command: String) -> Self {
-    let lines = CLIToolCall.script(command).split(separator: "\n")
-      .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    let lines = CLIToolCall.script(command).split(separator: "\n").map {
+      $0.trimmingCharacters(in: .whitespaces)
+    }.filter { !$0.isEmpty }
     var first = lines.first { !$0.hasPrefix("#") } ?? lines.first ?? ""
     if first.hasSuffix("\\") { first = first.dropLast().trimmingCharacters(in: .whitespaces) }
     let extra = max(0, lines.count - 1)
@@ -277,13 +276,11 @@ nonisolated struct ToolTitle {
     "Write": ("Write", ["file_path"]), "Edit": ("Edit", ["file_path"]),
     "MultiEdit": ("Edit", ["file_path"]), "NotebookEdit": ("Edit", ["notebook_path"]),
     "read": ("Read", ["filePath", "path"]), "write": ("Write", ["filePath", "path"]),
-    "edit": ("Edit", ["filePath", "path"]),
-    "view_image": ("View image", ["path"]),
+    "edit": ("Edit", ["filePath", "path"]), "view_image": ("View image", ["path"]),
   ]
   private static let argumentTitles: [String: (verb: String, keys: [String])] = [
-    "Grep": ("Search:", ["pattern"]),
-    "Glob": ("Find files:", ["pattern"]), "WebFetch": ("Web fetch:", ["url"]),
-    "sys_session_send": ("Send to session:", ["session_id"]),
+    "Grep": ("Search:", ["pattern"]), "Glob": ("Find files:", ["pattern"]),
+    "WebFetch": ("Web fetch:", ["url"]), "sys_session_send": ("Send to session:", ["session_id"]),
   ]
   private static func patchTitle(_ changes: Any?) -> String? {
     guard let changes = changes as? [Any], !changes.isEmpty else { return nil }
@@ -296,9 +293,9 @@ nonisolated struct ToolTitle {
   ]
   static func object(_ arguments: String?) -> [String: Any] {
     guard let data = arguments?.data(using: .utf8) else { return [:] }
-    do {
-      return try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-    } catch { return [:] }
+    do { return try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:] } catch {
+      return [:]
+    }
   }
   private static func shellWord(_ text: String) -> String? {
     var decoded = ""
@@ -343,18 +340,16 @@ nonisolated struct ToolTitle {
     return nil
   }
   private static func identifierWords(_ identifier: String) -> [String] {
-    identifier
-      .replacing(#/(?<lower>[a-z0-9])(?<upper>[A-Z])/#) { "\($0.lower) \($0.upper)" }
-      .replacing(#/(?<run>[A-Z]+)(?<next>[A-Z][a-z])/#) { "\($0.run) \($0.next)" }
-      .split { $0.isWhitespace || $0 == "_" || $0 == "." || $0 == "-" }
-      .map { $0.lowercased() }
+    identifier.replacing(#/(?<lower>[a-z0-9])(?<upper>[A-Z])/#) { "\($0.lower) \($0.upper)" }
+      .replacing(#/(?<run>[A-Z]+)(?<next>[A-Z][a-z])/#) { "\($0.run) \($0.next)" }.split {
+        $0.isWhitespace || $0 == "_" || $0 == "." || $0 == "-"
+      }.map { $0.lowercased() }
   }
   private static func sentenceCase(_ words: [String]) -> String {
     words.enumerated().map { index, word in
       if let acronym = acronyms[word] { return acronym }
       return index == 0 ? word.prefix(1).uppercased() + word.dropFirst() : word
-    }
-    .joined(separator: " ")
+    }.joined(separator: " ")
   }
   private static let acronyms = [
     "ai": "AI", "api": "API", "cli": "CLI", "csv": "CSV", "db": "DB", "html": "HTML",
@@ -408,8 +403,7 @@ nonisolated struct ToolRunPresentation {
   ) -> [TurnSegment] {
     let items = TranscriptLayout.items(for: rows)
     let latest = items.last(where: { !$0.isActivityMarker })
-    if !closesLastTurn,
-      case .tools(let id, let entries) = latest,
+    if !closesLastTurn, case .tools(let id, let entries) = latest,
       isRunning || entries.contains(where: { $0.call?.isStreaming == true && $0.isRunning })
     {
       watched.insert(id)
@@ -455,9 +449,7 @@ nonisolated struct ToolRunPresentation {
     }
     return entry
   }
-  static func fragments(
-    _ entries: [ToolEntry], showsTail: Bool
-  ) -> [ToolRunFragment] {
+  static func fragments(_ entries: [ToolEntry], showsTail: Bool) -> [ToolRunFragment] {
     let tailStart = showsTail ? max(0, entries.count - 3) : entries.count
     var result: [ToolRunFragment] = []
     var older: [ToolEntry] = []
@@ -576,22 +568,14 @@ nonisolated enum ToolFieldOutput: Equatable {
   }
 }
 
-struct ToolExecutionTime {
-  let entry: ToolEntry
-  func makeView(in context: NativeViewContext) -> NativeView {
-    ElapsedTimeline(
-      start: entry.isRunning ? entry.call?.createdAt : nil, font: context.font(.caption1)
-    ) { now in
-      Self.duration(of: entry, now: now).map(Self.label) ?? ""
-    }
-  }
-  nonisolated static func duration(of entry: ToolEntry, now: Date) -> TimeInterval? {
+nonisolated enum ToolExecutionTime {
+  static func duration(of entry: ToolEntry, now: Date) -> TimeInterval? {
     guard let start = entry.call?.createdAt, start.timeIntervalSince1970 > 0,
       let end = entry.result?.createdAt ?? (entry.isRunning ? now : nil), end >= start
     else { return nil }
     return end.timeIntervalSince(start)
   }
-  nonisolated static func label(_ seconds: TimeInterval) -> String {
+  static func label(_ seconds: TimeInterval) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0ms" }
     if seconds < 1 { return "\(max(1, Int((seconds * 1_000).rounded())))ms" }
     if seconds < 10 {
@@ -652,14 +636,10 @@ nonisolated enum ToolEditDiff {
   private static func writeDiff(arguments: String, output: String?) -> DiffSummary? {
     guard let data = arguments.data(using: .utf8) else { return nil }
     let object: Any
-    do {
-      object = try JSONSerialization.jsonObject(with: data)
-    } catch { return nil }
-    guard let dictionary = object as? [String: Any],
-      let content = dictionary["content"] as? String
+    do { object = try JSONSerialization.jsonObject(with: data) } catch { return nil }
+    guard let dictionary = object as? [String: Any], let content = dictionary["content"] as? String
     else { return nil }
-    let path = ["file_path", "path", "filePath"].lazy.compactMap { dictionary[$0] as? String }
-      .first
+    let path = ["file_path", "path", "filePath"].lazy.compactMap { dictionary[$0] as? String }.first
     let lines = content.isEmpty ? [] : content.components(separatedBy: "\n")
     let created = output.map(writeCreated) ?? false
     var diffLines: [DiffSummary.Line] = []
@@ -671,13 +651,207 @@ nonisolated enum ToolEditDiff {
     }
     guard !diffLines.isEmpty else { return nil }
     return DiffSummary(
-      files: path.map { [$0] } ?? [], added: created ? lines.count : 0, removed: 0,
-      lines: diffLines)
+      files: path.map { [$0] } ?? [], added: created ? lines.count : 0, removed: 0, lines: diffLines
+    )
   }
   private static func writeCreated(_ output: String) -> Bool {
     let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
     if createdPrefixes.contains(where: trimmed.hasPrefix) { return true }
     return trimmed.hasPrefix("{")
       && (trimmed.contains("\"created\": true") || trimmed.contains("\"created\":true"))
+  }
+}
+
+nonisolated struct OutboundSessionMessage {
+  enum Status {
+    case sending, sent, refused, unconfirmed
+    var verb: String {
+      switch self {
+      case .sending: "Sending to"
+      case .sent: "To"
+      case .refused: "Not sent to"
+      case .unconfirmed: "Could not confirm send to"
+      }
+    }
+    var symbol: String {
+      switch self {
+      case .sending: "clock"
+      case .sent: "arrow.turn.up.right"
+      case .refused: "xmark.circle"
+      case .unconfirmed: "exclamationmark.triangle"
+      }
+    }
+  }
+  let recipient: String
+  let body: String
+  let status: Status
+  let error: String?
+  func detail(expanded: Bool) -> String? {
+    switch status {
+    case .sent: expanded ? nil : SessionOrigin.preview(body)
+    case .unconfirmed: "don't resend automatically"
+    case .refused: error
+    case .sending: nil
+    }
+  }
+  func showsDuration(for entry: ToolEntry) -> Bool {
+    status == .sending || (status != .sent && entry.result != nil)
+  }
+  private struct Input: Decodable {
+    var message: String
+    var sessionId: String?
+    var placement: String?
+  }
+  private enum ReceiptKey: CodingKey { case queued, denied, delivery, error, reason }
+  private struct Acknowledgement: Decodable {
+    let outcome: (Status, String?)
+    init(from decoder: any Decoder) throws {
+      let fields = try decoder.container(keyedBy: ReceiptKey.self)
+      let error = try fields.decodeIfPresent(String.self, forKey: .error)
+      let denied = (try? fields.decode(Bool.self, forKey: .denied)) == true
+      if denied || (try? fields.decode(String.self, forKey: .delivery)) == "refused" {
+        let reason = try fields.decodeIfPresent(String.self, forKey: .reason)
+        outcome = (.refused, error ?? reason)
+      } else {
+        let acknowledged = (try? fields.decode(Bool.self, forKey: .queued)) != nil
+        outcome = (acknowledged && error == nil ? .sent : .unconfirmed, error)
+      }
+    }
+  }
+  private struct Handle: Decodable {
+    var conversationId: String
+    var initialMessage: Acknowledgement?
+    var error: String?
+  }
+  private static let argumentsID = "session-message-input"
+  private static let receiptID = "session-message-receipt"
+  static func isMetadata(_ id: String) -> Bool { id == argumentsID || id == receiptID }
+  init?(entry: ToolEntry) {
+    guard let activity = entry.call?.activity, activity.kind == .toolCall,
+      let tool = JournalWrite.ownTool(activity.title),
+      tool == "sys_session_message" || tool == "sys_session_create",
+      let input = Self.decode(Input.self, activity.detail(Self.argumentsID)),
+      !input.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { return nil }
+    body = input.message
+    let receipt = entry.result?.activity?.detail(Self.receiptID)
+    if tool == "sys_session_create" {
+      guard let placement = input.placement, ["same_host", "host", "managed"].contains(placement),
+        let handle = Self.decode(Handle.self, receipt),
+        !handle.conversationId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { return nil }
+      recipient = handle.conversationId
+      (status, error) =
+        handle.initialMessage?.outcome ?? (handle.error == nil ? .sent : .unconfirmed, handle.error)
+    } else {
+      guard let session = input.sessionId,
+        !session.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      else { return nil }
+      recipient = session
+      if let acknowledgement = Self.decode(Acknowledgement.self, receipt) {
+        (status, error) = acknowledgement.outcome
+      } else if let result = entry.result {
+        let output = result.activity?.detail("output") ?? result.text
+        (status, error) = (.unconfirmed, JournalWrite.reportsError(output) ? output : nil)
+      } else {
+        (status, error) = (entry.isInLiveTurn && entry.isRunning ? .sending : .unconfirmed, nil)
+      }
+    }
+  }
+  private static func decode<T: Decodable>(_ type: T.Type, _ source: String?) -> T? {
+    guard let source else { return nil }
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    return try? decoder.decode(type, from: Data(source.utf8))
+  }
+}
+
+nonisolated struct SmartRoutingPlan: Hashable, Sendable {
+  struct Task: Hashable, Sendable {
+    let title: String
+    let agent: String
+    let model: String?
+    let rationale: String
+  }
+  static let toolNames: Set<String> = ["sys_advise_models", "mcp__omnigent__sys_advise_models"]
+  let tasks: [Task]
+  let isSized: Bool
+  let sizedCount: Int
+  static func read(arguments: String?, output: String?) -> Self {
+    let planned = plannedTasks(arguments)
+    let recommendations = output.flatMap(Self.recommendations)
+    let rows = planned.isEmpty ? (recommendations ?? []).map { ($0.title, "") } : planned
+    let byTitle = Dictionary(
+      (recommendations ?? []).map { ($0.title, $0) }, uniquingKeysWith: { first, _ in first })
+    let tasks = rows.map { title, agent in
+      let recommendation = byTitle[title]
+      let recommendedAgent = recommendation?.agent ?? ""
+      return Task(
+        title: title, agent: recommendedAgent.isEmpty ? agent : recommendedAgent,
+        model: recommendation?.model, rationale: recommendation?.rationale ?? "")
+    }
+    return Self(
+      tasks: tasks, isSized: recommendations != nil, sizedCount: recommendations?.count ?? 0)
+  }
+  func status(judging: Bool) -> String {
+    let noun = tasks.count == 1 ? "task" : "tasks"
+    if judging { return "Weighing \(tasks.count) \(noun)…" }
+    return isSized ? "· sized \(sizedCount) \(noun)" : "· unavailable"
+  }
+  static let missingDecision = "No routing decision was recorded for this fan-out."
+  static func shortModelName(_ model: String) -> String {
+    let lower = model.lowercased()
+    if let family = ["haiku", "sonnet", "opus"].first(where: { lower.contains($0) }) {
+      return family
+    }
+    return lower.hasPrefix("databricks-") ? String(model.dropFirst("databricks-".count)) : model
+  }
+  private static func plannedTasks(_ arguments: String?) -> [(String, String)] {
+    guard let arguments, let object = json(arguments) as? [String: Any],
+      let tasks = object["tasks"] as? [Any]
+    else { return [] }
+    return tasks.compactMap { entry in
+      guard let task = entry as? [String: Any], let title = task["title"] as? String, !title.isEmpty
+      else { return nil }
+      let agents = (task["agents"] as? [Any] ?? []).compactMap {
+        ($0 as? [String: Any])?["agent"] as? String
+      }
+      return (title, agents.filter { !$0.isEmpty }.joined(separator: ", "))
+    }
+  }
+  private struct Recommendation {
+    let title: String
+    let model: String
+    let rationale: String
+    let agent: String
+  }
+  // swiftlint:disable discouraged_optional_collection
+  private static func recommendations(_ output: String) -> [Recommendation]? {
+    var payload = json(output)
+    if let blocks = payload as? [Any] {
+      let text = blocks.lazy.compactMap { block -> String? in
+        guard let block = block as? [String: Any], block["type"] as? String == "text" else {
+          return nil
+        }
+        return block["text"] as? String
+      }.first
+      payload = text.flatMap(json)
+    }
+    guard let object = payload as? [String: Any], let list = object["recommendations"] as? [Any]
+    else { return nil }
+    return list.compactMap { entry in
+      guard let item = entry as? [String: Any], let title = item["title"] as? String,
+        !title.isEmpty, let model = item["model"] as? String, !model.isEmpty
+      else { return nil }
+      return Recommendation(
+        title: title, model: model, rationale: item["rationale"] as? String ?? "",
+        agent: item["agent"] as? String ?? "")
+    }
+  }
+  // swiftlint:enable discouraged_optional_collection
+  private static func json(_ text: String) -> Any? {
+    text.data(using: .utf8).flatMap {
+      try? JSONSerialization.jsonObject(with: $0, options: [.fragmentsAllowed])
+    }
   }
 }

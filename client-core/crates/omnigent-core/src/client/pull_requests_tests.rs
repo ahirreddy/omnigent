@@ -3,7 +3,6 @@
 use super::SessionError;
 use super::pull_requests::{PanelFeatures, PullRequestStatus};
 use super::test_support::{RouteTransport, connected, query_value, run};
-
 const PATH: &str = "/v1/sessions/conv_a/pull-requests";
 
 #[test]
@@ -15,14 +14,12 @@ fn panel_features_and_session_pull_requests_contracts() {
     let core = connected(RouteTransport::local());
     core.transport()
         .queue_ok("GET", "/v1/info", [f1, f2, f3, f4]);
-
     let feat = run(core.panel_features()).unwrap();
     assert!(feat.content_search && feat.pull_requests && !feat.host_pull_requests);
     assert!(feat.comment_anchors && !feat.session_journal && feat.agent_browser_devtools);
     assert_eq!(run(core.panel_features()), Ok(PanelFeatures::default()));
     assert!(run(core.panel_features()).unwrap().session_journal);
     assert!(!run(core.panel_features()).unwrap().session_journal);
-
     let url = "https://github.com/o/r/pull/1";
     let p1 = r#"{"object":"list","data":[{"url":"https://github.com/o/r/pull/1","host":"github.com","repository":"o/r","number":1,"title":"Fix login","relationship":"created","provider":"github","provider_display":{"display_name":"GitHub"},"state":"OPEN","is_draft":true,"state_checked_at":1700000000.5,"first_seen_at":1,"last_seen_at":2}],"last_id":"https://github.com/o/r/pull/1","has_more":true,"synced":false}"#;
     let p2 = r#"{"object":"list","data":[{"url":"https://github.com/o/r/pull/2","host":"github.com","repository":"o/r","number":2,"title":" ","relationship":"inferred","state":"MERGED"},{"url":"https://gitlab.example.com/o/r/-/merge_requests/3","host":"gitlab.example.com","repository":"o/r","number":3,"relationship":"attached","state":null,"provider":"gitlab","provider_display":{"display_name":"GitLab","number_prefix":"!"}}],"last_id":"https://github.com/o/r/pull/3","has_more":false,"synced":true}"#;
@@ -32,7 +29,6 @@ fn panel_features_and_session_pull_requests_contracts() {
     api.queue_ok("GET", PATH, [p1, p2])
         .on_ok("DELETE", PATH, empty)
         .ok(PATH, bad);
-
     let list = run(core.session_pull_requests("conv_a")).unwrap();
     let [a, b, c] = list.pull_requests.as_slice() else {
         panic!("three PRs")

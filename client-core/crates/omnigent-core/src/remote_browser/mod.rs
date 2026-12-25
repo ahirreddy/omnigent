@@ -1,4 +1,5 @@
 //! Remote agent browser: the client side of protocol v1 (design doc section 5).
+use crate::macros::pub_enums;
 
 pub mod attach;
 pub mod codec;
@@ -8,24 +9,16 @@ pub mod rest;
 pub mod state;
 pub mod viewport;
 
-/// Which protocol to use when opening a remote browser.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    feature = "uniffi",
-    derive(uniffi::Enum),
-    uniffi(name = "RemoteBrowserBackend")
-)]
-pub enum BrowserBackend {
-    /// A session's headless Chrome with a live JPEG stream.
-    Chrome,
-    /// An individually allocated tab with the remote browser v1 protocol.
-    HostedTab,
+pub_enums! {
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteBrowserBackend"))] pub enum BrowserBackend => "Which protocol to use when opening a remote browser." {
+        Chrome => "A session's headless Chrome with a live JPEG stream.",
+        HostedTab => "An individually allocated tab with the remote browser v1 protocol.",
+    }
 }
 
 #[cfg(test)]
 #[allow(clippy::redundant_pub_crate, reason = "shared by sibling test modules")]
 mod test_support;
-
 pub use attach::{
     AttachConfig, AttachFailure, AttachInput, AttachOptions, AttachOutput, ChromePage, ChromeState,
     ChromeTabAction, ClosedReason, ConnectionState, DropReason, InputKind, Notice,

@@ -4,133 +4,126 @@
   public import UIKit
 #endif
 
-/// Constraints passed to the measurement of a native control. Nil requests its ideal size.
+/// Constraints proposed when measuring a native control (`nil` requests natural size).
 public struct ControlSizeLimit: Hashable, Sendable {
-  /// The proposed width in points, or nil for the natural width.
+  /// Proposed width in points, or `nil` for natural width.
   public var width: CGFloat?
-  /// The proposed height in points, or nil for the natural height.
+  /// Proposed height in points, or `nil` for natural height.
   public var height: CGFloat?
-
-  /// Propose one or both dimensions to the control.
+  /// Proposes optional width and height limits.
   public init(width: CGFloat? = nil, height: CGFloat? = nil) {
-    self.width = width
-    self.height = height
+    (self.width, self.height) = (width, height)
   }
-
-  /// Propose both dimensions of an existing size.
+  /// Proposes both dimensions of `size`.
   public init(_ size: CGSize) { self.init(width: size.width, height: size.height) }
 }
 
-/// Views can measure directly without recursively asking Auto Layout to lay them out.
+/// Protocol for views that measure directly without triggering Auto Layout.
 @MainActor
 public protocol NativeMeasuring: AnyObject {
+  /// Returns the preferred size fitting within `limit`.
   func preferredSize(in limit: ControlSizeLimit) -> CGSize
 }
 
-/// A control can own either a view or a controller embedded in the nearest parent controller.
+/// Target hosted inside ``BoundControl`` (either a view or a view controller).
 @MainActor
 public protocol NativeControlTarget: AnyObject {
+  /// Platform view participating in layout.
   var controlView: NativeView { get }
 }
 
 extension NativeView: NativeControlTarget {
-  /// A view can be embedded directly.
+  /// The view itself.
   public var controlView: NativeView { self }
 }
 
 extension NativeViewController: NativeControlTarget {
-  /// The controller owns the view that participates in layout.
+  /// The controller's root view.
   public var controlView: NativeView { view }
 }
 
-/// The delegate and window inputs needed to configure an existing control.
+/// Persistent coordinator and current view context passed to ``NativeControlConfiguration``.
 @MainActor
 public struct ControlContext<Coordinator> {
-  /// The delegate shared by all updates to this control.
+  /// Delegate retained across updates to the control.
   public let coordinator: Coordinator
-  /// The window and pane state for this update.
+  /// Window and pane traits for the current update.
   public var environment: NativeViewContext
-  /// Pair the retained coordinator with its current environment.
+  /// Pairs `coordinator` with `environment`.
   public init(coordinator: Coordinator, environment: NativeViewContext) {
-    self.coordinator = coordinator
-    self.environment = environment
+    (self.coordinator, self.environment) = (coordinator, environment)
   }
 }
 
-/// Separates control creation from refreshing retained tables, editors and other stateful views.
+/// Separates control creation from in-place updates of retained native controls.
 @MainActor
 public protocol NativeControlConfiguration {
+  /// Hosted control or controller type.
   associatedtype Control: NativeControlTarget
+  /// Persistent coordinator type.
   associatedtype Coordinator = Void
+  /// Context type pairing ``Coordinator`` and ``NativeViewContext``.
   typealias Context = ControlContext<Coordinator>
-
+  /// Creates the retained coordinator.
   func makeCoordinator() -> Coordinator
+  /// Creates the underlying control once.
   func makeControl(context: Context) -> Control
+  /// Updates `control` in place for the current configuration and context.
   func refresh(_ control: Control, context: Context)
+  /// Optionally overrides measurement for `control` within `limit`.
   func measure(_ limit: ControlSizeLimit, control: Control, context: Context) -> CGSize?
+  /// Releases resources when ``BoundControl`` is deallocated.
   static func releaseControl(_ control: Control, coordinator: Coordinator)
 }
 
 extension NativeControlConfiguration where Coordinator == Void {
-  /// No delegate is needed when the coordinator is Void.
+  /// Default no-op coordinator factory when `Coordinator == Void`.
   public func makeCoordinator() {}
 }
 
 extension NativeControlConfiguration {
-  /// Use the control’s own sizing behavior by default.
+  /// Uses the control's default measurement behavior.
   public func measure(_ limit: ControlSizeLimit, control: Control, context: Context) -> CGSize? {
     nil
   }
-
-  /// Controls without external observers need no explicit teardown.
+  /// Default no-op teardown.
   public static func releaseControl(_ control: Control, coordinator: Coordinator) {}
-
-  /// Builds a retained control that can be reconfigured without changing its identity.
+  /// Creates a retained ``BoundControl`` hosting this configuration.
   public func makeView(in environment: NativeViewContext = .init()) -> BoundControl<Self> {
     BoundControl(self, in: environment)
   }
 }
 
-/// Owns a native view's delegate and applies its configuration in place.
+/// Hosts a retained native control and its coordinator, applying configurations in place.
 @MainActor
 public final class BoundControl<Configuration: NativeControlConfiguration>: NativeLayoutView {
-  /// The platform control retained across configuration changes.
+  /// Platform control retained across configuration updates.
   public let control: Configuration.Control
-  /// The current inputs and persistent delegate.
+  /// Current context and persistent coordinator.
   public private(set) var context: Configuration.Context
-  /// The configuration last applied to the platform control.
+  /// Last configuration applied to ``control``.
   public private(set) var configuration: Configuration
   private var attached = false
-
-  /// Create the delegate and control and apply their initial state.
+  /// Creates the coordinator and control and applies initial configuration.
   public init(_ configuration: Configuration, in environment: NativeViewContext) {
     self.configuration = configuration
-    context = ControlContext(
-      coordinator: configuration.makeCoordinator(), environment: environment)
+    context = ControlContext(coordinator: configuration.makeCoordinator(), environment: environment)
     control = configuration.makeControl(context: context)
     super.init(frame: .zero)
     addSubview(control.controlView)
     attachmentDidChange = { [weak self] _ in self?.syncController() }
     configuration.refresh(control, context: context)
   }
-
-  isolated deinit {
-    Configuration.releaseControl(control, coordinator: context.coordinator)
-  }
-
-  /// Reuses the same control and delegate, preserving focus, selection and scroll position.
+  isolated deinit { Configuration.releaseControl(control, coordinator: context.coordinator) }
+  /// Reconfigures the retained control in place and invalidates measurement.
   public func apply(_ next: Configuration, in environment: NativeViewContext) {
     configuration = next
     context.environment = environment
     next.refresh(control, context: context)
     invalidateMeasurement()
   }
-
-  /// Prefer the configured measurement, then the control’s own size.
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    if let size = configuration.measure(limit, control: control, context: context) {
-      return size
-    }
+    if let size = configuration.measure(limit, control: control, context: context) { return size }
     let content = control.controlView
     if let direct = content as? any NativeMeasuring { return direct.preferredSize(in: limit) }
     let intrinsic = content.intrinsicContentSize
@@ -138,17 +131,12 @@ public final class BoundControl<Configuration: NativeControlConfiguration>: Nati
       width: limit.width ?? max(0, intrinsic.width),
       height: limit.height ?? max(0, intrinsic.height))
   }
-
   public override var intrinsicContentSize: CGSize {
     let limit = ControlSizeLimit(width: bounds.width > 0 ? bounds.width : nil)
     return configuration.measure(limit, control: control, context: context)
       ?? control.controlView.intrinsicContentSize
   }
-
-  public override func arrange(in rect: CGRect) {
-    control.controlView.place(in: rect)
-  }
-
+  public override func arrange(in rect: CGRect) { control.controlView.place(in: rect) }
   private func syncController() {
     guard let child = control as? NativeViewController else { return }
     let owner = containingController
@@ -169,7 +157,7 @@ public final class BoundControl<Configuration: NativeControlConfiguration>: Nati
 }
 
 extension NativeView {
-  /// Finds the actual parent controller for this window, including sheets and additional scenes.
+  /// Nearest ancestor view controller in the responder chain when attached to a window.
   public var containingController: NativeViewController? {
     #if os(macOS)
       guard unsafe window != nil else { return nil }

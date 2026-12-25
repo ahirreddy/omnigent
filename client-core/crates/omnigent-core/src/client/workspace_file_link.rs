@@ -7,22 +7,14 @@ use url::Url;
 use super::requests::validate_identifier;
 use super::{ClientCore, SessionError};
 use crate::http::{HttpHeader, HttpTransport};
+use crate::macros::pub_enums;
 use crate::workspace::WorkspacePath;
 
-/// The action a GitHub-backed workspace can offer in its file viewer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum WorkspaceFileLink {
-    /// The pushed revision and repository-relative file.
-    Available {
-        /// HTTPS URL in the push repository.
-        url: String,
-    },
-    /// The repository is known but does not have an unambiguous pushed branch.
-    Unavailable {
-        /// Why the file has no remote destination.
-        reason: String,
-    },
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum WorkspaceFileLink => "The action a GitHub-backed workspace can offer in its file viewer." {
+        Available { url: String => "HTTPS URL in the push repository." } => "The pushed revision and repository-relative file.",
+        Unavailable { reason: String => "Why the file has no remote destination." } => "The repository is known but does not have an unambiguous pushed branch.",
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -140,7 +132,6 @@ impl Context {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Reads the host's push target and resolves a file within the workspace.
-    ///
     /// # Errors
     /// Returns the connection or response error if the server cannot read the repository.
     pub async fn workspace_file_link(
@@ -203,10 +194,9 @@ impl<T: HttpTransport> ClientCore<T> {
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-
     use super::*;
     use crate::client::test_support::{RouteTransport, connected};
+    use futures::executor::block_on;
 
     #[test]
     fn connect_route_gating_and_context_links() {
@@ -236,7 +226,6 @@ mod tests {
             hdrs.iter()
                 .any(|h| h.name == "Connect-Protocol-Version" && h.value == "1")
         );
-
         let raw = r#"{"workspacePrefix":"sub/","headSha":"abc","push":{"host":"code.example.com","owner":"t","repo":"p","branch":"b/1","trackingSha":"abc"}}"#;
         let mut ctx: Context = serde_json::from_str(raw).unwrap();
         let known = ["code.example.com".to_owned()];

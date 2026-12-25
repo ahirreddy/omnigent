@@ -1,14 +1,12 @@
 //! Skill discovery and composer command/mention/clear/message sends.
 
-use serde_json::json;
-
 use super::events::SendPayload;
 use super::test_support::{
     RouteTransport, body_json, cache_row, connected, header, json_str, live, query_value, record,
     run,
 };
 use super::{ClientEvent, SessionError as E};
-
+use serde_json::json;
 const EVENTS: &str = "/v1/sessions/conv_a/events";
 
 #[test]
@@ -44,7 +42,6 @@ fn skill_catalogs_commands_and_mentions() {
         run(core.host_skills("host_a", "claude", "/w", None)),
         Err(E::MalformedResponse { .. })
     ));
-
     let transport = RouteTransport::local();
     transport.queue_ok(
         "POST",
@@ -119,7 +116,6 @@ fn clear_context_offline_hold_and_background_titles() {
         r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":1}"#,
     );
     assert_eq!(run(core.clear_context("conv_a")), Err(E::ReadOnly));
-
     let transport = RouteTransport::local();
     let off = r#"{"error":{"code":"host_offline","message":"The host is offline."}}"#;
     let down = r#"{"error":{"code":"runner_unavailable","message":"x"}}"#;

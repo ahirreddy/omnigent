@@ -7,42 +7,33 @@ pub use omnigent_core::notifications::route::NotificationKind;
 
 use crate::decisions::DecisionCard;
 use crate::errors::CoreError;
-use crate::macros::{ffi_enums, ffi_records, struct_from};
+use crate::macros::{enum_from, ffi_enums, ffi_records, struct_from};
 use crate::project_driver::ProjectFolderPaging;
 use crate::sessions::{ProjectSortMode, ProjectSummary, SessionListChange};
 use crate::terminal::{HarnessTerminal, TerminalRow};
 use crate::transcript::{EventSection, JournalEntry, Row, SessionHeader, TranscriptChange};
 
-/// Receives every [`CoreEvent`] in order on a background thread.
 #[uniffi::export(with_foreign)]
 pub trait CoreListener: Send + Sync {
-    /// Handles one event.
     fn on_event(&self, event: CoreEvent);
 }
 
 ffi_records! {
-    /// A Databricks workspace sign-in challenge for the host to present.
     [Clone, PartialEq, Eq]
     pub struct DatabricksChallenge {
         attempt_id: u64, authorize_url: String, callback_host: String, callback_path: String,
     }
-    /// A browser-ticket sign-in waiting for approval.
     [Clone, PartialEq, Eq]
-    pub struct BrowserLoginInfo {
-        login_url: String, user_code: Option<String>, expires_at_ms: u64,
-    }
-    /// A native OIDC sign-in challenge for the host to present.
+    pub struct BrowserLoginInfo { login_url: String, user_code: Option<String>, expires_at_ms: u64 }
     [Clone, PartialEq, Eq]
     pub struct OidcChallenge {
         attempt_id: u64, authorize_url: String, callback_scheme: String, redirect_uri: String,
     }
-    /// The server the core is connected to.
     [Clone, PartialEq, Eq]
     pub struct ConnectedServer {
         base_url: String, server_name: Option<String>, user_id: String, account_id: String,
         mode: AuthenticationMode,
     }
-    /// A notification to show now.
     [Clone, PartialEq, Eq]
     pub struct AttentionNotification {
         session_id: String, kind: NotificationKind, title: Option<String>, body: String,
@@ -50,20 +41,17 @@ ffi_records! {
 }
 
 ffi_enums! {
-    /// The state of one realtime connection.
     pub enum LinkState {
         Idle, Connecting, Live,
         Reconnecting { reason: CoreError, failures: u32, delay_ms: u64 },
         Closed, Stopped, Failed { error: CoreError },
     }
-    /// How the app may sign in to a server.
     pub enum SignInMethod {
         Password, Browser { redirect_uri: String }, LoopbackBrowser { path: String }, BrowserTicket,
         DatabricksWorkspace {
             workspace_host: String, loopback: bool, callback_host: String, callback_path: String,
         },
     }
-    /// Where the connection to a server stands.
     pub enum ConnectionPhase {
         Disconnected, Discovering { server_url: String },
         SignInRequired {
@@ -75,9 +63,7 @@ ffi_enums! {
         Connecting { base_url: String }, Connected { server: ConnectedServer },
         Failed { server_url: String, error: CoreError },
     }
-    /// Where an error came from.
     pub enum ErrorScope { Connection, SessionList, Session { session_id: String }, Notifications }
-    /// A change the app should apply, delivered in order.
     [Clone, PartialEq]
     pub enum CoreEvent {
         ConnectionChanged { phase: ConnectionPhase },
@@ -123,30 +109,12 @@ ffi_enums! {
     }
 }
 
-impl From<core::realtime::ConnectionState> for LinkState {
-    fn from(state: core::realtime::ConnectionState) -> Self {
-        use core::realtime::ConnectionState as S;
-        match state {
-            S::Idle => Self::Idle,
-            S::Connecting => Self::Connecting,
-            S::Live => Self::Live,
-            S::Reconnecting {
-                reason,
-                failures,
-                delay_ms,
-            } => Self::Reconnecting {
-                reason: reason.into(),
-                failures,
-                delay_ms,
-            },
-            S::Closed => Self::Closed,
-            S::Stopped => Self::Stopped,
-            S::Failed { error } => Self::Failed {
-                error: error.into(),
-            },
-        }
-    }
-}
+enum_from!(core::realtime::ConnectionState => LinkState {
+    unit: [Idle, Connecting, Live, Closed, Stopped],
+    S::Reconnecting { reason, failures, delay_ms } =>
+        Self::Reconnecting { reason: reason.into(), failures, delay_ms },
+    S::Failed { error } => Self::Failed { error: error.into() },
+});
 
 struct_from!(core::notifications::attention::AttentionNotification => AttentionNotification {
     same: [session_id, kind, title],

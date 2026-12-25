@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::macros::pub_structs;
 use crate::projects::ProjectSummary;
 use crate::sessions::SessionSummary;
 
@@ -14,14 +15,11 @@ pub const MAX_ABS_COORDINATE: i64 = 1_000_000;
 const CELL_WIDTH: i64 = GRID_STEP * 10;
 const CELL_HEIGHT: i64 = GRID_STEP * 5;
 
-/// A card's top-left corner on its board.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct CanvasPosition {
-    /// Points from the board's origin.
-    pub x: i64,
-    /// Points from the board's origin.
-    pub y: i64,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CanvasPosition => "A card's top-left corner on its board." {
+        pub x: i64 => "Points from the board's origin.",
+        pub y: i64 => "Points from the board's origin.",
+    }
 }
 
 impl CanvasPosition {

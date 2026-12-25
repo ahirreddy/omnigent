@@ -17,11 +17,11 @@ import Testing
 struct SettingsCrossPlatformLogicTests {
   @Test func searchIndexAndPortability() throws {
     let entries = SettingsSearchIndex.entries(
-      SettingsSearchScope(
+      .init(
         categories: ["General", "Appearance", "Servers"], serverPanes: [.harnesses, .archived],
         serversCategory: "Servers", isMac: true))
     let touch = SettingsSearchIndex.entries(
-      SettingsSearchScope(
+      .init(
         categories: ["General", "Appearance"], serverPanes: [.harnesses], serversCategory: nil,
         isMac: false))
     #expect(
@@ -51,33 +51,27 @@ struct SettingsCrossPlatformLogicTests {
             "web-theme": "dark", GitPreferences.alwaysUseWorktreeKey: "true",
             "omnigent:ui-font-size": "14",
           ] && exportedCount == 3)
-      #expect(throws: SettingsPortability.ImportError.invalidJSON) {
-        try SettingsPortability.settings(in: Data("{".utf8))
-      }
-      for bad in [
-        #"{"settings":{}}"#, #"{"version":1,"settings":{"evil":"x"}}"#,
-        #"{"version":1,"settings":{"web-theme":3}}"#, #"{"version":true,"settings":{}}"#,
-      ] {
-        #expect(throws: SettingsPortability.ImportError.notSettings) {
-          try SettingsPortability.settings(in: Data(bad.utf8))
-        }
-      }
+      for (raw, err): (String, SettingsPortability.ImportError) in [
+        ("{", .invalidJSON), (#"{"settings":{}}"#, .notSettings),
+        (#"{"version":1,"settings":{"evil":"x"}}"#, .notSettings),
+        (#"{"version":1,"settings":{"web-theme":3}}"#, .notSettings),
+        (#"{"version":true,"settings":{}}"#, .notSettings),
+      ] { #expect(throws: err) { try SettingsPortability.settings(in: Data(raw.utf8)) } }
       defaults.set("light", forKey: "omnigent:terminal-theme")
-      let count = SettingsPortability.apply(
+      let applied = SettingsPortability.apply(
         [
           GitPreferences.alwaysUseWorktreeKey: "true", "omnigent:ui-font-size": "16",
           "web-theme": "dark",
         ], to: defaults)
-      #expect(
-        count == 3 && defaults.object(forKey: "omnigent:terminal-theme") == nil
-          && defaults.object(forKey: "omnigent:ui-font-size") as? Double == 16)
       defaults.set("dark", forKey: ThemePreferences.modeKey)
       defaults.set("main", forKey: GitPreferences.defaultBaseBranchKey)
       let theme = ThemePreferences(defaults: defaults)
       SettingsPortability.resetAppearance(defaults)
       theme.reload(from: defaults)
       #expect(
-        theme.mode == .system
+        applied == 3 && defaults.object(forKey: "omnigent:terminal-theme") == nil
+          && defaults.object(forKey: "omnigent:ui-font-size") as? Double == 16
+          && theme.mode == .system
           && defaults.string(forKey: GitPreferences.defaultBaseBranchKey) == "main")
     }
   }
@@ -89,29 +83,17 @@ struct SettingsCrossPlatformLogicTests {
       PickerVisibilityEntry(name: "polly", title: "polly", group: .agents),
     ]
     let stored = PickerVisibility.stored(["polly", "debby"])
-    #expect(
-      stored == #"["debby","polly"]"# && PickerVisibility.hiddenNames(stored) == ["debby", "polly"]
-        && PickerVisibility.hiddenNames("{not json").isEmpty
-        && PickerVisibility.shown(
-          entries, name: \.name, id: \.name, selectedID: "debby", hidden: ["debby", "polly"]
-        ).map(\.name) == ["claude-native-ui", "debby"]
-        && PickerVisibility.summary(entries, hidden: ["debby", "polly"])
-          == "Showing 1 of 3. Hidden: debby and polly."
-    )
     var cal = Calendar(identifier: .gregorian)
     cal.timeZone = TimeZone(identifier: "UTC") ?? .gmt
     let now = Date(timeIntervalSince1970: 1_793_880_000)
     let stamp = Int64(now.timeIntervalSince1970)
-    func session(_ id: String, daysAgo: Double) -> OmnigentUIComponents.SessionSummary {
+    let sessions = [
+      ("today-1", 0.1), ("old", 90), ("today-2", 0.2), ("yesterday", 1), ("week", 3), ("month", 20),
+    ].map { id, ago -> OmnigentUIComponents.SessionSummary in
       var item = PreviewData.sessions[0]
-      (item.id, item.updatedAt) = (id, Int64(now.timeIntervalSince1970 - daysAgo * 86_400))
+      (item.id, item.updatedAt) = (id, Int64(now.timeIntervalSince1970 - ago * 86_400))
       return item
     }
-    let sessions = [
-      session("today-1", daysAgo: 0.1), session("old", daysAgo: 90),
-      session("today-2", daysAgo: 0.2), session("yesterday", daysAgo: 1),
-      session("week", daysAgo: 3), session("month", daysAgo: 20),
-    ]
     let groups = ArchivedGroup.groups(sessions, now: now, calendar: cal)
     let info = [
       "old": ArchivedSessionInfo(archivedAt: stamp - 40 * 86_400, canDelete: true),
@@ -126,17 +108,24 @@ struct SettingsCrossPlatformLogicTests {
       .init(name: name, isNew: true, transport: trans, url: url, command: cmd, credentials: creds)
     }
     let trimmed = MCPServerEditorSheet.finished(
-      MCPServerEdit(name: " docs ", isNew: true, url: " https://x.dev ", command: " npx "))
+      .init(name: " docs ", isNew: true, url: " https://x.dev ", command: " npx "))
     #expect(
-      Set(groups.map(\.label)).count == groups.count && groups.count == 5
+      stored == #"["debby","polly"]"# && PickerVisibility.hiddenNames(stored) == ["debby", "polly"]
+        && PickerVisibility.hiddenNames("{not json").isEmpty
+        && PickerVisibility.shown(
+          entries, name: \.name, id: \.name, selectedID: "debby", hidden: ["debby", "polly"]
+        ).map(\.name) == ["claude-native-ui", "debby"]
+        && PickerVisibility.summary(entries, hidden: ["debby", "polly"])
+          == "Showing 1 of 3. Hidden: debby and polly."
+        && Set(groups.map(\.label)).count == groups.count && groups.count == 5
         && [
           ("Today", ["today-1", "today-2"]), ("Yesterday", ["yesterday"]),
           ("Previous 7 days", ["week"]), ("Previous 30 days", ["month"]),
         ].allSatisfy { label, ids in groups.first { $0.label == label }?.sessions.map(\.id) == ids }
         && ArchivedRetention.expired(sessions, info: info, days: 30, now: now) == ["old"]
-        && ArchivedRetention.expired(sessions, info: info, days: nil, now: now).isEmpty
-        && ArchivedRetention.expired(sessions, info: info, days: Int.max, now: now).isEmpty
-        && ArchivedRetention.days("30") == 30 && ArchivedRetention.days("0") == nil
+        && [nil, Int.max].allSatisfy {
+          ArchivedRetention.expired(sessions, info: info, days: $0, now: now).isEmpty
+        } && ArchivedRetention.days("30") == 30 && ArchivedRetention.days("0") == nil
         && ArchivedRetention.days("-7") == nil
         && ServerSettingsPane.allCases.filter(\.isAdmin) == [
           .adminGeneral, .members, .policies, .sharing,
@@ -165,31 +154,31 @@ struct SettingsCrossPlatformLogicTests {
     private final class FontRow: NativeLayoutView {
       private let field: ContentField
       private let ready: EditedValue<Bool>
-      private let observation = NativeObservation()
-      private var context: NativeViewContext
-      private lazy var request = AppKitSettingsRow(
+      private let obs = NativeObservation()
+      private var ctx: NativeViewContext
+      private lazy var req = AppKitSettingsRow(
         "settings.code-font-family", row: field, control: field.field)
-      init(ready: EditedValue<Bool>, family: EditedValue<String>, in context: NativeViewContext) {
-        (self.context, self.ready) = (context, ready)
-        field = ContentField("Font family", text: family.binding, in: context)
+      init(ready: EditedValue<Bool>, family: EditedValue<String>, in ctx: NativeViewContext) {
+        (self.ctx, self.ready) = (ctx, ready)
+        field = ContentField("Font family", text: family.binding, in: ctx)
         super.init(frame: .zero)
         addSubview(field)
-        observation.bind {
+        obs.bind {
           ready.value
         } update: { [weak self] loaded in
           guard let self else { return }
           field.isHidden = !loaded
-          update(self.context)
+          update(self.ctx)
         }
       }
       @available(*, unavailable) required init?(coder: NSCoder) { nil }
-      func update(_ context: NativeViewContext) {
-        self.context = context
-        if ready.value { _ = request.update(in: context) }
+      func update(_ ctx: NativeViewContext) {
+        self.ctx = ctx
+        if ready.value { _ = req.update(in: ctx) }
       }
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        request.revealIfMounted()
+        req.revealIfMounted()
       }
       override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
         field.preferredSize(in: limit)
@@ -217,19 +206,20 @@ struct SettingsCrossPlatformLogicTests {
                 SettingsSwitchRow(
                   title: "Dark canvas", detail: "", identifier: "settings.appearance",
                   isOn: darkCanvas.binding
-                ).makeView(in: ctx), FontRow(ready: familyReady, family: family, in: ctx),
+                ).makeView(in: ctx),
+                FontRow(ready: familyReady, family: family, in: ctx),
               ])
           }, update: { pane, ctx in (pane.subviews.last as? FontRow)?.update(ctx) }),
         SettingsPageCategory(
           "Servers", systemImage: "network", isWide: true,
           content: NSTextField(labelWithString: "Servers pane")),
       ]
-      let entries = SettingsSearchIndex.entries(
-        SettingsSearchScope(
-          categories: categories.map(\.id), serverPanes: [.archived], serversCategory: "Servers",
-          isMac: true))
       let search = SettingsSearchConfiguration(
-        entries: entries, focusRequest: focusRequest.binding,
+        entries: SettingsSearchIndex.entries(
+          .init(
+            categories: categories.map(\.id), serverPanes: [.archived], serversCategory: "Servers",
+            isMac: true)),
+        focusRequest: focusRequest.binding,
         openServerPane: { [log] in log.record("pane \($0.rawValue)") })
       var ctx = NativeViewContext()
       ctx.flattensGlass = true
@@ -241,51 +231,39 @@ struct SettingsCrossPlatformLogicTests {
       ) { screen in
         await screen.settleTasks()
         screen.settle(0.1)
-        try screen.expectShows("General pane")
         let field = try screen.firstSearch()
-        let delegate = unsafe (screen.window.firstResponder as? NSText)?.delegate
-        #expect(delegate === field && !focusRequest.value)
-        @MainActor func searchQuery(_ text: String) throws {
-          try screen.replaceText(in: field, with: text)
-          screen.settle(0.1)
+        let focused = unsafe (screen.window.firstResponder as? NSText)?.delegate === field
+        @MainActor func find(_ text: String, commit: Bool = false) -> UIStep {
+          .act { scr in
+            try scr.replaceText(in: field, with: text)
+            scr.settle(0.1)
+            if commit {
+              try scr.pressReturn()
+              await scr.settleTasks()
+            }
+          }
         }
-        try searchQuery("code font family")
-        try screen.pressReturn()
-        await screen.settleTasks()
-        try searchQuery("keyboard")
-        familyReady.value = true
-        await screen.settleTasks()
-        try screen.type(" x")
-        #expect(field.stringValue == "keyboard x" && family.value.isEmpty)
-        familyReady.value = false
-        await screen.settleTasks()
-        try searchQuery("code font family")
-        try screen.pressReturn()
-        await screen.settleTasks()
-        #expect(selection.value == "Appearance")
-        familyReady.value = true
-        await screen.settleTasks()
-        screen.settle()
-        try screen.type("Mono")
-        #expect(family.value == "Mono")
-        try searchQuery("archived sessions")
-        try screen.pressReturn()
-        #expect(log.entries == ["pane archived"])
-        try searchQuery("theme")
-        try screen.pressEscape()
-        screen.settle(0.1)
-        let escCleared = log.entries == ["pane archived"] && field.stringValue.isEmpty
-        let escBack = try screen.pressShortcut(keyCode: 53, characters: "\u{1B}", modifiers: [])
-        try screen.click(try screen.center(ofRow: 1))
-        let pickedApp = selection.value == "Appearance"
-        try screen.set(try screen.firstSwitch(), isOn: true)
-        try screen.selectRow(2)
-        try screen.expectShows("Servers pane")
-        try screen.clickButton(id: "settings-back", visibleOnly: true)
-        let cmdW = try screen.pressShortcut(keyCode: 13, characters: "w", modifiers: .command)
-        #expect(
-          escCleared && escBack && pickedApp && darkCanvas.value && selection.value == "Servers"
-            && cmdW && log.entries == ["pane archived", "back", "back", "back"])
+        try await screen.drive(
+          .has("General pane"), .exp(focused && !focusRequest.value),
+          find("code font family", commit: true), find("keyboard"),
+          .act { _ in familyReady.value = true }, .wait, .type(" x"),
+          .exp(field.stringValue == "keyboard x" && family.value.isEmpty),
+          .act { _ in familyReady.value = false }, .wait,
+          find("code font family", commit: true), .exp(selection.value == "Appearance"),
+          .act { _ in familyReady.value = true }, .wait, .tick, .type("Mono"),
+          .exp(family.value == "Mono"), find("archived sessions", commit: true),
+          .exp(log.entries == ["pane archived"]), find("theme"), .esc, .slp(0.1),
+          .exp(log.entries == ["pane archived"] && field.stringValue.isEmpty),
+          .exp(try screen.pressShortcut(keyCode: 53, characters: "\u{1B}", modifiers: [])),
+          .act { try $0.click(try $0.center(ofRow: 1)) }, .exp(selection.value == "Appearance"),
+          .act {
+            try $0.set(try $0.firstSwitch(), isOn: true)
+            try $0.selectRow(2)
+          }, .has("Servers pane"), .btnID("settings-back", visibleOnly: true),
+          .exp(
+            try screen.pressShortcut(keyCode: 13, characters: "w", modifiers: .command)
+              && darkCanvas.value && selection.value == "Servers"
+              && log.entries == ["pane archived", "back", "back", "back"]))
       }
     }
 
@@ -304,100 +282,89 @@ struct SettingsCrossPlatformLogicTests {
       #expect(throws: CocoaError.self) {
         try TextExportDocument(file: FileWrapper(regularFileWithContents: Data([0xFF, 0xFE])))
       }
-      let hosts = [
-        SettingChoice(id: "m1", title: "Build Mac"), SettingChoice(id: "m2", title: "Laptop"),
-      ]
+      let hosts = [SettingChoice(id: "m1", title: "Build Mac"), .init(id: "m2", title: "Laptop")]
       let sources = [
-        SettingChoice(id: "all", title: "All harnesses"),
-        SettingChoice(id: "codex", title: "Codex"),
-        SettingChoice(id: "claude", title: "Claude Code"),
+        SettingChoice(id: "all", title: "All harnesses"), .init(id: "codex", title: "Codex"),
+        .init(id: "claude", title: "Claude Code"),
       ]
       let (importGate, log) = (AsyncGate(), log)
       var actions = ServerSettingsActions()
-      actions.importSessions = { host, source, limit, exact in
-        log.record("import \(host) \(source) \(limit) \(exact ?? "-")")
+      actions.importSessions = { host, src, limit, exact in
+        log.record("import \(host) \(src) \(limit) \(exact ?? "-")")
         await importGate.wait()
         return "Imported 3"
+      }
+      @MainActor func form<Pane: SettingsContent>(_ pane: Pane) -> UIStep {
+        .show(settingsFormRoot(store: store, pane))
       }
       try await withSlot(
         settingsFormRoot(store: store, ComposerSettingsSection()), width: 800, height: 800
       ) { screen in
-        @MainActor func show<Pane: SettingsContent>(_ pane: Pane) {
-          screen.show(settingsFormRoot(store: store, pane))
-        }
-        try screen.click(screen.switches[0])
-        #expect(store.bool(forKey: ComposerPreferences.submitWithCommandReturnKey))
-        await screen.settleTasks()
-        try screen.expectShows("Return inserts a new line; Command-Return sends.")
-        try screen.click(screen.switches[1])
-        show(SessionSettingsSection())
-        try screen.click(try screen.firstSwitch())
-        show(ProjectBoardSettingsSection())
-        try screen.click(try screen.first(SettingsSwitchView.self))
-        show(LinksAndSessionsSettingsSection())
-        for idx in [0, 1] { try screen.click(screen.switches[idx]) }
-        show(InterfaceAppearanceSections())
-        try screen.click(try screen.firstSwitch())
-        for (choice, titled) in [
-          (TranscriptViewDefault.terminal.title, TranscriptViewDefault.chat.title),
-          (WorkspacePanelDefault.open.title, WorkspacePanelDefault.collapsed.title),
-          (DefaultWorkspaceTab.changes.title, DefaultWorkspaceTab.files.title),
-        ] { try screen.choose(choice, inPopUpTitled: titled) }
-        try screen.replaceText(in: try #require(screen.textFields.last), with: "Menlo")
-        try screen.click(try #require(screen.switches.last))
-        show(GitSettingsPane(archiveWorktreeCleanup: true))
-        try screen.click(try screen.firstSwitch())
-        try screen.fillField("main")
-        try screen.choose("Delete the worktree", inPopUp: try screen.firstPopUp())
-        #expect(
-          store.object(forKey: ComposerPreferences.alwaysSteerKey) as? Bool == false
-            && store.object(forKey: SessionSettingsSection.backgroundTitlesKey) as? Bool == false
-            && store.object(forKey: InterfacePreferences.projectBoardKey) as? Bool == false
-            && store.object(forKey: InterfacePreferences.openLinksInAppKey) as? Bool == false
-            && store.bool(forKey: InterfacePreferences.openSubagentsInPanelKey)
-            && store.bool(forKey: InterfacePreferences.hideUnconfiguredHarnessesKey)
-            && store.string(forKey: TranscriptViewDefault.key)
-              == TranscriptViewDefault.terminal.rawValue
-            && store.string(forKey: InterfacePreferences.workspacePanelKey) == "open"
-            && store.string(forKey: InterfacePreferences.defaultWorkspaceTabKey)
-              == DefaultWorkspaceTab.changes.rawValue
-            && code.family == "Menlo" && code.isHeavier
-            && store.bool(forKey: GitPreferences.alwaysUseWorktreeKey)
-            && store.string(forKey: GitPreferences.defaultBaseBranchKey) == "main"
-            && store.string(forKey: GitPreferences.deleteWorktreesOnArchiveKey) == "true")
-        show(ImportSessionsPane(hosts: hosts, sources: sources, actions: actions))
-        SystemSideEffects.answer(panel: .OK, panelURL: tempURL("\(UUID())/no-write.txt"))
-        MessageTextExport.save("text", name: "sample.txt", from: screen.host)
-        screen.settle(0.2)
-        #expect(SystemSideEffects.record.alertMessages == ["Could Not Save"])
-        for (choice, titled) in [
-          ("Laptop", "Build Mac"), ("Codex", "All harnesses"), ("100 sessions", "25 sessions"),
-        ] { try screen.choose(choice, inPopUpTitled: titled) }
-        try screen.clickButton(at: 0)
-        try await screen.letTasksRun()
-        #expect(
-          screen.allViews.contains { $0 is NSProgressIndicator } && screen.buttonFrames.isEmpty)
-        importGate.open()
-        try await screen.letTasksRun()
-        #expect(log.take() == ["import m2 codex 100 -"])
-        try screen.expectShows("Imported 3")
-        show(ImportSessionsPane(hosts: hosts, sources: sources, actions: actions))
-        try screen.choose("Session by ID", inPopUpTitled: "Recent sessions")
-        #expect(
-          screen.popUps.contains { $0.title == "Claude Code" } && screen.buttonFrames.isEmpty)
-        try screen.fillField(" abc ")
-        try screen.pressReturn()
-        try await screen.letTasksRun()
-        #expect(log.take() == ["import m1 claude 25 abc"])
+        try await screen.drive(
+          .swi(0), .exp(store.bool(forKey: ComposerPreferences.submitWithCommandReturnKey)), .wait,
+          .has("Return inserts a new line; Command-Return sends."), .swi(1),
+          form(SessionSettingsSection()), .swi(0), form(ProjectBoardSettingsSection()),
+          .act { try $0.click(try $0.first(SettingsSwitchView.self)) },
+          form(LinksAndSessionsSettingsSection()), .swi(0, 1),
+          form(InterfaceAppearanceSections()), .swi(0),
+          .pop(TranscriptViewDefault.terminal.title, TranscriptViewDefault.chat.title),
+          .pop(WorkspacePanelDefault.open.title, WorkspacePanelDefault.collapsed.title),
+          .pop(DefaultWorkspaceTab.changes.title, DefaultWorkspaceTab.files.title),
+          .act { try $0.replaceText(in: try #require($0.textFields.last), with: "Menlo") },
+          .swiLast, form(GitSettingsPane(archiveWorktreeCleanup: true)), .swi(0), .fld("main"),
+          .pick("Delete the worktree"),
+          .exp(
+            store.object(forKey: ComposerPreferences.alwaysSteerKey) as? Bool == false
+              && store.object(forKey: SessionSettingsSection.backgroundTitlesKey) as? Bool == false
+              && store.object(forKey: InterfacePreferences.projectBoardKey) as? Bool == false
+              && store.object(forKey: InterfacePreferences.openLinksInAppKey) as? Bool == false
+              && store.bool(forKey: InterfacePreferences.openSubagentsInPanelKey)
+              && store.bool(forKey: InterfacePreferences.hideUnconfiguredHarnessesKey)
+              && store.string(forKey: TranscriptViewDefault.key)
+                == TranscriptViewDefault.terminal.rawValue
+              && store.string(forKey: InterfacePreferences.workspacePanelKey) == "open"
+              && store.string(forKey: InterfacePreferences.defaultWorkspaceTabKey)
+                == DefaultWorkspaceTab.changes.rawValue
+              && code.family == "Menlo" && code.isHeavier
+              && store.bool(forKey: GitPreferences.alwaysUseWorktreeKey)
+              && store.string(forKey: GitPreferences.defaultBaseBranchKey) == "main"
+              && store.string(forKey: GitPreferences.deleteWorktreesOnArchiveKey) == "true"),
+          form(ImportSessionsPane(hosts: hosts, sources: sources, actions: actions)),
+          .act {
+            SystemSideEffects.answer(panel: .OK, panelURL: tempURL("\(UUID())/no-write.txt"))
+            MessageTextExport.save("text", name: "sample.txt", from: $0.host)
+            $0.settle(0.2)
+          }, .exp(SystemSideEffects.record.alertMessages == ["Could Not Save"]),
+          .pop("Laptop", "Build Mac"), .pop("Codex", "All harnesses"),
+          .pop("100 sessions", "25 sessions"), .btn(0), .tasks,
+          .exp(
+            screen.allViews.contains { $0 is NSProgressIndicator } && screen.buttonFrames.isEmpty),
+          .act { _ in importGate.open() }, .tasks, .exp(log.take() == ["import m2 codex 100 -"]),
+          .has("Imported 3"),
+          form(ImportSessionsPane(hosts: hosts, sources: sources, actions: actions)),
+          .pop("Session by ID", "Recent sessions"),
+          .exp(screen.popUps.contains { $0.title == "Claude Code" } && screen.buttonFrames.isEmpty),
+          .fld(" abc "), .ret, .tasks, .exp(log.take() == ["import m1 claude 25 abc"]))
       }
     }
 
     @Test func pickerVisibilityDataFlowDocumentsAndImport() async throws {
       let entries = [
         PickerVisibilityEntry(name: "codex", title: "Codex", group: .harnesses),
-        PickerVisibilityEntry(name: "polly", title: "Polly", group: .agents),
+        .init(name: "polly", title: "Polly", group: .agents),
       ]
-      let (attempts, store) = (EditedValue(0), store)
+      let (attempts, store, staleGate) = (EditedValue(0), store, AsyncGate())
+      let source = EditedValue(
+        PickerVisibilitySource(server: "one") {
+          await staleGate.wait()
+          return .failed("The last server")
+        })
+      let goodURL = tempURL("settings-\(UUID()).json")
+      try Data(
+        #"{"version":1,"settings":{"\#(ThemePreferences.modeKey)":"dark","omnigent:ui-font-size":"18"}}"#
+          .utf8
+      ).write(to: goodURL)
+      defer { try? FileManager.default.removeItem(at: goodURL) }
       try await withSlot(
         settingsFormRoot(
           store: store,
@@ -407,70 +374,57 @@ struct SettingsCrossPlatformLogicTests {
               return attempts.value == 1 ? .failed("Offline") : .loaded(entries)
             })), width: 800, height: 400
       ) { screen in
-        try await screen.letTasksRun()
-        try screen.expectShows("Couldn't load this server's harnesses and agents: Offline")
-        try screen.clickButton(at: 0)
-        try await screen.letTasksRun()
-        try screen.expectShows("Showing all 2.")
-        try screen.clickButton(at: 0)
-        #expect(screen.waitSheet())
-        let polly = try screen.button("settings.picker-visibility-toggle-polly")
-        try screen.click(
-          polly.convert(CGPoint(x: 8, y: polly.bounds.midY), to: screen.activeWindow.contentView))
-        #expect(
-          PickerVisibility.hiddenNames(store.string(forKey: PickerVisibility.key)) == ["polly"])
-        try screen.clickButton(id: "sheet-done")
-        #expect(screen.waitSheet(false))
-        try screen.expectShows("Showing 1 of 2. Hidden: Polly.")
-        try screen.clickButton(at: 1)
-        #expect(store.string(forKey: PickerVisibility.key) == nil)
-        let staleGate = AsyncGate()
-        let source = EditedValue(
-          PickerVisibilitySource(server: "one") {
-            await staleGate.wait()
-            return .failed("The last server")
-          })
-        screen.show(
-          ObservedSlot(
-            { source.value },
-            apply: { next, inner in
-              var ctx = NativeViewContext(view: inner)
-              ctx.settingsDefaults = store
-              inner.mount(
-                make: { PickerVisibilityControls(source: next, in: ctx) },
-                update: { ($0 as? PickerVisibilityControls)?.update(next, in: ctx) })
-            }))
-        try await screen.letTasksRun()
-        source.value = PickerVisibilitySource(server: "two") { .loaded(entries) }
-        try await screen.letTasksRun()
-        staleGate.open()
-        try await screen.letTasksRun()
-        try screen.expectShows("Showing all 2.", hidden: ["The last server"])
-        store.set("17", forKey: "omnigent:ui-font-size")
         let theme = ThemePreferences(defaults: store)
         let flow = SettingsDataFlow(theme: theme, defaults: store)
-        screen.window.setContentSize(NSSize(width: 800, height: 800))
-        screen.show(settingsFormRoot(store: store, SettingsDataSection(flow: flow)))
-        try screen.clickButton(at: 0)
-        let exportedSettings = try SettingsPortability.settings(
-          in: try #require(flow.exporting).data)
-        #expect(flow.isExporting && exportedSettings["omnigent:ui-font-size"] == "17")
-        flow.isExporting = false
-        #expect(flow.exporting == nil)
-        let goodURL = tempURL("settings-\(UUID()).json")
-        try Data(
-          #"{"version":1,"settings":{"\#(ThemePreferences.modeKey)":"dark","omnigent:ui-font-size":"18"}}"#
-            .utf8
-        ).write(to: goodURL)
-        defer { try? FileManager.default.removeItem(at: goodURL) }
-        flow.finishImport(.success(goodURL))
-        #expect(store.string(forKey: "omnigent:ui-font-size") == "18" && theme.mode == .dark)
-        flow.finishExport(.failure(PanelFailure()))
-        try await screen.letTasksRun()
-        try screen.expectShows("Could not export: the disk is full")
-        flow.finishExport(.success(FileManager.default.temporaryDirectory))
-        try await screen.letTasksRun()
-        try screen.expectShows("Settings exported.")
+        try await screen.drive(
+          .tasks, .has("Couldn't load this server's harnesses and agents: Offline"), .btn(0),
+          .tasks, .has("Showing all 2."), .btn(0), .sht(),
+          .act { scr in
+            let polly = try scr.button("settings.picker-visibility-toggle-polly")
+            try scr.click(
+              polly.convert(CGPoint(x: 8, y: polly.bounds.midY), to: scr.activeWindow.contentView))
+          },
+          .exp(
+            PickerVisibility.hiddenNames(store.string(forKey: PickerVisibility.key)) == ["polly"]),
+          .btnID("sheet-done"), .sht(false), .has("Showing 1 of 2. Hidden: Polly."), .btn(1),
+          .exp(store.string(forKey: PickerVisibility.key) == nil),
+          .show(
+            ObservedSlot(
+              { source.value },
+              apply: { next, inner in
+                var ctx = NativeViewContext(view: inner)
+                ctx.settingsDefaults = store
+                inner.mount(
+                  make: { PickerVisibilityControls(source: next, in: ctx) },
+                  update: { ($0 as? PickerVisibilityControls)?.update(next, in: ctx) })
+              })), .tasks,
+          .act { _ in source.value = PickerVisibilitySource(server: "two") { .loaded(entries) } },
+          .tasks, .act { _ in staleGate.open() }, .tasks,
+          .see(["Showing all 2."], hidden: ["The last server"]),
+          .act {
+            store.set("17", forKey: "omnigent:ui-font-size")
+            $0.window.setContentSize(NSSize(width: 800, height: 800))
+            $0.show(settingsFormRoot(store: store, SettingsDataSection(flow: flow)))
+          }, .btn(0),
+          .exp(
+            flow.isExporting
+              && (try SettingsPortability.settings(in: try #require(flow.exporting).data))[
+                "omnigent:ui-font-size"] == "17"
+          ),
+          .act { _ in
+            flow.isExporting = false
+            flow.finishImport(.success(goodURL))
+          },
+          .exp(
+            flow.exporting == nil && store.string(forKey: "omnigent:ui-font-size") == "18"
+              && theme.mode == .dark))
+        for (result, expected): (Result<URL, any Error>, String) in [
+          (.failure(PanelFailure()), "Could not export: the disk is full"),
+          (.success(FileManager.default.temporaryDirectory), "Settings exported."),
+        ] {
+          flow.finishExport(result)
+          try await screen.drive(.tasks, .has(expected))
+        }
         flow.resetAppearance()
         #expect(
           store.object(forKey: "omnigent:ui-font-size") == nil && flow.status == "Appearance reset."

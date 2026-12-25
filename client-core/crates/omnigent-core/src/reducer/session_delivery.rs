@@ -171,7 +171,6 @@ mod tests {
         );
         call.name = "mcp__other__sys_session_message".into();
         assert!(message(&call).is_none());
-
         let handle = json!({"conversation_id":"child","initial_message":{"queued":false,"token":"private"},"debug":"internal"});
         let want = json!({"conversation_id":"child","initial_message":{"queued":false}});
         for v in [

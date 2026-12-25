@@ -2,8 +2,8 @@
 
 /// Declares one or more public structs with inline field documentation.
 macro_rules! pub_structs {
-    ($( $(#[$m:meta])* pub struct $n:ident { $( $(#[$fm:meta])* $v:vis $f:ident : $t:ty $(=> $d:literal)? ),* $(,)? } )+) => {
-        $($(#[$m])* pub struct $n { $($(#[doc = $d])? $(#[$fm])* $v $f: $t,)* })+
+    ($( $(#[$m:meta])* pub struct $n:ident $(=> $sd:literal)? { $( $(#[$fm:meta])* $v:vis $f:ident : $t:ty $(=> $d:literal)? ),* $(,)? } )+) => {
+        $($(#[doc = $sd])? $(#[$m])* pub struct $n { $($(#[doc = $d])? $(#[$fm])* $v $f: $t,)* })+
     };
 }
 
@@ -19,15 +19,15 @@ macro_rules! pub_enum {
     (@v $(#[$m:meta])* pub enum $n:ident { $($a:tt)* } $(#[$vm:meta])* $v:ident => $d:literal, $($r:tt)*) => {
         $crate::macros::pub_enum! { @v $(#[$m])* pub enum $n { $($a)* #[doc = $d] $(#[$vm])* $v, } $($r)* }
     };
-    ($(#[$m:meta])* pub enum $n:ident { $($body:tt)* }) => {
-        $crate::macros::pub_enum! { @v $(#[$m])* pub enum $n {} $($body)* }
+    ($(#[$m:meta])* pub enum $n:ident $(=> $ed:literal)? { $($body:tt)* }) => {
+        $crate::macros::pub_enum! { @v $(#[doc = $ed])? $(#[$m])* pub enum $n {} $($body)* }
     };
 }
 
 /// Declares one or more public enums with inline variant and field documentation.
 macro_rules! pub_enums {
-    ($( $(#[$m:meta])* pub enum $n:ident { $($body:tt)* } )+) => {
-        $($crate::macros::pub_enum! { $(#[$m])* pub enum $n { $($body)* } })+
+    ($( $(#[$m:meta])* pub enum $n:ident $(=> $ed:literal)? { $($body:tt)* } )+) => {
+        $($crate::macros::pub_enum! { $(#[$m])* pub enum $n $(=> $ed)? { $($body)* } })+
     };
 }
 
@@ -98,7 +98,15 @@ macro_rules! enum_table {
     };
 }
 
+/// Expands a compact string-keyed `match` expression returning `Option<_>`.
+macro_rules! str_table {
+    ($val:expr; $($($k:literal)|+ => $out:expr,)+) => {
+        match $val { $($($k)|+ => Some($out),)+ _ => None }
+    };
+}
+
 pub(crate) use enum_table;
 pub(crate) use pub_enum;
 pub(crate) use pub_enums;
 pub(crate) use pub_structs;
+pub(crate) use str_table;

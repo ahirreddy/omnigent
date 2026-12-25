@@ -22,8 +22,10 @@ struct ComposerActionFace: Equatable {
   }
 
   let kind: Kind
-  let title, help: String
-  var hint, value: String?
+  let title: String
+  let help: String
+  var hint: String?
+  var value: String?
   var busy = false
   var enabled = true
   var alternative: Alternative?
@@ -40,31 +42,37 @@ struct ComposerActionFace: Equatable {
 }
 
 struct ComposerActionAppearance: Equatable {
-  let diameter, radius, pointSize: CGFloat
+  let diameter: CGFloat
+  let radius: CGFloat
+  let pointSize: CGFloat
   let reducedMotion: Bool
-  let fill, ink: NativeColor
+  let fill: NativeColor
+  let ink: NativeColor
 
   init(face: ComposerActionFace, environment: NativeViewContext) {
     let layout = environment.composerLayoutStyle
-    diameter = layout.sendCircle
-    radius = layout.sendCornerRadius
-    reducedMotion = environment.accessibilityReduceMotion
-    pointSize = environment.font(face.isStop ? .caption1 : .body).pointSize
+    (diameter, radius, reducedMotion, pointSize) = (
+      layout.sendCircle, layout.sendCornerRadius, environment.accessibilityReduceMotion,
+      environment.font(face.isStop ? .caption1 : .body).pointSize
+    )
     if face.isStop {
       let dark = environment.colorScheme == .dark
-      fill = NativeColor(white: dark ? 0.92 : 0.1, alpha: 1).resolved(in: environment)
-      ink = (dark ? NativeColor.black : .white).resolved(in: environment)
+      (fill, ink) = (
+        NativeColor(white: dark ? 0.92 : 0.1, alpha: 1).resolved(in: environment),
+        (dark ? NativeColor.black : .white).resolved(in: environment)
+      )
     } else {
-      fill = (face.value == nil ? ThemeColor.accent : .hover).resolve(in: environment)
-      ink = (face.value == nil || face.busy ? ThemeColor.onAccent : .secondary).resolve(
-        in: environment)
+      (fill, ink) = (
+        (face.value == nil ? ThemeColor.accent : .hover).resolve(in: environment),
+        (face.value == nil || face.busy ? ThemeColor.onAccent : .secondary).resolve(in: environment)
+      )
     }
   }
 
   func rect(in bounds: CGRect) -> CGRect {
     CGRect(
-      x: bounds.midX - diameter / 2, y: bounds.midY - diameter / 2, width: diameter,
-      height: diameter)
+      x: bounds.midX - diameter / 2, y: bounds.midY - diameter / 2, width: diameter, height: diameter
+    )
   }
 }
 
@@ -79,7 +87,13 @@ final class ComposerActionButton: ContentButton {
   override init(frame: CGRect) {
     super.init(frame: frame)
     composerLayer?.insertSublayer(circle, at: 0)
-    configurePlatformActionButton()
+    #if os(macOS)
+      configureAccessibility(role: .button, isElement: true)
+      (title, isBordered, imagePosition) = ("", false, .imageOnly)
+    #else
+      isOpaque = false
+    #endif
+    bindSelfAction(#selector(activate), press: true)
   }
 
   @available(*, unavailable)
@@ -97,8 +111,7 @@ final class ComposerActionButton: ContentButton {
     if isEnabled != enabled { isEnabled = enabled }
     guard face != next || faceStyle != style else { return }
     let menuChanged = face?.alternative != next.alternative
-    face = next
-    faceStyle = style
+    (face, faceStyle) = (next, style)
     let symbol =
       (!next.busy || style.reducedMotion)
       ? NativeImage.symbol(
@@ -115,12 +128,9 @@ final class ComposerActionButton: ContentButton {
     requestLayout()
   }
 
-  @objc fileprivate func activate() {
-    guard isEnabled else { return }
-    press?()
-  }
+  @objc private func activate() { if isEnabled { press?() } }
 
-  fileprivate func select(_ item: ComposerActionFace.Alternative) -> Bool {
+  private func select(_ item: ComposerActionFace.Alternative) -> Bool {
     guard isEnabled, item.enabled, face?.alternative == item else { return false }
     choose?(item.intent)
     return true
@@ -143,20 +153,18 @@ final class ComposerActionButton: ContentButton {
   }
 
   private func syncCircle() {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    if let faceStyle {
-      circle.isHidden = false
-      circle.backgroundColor = faceStyle.fill.cgColor
-      circle.cornerRadius = faceStyle.radius
-      circle.frame = faceStyle.rect(in: bounds)
-    } else {
-      circle.isHidden = true
+    withoutLayerAnimations {
+      if let faceStyle {
+        (circle.isHidden, circle.backgroundColor, circle.cornerRadius, circle.frame) = (
+          false, faceStyle.fill.cgColor, faceStyle.radius, faceStyle.rect(in: bounds)
+        )
+      } else {
+        circle.isHidden = true
+      }
     }
-    CATransaction.commit()
   }
 
-  fileprivate func layoutDecorations() {
+  private func layoutDecorations() {
     syncCircle()
     guard let progress else { return }
     let size = progress.intrinsicContentSize
@@ -164,6 +172,54 @@ final class ComposerActionButton: ContentButton {
       x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width,
       height: size.height)
   }
+
+  #if os(macOS)
+    override func layout() {
+      super.layout()
+      layoutDecorations()
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+    private func updateAlternative(_ alternative: ComposerActionFace.Alternative?) {
+      guard let alternative else {
+        menu = nil
+        setAccessibilityCustomActions(nil)
+        return
+      }
+      menu = NativeMenu.makeNSMenu([
+        NativeMenuItem(title: alternative.title, isEnabled: alternative.enabled) { [weak self] in
+          _ = self?.select(alternative)
+        },
+        NativeMenuItem(title: "Option-Command-Return", isEnabled: false),
+      ])
+      let action = NSAccessibilityCustomAction(name: alternative.title) { [weak self] in
+        self?.select(alternative) == true
+      }
+      setAccessibilityCustomActions(alternative.enabled ? [action] : nil)
+    }
+  #else
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      layoutDecorations()
+    }
+
+    private func updateAlternative(_ alternative: ComposerActionFace.Alternative?) {
+      guard let alternative else {
+        (menu, accessibilityCustomActions) = (nil, nil)
+        return
+      }
+      menu = NativeMenu.makeUIMenu([
+        NativeMenuItem(
+          title: alternative.title, isEnabled: alternative.enabled, help: "Option-Command-Return"
+        ) { [weak self] in _ = self?.select(alternative) }
+      ])
+      showsMenuAsPrimaryAction = false
+      let accessible = UIAccessibilityCustomAction(name: alternative.title) { [weak self] _ in
+        self?.select(alternative) == true
+      }
+      accessibilityCustomActions = alternative.enabled ? [accessible] : nil
+    }
+  #endif
 }
 
 struct ComposerActionGroup: NativeControlConfiguration {
@@ -183,16 +239,14 @@ struct ComposerActionGroup: NativeControlConfiguration {
   }
   func measure(
     _ proposal: ControlSizeLimit, control view: ComposerActionGroupView, context: Context
-  ) -> CGSize? {
-    view.size(fitting: proposal.width)
-  }
+  ) -> CGSize? { view.size(fitting: proposal.width) }
 }
 
 final class ComposerActionGroupView: NativeLayoutView {
-  fileprivate let stop = ComposerActionButton(frame: .zero)
-  fileprivate let send = ComposerActionButton(frame: .zero)
+  private let stop = ComposerActionButton(frame: .zero)
+  private let send = ComposerActionButton(frame: .zero)
   private var editorViews: ComposerEditorActionViews?
-  fileprivate let caption = NativeLabel("", secondary: true, lines: 1)
+  private let caption = NativeLabel("", secondary: true, lines: 1)
   private var targetSize: CGFloat = 0
   private var captionSize = CGSize.zero
   private var captionText: String?
@@ -208,38 +262,28 @@ final class ComposerActionGroupView: NativeLayoutView {
   }
 
   func update(_ group: ComposerActionGroup, environment: NativeViewContext) {
-    let previousSize = size(fitting: nil)
-    let wasRTL = rtl
-    let stopWasHidden = stop.isHidden
-    let previousEditor = editorViews?.metrics
-    rtl = environment.layoutDirection == .rightToLeft
-    targetSize = environment.composerLayoutStyle.sendTarget
+    let (previousSize, wasRTL, stopWasHidden, previousEditor) = (
+      size(fitting: nil), rtl, stop.isHidden, editorViews?.metrics
+    )
+    (rtl, targetSize) = (
+      environment.layoutDirection == .rightToLeft, environment.composerLayoutStyle.sendTarget
+    )
     if stop.isHidden != (group.stop == nil) { stop.isHidden = group.stop == nil }
     if send.isHidden != (group.send == nil) { send.isHidden = group.send == nil }
-    syncPlatformKeyEquivalents(in: environment)
+    #if os(macOS)
+      if stop.keyEquivalent.isEmpty { (stop.keyEquivalent, stop.keyEquivalentModifierMask) = (".", .command) }
+      let key = environment.commandReturnOwner == .approve ? "" : "\r"
+      if send.keyEquivalent != key { (send.keyEquivalent, send.keyEquivalentModifierMask) = (key, .command) }
+    #endif
     if let face = group.stop {
       stop.update(
         face, environment: environment, press: { group.interrupt?() }, choose: group.perform)
-    } else if stop.isEnabled {
-      stop.isEnabled = false
-    }
+    } else if stop.isEnabled { stop.isEnabled = false }
     if let face = group.send, case .submit(let intent) = face.kind {
       send.update(
         face, environment: environment, press: { group.perform(intent) }, choose: group.perform)
-    } else if send.isEnabled {
-      send.isEnabled = false
-    }
-    updateEditor(group.editor, environment: environment)
-    updateCaption(group.caption, environment: environment)
-    if previousSize != size(fitting: nil) || wasRTL != rtl || stopWasHidden != stop.isHidden
-      || previousEditor != editorViews?.metrics
-    {
-      requestLayout()
-    }
-  }
-
-  private func updateEditor(_ controls: ComposerEditorActions?, environment: NativeViewContext) {
-    if let controls {
+    } else if send.isEnabled { send.isEnabled = false }
+    if let controls = group.editor {
       let views = editorViews ?? ComposerEditorActionViews(in: self)
       editorViews = views
       views.update(controls, environment: environment)
@@ -247,12 +291,15 @@ final class ComposerActionGroupView: NativeLayoutView {
       views.remove()
       editorViews = nil
     }
+    updateCaption(group.caption, environment: environment)
+    if previousSize != size(fitting: nil) || wasRTL != rtl || stopWasHidden != stop.isHidden
+      || previousEditor != editorViews?.metrics
+    { requestLayout() }
   }
 
   private func updateCaption(_ text: String?, environment: NativeViewContext) {
     guard text != captionText || captionTypeSize != environment.dynamicTypeSize else { return }
-    captionText = text
-    captionTypeSize = environment.dynamicTypeSize
+    (captionText, captionTypeSize) = (text, environment.dynamicTypeSize)
     guard let text else {
       captionSize = .zero
       return
@@ -289,9 +336,7 @@ final class ComposerActionGroupView: NativeLayoutView {
     let extra = editor?.metrics.reservedWidth ?? 0
     var offset: CGFloat = 0
     func frame(_ size: CGSize, gap: CGFloat) -> CGRect {
-      let placed = CGRect(
-        x: rtl ? rect.maxX - offset - size.width : rect.minX + offset,
-        y: rect.midY - size.height / 2, width: size.width, height: size.height)
+      let placed = rect.horizontalSlot(offset, width: size.width, height: size.height, rtl: rtl)
       offset += size.width + gap
       return placed
     }
@@ -306,95 +351,11 @@ final class ComposerActionGroupView: NativeLayoutView {
       editor.placeButtons(frame)
     }
   }
-}
 
-#if os(macOS)
-  extension ComposerActionButton {
-    fileprivate func configurePlatformActionButton() {
-      configureAccessibility(role: .button, isElement: true)
-      title = ""
-      isBordered = false
-      imagePosition = .imageOnly
-      target = self
-      action = #selector(activate)
-    }
-
-    override func layout() {
-      super.layout()
-      layoutDecorations()
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-
-    fileprivate func updateAlternative(_ alternative: ComposerActionFace.Alternative?) {
-      guard let alternative else {
-        menu = nil
-        setAccessibilityCustomActions(nil)
-        return
-      }
-      menu = NativeMenu.makeNSMenu([
-        NativeMenuItem(title: alternative.title, isEnabled: alternative.enabled) { [weak self] in
-          _ = self?.select(alternative)
-        },
-        NativeMenuItem(title: "Option-Command-Return", isEnabled: false),
-      ])
-      let action = NSAccessibilityCustomAction(name: alternative.title) { [weak self] in
-        self?.select(alternative) == true
-      }
-      setAccessibilityCustomActions(alternative.enabled ? [action] : nil)
-    }
-  }
-
-  extension ComposerActionGroupView {
-    fileprivate func syncPlatformKeyEquivalents(in environment: NativeViewContext) {
-      if stop.keyEquivalent.isEmpty {
-        stop.keyEquivalent = "."
-        stop.keyEquivalentModifierMask = .command
-      }
-      let key = environment.commandReturnOwner == .approve ? "" : "\r"
-      if send.keyEquivalent != key {
-        send.keyEquivalent = key
-        send.keyEquivalentModifierMask = .command
-      }
-    }
-
+  #if os(macOS)
     override func hitTest(_ point: NSPoint) -> NSView? {
       let hit = super.hitTest(point)
       return hit === caption ? nil : hit
     }
-  }
-#else
-  extension ComposerActionButton {
-    fileprivate func configurePlatformActionButton() {
-      isOpaque = false
-      addTarget(self, action: #selector(activate), for: .primaryActionTriggered)
-    }
-
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      layoutDecorations()
-    }
-
-    fileprivate func updateAlternative(_ alternative: ComposerActionFace.Alternative?) {
-      guard let alternative else {
-        menu = nil
-        accessibilityCustomActions = nil
-        return
-      }
-      menu = NativeMenu.makeUIMenu([
-        NativeMenuItem(
-          title: alternative.title, isEnabled: alternative.enabled, help: "Option-Command-Return"
-        ) { [weak self] in _ = self?.select(alternative) }
-      ])
-      showsMenuAsPrimaryAction = false
-      let accessible = UIAccessibilityCustomAction(name: alternative.title) { [weak self] _ in
-        self?.select(alternative) == true
-      }
-      accessibilityCustomActions = alternative.enabled ? [accessible] : nil
-    }
-  }
-
-  extension ComposerActionGroupView {
-    fileprivate func syncPlatformKeyEquivalents(in environment: NativeViewContext) {}
-  }
-#endif
+  #endif
+}

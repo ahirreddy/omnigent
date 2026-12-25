@@ -1,6 +1,7 @@
 use super::harness_inventory::HostMcpServer;
 use super::server_admin::McpService;
 use super::session_mcp::{AgentMcp, AgentMcpServer, LiveMcpRead, LiveMcpServer};
+use crate::macros::{pub_enums, pub_structs};
 
 /// A source the panel read, or failed to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,102 +21,51 @@ impl<T> SourceRead<T> {
     }
 }
 
-/// What the panel was built from; `None` for a source the session doesn't ask.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpPanelSources {
-    /// The host inventory family the session lists (`claude` for claude-sdk on a host).
-    pub host_family: Option<String>,
-    /// The session routes to a known host.
-    pub has_host: bool,
-    /// The session runs claude-sdk.
-    pub claude_sdk: bool,
-    /// The session agent.
-    pub agent: Option<SourceRead<AgentMcp>>,
-    /// The host's servers.
-    pub host: Option<SourceRead<Vec<HostMcpServer>>>,
-    /// The registry, read only while an agent server comes from it.
-    pub registry: Option<SourceRead<Vec<McpService>>>,
-    /// The CLI's connections, for claude-sdk.
-    pub live: Option<SourceRead<LiveMcpRead>>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct McpPanelSources => "What the panel was built from; `None` for a source the session doesn't ask." {
+        pub host_family: Option<String> => "The host inventory family the session lists (`claude` for claude-sdk on a host).",
+        pub has_host: bool => "The session routes to a known host.",
+        pub claude_sdk: bool => "The session runs claude-sdk.",
+        pub agent: Option<SourceRead<AgentMcp>> => "The session agent.",
+        pub host: Option<SourceRead<Vec<HostMcpServer>>> => "The host's servers.",
+        pub registry: Option<SourceRead<Vec<McpService>>> => "The registry, read only while an agent server comes from it.",
+        pub live: Option<SourceRead<LiveMcpRead>> => "The CLI's connections, for claude-sdk.",
+    }
 }
 
-/// A row's account state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum McpAccount {
-    /// Connected.
-    Connected,
-    /// Signing in is needed.
-    SignInRequired,
-    /// The account no longer sees this registry service.
-    Unavailable,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum McpAccount => "A row's account state." {
+        Connected => "Connected.",
+        SignInRequired => "Signing in is needed.",
+        Unavailable => "The account no longer sees this registry service.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum McpSignIn => "How a `SignInRequired` row signs in." {
+        Url { url: String => "The page." } => "On a page the host named.",
+        Registry { service_id: String => "The service.", typed: bool => "It takes a token or workspace URL rather than a browser sign-in." } => "The registry service's own sign-in; `typed` when a token or workspace URL is typed.",
+    }
 }
 
-/// How a `SignInRequired` row signs in.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum McpSignIn {
-    /// On a page the host named.
-    Url {
-        /// The page.
-        url: String,
-    },
-    /// The registry service's own sign-in; `typed` when a token or workspace URL is typed.
-    Registry {
-        /// The service.
-        service_id: String,
-        /// It takes a token or workspace URL rather than a browser sign-in.
-        typed: bool,
-    },
-}
-
-/// A row's connection in the running session.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "McpLiveState"))]
-pub struct McpLive {
-    /// As [`LiveMcpServer::status`], or `not-loaded` when the CLI's answer omits it.
-    pub status: String,
-    /// Why it failed.
-    pub error: Option<String>,
-}
-
-/// One row of the panel.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct McpPanelRow {
-    /// Unique among the rows.
-    pub key: String,
-    /// The server's name.
-    pub name: String,
-    /// Its plugin and URL host, or what it does.
-    pub description: Option<String>,
-    /// Its account state.
-    pub account: Option<McpAccount>,
-    /// How it signs in, while `account` is `SignInRequired`.
-    pub sign_in: Option<McpSignIn>,
-    /// Its connection in the session, where the harness reports it.
-    pub live: Option<McpLive>,
-    /// The harness's name for it, for Reconnect.
-    pub live_name: Option<String>,
-}
-
-/// The `/mcp` panel.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct McpPanel {
-    /// Its rows.
-    pub rows: Vec<McpPanelRow>,
-    /// Why some rows may be missing, or where live status comes from.
-    pub status: Option<String>,
-    /// Read again after this many milliseconds: a host server awaits sign-in done elsewhere, or a live connection is still connecting.
-    pub poll_after_ms: Option<u32>,
-    /// The harness whose settings "Go to Settings" opens; `None` opens the harness list.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub settings_harness: Option<String>,
-    /// The host those settings show; `None` shows the first online one.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub settings_host_id: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "McpLiveState"))] pub struct McpLive => "A row's connection in the running session." {
+        pub status: String => "As [`LiveMcpServer::status`], or `not-loaded` when the CLI's answer omits it.",
+        pub error: Option<String> => "Why it failed.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct McpPanelRow => "One row of the panel." {
+        pub key: String => "Unique among the rows.",
+        pub name: String => "The server's name.",
+        pub description: Option<String> => "Its plugin and URL host, or what it does.",
+        pub account: Option<McpAccount> => "Its account state.",
+        pub sign_in: Option<McpSignIn> => "How it signs in, while `account` is `SignInRequired`.",
+        pub live: Option<McpLive> => "Its connection in the session, where the harness reports it.",
+        pub live_name: Option<String> => "The harness's name for it, for Reconnect.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct McpPanel => "The `/mcp` panel." {
+        pub rows: Vec<McpPanelRow> => "Its rows.",
+        pub status: Option<String> => "Why some rows may be missing, or where live status comes from.",
+        pub poll_after_ms: Option<u32> => "Read again after this many milliseconds: a host server awaits sign-in done elsewhere, or a live connection is still connecting.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub settings_harness: Option<String> => "The harness whose settings \"Go to Settings\" opens; `None` opens the harness list.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub settings_host_id: Option<String> => "The host those settings show; `None` shows the first online one.",
+    }
 }
 
 const HOST_SIGN_IN_POLL_MS: u32 = 5_000;
@@ -136,8 +86,7 @@ fn live_note(live: &SourceRead<LiveMcpRead>) -> Option<String> {
             Some("Couldn\u{2019}t read this session\u{2019}s live MCP connections.".to_owned())
         }
         SourceRead::Loaded(LiveMcpRead::NotRunning) => Some(
-            "Live connection status appears once this session\u{2019}s agent is running; send a \
-             message to start it."
+            "Live connection status appears once this session\u{2019}s agent is running; send a message to start it."
                 .to_owned(),
         ),
         SourceRead::Loaded(LiveMcpRead::Unavailable(detail)) => Some(detail.as_ref().map_or_else(

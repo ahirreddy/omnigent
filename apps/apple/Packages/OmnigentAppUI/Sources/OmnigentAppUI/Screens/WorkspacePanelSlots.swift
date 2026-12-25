@@ -26,12 +26,6 @@ struct WorkspacePanelSlots {
   var report: @MainActor (String) -> Void = { _ in }
   var context = NativeViewContext()
   var views = WorkspacePanelViews()
-  private func commitLauncher(_ panel: SessionPanelStore) -> (@MainActor (String) -> Void)? {
-    guard panel.usesHostPullRequests, let url = panel.openPullRequest,
-      let open = tabRoutes?.openPullRequestCommit
-    else { return nil }
-    return { open(url, $0) }
-  }
   var slots: WorkspaceSlots {
     var slots = WorkspaceSlots()
     // Read when the panel draws, so terminal list changes redraw only the panel.
@@ -41,17 +35,19 @@ struct WorkspacePanelSlots {
     if let panel {
       slots.pullRequests = PullRequestAdapter.state(panel)
       slots.refreshPullRequests = asyncAction(panel.reloadPullRequests)
+      let commit: (@MainActor (String) -> Void)? =
+        if panel.usesHostPullRequests, let url = panel.openPullRequest,
+          let open = tabRoutes?.openPullRequestCommit
+        { { open(url, $0) } } else { nil }
       slots.pullRequestPanel = PullRequestPanelSlots.extras(
-        panel, canEdit: canEdit, sandbox: pullRequestSandbox,
-        openCommitInTab: commitLauncher(panel), in: context)
+        panel, canEdit: canEdit, sandbox: pullRequestSandbox, openCommitInTab: commit, in: context)
       if panel.usesHostPullRequests, let open = tabRoutes?.openPullRequest {
         slots.pullRequestPanel.actions.select = { open($0) }
         slots.pullRequestPanel.openInTab = { open(panel.openPullRequest) }
       }
     }
     guard let workspace else { return slots }
-    let mention: ((String) -> Void)? =
-      if let composer { { composer.addMention($0) } } else { nil }
+    let mention: ((String) -> Void)? = composer.map { store in { store.addMention($0) } }
     var actions = WorkspaceActionsAdapter.actions(workspace, mention: mention, report: report)
     if let sessionURL {
       actions.commentLink = {
@@ -60,14 +56,13 @@ struct WorkspacePanelSlots {
     }
     actions.canEdit = canEdit
     if canEdit, let composer { actions.ask = { WorkspaceReviewAdapter.ask($0, composer) } }
-    let source = WorkspaceDownloadDestination.Source(
-      workspace: workspace, actions: actions, report: report)
     func mountPanel<Screen: WorkspaceScreen>(
       _ slot: ReferenceWritableKeyPath<WorkspacePanelViews, WorkspaceDownloadDestination?>,
       _ content: (WorkspaceActions) -> Screen
     ) -> NativeView {
       let host = WorkspaceDownloadDestination.panel(
-        source, in: context, reusing: views[keyPath: slot], content: content)
+        workspace, actions: actions, report: report, in: context, reusing: views[keyPath: slot],
+        content: content)
       views[keyPath: slot] = host
       return host
     }
@@ -81,8 +76,16 @@ struct WorkspacePanelSlots {
         onOpen: asyncAction { await workspace.open(.diff(path: $0.path)) })
     }
     if panel?.offersContentSearch == true {
-      mountContentSearch(
-        into: &slots, workspace: workspace, actions: actions, mount: { mountPanel(\.search, $0) })
+      let makeSearch: (WorkspaceActions) -> ContentSearchPanel = {
+        ContentSearchPanel(
+          model: workspace.search, source: workspace.source, actions: $0,
+          onOpen: asyncAction { await workspace.open(.file(path: $0.path, line: $0.line)) })
+      }
+      #if os(macOS)
+        slots.setContentSearch(makeSearch(actions))
+      #else
+        slots.search = mountPanel(\.search, makeSearch)
+      #endif
     }
     slots.documents = Self.documents(
       workspace, actions: actions, report: report, in: context, views: views)
@@ -93,10 +96,9 @@ struct WorkspacePanelSlots {
     report: @escaping @MainActor (String) -> Void = { _ in },
     in context: NativeViewContext = .init(), views: WorkspacePanelViews = WorkspacePanelViews()
   ) -> InspectorDocuments {
-    let values = context.setting(
-      \.workspaceMarkdownRenderer, WorkspaceActionsAdapter.markdownRenderer)
     let viewer = WorkspaceDownloadDestination.panel(
-      .init(workspace: workspace, actions: actions, report: report), in: values,
+      workspace, actions: actions, report: report,
+      in: context.setting(\.workspaceMarkdownRenderer, WorkspaceActionsAdapter.markdownRenderer),
       reusing: views.documents
     ) { WorkspaceDocumentView(model: workspace, actions: $0) }
     views.documents = viewer
@@ -110,16 +112,14 @@ struct WorkspacePanelSlots {
   }
   static func tab(_ document: WorkspaceDocument) -> InspectorDocumentTab {
     let name = WorkspacePaths.name(of: document.path)
-    switch document {
-    case .file:
-      return InspectorDocumentTab(
-        id: document.tabID, title: name, detail: document.path,
-        systemImage: FileIcons.symbol(forName: name))
-    case .diff:
+    if case .diff = document {
       return InspectorDocumentTab(
         id: document.tabID, title: name, detail: "\(document.path) (changes)",
         systemImage: "plus.forwardslash.minus")
     }
+    return InspectorDocumentTab(
+      id: document.tabID, title: name, detail: document.path,
+      systemImage: FileIcons.symbol(forName: name))
   }
   private var openNew: [InspectorMenuSection] {
     guard let tabRoutes else { return [] }
@@ -182,27 +182,23 @@ final class WorkspacePanelViews {
 final class WorkspaceDownloadDestination: NativeSlot {
   private var show: (() -> Void)?
   private weak var source: WorkspaceBrowserModel?
-  fileprivate var download: Task<Void, Never>?
+  private var download: Task<Void, Never>?
   deinit { download?.cancel() }
-  struct Source {
-    let workspace: WorkspaceBrowserModel
-    let actions: WorkspaceActions
-    let report: @MainActor (String) -> Void
-  }
   static func panel<Screen: WorkspaceScreen>(
-    _ source: Source, in context: NativeViewContext,
-    reusing existing: WorkspaceDownloadDestination?,
-    content: (WorkspaceActions) -> Screen
+    _ workspace: WorkspaceBrowserModel, actions: WorkspaceActions,
+    report: @escaping @MainActor (String) -> Void, in context: NativeViewContext,
+    reusing existing: WorkspaceDownloadDestination?, content: (WorkspaceActions) -> Screen
   ) -> WorkspaceDownloadDestination {
-    let workspace = source.workspace
     let host =
-      existing?.source === workspace ? existing ?? Self(content: nil) : Self(content: nil)
+      existing?.source === workspace ? (existing ?? Self(content: nil)) : Self(content: nil)
     if host.attachmentDidChange == nil {
       host.attachmentDidChange = { [weak host] attached in if attached { host?.show?() } }
     }
     host.source = workspace
-    var local = source.actions
-    host.configureDownload(for: workspace, into: &local, report: source.report)
+    var local = actions
+    #if !os(macOS)
+      local.download = { [weak host] path in host?.prepare(workspace, path: path, report: report) }
+    #endif
     let screen = content(local)
     host.show = { [weak host] in
       guard let host else { return }
@@ -216,47 +212,7 @@ final class WorkspaceDownloadDestination: NativeSlot {
     if host.contentIsAttached { host.show?() }
     return host
   }
-}
-#if os(macOS)
-  extension WorkspacePanelSlots {
-    fileprivate func mountContentSearch(
-      into slots: inout WorkspaceSlots, workspace: WorkspaceBrowserModel,
-      actions: WorkspaceActions, mount: ((WorkspaceActions) -> ContentSearchPanel) -> NativeView
-    ) {
-      slots.setContentSearch(
-        ContentSearchPanel(
-          model: workspace.search, source: workspace.source, actions: actions,
-          onOpen: asyncAction { await workspace.open(.file(path: $0.path, line: $0.line)) }))
-    }
-  }
-  extension WorkspaceDownloadDestination {
-    fileprivate func configureDownload(
-      for workspace: WorkspaceBrowserModel, into actions: inout WorkspaceActions,
-      report: @escaping @MainActor (String) -> Void
-    ) {}
-  }
-#else
-  extension WorkspacePanelSlots {
-    fileprivate func mountContentSearch(
-      into slots: inout WorkspaceSlots, workspace: WorkspaceBrowserModel,
-      actions: WorkspaceActions, mount: ((WorkspaceActions) -> ContentSearchPanel) -> NativeView
-    ) {
-      slots.search = mount {
-        ContentSearchPanel(
-          model: workspace.search, source: workspace.source, actions: $0,
-          onOpen: asyncAction { await workspace.open(.file(path: $0.path, line: $0.line)) })
-      }
-    }
-  }
-  extension WorkspaceDownloadDestination {
-    fileprivate func configureDownload(
-      for workspace: WorkspaceBrowserModel, into actions: inout WorkspaceActions,
-      report: @escaping @MainActor (String) -> Void
-    ) {
-      actions.download = { [weak self] path in
-        self?.prepare(workspace, path: path, report: report)
-      }
-    }
+  #if !os(macOS)
     private func prepare(
       _ workspace: WorkspaceBrowserModel, path: String,
       report: @escaping @MainActor (String) -> Void
@@ -273,8 +229,8 @@ final class WorkspaceDownloadDestination: NativeSlot {
         }
       }
     }
-  }
-#endif
+  #endif
+}
 final class WorkspacePanelDefaults {
   private let choices = NativeObservation()
   private let documents = NativeObservation()

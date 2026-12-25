@@ -11,21 +11,50 @@ use omnigent_core::realtime::{
     AttemptId, ConnectionFailure, ConnectionState, HydrationFailure, SessionStream, SplitMix64,
     StreamConfig, StreamInput, StreamOutput,
 };
-use omnigent_core::reconcile::{HistoryPaging, HydrationRequest, OlderHistoryRequest, SyncError};
+use omnigent_core::reconcile::{
+    ConversationSync, HistoryPaging, HydrationRequest, OlderHistoryRequest, SyncError, SyncUpdate,
+};
 use omnigent_core::reducer;
 use omnigent_core::sessions::OLDER_HISTORY_PAGE_LIMIT;
 
+use crate::decisions::DecisionCard;
 use crate::engine::{Engine, Msg};
 use crate::errors::{CoreError, core_error};
 use crate::events::CoreEvent;
 use crate::host::{ByteSink, SinkEvent, StreamHandle};
+use crate::macros::map_vec;
 use crate::remote_browser::BrowserActionRequest;
 use crate::runtime::{abort_opt, post};
-use crate::sync::{Applied, ConversationSync};
 use crate::terminal::TerminalView;
+use crate::transcript::TranscriptChange;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DriverInstance(u64);
+
+pub(crate) struct Applied {
+    pub(crate) change: Option<TranscriptChange>,
+    pub(crate) decisions: Option<Vec<DecisionCard>>,
+    pub(crate) effects: reducer::Effects,
+    pub(crate) hydrate: Option<HydrationRequest>,
+    pub(crate) revision: u64,
+}
+
+impl Applied {
+    fn new(update: SyncUpdate, session_id: &str) -> Self {
+        Self {
+            change: TranscriptChange::from_changes(&update.changes),
+            decisions: update.changes.decisions.as_ref().map(|items| {
+                items
+                    .iter()
+                    .map(|d| DecisionCard::from_reducer(d, session_id))
+                    .collect()
+            }),
+            effects: update.effects,
+            hydrate: update.hydrate,
+            revision: update.revision,
+        }
+    }
+}
 
 enum PageAhead {
     Fetching {
@@ -38,31 +67,54 @@ enum PageAhead {
     },
 }
 
+pub(crate) type HistoryLoaded = (
+    String,
+    DriverInstance,
+    OlderHistoryRequest,
+    Result<HistoryPage, SessionError>,
+);
+
 pub(crate) enum HistoryMsg {
     Load(String),
-    Loaded {
-        session_id: String,
-        driver: DriverInstance,
-        request: OlderHistoryRequest,
-        result: Box<Result<HistoryPage, SessionError>>,
-    },
+    Loaded(Box<HistoryLoaded>),
 }
 
 pub(crate) struct SessionDriver {
     pub(crate) instance: DriverInstance,
-    pub(crate) sync: Arc<ConversationSync>,
+    pub(crate) session_id: String,
+    pub(crate) sync: ConversationSync,
     machine: Option<SessionStream<SplitMix64>>,
     pub(crate) handles: HashMap<AttemptId, Arc<dyn StreamHandle>>,
     pub(crate) timers: HashMap<u64, AbortHandle>,
     live_attempt: Option<AttemptId>,
     revision: u64,
-    pub(crate) terminals: omnigent_core::terminal::TerminalInventory,
+    pub(crate) terminals: core::terminal::TerminalInventory,
     pub(crate) terminal_view: Option<TerminalView>,
     pub(crate) terminal_tick: Option<AbortHandle>,
     stream_keyed: bool,
     pub(crate) paging: Option<HistoryPaging>,
     history_ahead: Option<PageAhead>,
     pub(crate) saved: crate::cache_driver::DriverSaved,
+}
+
+impl SessionDriver {
+    pub(crate) fn apply(&mut self, f: impl FnOnce(&mut ConversationSync) -> SyncUpdate) -> Applied {
+        Applied::new(f(&mut self.sync), &self.session_id)
+    }
+
+    pub(crate) fn try_apply<E: Into<SyncError>>(
+        &mut self,
+        f: impl FnOnce(&mut ConversationSync) -> Result<SyncUpdate, E>,
+    ) -> Result<Applied, CoreError> {
+        let update = f(&mut self.sync).map_err(|e| core_error(e.into()))?;
+        Ok(Applied::new(update, &self.session_id))
+    }
+
+    fn row_count(&self) -> usize {
+        self.sync
+            .published()
+            .map_or(0, |p| p.transcript_rows().count())
+    }
 }
 
 fn hydration_failure(error: &SessionError) -> HydrationFailure {
@@ -74,8 +126,8 @@ fn hydration_failure(error: &SessionError) -> HydrationFailure {
         SessionError::HttpStatus { status } | SessionError::RedirectNotAllowed { status } => {
             HydrationFailure::HttpStatus { status: *status }
         }
-        SessionError::Transport(error) => {
-            HydrationFailure::Connection(ConnectionFailure::Transport(error.clone()))
+        SessionError::Transport(e) => {
+            HydrationFailure::Connection(ConnectionFailure::Transport(e.clone()))
         }
         SessionError::Cancelled | SessionError::NotConnected => {
             HydrationFailure::Connection(ConnectionFailure::Transport(TransportError::Cancelled))
@@ -99,13 +151,14 @@ impl Engine {
                 session_id.to_owned(),
                 SessionDriver {
                     instance,
-                    sync: ConversationSync::create(session_id),
+                    session_id: session_id.to_owned(),
+                    sync: ConversationSync::new(session_id),
                     machine,
                     handles: HashMap::new(),
                     timers: HashMap::new(),
                     live_attempt: None,
                     revision: 0,
-                    terminals: omnigent_core::terminal::TerminalInventory::new(session_id),
+                    terminals: core::terminal::TerminalInventory::new(session_id),
                     terminal_view: None,
                     terminal_tick: None,
                     stream_keyed: false,
@@ -120,19 +173,22 @@ impl Engine {
                 driver.revision = applied.revision;
             }
         }
-        self.emit_reset(session_id);
         if let Some(driver) = self.drivers.get_mut(session_id) {
+            driver.paging = None;
             driver.saved.offline_reported = false;
         }
+        self.emit_transcript_reset(session_id);
+        self.emit_paging(session_id);
         self.report_session_offline(session_id);
         if !self.is_connected() {
             return;
         }
         if self.is_demo() {
-            if let Some(driver) = self.drivers.get(session_id) {
-                let request = driver
-                    .sync
-                    .with(core::reconcile::ConversationSync::open_stream);
+            if let Some(request) = self
+                .drivers
+                .get_mut(session_id)
+                .map(|d| d.sync.open_stream())
+            {
                 self.spawn_hydration(session_id, None, request);
                 self.demo_link(session_id, ConnectionState::Live);
             }
@@ -148,25 +204,31 @@ impl Engine {
         });
     }
 
-    fn emit_reset(&mut self, session_id: &str) {
-        if let Some(driver) = self.drivers.get_mut(session_id) {
-            driver.paging = None;
-        }
-        self.emit_transcript_reset(session_id);
-        self.emit_paging(session_id);
-    }
-
     pub(crate) fn emit_transcript_reset(&self, session_id: &str) {
-        let Some(driver) = self.drivers.get(session_id) else {
+        let Some(d) = self.drivers.get(session_id) else {
             return;
         };
+        let pub_state = d.sync.published();
         self.emit(CoreEvent::TranscriptReset {
             session_id: session_id.to_owned(),
-            revision: driver.revision,
-            rows: driver.sync.rows(),
-            header: driver.sync.header(),
-            sections: driver.sync.sections(),
-            decisions: driver.sync.decisions(),
+            revision: d.revision,
+            rows: pub_state
+                .map(|p| map_vec(p.rows.clone()))
+                .unwrap_or_default(),
+            header: d.sync.shown_header().map(Into::into),
+            sections: d
+                .sync
+                .reducer()
+                .map(|r| r.sections().to_vec())
+                .unwrap_or_default(),
+            decisions: pub_state
+                .map(|p| {
+                    p.decisions
+                        .iter()
+                        .map(|c| DecisionCard::from_reducer(c, session_id))
+                        .collect()
+                })
+                .unwrap_or_default(),
         });
     }
 
@@ -191,7 +253,7 @@ impl Engine {
     pub(crate) fn is_current_driver(&self, session_id: &str, instance: DriverInstance) -> bool {
         self.drivers
             .get(session_id)
-            .is_some_and(|driver| driver.instance == instance)
+            .is_some_and(|d| d.instance == instance)
     }
 
     pub(crate) fn stream_message(
@@ -210,10 +272,7 @@ impl Engine {
         if let StreamInput::Response { head, .. } = &input
             && head.status == 400
         {
-            let keyed = self
-                .drivers
-                .get(session_id)
-                .is_some_and(|driver| driver.stream_keyed);
+            let keyed = self.drivers.get(session_id).is_some_and(|d| d.stream_keyed);
             self.sessions
                 .stream_refused(&format!("/v1/sessions/{session_id}/stream"), keyed);
         }
@@ -241,39 +300,38 @@ impl Engine {
         match output {
             StreamOutput::Open { attempt } => self.open_stream(session_id, attempt),
             StreamOutput::Cancel { attempt } => {
-                if let Some(handle) = self
+                if let Some(h) = self
                     .drivers
                     .get_mut(session_id)
-                    .and_then(|driver| driver.handles.remove(&attempt))
+                    .and_then(|d| d.handles.remove(&attempt))
                 {
-                    handle.cancel();
+                    h.cancel();
                 }
             }
             StreamOutput::ScheduleTimer { token, delay_ms } => {
-                let Some(driver) = self.drivers.get(session_id).map(|driver| driver.instance)
-                else {
+                let Some(driver) = self.drivers.get(session_id).map(|d| d.instance) else {
                     return;
                 };
                 let timer = self.host.post_after(
                     delay_ms,
                     &self.tx,
-                    Msg::Stream {
-                        session_id: session_id.to_owned(),
+                    Msg::Stream(
+                        session_id.to_owned(),
                         driver,
-                        input: StreamInput::TimerFired { token },
-                    },
+                        StreamInput::TimerFired { token },
+                    ),
                 );
-                if let Some(driver) = self.drivers.get_mut(session_id) {
-                    driver.timers.insert(token.id, timer);
+                if let Some(d) = self.drivers.get_mut(session_id) {
+                    d.timers.insert(token.id, timer);
                 }
             }
             StreamOutput::CancelTimer { token } => {
-                if let Some(timer) = self
+                if let Some(t) = self
                     .drivers
                     .get_mut(session_id)
-                    .and_then(|driver| driver.timers.remove(&token.id))
+                    .and_then(|d| d.timers.remove(&token.id))
                 {
-                    timer.abort();
+                    t.abort();
                 }
             }
             StreamOutput::StateChanged { state } => self.stream_state(session_id, state),
@@ -282,30 +340,15 @@ impl Engine {
                     return;
                 };
                 driver.live_attempt = Some(attempt);
-                let request = driver
-                    .sync
-                    .with(core::reconcile::ConversationSync::open_stream);
+                let request = driver.sync.open_stream();
                 self.spawn_hydration(session_id, Some(attempt), request);
             }
             StreamOutput::Event { attempt, event } => self.stream_event(session_id, attempt, event),
         }
     }
 
-    pub(crate) fn keep_stream_handle(
-        &mut self,
-        session_id: &str,
-        attempt: AttemptId,
-        handle: Arc<dyn StreamHandle>,
-    ) {
-        if let Some(driver) = self.drivers.get_mut(session_id) {
-            driver.handles.insert(attempt, handle);
-        } else {
-            handle.cancel();
-        }
-    }
-
     fn open_stream(&mut self, session_id: &str, attempt: AttemptId) {
-        let Some(driver) = self.drivers.get(session_id).map(|driver| driver.instance) else {
+        let Some(driver) = self.drivers.get(session_id).map(|d| d.instance) else {
             return;
         };
         if !self.sessions.stream_needs_host(session_id) {
@@ -315,11 +358,7 @@ impl Engine {
         let id = session_id.to_owned();
         self.spawn_msg(move |sessions| async move {
             sessions.resolve_session_host(&id).await;
-            Msg::StreamRouted {
-                session_id: id,
-                driver,
-                attempt,
-            }
+            Msg::StreamRouted(id, driver, attempt)
         });
     }
 
@@ -332,8 +371,8 @@ impl Engine {
         let current = self
             .drivers
             .get(session_id)
-            .filter(|driver| driver.instance == instance)
-            .and_then(|driver| driver.machine.as_ref())
+            .filter(|d| d.instance == instance)
+            .and_then(|d| d.machine.as_ref())
             .and_then(SessionStream::current_attempt);
         if current == Some(attempt) {
             self.open_routed_stream(session_id, attempt);
@@ -359,55 +398,49 @@ impl Engine {
             "text/event-stream",
             link.bearer.as_ref(),
         ) {
-            Ok(mut request) => {
+            Ok(mut req) => {
                 if let Some(key) = slice_key {
-                    request.headers.push(core::http::HttpHeader::new(
-                        omnigent_core::SLICE_KEY_HEADER,
-                        key,
-                    ));
+                    req.headers
+                        .push(core::http::HttpHeader::new(core::SLICE_KEY_HEADER, key));
                 }
-                request
+                req
             }
             Err(error) => {
-                self.session_error(session_id, error.clone().into());
+                let message = error.to_string();
+                self.session_error(session_id, error.into());
                 self.stream_input(
                     session_id,
                     StreamInput::OpenFailed {
                         attempt,
-                        error: core::http::TransportError::Other {
-                            message: error.to_string(),
-                        },
+                        error: core::http::TransportError::Other { message },
                     },
                 );
                 return;
             }
         };
-        let tx = self.sender();
-        let id = session_id.to_owned();
+        let (tx, id) = (self.sender(), session_id.to_owned());
         let sink = ByteSink::new(move |event| {
             let input = match event {
                 SinkEvent::Response(head) => StreamInput::Response { attempt, head },
                 SinkEvent::Chunk(bytes) => StreamInput::Chunk { attempt, bytes },
                 SinkEvent::Finished(result) => StreamInput::Finished { attempt, result },
             };
-            post(
-                &tx,
-                Msg::Stream {
-                    session_id: id.clone(),
-                    driver: instance,
-                    input,
-                },
-            );
+            post(&tx, Msg::Stream(id.clone(), instance, input));
         });
         match streams.open_stream(request, sink) {
-            Ok(handle) => self.keep_stream_handle(session_id, attempt, handle),
+            Ok(handle) => {
+                if let Some(driver) = self.drivers.get_mut(session_id) {
+                    driver.handles.insert(attempt, handle);
+                } else {
+                    handle.cancel();
+                }
+            }
             Err(error) => self.stream_input(session_id, StreamInput::OpenFailed { attempt, error }),
         }
     }
 
     fn stream_state(&mut self, session_id: &str, state: ConnectionState) {
-        let live = matches!(state, ConnectionState::Live);
-        if !live && !matches!(state, ConnectionState::Connecting) {
+        if !matches!(state, ConnectionState::Live | ConnectionState::Connecting) {
             if let Some(driver) = self.drivers.get_mut(session_id) {
                 driver.live_attempt = None;
                 driver.sync.close_stream();
@@ -436,20 +469,23 @@ impl Engine {
         attempt: AttemptId,
         event: core::realtime::StreamEvent,
     ) {
-        let Some(driver) = self.drivers.get(session_id) else {
+        if !self.drivers.contains_key(session_id) {
             return;
-        };
+        }
         let value = event.into_value();
         self.sessions
             .record_stream_log(session_id, &value, self.host.now_ms());
         let decoded = reducer::decode_event(value.clone(), session_id);
-        let sync = Arc::clone(&driver.sync);
         if let Ok(Some(decoded)) = &decoded {
             self.sessions.record_stream_event(session_id, decoded);
         }
-        let applied = sync
-            .with(|s| s.handle_event(value))
-            .map(|u| sync.applied(u));
+        let Some(driver) = self.drivers.get_mut(session_id) else {
+            return;
+        };
+        let applied = driver
+            .sync
+            .handle_event(value)
+            .map(|u| Applied::new(u, session_id));
         if let Ok(Some(decoded)) = &decoded {
             self.terminal_event(session_id, decoded);
             if applied.is_ok() {
@@ -459,7 +495,9 @@ impl Engine {
         match applied {
             Ok(applied) => self.publish(session_id, applied),
             Err(SyncError::BufferOverflow { limit }) => {
-                sync.close_stream();
+                if let Some(driver) = self.drivers.get_mut(session_id) {
+                    driver.sync.close_stream();
+                }
                 self.stream_input(
                     session_id,
                     StreamInput::HydrationFailed {
@@ -479,10 +517,10 @@ impl Engine {
     }
 
     pub(crate) fn expect_turn(&mut self, session_id: &str, expectation: u64) {
-        let Some(driver) = self.drivers.get(session_id) else {
+        let Some(driver) = self.drivers.get_mut(session_id) else {
             return;
         };
-        let applied = driver.sync.apply(|s| s.expect_turn(expectation));
+        let applied = driver.apply(|s| s.expect_turn(expectation));
         self.publish(session_id, applied);
         let ended = core::ClientEvent::TurnExpectationEnded {
             session_id: session_id.to_owned(),
@@ -496,20 +534,21 @@ impl Engine {
     }
 
     pub(crate) fn end_turn_expectation(&mut self, session_id: &str, expectation: u64) {
-        if let Some(driver) = self.drivers.get(session_id) {
-            let applied = driver.sync.apply(|s| s.end_turn_expectation(expectation));
+        if let Some(driver) = self.drivers.get_mut(session_id) {
+            let applied = driver.apply(|s| s.end_turn_expectation(expectation));
             self.publish(session_id, applied);
         }
     }
 
-    pub(crate) fn request_hydration(&self, session_id: &str) {
-        if let Some(driver) = self.drivers.get(session_id)
-            && let Some(request) = driver
-                .sync
-                .with(core::reconcile::ConversationSync::request_hydration)
-        {
-            self.spawn_hydration(session_id, driver.live_attempt, request);
-        }
+    pub(crate) fn request_hydration(&mut self, session_id: &str) {
+        let Some((attempt, request)) = self
+            .drivers
+            .get_mut(session_id)
+            .and_then(|d| Some((d.live_attempt, d.sync.request_hydration()?)))
+        else {
+            return;
+        };
+        self.spawn_hydration(session_id, attempt, request);
     }
 
     fn spawn_hydration(
@@ -518,19 +557,13 @@ impl Engine {
         attempt: Option<AttemptId>,
         request: HydrationRequest,
     ) {
-        let Some(driver) = self.drivers.get(session_id).map(|driver| driver.instance) else {
+        let Some(driver) = self.drivers.get(session_id).map(|d| d.instance) else {
             return;
         };
         let id = session_id.to_owned();
         self.spawn_msg(move |sessions| async move {
             let result = sessions.conversation_snapshot(&id).await;
-            Msg::Hydrated {
-                session_id: id,
-                driver,
-                attempt,
-                request,
-                result: Box::new(result),
-            }
+            Msg::Hydrated(Box::new((id, driver, attempt, request, result)))
         });
     }
 
@@ -542,47 +575,54 @@ impl Engine {
         request: &HydrationRequest,
         result: Result<ConversationPage, SessionError>,
     ) {
-        let Some(driver) = self
-            .drivers
-            .get(session_id)
-            .filter(|driver| driver.instance == instance)
-        else {
+        if !self.is_current_driver(session_id, instance) {
             return;
-        };
+        }
         let failure = match result {
-            Ok(page) => match driver.sync.try_apply(|s| {
-                s.finish_hydration_page(
-                    request,
-                    &page.snapshot,
-                    &page.items,
-                    page.next_cursor.as_deref(),
-                )
-            }) {
-                Ok(applied) => {
-                    let current = attempt.is_none() || driver.live_attempt == attempt;
-                    if current {
-                        self.sessions.set_live_session(session_id, true);
+            Ok(page) => {
+                let outcome = self.drivers.get_mut(session_id).map(|d| {
+                    let current = attempt.is_none() || d.live_attempt == attempt;
+                    let applied = d.try_apply(|s| {
+                        s.finish_hydration_page(
+                            request,
+                            &page.snapshot,
+                            &page.items,
+                            page.next_cursor.as_deref(),
+                        )
+                    });
+                    (current, applied)
+                });
+                match outcome {
+                    Some((current, Ok(applied))) => {
+                        if current {
+                            self.sessions.set_live_session(session_id, true);
+                        }
+                        self.publish(session_id, applied);
+                        self.saved_hydrated(session_id, page.snapshot);
+                        if current {
+                            self.emit(CoreEvent::SessionHydrated {
+                                session_id: session_id.to_owned(),
+                            });
+                        }
+                        let empty = self
+                            .drivers
+                            .get(session_id)
+                            .is_some_and(|d| d.row_count() == 0);
+                        self.request_older(session_id, empty);
+                        self.emit_paging(session_id);
+                        self.terminals_after_hydration(session_id);
+                        return;
                     }
-                    self.publish(session_id, applied);
-                    self.saved_hydrated(session_id, page.snapshot);
-                    if current {
-                        self.emit(CoreEvent::SessionHydrated {
-                            session_id: session_id.to_owned(),
-                        });
+                    Some((_, Err(error))) => {
+                        let failure = HydrationFailure::Malformed {
+                            message: error.to_string(),
+                        };
+                        self.session_error(session_id, error);
+                        failure
                     }
-                    self.prepare_older_history(session_id);
-                    self.emit_paging(session_id);
-                    self.terminals_after_hydration(session_id);
-                    return;
+                    None => return,
                 }
-                Err(error) => {
-                    let failure = HydrationFailure::Malformed {
-                        message: error.to_string(),
-                    };
-                    self.session_error(session_id, error);
-                    failure
-                }
-            },
+            }
             Err(error) => {
                 let failure = hydration_failure(&error);
                 let error = CoreError::from(error);
@@ -592,7 +632,10 @@ impl Engine {
                 failure
             }
         };
-        let current = driver.sync.with(|s| s.hydration_failed(request));
+        let current = self
+            .drivers
+            .get_mut(session_id)
+            .is_some_and(|d| d.sync.hydration_failed(request));
         self.sessions.set_live_session(session_id, false);
         if let (true, Some(attempt)) = (current, attempt) {
             self.stream_input(
@@ -626,45 +669,42 @@ impl Engine {
             });
         }
         if let Some(request) = applied.effects.browser_action {
-            let request = BrowserActionRequest::from(request);
+            let r = BrowserActionRequest::from(request);
             self.emit(CoreEvent::BrowserActionRequested {
-                session_id: request.session_id,
-                action_id: request.action_id,
-                action: request.action,
-                args_json: request.args_json,
+                session_id: r.session_id,
+                action_id: r.action_id,
+                action: r.action,
+                args_json: r.args_json,
             });
         }
         if let Some(entry) = applied.effects.journal_entry {
-            let entry = omnigent_core::session_journal::JournalEntry::from_value(&entry).ok();
             self.emit(CoreEvent::SessionJournalAppended {
                 session_id: session_id.to_owned(),
-                entry,
+                entry: core::session_journal::JournalEntry::from_value(&entry).ok(),
             });
         }
         if let Some(environment) = applied.effects.changed_files_environment {
-            let sessions = Arc::clone(&self.sessions);
-            let id = session_id.to_owned();
+            let (sessions, id) = (Arc::clone(&self.sessions), session_id.to_owned());
             self.host.spawn(async move {
                 sessions.invalidate_changed_files(&id, &environment).await;
             });
         }
         if let Some(request) = applied.hydrate {
-            let attempt = self
-                .drivers
-                .get(session_id)
-                .and_then(|driver| driver.live_attempt);
+            let attempt = self.drivers.get(session_id).and_then(|d| d.live_attempt);
             self.spawn_hydration(session_id, attempt, request);
         }
     }
 
     pub(crate) fn sync_list_rows(&mut self, rows: &[omnigent_protocol::SessionListItem]) {
-        let syncs: Vec<(String, Arc<ConversationSync>)> = self
-            .drivers
-            .iter()
-            .map(|(id, driver)| (id.clone(), Arc::clone(&driver.sync)))
-            .collect();
-        for (id, sync) in syncs {
-            match sync.try_apply(|s| s.handle_list_rows(rows)) {
+        for id in self.open_ids() {
+            let Some(res) = self
+                .drivers
+                .get_mut(&id)
+                .map(|d| d.try_apply(|s| s.handle_list_rows(rows)))
+            else {
+                continue;
+            };
+            match res {
                 Ok(applied) => {
                     self.publish(&id, applied);
                     self.publish_terminals(&id);
@@ -678,8 +718,8 @@ impl Engine {
         for id in self.open_ids() {
             if self
                 .drivers
-                .get(&id)
-                .is_some_and(|driver| driver.sync.with(|s| s.handle_removed(ids)))
+                .get_mut(&id)
+                .is_some_and(|d| d.sync.handle_removed(ids))
             {
                 self.close_session(&id);
                 self.emit(CoreEvent::SessionClosed { session_id: id });
@@ -694,27 +734,12 @@ impl Engine {
                     self.emit_paging(&session_id);
                 }
             }
-            HistoryMsg::Loaded {
-                session_id,
-                driver,
-                request,
-                result,
-            } => {
-                if self.is_current_driver(&session_id, driver) {
-                    self.history_read_finished(&session_id, &request, *result);
+            HistoryMsg::Loaded(p) => {
+                if self.is_current_driver(&p.0, p.1) {
+                    self.history_read_finished(&p.0, &p.2, p.3);
                 }
             }
         }
-    }
-
-    fn prepare_older_history(&mut self, session_id: &str) {
-        let empty = self.drivers.get(session_id).is_some_and(|driver| {
-            driver
-                .sync
-                .with(|s| s.published().map_or(0, |p| p.transcript_rows().count()))
-                == 0
-        });
-        self.request_older(session_id, empty);
     }
 
     fn request_older(&mut self, session_id: &str, publish: bool) -> bool {
@@ -724,14 +749,11 @@ impl Engine {
         let Some(driver) = self.drivers.get_mut(session_id) else {
             return false;
         };
-        let request = if publish {
-            driver
-                .sync
-                .with(core::reconcile::ConversationSync::begin_older_history)
+        let Some(request) = (if publish {
+            driver.sync.begin_older_history()
         } else {
-            driver.sync.with(|s| s.next_older_history())
-        };
-        let Some(request) = request else {
+            driver.sync.next_older_history()
+        }) else {
             return false;
         };
         let instance = driver.instance;
@@ -753,12 +775,12 @@ impl Engine {
                     });
                     post(
                         &self.sender(),
-                        Msg::History(HistoryMsg::Loaded {
-                            session_id: session_id.to_owned(),
-                            driver: instance,
+                        Msg::History(HistoryMsg::Loaded(Box::new((
+                            session_id.to_owned(),
+                            instance,
                             request,
-                            result: Box::new(Ok(page)),
-                        }),
+                            Ok(page),
+                        )))),
                     );
                 } else {
                     driver.history_ahead = Some(PageAhead::Ready { request, page });
@@ -773,15 +795,10 @@ impl Engine {
         });
         let id = session_id.to_owned();
         self.spawn_msg(move |sessions| async move {
-            let result = sessions
+            let res = sessions
                 .history_page(&id, Some(&request.cursor), OLDER_HISTORY_PAGE_LIMIT)
                 .await;
-            Msg::History(HistoryMsg::Loaded {
-                session_id: id,
-                driver: instance,
-                request,
-                result: Box::new(result),
-            })
+            Msg::History(HistoryMsg::Loaded(Box::new((id, instance, request, res))))
         });
         true
     }
@@ -809,7 +826,7 @@ impl Engine {
         driver.history_ahead = None;
         if publish {
             self.older_loaded(session_id, request, result);
-        } else if driver.sync.with(|s| s.next_older_history()).as_ref() == Some(request)
+        } else if driver.sync.next_older_history().as_ref() == Some(request)
             && let Ok(page) = result
         {
             driver.history_ahead = Some(PageAhead::Ready {
@@ -819,24 +836,18 @@ impl Engine {
         }
     }
 
-    pub(crate) fn older_loaded(
+    fn older_loaded(
         &mut self,
         session_id: &str,
         request: &OlderHistoryRequest,
         result: Result<HistoryPage, SessionError>,
     ) {
-        let Some(sync) = self
-            .drivers
-            .get(session_id)
-            .map(|driver| Arc::clone(&driver.sync))
-        else {
+        let Some(driver) = self.drivers.get_mut(session_id) else {
             return;
         };
-        let row_count = || sync.with(|s| s.published().map_or(0, |p| p.transcript_rows().count()));
-        let awaited = sync.with(|s| s.history_paging()).is_loading;
-        let shown_before = row_count();
+        let (awaited, shown_before) = (driver.sync.history_paging().is_loading, driver.row_count());
         let applied = result.map_err(CoreError::from).and_then(|page| {
-            sync.try_apply(|s| {
+            driver.try_apply(|s| {
                 s.finish_older_history(request, &page.items, page.next_cursor.as_deref())
             })
         });
@@ -844,14 +855,21 @@ impl Engine {
             Ok(applied) => {
                 self.publish(session_id, applied);
                 self.save_conversation(session_id);
-                let shows_nothing = row_count() == shown_before;
+                let shows_nothing = self
+                    .drivers
+                    .get(session_id)
+                    .is_some_and(|d| d.row_count() == shown_before);
                 if awaited && shows_nothing && self.request_older(session_id, true) {
                     return;
                 }
                 self.request_older(session_id, false);
             }
             Err(error) => {
-                if sync.with(|s| s.older_history_failed(request)) {
+                if self
+                    .drivers
+                    .get_mut(session_id)
+                    .is_some_and(|d| d.sync.older_history_failed(request))
+                {
                     self.session_error(session_id, error);
                 }
             }
@@ -863,15 +881,14 @@ impl Engine {
         let Some(driver) = self.drivers.get_mut(session_id) else {
             return;
         };
-        let paging = driver.sync.with(|s| s.history_paging());
-        if driver.paging == Some(paging) {
-            return;
+        let paging = driver.sync.history_paging();
+        if driver.paging != Some(paging) {
+            driver.paging = Some(paging);
+            self.emit(CoreEvent::HistoryPagingChanged {
+                session_id: session_id.to_owned(),
+                has_older: paging.has_older,
+                is_loading: paging.is_loading,
+            });
         }
-        driver.paging = Some(paging);
-        self.emit(CoreEvent::HistoryPagingChanged {
-            session_id: session_id.to_owned(),
-            has_older: paging.has_older,
-            is_loading: paging.is_loading,
-        });
     }
 }

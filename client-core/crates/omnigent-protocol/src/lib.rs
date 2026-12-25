@@ -28,7 +28,6 @@ pub mod system_message;
 #[allow(clippy::redundant_pub_crate, reason = "shared by sibling test modules")]
 mod test_support;
 mod wire_enum;
-
 pub use content::{AttachmentKind, AttachmentPart, ContentPart, TextPartKind};
 pub use elicitation::{
     ElicitationAction, ElicitationLookup, ElicitationMode, ElicitationParams, ElicitationRequest,
@@ -45,6 +44,5 @@ pub use sessions::{
     ItemPage, SessionFamily, SessionList, SessionListItem, SessionPermissions, SessionSnapshot,
     SessionStatus,
 };
-
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();

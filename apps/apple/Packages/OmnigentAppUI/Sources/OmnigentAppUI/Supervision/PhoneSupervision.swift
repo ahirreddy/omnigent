@@ -1,20 +1,143 @@
-#if os(iOS)
+public import Foundation
+public import OmnigentStores
+public import UserNotifications
+
+#if os(macOS)
+  import OmnigentCoreFFI
+  public import OmnigentServices
+#else
   import BackgroundTasks
-  public import Foundation
   import OSLog
   public import Observation
   public import OmnigentAuthUI
   import OmnigentCoreFFI
   public import OmnigentPlatform
   import OmnigentServices
-  public import OmnigentStores
   public import OmnigentUIComponents
   public import UIKit
-  public import UserNotifications
-
+#endif
+/// The signed-in connections of the app's windows and scenes, by server.
+@MainActor public final class SupervisionConnections {
+  /// The app's registry.
+  public static let shared = SupervisionConnections()
+  private struct Entry { weak var connection: ConnectionStore? }
+  private var entries: [String: Entry] = [:]
+  /// Creates an empty registry.
+  public init() {}
+  /// Records that `connection` is signed in to its server.
+  public func register(_ connection: ConnectionStore) {
+    guard let server = connection.supervisedServerURL else { return }
+    entries = entries.filter { $0.value.connection != nil && $0.value.connection !== connection }
+    entries[Self.key(server)] = Entry(connection: connection)
+  }
+  /// The signed-in connection to `serverURL`, if a window or scene has one.
+  public func connection(for serverURL: String) -> ConnectionStore? {
+    guard let connection = entries[Self.key(serverURL)]?.connection,
+      let server = connection.supervisedServerURL, Self.key(server) == Self.key(serverURL)
+    else { return nil }
+    return connection
+  }
+  /// The servers with a signed-in connection, for the pairing code.
+  public var serverURLs: [String] {
+    entries.values.compactMap { $0.connection?.supervisedServerURL }.sorted()
+  }
+  /// The signed-in connections, one per server, by server URL; for Settings' server picker.
+  public var connections: [ConnectionStore] {
+    entries.keys.sorted().compactMap { connection(for: $0) }
+  }
+  /// ``connections``, registering `scene` first if it is signed in and not yet registered.
+  public func connections(including scene: ConnectionStore?) -> [ConnectionStore] {
+    if let scene, let server = scene.supervisedServerURL, connection(for: server) == nil {
+      register(scene)
+    }
+    return connections
+  }
+  static func key(_ serverURL: String) -> String { normalizedServerURL(serverURL) }
+}
+/// The notification categories, with their Approve, Deny and Reply actions.
+public enum SupervisionNotificationCategories {
+  /// Every category, for `UNUserNotificationCenter.setNotificationCategories`.
+  public static var all: Set<UNNotificationCategory> {
+    Set(
+      SupervisionCategory.allCases.map { category in
+        UNNotificationCategory(
+          identifier: category.rawValue,
+          actions: category.actions.map { action(for: $0, in: category) }, intentIdentifiers: [],
+          hiddenPreviewsBodyPlaceholder: "Omnigent request", options: [])
+      })
+  }
+  static func action(for action: SupervisionAction, in category: SupervisionCategory)
+    -> UNNotificationAction
+  {
+    switch action {
+    case .approve:
+      UNNotificationAction(
+        identifier: action.rawValue, title: "Approve", options: [.authenticationRequired],
+        icon: UNNotificationActionIcon(systemImageName: "checkmark"))
+    case .deny:
+      UNNotificationAction(
+        identifier: action.rawValue, title: "Deny", options: [.destructive],
+        icon: UNNotificationActionIcon(systemImageName: "xmark"))
+    case .reply:
+      UNTextInputNotificationAction(
+        identifier: action.rawValue, title: "Reply", options: [],
+        icon: UNNotificationActionIcon(systemImageName: "arrowshape.turn.up.left"),
+        textInputButtonTitle: "Send",
+        textInputPlaceholder: category == .question
+          ? "An option, its number, or your answer" : "Tell the agent what to do instead")
+    }
+  }
+}
+#if os(macOS)
+  extension SupervisionConnections {
+    /// Shares the selected window's live account until it disconnects or changes.
+    public func phoneWorkspace(for url: URL) -> MacPhoneRelay.Workspace? {
+      guard let connection = connection(for: url.absoluteString),
+        let account = connection.connectedServer, account.baseUrl == url.absoluteString,
+        let core = connection.core,
+        // The window may still be showing a cached account after the live connection closed.
+        let generation = try? core.pairedWorkspaceGeneration(accountId: account.accountId)
+      else { return nil }
+      let signedIn = connection.signedInGeneration
+      let available: @MainActor () -> Bool = { [weak connection] in
+        guard let connection, connection.signedInGeneration == signedIn,
+          connection.connectedServer == account
+        else { return false }
+        return (try? core.pairedWorkspaceGeneration(accountId: account.accountId)) == generation
+      }
+      let chrome = MacSandboxChrome.installed(core: core)
+      return MacPhoneRelay.Workspace(
+        available: available, sandbox: chrome.map { ($0, account.accountId) },
+        authorize: { kind, request in
+          guard available() else { throw CoreError.InvalidState(message: "Mac sharing ended.") }
+          let coreKind: PairedRequestKind =
+            switch kind {
+            case .http: .http
+            case .events: .eventStream
+            case .socket: .webSocket
+            }
+          return try core.preparePairedWorkspaceRequest(
+            accountId: account.accountId, generation: generation, kind: coreKind, request: request)
+        },
+        handle: { request in
+          guard available() else {
+            return .unavailable("Start sharing again on the signed-in Mac.")
+          }
+          switch request {
+          case .identity:
+            return .identity(
+              PairedWorkspaceIdentity(server: account, sandboxChromeProvider: chrome?.provider))
+          case .transport, .sandboxChrome:
+            return .unavailable("This request needs a workspace transport.")
+          case .sessions, .conversation, .send:
+            return .unavailable("Update Omnigent on your phone to open the shared workspace.")
+          }
+        })
+    }
+  }
+#else
   /// Phone supervision without server push.
-  @Observable
-  public final class PhoneSupervision: NSObject {
+  @Observable public final class PhoneSupervision: NSObject {
     /// The `BGTaskSchedulerPermittedIdentifiers` entry.
     public static let refreshTaskIdentifier = "ai.omnigent.attention-refresh"
     static let backgroundGrace: Duration = .seconds(25)
@@ -48,10 +171,12 @@
       let center = UNUserNotificationCenter.current()
       center.delegate = self
       center.setNotificationCategories(SupervisionNotificationCategories.all)
-      let registered = BGTaskScheduler.shared.register(
-        forTaskWithIdentifier: Self.refreshTaskIdentifier, using: .main
-      ) { [weak self] task in MainActor.assumeIsolated { self?.run(task) } }
-      if !registered { report("The background refresh task is not permitted by Info.plist.") }
+      if !BGTaskScheduler.shared.register(
+        forTaskWithIdentifier: Self.refreshTaskIdentifier, using: .main,
+        launchHandler: { [weak self] task in MainActor.assumeIsolated { self?.run(task) } })
+      {
+        report("The background refresh task is not permitted by Info.plist.")
+      }
       Task { await refreshAuthorization() }
     }
     /// Re-reads the permission.
@@ -80,8 +205,9 @@
     /// Asks for alert, sound and badge permission.
     public func requestAuthorization() async {
       do {
-        let granted = try await UNUserNotificationCenter.current().requestAuthorization(
-          options: [.alert, .sound, .badge])
+        let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [
+          .alert, .sound, .badge,
+        ])
         logger.notice("Notification permission granted: \(granted, privacy: .public)")
       } catch {
         report("Notification permission could not be requested: \(error.localizedDescription)")
@@ -99,8 +225,7 @@
       else { return }
       for notification in notifications.take() {
         switch notification.kind {
-        case .approval:
-          await notifyDecisions(in: [notification.sessionId], connection: connection)
+        case .approval: await notifyDecisions(in: [notification.sessionId], connection: connection)
         case .completed, .failed:
           let kind: SupervisionKind = notification.kind == .failed ? .failed : .completed
           guard preferences.isEnabled(kind) else { continue }
@@ -135,14 +260,11 @@
           for content in contents where ledger.admit(content) {
             if !(await post(content)) { ledger.forget(content) }
           }
-        } catch {
-          report("Could not read the requests of a session: \(error.message)")
-        }
+        } catch { report("Could not read the requests of a session: \(error.message)") }
       }
       defaults.set(ledger.entries, forKey: Self.ledgerKey)
     }
-    @discardableResult
-    private func post(_ content: SupervisionContent) async -> Bool {
+    @discardableResult private func post(_ content: SupervisionContent) async -> Bool {
       let note = UNMutableNotificationContent()
       (note.title, note.body) = (content.title, content.body)
       (note.threadIdentifier, note.categoryIdentifier) = (
@@ -253,21 +375,20 @@
         pendingOpen = payload
         return
       }
-      guard let action = SupervisionAction(rawValue: identifier) else { return }
-      await perform(action, text: text, payload: payload)
+      if let action = SupervisionAction(rawValue: identifier) {
+        await perform(action, text: text, payload: payload)
+      }
     }
     func report(_ message: String) {
       lastError = message
       logger.error("\(message, privacy: .public)")
     }
   }
-
   extension PhoneSupervision: UNUserNotificationCenterDelegate {
     /// Shows banners while the app is open; the core already skips the session on screen.
     nonisolated public func userNotificationCenter(
       _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
-      withCompletionHandler completionHandler:
-        @escaping (UNNotificationPresentationOptions) -> Void
+      withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) { completionHandler([.banner, .list, .sound]) }
     /// Opens the session on a tap, or runs Approve, Deny or Reply.
     nonisolated public func userNotificationCenter(
@@ -285,7 +406,6 @@
       }
     }
   }
-
   extension NativeViewContext {
     private enum PhonePairing: NativeContextKey {
       static let defaultValue: (@MainActor () -> PhonePairingActions?)? = nil
@@ -305,10 +425,8 @@
       return options
     }
   }
-
   /// Owns notification delivery, pairing and Settings routing for one connected scene.
-  @MainActor
-  public final class PhoneSupervisionScene {
+  @MainActor public final class PhoneSupervisionScene {
     private let supervision: PhoneSupervision
     private let selection: NativeValue<SidebarDestination?>
     private let onPair: @MainActor (PhoneRelayLink) -> Void
@@ -433,8 +551,7 @@
       scan.configuration = .filled()
       scan.configuration?.title = "Scan Pairing Code"
       for view in [
-        contentIcon("laptopcomputer", size: 42),
-        context.formHeading("Reconnect to your Mac"),
+        contentIcon("laptopcomputer", size: 42), context.formHeading("Reconnect to your Mac"),
         context.formDetail("Scan the sharing code in Omnigent on your signed-in Mac."),
         scan.named("scan-pairing-code"),
         ContentAction("Use another connection", in: context) { [weak self] in
@@ -457,10 +574,8 @@
       let confirmation: PairingConfirmation
       do {
         confirmation = try PairingCode(parsing: url.absoluteString).confirmation(validator: .app)
-      } catch .notAPairingCode {
-        return
-      } catch {
-        showPairingError(error.message, url: url)
+      } catch .notAPairingCode { return } catch {
+        pendingPairing = context.acknowledge("Pairing code", message: error.message) ? nil : url
         return
       }
       guard session != nil else {
@@ -478,30 +593,33 @@
       }
       pendingPairing = sheet == nil ? url : nil
     }
-    private func showPairingError(_ message: String, url: URL) {
-      pendingPairing = context.acknowledge("Pairing code", message: message) ? nil : url
-    }
   }
-
   struct PhoneNotificationSettingsView {
     let supervision: PhoneSupervision
     func makeView(in context: NativeViewContext) -> NativeView {
       let form = NativeStack(spacing: 18, insets: .init(16))
       form.append(ObservedContent { permissionSection(in: context) })
       let kinds: [(String, SupervisionKind)] = [
-        ("Approval requests", .approval), ("Questions", .question),
-        ("Finished turns", .completed), ("Failed turns", .failed),
+        ("Approval requests", .approval), ("Questions", .question), ("Finished turns", .completed),
+        ("Failed turns", .failed),
       ]
-      let notify = context.formSection(
-        "Notify when",
-        views: kinds.map { toggle($0.0, $0.1, in: context) } + [
-          context.formDetail(
-            "Approve needs Face ID, Touch ID or your passcode. Omnigent checks that a request "
-              + "is still waiting before it answers. Notifications arrive while Omnigent is open "
-              + "or recently used, and from periodic background checks. Instant alerts while it "
-              + "is closed need server push.")
-        ])
-      form.append(notify)
+      form.append(
+        context.formSection(
+          "Notify when",
+          views: kinds.map { title, kind in
+            ContentToggle(
+              title,
+              isOn: NativeValue(
+                get: { supervision.preferences.isEnabled(kind) },
+                set: { supervision.preferences.set(kind, enabled: $0) }),
+              identifier: "notifications.\(kind.rawValue)", in: context)
+          } + [
+            context.formDetail(
+              "Approve needs Face ID, Touch ID or your passcode. Omnigent checks that a request "
+                + "is still waiting before it answers. Notifications arrive while Omnigent is open "
+                + "or recently used, and from periodic background checks. Instant alerts while it "
+                + "is closed need server push.")
+          ]))
       form.append(
         ObservedContent {
           supervision.lastError.map {
@@ -509,54 +627,38 @@
               "Last problem", views: [context.formDetail($0).named("notifications.last-error")])
           }
         })
-      form.attachmentDidChange = { visible in
-        if visible { Task { await supervision.refreshAuthorization() } }
-      }
+      form.attachmentDidChange = { if $0 { Task { await supervision.refreshAuthorization() } } }
       return NativeScrollPane(content: form).named("notification-settings")
     }
     private func permissionSection(in context: NativeViewContext) -> NativeView {
+      let status =
+        switch supervision.authorization {
+        case .notDetermined: "Not requested"
+        case .denied: "Off in Settings"
+        case .authorized: "Allowed"
+        case .provisional: "Delivered quietly"
+        case .ephemeral: "Allowed for now"
+        @unknown default: "Unknown"
+        }
       let section = context.formSection(
-        "Permission", views: [contentLabel(permission, font: context.font(.body))])
-      switch supervision.authorization {
-      case .notDetermined:
+        "Permission", views: [contentLabel(status, font: context.font(.body))])
+      if supervision.authorization == .notDetermined {
         section.append(
           ContentAction(
             "Allow Notifications", in: context,
             action: asyncAction(supervision.requestAuthorization)
           ).named("notifications.allow"))
-      case .denied:
+      } else if supervision.authorization == .denied {
         section.append(
           ContentAction("Open Settings", in: context) {
             if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
               context.openURL(url)
             }
           })
-      default: break
       }
       return section
     }
-    private func toggle(
-      _ title: String, _ kind: SupervisionKind, in context: NativeViewContext
-    ) -> NativeView {
-      ContentToggle(
-        title,
-        isOn: NativeValue(
-          get: { supervision.preferences.isEnabled(kind) },
-          set: { supervision.preferences.set(kind, enabled: $0) }),
-        identifier: "notifications.\(kind.rawValue)", in: context)
-    }
-    private var permission: String {
-      switch supervision.authorization {
-      case .notDetermined: "Not requested"
-      case .denied: "Off in Settings"
-      case .authorized: "Allowed"
-      case .provisional: "Delivered quietly"
-      case .ephemeral: "Allowed for now"
-      @unknown default: "Unknown"
-      }
-    }
   }
-
   /// A confirmed camera scan. The identity changes even when the same code is scanned again.
   public struct ConfirmedPhonePairing: Identifiable, Sendable {
     /// Identifies this confirmation across the app’s windows.
@@ -564,10 +666,8 @@
     /// The encrypted route confirmed by the user.
     public let link: PhoneRelayLink
   }
-
   /// Shares the origin list with all scenes. Only the camera confirmation holds the scanned link.
-  @Observable
-  public final class PhoneRelayPairingController {
+  @Observable public final class PhoneRelayPairingController {
     /// The pairing registry for all scenes of the app.
     public static let shared = PhoneRelayPairingController()
     private let routes: PhoneRelayRoutes
@@ -611,8 +711,7 @@
             self.refresh()
             openWorkspace(link)
           }
-        },
-        disconnect: disconnect,
+        }, disconnect: disconnect,
         forget: { [self] origin in
           guard let url = URL(string: origin) else { return }
           disconnect(origin)
@@ -652,13 +751,12 @@
       }
     }
     private func refresh() {
-      servers = routes.pairedServerURLs.map { url in
+      servers = routes.pairedServerURLs.map {
         PairedPhoneServer(
-          origin: url.absoluteString, needsScan: routes.requiresPairing(serverURL: url))
+          origin: $0.absoluteString, needsScan: routes.requiresPairing(serverURL: $0))
       }
     }
   }
-
   extension ServerSession {
     /// Creates the ordinary app session with each transport bound to this camera confirmation.
     public static func paired(_ pairing: ConfirmedPhonePairing) -> ServerSession {

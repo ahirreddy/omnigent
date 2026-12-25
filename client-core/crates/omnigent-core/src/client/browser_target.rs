@@ -5,21 +5,17 @@ use serde_json::{Value, json};
 use super::requests::{session_not_found, validate_identifier};
 use super::{ClientCore, SessionError, lock};
 use crate::http::HttpTransport;
+use crate::macros::pub_enums;
 
 /// The session label that holds the choice.
 pub const BROWSER_TARGET_LABEL: &str = "omnigent.browser_target";
 
-/// The browser a session's agent uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum BrowserTarget {
-    /// The runner decides at each connection (absent label).
-    #[default]
-    Auto,
-    /// The owner's Mac app browser.
-    Local,
-    /// The runner's browser host.
-    Remote,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum BrowserTarget => "The browser a session's agent uses." {
+        #[default] Auto => "The runner decides at each connection (absent label).",
+        Local => "The owner's Mac app browser.",
+        Remote => "The runner's browser host.",
+    }
 }
 
 impl BrowserTarget {
@@ -51,7 +47,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Check the local switch and the issuing session's original grant before advanced input.
-    ///
     /// # Errors
     /// Returns the session read error when the grant cannot be checked.
     pub async fn browser_relay_refusal(
@@ -96,7 +91,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The browser `session_id`'s agent uses (`GET /v1/sessions/{id}`, its labels).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, [`SessionError::SessionNotFound`] for a 404, and the read errors.
     pub async fn browser_target(&self, session_id: &str) -> Result<BrowserTarget, SessionError> {
@@ -113,7 +107,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Points `session_id`'s agent at `target` (`PATCH /v1/sessions/{id}` with the label).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::Forbidden`] when the caller may not choose `target` (`Local` needs the owner of an unshared session); the write errors.
     pub async fn set_browser_target(

@@ -1,7 +1,5 @@
 //! Agent-posted Inbox items and automation failures, in main's wire shapes.
 
-use serde_json::{Value, json};
-
 use super::super::SessionError as E;
 use super::super::test_support::{
     RouteTransport, connected, core_ok, json_str, merge, query_value, run,
@@ -10,11 +8,10 @@ use super::{
     AgentInboxPage, AutomationFailurePage, InboxLinkTarget, InboxResolution, inbox_item_preview,
     safe_web_link,
 };
-
+use serde_json::{Value, json};
 const ITEM_ID: &str = "0123456789abcdef0123456789abcdef";
 const SESS_ID: &str = "fedcba9876543210fedcba9876543210";
 const BASE_ITEM: &str = r###"{"id":"0123456789abcdef0123456789abcdef","user_id":"ada","source_session_id":"fedcba9876543210fedcba9876543210","agent_id":"agent-1","kind":"followup","title":"Review flaky test","body_md":"## Why\nFailed twice.","status":"unread","resolution":"none","created_at":1731900000,"links":[{"type":"pr","ref":"https://example.com/org/repo/pull/7","label":"PR 7"},{"type":"session","ref":"fedcba9876543210fedcba9876543210"},{"type":"url","ref":"javascript:alert(1)"},{"type":"url","ref":"https://user:pw@example.com/"}],"actions":[{"label":"Fix it","prompt":"Fix it"},{"label":3,"prompt":"skip"}],"media":[{"type":"chart","chart":{"version":1,"type":"line","title":"Failures","unit":"%","x":["Mon","Tue"],"series":[{"name":"rate","values":[1,null],"emphasis":true}],"highlight":{"from":"Mon","to":"Tue"},"source":{"label":"CI","href":"https://example.com/ci"}}},{"type":"chart","chart":{"version":2,"type":"line"}}]}"###;
-
 fn item(extra: &str) -> Value {
     merge(json_str(BASE_ITEM), &json_str(extra))
 }
@@ -97,7 +94,6 @@ fn list_mark_resolve_and_bulk_read_inbox_items() {
         run(core.mark_agent_inbox_item(ITEM_ID, false)),
         Err(E::Rejected { status: 404, .. })
     ));
-
     let core = connected(RouteTransport::local());
     let acc = super::super::lock(&core.state).scope_id().unwrap();
     core.transport().queue_ok("POST", "/v1/inbox/items/mark-read", [

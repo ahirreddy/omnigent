@@ -4,33 +4,21 @@ use serde_json::Value;
 
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 
 const LOGO_PREFIX: &str = "/v1/branding/logo/";
 /// The largest logo the server serves.
 pub const MAX_LOGO_BYTES: usize = 5 * 1024 * 1024;
 
-/// The operator's branding, when it sets any.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    feature = "uniffi",
-    derive(uniffi::Record),
-    uniffi(name = "ServerBranding")
-)]
-pub struct Branding {
-    /// Replaces "Omnigent" where the app names itself.
-    pub app_name: Option<String>,
-    /// Replaces the new-session heading; `Some("")` hides it.
-    pub heading: Option<String>,
-    /// The main logo's path, shown in place of the mascot.
-    pub logo_main: Option<String>,
-    /// The working indicator's logo path.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub logo_loading: Option<String>,
-    /// The favicon's path.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub logo_favicon: Option<String>,
-    /// "Powered by Omnigent" shows.
-    pub powered_by: bool,
+pub_structs! {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ServerBranding"))] pub struct Branding => "The operator's branding, when it sets any." {
+        pub app_name: Option<String> => "Replaces \"Omnigent\" where the app names itself.",
+        pub heading: Option<String> => "Replaces the new-session heading; `Some(\"\")` hides it.",
+        pub logo_main: Option<String> => "The main logo's path, shown in place of the mascot.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub logo_loading: Option<String> => "The working indicator's logo path.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub logo_favicon: Option<String> => "The favicon's path.",
+        pub powered_by: bool => "\"Powered by Omnigent\" shows.",
+    }
 }
 
 impl Branding {
@@ -70,7 +58,6 @@ impl Branding {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// A branding logo's bytes, by the path `/v1/info.branding.logos` gave.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] for a path outside the logo route, [`SessionError::MalformedResponse`] for an empty or oversized image, and the read errors.
     pub async fn branding_logo(&self, path: &str) -> Result<Vec<u8>, SessionError> {

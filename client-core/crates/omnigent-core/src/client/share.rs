@@ -7,6 +7,7 @@ use super::requests::{invalid_identifier, malformed, session_path};
 use super::sessions::decode_snapshot_value;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 
 /// The grantee that means anyone with the link.
 pub const PUBLIC_GRANTEE: &str = "__public__";
@@ -38,42 +39,23 @@ pub fn workspace_sharing_blocked(workspace: &str) -> bool {
     )
 }
 
-/// One grant on a session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionGrant {
-    /// The grantee: a user id or email, or [`PUBLIC_GRANTEE`].
-    pub user_id: String,
-    /// 1 read, 2 edit, 3 manage, 4 owner.
-    pub level: u8,
-}
-
-/// The automation that keeps a session's shares (`managed_by_automation`): each of its runs, and each change to its sharing, replaces them with its own list.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ManagingAutomation {
-    /// Its id.
-    pub id: String,
-    /// Its name.
-    pub name: String,
-}
-
-/// A session's sharing as its permissions page reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionPermissions {
-    /// Every grant, the owner's included.
-    pub grants: Vec<SessionGrant>,
-    /// The automation that keeps the shares, when one does.
-    pub managed_by: Option<ManagingAutomation>,
-}
-
-/// Whether people with read access may browse a session's files (`share_workspace_files`), and the folder they would browse.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct WorkspaceSharing {
-    /// Read access includes the session's files and changes.
-    pub enabled: bool,
-    /// The session's working directory; `None` when it has none, so there is nothing to share.
-    pub workspace: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SessionGrant => "One grant on a session." {
+        pub user_id: String => "The grantee: a user id or email, or [`PUBLIC_GRANTEE`].",
+        pub level: u8 => "1 read, 2 edit, 3 manage, 4 owner.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ManagingAutomation => "The automation that keeps a session's shares (`managed_by_automation`): each of its runs, and each change to its sharing, replaces them with its own list." {
+        pub id: String => "Its id.",
+        pub name: String => "Its name.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SessionPermissions => "A session's sharing as its permissions page reads." {
+        pub grants: Vec<SessionGrant> => "Every grant, the owner's included.",
+        pub managed_by: Option<ManagingAutomation> => "The automation that keeps the shares, when one does.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct WorkspaceSharing => "Whether people with read access may browse a session's files (`share_workspace_files`), and the folder they would browse." {
+        pub enabled: bool => "Read access includes the session's files and changes.",
+        pub workspace: Option<String> => "The session's working directory; `None` when it has none, so there is nothing to share.",
+    }
 }
 
 impl WorkspaceSharing {
@@ -145,7 +127,6 @@ fn decode_grant(value: &Value) -> Result<SessionGrant, String> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Every grant on `session_id`, following `next_cursor` (needs manage access).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, the read errors (`Forbidden` below manage access), [`SessionError::MalformedResponse`] and [`SessionError::InvalidPagination`].
     pub async fn session_grants(
@@ -158,7 +139,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Whether people with read access may browse `session_id`'s files, and its folder (`GET /v1/sessions/{id}`).
-    ///
     /// # Errors
     /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`].
     pub async fn workspace_sharing(
@@ -172,7 +152,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Lets people with read access browse `session_id`'s files, or stops it (needs manage access).
-    ///
     /// # Errors
     /// `InvalidIdentifier`; the write errors; [`SessionError::MalformedResponse`] for an unreadable answer.
     pub async fn set_workspace_sharing(
@@ -189,7 +168,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Every grant on `session_id`, following `next_cursor`, and the automation that keeps them, which the first page names (needs manage access).
-    ///
     /// # Errors
     /// As [`Self::session_grants`].
     pub async fn session_permissions(
@@ -221,7 +199,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Grants `user_id` `level` (1 read, 2 edit, 3 manage) on `session_id`, or changes it.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request (also for a level outside 1 to 3), and the write errors: `Rejected` with the server's reason (sharing off, a home-folder workspace), `Forbidden`, `DeliveryUncertain`.
     pub async fn grant_session_access(
@@ -240,7 +217,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Removes `user_id`'s grant on `session_id` (your own leaves the session).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, and the write errors.
     pub async fn revoke_session_access(
@@ -257,17 +233,14 @@ impl<T: HttpTransport> ClientCore<T> {
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-
     use super::super::test_support::{RouteTransport, body_json, connected, path_of};
     use super::*;
-
+    use futures::executor::block_on;
     const PERMS: &str = "/v1/sessions/conv_a/permissions";
 
     #[test]
     fn policy_validation_and_grant_crud() {
         use SessionError as E;
-
         for b in "/ /root /Users/bob /home/alice/ /var/home/carol /home/alice/proj/..".split(' ') {
             assert!(workspace_sharing_blocked(b), "{b}");
         }
@@ -283,7 +256,6 @@ mod tests {
         let max = "界".repeat(128);
         assert_eq!(grantee_id(&format!(" {max} ")).unwrap(), max);
         assert!(grantee_id(&format!("{max}a")).is_err() && grantee_id(PUBLIC_GRANTEE).is_ok());
-
         let t = RouteTransport::local();
         t.queue_ok("GET", PERMS, [
             r#"{"permissions":[{"user_id":"owner@x.com","conversation_id":"conv_a","level":4}],"next_cursor":"o"}"#,
@@ -331,7 +303,6 @@ mod tests {
     #[test]
     fn grant_errors_and_pagination_guards() {
         use SessionError as E;
-
         let core = connected(RouteTransport::local());
         core.transport()
             .ok("/v1/sessions/s1/permissions", r#"{"user_id":5}"#);
@@ -344,7 +315,6 @@ mod tests {
             block_on(core.session_grants("conv_b")),
             Err(E::MalformedResponse { .. })
         ));
-
         let page = |c: &str| format!(r#"{{"permissions":[],"next_cursor":"{c}"}}"#);
         core.transport()
             .queue_ok("GET", PERMS, [page("a"), page("a")]);
@@ -370,7 +340,6 @@ mod tests {
         );
     }
 }
-
 #[cfg(test)]
 #[path = "share_tests.rs"]
 mod permission_tests;

@@ -12,6 +12,7 @@ use super::session_tools::is_side_chat;
 use super::{ClientCore, SessionError, lock};
 use crate::config::session::{canonical_harness, harness_label};
 use crate::http::HttpTransport;
+use crate::macros::{enum_table, pub_enums, pub_structs};
 
 /// Levels of sub-agents below the root that are read and shown.
 pub const AGENT_TREE_DEPTH: u32 = 3;
@@ -43,26 +44,17 @@ const RUNNER_DISCONNECT_CODES: [&str; 3] = [
 ];
 const USER_ADDED_PREFIX: &str = "ui:";
 
-/// Where an agent stands (web `AgentActivity`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum AgentActivity {
-    /// Starting up.
-    Launching,
-    /// Working on a task.
-    Working,
-    /// Blocked on an approval or a question.
-    NeedsYou,
-    /// The latest task completed.
-    Done,
-    /// The latest task failed.
-    Failed,
-    /// The runner went away; the task did not fail.
-    Disconnected,
-    /// No task has run, or it is waiting for one.
-    Idle,
-    /// Another task status, shown as reported.
-    Other,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AgentActivity => "Where an agent stands (web `AgentActivity`)." {
+        Launching => "Starting up.",
+        Working => "Working on a task.",
+        NeedsYou => "Blocked on an approval or a question.",
+        Done => "The latest task completed.",
+        Failed => "The latest task failed.",
+        Disconnected => "The runner went away; the task did not fail.",
+        Idle => "No task has run, or it is waiting for one.",
+        Other => "Another task status, shown as reported.",
+    }
 }
 
 impl AgentActivity {
@@ -71,43 +63,30 @@ impl AgentActivity {
     pub const fn is_settled(self) -> bool {
         matches!(self, Self::Done | Self::Idle)
     }
+}
 
+enum_table! {
+    impl AgentActivity;
     /// The stable machine value, as a child section's `state` detail carries it.
-    #[must_use]
-    pub const fn key(self) -> &'static str {
-        match self {
-            Self::Launching => "launching",
-            Self::Working => "working",
-            Self::NeedsYou => "needs_you",
-            Self::Done => "done",
-            Self::Failed => "failed",
-            Self::Disconnected => "disconnected",
-            Self::Idle => "idle",
-            Self::Other => "other",
-        }
+    #[must_use] pub const fn key;
+    {
+        Launching => "launching", Working => "working", NeedsYou => "needs_you",
+        Done => "done", Failed => "failed", Disconnected => "disconnected",
+        Idle => "idle", Other => "other",
     }
 }
 
-/// What a sub-agent does, by its type, for its icon (web `iconForAgentType`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum AgentRole {
-    /// Explores a codebase.
-    Explore,
-    /// Researches.
-    Research,
-    /// Plans or designs.
-    Plan,
-    /// Reviews.
-    Review,
-    /// Tests.
-    Test,
-    /// Writes documents.
-    Docs,
-    /// Writes code.
-    Code,
-    /// Anything else.
-    Generic,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AgentRole => "What a sub-agent does, by its type, for its icon (web `iconForAgentType`)." {
+        Explore => "Explores a codebase.",
+        Research => "Researches.",
+        Plan => "Plans or designs.",
+        Review => "Reviews.",
+        Test => "Tests.",
+        Docs => "Writes documents.",
+        Code => "Writes code.",
+        Generic => "Anything else.",
+    }
 }
 
 impl AgentRole {
@@ -139,15 +118,12 @@ impl AgentRole {
     }
 }
 
-/// An agent's status: its activity, the word for it and, for failures, the first error line.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AgentStatus {
-    /// Where it stands.
-    pub activity: AgentActivity,
-    /// "Working", "Needs you", or a task status as reported.
-    pub label: String,
-    /// The first line of the error behind a failure or disconnect.
-    pub detail: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AgentStatus => "An agent's status: its activity, the word for it and, for failures, the first error line." {
+        pub activity: AgentActivity => "Where it stands.",
+        pub label: String => "\"Working\", \"Needs you\", or a task status as reported.",
+        pub detail: Option<String> => "The first line of the error behind a failure or disconnect.",
+    }
 }
 
 impl AgentStatus {
@@ -167,33 +143,21 @@ impl AgentStatus {
     }
 }
 
-/// One `ChildSessionSummary` row of `GET /v1/sessions/{id}/child_sessions`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ChildSessionRow {
-    /// The child session.
-    pub id: String,
-    /// `{tool}:{session_name}`.
-    pub title: Option<String>,
-    /// A label derived from its task.
-    pub task_summary: Option<String>,
-    /// The sub-agent type.
-    pub tool: Option<String>,
-    /// The instance name.
-    pub session_name: Option<String>,
-    /// The child's labels.
-    pub labels: Map<String, Value>,
-    /// The latest task's status.
-    pub current_task_status: Option<String>,
-    /// The latest failed run's `(code, message)`.
-    pub last_task_error: Option<(String, String)>,
-    /// A task is queued or running.
-    pub busy: bool,
-    /// Its latest message, one line.
-    pub last_message_preview: Option<String>,
-    /// Requests it waits on.
-    pub pending_elicitations_count: u64,
-    /// The model smart routing picked for it.
-    pub routed_model: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct ChildSessionRow => "One `ChildSessionSummary` row of `GET /v1/sessions/{id}/child_sessions`." {
+        pub id: String => "The child session.",
+        pub title: Option<String> => "`{tool}:{session_name}`.",
+        pub task_summary: Option<String> => "A label derived from its task.",
+        pub tool: Option<String> => "The sub-agent type.",
+        pub session_name: Option<String> => "The instance name.",
+        pub labels: Map<String, Value> => "The child's labels.",
+        pub current_task_status: Option<String> => "The latest task's status.",
+        pub last_task_error: Option<(String, String)> => "The latest failed run's `(code, message)`.",
+        pub busy: bool => "A task is queued or running.",
+        pub last_message_preview: Option<String> => "Its latest message, one line.",
+        pub pending_elicitations_count: u64 => "Requests it waits on.",
+        pub routed_model: Option<String> => "The model smart routing picked for it.",
+    }
 }
 
 impl ChildSessionRow {
@@ -301,40 +265,24 @@ fn wrapper_harness(wrapper: &str) -> Option<&str> {
     })
 }
 
-/// One agent in the tree.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AgentNode {
-    /// Its session.
-    pub session_id: String,
-    /// The agent it runs under; `None` for the root.
-    pub parent_id: Option<String>,
-    /// Levels below the root: 0 for the root.
-    pub depth: u32,
-    /// Its name.
-    pub name: String,
-    /// What it does, for its icon.
-    pub role: AgentRole,
-    /// The harness identified by the session or its native wrapper.
-    pub harness: Option<String>,
-    /// Where it stands.
-    pub status: AgentStatus,
-    /// Its latest message, one line.
-    pub preview: Option<String>,
-    /// The model smart routing picked for it.
-    pub routed_model: Option<String>,
-    /// Sub-agents listed under it.
-    pub child_count: u32,
-    /// A side chat rather than a sub-agent; never the root.
-    pub is_side_chat: bool,
-}
-
-/// The spawn tree: the root first, then each agent followed by its own sub-agents.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AgentTree {
-    /// The top-level session.
-    pub root_id: String,
-    /// Every agent, depth first.
-    pub nodes: Vec<AgentNode>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AgentNode => "One agent in the tree." {
+        pub session_id: String => "Its session.",
+        pub parent_id: Option<String> => "The agent it runs under; `None` for the root.",
+        pub depth: u32 => "Levels below the root: 0 for the root.",
+        pub name: String => "Its name.",
+        pub role: AgentRole => "What it does, for its icon.",
+        pub harness: Option<String> => "The harness identified by the session or its native wrapper.",
+        pub status: AgentStatus => "Where it stands.",
+        pub preview: Option<String> => "Its latest message, one line.",
+        pub routed_model: Option<String> => "The model smart routing picked for it.",
+        pub child_count: u32 => "Sub-agents listed under it.",
+        pub is_side_chat: bool => "A side chat rather than a sub-agent; never the root.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AgentTree => "The spawn tree: the root first, then each agent followed by its own sub-agents." {
+        pub root_id: String => "The top-level session.",
+        pub nodes: Vec<AgentNode> => "Every agent, depth first.",
+    }
 }
 
 impl AgentTree {
@@ -346,7 +294,6 @@ impl AgentTree {
 }
 
 /// Decodes a `child_sessions` response.
-///
 /// # Errors
 /// A description when the body is not a list of child sessions.
 pub fn decode_child_sessions(value: &Value) -> Result<Vec<ChildSessionRow>, String> {
@@ -438,7 +385,6 @@ fn preview(text: &str) -> Option<String> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The spawn tree `session_id` belongs to, from its root.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::MalformedResponse`] for an unreadable child list.
     pub async fn agent_tree(&self, session_id: &str) -> Result<AgentTree, SessionError> {

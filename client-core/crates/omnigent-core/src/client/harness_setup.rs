@@ -20,7 +20,6 @@ use crate::http::HttpTransport;
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The setup features, the server's harness setup steps and the hosts.
-    ///
     /// # Errors
     /// The read errors and [`SessionError::MalformedResponse`].
     pub async fn harness_setup_catalog(&self) -> Result<HarnessSetupCatalog, SessionError> {
@@ -44,7 +43,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Installs `harness` on `host_id`; returns the host's refreshed readiness.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, and the write errors.
     pub async fn install_harness(
@@ -58,7 +56,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Writes a credential for `harness` on `host_id`; returns the host's refreshed readiness.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] and [`SessionError::InvalidInput`] before any request, and the write errors.
     pub async fn store_harness_credential(
@@ -74,7 +71,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The credentials `host_id` already has (non-secret descriptors), for adopting one.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, the read errors and [`SessionError::MalformedResponse`].
     pub async fn detected_credentials(
@@ -87,7 +83,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Installs (or updates) `harness` on `host_id`, keeping the version and accounts the host reported.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, and the write errors.
     pub async fn install_harness_reporting(
@@ -110,7 +105,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Starts Codex's device-code sign-in on `host_id`; another one in progress is `Busy`.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::Rejected`] when the host cannot sign in from the app (`409 login_unsupported`); the write errors.
     pub async fn start_harness_login(
@@ -138,7 +132,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// A device sign-in's status.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`], the read errors and `MalformedResponse`.
     pub async fn harness_login_status(
@@ -152,7 +145,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Cancels a device sign-in.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] and the write errors.
     pub async fn cancel_harness_login(
@@ -166,7 +158,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Signs Codex or Claude out on `host_id`; returns the refreshed readiness and accounts.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, and the write errors.
     pub async fn sign_out_harness(
@@ -182,7 +173,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Asks `host_id` to check its harnesses now.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`], the write errors and the read errors.
     pub async fn refresh_harnesses(&self, host_id: &str) -> Result<HostSnapshot, SessionError> {
@@ -202,7 +192,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Asks `host_id` to probe its harness accounts once (throttled by the server), as Settings does when it shows the host; `None` from a server without the route.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] and the write errors.
     pub async fn refresh_harness_accounts(
@@ -222,7 +211,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// `harness`'s startup command on `host_id` (named `host_name`), or why the host does not report it: `404` (not reported) or `501` (an older host).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`], the read errors and `MalformedResponse`.
     pub async fn harness_startup(

@@ -6,9 +6,7 @@ use url::Url;
 const LOCAL_HOSTS: [&str; 4] = ["localhost", "127.0.0.1", "[::1]", "::1"];
 
 pub_enums! {
-    /// Why a user-entered server URL was rejected.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum ServerUrlError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ServerUrlError => "Why a user-entered server URL was rejected." {
         #[error("Server URL is empty.")] Empty => "Nothing but whitespace was entered.",
         #[error("Invalid URL: {0}")] Invalid(String) => "The input (with any default scheme added) does not parse as a URL with a host.",
         #[error("Unsupported scheme '{0}'. Use https.")] UnsupportedScheme(String) => "A scheme other than http or https.",
@@ -170,7 +168,6 @@ fn default_scheme(trimmed: &str, allows_insecure_http: bool) -> &'static str {
 mod tests {
     use super::*;
     use crate::auth::testing::{APPS_DOMAIN, AZURE_WORKSPACE_DOMAIN, WORKSPACE_DOMAIN};
-
     fn url(raw: &str) -> Url {
         Url::parse(raw).unwrap()
     }
@@ -205,7 +202,6 @@ mod tests {
             host_label(&url("https://H.example.com:443/")),
             "h.example.com"
         );
-
         let ws = format!("https://dbc-1.cloud.{WORKSPACE_DOMAIN}");
         let az = format!("https://adb-9.{AZURE_WORKSPACE_DOMAIN}");
         assert_eq!(

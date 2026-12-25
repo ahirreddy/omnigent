@@ -4,48 +4,37 @@ private import os
 
 /// Tracks recent layout probes and passes for main-thread stall diagnostics.
 public nonisolated enum HangTrace {
-  static let keptChanges = 30
-  static let reportedPasses = 12
-  static let keptSources = 512
-
+  static let (keptChanges, reportedPasses, keptSources) = (30, 12, 512)
   struct Source: Hashable, Sendable {
     var name: String
     var tag = 0
     var label: String { tag == 0 ? name : "\(name) \(tag)" }
   }
-
   /// Snapshot of change counts per probed value.
   public struct Tallies: Sendable {
     fileprivate var counts: [Source: Int] = [:]
     fileprivate var restarts = 0
-
     func count(_ name: String, since earlier: Self) -> Int {
       added(since: earlier).reduce(0) { $1.key.name == name ? $0 + $1.value : $0 }
     }
-
     fileprivate func added(since earlier: Self) -> [Source: Int] {
       guard earlier.restarts == restarts else { return counts }
-      var added = counts
-      for (source, count) in counts { added[source] = count - (earlier.counts[source] ?? 0) }
-      return added
+      return Dictionary(
+        uniqueKeysWithValues: counts.map { ($0.key, $0.value - (earlier.counts[$0.key] ?? 0)) })
     }
   }
-
   private struct State {
     var isEnabled = false
     var changes: [String] = []
     var passes: [String: Int] = [:]
     var tallies = Tallies()
   }
-
   private static let state = OSAllocatedUnfairLock(initialState: State())
-
   /// Whether changes and layout passes are recorded.
   public static var isEnabled: Bool {
     get { state.withLock { $0.isEnabled } }
     set { state.withLock { $0.isEnabled = newValue } }
   }
-
   static func tally(_ source: Source) {
     state.withLock {
       if $0.tallies.counts.count >= keptSources, $0.tallies.counts[source] == nil {
@@ -55,10 +44,8 @@ public nonisolated enum HangTrace {
       $0.tallies.counts[source, default: 0] += 1
     }
   }
-
   /// Returns current change tallies.
   public static func tallies() -> Tallies { state.withLock { $0.tallies } }
-
   /// Returns the probed values that changed most since `earlier`.
   public static func busiest(since earlier: Tallies) -> String {
     let grown: [(name: String, count: Int)] = tallies().added(since: earlier).compactMap {
@@ -66,7 +53,6 @@ public nonisolated enum HangTrace {
     }
     return grown.isEmpty ? "nothing probed" : top(grown)
   }
-
   static func change(_ line: @autoclosure () -> String) {
     guard isEnabled else { return }
     let line = line()
@@ -75,16 +61,13 @@ public nonisolated enum HangTrace {
       if $0.changes.count > keptChanges * 2 { $0.changes.removeFirst(keptChanges) }
     }
   }
-
   static func pass(_ name: @autoclosure () -> String) {
     guard isEnabled else { return }
     let name = name()
     state.withLock { $0.passes[name, default: 0] += 1 }
   }
-
   /// Returns recorded layout pass counts.
   public static func passCounts() -> [String: Int] { state.withLock { $0.passes } }
-
   /// Summarizes layout passes and recent changes since `earlier`.
   public static func report(since earlier: [String: Int]) -> String {
     let current = state.withLock { $0 }
@@ -95,31 +78,23 @@ public nonisolated enum HangTrace {
     return "passes: \(grown.isEmpty ? "none" : top(grown))\n"
       + "changes: \(current.changes.suffix(keptChanges).joined(separator: " | "))"
   }
-
   private static func top(_ counts: [(name: String, count: Int)]) -> String {
     counts.sorted { ($0.count, $1.name) > ($1.count, $0.name) }
       .prefix(reportedPasses).map { "\($0.name) +\($0.count)" }.joined(separator: ", ")
   }
-
   static func reset() {
     state.withLock { $0 = State(tallies: Tallies(restarts: $0.tallies.restarts + 1)) }
   }
 }
-
 nonisolated enum HangLog {
   private static let logger = Logger(subsystem: PerformanceSignposts.subsystem, category: "hang")
   static func write(_ line: String) { logger.fault("\(line, privacy: .public)") }
 }
-
 /// Detects sustained high-frequency layout feedback loops.
 public enum LoopProbe {
   /// Optional override sink for detected loop reports.
   public static var sink: ((String) -> Void)?
-  static let limit = 30
-  static let busySeconds = 3
-  static let reportsPerName = 5
-  static let reportedChanges = 6
-
+  static let (limit, busySeconds, reportsPerName, reportedChanges) = (30, 3, 5, 6)
   private struct Window {
     var start: Date
     var changes = 0
@@ -128,15 +103,12 @@ public enum LoopProbe {
     var recent: [String] = []
     var mayReport: Bool { busyBefore + 1 >= busySeconds && reports < reportsPerName }
   }
-
   private static var windows: [HangTrace.Source: Window] = [:]
   private static var quietUntil: Date?
-
   /// Suppresses loop detection for `seconds` from `now`.
   public static func quiet(for seconds: TimeInterval, from now: Date = Date()) {
     quietUntil = max(quietUntil ?? now, now.addingTimeInterval(seconds))
   }
-
   /// Records a change to probed value `name` with lazy `detail`.
   public static func record(
     _ name: String, tag: Int = 0, at now: Date = Date(), _ detail: @autoclosure () -> String
@@ -152,9 +124,9 @@ public enum LoopProbe {
     var window = windows[source] ?? Window(start: now)
     let elapsed = now.timeIntervalSince(window.start)
     if elapsed > 1 {
-      let wasBusy = window.changes >= limit && elapsed < 2
       window = Window(
-        start: now, busyBefore: wasBusy ? window.busyBefore + 1 : 0, reports: window.reports)
+        start: now, busyBefore: window.changes >= limit && elapsed < 2 ? window.busyBefore + 1 : 0,
+        reports: window.reports)
     }
     window.changes += 1
     if window.mayReport, window.changes > limit - reportedChanges, window.changes <= limit {
@@ -168,28 +140,20 @@ public enum LoopProbe {
     }
     windows[source] = window
   }
-
-  static func reset() {
-    windows = [:]
-    quietUntil = nil
-  }
+  static func reset() { (windows, quietUntil) = ([:], nil) }
 }
-
 nonisolated enum MainRunLoop {
   static func perform(_ block: @escaping @Sendable () -> Void) {
     CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue, block)
     CFRunLoopWakeUp(CFRunLoopGetMain())
   }
-
   static func perform(after seconds: TimeInterval, _ block: @escaping @Sendable () -> Void) {
     let timer = CFRunLoopTimerCreateWithHandler(
       nil, CFAbsoluteTimeGetCurrent() + seconds, 0, 0, 0
     ) { _ in block() }
     CFRunLoopAddTimer(CFRunLoopGetMain(), timer, .commonModes)
   }
-
   static let afterDisplayOrder: CFIndex = 2_500_000
-
   static func performAfterDisplay(_ block: @escaping @Sendable () -> Void) {
     let activities = CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue
     let observer = CFRunLoopObserverCreateWithHandler(nil, activities, false, afterDisplayOrder) {
@@ -199,48 +163,34 @@ nonisolated enum MainRunLoop {
     CFRunLoopWakeUp(CFRunLoopGetMain())
   }
 }
-
 nonisolated struct StallReports {
-  static let reportsPerStall = 5
-  static let stallsReported = 100
-
+  static let (reportsPerStall, stallsReported) = (5, 100)
   let threshold: TimeInterval
-  private var stalls = 0
+  private var (stalls, reports) = (0, 0)
   private var nextReport: TimeInterval?
-  private var reports = 0
   private var longest: TimeInterval = 0
-
   init(threshold: TimeInterval) { self.threshold = threshold }
-
   mutating func check(silentFor silent: TimeInterval, busiest: () -> String) -> String? {
     guard silent >= threshold else {
       guard nextReport != nil else { return nil }
       nextReport = nil
-      return "STALL ended: the main thread was busy for \(Self.seconds(longest))"
+      return "STALL ended: the main thread was busy for \((longest * 10).rounded() / 10) s"
     }
     if nextReport == nil {
       guard stalls < Self.stallsReported else { return nil }
-      stalls += 1
-      reports = 0
-      nextReport = threshold
+      (stalls, reports, nextReport) = (stalls + 1, 0, threshold)
     }
     longest = silent
     guard let due = nextReport, silent >= due, reports < Self.reportsPerStall else { return nil }
-    reports += 1
-    nextReport = due * 2
-    return "STALL main thread busy for \(Self.seconds(silent)); changed meanwhile: \(busiest())"
-  }
-
-  private static func seconds(_ interval: TimeInterval) -> String {
-    "\((interval * 10).rounded() / 10) s"
+    (reports, nextReport) = (reports + 1, due * 2)
+    return
+      "STALL main thread busy for \((silent * 10).rounded() / 10) s; changed meanwhile: \(busiest())"
   }
 }
-
 /// Logs main-thread stalls and the busiest probed layout values from a watchdog thread.
 public nonisolated final class MainThreadWatch: Sendable {
   /// Shared process-wide main-thread watchdog.
   public static let shared = MainThreadWatch()
-
   private struct State {
     var isRunning = false
     var lastBeat: TimeInterval
@@ -248,12 +198,10 @@ public nonisolated final class MainThreadWatch: Sendable {
     var sinceBeat = HangTrace.Tallies()
     var reports: StallReports
   }
-
   private let state: OSAllocatedUnfairLock<State>
   private let interval: TimeInterval
   private let write: @Sendable (String) -> Void
   private let onMain: @Sendable (@escaping @Sendable () -> Void) -> Void
-
   init(
     threshold: TimeInterval = 1, interval: TimeInterval = 0.5,
     write: @escaping @Sendable (String) -> Void = HangLog.write,
@@ -263,11 +211,8 @@ public nonisolated final class MainThreadWatch: Sendable {
     state = OSAllocatedUnfairLock(
       initialState: State(
         lastBeat: now, lastCheck: now, reports: StallReports(threshold: threshold)))
-    self.interval = interval
-    self.write = write
-    self.onMain = onMain
+    (self.interval, self.write, self.onMain) = (interval, write, onMain)
   }
-
   /// Starts watching the main run loop if not already running.
   public func start() {
     let starts = state.withLock { state in
@@ -282,9 +227,7 @@ public nonisolated final class MainThreadWatch: Sendable {
       }
     }
   }
-
   func stop() { state.withLock { $0.isRunning = false } }
-
   func check(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
     onMain { [self] in beat() }
     let line = state.withLock { state -> String? in
@@ -301,12 +244,8 @@ public nonisolated final class MainThreadWatch: Sendable {
     }
     if let line { write(line) }
   }
-
   func beat(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
     let tallies = HangTrace.tallies()
-    state.withLock {
-      $0.lastBeat = now
-      $0.sinceBeat = tallies
-    }
+    state.withLock { ($0.lastBeat, $0.sinceBeat) = (now, tallies) }
   }
 }

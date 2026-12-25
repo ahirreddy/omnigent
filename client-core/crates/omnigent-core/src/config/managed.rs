@@ -37,6 +37,7 @@ use serde_json::Value;
 
 use crate::config::origin_identity;
 use crate::deeplink::{OriginScheme, ServerOrigin, ServerOriginError, UrlParts, percent_decoded};
+use crate::macros::{pub_enums, pub_structs};
 use crate::server_url::{self, ServerUrlError};
 
 /// The array of server URL strings.
@@ -62,32 +63,20 @@ pub const IOS_TOO_MANY_ENTRIES_CODE: u16 = 102;
 /// Published iOS error code: `serverUrls` is not an array of strings.
 pub const IOS_WRONG_TYPE_CODE: u16 = 103;
 
-/// Which shell's managed-configuration rules to apply. See the module docs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ManagedDialect {
-    /// iOS managed app configuration (`ManagedConfiguration.swift`).
-    Ios,
-    /// macOS managed preferences (`ManagedPreferences.swift`, Electron's `managed_preferences.js`).
-    Desktop,
-}
-
-/// Why one `serverUrls` entry was rejected.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ManagedEntryError {
-    /// The entry is not a string.
-    NotAString,
-    /// The entry is empty or whitespace.
-    Empty,
-    /// The entry does not parse as a URL.
-    InvalidUrl,
-    /// The entry uses a scheme other than https.
-    NotHttps,
-    /// The entry contains a user name or password.
-    Credentials,
-    /// The entry has no host.
-    NoHost,
-    /// The host or port is invalid.
-    InvalidOrigin(ServerOriginError),
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum ManagedDialect => "Which shell's managed-configuration rules to apply. See the module docs." {
+        Ios => "iOS managed app configuration (`ManagedConfiguration.swift`).",
+        Desktop => "macOS managed preferences (`ManagedPreferences.swift`, Electron's `managed_preferences.js`).",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ManagedEntryError => "Why one `serverUrls` entry was rejected." {
+        NotAString => "The entry is not a string.",
+        Empty => "The entry is empty or whitespace.",
+        InvalidUrl => "The entry does not parse as a URL.",
+        NotHttps => "The entry uses a scheme other than https.",
+        Credentials => "The entry contains a user name or password.",
+        NoHost => "The entry has no host.",
+        InvalidOrigin(ServerOriginError) => "The host or port is invalid.",
+    }
 }
 
 impl fmt::Display for ManagedEntryError {
@@ -107,41 +96,14 @@ impl fmt::Display for ManagedEntryError {
 
 impl std::error::Error for ManagedEntryError {}
 
-/// Why a managed configuration was rejected. The whole value is rejected, never applied in part.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ManagedConfigError {
-    /// The configuration payload is not a dictionary.
-    NotADictionary,
-    /// `serverUrls` is not an array (iOS: not an array of strings).
-    ServerUrlsNotAnArray {
-        /// The preferences domain, when read through [`ManagedPreferences`].
-        domain: Option<String>,
-    },
-    /// `serverUrls` has more than [`MAX_SERVER_URLS`] entries.
-    TooManyServers {
-        /// The preferences domain, if any.
-        domain: Option<String>,
-        /// How many entries were configured.
-        count: usize,
-    },
-    /// One entry is invalid.
-    InvalidServer {
-        /// The preferences domain, if any.
-        domain: Option<String>,
-        /// Zero-based position in `serverUrls`.
-        index: usize,
-        /// The entry as configured (JSON text when it is not a string).
-        entry: String,
-        /// What is wrong with it.
-        error: ManagedEntryError,
-    },
-    /// A boolean key holds another type.
-    NotABoolean {
-        /// The preferences domain, if any.
-        domain: Option<String>,
-        /// The key.
-        key: String,
-    },
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ManagedConfigError => "Why a managed configuration was rejected. The whole value is rejected, never applied in part." {
+        NotADictionary => "The configuration payload is not a dictionary.",
+        ServerUrlsNotAnArray { domain: Option<String> => "The preferences domain, when read through [`ManagedPreferences`]." } => "`serverUrls` is not an array (iOS: not an array of strings).",
+        TooManyServers { domain: Option<String> => "The preferences domain, if any.", count: usize => "How many entries were configured." } => "`serverUrls` has more than [`MAX_SERVER_URLS`] entries.",
+        InvalidServer { domain: Option<String> => "The preferences domain, if any.", index: usize => "Zero-based position in `serverUrls`.", entry: String => "The entry as configured (JSON text when it is not a string).", error: ManagedEntryError => "What is wrong with it." } => "One entry is invalid.",
+        NotABoolean { domain: Option<String> => "The preferences domain, if any.", key: String => "The key." } => "A boolean key holds another type.",
+    }
 }
 
 impl ManagedConfigError {
@@ -206,18 +168,13 @@ impl fmt::Display for ManagedConfigError {
 
 impl std::error::Error for ManagedConfigError {}
 
-/// A server offered by the organization.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ManagedServer {
-    /// The URL to connect to, mount path and query preserved (desktop: `omnigentServerName`
-    /// removed).
-    pub url: String,
-    /// The administrator's display name (desktop only).
-    pub name: Option<String>,
-    /// The serialized origin, `scheme://host[:port]`, used for de-duplication.
-    pub origin: String,
-    /// `host[:port]`, the label shown when the server has no name.
-    pub authority: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct ManagedServer => "A server offered by the organization." {
+        pub url: String => "The URL to connect to, mount path and query preserved (desktop: `omnigentServerName`\nremoved).",
+        pub name: Option<String> => "The administrator's display name (desktop only).",
+        pub origin: String => "The serialized origin, `scheme://host[:port]`, used for de-duplication.",
+        pub authority: String => "`host[:port]`, the label shown when the server has no name.",
+    }
 }
 
 impl ManagedServer {
@@ -228,17 +185,12 @@ impl ManagedServer {
     }
 }
 
-/// The decoded configuration from one channel.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ManagedConfiguration {
-    /// Organization servers in administrator order, de-duplicated by origin (first kept).
-    pub servers: Vec<ManagedServer>,
-    /// Whether internal features are on.
-    pub internal_features_enabled: bool,
-    /// Problems resolved fail-closed instead of rejecting the configuration: an iOS non-boolean
-    /// flag read as `false`, or an iOS legacy dictionary ignored as a whole. Hosts log these; the
-    /// legacy channel has no way to report them to the administrator.
-    pub issues: Vec<ManagedConfigError>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct ManagedConfiguration => "The decoded configuration from one channel." {
+        pub servers: Vec<ManagedServer> => "Organization servers in administrator order, de-duplicated by origin (first kept).",
+        pub internal_features_enabled: bool => "Whether internal features are on.",
+        pub issues: Vec<ManagedConfigError> => "Problems resolved fail-closed instead of rejecting the configuration: an iOS non-boolean\nflag read as `false`, or an iOS legacy dictionary ignored as a whole. Hosts log these; the\nlegacy channel has no way to report them to the administrator.",
+    }
 }
 
 impl ManagedConfiguration {
@@ -251,7 +203,6 @@ impl ManagedConfiguration {
 
     /// Decodes a flat configuration dictionary (`serverUrls` and the internal features key).
     /// Unknown keys are ignored. An absent `serverUrls` offers no servers.
-    ///
     /// # Errors
     ///
     /// [`ManagedConfigError`] when the dictionary or `serverUrls` is invalid, or (desktop) when the
@@ -345,7 +296,6 @@ pub fn resolve_servers(
 }
 
 /// Validates a `serverUrls` value as one configuration.
-///
 /// # Errors
 ///
 /// [`ManagedConfigError`] for a wrong type, too many entries or any invalid entry.
@@ -395,7 +345,6 @@ pub fn parse_servers(
 }
 
 /// Normalizes one entry. A schemeless host becomes https.
-///
 /// # Errors
 ///
 /// [`ManagedEntryError`] describing the problem.
@@ -649,15 +598,12 @@ pub trait ManagedPreferenceSource {
     fn is_forced(&self, key: &str, domain: &str) -> bool;
 }
 
-/// The effective `serverUrls` and where it came from.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ManagedPreferencesSnapshot {
-    /// The domain `serverUrls` was read from, or `None` when no domain sets it.
-    pub servers_domain: Option<String>,
-    /// Whether an MDM profile forces `serverUrls`, as opposed to a plain `defaults write`.
-    pub servers_are_forced: bool,
-    /// Organization servers, most preferred first.
-    pub servers: Vec<ManagedServer>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct ManagedPreferencesSnapshot => "The effective `serverUrls` and where it came from." {
+        pub servers_domain: Option<String> => "The domain `serverUrls` was read from, or `None` when no domain sets it.",
+        pub servers_are_forced: bool => "Whether an MDM profile forces `serverUrls`, as opposed to a plain `defaults write`.",
+        pub servers: Vec<ManagedServer> => "Organization servers, most preferred first.",
+    }
 }
 
 /// Reads and validates macOS managed preferences across domains with the desktop rules.
@@ -683,7 +629,6 @@ impl<S: ManagedPreferenceSource> ManagedPreferences<S> {
     }
 
     /// Reads `serverUrls`. Empty when no domain sets it.
-    ///
     /// # Errors
     ///
     /// [`ManagedConfigError`] when the winning domain's value is invalid. Callers show no
@@ -703,7 +648,6 @@ impl<S: ManagedPreferenceSource> ManagedPreferences<S> {
     }
 
     /// Reads the internal features key. Only an explicit boolean `true` enables it.
-    ///
     /// # Errors
     ///
     /// [`ManagedConfigError::NotABoolean`] for numbers, strings and other types.
@@ -736,125 +680,108 @@ pub fn desktop_domains(bundle_identifier: Option<&str>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashMap, HashSet};
-
-    use serde_json::{Value, json};
-
     use super::*;
-
+    use crate::testing::{eqs, for_cases};
+    use serde_json::{Value, json};
+    use std::collections::{HashMap, HashSet};
     const IOS: ManagedDialect = ManagedDialect::Ios;
     const DESKTOP: ManagedDialect = ManagedDialect::Desktop;
-
     fn decode(value: &Value) -> ManagedConfiguration {
         ManagedConfiguration::decode(value, IOS).unwrap()
     }
-
     fn server(url: &str, dialect: ManagedDialect) -> ManagedServer {
         parse_server(url, dialect).unwrap()
     }
-
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| (*v).to_owned()).collect()
     }
-
     fn urls(servers: &[ManagedServer]) -> Vec<&str> {
         servers.iter().map(|s| s.url.as_str()).collect()
     }
-
     fn desktop_servers(value: &Value) -> Result<Vec<ManagedServer>, ManagedConfigError> {
         parse_servers(value, DESKTOP, Some("d"))
     }
-
     #[derive(Default)]
     struct FakeSource {
         values: HashMap<(String, String), Value>,
         forced: HashSet<(String, String)>,
     }
-
     impl FakeSource {
         fn with(mut self, domain: &str, key: &str, value: Value) -> Self {
             self.values
                 .insert((domain.to_owned(), key.to_owned()), value);
             self
         }
-
         fn forcing(mut self, domain: &str, key: &str) -> Self {
             self.forced.insert((domain.to_owned(), key.to_owned()));
             self
         }
     }
-
     impl ManagedPreferenceSource for FakeSource {
         fn value(&self, key: &str, domain: &str) -> Option<Value> {
             self.values
                 .get(&(domain.to_owned(), key.to_owned()))
                 .cloned()
         }
-
         fn is_forced(&self, key: &str, domain: &str) -> bool {
             self.forced.contains(&(domain.to_owned(), key.to_owned()))
         }
     }
-
     fn reader(source: FakeSource) -> ManagedPreferences<FakeSource> {
         ManagedPreferences::new(desktop_domains(None), source)
     }
 
     #[test]
-    fn ios_decode_accepts_ordered_deduped_urls_and_internal_flag() {
-        assert_eq!(decode(&json!({})), ManagedConfiguration::EMPTY);
-        let workspace = format!(
+    fn ios_decode_precedence_and_recents_merging() {
+        let ws = format!(
             "https://ws.cloud.{}/ml/omnigents",
             crate::auth::testing::WORKSPACE_DOMAIN
         );
-        let config = decode(&json!({
-            "serverUrls": ["omnigent.corp.example.com", "https://OMNIGENT.corp.example.com/", workspace],
-        }));
-        assert_eq!(
-            config.server_urls(),
-            ["https://omnigent.corp.example.com", workspace.as_str()]
+        let cfg = decode(
+            &json!({"serverUrls": ["omnigent.corp.example.com", "https://OMNIGENT.corp.example.com/", ws]}),
         );
-        assert_eq!(config.issues, []);
-
         let max: Vec<String> = (1..=MAX_SERVER_URLS)
             .map(|n| format!("https://s{n}.example.com"))
             .collect();
-        assert_eq!(
-            decode(&json!({"serverUrls": max})).servers.len(),
-            MAX_SERVER_URLS
-        );
-    }
-
-    #[test]
-    fn ios_decode_rejects_invalid_insecure_non_list_and_over_limit() {
         let too_many: Vec<String> = (0..=MAX_SERVER_URLS)
             .map(|n| format!("https://s{n}.example.com"))
             .collect();
-        for (value, code) in [
-            (json!({"serverUrls": ["https://"]}), IOS_INVALID_URL_CODE),
-            (json!({"serverUrls": ["   "]}), IOS_INVALID_URL_CODE),
-            (
-                json!({"serverUrls": ["https://good.example.com", "http://bad.example.com"]}),
-                IOS_NOT_HTTPS_CODE,
-            ),
-            (
-                json!({"serverUrls": ["ftp://corp.example.com"]}),
-                IOS_NOT_HTTPS_CODE,
-            ),
-            (json!({"serverUrls": too_many}), IOS_TOO_MANY_ENTRIES_CODE),
-            (
-                json!({"serverUrls": "https://corp.example.com"}),
-                IOS_WRONG_TYPE_CODE,
-            ),
-            (
-                json!({"serverUrls": ["https://a.example.com", 42]}),
-                IOS_WRONG_TYPE_CODE,
-            ),
-            (json!([]), IOS_WRONG_TYPE_CODE),
-        ] {
+        eqs! {
+            decode(&json!({})) => ManagedConfiguration::EMPTY;
+            cfg.server_urls() => ["https://omnigent.corp.example.com", ws.as_str()];
+            decode(&json!({"serverUrls": max})).servers.len() => MAX_SERVER_URLS;
+            ManagedConfiguration::decode_ios_legacy(None) => ManagedConfiguration::EMPTY;
+        }
+        assert_eq!(cfg.issues.len(), 0);
+        for_cases! { (value, code) in {
+            (json!({"serverUrls": ["https://"]}), IOS_INVALID_URL_CODE);
+            (json!({"serverUrls": ["   "]}), IOS_INVALID_URL_CODE);
+            (json!({"serverUrls": ["https://good.example.com", "http://bad.example.com"]}), IOS_NOT_HTTPS_CODE);
+            (json!({"serverUrls": ["ftp://corp.example.com"]}), IOS_NOT_HTTPS_CODE);
+            (json!({"serverUrls": too_many}), IOS_TOO_MANY_ENTRIES_CODE);
+            (json!({"serverUrls": "https://corp.example.com"}), IOS_WRONG_TYPE_CODE);
+            (json!({"serverUrls": ["https://a.example.com", 42]}), IOS_WRONG_TYPE_CODE);
+            (json!([]), IOS_WRONG_TYPE_CODE);
+        } {
             let error = ManagedConfiguration::decode(&value, IOS).unwrap_err();
             assert_eq!(error.ios_code(), code, "{value}");
             assert!(code < 10_000);
+        }}
+        let invalid = ManagedConfiguration::decode_ios_legacy(Some(
+            &json!({"serverUrls": ["http://insecure.example.com"]}),
+        ));
+        assert!(invalid.servers.is_empty() && invalid.issues.len() == 1);
+        let legacy = decode(&json!({"serverUrls": ["https://legacy.example.com"]}));
+        let decl = vec![server("https://declarative.example.com", IOS)];
+        let corp = vec![server("https://corp.example.com", IOS)];
+        let desktop =
+            desktop_servers(&json!(["https://workspace.example.com/ml/omnigents"])).unwrap();
+        eqs! {
+            resolve_servers(decl.clone(), legacy.servers.clone()) => decl;
+            resolve_servers(Vec::new(), legacy.servers.clone()) => legacy.servers;
+            recents_excluding_managed(&strings(&["https://corp.example.com", "https://corp.example.com:8443", "https://mine.example.com", "not a url"]), &corp, IOS) => ["https://corp.example.com:8443", "https://mine.example.com", "not a url"];
+            merged_servers(&corp, &strings(&["https://mine.example.com", "https://corp.example.com"]), IOS) => ["https://corp.example.com", "https://mine.example.com"];
+            recents_excluding_managed(&strings(&["https://workspace.example.com/other", "https://personal.example.com/"]), &desktop, DESKTOP) => ["https://personal.example.com/"];
         }
     }
 
@@ -874,90 +801,14 @@ mod tests {
     }
 
     #[test]
-    fn ios_legacy_channel_and_declarative_precedence() {
-        assert_eq!(
-            ManagedConfiguration::decode_ios_legacy(None),
-            ManagedConfiguration::EMPTY
-        );
-        let invalid = ManagedConfiguration::decode_ios_legacy(Some(
-            &json!({"serverUrls": ["http://insecure.example.com"]}),
-        ));
-        assert!(invalid.servers.is_empty() && invalid.issues.len() == 1);
-
-        let legacy = decode(&json!({"serverUrls": ["https://legacy.example.com"]}));
-        let decl_servers = vec![server("https://declarative.example.com", IOS)];
-        assert_eq!(
-            resolve_servers(decl_servers.clone(), legacy.servers.clone()),
-            decl_servers
-        );
-        assert_eq!(
-            resolve_servers(Vec::new(), legacy.servers.clone()),
-            legacy.servers
-        );
-    }
-
-    #[test]
-    fn recents_exclusion_and_merged_server_ordering() {
-        let corp = vec![server("https://corp.example.com", IOS)];
-        assert_eq!(
-            recents_excluding_managed(
-                &strings(&[
-                    "https://corp.example.com",
-                    "https://corp.example.com:8443",
-                    "https://mine.example.com",
-                    "not a url"
-                ]),
-                &corp,
-                IOS,
-            ),
-            [
-                "https://corp.example.com:8443",
-                "https://mine.example.com",
-                "not a url"
-            ]
-        );
-        assert_eq!(
-            merged_servers(
-                &corp,
-                &strings(&["https://mine.example.com", "https://corp.example.com"]),
-                IOS
-            ),
-            ["https://corp.example.com", "https://mine.example.com"]
-        );
-        let desktop =
-            desktop_servers(&json!(["https://workspace.example.com/ml/omnigents"])).unwrap();
-        assert_eq!(
-            recents_excluding_managed(
-                &strings(&[
-                    "https://workspace.example.com/other",
-                    "https://personal.example.com/"
-                ]),
-                &desktop,
-                DESKTOP
-            ),
-            ["https://personal.example.com/"]
-        );
-    }
-
-    #[test]
-    fn desktop_preferences_domain_precedence_and_internal_flag() {
-        let fallback = reader(FakeSource::default().with(
+    fn desktop_preferences_flags_and_url_validation() {
+        let fb = reader(FakeSource::default().with(
             "ai.omnigent.desktop",
             SERVER_URLS_KEY,
             json!(["omnigent.example.com", "https://ws.example.com/ml?o=123"]),
-        ));
-        let snap = fallback.servers().unwrap();
-        assert_eq!(
-            urls(&snap.servers),
-            [
-                "https://omnigent.example.com/",
-                "https://ws.example.com/ml?o=123"
-            ]
-        );
-        assert_eq!(snap.servers_domain.as_deref(), Some("ai.omnigent.desktop"));
-        assert!(!snap.servers_are_forced);
-
-        // First domain wins without merging; invalid first domain fails without falling back.
+        ))
+        .servers()
+        .unwrap();
         let forced = reader(
             FakeSource::default()
                 .with(
@@ -974,8 +825,7 @@ mod tests {
         )
         .servers()
         .unwrap();
-        assert_eq!(urls(&forced.servers), ["https://mac.example.com/"]);
-        assert!(forced.servers_are_forced);
+        assert!(!fb.servers_are_forced && forced.servers_are_forced);
         assert!(
             reader(
                 FakeSource::default()
@@ -984,38 +834,25 @@ mod tests {
                         "ai.omnigent.desktop",
                         SERVER_URLS_KEY,
                         json!(["https://desktop.example.com"])
-                    ),
+                    )
             )
             .servers()
             .is_err()
         );
-
-        assert_eq!(
-            desktop_domains(Some("ai.omnigent.mac.lab")),
-            [
-                "ai.omnigent.mac.lab",
-                "ai.omnigent.mac",
-                "ai.omnigent.desktop"
-            ]
-        );
-        assert_eq!(
-            desktop_domains(Some("ai.omnigent.mac")),
-            ["ai.omnigent.mac", "ai.omnigent.desktop"]
-        );
-    }
-
-    #[test]
-    fn desktop_internal_features_need_an_explicit_true() {
         let key = DATABRICKS_INTERNAL_FEATURES_KEY;
         let enabled = |domain: &str, value: Value| {
             reader(FakeSource::default().with(domain, key, value)).internal_features_enabled()
         };
-        assert_eq!(enabled("ai.omnigent.desktop", json!(true)), Ok(true));
-        assert_eq!(enabled("ai.omnigent.mac", json!(false)), Ok(false));
-        assert_eq!(
-            reader(FakeSource::default()).internal_features_enabled(),
-            Ok(false)
-        );
+        eqs! {
+            urls(&fb.servers) => ["https://omnigent.example.com/", "https://ws.example.com/ml?o=123"];
+            fb.servers_domain.as_deref() => Some("ai.omnigent.desktop");
+            urls(&forced.servers) => ["https://mac.example.com/"];
+            desktop_domains(Some("ai.omnigent.mac.lab")) => ["ai.omnigent.mac.lab", "ai.omnigent.mac", "ai.omnigent.desktop"];
+            desktop_domains(Some("ai.omnigent.mac")) => ["ai.omnigent.mac", "ai.omnigent.desktop"];
+            enabled("ai.omnigent.desktop", json!(true)) => Ok(true);
+            enabled("ai.omnigent.mac", json!(false)) => Ok(false);
+            reader(FakeSource::default()).internal_features_enabled() => Ok(false);
+        }
         for value in [json!(1), json!("true"), json!([true])] {
             assert_eq!(
                 enabled("ai.omnigent.mac", value),
@@ -1025,15 +862,10 @@ mod tests {
                 })
             );
         }
-        assert!(
-            reader(FakeSource::default().with("ai.omnigent.mac", key, json!("true")))
-                .internal_features_enabled()
-                .is_err()
-        );
     }
 
     #[test]
-    fn desktop_url_validation_dedupe_and_display_name_stripping() {
+    fn desktop_server_url_parsing_and_validation() {
         let servers = desktop_servers(&json!([
             "https://workspace.example.com/?o=123&omnigentServerName=%20Team%20A%20",
             "https://workspace.example.com/dup?omnigentServerName=Dropped",
@@ -1041,39 +873,23 @@ mod tests {
             "https://plus.example.com/?omnigentServerName=Team+B&x=a%2Bb",
         ]))
         .unwrap();
-        assert_eq!(
-            urls(&servers),
-            [
-                "https://workspace.example.com/?o=123",
-                "https://example.com:8443/m/?a=%41&b#frag",
-                "https://plus.example.com/?x=a%2Bb",
-            ]
-        );
         let display: Vec<&str> = servers.iter().map(ManagedServer::display_name).collect();
-        assert_eq!(display, ["Team A", "example.com:8443", "Team B"]);
-
-        for (entry, expected) in [
-            (
-                "https://user:pass@example.com",
-                ManagedEntryError::Credentials,
-            ),
-            (
-                "https://example.com:99999",
-                ManagedEntryError::InvalidOrigin(ServerOriginError::InvalidPort("99999".into())),
-            ),
-            ("ftp://example.com", ManagedEntryError::NotHttps),
-            ("https://", ManagedEntryError::NoHost),
-            (
-                "https://0x7f000001/",
-                ManagedEntryError::InvalidOrigin(ServerOriginError::InvalidHost(
-                    "0x7f000001".into(),
-                )),
-            ),
-            ("https://example.com/a%zz", ManagedEntryError::InvalidUrl),
-        ] {
-            assert_eq!(parse_server(entry, DESKTOP), Err(expected), "{entry}");
+        eqs! {
+            urls(&servers) => ["https://workspace.example.com/?o=123", "https://example.com:8443/m/?a=%41&b#frag", "https://plus.example.com/?x=a%2Bb"];
+            display => ["Team A", "example.com:8443", "Team B"];
         }
-        assert!(desktop_servers(&json!([42])).is_err());
-        assert!(desktop_servers(&json!(["   "])).is_err());
+        for_cases! { (entry, expected) in {
+            ("https://user:pass@example.com", ManagedEntryError::Credentials);
+            ("https://example.com:99999", ManagedEntryError::InvalidOrigin(ServerOriginError::InvalidPort("99999".into())));
+            ("ftp://example.com", ManagedEntryError::NotHttps);
+            ("https://", ManagedEntryError::NoHost);
+            ("https://0x7f000001/", ManagedEntryError::InvalidOrigin(ServerOriginError::InvalidHost("0x7f000001".into())));
+            ("https://example.com/a%zz", ManagedEntryError::InvalidUrl);
+        } {
+            assert_eq!(parse_server(entry, DESKTOP), Err(expected), "{entry}");
+        }}
+        assert!(
+            desktop_servers(&json!([42])).is_err() && desktop_servers(&json!(["   "])).is_err()
+        );
     }
 }

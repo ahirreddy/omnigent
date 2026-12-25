@@ -13,28 +13,22 @@ use crate::macros::{enum_table, pub_enums, pub_structs};
 /// The server's read cap: larger files arrive truncated.
 pub const SERVER_READ_CAP_BYTES: u64 = 10 * 1024 * 1024;
 
-/// How much of a file the server returned.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FileBody {
-    /// UTF-8 text.
-    Text(String),
-    /// Bytes that are not UTF-8.
-    Binary(Vec<u8>),
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum FileBody => "How much of a file the server returned." {
+        Text(String) => "UTF-8 text.",
+        Binary(Vec<u8>) => "Bytes that are not UTF-8.",
+    }
 }
 
 pub_structs! {
-    /// A file read.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct FileContent {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct FileContent => "A file read." {
         pub path: WorkspacePath => "Environment-root-relative path.",
         pub content_type: Option<String> => "The runner's MIME guess. Host-dependent; see the module documentation.",
         pub byte_count: u64 => "Bytes returned.",
         pub truncated: bool => "The file is longer than what was returned.",
         pub body: FileBody => "The content.",
     }
-    /// Limits for what a viewer renders as text.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct PreviewLimits {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct PreviewLimits => "Limits for what a viewer renders as text." {
         pub max_text_bytes: u64 => "Text beyond this many UTF-8 bytes is clipped at a line boundary.",
         pub max_text_lines: u64 => "Text beyond this many lines is clipped.",
         pub max_highlight_line_bytes: u64 => "Lines longer than this many bytes are not syntax highlighted (minified files).",
@@ -52,18 +46,12 @@ impl Default for PreviewLimits {
 }
 
 pub_enums! {
-    /// Line terminators found in a text file.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum LineEnding {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum LineEnding => "Line terminators found in a text file." {
         Lf => "`\\n` only, or no line break at all.",
         CrLf => "`\\r\\n` only.",
         Mixed => "Both.",
     }
-    /// Recognized raster image formats.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum ImageFormat {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ImageFormat => "Recognized raster image formats." {
         Png => "PNG.",
         Jpeg => "JPEG.",
         Gif => "GIF.",
@@ -153,83 +141,48 @@ impl SyntaxLanguage {
     /// The language of `path`, by extension or well-known file name.
     #[must_use]
     pub fn detect(path: &WorkspacePath) -> Option<Self> {
-        let name = path.name();
-        match name {
-            "Dockerfile" | "Containerfile" => return Some(Self::Dockerfile),
-            "Makefile" | "GNUmakefile" | "justfile" => return Some(Self::Makefile),
-            "Gemfile" | "Rakefile" => return Some(Self::Ruby),
-            "Package.swift" => return Some(Self::Swift),
-            ".bashrc" | ".zshrc" | ".profile" => return Some(Self::Bash),
-            _ => {}
+        crate::macros::str_table! { path.name();
+            "Dockerfile" | "Containerfile" => Self::Dockerfile,
+            "Makefile" | "GNUmakefile" | "justfile" => Self::Makefile,
+            "Gemfile" | "Rakefile" => Self::Ruby,
+            "Package.swift" => Self::Swift,
+            ".bashrc" | ".zshrc" | ".profile" => Self::Bash,
         }
-        let extension = path.extension()?.to_ascii_lowercase();
-        Some(match extension.as_str() {
-            "sh" | "bash" | "zsh" | "fish" => Self::Bash,
-            "c" | "h" => Self::C,
-            "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Self::Cpp,
-            "cs" => Self::CSharp,
-            "css" | "scss" | "less" => Self::Css,
-            "go" => Self::Go,
-            "html" | "htm" => Self::Html,
-            "java" => Self::Java,
-            "js" | "mjs" | "cjs" | "jsx" => Self::JavaScript,
-            "json" | "jsonl" | "jsonc" => Self::Json,
-            "kt" | "kts" => Self::Kotlin,
-            "md" | "markdown" | "mdx" => Self::Markdown,
-            "m" | "mm" => Self::ObjectiveC,
-            "php" => Self::Php,
-            "py" | "pyi" => Self::Python,
-            "rb" => Self::Ruby,
-            "rs" => Self::Rust,
-            "scala" | "sc" => Self::Scala,
-            "sql" => Self::Sql,
-            "swift" => Self::Swift,
-            "toml" => Self::Toml,
-            "ts" | "tsx" | "mts" | "cts" => Self::TypeScript,
-            "xml" | "plist" | "svg" | "xib" | "storyboard" | "entitlements" => Self::Xml,
-            "yaml" | "yml" => Self::Yaml,
-            _ => return None,
+        .or_else(|| {
+            let ext = path.extension()?.to_ascii_lowercase();
+            crate::macros::str_table! { ext.as_str();
+                "sh" | "bash" | "zsh" | "fish" => Self::Bash, "c" | "h" => Self::C,
+                "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => Self::Cpp, "cs" => Self::CSharp,
+                "css" | "scss" | "less" => Self::Css, "go" => Self::Go,
+                "html" | "htm" => Self::Html, "java" => Self::Java,
+                "js" | "mjs" | "cjs" | "jsx" => Self::JavaScript,
+                "json" | "jsonl" | "jsonc" => Self::Json, "kt" | "kts" => Self::Kotlin,
+                "md" | "markdown" | "mdx" => Self::Markdown, "m" | "mm" => Self::ObjectiveC,
+                "php" => Self::Php, "py" | "pyi" => Self::Python, "rb" => Self::Ruby,
+                "rs" => Self::Rust, "scala" | "sc" => Self::Scala, "sql" => Self::Sql,
+                "swift" => Self::Swift, "toml" => Self::Toml,
+                "ts" | "tsx" | "mts" | "cts" => Self::TypeScript,
+                "xml" | "plist" | "svg" | "xib" | "storyboard" | "entitlements" => Self::Xml,
+                "yaml" | "yml" => Self::Yaml,
+            }
         })
     }
 }
 
 pub_enums! {
-    /// Why a file is not shown as text or an image.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum BinaryReason {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum BinaryReason => "Why a file is not shown as text or an image." {
         NotText => "The bytes are not UTF-8.",
         NulBytes => "The text contains NUL bytes, as binary files do.",
         TruncatedImage => "An image the server truncated, which cannot be decoded.",
     }
-    /// What a viewer shows for a file.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum FilePreview {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum FilePreview => "What a viewer shows for a file." {
         Text { preview: TextPreview => "The text and its facts." } => "Text, possibly clipped.",
-        Image {
-            format: ImageFormat => "The format, by magic number.",
-            data: Vec<u8> => "The image bytes.",
-        } => "A complete image.",
-        Pdf {
-            data: Vec<u8> => "The bytes returned.",
-            truncated: bool => "The server returned only part of it, which a PDF reader cannot open.",
-        } => "A PDF ([`super::media::is_pdf_file`]), as the server returned it.",
-        Model {
-            format: ModelFormat => "Its format.",
-            data: Vec<u8> => "The bytes returned.",
-            truncated: bool => "The server returned only part of it, which no model reader can open.",
-        } => "A 3D model ([`super::media::model_format`]), as the server returned it.",
-        Spreadsheet {
-            format: SpreadsheetFormat => "Its format.",
-            data: Vec<u8> => "The bytes returned.",
-            truncated: bool => "The server returned only part of it, which neither format can be read from.",
-        } => "An Excel workbook or Parquet file ([`spreadsheet_format`]), as the server returned it, for the apps to read into tables.",
+        Image { format: ImageFormat => "The format, by magic number.", data: Vec<u8> => "The image bytes.", } => "A complete image.",
+        Pdf { data: Vec<u8> => "The bytes returned.", truncated: bool => "The server returned only part of it, which a PDF reader cannot open.", } => "A PDF ([`super::media::is_pdf_file`]), as the server returned it.",
+        Model { format: ModelFormat => "Its format.", data: Vec<u8> => "The bytes returned.", truncated: bool => "The server returned only part of it, which no model reader can open.", } => "A 3D model ([`super::media::model_format`]), as the server returned it.",
+        Spreadsheet { format: SpreadsheetFormat => "Its format.", data: Vec<u8> => "The bytes returned.", truncated: bool => "The server returned only part of it, which neither format can be read from.", } => "An Excel workbook or Parquet file ([`spreadsheet_format`]), as the server returned it, for the apps to read into tables.",
         Video => "A video ([`super::media::is_video_file`]): the player streams it with ranged downloads (`ClientCore::download_workspace_file`) once asked to play.",
-        Binary {
-            reason: BinaryReason => "Why.",
-            byte_count: u64 => "Bytes returned.",
-        } => "None of these; offer to open or download it.",
+        Binary { reason: BinaryReason => "Why.", byte_count: u64 => "Bytes returned.", } => "None of these; offer to open or download it.",
     }
 }
 
@@ -242,11 +195,7 @@ impl FilePreview {
 }
 
 pub_structs! {
-    /// Text ready for a monospaced viewer.
-    #[allow(clippy::struct_excessive_bools, reason = "independent facts a viewer shows; mirrored one to one as an FFI record")]
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct TextPreview {
+    #[allow(clippy::struct_excessive_bools, reason = "independent facts a viewer shows; mirrored one to one as an FFI record")] #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TextPreview => "Text ready for a monospaced viewer." {
         pub text: String => "The text shown, without a byte-order mark.",
         pub line_count: u64 => "Lines in [`TextPreview::text`].",
         pub line_ending: LineEnding => "Line terminators in the shown text.",
@@ -434,10 +383,8 @@ pub(super) fn file_content(
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-
+    use serde_json::json;
     fn text_file(path: &str, body: &str, truncated: bool) -> FileContent {
         FileContent {
             path: WorkspacePath::parse(path).unwrap(),
@@ -447,7 +394,6 @@ mod tests {
             body: FileBody::Text(body.to_owned()),
         }
     }
-
     fn as_text(preview: FilePreview) -> TextPreview {
         let FilePreview::Text { preview } = preview else {
             panic!("expected text, got {preview:?}")
@@ -458,7 +404,6 @@ mod tests {
     #[test]
     fn decoding_clipping_and_languages() {
         use WorkspaceError as E;
-
         let req = WorkspacePath::parse("a.txt").unwrap();
         let dir = file_content(&json!({"object": "list"}), &req);
         assert!(matches!(dir, Err(E::UnexpectedKind { .. })));
@@ -472,7 +417,6 @@ mod tests {
             };
             assert_eq!(clip(s, &lim), (exp, true));
         }
-
         let lim = PreviewLimits {
             max_text_bytes: 10,
             max_text_lines: 3,
@@ -486,7 +430,6 @@ mod tests {
         assert!(utf8.skip_highlighting && utf8.server_truncated);
         let bom = as_text(text_file("a.txt", "\u{feff}hi\r\n", false).preview(&lim));
         assert!(bom.has_bom && !bom.clipped && bom.line_ending == LineEnding::CrLf);
-
         let lang = |p: &str| SyntaxLanguage::detect(&WorkspacePath::parse(p).unwrap());
         assert_eq!(lang("Dockerfile"), Some(SyntaxLanguage::Dockerfile));
         assert_eq!(lang("web/x.TSX"), Some(SyntaxLanguage::TypeScript));
@@ -498,7 +441,6 @@ mod tests {
         use BinaryReason as R;
         use FilePreview as P;
         use ImageFormat as F;
-
         let def = PreviewLimits::default();
         let reason = |p| match p {
             P::Binary { reason, .. } => reason,

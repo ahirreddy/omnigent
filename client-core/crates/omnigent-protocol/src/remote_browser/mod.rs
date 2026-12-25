@@ -7,7 +7,6 @@ pub mod unix_frame;
 
 #[cfg(test)]
 mod fixture_tests;
-
 pub use header::{
     HEADER_LEN, HEADER_VERSION, HeaderError, MAGIC, MAX_FRAME_BYTES, MediaFrame, MediaHeader,
     MediaKind, decode_frame,

@@ -1,6 +1,1 @@
-{
-  "type": "control",
-  "owner": "agent",
-  "holder": null,
-  "reason": "release"
-}
+{"type":"control","owner":"agent","holder":null,"reason":"release"}

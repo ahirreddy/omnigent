@@ -1,14 +1,13 @@
 //! Reconnect backoff with injected jitter.
 
 use super::link::{Disposition, LinkError};
+use crate::macros::pub_structs;
 
-/// The exponential ramp.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BackoffConfig {
-    /// Cap after the first failure, in ms.
-    pub base_ms: u64,
-    /// Largest cap, in ms.
-    pub max_ms: u64,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct BackoffConfig => "The exponential ramp." {
+        pub base_ms: u64 => "Cap after the first failure, in ms.",
+        pub max_ms: u64 => "Largest cap, in ms.",
+    }
 }
 
 impl Default for BackoffConfig {
@@ -75,15 +74,12 @@ impl JitterSource for SplitMix64 {
     }
 }
 
-/// Reconnect policy shared by the SSE and WebSocket machines.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RetryConfig {
-    /// The ramp for failed attempts.
-    pub backoff: BackoffConfig,
-    /// A connection live at least this long counts as healthy.
-    pub healthy_after_ms: u64,
-    /// Consecutive 404 answers retried before giving up.
-    pub max_not_found_retries: u32,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct RetryConfig => "Reconnect policy shared by the SSE and WebSocket machines." {
+        pub backoff: BackoffConfig => "The ramp for failed attempts.",
+        pub healthy_after_ms: u64 => "A connection live at least this long counts as healthy.",
+        pub max_not_found_retries: u32 => "Consecutive 404 answers retried before giving up.",
+    }
 }
 
 impl Default for RetryConfig {
@@ -166,7 +162,6 @@ mod tests {
     #[test]
     fn backoff_jitter_splitmix_and_retry_policy() {
         use RetryDecision as D;
-
         let cfg = BackoffConfig::default();
         let caps: Vec<u64> = (0..=8).map(|n| cfg.cap_ms(n)).collect();
         assert_eq!(
@@ -189,7 +184,6 @@ mod tests {
             assert!(d == cfg.delay_ms(n, &mut b) && (cap / 2..cap).contains(&d));
         }
         assert_ne!(SplitMix64::new(1).next_u32(), SplitMix64::new(2).next_u32());
-
         let mut retry = Retry::new(RetryConfig {
             max_not_found_retries: 2,
             ..RetryConfig::default()

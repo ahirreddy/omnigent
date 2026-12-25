@@ -6,36 +6,24 @@ use super::json::{as_object, opt_bool, opt_str_non_empty, req_array};
 use super::requests::validate_identifier;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 
 const PAGE_SIZE: &str = "50";
 
-/// One item as the server stores it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "RawSessionItem"))]
-pub struct RawItem {
-    /// Its id, when it has one.
-    pub id: Option<String>,
-    /// The item on one line.
-    pub compact: String,
-    /// The item indented two spaces per level.
-    pub pretty: String,
-}
-
-/// A page of items.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "RawSessionItemsPage"))]
-pub struct RawItemsPage {
-    /// The items, oldest first.
-    pub items: Vec<RawItem>,
-    /// Where the next page starts; `None` on the last page.
-    pub next: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "RawSessionItem"))] pub struct RawItem => "One item as the server stores it." {
+        pub id: Option<String> => "Its id, when it has one.",
+        pub compact: String => "The item on one line.",
+        pub pretty: String => "The item indented two spaces per level.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "RawSessionItemsPage"))] pub struct RawItemsPage => "A page of items." {
+        pub items: Vec<RawItem> => "The items, oldest first.",
+        pub next: Option<String> => "Where the next page starts; `None` on the last page.",
+    }
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// A page of `session_id`'s items as raw JSON, oldest first, starting after `after`.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::MalformedResponse`].
     pub async fn raw_session_items(

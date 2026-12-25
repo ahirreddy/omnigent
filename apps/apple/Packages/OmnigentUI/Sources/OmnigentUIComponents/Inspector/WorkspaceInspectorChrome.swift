@@ -16,19 +16,14 @@ import OmnigentPlatform
     func setCancelKey() {}
   }
 #endif
-
-// MARK: - WorkspaceInspectorHeader
-
 final class WorkspaceInspectorHeader: NativeLayoutView {
   static let controlSize: CGFloat = platformValue(mac: 24, ios: 36)
   private let tabs = InspectorTabBar(frame: .zero)
   private let commands = InspectorCommandBar(frame: .zero)
   private var documents: InspectorDocumentStrip?
   private let title = NativeLabel(font: Theme.Typography.label, lines: 1)
-  private let divider = NativeRule(.horizontal)
-  private let separator = NativeRule(.vertical)
+  private let (divider, separator) = (NativeRule(.horizontal), NativeRule(.vertical))
   private var rightToLeft = false
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     configureAccessibility(
@@ -37,7 +32,6 @@ final class WorkspaceInspectorHeader: NativeLayoutView {
     (title.isHeading, title.isHidden) = (true, true)
     addSubviews([tabs, commands, title, divider, separator])
   }
-
   func show(_ model: InspectorHeader, environment: NativeViewContext) {
     rightToLeft = environment.isRightToLeft
     tabs.update(model, environment: environment)
@@ -53,21 +47,18 @@ final class WorkspaceInspectorHeader: NativeLayoutView {
       documents?.removeFromSuperview()
       documents = nil
     }
-    (title.value, title.isHidden) = (
-      model.heading ?? "", platformValue(mac: true, ios: model.heading == nil)
-    )
+    title.value = model.heading ?? ""
+    title.isHidden = platformValue(mac: true, ios: model.heading == nil)
     let files = model.documents
     configureAccessibility(
       value: model.heading ?? files?.tabs.first { $0.id == files?.selected }?.title)
     invalidateMeasurement()
   }
-
   #if os(macOS)
     override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
       CGSize(
         width: limit.width ?? bounds.width, height: Self.controlSize + 2 * Theme.Spacing.medium + 1)
     }
-
     override func arrange(in rect: CGRect) {
       let (inset, gap) = (Theme.Spacing.small, Theme.Spacing.extraSmall)
       let width = max(0, rect.width - 2 * inset)
@@ -103,7 +94,6 @@ final class WorkspaceInspectorHeader: NativeLayoutView {
         ? 0 : title.height(for: max(1, width - 2 * Theme.Spacing.large)) + Theme.Spacing.small
       return CGSize(width: width, height: rowH + (documents == nil ? 0 : 48) + titleH + 1)
     }
-
     override func arrange(in rect: CGRect) {
       let (inset, gap) = (Theme.Spacing.small, Theme.Spacing.extraSmall)
       let width = max(0, rect.width - 2 * inset)
@@ -132,10 +122,7 @@ final class WorkspaceInspectorHeader: NativeLayoutView {
     }
   #endif
 }
-
-// MARK: - InspectorTabBar
-
-final class InspectorTabBar: NativeLayoutView {
+private final class InspectorTabBar: NativeLayoutView {
   private static let side = WorkspaceInspectorHeader.controlSize
   private static let compactSide: CGFloat = platformValue(mac: 22, ios: 32)
   private var tabs: [InspectorTab] = []
@@ -143,13 +130,11 @@ final class InspectorTabBar: NativeLayoutView {
   private var selection: InspectorTab?
   private var select: ((InspectorTab) -> Void)?
   private var rightToLeft = false
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     configureAccessibility(
       label: "Right panel tab", help: "Switches the right panel", role: .group, isElement: true)
   }
-
   var preferredWidth: CGFloat {
     max(0, CGFloat(tabs.count) * (Self.side + Theme.Spacing.extraSmall) - Theme.Spacing.extraSmall)
   }
@@ -162,7 +147,6 @@ final class InspectorTabBar: NativeLayoutView {
     let gap = Theme.Spacing.tiny
     return max(0, CGFloat(capacity(available)) * (Self.compactSide + gap) - gap)
   }
-
   func update(_ model: InspectorHeader, environment: NativeViewContext) {
     select = model.select
     let changedTabs = tabs != model.panels
@@ -183,7 +167,6 @@ final class InspectorTabBar: NativeLayoutView {
     }
     if restoreFocus, let tab = model.selection ?? tabs.first { buttons[tab]?.focusKeyboard() }
   }
-
   private func replaceTabs(_ next: [InspectorTab]) -> Bool {
     var restoreFocus = false
     for old in tabs where !next.contains(old) {
@@ -200,13 +183,10 @@ final class InspectorTabBar: NativeLayoutView {
     }
     return restoreFocus
   }
-
   override func arrange(in rect: CGRect) {
     let compact = rect.width < preferredWidth
-    let (side, gap) = (
-      compact ? Self.compactSide : Self.side,
-      compact ? Theme.Spacing.tiny : Theme.Spacing.extraSmall
-    )
+    let side = compact ? Self.compactSide : Self.side
+    let gap = compact ? Theme.Spacing.tiny : Theme.Spacing.extraSmall
     var visible = Array(tabs.prefix(capacity(rect.width)))
     if let selection, !visible.isEmpty, !visible.contains(selection) {
       visible[visible.count - 1] = selection
@@ -229,15 +209,13 @@ final class InspectorTabBar: NativeLayoutView {
     setAccessibleElements(visible.compactMap { buttons[$0] })
   }
 }
-
 private final class InspectorTabButton: InteractiveRowButton {
   private let symbol: String
-  private var primary = NativeColor.primaryLabel
-  private var secondary = NativeColor.secondaryLabel
-  private var fill = NativeColor.clear
+  private var (primary, secondary, fill) = (
+    NativeColor.primaryLabel, NativeColor.secondaryLabel, NativeColor.clear
+  )
   private var isCurrent = false
   private var lastTitle: String?
-
   init(tab: InspectorTab, onPress: @escaping @MainActor () -> Void) {
     symbol = tab.systemImage
     super.init(frame: .zero)
@@ -246,7 +224,6 @@ private final class InspectorTabButton: InteractiveRowButton {
     setAccessibleElements([])
     identify("inspector-tab-\(tab.rawValue)")
   }
-
   func show(
     title: String, selected: Bool, primary: NativeColor, secondary: NativeColor, fill: NativeColor
   ) {
@@ -263,9 +240,7 @@ private final class InspectorTabButton: InteractiveRowButton {
     configureAccessibility(selected: selected)
     updateFace()
   }
-
   override func updateHighlight() { updateFace() }
-
   private func updateFace() {
     let tint = isCurrent || isHovered ? primary : secondary
     setButtonImage(NativeImage.symbol(symbol, pointSize: 13, weight: .regular, tint: tint))
@@ -273,7 +248,6 @@ private final class InspectorTabButton: InteractiveRowButton {
     let background: NativeColor? = isCurrent ? fill : (isHovered ? fill.applyingOpacity(0.55) : nil)
     setSurface(background: background, cornerRadius: 6)
   }
-
   #if os(macOS)
     override var focusRingMaskBounds: NSRect { bounds }
     override func drawFocusRingMask() {
@@ -281,21 +255,14 @@ private final class InspectorTabButton: InteractiveRowButton {
     }
   #endif
 }
-
-// MARK: - InspectorCommandBar
-
-final class InspectorCommandBar: NativeLayoutView {
+private final class InspectorCommandBar: NativeLayoutView {
   private static let side = WorkspaceInspectorHeader.controlSize
-  private var open: NativeMenuButton?
-  private var picker: NativeMenuButton?
-  private var zoom: NativeButton?
-  private var closeSheet: NativeButton?
+  private var (open, picker): (NativeMenuButton?, NativeMenuButton?) = (nil, nil)
+  private var (zoom, closeSheet): (NativeButton?, NativeButton?) = (nil, nil)
   private var rightToLeft = false
-
   var hasOpenButton: Bool { open != nil }
   func focusPicker() { picker?.focusKeyboard() }
-  private var controls: [NativeView] { [open, picker, zoom, closeSheet].compactMap { $0 } }
-
+  private var controls: [NativeView] { [open, picker, zoom, closeSheet].compactMap(\.self) }
   private func slot<View: NativeView>(_ target: inout View?, when present: Bool, make: () -> View)
     -> View?
   {
@@ -311,19 +278,16 @@ final class InspectorCommandBar: NativeLayoutView {
     }
     return view
   }
-
   func show(_ model: InspectorHeader, environment: NativeViewContext) {
     let (priorCount, newDirection) = (controls.count, environment.layoutDirection == .rightToLeft)
-    let (tint, locale, enabled) = (
-      ThemeColor.mutedText.resolve(in: environment), environment.locale, environment.isEnabled
-    )
+    let tint = ThemeColor.mutedText.resolve(in: environment)
+    let (locale, enabled) = (environment.locale, environment.isEnabled)
     if let button = slot(&open, when: !model.sections.isEmpty, make: { NativeMenuButton() }) {
       let label = String(localized: "Open new", locale: locale)
       button.show(label, symbol: "plus", iconOnly: true, help: label)
       button.identify("inspector-open-new", label: label)
-      (button.isEnabled, button.items) = (
-        enabled, { Self.openNewItems(model.openNewSections?() ?? model.sections) }
-      )
+      button.isEnabled = enabled
+      button.items = { Self.openNewItems(model.openNewSections?() ?? model.sections) }
       button.setButtonTint(tint)
     }
     if let button = slot(
@@ -333,9 +297,8 @@ final class InspectorCommandBar: NativeLayoutView {
       let label = String(localized: "Select panel", locale: locale)
       button.show(label, symbol: "chevron.down", iconOnly: true, help: label)
       button.identify("inspector-select-panel", label: label)
-      (button.isEnabled, button.items) = (
-        enabled, { Self.pickerItems(for: model, locale: locale) }
-      )
+      button.isEnabled = enabled
+      button.items = { Self.pickerItems(for: model, locale: locale) }
       button.setButtonTint(tint)
     }
     let isMax = model.isMaximized
@@ -353,7 +316,8 @@ final class InspectorCommandBar: NativeLayoutView {
     {
       button.configureIcon(
         id: "inspector-full-screen", title: zoomTitle, symbol: zoomSymbol, help: zoomHelp)
-      (button.isEnabled, button.onPress) = (enabled, { model.maximized?.wrappedValue.toggle() })
+      button.isEnabled = enabled
+      button.onPress = { model.maximized?.wrappedValue.toggle() }
       button.setButtonTint(tint)
     }
     if let button = slot(
@@ -372,13 +336,11 @@ final class InspectorCommandBar: NativeLayoutView {
       invalidateMeasurement()
     }
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let count = CGFloat(controls.count)
     return CGSize(
       width: count * Self.side + max(0, count - 1) * Theme.Spacing.extraSmall, height: Self.side)
   }
-
   override func arrange(in rect: CGRect) {
     let trailing = max(0, rect.width - preferredSize(in: .init()).width)
     for (index, button) in controls.enumerated() {
@@ -388,7 +350,6 @@ final class InspectorCommandBar: NativeLayoutView {
         in: rect.width, rtl: rightToLeft)
     }
   }
-
   private static func openNewItems(_ sections: [InspectorMenuSection]) -> [NativeMenuItem] {
     sections.enumerated().flatMap { sectionIndex, section in
       section.items.enumerated().map { itemIndex, item in
@@ -399,7 +360,6 @@ final class InspectorCommandBar: NativeLayoutView {
       }
     }
   }
-
   private static func pickerItems(for model: InspectorHeader, locale: Locale) -> [NativeMenuItem] {
     let panelsGroup = String(localized: "Panels", locale: locale)
     var items = model.panels.map { panel in
@@ -419,17 +379,12 @@ final class InspectorCommandBar: NativeLayoutView {
     return items
   }
 }
-
-// MARK: - InspectorDocumentStrip
-
-final class InspectorDocumentStrip: NativeLayoutView {
+private final class InspectorDocumentStrip: NativeLayoutView {
   private let row = NativeStack(.horizontal, spacing: Theme.Spacing.tiny)
   private let scroller: NativeScrollPane
   private var chips: [String: InspectorDocumentChip] = [:]
   private var ids: [String] = []
-  private var documents: InspectorDocuments?
-  private var pendingReveal: String?
-
+  private var (documents, pendingReveal): (InspectorDocuments?, String?) = (nil, nil)
   #if os(macOS)
     private let fade = MacTabOverflowFade(width: 16)
     private func setupScroller() {
@@ -444,7 +399,6 @@ final class InspectorDocumentStrip: NativeLayoutView {
     }
     private func updateOverflowFade() {}
   #endif
-
   override init(frame: CGRect) {
     scroller = NativeScrollPane(content: row, axis: .horizontal)
     super.init(frame: frame)
@@ -452,13 +406,11 @@ final class InspectorDocumentStrip: NativeLayoutView {
     setupScroller()
     addSubview(scroller)
   }
-
   var minimumLabelWidth: CGFloat {
     (documents?.tabs.count ?? 0) > 1
       ? 2 * InspectorDocumentChip.minimumWidth + Theme.Spacing.tiny
       : InspectorDocumentChip.minimumWidth
   }
-
   func show(_ next: InspectorDocuments, environment: NativeViewContext) {
     let previous = documents
     documents = next
@@ -480,7 +432,6 @@ final class InspectorDocumentStrip: NativeLayoutView {
     }
     requestLayout()
   }
-
   override func arrange(in rect: CGRect) {
     let count = CGFloat(ids.count)
     let limit: CGFloat
@@ -501,34 +452,27 @@ final class InspectorDocumentStrip: NativeLayoutView {
     updateOverflowFade()
   }
 }
-
 private final class InspectorDocumentChip: NativeLayoutView {
   static let minimumWidth: CGFloat = platformValue(mac: 64, ios: 80)
   static let maximumWidth: CGFloat = platformValue(mac: 320, ios: 180)
-  static let chipHeight: CGFloat = platformValue(
-    mac: WorkspaceInspectorHeader.controlSize, ios: 40)
+  static let chipHeight: CGFloat = platformValue(mac: WorkspaceInspectorHeader.controlSize, ios: 40)
   static let font = NativeFont.systemFont(
     ofSize: platformValue(mac: NativeFont.preferredFont(forTextStyle: .body).pointSize, ios: 14),
     weight: .medium)
   private static let chromeWidth = 2 * Theme.Spacing.small + 22 + Theme.Spacing.extraSmall + 14
-
   private let name = NativeButton("", role: .standard)
   private let cross = NativeButton("Close", symbol: "xmark", iconOnly: true)
   private var tab: InspectorDocumentTab?
-  private var selected = false
-  private var hovered = false
+  private var (selected, hovered) = (false, false)
   private var hoverColor = NativeColor.clear
   private var contextMenuItems: [NativeMenuItem] = []
   var widthLimit: CGFloat = InspectorDocumentChip.maximumWidth {
     didSet { if widthLimit != oldValue { invalidateMeasurement() } }
   }
-
   #if os(macOS)
     private func configureChrome() {
-      (name.isBordered, name.font, name.lineBreakMode, name.alignment, name.imagePosition) = (
-        false, Self.font, .byTruncatingTail, .natural, .imageLeading
-      )
-      cross.isBordered = false
+      (name.isBordered, name.font, name.lineBreakMode) = (false, Self.font, .byTruncatingTail)
+      (name.alignment, name.imagePosition, cross.isBordered) = (.natural, .imageLeading, false)
       cross.image = NativeImage.symbol("xmark", pointSize: 10, weight: .semibold)
     }
     private func updateCompactImage(compact: Bool, narrow: Bool) {
@@ -540,7 +484,6 @@ private final class InspectorDocumentChip: NativeLayoutView {
     private func configureChrome() { name.configuration?.titleLineBreakMode = .byTruncatingMiddle }
     private func updateCompactImage(compact: Bool, narrow: Bool) {}
   #endif
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     configureChrome()
@@ -556,7 +499,6 @@ private final class InspectorDocumentChip: NativeLayoutView {
       self.requestLayout()
     }
   }
-
   func show(
     _ tab: InspectorDocumentTab, in documents: InspectorDocuments, environment: NativeViewContext
   ) {
@@ -582,8 +524,7 @@ private final class InspectorDocumentChip: NativeLayoutView {
       menu += [
         NativeMenuItem(title: "Close Other Tabs", isEnabled: documents.tabs.count > 1) {
           closeGroup(tab.id)
-        },
-        NativeMenuItem(title: "Close All Tabs") { closeGroup(nil) },
+        }, NativeMenuItem(title: "Close All Tabs") { closeGroup(nil) },
       ]
     }
     contextMenuItems = menu
@@ -596,11 +537,9 @@ private final class InspectorDocumentChip: NativeLayoutView {
     updateBackdrop()
     invalidateMeasurement()
   }
-
   private func updateBackdrop() {
     setSurface(background: (hovered || selected) ? hoverColor : nil, cornerRadius: 6)
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     guard let tab else { return CGSize(width: Self.minimumWidth, height: Self.chipHeight) }
     let titleWidth = ceil(tab.title.size(withAttributes: [.font: Self.font]).width)
@@ -610,7 +549,6 @@ private final class InspectorDocumentChip: NativeLayoutView {
       : min(widthLimit, max(Self.minimumWidth, titleWidth + Self.chromeWidth))
     return CGSize(width: width, height: Self.chipHeight)
   }
-
   override func arrange(in rect: CGRect) {
     let (compact, narrow) = (rect.width < Self.minimumWidth, rect.width < 96)
     updateCompactImage(compact: compact, narrow: narrow)
@@ -628,3 +566,256 @@ private final class InspectorDocumentChip: NativeLayoutView {
         height: crossSide), in: inner, inset: inset, rtl: rtl)
   }
 }
+#if os(macOS)
+  struct MacInspectorSplit: NativeControlConfiguration {
+    typealias Coordinator = Void
+    typealias Control = InspectorSplitController
+    let content: NSView
+    func makeControl(context: Context) -> InspectorSplitController {
+      let controller = InspectorSplitController()
+      controller.install(content)
+      return controller
+    }
+    func refresh(_ control: InspectorSplitController, context: Context) {
+      control.main.content = content
+    }
+  }
+  final class ConversationColumn: NativeSlot {
+    override var intrinsicContentSize: NSSize {
+      NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+    var hiddenTab = false { didSet { if oldValue != hiddenTab { requestLayout() } } }
+    override func arrange(in rect: CGRect) {
+      if !hiddenTab || content?.frame.isEmpty != false { super.arrange(in: rect) }
+    }
+  }
+  private final class InspectorSplitView: NSSplitView {
+    var didDrag: (() -> Void)?
+    override func mouseDown(with event: NSEvent) {
+      let before = arrangedSubviews.last?.frame.width
+      super.mouseDown(with: event)
+      if before != arrangedSubviews.last?.frame.width { didDrag?() }
+    }
+  }
+  final class InspectorSplitController: NSSplitViewController {
+    let main = ConversationColumn(frame: .zero)
+    let inspector = NativeLayoutView(frame: .zero)
+    let sizing = InspectorWindowSize.Probe()
+    private let (relay, divider) = (InspectorColumnRelay(), InspectorSplitView())
+    private lazy var slide = SidebarSlide(
+      self, mode: SidebarSlideMode.launchValue == .instant ? .instant : .prerendered,
+      inspector: column)
+    private static let initialWidth: CGFloat = 360
+    private lazy var width = inspector.widthAnchor.constraint(equalToConstant: Self.initialWidth)
+    private var (session, collapse): (String?, NSKeyValueObservation?) = (nil, nil)
+    private var defaults: NativeDefaultsObservation?
+    private var enabled = false
+    private var column: NSSplitViewItem { splitViewItems[1] }
+    var outgoingPanel: NSView? { slide.outgoingInspector }
+    func stopSlide() { slide.finish() }
+    private func splitItem(for view: NSView) -> NSSplitViewItem {
+      let controller = NSViewController()
+      controller.view = view
+      return NSSplitViewItem(viewController: controller)
+    }
+    func install(_ content: NSView) {
+      splitView = divider
+      (divider.isVertical, divider.dividerStyle) = (true, .thin)
+      for view in [splitView, main, inspector] { view.wantsLayer = true }
+      main.content = content
+      let mainItem = splitItem(for: main)
+      mainItem.minimumThickness = 1
+      let readable = main.widthAnchor.constraint(
+        greaterThanOrEqualToConstant: UnmeasuredMinimum.column.width)
+      readable.priority = .init(NSLayoutConstraint.Priority.required.rawValue - 1)
+      readable.isActive = true
+      addSplitViewItem(mainItem)
+      let item = splitItem(for: inspector)
+      (item.minimumThickness, item.maximumThickness) = (180, NSSplitViewItem.unspecifiedDimension)
+      (item.canCollapse, item.canCollapseFromWindowResize) = (true, false)
+      item.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
+      inspector.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+      (width.priority, width.isActive) = (.init(item.holdingPriority.rawValue + 1), true)
+      addSplitViewItem(item)
+      collapse = item.observe(\.isCollapsed, options: [.new]) { [weak self] _, change in
+        if let collapsed = change.newValue {
+          MainActor.assumeIsolated { self?.relay.report(!collapsed) }
+        }
+      }
+      readPreference()
+      defaults = NativeDefaultsObservation(.standard) { [weak self] in self?.readPreference() }
+    }
+    override func splitView(
+      _ splitView: NSSplitView, effectiveRect proposedEffectiveRect: NSRect,
+      forDrawnRect drawnRect: NSRect, ofDividerAt dividerIndex: Int
+    ) -> NSRect {
+      let area = super.splitView(
+        splitView, effectiveRect: proposedEffectiveRect, forDrawnRect: drawnRect,
+        ofDividerAt: dividerIndex)
+      return area.isEmpty ? area : area.union(drawnRect.insetBy(dx: -5, dy: 0))
+    }
+    private func readPreference() {
+      let next = UserDefaults.standard.bool(forKey: InterfacePreferences.widenWindowForInspectorKey)
+      guard enabled != next else { return }
+      enabled = next
+      updateWindowSize()
+    }
+    private func centeredWidth(in context: NativeViewContext) -> CGFloat {
+      let appearance = context.transcriptAppearance
+      guard context.layoutWidth != .compact, appearance.contentWidth != .edgeToEdge else {
+        return .infinity
+      }
+      let sides = TranscriptColumnInsets(
+        layoutWidth: context.layoutWidth, hasHinge: context.hasDeviceHinge,
+        cliPoints: appearance.isCLI ? CLIFontSize(context).points : nil)
+      return appearance.contentWidth.maxWidth + sides.leading + sides.trailing
+    }
+    func setColumn(in host: InspectorChrome, visible: Bool, allowsSlide: Bool) {
+      let (model, id) = (host.model, host.model.state.header.id)
+      let choice = model.preferredWidth
+      if choice != nil || session != id {
+        let requested = choice?.value ?? Self.initialWidth
+        if width.constant != requested { width.constant = requested }
+      }
+      divider.didDrag = { [weak self] in
+        guard let self, session == id, !column.isCollapsed else { return }
+        width.constant = inspector.frame.width
+        choice?.value = width.constant
+        updateWindowSize()
+      }
+      let presented = model.isPresented
+      relay.hand(NativeValue({ visible }, { presented.value = $0 }))
+      slide.setInspectorCollapsed(
+        !relay.isPresented, animated: allowsSlide && session == id,
+        centeredWidth: centeredWidth(in: host.context), panel: host.panel, in: host)
+      session = allowsSlide ? id : nil
+      relay.report(!column.isCollapsed)
+      updateWindowSize()
+    }
+    private func updateWindowSize() {
+      sizing.update(
+        InspectorWindowSize(
+          isPresented: !column.isCollapsed, width: width.constant, enabled: enabled))
+    }
+  }
+  struct InspectorWindowSize {
+    var isPresented: Bool
+    var width: CGFloat
+    var enabled: Bool
+    final class Probe: NSView {
+      private var presentation: InspectorWindowSize?
+      private var growth: (width: CGFloat, shift: CGFloat)?
+      private var pending: Task<Void, Never>?
+      override func viewWillMove(toWindow next: NSWindow?) {
+        if let window = unsafe self.window, next !== window {
+          NotificationCenter.default.removeObserver(self, name: nil, object: window)
+          restore(window)
+          growth = nil
+        }
+        super.viewWillMove(toWindow: next)
+      }
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window = unsafe self.window else { return }
+        for name in [NSWindow.didExitFullScreenNotification, NSWindow.didResizeNotification] {
+          NotificationCenter.default.addObserver(
+            self, selector: #selector(windowRestored), name: name, object: window)
+        }
+        schedule()
+      }
+      func update(_ next: InspectorWindowSize) {
+        presentation = next
+        schedule()
+      }
+      @objc private func windowRestored() {
+        if growth != nil, presentation?.isPresented == false { schedule() }
+      }
+      private var needsResize: Bool {
+        guard let presentation else { return false }
+        return presentation.isPresented
+          ? presentation.enabled && presentation.width > 0 && growth == nil : growth != nil
+      }
+      private func schedule() {
+        guard pending == nil, needsResize else { return }
+        pending = Task { @MainActor [weak self] in
+          self?.pending = nil
+          self?.apply()
+        }
+      }
+      private func apply() {
+        guard needsResize, let window = unsafe self.window, let presentation else { return }
+        guard presentation.isPresented else {
+          restore(window)
+          return
+        }
+        guard let area = window.screen?.visibleFrame, canResize(window) else { return }
+        var frame = window.frame
+        let extra = min(presentation.width.rounded(), area.width - frame.width)
+        guard extra > 0 else { return }
+        frame.size.width += extra
+        let moved = frame.maxX > area.maxX ? max(area.minX, area.maxX - frame.width) : frame.minX
+        (growth, frame.origin.x) = ((extra, moved - frame.minX), moved)
+        window.setFrame(frame, display: true)
+      }
+      private func restore(_ window: NSWindow) {
+        guard let growth, let area = window.screen?.visibleFrame, canResize(window) else { return }
+        self.growth = nil
+        var frame = window.frame
+        let contentMin = window.frameRect(
+          forContentRect: CGRect(origin: .zero, size: window.contentMinSize)
+        ).width
+        frame.size.width = max(max(window.minSize.width, contentMin), frame.width - growth.width)
+        if growth.shift != 0 {
+          frame.origin.x = max(area.minX, min(frame.minX - growth.shift, area.maxX - frame.width))
+        }
+        window.setFrame(frame, display: true)
+      }
+      private func canResize(_ window: NSWindow) -> Bool {
+        window.styleMask.contains(.resizable) && !window.styleMask.contains(.fullScreen)
+          && !window.isZoomed
+      }
+    }
+  }
+  enum FullScreenEscapeWatcher {
+    final class WatcherView: NSView {
+      static let escapeKeyCode: UInt16 = 53
+      var isActive = false
+      var exit: (@MainActor () -> Void)?
+      private var monitor: Any?
+      override func hitTest(_ point: NSPoint) -> NSView? { nil }
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        stop()
+        guard unsafe window != nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+          guard let self, unsafe event.window === self.window,
+            self.handle(
+              keyCode: event.keyCode, modifiers: event.modifierFlags,
+              responder: unsafe self.window?.firstResponder)
+          else { return event }
+          return nil
+        }
+      }
+      func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+      }
+      func handle(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, responder: NSResponder?)
+        -> Bool
+      {
+        guard isActive, let exit, Self.isBareEscape(keyCode: keyCode, modifiers: modifiers),
+          !Self.isEditing(responder)
+        else { return false }
+        exit()
+        return true
+      }
+      static func isBareEscape(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
+        keyCode == escapeKeyCode
+          && modifiers.isDisjoint(with: [.shift, .command, .control, .option])
+      }
+      static func isEditing(_ responder: NSResponder?) -> Bool {
+        (responder as? NSTextView)?.isEditable == true
+      }
+    }
+  }
+#endif

@@ -13,70 +13,31 @@ public struct AuthFlowView: AuthContent {
   private let actions: AuthActions
   private let validator: ServerURLValidator
   private let presentation: AuthPresentation
-
   /// Creates the sign-in flow for `state`.
   public init(
     state: AuthViewState, actions: AuthActions, validator: ServerURLValidator,
     presentation: AuthPresentation = .window
   ) {
-    self.state = state
-    self.actions = actions
-    self.validator = validator
-    self.presentation = presentation
+    (self.state, self.actions, self.validator, self.presentation) = (
+      state, actions, validator, presentation
+    )
   }
-
   /// Displays the current connection state in a window or sheet.
   public func render(in view: AuthView) {
     view.presentation = presentation
-    AuthScreenView(screen: state.screen, state: state, actions: actions, validator: validator)
-      .render(in: view)
+    screenContent(state.screen).render(in: view)
   }
-}
-
-/// One screen, without a container.
-private struct AuthScreenView: AuthContent {
-  let screen: AuthScreen
-  let state: AuthViewState
-  let actions: AuthActions
-  let validator: ServerURLValidator
-
-  func render(in view: AuthView) {
+  private func screenContent(_ screen: AuthScreen) -> any AuthContent {
     switch screen {
     case .serverPicker(let banner):
       OnboardingFlowView(
         directory: state.directory, prefill: state.prefillServerUrl, banner: banner,
-        localSetup: state.localSetup, validator: validator, actions: actions
-      ).render(in: view)
-    case .discovering, .connecting:
-      progressCard?.render(in: view)
-    case .password, .createAccount:
-      accountForm?.render(in: view)
-    case .browserSignIn(let server, let option, let alternatives, let banner):
-      BrowserSignInView(
-        server: server, option: option, alternatives: alternatives, banner: banner,
-        actions: actions
-      ).render(in: view)
-    case .reauthenticate(let server, let cause, let option):
-      ReauthPromptView(server: server, cause: cause, option: option, actions: actions).render(
-        in: view)
-    case .workspaceSignIn(let server, let workspaceHost, let banner, let isSigningIn):
-      WorkspaceSignInView(
-        server: server, workspaceHost: workspaceHost, banner: banner, isSigningIn: isSigningIn,
-        actions: actions
-      ).render(in: view)
-    case .signingIn(let server, let option):
-      SigningInView(server: server, option: option, actions: actions).render(in: view)
-    case .awaitingBrowserApproval(let server, let approval):
-      BrowserApprovalView(server: server, approval: approval, actions: actions).render(in: view)
-    case .unsupported(let server, let mode):
-      UnsupportedModeView(server: server, mode: mode, actions: actions).render(in: view)
-    case .signedIn(let account):
-      SignedInView(account: account, actions: actions).render(in: view)
-    }
-  }
-
-  private var accountForm: (any AuthContent)? {
-    switch screen {
+        localSetup: state.localSetup, validator: validator, actions: actions)
+    case .discovering(let serverUrl):
+      ConnectingView(title: "Connecting\u{2026}", serverUrl: serverUrl, actions: actions)
+    case .connecting(let server):
+      ConnectingView(
+        title: "Confirming your account\u{2026}", serverUrl: server.baseUrl, actions: actions)
     case .password(let server, let banner, let isSubmitting):
       PasswordSignInView(
         server: server, banner: banner, isSubmitting: isSubmitting, actions: actions)
@@ -84,19 +45,29 @@ private struct AuthScreenView: AuthContent {
       CreateAccountView(
         server: server, form: form, banner: banner, isSubmitting: isSubmitting,
         inviteLink: state.inviteLink, actions: actions)
-    default: nil
+    case .signedIn(let account): SignedInView(account: account, actions: actions)
+    default: browserOrFallbackScreen(screen)
     }
   }
-
-  /// Discovery can hand directly to confirmation; keep the same progress controls and focus.
-  private var progressCard: ConnectingView? {
+  private func browserOrFallbackScreen(_ screen: AuthScreen) -> any AuthContent {
     switch screen {
-    case .discovering(let serverUrl):
-      ConnectingView(title: "Connecting\u{2026}", serverUrl: serverUrl, actions: actions)
-    case .connecting(let server):
-      ConnectingView(
-        title: "Confirming your account\u{2026}", serverUrl: server.baseUrl, actions: actions)
-    default: nil
+    case .browserSignIn(let server, let option, let alternatives, let banner):
+      BrowserSignInView(
+        server: server, option: option, alternatives: alternatives, banner: banner,
+        actions: actions)
+    case .reauthenticate(let server, let cause, let option):
+      ReauthPromptView(server: server, cause: cause, option: option, actions: actions)
+    case .workspaceSignIn(let server, let workspaceHost, let banner, let isSigningIn):
+      WorkspaceSignInView(
+        server: server, workspaceHost: workspaceHost, banner: banner, isSigningIn: isSigningIn,
+        actions: actions)
+    case .signingIn(let server, let option):
+      SigningInView(server: server, option: option, actions: actions)
+    case .awaitingBrowserApproval(let server, let approval):
+      BrowserApprovalView(server: server, approval: approval, actions: actions)
+    case .unsupported(let server, let mode):
+      UnsupportedModeView(server: server, mode: mode, actions: actions)
+    default: ConnectingView(title: "Connecting\u{2026}", serverUrl: "", actions: actions)
     }
   }
 }
@@ -106,132 +77,104 @@ public struct AuthBannerView: AuthContent {
   private let banner: AuthBanner
   private let title: String?
   private let retry: (@MainActor () -> Void)?
-
   /// Creates a banner with an optional title override and retry handler.
   public init(_ banner: AuthBanner, title: String? = nil, retry: (@MainActor () -> Void)? = nil) {
-    self.banner = banner
-    self.title = title
-    self.retry = retry
+    (self.banner, self.title, self.retry) = (banner, title, retry)
   }
-
   /// Displays this notice or error and its available recovery action.
   public func render(in view: AuthView) { add(to: view) }
-
   func add(to view: AuthView, key: String = "banner") {
-    let box = view.row(
-      key, make: { AuthBannerCard(frame: .zero) },
-      height: { $0.contentSizeThatFits(width: $1).height })
-    box.show(banner, title: title, retry: retry, host: view)
+    view.row(key) { AuthBannerCard(frame: .zero) }
+      .show(banner, title: title, retry: retry, host: view)
   }
 }
 
 private final class AuthBannerCard: NativeCardView {
-  private let stack = NativeStack(.vertical, spacing: 8)
-  private let headerRow = NativeStack(.horizontal, spacing: 8, alignment: .start)
   private let icon = NativeIcon(pointSize: 16)
-  private let textColumn = NativeStack(.vertical, spacing: 4)
   private let headline = NativeLabel()
   private let detail = NativeLabel("", secondary: true)
-  private let reasonSection = NativeStack(.vertical, spacing: 4)
+  private let reasonSection: NativeStack
   private let reasonCaption = NativeLabel(String(localized: "The server said:"), secondary: true)
   private let reasonText = NativeSelectableText()
-  private let reasonCard: NativeCardView
   private let retryRow = NativeStack(.horizontal, alignment: .center)
   private let retryButton = NativeButton(
     String(localized: "Retry"), symbol: "arrow.clockwise", role: .standard, id: "auth.retry")
-
   init(frame: CGRect) {
-    reasonCard = NativeCardView(
+    let reasonCard = NativeCardView(
       cornerRadius: 6, borderWidth: 0, insets: ContentInsets(8), content: reasonText)
-    super.init(cornerRadius: AuthMetrics.radius, borderWidth: 0.5, insets: ContentInsets(12))
-    configureAccessibility(role: .group, isElement: true)
     reasonCard.fillColor = AuthMetrics.fieldBackground
-    retryButton.applySmallSecondaryChrome(
-      title: String(localized: "Retry"), symbol: "arrow.clockwise")
-    textColumn.append(headline)
-    textColumn.append(detail)
+    reasonSection = NativeStack(.vertical, spacing: 4, views: [reasonCaption, reasonCard])
+    let headerRow = NativeStack(.horizontal, spacing: 8, alignment: .start)
     headerRow.append(icon, fixed: 18)
-    headerRow.append(textColumn, share: 1)
-    reasonSection.append(reasonCaption)
-    reasonSection.append(reasonCard)
+    headerRow.append(NativeStack(.vertical, spacing: 4, views: [headline, detail]), share: 1)
     retryRow.appendSpace(1)
     retryRow.append(retryButton)
-    stack.append(headerRow)
-    stack.append(reasonSection)
-    stack.append(retryRow)
-    content = stack
+    super.init(insets: ContentInsets(12))
+    configureAccessibility(role: .group, isElement: true)
+    #if os(macOS)
+      retryButton.controlSize = .small
+    #else
+      retryButton.configuration = .authGray(
+        title: String(localized: "Retry"), symbol: "arrow.clockwise", size: .small)
+    #endif
+    content = NativeStack(.vertical, spacing: 8, views: [headerRow, reasonSection, retryRow])
   }
-
   func show(
     _ value: AuthBanner, title override: String?, retry action: (@MainActor () -> Void)?,
     host: AuthView
   ) {
     let context = host.context
-    let rtl = context.rtl
-    let alignment: NSTextAlignment = rtl ? .right : .left
-    for view in [self, stack, headerRow, textColumn, reasonSection, reasonCard, retryRow]
-      as [NativeView]
-    {
-      view.applyDirection(rtl)
-    }
-    headline.align(alignment)
-    detail.align(alignment)
-    reasonCaption.align(alignment)
-    reasonText.alignment = alignment
-    detail.font = host.authFont(.callout)
-    reasonCaption.font = host.authFont(.caption1)
+    applyDirection(context.rtl)
+    for label in [headline, detail, reasonCaption] { label.align(rtl: context.rtl) }
+    reasonText.alignment = context.textAlignment
+    (detail.font, reasonCaption.font) = (host.authFont(.callout), host.authFont(.caption1))
     reasonText.font = .monospaced(size: host.authFont(.callout).pointSize)
-    retryButton.isEnabled = context.isEnabled
-    retryButton.onPress = action
-
+    (retryButton.isEnabled, retryButton.onPress) = (context.isEnabled, action)
     switch value {
     case .notice(let text):
-      fillColor = nil
-      borderColor = nil
+      (fillColor, borderColor) = (nil, nil)
       icon.show(symbol: "info.circle.fill", pointSize: 16)
-      headline.font = host.authFont(.callout)
-      headline.value = ServerText.escaped(text)
-      detail.isHidden = true
-      reasonSection.isHidden = true
-      retryRow.isHidden = true
+      (headline.font, headline.value) = (host.authFont(.callout), ServerText.escaped(text))
+      for section in [detail, reasonSection, retryRow] as [NativeView] { section.isHidden = true }
       identify("auth.notice")
-      setBannerAccessibility(label: headline.value, children: [])
+      #if os(macOS)
+        setAccessibilityLabel(headline.value)
+        setAccessibilityChildren([])
+      #endif
     case .error(let error):
-      fillColor = NativeColor.systemRed.withAlphaComponent(0.08)
-      borderColor = NativeColor.systemRed.withAlphaComponent(0.25)
-      icon.show(symbol: error.symbol, pointSize: 16, tintColor: .systemRed)
-      headline.font = host.authFont(.callout, weight: .semibold)
-      headline.value = override ?? error.title
+      (fillColor, borderColor) = (
+        NativeColor.systemRed.withAlphaComponent(0.08),
+        NativeColor.systemRed.withAlphaComponent(0.25)
+      )
+      let symbol =
+        error.category == .invalidUrl
+        ? "link.badge.plus"
+        : (error.category == .transport || error.failure == .transport
+          ? "wifi.exclamationmark" : "exclamationmark.triangle.fill")
+      icon.show(symbol: symbol, pointSize: 16, tintColor: .systemRed)
+      (headline.font, headline.value) = (
+        host.authFont(.callout, weight: .semibold), override ?? error.title
+      )
       let detailText = error.detail.map { ServerText.escaped($0) } ?? ""
-      detail.value = detailText
-      detail.isHidden = detailText.isEmpty
+      (detail.value, detail.isHidden) = (detailText, detailText.isEmpty)
       let reason = error.refusalReason.map { ServerText.escaped($0) } ?? ""
       reasonText.text = reason
       reasonText.setAccessibility(
         "auth.server-reason", label: reason.isEmpty ? nil : "The server said: \(reason)")
-      reasonSection.isHidden = reason.isEmpty
-      retryRow.isHidden = !error.isRetryable || action == nil
+      (reasonSection.isHidden, retryRow.isHidden) = (
+        reason.isEmpty, !error.isRetryable || action == nil
+      )
       identify("auth.error")
-      var children: [NativeView] = [headline]
-      if !detail.isHidden { children.append(detail) }
-      if !reasonSection.isHidden {
-        children.append(contentsOf: [reasonCaption, reasonText.innerTextControl])
-      }
-      if !retryRow.isHidden { children.append(retryButton) }
-      setBannerAccessibility(label: nil, children: children)
+      #if os(macOS)
+        let children: [NativeView] =
+          [headline] + (detail.isHidden ? [] : [detail])
+          + (reasonSection.isHidden ? [] : [reasonCaption, reasonText.textField])
+          + (retryRow.isHidden ? [] : [retryButton])
+        setAccessibilityLabel(nil)
+        setAccessibilityChildren(children)
+      #endif
     }
     invalidateMeasurement()
-  }
-}
-
-private extension SignInError {
-  var symbol: String {
-    switch category {
-    case .transport: "wifi.exclamationmark"
-    case .invalidUrl: "link.badge.plus"
-    case .httpStatus, .decode, .auth, .oidc, .secureStore, .other:
-      failure == .transport ? "wifi.exclamationmark" : "exclamationmark.triangle.fill"
-    }
   }
 }
 
@@ -242,50 +185,36 @@ public struct BrowserSignInView: AuthContent {
   private let alternatives: [SignInOption]
   private let banner: AuthBanner?
   private let actions: AuthActions
-
   /// Creates the OIDC browser sign-in screen.
   public init(
     server: ServerIdentity, option: SignInOption, alternatives: [SignInOption],
     banner: AuthBanner?, actions: AuthActions
   ) {
-    self.server = server
-    self.option = option
-    self.alternatives = alternatives
-    self.banner = banner
-    self.actions = actions
+    (self.server, self.option, self.alternatives, self.banner, self.actions) = (
+      server, option, alternatives, banner, actions
+    )
   }
-
   /// Displays the browser sign-in options and optional banner.
   public func render(in view: AuthView) {
-    view.heading("Sign in", icon: "person.crop.circle.badge.checkmark", subtitle: subtitle)
-    view.serverSummary(server)
-    if let banner { AuthBannerView(banner, retry: actions.retry).render(in: view) }
+    let subtitle =
+      option == .browserTicket
+      ? "A sign-in page opens in your browser. Approve the request there, then come back."
+      : "You\u{2019}ll continue in your browser, where your saved passwords and passkeys work."
+    view.serverHeader(
+      "Sign in", icon: "person.crop.circle.badge.checkmark", subtitle: subtitle,
+      server: server, banner: banner, retry: actions.retry)
     for (index, alternative) in alternatives.enumerated() {
       view.buttons(
         [
           AuthButton(
-            title: alternative.actionTitle, kind: .link, icon: "link",
-            identifier: "auth.alternative-sign-in"
-          ) {
-            actions.startBrowserSignIn(alternative)
-          }
+            alternative.actionTitle, role: .link, icon: "link", id: "auth.alternative-sign-in"
+          ) { actions.startBrowserSignIn(alternative) }
         ], key: "alternative-\(index)", fill: true)
     }
-    view.buttons([
-      actions.cancelButton("Use Another Server"),
-      AuthButton(title: option.actionTitle, kind: .primary, identifier: "auth.browser-sign-in") {
-        actions.startBrowserSignIn(option)
-      },
-    ])
-  }
-
-  private var subtitle: String {
-    switch option {
-    case .browserTicket:
-      "A sign-in page opens in your browser. Approve the request there, then come back."
-    case .password, .browser, .loopbackBrowser, .databricksWorkspace:
-      "You\u{2019}ll continue in your browser, where your saved passwords and passkeys work."
-    }
+    view.confirm(
+      cancel: .cancel("Use Another Server", action: actions.cancel), primary: option.actionTitle,
+      id: "auth.browser-sign-in"
+    ) { actions.startBrowserSignIn(option) }
   }
 }
 
@@ -294,30 +223,20 @@ public struct SigningInView: AuthContent {
   private let server: ServerIdentity
   private let option: SignInOption?
   private let actions: AuthActions
-
   /// Creates the signing-in progress view.
   public init(server: ServerIdentity, option: SignInOption?, actions: AuthActions) {
-    self.server = server
-    self.option = option
-    self.actions = actions
+    (self.server, self.option, self.actions) = (server, option, actions)
   }
-
   /// Displays the signing-in progress heading, server summary, and cancel action.
   public func render(in view: AuthView) {
-    view.heading(
+    let subtitle =
+      option?.usesBrowser == true
+      ? "Finish signing in to \(server.displayName) in the browser window."
+      : "Signing in to \(server.displayName)."
+    view.serverHeader(
       "Signing in\u{2026}", icon: "person.crop.circle", subtitle: subtitle, progress: true,
-      identifier: "auth.signing-in")
-    view.serverSummary(server)
-    view.buttons([actions.cancelButton()])
-  }
-
-  private var subtitle: String {
-    switch option {
-    case .browser, .loopbackBrowser, .browserTicket, .databricksWorkspace:
-      "Finish signing in to \(server.displayName) in the browser window."
-    case .password, nil:
-      "Signing in to \(server.displayName)."
-    }
+      id: "auth.signing-in", server: server)
+    view.buttons([.cancel(action: actions.cancel)])
   }
 }
 
@@ -326,21 +245,17 @@ public struct BrowserApprovalView: AuthContent {
   private let server: ServerIdentity
   private let approval: BrowserApproval
   private let actions: AuthActions
-
   /// Creates the browser-ticket approval screen.
   public init(server: ServerIdentity, approval: BrowserApproval, actions: AuthActions) {
-    self.server = server
-    self.approval = approval
-    self.actions = actions
+    (self.server, self.approval, self.actions) = (server, approval, actions)
   }
-
   /// Displays the verification code, expiration notice, and Open Sign-In Page action.
   public func render(in view: AuthView) {
-    view.heading(
+    view.serverHeader(
       "Approve in your browser", icon: "checkmark.shield",
       subtitle:
-        "Approve the sign-in request on the page that opened. This window continues on its own.")
-    view.serverSummary(server)
+        "Approve the sign-in request on the page that opened. This window continues on its own.",
+      server: server)
     if let code = approval.userCode, !code.isEmpty {
       view.label(
         "code-prompt", "Confirm the page shows this code", style: .caption1, secondary: true)
@@ -352,17 +267,11 @@ public struct BrowserApprovalView: AuthContent {
     }
     let time = approval.expiresAt.formatted(.dateTime.hour().minute().locale(view.context.locale))
     view.waiting("Waiting for approval\u{2026} The request expires at \(time).")
-    let openURL = view.options.openURL
-    let url = URL(string: approval.loginUrl)
-    view.buttons([
-      actions.cancelButton(),
-      AuthButton(
-        title: "Open Sign-In Page", kind: .primary, enabled: url != nil,
-        identifier: "auth.open-login"
-      ) {
-        if let url { openURL(url) }
-      },
-    ])
+    let (openURL, url) = (view.options.openURL, URL(string: approval.loginUrl))
+    view.confirm(
+      cancel: .cancel(action: actions.cancel), primary: "Open Sign-In Page", id: "auth.open-login",
+      enabled: url != nil
+    ) { if let url { openURL(url) } }
   }
 }
 
@@ -372,29 +281,19 @@ public struct ReauthPromptView: AuthContent {
   private let cause: ReauthCause
   private let option: SignInOption
   private let actions: AuthActions
-
   /// Creates the reauthentication prompt.
   public init(
     server: ServerIdentity, cause: ReauthCause, option: SignInOption, actions: AuthActions
-  ) {
-    self.server = server
-    self.cause = cause
-    self.option = option
-    self.actions = actions
-  }
-
+  ) { (self.server, self.cause, self.option, self.actions) = (server, cause, option, actions) }
   /// Displays why reauthentication is needed and lets the user sign in or defer.
   public func render(in view: AuthView) {
-    view.heading(
-      "Sign in again?", icon: cause.systemImage, subtitle: cause.explanation,
-      identifier: "auth.reauth")
-    view.serverSummary(server)
-    view.buttons([
-      actions.cancelButton("Not Now"),
-      AuthButton(title: "Sign In", kind: .primary, identifier: "auth.reauth-sign-in") {
-        actions.startBrowserSignIn(option)
-      },
-    ])
+    view.serverHeader(
+      "Sign in again?", icon: cause.systemImage, subtitle: cause.explanation, id: "auth.reauth",
+      server: server)
+    view.confirm(
+      cancel: .cancel("Not Now", action: actions.cancel), primary: "Sign In",
+      id: "auth.reauth-sign-in"
+    ) { actions.startBrowserSignIn(option) }
   }
 }
 
@@ -405,45 +304,35 @@ public struct WorkspaceSignInView: AuthContent {
   private let banner: AuthBanner?
   private let isSigningIn: Bool
   private let actions: AuthActions
-
   /// Creates the workspace sign-in screen.
   public init(
     server: ServerIdentity, workspaceHost: String, banner: AuthBanner?, isSigningIn: Bool,
     actions: AuthActions
   ) {
-    self.server = server
-    self.workspaceHost = workspaceHost
-    self.banner = banner
-    self.isSigningIn = isSigningIn
-    self.actions = actions
+    (self.server, self.workspaceHost, self.banner, self.isSigningIn, self.actions) = (
+      server, workspaceHost, banner, isSigningIn, actions
+    )
   }
-
   /// Displays the workspace sign-in prompt or in-flight status.
   public func render(in view: AuthView) {
-    view.heading(
-      isSigningIn ? "Waiting for Databricks\u{2026}" : "Sign in with Databricks",
-      icon: "building.columns", subtitle: subtitle, progress: isSigningIn)
-    view.serverSummary(server)
-    if let banner { AuthBannerView(banner, retry: actions.retry).render(in: view) }
-    if isSigningIn {
-      view.buttons([actions.cancelButton()])
-    } else {
-      let option = SignInOption.databricksWorkspace(workspaceHost: workspaceHost)
-      view.buttons([
-        actions.cancelButton("Use Another Server"),
-        AuthButton(title: option.actionTitle, kind: .primary, identifier: "auth.workspace-sign-in")
-        {
-          actions.startBrowserSignIn(option)
-        },
-      ])
-    }
-  }
-
-  private var subtitle: String {
     let host = ServerText.escaped(workspaceHost, limit: 120)
-    return isSigningIn
+    let subtitle =
+      isSigningIn
       ? "Finish signing in to \(host) in the browser window."
       : "This server runs in the Databricks workspace \(host). Sign in with your workspace account."
+    view.serverHeader(
+      isSigningIn ? "Waiting for Databricks\u{2026}" : "Sign in with Databricks",
+      icon: "building.columns", subtitle: subtitle, progress: isSigningIn, server: server,
+      banner: banner, retry: actions.retry)
+    if isSigningIn {
+      view.buttons([.cancel(action: actions.cancel)])
+    } else {
+      let option = SignInOption.databricksWorkspace(workspaceHost: workspaceHost)
+      view.confirm(
+        cancel: .cancel("Use Another Server", action: actions.cancel), primary: option.actionTitle,
+        id: "auth.workspace-sign-in"
+      ) { actions.startBrowserSignIn(option) }
+    }
   }
 }
 
@@ -452,82 +341,18 @@ public struct ConnectingView: AuthContent {
   private let title: String
   private let serverUrl: String
   private let actions: AuthActions
-
   /// Creates the connecting progress screen.
   public init(title: String, serverUrl: String, actions: AuthActions) {
-    self.title = title
-    self.serverUrl = serverUrl
-    self.actions = actions
+    (self.title, self.serverUrl, self.actions) = (title, serverUrl, actions)
   }
-
-  /// Displays the shared connecting card with a cancel button.
+  /// Displays the connecting spinner, heading, host subtitle, and cancel action.
   public func render(in view: AuthView) {
-    let host = ServerIdentity.hostLabel(serverUrl)
-    let card = view.row(
-      "connection", make: { ConnectingCard(frame: .zero) },
-      height: { $0.contentSizeThatFits(width: $1).height })
-    card.update(title: title, host: host, cancel: actions.cancel, hostView: view)
-    view.registerCancelKey(actions.cancel)
-  }
-}
-
-/// Shared discovery and account-confirmation card preserving focus and spinner across transitions.
-final class ConnectingCard: NativeLayoutView {
-  private let progress = NativeSpinner(size: .regular, spinning: true)
-  private let heading = NativeLabel()
-  private let hostname = NativeLabel("", secondary: true)
-  private let cancelRow = AuthButtons(frame: .zero)
-  private var rtl = false
-
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    configureAccessibility(id: "auth.connecting", role: .group, isElement: true)
-    heading.isHeading = true
-    for child in [progress, heading, hostname, cancelRow] as [NativeView] { addSubview(child) }
-  }
-
-  func update(
-    title: String, host: String, cancel: @escaping @MainActor () -> Void, hostView: AuthView
-  ) {
-    let context = hostView.context
-    rtl = context.rtl
-    applyDirection(rtl)
-    heading.font = hostView.authFont(.title2, weight: .semibold)
-    heading.value = title
-    heading.align(rtl ? .right : .left)
-    hostname.font = hostView.authFont(.callout)
-    hostname.value = host
-    hostname.align(rtl ? .right : .left)
-    progress.configureAccessibility(label: title, isElement: true)
-    let label = String(localized: "Cancel", locale: context.locale)
-    cancelRow.update(
-      [AuthButton(title: label, kind: .cancel, identifier: "auth.cancel", action: cancel)],
-      context: context, fill: false, centered: false)
-    invalidateMeasurement()
-  }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let width = limit.width ?? AuthMetrics.cardWidth
-    let height =
-      36 + 10 + heading.height(for: width) + 10 + hostname.height(for: width)
-      + AuthMetrics.sectionSpacing + cancelRow.height(at: width)
-    return CGSize(width: width, height: height)
-  }
-
-  override func arrange(in rect: CGRect) {
-    let width = rect.width
-    let indicator = progress.intrinsicContentSize
-    progress.place(
-      x: rtl ? width - indicator.width : 0, y: (36 - indicator.height) / 2,
-      width: indicator.width, height: indicator.height)
-    let headingHeight = heading.height(for: width)
-    heading.place(x: 0, y: 46, width: width, height: headingHeight)
-    let hostHeight = hostname.height(for: width)
-    hostname.place(x: 0, y: heading.frame.maxY + 10, width: width, height: hostHeight)
-    let cancelHeight = cancelRow.height(at: width)
-    cancelRow.place(
-      x: 0, y: hostname.frame.maxY + AuthMetrics.sectionSpacing,
-      width: width, height: cancelHeight)
+    view.heading(
+      title, icon: "server.rack", subtitle: ServerIdentity.hostLabel(serverUrl), progress: true,
+      identifier: "auth.connecting")
+    view.buttons([
+      .cancel(String(localized: "Cancel", locale: view.context.locale), action: actions.cancel)
+    ])
   }
 }
 
@@ -536,49 +361,212 @@ public struct UnsupportedModeView: AuthContent {
   private let server: ServerIdentity
   private let mode: SignInMode
   private let actions: AuthActions
-
   /// Creates the unsupported sign-in mode explanation view.
   public init(server: ServerIdentity, mode: SignInMode, actions: AuthActions) {
-    self.server = server
-    self.mode = mode
-    self.actions = actions
+    (self.server, self.mode, self.actions) = (server, mode, actions)
   }
-
   /// Displays why native sign-in is unavailable and offers opening the server in a browser.
   public func render(in view: AuthView) {
-    view.heading(
+    view.serverHeader(
       "Open this server in your browser", icon: "lock.trianglebadge.exclamationmark",
-      subtitle: explanation, identifier: "auth.unsupported")
-    view.serverSummary(server)
-    var buttons = [actions.cancelButton("Use Another Server")]
+      subtitle: explanation, id: "auth.unsupported", server: server)
+    var buttons: [AuthButton] = [.cancel("Use Another Server", action: actions.cancel)]
     if let url = server.webURL {
       let openURL = view.options.openURL
       buttons.append(
-        AuthButton(title: "Open in Browser", kind: .primary, identifier: "auth.open-in-browser") {
-          openURL(url)
-        })
+        AuthButton("Open in Browser", role: .primary, id: "auth.open-in-browser") { openURL(url) })
     }
     view.buttons(buttons)
   }
-
-  /// Why the app cannot sign in, by mode.
   var explanation: String {
     let name = server.displayName
     switch mode {
     case .proxy:
-      return
-        "\(name) gets your identity from a proxy in front of it, which this app can\u{2019}t sign in through yet."
+      return "\(name) gets your identity from a proxy in front of it, which this app "
+        + "can\u{2019}t sign in through yet."
     case .unsupported(let raw):
-      return
-        "\(name) uses the sign-in mode \u{201C}\(ServerText.escaped(raw, limit: 40))\u{201D}, which this version of the app doesn\u{2019}t support. Update the app, or use the server in your browser."
+      return "\(name) uses the sign-in mode \u{201C}\(ServerText.escaped(raw, limit: 40))\u{201D},"
+        + " which this version of the app doesn\u{2019}t support. Update the app, or use the"
+        + " server in your browser."
     case .accounts, .oidc, .localSingleUser:
       return "This app can\u{2019}t offer a sign-in method that \(name) accepts."
     }
   }
 }
 
-private extension AuthActions {
-  func cancelButton(_ title: String = "Cancel") -> AuthButton {
-    AuthButton(title: title, kind: .cancel, identifier: "auth.cancel", action: cancel)
+/// Signed-in account control rendered as a compact chip or sidebar footer row with a menu.
+public struct AccountChip: AuthContent {
+  /// Visual presentation style for the account control.
+  public enum Style: Sendable { case chip, sidebarFooter }
+  private let account: SignedInAccount
+  private let style: Style
+  private let signOut: (@MainActor () -> Void)?
+  /// Creates a chip wired to `actions.signOut`.
+  public init(account: SignedInAccount, actions: AuthActions) {
+    self.init(account: account, style: .chip, signOut: actions.signOut)
+  }
+  /// Creates an account control with an explicit style and optional sign-out handler.
+  public init(account: SignedInAccount, style: Style, signOut: (@MainActor () -> Void)?) {
+    (self.account, self.style, self.signOut) = (account, style, signOut)
+  }
+  /// Presents the account menu at its natural width or across the sidebar footer.
+  public func render(in view: AuthView) {
+    let button = add(to: view)
+    if style == .chip { view.preferredWidth = button.chipWidth }
+  }
+  @discardableResult
+  fileprivate func add(to view: AuthView) -> AccountMenu {
+    let button = view.row("account") { AccountMenu(frame: .zero) }
+    button.show(account, chip: style == .chip, signOut: signOut, host: view)
+    return button
+  }
+}
+
+private final class AccountMenu: NativeLayoutView {
+  private let surface = NativeCardView(cornerRadius: 8, borderWidth: 0)
+  private let avatar = NativeLayoutView(frame: .zero)
+  private let initial = NativeLabel("", lines: 1)
+  private let name = NativeLabel("", lines: 1)
+  private let server = NativeLabel("", secondary: true, lines: 1)
+  private let chevron = NativeIcon(symbol: "chevron.up.chevron.down")
+  private let menuButton = NativeMenuButton()
+  private var hoverTracker: NativeHoverTracker?
+  private var hovered = false
+  private var chip = false
+  private var layout: AuthLayout?
+  private var account: SignedInAccount?
+  private var signOut: (@MainActor () -> Void)?
+  private var rtl: Bool { layout?.rtl ?? false }
+  private var avatarSize: CGFloat { max(22, ceil(initial.font?.lineHeight ?? 14) + 2) }
+  var chipWidth: CGFloat { ceil(max(name.lineWidth, server.lineWidth)) + avatarSize + 54 }
+  var rowHeight: CGFloat {
+    let textHeight = ceil((name.font?.lineHeight ?? 16) + (server.font?.lineHeight ?? 14))
+    return max(AuthMetrics.minControlHeight, max(22, textHeight) + 12)
+  }
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    initial.textColor = .white
+    initial.align(.center)
+    (name.lineBreakMode, server.lineBreakMode) = (.byTruncatingTail, .byTruncatingMiddle)
+    avatar.addSubview(initial)
+    #if os(macOS)
+      (menuButton.isBordered, menuButton.imagePosition) = (false, .noImage)
+      (menuButton.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
+      menuButton.item(at: 0)?.title = ""
+      menuButton.item(at: 0)?.image = nil
+    #else
+      menuButton.isPointerInteractionEnabled = true
+    #endif
+    menuButton.items = { [weak self] in self?.buildMenuItems() ?? [] }
+    for decorative in [avatar, initial, name, server, chevron] as [NativeView] {
+      decorative.hideFromAccessibility()
+    }
+    surface.addSubviews([avatar, name, server, chevron, menuButton])
+    addSubview(surface)
+    hoverTracker = surface.onHover { [weak self] inside in
+      guard let self, hovered != inside else { return }
+      hovered = inside
+      applySurface()
+    }
+  }
+  func show(
+    _ value: SignedInAccount, chip: Bool, signOut: (@MainActor () -> Void)?, host: AuthView
+  ) {
+    let context = host.context
+    (self.chip, self.signOut, account, layout) = (chip, signOut, value, context)
+    menuButton.isEnabled = context.isEnabled
+    chevron.setOpacity(context.isEnabled ? 1 : 0.5)
+    let detailFont = host.authFont(.caption1)
+    (name.font, server.font) = (host.authFont(.callout, weight: .medium), detailFont)
+    initial.font = .systemFont(ofSize: detailFont.pointSize, weight: .semibold)
+    chevron.show(symbol: "chevron.up.chevron.down", pointSize: detailFont.pointSize)
+    let avatarChar =
+      value.userLabel.first { $0.isLetter || $0.isNumber }.map { String($0).uppercased() } ?? "?"
+    (initial.value, name.value, server.value) = (
+      avatarChar, value.userLabel, value.server.displayName
+    )
+    name.align(rtl: context.rtl)
+    server.align(rtl: context.rtl)
+    applyDirection(context.rtl)
+    let summary = "\(value.userLabel) on \(value.server.displayName)"
+    let help =
+      value.canSignOut && signOut != nil
+      ? String(localized: "Shows the account menu with Sign Out", locale: context.locale) : nil
+    menuButton.configureAccessibility(
+      id: "auth.account-chip",
+      label: String(localized: "Account: \(summary)", locale: context.locale), help: help)
+    menuButton.setToolTip(summary)
+    applySurface()
+    invalidateMeasurement()
+  }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    CGSize(width: limit.width ?? AuthMetrics.cardWidth, height: rowHeight)
+  }
+  override func arrange(in rect: CGRect) {
+    let width = chip ? min(rect.width, chipWidth) : rect.width
+    surface.placeLeading(in: rect, inset: 0, width: width, height: rect.height, top: 0, rtl: rtl)
+    let (bounds, side) = (surface.bounds, avatarSize)
+    avatar.setSurface(
+      background: layout?.accent ?? .controlAccent, cornerRadius: side / 2, continuous: false)
+    avatar.placeLeading(in: bounds, inset: 8, width: side, height: side, rtl: rtl)
+    let initialHeight = ceil(initial.font?.lineHeight ?? 14)
+    initial.place(x: 0, y: floor((side - initialHeight) / 2), width: side, height: initialHeight)
+    chevron.placeTrailing(in: bounds, inset: 8, width: 16, height: 16, rtl: rtl)
+    let (textInset, textWidth) = (side + 16, max(0, bounds.width - side - 48))
+    let (nameHeight, serverHeight) = (
+      ceil(name.font?.lineHeight ?? 16), ceil(server.font?.lineHeight ?? 14)
+    )
+    let top = floor((bounds.height - (nameHeight + serverHeight)) / 2)
+    name.placeLeading(
+      in: bounds, inset: textInset, width: textWidth, height: nameHeight, top: top, rtl: rtl)
+    server.placeLeading(
+      in: bounds, inset: textInset, width: textWidth, height: serverHeight, top: top + nameHeight,
+      rtl: rtl)
+    menuButton.place(in: bounds)
+  }
+  private func applySurface() {
+    (surface.cornerRadius, surface.borderWidth) = (chip ? rowHeight / 2 : 8, chip ? 0.5 : 0)
+    surface.fillColor = chip ? .surfaceFill : (hovered ? .quaternaryFill : .clear)
+    surface.borderColor = chip ? .separator : .clear
+  }
+  private func buildMenuItems() -> [NativeMenuItem] {
+    guard let captured = account else { return [] }
+    var titles = ["Signed in as \(captured.userLabel)", captured.server.displayName]
+    if captured.server.hostLabel != captured.server.displayName {
+      titles.append(captured.server.hostLabel)
+    }
+    var items = titles.map { NativeMenuItem(title: $0, isEnabled: false) {} }
+    if captured.canSignOut, let action = signOut {
+      items.append(
+        NativeMenuItem(
+          title: String(localized: "Sign Out", locale: layout?.locale ?? .current),
+          symbol: "rectangle.portrait.and.arrow.right", identifier: "auth.sign-out",
+          isDestructive: true, separatorBefore: true
+        ) { [weak self] in
+          if let self, menuButton.isEnabled, account == captured, captured.canSignOut { action() }
+        })
+    }
+    return items
+  }
+}
+
+/// The connected state inside the sign-in flow: confirms who is signed in where.
+public struct SignedInView: AuthContent {
+  private let account: SignedInAccount
+  private let actions: AuthActions
+  /// Creates the signed-in confirmation view.
+  public init(account: SignedInAccount, actions: AuthActions) {
+    (self.account, self.actions) = (account, actions)
+  }
+  /// Shows the connected user and any available sign-out action.
+  public func render(in view: AuthView) {
+    view.heading(
+      "Signed in", icon: "checkmark.circle",
+      subtitle: "You\u{2019}re connected to \(account.server.displayName).",
+      identifier: "auth.signed-in")
+    AccountChip(account: account, actions: actions).add(to: view)
+    if account.canSignOut {
+      view.buttons([AuthButton("Sign Out", id: "auth.sign-out-button", action: actions.signOut)])
+    }
   }
 }

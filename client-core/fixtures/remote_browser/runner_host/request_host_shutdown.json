@@ -1,6 +1,1 @@
-{
-  "type": "request",
-  "id": "r8",
-  "op": "host.shutdown",
-  "args": {}
-}
+{"type":"request","id":"r8","op":"host.shutdown","args":{}}

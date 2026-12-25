@@ -6,12 +6,10 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 nonisolated struct SearchResultRowID: Hashable, Sendable {
   let section: Int
   let match: Int
 }
-
 struct SearchResultFonts: Equatable {
   let body = CodeTypography.shared.nativeFont(size: 12)
   let gutter = CodeTypography.shared.nativeFont(size: 11)
@@ -19,7 +17,6 @@ struct SearchResultFonts: Equatable {
   init() { bold = body.boldVariant() }
   var rowHeight: CGFloat { ceil(max(body.lineHeight, gutter.lineHeight)) + 6 }
 }
-
 final class SearchResultsTable: NativeLayoutView {
   private static let headerHeight: CGFloat = 24
   let list = NativeListView<Int, SearchResultRowID>(style: .plain, scrolls: true)
@@ -34,15 +31,14 @@ final class SearchResultsTable: NativeLayoutView {
   private var updating = false
   private var scheme: InterfaceScheme = .light
   private var fonts = SearchResultFonts()
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(list)
-    (list.floatsGroupRows, list.headerHeight) = (true, Self.headerHeight)
-    (list.selectionMode, list.activationPolicy) = (.single(allowsEmpty: true), .singleClick)
-    (list.activatesOnReturn, list.preserveScrollAnchor) = (true, true)
+    (list.floatsGroupRows, list.headerHeight, list.selectionMode, list.activationPolicy) = (
+      true, Self.headerHeight, .single(allowsEmpty: true), .singleClick)
+    (list.activatesOnReturn, list.preserveScrollAnchor, list.rowHeight) = (
+      true, true, .fixed(fonts.rowHeight))
     list.reuseID = { _ in "search-line" }
-    list.rowHeight = .fixed(fonts.rowHeight)
     list.tableView.configureAccessibility(id: "workspace.search.results", label: "Search results")
     list.disableTouchEstimates(sectionHeaderHeight: Self.headerHeight)
     list.sectionContextMenu = { [weak self] section in
@@ -75,8 +71,7 @@ final class SearchResultsTable: NativeLayoutView {
     }
     list.onActivate = { [weak self] id, activation in
       guard let self, !updating, !(activation.trigger == .keyboard && activation.commandModifier),
-        let match = match(for: id)
-      else { return }
+        let match = match(for: id) else { return }
       list.requestFocus()
       open(match)
     }
@@ -95,22 +90,17 @@ final class SearchResultsTable: NativeLayoutView {
       return true
     }
   }
-
   func update(
     result: ContentSearchResult, model: ContentSearchModel, source: any WorkspaceDataSource,
     actions: WorkspaceActions, onOpen: @escaping (ContentMatch) -> Void,
-    environment: NativeViewContext
-  ) {
+    environment: NativeViewContext) {
     updating = true
     defer { updating = false }
     let selectionChanged = !hasUpdated || currentSelection != model.selection
     (hasUpdated, currentSelection, self.model, self.source, self.actions, self.onOpen) = (
-      true, model.selection, model, source, actions, onOpen
-    )
+      true, model.selection, model, source, actions, onOpen)
     let filesChanged = files != result.files
-    let reshaped =
-      filesChanged
-      && (files.count != result.files.count
+    let reshaped = filesChanged && (files.count != result.files.count
         || zip(files, result.files).contains { $0.matches.count != $1.matches.count })
     let nextFonts = SearchResultFonts()
     let resized = fonts != nextFonts
@@ -126,8 +116,7 @@ final class SearchResultsTable: NativeLayoutView {
       }
     }
     if resized { list.rowHeight = .fixed(fonts.rowHeight) }
-    list.apply(
-      sections: files.enumerated().map { section, file in
+    list.apply(sections: files.enumerated().map { section, file in
         NativeListSection(
           id: section, header: .custom(reuseID: "search-file", height: Self.headerHeight),
           rows: file.matches.indices.map { SearchResultRowID(section: section, match: $0) })
@@ -135,17 +124,15 @@ final class SearchResultsTable: NativeLayoutView {
     if resized { list.invalidateRowHeights() }
     if styleChanged && !reshaped { list.reconfigureVisible() }
     if filesChanged || styleChanged {
-      list.refreshVisibleTouchHeaders(as: SearchFileHeaderView.self) {
-        [weak self] header, section in
+      list.refreshVisibleTouchHeaders(as: SearchFileHeaderView.self) { [weak self] header, section in
         if let self, files.indices.contains(section) { header.show(files[section]) }
       }
     }
     list.syncSelection(model.selection.flatMap { locations[$0] }, moved: selectionChanged)
   }
   private func match(for id: SearchResultRowID) -> ContentMatch? {
-    guard files.indices.contains(id.section), files[id.section].matches.indices.contains(id.match)
-    else { return nil }
-    return files[id.section].matches[id.match]
+    files.indices.contains(id.section) && files[id.section].matches.indices.contains(id.match)
+      ? files[id.section].matches[id.match] : nil
   }
   private func open(_ match: ContentMatch) {
     model?.selection = match.id
@@ -155,7 +142,6 @@ final class SearchResultsTable: NativeLayoutView {
     source.map { PathMenu(path: path, source: $0, actions: actions) }
   }
 }
-
 final class SearchMatchRowView: WorkspaceInteractiveRow {
   private let number = WorkspaceLabel(lines: 1)
   private let previewLabel = WorkspaceLabel(lines: 1)
@@ -164,7 +150,6 @@ final class SearchMatchRowView: WorkspaceInteractiveRow {
   private var scheme: InterfaceScheme?
   var open: ((ContentMatch) -> Void)?
   var pathMenu: ((String) -> PathMenu?)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     (number.textColor, previewLabel.lineBreakMode) = (.tertiaryLabel, .byTruncatingTail)
@@ -182,11 +167,8 @@ final class SearchMatchRowView: WorkspaceInteractiveRow {
     (number.font, number.value) = (fonts.gutter, String(match.line))
     let paragraph = NSMutableParagraphStyle()
     paragraph.lineBreakMode = .byTruncatingTail
-    let text = NSMutableAttributedString(
-      string: match.text,
-      attributes: [
-        .font: fonts.body, .foregroundColor: NativeColor.primaryLabel, .paragraphStyle: paragraph,
-      ])
+    let text = NSMutableAttributedString(string: match.text, attributes: [
+        .font: fonts.body, .foregroundColor: NativeColor.primaryLabel, .paragraphStyle: paragraph])
     if let range = match.match.utf16Range(in: match.text) {
       text.addAttributes(
         [.backgroundColor: WorkspaceTheme.matchBackground(scheme), .font: fonts.bold],
@@ -203,17 +185,15 @@ final class SearchMatchRowView: WorkspaceInteractiveRow {
   }
   override func arrange(in rect: CGRect) {
     let gutter = max(28, number.lineWidth)
-    let numberHeight = ceil(fonts?.gutter.lineHeight ?? 14)
-    let bodyHeight = ceil(fonts?.body.lineHeight ?? 16)
+    let (numberHeight, bodyHeight) = (
+      ceil(fonts?.gutter.lineHeight ?? 14), ceil(fonts?.body.lineHeight ?? 16))
     number.align(isLayoutRightToLeft ? .left : .right)
     placeCentered(number, leading: 10, width: gutter, height: numberHeight, in: rect)
-    let leading = 18 + gutter
     placeCentered(
-      previewLabel, leading: leading, width: rect.width - leading - 10, height: bodyHeight,
+      previewLabel, leading: 18 + gutter, width: rect.width - gutter - 28, height: bodyHeight,
       in: rect)
   }
 }
-
 final class SearchFileHeaderView: NativeLayoutView {
   private let icon = NativeIcon()
   private let name = WorkspaceLabel(lines: 1)
@@ -223,7 +203,6 @@ final class SearchFileHeaderView: NativeLayoutView {
   private var matchCount = 0
   private var symbol: String?
   var pathMenu: ((String) -> PathMenu?)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     applyTouchSurfaceFill()
@@ -231,9 +210,9 @@ final class SearchFileHeaderView: NativeLayoutView {
       guard let self, let path else { return [] }
       return pathMenu?(path)?.menuItems ?? []
     }
-    name.font = .systemFont(ofSize: 12, weight: .semibold)
-    (folder.font, folder.lineBreakMode) = (.systemFont(ofSize: 11), .byTruncatingHead)
-    count.font = .systemFont(ofSize: 10, weight: .semibold)
+    (name.font, folder.font, folder.lineBreakMode, count.font) = (
+      .systemFont(ofSize: 12, weight: .semibold), .systemFont(ofSize: 11), .byTruncatingHead,
+      .systemFont(ofSize: 10, weight: .semibold))
     count.align(.center)
     count.setSurface(background: .quaternaryFill, cornerRadius: 7)
     count.enableClipping()
@@ -249,8 +228,7 @@ final class SearchFileHeaderView: NativeLayoutView {
     guard path != file.path || matchCount != file.matches.count else { return }
     (path, matchCount) = (file.path, file.matches.count)
     (name.value, folder.value, count.value) = (
-      WorkspacePaths.name(of: file.path), WorkspacePaths.directory(of: file.path),
-      String(matchCount)
+      WorkspacePaths.name(of: file.path), WorkspacePaths.directory(of: file.path), String(matchCount)
     )
     let nextSymbol = FileIcons.symbol(forName: name.value)
     if nextSymbol != symbol {

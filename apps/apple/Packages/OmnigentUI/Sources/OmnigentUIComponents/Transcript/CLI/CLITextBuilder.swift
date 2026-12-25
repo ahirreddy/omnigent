@@ -103,7 +103,6 @@ nonisolated struct CLITextBuilder {
   var units: [CLITextUnit] = []
   var pendingMarker: Marker?
   var labels: [String: String] = [:]
-
   struct Marker {
     var text: NSAttributedString
     var start: CGFloat
@@ -134,12 +133,10 @@ nonisolated struct CLITextBuilder {
     case .styled(let markdown):
       root = builder.blocks(
         MarkdownCache.shared.blocks(for: markdown), in: Context(color: style.palette.body))
-    case .blocks(let blocks):
-      root = builder.blocks(blocks, in: Context(color: style.palette.body))
+    case .blocks(let blocks): root = builder.blocks(blocks, in: Context(color: style.palette.body))
     case .source(let text, let spans, let tint, let command):
       root = builder.source(
-        text, color: tint, tintsMarkdown: false, indent: 0,
-        command: command, referenceSpans: spans)
+        text, color: tint, tintsMarkdown: false, indent: 0, command: command, referenceSpans: spans)
     case .linkedPlain(let text, let links):
       root = builder.source(
         text, color: style.palette.body, tintsMarkdown: true, indent: 0, referenceSpans: links)
@@ -175,11 +172,9 @@ nonisolated struct CLITextBuilder {
       units[units.count - 1] = last
     }
     return CLITextBuild(
-      text: NSAttributedString(attributedString: output), units: units, root: root,
-      labels: labels)
+      text: NSAttributedString(attributedString: output), units: units, root: root, labels: labels)
   }
-  @discardableResult
-  mutating func unit(
+  @discardableResult mutating func unit(
     _ content: NSAttributedString, indent: CGFloat, tabs: [NSTextTab] = [],
     lineBreak: NSLineBreakMode = .byWordWrapping, padTop: CGFloat = 0, padBottom: CGFloat = 0
   ) -> CLITextNode {
@@ -200,8 +195,9 @@ nonisolated struct CLITextBuilder {
       .paragraphStyle, value: paragraphStyle(indent: indent, tabs: tabs, lineBreak: lineBreak),
       range: range)
     if let marker {
-      let stops = ([NSTextTab(textAlignment: .left, location: indent)] + tabs)
-        .sorted { $0.location < $1.location }
+      let stops = ([NSTextTab(textAlignment: .left, location: indent)] + tabs).sorted {
+        $0.location < $1.location
+      }
       let hung = paragraphStyle(indent: indent, tabs: stops, lineBreak: lineBreak)
       hung.firstLineHeadIndent = marker.start
       output.addAttribute(.paragraphStyle, value: hung, range: output.paragraph(startingAt: start))
@@ -216,13 +212,14 @@ nonisolated struct CLITextBuilder {
     -> NSMutableParagraphStyle
   {
     let style = NSMutableParagraphStyle()
-    style.minimumLineHeight = metrics.textKitLineHeight
-    style.maximumLineHeight = metrics.textKitLineHeight
-    style.lineSpacing = metrics.textKitSpacing
-    style.firstLineHeadIndent = indent
-    style.headIndent = indent
+    (
+      style.minimumLineHeight, style.maximumLineHeight, style.lineSpacing,
+      style.firstLineHeadIndent, style.headIndent, style.lineBreakMode
+    ) = (
+      metrics.textKitLineHeight, metrics.textKitLineHeight, metrics.textKitSpacing, indent, indent,
+      lineBreak
+    )
     if !tabs.isEmpty { style.tabStops = tabs }
-    style.lineBreakMode = lineBreak
     return style
   }
   func plain(_ text: String, color: SRGB, weight: PlatformFont.Weight = .regular)
@@ -248,8 +245,7 @@ nonisolated struct CLITextBuilder {
       let strong = intent.contains(.stronglyEmphasized)
       var styled = attributes(base)
       styled[.font] = metrics.font(
-        weight: strong ? .bold : base.weight,
-        italic: base.italic || intent.contains(.emphasized))
+        weight: strong ? .bold : base.weight, italic: base.italic || intent.contains(.emphasized))
       if intent.contains(.strikethrough) {
         styled[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
       }
@@ -273,23 +269,24 @@ nonisolated struct CLITextBuilder {
       guard next != link, label != link.absoluteString else { continue }
       let around = attributes(base)
       var url = around
-      url[.foregroundColor] = palette.link.platformColor
-      url[.underlineStyle] = NSUnderlineStyle.single.rawValue
-      url[.link] = link
-      result.append(NSAttributedString(string: " (", attributes: around))
-      result.append(NSAttributedString(string: link.absoluteString, attributes: url))
-      result.append(NSAttributedString(string: ")", attributes: around))
+      (url[.foregroundColor], url[.underlineStyle], url[.link]) = (
+        palette.link.platformColor, NSUnderlineStyle.single.rawValue, link
+      )
+      for (part, attrs) in [(" (", around), (link.absoluteString, url), (")", around)] {
+        result.append(NSAttributedString(string: part, attributes: attrs))
+      }
     }
     return result
   }
   mutating func source(
-    _ text: String, color: SRGB, tintsMarkdown: Bool, indent: CGFloat,
-    command: Range<Int>? = nil, referenceSpans: [SourceTinting.Span] = []
+    _ text: String, color: SRGB, tintsMarkdown: Bool, indent: CGFloat, command: Range<Int>? = nil,
+    referenceSpans: [SourceTinting.Span] = []
   ) -> CLITextNode {
     let spans = tintsMarkdown ? SourceTinting.spans(in: text) : []
     let colored = tinted(text, spans: spans + referenceSpans, color: color)
-    guard let command, let commandTint = style.commandTint, command.upperBound <= text.count
-    else { return unit(colored, indent: indent) }
+    guard let command, let commandTint = style.commandTint, command.upperBound <= text.count else {
+      return unit(colored, indent: indent)
+    }
     let marked = NSMutableAttributedString(attributedString: colored)
     let start = text.index(text.startIndex, offsetBy: command.lowerBound)
     let end = text.index(start, offsetBy: command.count)
@@ -300,46 +297,22 @@ nonisolated struct CLITextBuilder {
   private func tinted(_ text: String, spans: [SourceTinting.Span], color: SRGB)
     -> NSAttributedString
   {
-    let utf8 = text.utf8
-    var tints = [SourceTint](repeating: .none, count: utf8.count)
-    var links = SourceLinks(text)
-    for span in spans {
-      for index in span.range where index < tints.count { tints[index] = span.tint }
-      if let link = span.link { links.claim(span.range, for: link) }
-    }
     let result = NSMutableAttributedString()
     let font = metrics.font()
-    var start = 0
-    var startIndex = utf8.startIndex
-    while start < tints.count {
-      var end = start + 1
-      while end < tints.count, tints[end] == tints[start], links.isSame(end, start) { end += 1 }
-      let endIndex = utf8.index(startIndex, offsetBy: end - start)
+    SourceTinting.forEachRun(text, spans: spans) { slice, tint, link in
       var attributes: [NSAttributedString.Key: Any] = [
-        .font: font, .foregroundColor: (tint(tints[start]) ?? color).platformColor,
+        .font: font, .foregroundColor: (tint.color(in: palette) ?? color).platformColor,
       ]
-      if let link = links.url(at: start) {
+      if let link {
         attributes[.link] = link
-        if tints[start] == .none { attributes[.foregroundColor] = palette.link.platformColor }
+        if tint == .none { attributes[.foregroundColor] = palette.link.platformColor }
         attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
-      } else if tints[start] == .link {
+      } else if tint == .link {
         attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
       }
-      result.append(
-        NSAttributedString(string: String(text[startIndex..<endIndex]), attributes: attributes))
-      (start, startIndex) = (end, endIndex)
+      result.append(NSAttributedString(string: String(slice), attributes: attributes))
     }
     return result
-  }
-  private func tint(_ tint: SourceTint) -> SRGB? {
-    switch tint {
-    case .none: nil
-    case .heading: palette.heading
-    case .bold: palette.bold
-    case .italic: palette.italic
-    case .code, .fence: palette.code
-    case .link: palette.link
-    }
   }
 }
 
@@ -352,28 +325,25 @@ nonisolated extension CLITextBuilder {
         command: PromptCommand.range(in: only.text, commands: style.promptCommands))
     }
     let gap = MessageTextMetrics.small
-    var items: [CLITextStackItem] = []
-    for (index, run) in runs.enumerated() {
-      let node: CLITextNode
-      if run.isQuestion || run.isNote {
-        node = source(run.text, color: palette.dim, tintsMarkdown: false, indent: 0)
-      } else if run.isQuote {
-        node = .bar(
-          source(run.text, color: palette.quote, tintsMarkdown: false, indent: gap), leading: 0,
-          color: palette.quote)
-      } else {
-        node = source(run.text, color: palette.userText, tintsMarkdown: false, indent: 0)
-      }
-      items.append(CLITextStackItem(gap: index == 0 ? 0 : gap, node: node))
-    }
-    return .stack(items)
+    return .stack(
+      runs.enumerated().map { index, run in
+        let node: CLITextNode =
+          if run.isQuestion || run.isNote {
+            source(run.text, color: palette.dim, tintsMarkdown: false, indent: 0)
+          } else if run.isQuote {
+            .bar(
+              source(run.text, color: palette.quote, tintsMarkdown: false, indent: gap), leading: 0,
+              color: palette.quote)
+          } else { source(run.text, color: palette.userText, tintsMarkdown: false, indent: 0) }
+        return CLITextStackItem(gap: index == 0 ? 0 : gap, node: node)
+      })
   }
 }
 
 nonisolated extension CLITextBuilder {
-  mutating func blocks(
-    _ blocks: [MarkdownBlock], in context: Context, isListItem: Bool = false
-  ) -> CLITextNode {
+  mutating func blocks(_ blocks: [MarkdownBlock], in context: Context, isListItem: Bool = false)
+    -> CLITextNode
+  {
     var items: [CLITextStackItem] = []
     for (index, block) in blocks.enumerated() {
       var gap: CGFloat = 0
@@ -402,10 +372,9 @@ nonisolated extension CLITextBuilder {
         highlighted(code, language: language, color: context.color), indent: context.indent)
     case .quote(let inner):
       var quoted = context
-      quoted.indent += character * 2
-      quoted.color = palette.quote
-      quoted.onLineGrid = true
-      quoted.nestedListIndent = 0
+      (quoted.indent, quoted.color, quoted.onLineGrid, quoted.nestedListIndent) = (
+        quoted.indent + character * 2, palette.quote, true, 0
+      )
       return .quote(blocks(inner, in: quoted), markerX: context.indent, color: palette.quote)
     case .list(let ordered, let start, let items):
       return list(ordered: ordered, start: start, items: items, in: context)
@@ -426,8 +395,8 @@ nonisolated extension CLITextBuilder {
   {
     let minor = level >= 3
     let base = InlineBase(
-      color: minor ? palette.strong : palette.heading,
-      weight: level <= 3 ? .semibold : .regular, italic: minor, underline: level == 1)
+      color: minor ? palette.strong : palette.heading, weight: level <= 3 ? .semibold : .regular,
+      italic: minor, underline: level == 1)
     let content = NSMutableAttributedString(
       string: String(repeating: "#", count: max(1, level)) + " ", attributes: attributes(base))
     content.append(inline(text, base: base))
@@ -444,7 +413,7 @@ nonisolated extension CLITextBuilder {
     let listX = context.indent + metrics.character * CGFloat(context.nestedListIndent)
     var inner = context
     inner.indent = listX + metrics.character * CGFloat(columns)
-    inner.nestedListIndent = max(0, CLIListView.nestedColumns - columns)
+    inner.nestedListIndent = max(0, CLIListMarker.nestedColumns - columns)
     var nodes: [CLITextNode] = []
     for (index, item) in items.enumerated() {
       pendingMarker = Marker(
@@ -509,8 +478,7 @@ nonisolated extension CLITextBuilder {
     var widths = [CGFloat](repeating: 0, count: rows.map(\.count).max() ?? 0)
     for row in rows {
       for (column, cell) in row.enumerated() {
-        widths[column] = max(
-          widths[column], metrics.ceiled(Self.width(of: cell)) + 2 * character)
+        widths[column] = max(widths[column], metrics.ceiled(Self.width(of: cell)) + 2 * character)
       }
     }
     var columns: [CLITextColumn] = []
@@ -559,12 +527,10 @@ nonisolated extension CLITextBuilder {
 
 nonisolated extension CLITextBuilder {
   mutating func work(_ spec: CLIWorkSpec) -> CLITextNode {
-    var items: [CLITextStackItem] = []
-    for cell in spec.cells {
-      items.append(
-        CLITextStackItem(gap: items.isEmpty ? 0 : CLIMetrics.blockGap, node: self.cell(cell)))
-    }
-    return .stack(items, roundsChildren: true)
+    .stack(
+      spec.cells.enumerated().map { index, cell in
+        CLITextStackItem(gap: index == 0 ? 0 : CLIMetrics.blockGap, node: self.cell(cell))
+      }, roundsChildren: true)
   }
   private mutating func cell(_ cell: CLIWorkCell) -> CLITextNode {
     let lineText = text(cell.line)
@@ -616,9 +582,9 @@ nonisolated extension CLITextBuilder {
   private var branchWidth: CGFloat {
     metrics.ceiled(Self.width(of: plain("\u{2514} ", color: palette.dim)))
   }
-  private mutating func branch(
-    _ prefix: String, _ content: NSAttributedString, indent: CGFloat = 0
-  ) -> CLITextNode {
+  private mutating func branch(_ prefix: String, _ content: NSAttributedString, indent: CGFloat = 0)
+    -> CLITextNode
+  {
     pendingMarker = Marker(text: plain(prefix, color: palette.dim), start: indent)
     return unit(content, indent: indent + branchWidth)
   }
@@ -645,16 +611,15 @@ nonisolated extension CLITextBuilder {
           lines.count - tree.limit, indent: indent + metrics.character * 2, action: tree.action)),
     ])
   }
-  private mutating func commandLines(
-    _ lines: [String], limit: Int, showsAll: Bool, action: String
-  ) -> CLITextNode {
+  private mutating func commandLines(_ lines: [String], limit: Int, showsAll: Bool, action: String)
+    -> CLITextNode
+  {
     let isCut = !showsAll && lines.count > limit
     let shown = isCut ? Array(lines.prefix(limit)) : lines
-    var items: [CLITextStackItem] = []
-    for line in shown {
-      let node = branch(
-        "\u{2502} ", highlighted(line, language: "bash", color: palette.body))
-      items.append(CLITextStackItem(gap: items.isEmpty ? 0 : metrics.lineSpacing, node: node))
+    var items = shown.enumerated().map { index, line in
+      CLITextStackItem(
+        gap: index == 0 ? 0 : metrics.lineSpacing,
+        node: branch("\u{2502} ", highlighted(line, language: "bash", color: palette.body)))
     }
     if isCut {
       pendingMarker = Marker(text: plain("\u{2502} ", color: palette.dim), start: 0)
@@ -679,24 +644,22 @@ nonisolated extension CLITextBuilder {
       var attributes: [NSAttributedString.Key: Any] = [
         .font: metrics.font(), .foregroundColor: palette.dim.platformColor,
       ]
-      switch step.status {
-      case .completed: attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-      case .inProgress:
-        attributes[.foregroundColor] = palette.marker.platformColor
-        attributes[.font] = metrics.font(weight: .bold)
-      case .pending: break
+      if step.status == .completed {
+        attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+      } else if step.status == .inProgress {
+        (attributes[.foregroundColor], attributes[.font]) = (
+          palette.marker.platformColor, metrics.font(weight: .bold)
+        )
       }
       let box = step.status == .completed ? "\u{2714} " : "\u{25A1} "
       rows.append(NSAttributedString(string: box + step.text, attributes: attributes))
     }
-    var items: [CLITextStackItem] = []
-    for (index, row) in rows.enumerated() {
-      items.append(
+    return .stack(
+      rows.enumerated().map { index, row in
         CLITextStackItem(
           gap: index == 0 ? 0 : metrics.lineSpacing,
-          node: branch(index == 0 ? "\u{2514} " : "  ", row)))
-    }
-    return .stack(items)
+          node: branch(index == 0 ? "\u{2514} " : "  ", row))
+      })
   }
   private mutating func diff(_ files: [CLIDiffFile], limit: Int, action: String) -> CLITextNode {
     let shown = CLIDiffFiles.rows(of: files, limit: limit)
@@ -739,8 +702,7 @@ nonisolated extension CLITextBuilder {
       var tabs = [NSTextTab(textAlignment: .left, location: signX)]
       if digits > 0 {
         tabs.insert(
-          NSTextTab(textAlignment: .right, location: leading + character * CGFloat(digits)),
-          at: 0)
+          NSTextTab(textAlignment: .right, location: leading + character * CGFloat(digits)), at: 0)
         marker.append(plain("\t" + (row.number.map(String.init) ?? ""), color: palette.dim))
         marker.append(plain("\t", color: color))
       }
@@ -758,8 +720,7 @@ nonisolated extension CLITextBuilder {
       items.append(
         CLITextStackItem(
           gap: 0,
-          node: band.map { .background(node, leading: leading, color: $0, opacity: 0.12) }
-            ?? node))
+          node: band.map { .background(node, leading: leading, color: $0, opacity: 0.12) } ?? node))
     }
     return .stack(items)
   }

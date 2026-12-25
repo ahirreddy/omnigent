@@ -21,17 +21,14 @@
       try ChromiumBrowserEngine.start(configuration: configuration)
     }
   }
-
   extension DefaultBrowserEngineProvider {
     /// A provider offering Chromium and the system engine.
     public static func withChromium(configuration: ChromiumConfiguration = .standard())
-      -> DefaultBrowserEngineProvider
-    {
+      -> DefaultBrowserEngineProvider {
       DefaultBrowserEngineProvider(
         additionalEngines: [ChromiumEngineFactory(configuration: configuration)])
     }
   }
-
   /// Start-up settings for the Chromium engine.
   nonisolated public struct ChromiumConfiguration: Hashable, Sendable {
     /// The web host session settings.
@@ -57,7 +54,6 @@
       return copy
     }
   }
-
   /// Chromium in the out-of-process web host.
   public final class ChromiumBrowserEngine: BrowserEngine {
     /// Always `.chromium`.
@@ -73,23 +69,18 @@
     public var hostVersion: String? { session.hostInfo?.cefVersion }
     /// Checks the app bundle without launching anything.
     public static func availability(configuration: ChromiumConfiguration)
-      -> BrowserEngineAvailability
-    {
+      -> BrowserEngineAvailability {
       let host = configuration.session.hostAppURL
       let executable = host.appending(
         path: "Contents/MacOS/\(SessionConfiguration.hostAppName)", directoryHint: .notDirectory)
       guard FileManager.default.isExecutableFile(atPath: executable.path) else {
-        return .unavailable(
-          .engineNotBundled(
+        return .unavailable(.engineNotBundled(
             .chromium, reason: "\(host.lastPathComponent) is not in the app bundle."))
       }
       // Stock CEF's helper sandbox cannot nest inside App Sandbox.
       if ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil,
-        !configuration.session.disableSandbox
-      {
-        return .unavailable(
-          .engineFailedToStart(
-            .chromium,
+        !configuration.session.disableSandbox {
+        return .unavailable(.engineFailedToStart(.chromium,
             reason: "The app runs inside App Sandbox, which stock CEF builds do not support."))
       }
       return .available
@@ -108,14 +99,12 @@
       return Self(session: session)
     }
     private func webProfile(for profile: BrowserProfile) -> Profile {
-      session.profile(
-        identifier: profile.identifier,
+      session.profile(identifier: profile.identifier,
         persistence: profile.persistence == .persistent ? .persistent : .ephemeral)
     }
     /// Creates a Chromium tab in `profile` and optionally loads `initialURL`.
     public func makeTab(profile: BrowserProfile, initialURL: URL?) -> any BrowserTab {
-      ChromiumBrowserTab(
-        profile: profile,
+      ChromiumBrowserTab(profile: profile,
         webView: webProfile(for: profile).makeWebView(initialURL: initialURL), engine: self)
     }
     func track(_ download: BrowserDownload, as webDownload: WebDownload) {
@@ -126,8 +115,7 @@
       guard let download = downloads[webDownload.id] else { return }
       download.receivedBytes = webDownload.receivedBytes
       download.totalBytes = webDownload.totalBytes
-      download.state =
-        switch webDownload.state {
+      download.state = switch webDownload.state {
         case .inProgress: .inProgress
         case .paused: .paused
         case .complete: .complete
@@ -137,13 +125,11 @@
       if webDownload.state.isFinal { downloads[webDownload.id] = nil }
     }
   }
-
   extension ChromiumBrowserEngine: BrowserAgentDevToolsGate {
     private static let readyWait = Duration.seconds(30)
     /// Opens or returns the agent DevTools endpoint for `scope`.
     public func agentDevToolsEndpoint(scope: String) async throws(BrowserError)
-      -> BrowserAgentDevToolsEndpoint
-    {
+      -> BrowserAgentDevToolsEndpoint {
       try await ChromiumBrowserTab.mappingAsyncErrors {
         try await session.waitUntilReady(timeout: Self.readyWait)
         let endpoint = try await session.agentDevToolsEndpoint(scope: scope)
@@ -161,7 +147,6 @@
     /// Closes the agent DevTools endpoint.
     public func closeAgentDevToolsEndpoint() { session.closeAgentDevToolsEndpoint() }
   }
-
   extension ChromiumBrowserEngine {
     /// Clears cookies, cache, or site data for `profile`.
     public func removeData(
@@ -188,8 +173,7 @@
       }
     }
     private func clear(_ types: BrowserDataTypes, origins: [URL], in view: WebView)
-      async throws(WebLayerError)
-    {
+      async throws(WebLayerError) {
       if types.contains(.cookies) {
         _ = try await view.callDevToolsMethod("Network.clearBrowserCookies")
       }
@@ -198,9 +182,7 @@
       }
       guard types.contains(.siteData) else { return }
       for origin in Set(origins.compactMap(Self.origin)) {
-        let params = try Self.json([
-          "origin": origin,
-          "storageTypes":
+        let params = try Self.json(["origin": origin, "storageTypes":
             "local_storage,indexeddb,websql,service_workers,cache_storage,file_systems,shader_cache",
         ])
         _ = try await view.callDevToolsMethod("Storage.clearDataForOrigin", paramsJSON: params)
@@ -215,21 +197,17 @@
       }
     }
     func deletePersistentStorage(_ identifier: String, retryDelay: Duration = .milliseconds(200))
-      async throws(BrowserError)
-    {
+      async throws(BrowserError) {
       do {
         for attempt in 0..<5 {
           if try session.deletePersistentStorage(identifier: identifier) { return }
           try await Task.sleep(for: retryDelay * (attempt + 1))
         }
-      } catch {
-        throw .storageFailed(error.localizedDescription)
-      }
+      } catch { throw .storageFailed(error.localizedDescription) }
     }
     private static func origin(_ url: URL) -> String? {
       guard let scheme = url.scheme, scheme == "http" || scheme == "https",
-        let host = url.host(percentEncoded: false)
-      else { return nil }
+        let host = url.host(percentEncoded: false) else { return nil }
       return "\(scheme)://\(host)\(url.port.map { ":\($0)" } ?? "")"
     }
     static func json(_ object: some Encodable) throws(WebLayerError) -> String {
@@ -246,7 +224,6 @@
       return text
     }
   }
-
   extension ChromiumBrowserEngine: BrowserExtensionEngine {
     static func applyExtensionSettings(_ configuration: ChromiumConfiguration, to session: Session)
     {
@@ -267,8 +244,7 @@
       session.agentsMayUseExtensions = allowed
     }
     /// Dispatches a named extension command in `tab`.
-    public func runExtensionCommand(
-      _ command: String, extensionID: String, in tab: any BrowserTab
+    public func runExtensionCommand(_ command: String, extensionID: String, in tab: any BrowserTab
     ) async throws(BrowserError) {
       guard let chromiumTab = tab as? ChromiumBrowserTab else {
         throw .featureUnsupported(feature: "extension commands", engine: tab.engineKind)

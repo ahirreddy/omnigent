@@ -5,21 +5,18 @@ use omnigent_protocol::{ConversationItem, content::ContentPart, content::TextPar
 
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 
 const SCAN_ITEMS: u32 = 12;
 const PREVIEW_CHARS: usize = 280;
 const PREVIEW_LINES: usize = 3;
 
-/// A session's latest output.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct LatestOutput {
-    /// The item it came from, to tell a newer answer apart.
-    pub item_id: String,
-    /// The first lines, cut to the budget.
-    pub preview: String,
-    /// The whole text when the preview cut some of it.
-    pub full_text: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct LatestOutput => "A session's latest output." {
+        pub item_id: String => "The item it came from, to tell a newer answer apart.",
+        pub preview: String => "The first lines, cut to the budget.",
+        pub full_text: Option<String> => "The whole text when the preview cut some of it.",
+    }
 }
 
 fn reply_text(data: &ItemData) -> Option<String> {
@@ -98,7 +95,6 @@ pub fn last_reply(items: &[ConversationItem]) -> Option<String> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// `session_id`'s last agent reply, from its newest items; `None` when they hold none.
-    ///
     /// # Errors
     /// As [`Self::history_page`].
     pub async fn last_reply(&self, session_id: &str) -> Result<Option<String>, SessionError> {
@@ -107,7 +103,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// `session_id`'s latest agent output, from its newest items.
-    ///
     /// # Errors
     /// As [`Self::history_page`].
     pub async fn latest_output(
@@ -121,11 +116,10 @@ impl<T: HttpTransport> ClientCore<T> {
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-    use serde_json::json;
-
     use super::super::test_support::{RouteTransport, connected};
     use super::*;
+    use futures::executor::block_on;
+    use serde_json::json;
 
     #[test]
     fn previews_last_reply_and_latest_output() {
@@ -134,14 +128,12 @@ mod tests {
             (preview_text("abcdef", 4, 3), preview_text("abc", 3, 3)),
             ("abc\u{2026}".into(), "abc".into())
         );
-
         let item: ConversationItem = serde_json::from_value(json!({
             "id": "a", "type": "message", "role": "assistant",
             "content": [{"type": "input_text", "text": "typed"}, {"type": "output_text", "text": "said"}]
         }))
         .unwrap();
         assert_eq!(latest_output(&[item]).unwrap().preview, "said");
-
         let items: Vec<ConversationItem> = serde_json::from_value(json!([
             {"id": "a", "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": " Fixed it. "}]},
             {"id": "b", "type": "error", "code": "x", "message": "Runner exited", "level": "error"},
@@ -152,7 +144,6 @@ mod tests {
             (last_reply(&items).as_deref(), last_reply(&items[1..])),
             (Some("Fixed it."), None)
         );
-
         let t = RouteTransport::local();
         t.ok("/v1/sessions/s1/items", r#"{"data":[{"id":"i4","type":"function_call","name":"ls","call_id":"c","arguments":"{}"},{"id":"i3","type":"message","role":"assistant","content":[{"type":"output_text","text":"Done.\nAll 24 tests pass."}]},{"id":"i2","type":"message","role":"user","content":[{"type":"input_text","text":"go"}]}],"has_more":false}"#);
         t.ok("/v1/sessions/s2/items", r#"{"data":[{"id":"e1","type":"error","code":"x","message":"Runner exited","level":"error"},{"id":"e0","type":"error","code":"y","message":"FYI","level":"info"}],"has_more":false}"#);

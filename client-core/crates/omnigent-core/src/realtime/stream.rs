@@ -8,24 +8,20 @@ use super::link::{
     AttemptId, ConnectionState, HydrationFailure, Ids, LinkError, TimerKind, TimerToken,
 };
 use crate::http::TransportError;
+use crate::macros::{pub_enums, pub_structs};
 use crate::sse::{SseEvent, SseLimits, SseParser};
 
 /// Event types that only prove the stream is alive.
 pub const HEARTBEAT_EVENT_TYPES: [&str; 2] = ["session.heartbeat", "response.heartbeat"];
 
-/// Tunables for [`SessionStream`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StreamConfig {
-    /// Reconnect policy.
-    pub retry: RetryConfig,
-    /// Silence, in ms, after which the stream is declared stalled.
-    pub stall_timeout_ms: u64,
-    /// SSE line and event caps.
-    pub limits: SseLimits,
-    /// Consecutive refusals of the request itself (a 4xx waiting cannot change, such as 400) retried before the stream fails.
-    pub max_refused_retries: u32,
-    /// Silence, in ms, after which [`StreamInput::Resume`] replaces a live stream: it may have died while the device slept.
-    pub stale_after_ms: u64,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct StreamConfig => "Tunables for [`SessionStream`]." {
+        pub retry: RetryConfig => "Reconnect policy.",
+        pub stall_timeout_ms: u64 => "Silence, in ms, after which the stream is declared stalled.",
+        pub limits: SseLimits => "SSE line and event caps.",
+        pub max_refused_retries: u32 => "Consecutive refusals of the request itself (a 4xx waiting cannot change, such as 400) retried before the stream fails.",
+        pub stale_after_ms: u64 => "Silence, in ms, after which [`StreamInput::Resume`] replaces a live stream: it may have died while the device slept.",
+    }
 }
 
 impl Default for StreamConfig {
@@ -46,13 +42,11 @@ pub const fn is_refusal(status: u16) -> bool {
     matches!(status, 400..=499) && !matches!(status, 401 | 403 | 404 | 408 | 425 | 429)
 }
 
-/// One decoded stream event.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StreamEvent {
-    /// The event type, for example `response.output_text.delta`.
-    pub event_type: String,
-    /// The full payload, including `type`.
-    pub data: Map<String, Value>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct StreamEvent => "One decoded stream event." {
+        pub event_type: String => "The event type, for example `response.output_text.delta`.",
+        pub data: Map<String, Value> => "The full payload, including `type`.",
+    }
 }
 
 impl StreamEvent {
@@ -69,7 +63,6 @@ impl StreamEvent {
     }
 
     /// Decodes one SSE event.
-    ///
     /// # Errors
     /// Returns a description when `data` is not a JSON object, when its `type` is not a string, or when the frame has neither a `type` nor an `event:` name.
     pub fn decode(event: SseEvent) -> Result<Self, String> {
@@ -96,101 +89,27 @@ impl StreamEvent {
     }
 }
 
-/// Inputs to [`SessionStream::handle`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StreamInput {
-    /// Start (or restart after `Stopped`, `Closed` or `Failed`) with a fresh backoff ramp.
-    Start,
-    /// The app is back (foreground, wake, network restored): what ended starts as with [`Self::Start`], a pending reconnect is made now, and a live stream silent for [`StreamConfig::stale_after_ms`] is replaced.
-    Resume,
-    /// Stop and cancel everything.
-    Stop,
-    /// [`super::EventStreamTransport::open`] resolved `Err`.
-    OpenFailed {
-        /// The attempt it was opening.
-        attempt: AttemptId,
-        /// The host's error.
-        error: TransportError,
-    },
-    /// [`super::ByteSink::response`].
-    Response {
-        /// The attempt the sink belongs to.
-        attempt: AttemptId,
-        /// Status and headers.
-        head: StreamResponseHead,
-    },
-    /// [`super::ByteSink::chunk`].
-    Chunk {
-        /// The attempt the sink belongs to.
-        attempt: AttemptId,
-        /// Body bytes.
-        bytes: Vec<u8>,
-    },
-    /// [`super::ByteSink::finish`].
-    Finished {
-        /// The attempt the sink belongs to.
-        attempt: AttemptId,
-        /// EOF or the failure.
-        result: Result<(), ConnectionFailure>,
-    },
-    /// The hydration handoff for this attempt failed.
-    HydrationFailed {
-        /// The attempt whose [`StreamOutput::Ready`] started the hydration.
-        attempt: AttemptId,
-        /// What went wrong.
-        failure: HydrationFailure,
-    },
-    /// A timer scheduled with [`StreamOutput::ScheduleTimer`] fired.
-    TimerFired {
-        /// Its token.
-        token: TimerToken,
-    },
-}
-
-/// Work for the driver, returned by [`SessionStream::handle`] in execution order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StreamOutput {
-    /// Build the stream request (with fresh credentials) and open it with a sink for `attempt`.
-    Open {
-        /// The new attempt.
-        attempt: AttemptId,
-    },
-    /// Cancel the stream opened for `attempt`.
-    Cancel {
-        /// The attempt to cancel.
-        attempt: AttemptId,
-    },
-    /// Deliver [`StreamInput::TimerFired`] with `token` after `delay_ms`.
-    ScheduleTimer {
-        /// The token to deliver.
-        token: TimerToken,
-        /// The delay from the current `now_ms`.
-        delay_ms: u64,
-    },
-    /// The timer `token` is no longer needed.
-    CancelTimer {
-        /// Its token.
-        token: TimerToken,
-    },
-    /// The public connection state changed.
-    StateChanged {
-        /// The new state.
-        state: ConnectionState,
-    },
-    /// The attempt is live: the server registered the subscriber.
-    Ready {
-        /// The live attempt.
-        attempt: AttemptId,
-        /// An earlier attempt of this machine was live, so events may have been missed and history must be reconciled (contract §5.2).
-        resumed: bool,
-    },
-    /// A stream event, in arrival order.
-    Event {
-        /// The attempt it arrived on.
-        attempt: AttemptId,
-        /// The event.
-        event: StreamEvent,
-    },
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum StreamInput => "Inputs to [`SessionStream::handle`]." {
+        Start => "Start (or restart after `Stopped`, `Closed` or `Failed`) with a fresh backoff ramp.",
+        Resume => "The app is back (foreground, wake, network restored): what ended starts as with [`Self::Start`], a pending reconnect is made now, and a live stream silent for [`StreamConfig::stale_after_ms`] is replaced.",
+        Stop => "Stop and cancel everything.",
+        OpenFailed { attempt: AttemptId => "The attempt it was opening.", error: TransportError => "The host's error." } => "[`super::EventStreamTransport::open`] resolved `Err`.",
+        Response { attempt: AttemptId => "The attempt the sink belongs to.", head: StreamResponseHead => "Status and headers." } => "[`super::ByteSink::response`].",
+        Chunk { attempt: AttemptId => "The attempt the sink belongs to.", bytes: Vec<u8> => "Body bytes." } => "[`super::ByteSink::chunk`].",
+        Finished { attempt: AttemptId => "The attempt the sink belongs to.", result: Result<(), ConnectionFailure> => "EOF or the failure." } => "[`super::ByteSink::finish`].",
+        HydrationFailed { attempt: AttemptId => "The attempt whose [`StreamOutput::Ready`] started the hydration.", failure: HydrationFailure => "What went wrong." } => "The hydration handoff for this attempt failed.",
+        TimerFired { token: TimerToken => "Its token." } => "A timer scheduled with [`StreamOutput::ScheduleTimer`] fired.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum StreamOutput => "Work for the driver, returned by [`SessionStream::handle`] in execution order." {
+        Open { attempt: AttemptId => "The new attempt." } => "Build the stream request (with fresh credentials) and open it with a sink for `attempt`.",
+        Cancel { attempt: AttemptId => "The attempt to cancel." } => "Cancel the stream opened for `attempt`.",
+        ScheduleTimer { token: TimerToken => "The token to deliver.", delay_ms: u64 => "The delay from the current `now_ms`." } => "Deliver [`StreamInput::TimerFired`] with `token` after `delay_ms`.",
+        CancelTimer { token: TimerToken => "Its token." } => "The timer `token` is no longer needed.",
+        StateChanged { state: ConnectionState => "The new state." } => "The public connection state changed.",
+        Ready { attempt: AttemptId => "The live attempt.", resumed: bool => "An earlier attempt of this machine was live, so events may have been missed and history must be reconciled (contract §5.2)." } => "The attempt is live: the server registered the subscriber.",
+        Event { attempt: AttemptId => "The attempt it arrived on.", event: StreamEvent => "The event." } => "A stream event, in arrival order.",
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -553,17 +472,14 @@ impl<J: JitterSource> SessionStream<J> {
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::*;
-
     use super::*;
     use super::{ConnectionState as CS, LinkError as LE, StreamInput as I, StreamOutput as O};
     use crate::http::HttpHeader;
     use crate::realtime::test_support::{FixedJitter, recorded_sse_stream};
     use crate::sse::SseError;
-
-    const HB: &[u8] =
-        b"event: session.heartbeat\ndata: {\"type\": \"session.heartbeat\", \"server_time\": null}\n\n";
-
+    use crate::testing::{chk, eqs};
+    use proptest::prelude::*;
+    const HB: &[u8] = b"event: session.heartbeat\ndata: {\"type\": \"session.heartbeat\", \"server_time\": null}\n\n";
     struct H(SessionStream<FixedJitter>, u64);
     impl H {
         fn new() -> Self {
@@ -616,7 +532,6 @@ mod tests {
             attempt
         }
     }
-
     fn events(o: &[O]) -> usize {
         o.iter().filter(|x| matches!(x, O::Event { .. })).count()
     }
@@ -663,42 +578,37 @@ mod tests {
         let rec = recorded_sse_stream("recorded-turn-text-tool-completion.jsonl");
         let mut h = H::new();
         let start = h.run(I::Start);
-        assert_eq!(opens(&start), [AttemptId(1)]);
-        assert_eq!(timer(&start, TimerKind::Watchdog).unwrap().1, 45_000);
-        assert_eq!(h.run(I::Start).len(), 0);
-        assert_eq!(h.respond(200, "text/event-stream").len(), 0);
+        assert!(h.run(I::Start).is_empty() && h.respond(200, "text/event-stream").is_empty());
         let out = h.chunk(&rec.bytes);
         assert!(out.contains(&O::Ready {
             attempt: AttemptId(1),
-            resumed: false,
+            resumed: false
         }));
         let want = rec
             .frames
             .iter()
             .filter(|f| f.event != "session.heartbeat")
             .count();
-        assert_eq!(events(&out), want);
-        let hb =
-            b"event: response.heartbeat\ndata: {\"type\":\"response.heartbeat\"}\n\n: ping\n\n";
-        assert_eq!(h.chunk(hb).len(), 0);
-        let tail = b"event: session.status\ndata: {\"type\":\"session.status\",\"status\":\"idle\"}\n\ndata: [DONE]\n\nevent: session.status\ndata: {\"type\":\"session.status\"}\n\n";
-        let done = h.chunk(tail);
-        assert_eq!(events(&done), 1);
-        assert_eq!(state(&done), Some(&CS::Closed));
-        assert_eq!(timer(&done, TimerKind::Reconnect), None);
-        assert_eq!(opens(&h.run(I::Start)), [AttemptId(2)]);
-
+        assert_eq!(
+            h.chunk(
+                b"event: response.heartbeat\ndata: {\"type\":\"response.heartbeat\"}\n\n: ping\n\n"
+            )
+            .len(),
+            0
+        );
+        let done = h.chunk(b"event: session.status\ndata: {\"type\":\"session.status\",\"status\":\"idle\"}\n\ndata: [DONE]\n\nevent: session.status\ndata: {\"type\":\"session.status\"}\n\n");
         let mut f = H::new();
         let wd = timer(&f.run(I::Start), TimerKind::Watchdog).unwrap().0;
         let o = f.respond(401, "application/json");
-        assert_eq!(failed(&o), Some(&LE::HttpStatus { status: 401 }));
         assert!(opens(&o).is_empty() && f.tick(wd).is_empty());
         let mut c = H::new();
         c.run(I::Start);
-        assert!(matches!(
-            failed(&c.chunk(b"data: early\n\n")),
-            Some(LE::HostContract { .. })
-        ));
+        eqs! {
+            (opens(&start), timer(&start, TimerKind::Watchdog).unwrap().1) => (vec![AttemptId(1)], 45_000);
+            (events(&out), events(&done), state(&done), timer(&done, TimerKind::Reconnect)) => (want, 1, Some(&CS::Closed), None);
+            (opens(&h.run(I::Start)), failed(&o)) => (vec![AttemptId(2)], Some(&LE::HttpStatus { status: 401 }));
+        }
+        chk! { failed(&c.chunk(b"data: early\n\n")) => Some(LE::HostContract { .. }); }
     }
 
     #[test]
@@ -707,14 +617,11 @@ mod tests {
         e.live();
         e.1 += 30_000;
         let eo = e.finish(Ok(()));
-        assert_eq!(opens(&eo), [AttemptId(2)]);
-        assert_eq!(reconn(&eo), Some(&LE::EndOfStream));
         e.respond(200, "text/event-stream");
         assert!(e.chunk(HB).contains(&O::Ready {
             attempt: AttemptId(2),
-            resumed: true,
+            resumed: true
         }));
-
         let mut ramp = H::new();
         ramp.run(I::Start);
         let delays: Vec<_> = (0..7)
@@ -728,12 +635,11 @@ mod tests {
                 d
             })
             .collect();
-        assert_eq!(delays, [125, 250, 500, 1_000, 2_000, 2_500, 2_500]);
         ramp.respond(401, "text/plain");
         ramp.run(I::Start);
-        let first_retry = timer(&ramp.respond(500, "text/plain"), TimerKind::Reconnect);
-        assert_eq!(first_retry.unwrap().1, 125);
-
+        let first_retry = timer(&ramp.respond(500, "text/plain"), TimerKind::Reconnect)
+            .unwrap()
+            .1;
         let mut r = H::new();
         let first = r.live();
         r.1 += 34_999;
@@ -746,14 +652,20 @@ mod tests {
         r.1 += 1_000;
         let (tok, _) = timer(&r.finish(Err(offline())), TimerKind::Reconnect).unwrap();
         let exp = r.run(I::Resume);
-        assert!(exp.contains(&O::CancelTimer { token: tok }) && opens(&exp) == [AttemptId(3)]);
-        assert_eq!(r.tick(tok).len(), 0);
+        assert!(
+            exp.contains(&O::CancelTimer { token: tok })
+                && opens(&exp) == [AttemptId(3)]
+                && r.tick(tok).is_empty()
+        );
         r.run(I::Stop);
-        assert_eq!(opens(&r.run(I::Resume)), [AttemptId(4)]);
+        eqs! {
+            (opens(&eo), reconn(&eo)) => (vec![AttemptId(2)], Some(&LE::EndOfStream));
+            (delays, first_retry, opens(&r.run(I::Resume))) => (vec![125, 250, 500, 1_000, 2_000, 2_500, 2_500], 125, vec![AttemptId(4)]);
+        }
     }
 
     #[test]
-    fn watchdog_and_refusal_budget() {
+    fn watchdog_refusal_framing_stop_and_hydration() {
         let mut w = H::new();
         let wd1 = timer(&w.run(I::Start), TimerKind::Watchdog).unwrap().0;
         w.respond(200, "text/event-stream");
@@ -766,9 +678,6 @@ mod tests {
         let (wd3, _) = timer(&w.tick(wd2), TimerKind::Watchdog).unwrap();
         w.1 = saved + 30_000;
         let st = w.tick(wd3);
-        assert_eq!((rem, opens(&st)), (30_000, vec![AttemptId(2)]));
-        assert_eq!(reconn(&st), Some(&LE::Stalled { silent_ms: 45_000 }));
-
         for status in [404, 400] {
             let mut m = H::new();
             m.run(I::Start);
@@ -785,65 +694,61 @@ mod tests {
         let mut s = H::new();
         s.run(I::Start);
         for i in 0..15 {
-            let code = if i == 9 { 503 } else { 400 };
-            let (tok, _) =
-                timer(&s.respond(code, "application/json"), TimerKind::Reconnect).unwrap();
+            let (tok, _) = timer(
+                &s.respond(if i == 9 { 503 } else { 400 }, "application/json"),
+                TimerKind::Reconnect,
+            )
+            .unwrap();
             s.tick(tok);
         }
+        eqs! { (rem, opens(&st), reconn(&st)) => (30_000, vec![AttemptId(2)], Some(&LE::Stalled { silent_ms: 45_000 })); }
     }
 
     #[test]
     fn framing_stop_and_hydration() {
         let mut ct = H::new();
         ct.run(I::Start);
-        assert!(matches!(
-            reconn(&ct.respond(200, "text/html")),
-            Some(LE::UnexpectedContentType { .. })
-        ));
-
         let mut bad = H::new();
         bad.open_sse();
         let bo = bad.chunk(b"event: session.title\ndata: {\"title\":\"T\"}\n\ndata: {bad\n\n");
-        assert_eq!(events(&bo), 1);
-        assert!(matches!(reconn(&bo), Some(LE::MalformedEvent { .. })));
-
-        let cfg = StreamConfig {
+        let mut lim = H::with(StreamConfig {
             limits: SseLimits {
                 max_line_bytes: 64,
                 max_event_bytes: 128,
             },
             ..StreamConfig::default()
-        };
-        let mut lim = H::with(cfg);
+        });
         lim.open_sse();
-        assert!(matches!(
-            reconn(&lim.chunk(&[b'x'; 65])),
-            Some(LE::Sse(SseError::LineTooLong { .. }))
-        ));
-
         let mut stp = H::new();
         let wd = timer(&stp.run(I::Start), TimerKind::Watchdog).unwrap().0;
         let stopped = stp.run(I::Stop);
-        assert_eq!(state(&stopped), Some(&CS::Stopped));
         assert!(stopped.contains(&O::CancelTimer { token: wd }) && stp.tick(wd).is_empty());
-
         let mut tr = H::new();
         let a = tr.live();
-        let hf = I::HydrationFailed {
-            attempt: a,
-            failure: HydrationFailure::Connection(offline()),
-        };
-        let (tok, _) = timer(&tr.run(hf), TimerKind::Reconnect).unwrap();
-        assert_eq!(opens(&tr.tick(tok)), [AttemptId(2)]);
+        let (tok, _) = timer(
+            &tr.run(I::HydrationFailed {
+                attempt: a,
+                failure: HydrationFailure::Connection(offline()),
+            }),
+            TimerKind::Reconnect,
+        )
+        .unwrap();
         let mut un = H::new();
-        let a = un.live();
-        let hf401 = I::HydrationFailed {
-            attempt: a,
-            failure: HydrationFailure::HttpStatus { status: 401 },
-        };
-        assert!(failed(&un.run(hf401)).is_some_and(LE::requires_sign_in));
+        let a2 = un.live();
+        assert!(
+            failed(&un.run(I::HydrationFailed {
+                attempt: a2,
+                failure: HydrationFailure::HttpStatus { status: 401 }
+            }))
+            .is_some_and(LE::requires_sign_in)
+        );
+        eqs! { (events(&bo), state(&stopped), opens(&tr.tick(tok))) => (1, Some(&CS::Stopped), vec![AttemptId(2)]); }
+        chk! {
+            reconn(&ct.respond(200, "text/html")) => Some(LE::UnexpectedContentType { .. });
+            reconn(&bo) => Some(LE::MalformedEvent { .. });
+            reconn(&lim.chunk(&[b'x'; 65])) => Some(LE::Sse(SseError::LineTooLong { .. }));
+        }
     }
-
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(128))]
         #[test]

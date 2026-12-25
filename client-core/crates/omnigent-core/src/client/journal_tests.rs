@@ -1,13 +1,10 @@
 //! The Tasks tab's journal reads, multi-page step merge and catch-up pagination.
 
-use std::iter::repeat_n;
-
 use super::ClientCore;
 use super::test_support::{RouteTransport, connected, query_value, run};
 use crate::http::HttpRequest;
-
+use std::iter::repeat_n;
 const PATH: &str = "/v1/sessions/conv_a/journal";
-
 fn opt_q(s: Option<&str>) -> String {
     s.map_or_else(|| "null".to_owned(), |v| format!(r#""{v}""#))
 }

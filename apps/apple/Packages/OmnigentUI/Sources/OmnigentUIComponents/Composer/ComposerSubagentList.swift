@@ -10,6 +10,7 @@ import OmnigentPlatform
 #endif
 
 struct ComposerSubagentList: NativeControlConfiguration {
+  static let symbol = "person.2"
   let children: [SubagentChild]
   let label: String
   let open: (@MainActor (String) -> Void)?
@@ -29,14 +30,13 @@ struct ComposerSubagentList: NativeControlConfiguration {
     _ proposal: ControlSizeLimit, control view: ComposerSubagentListView, context: Context
   ) -> CGSize? {
     let width = proposal.width ?? 360
-    let measured = view.preferredSize(in: .init(width: width, height: proposal.height))
-    return CGSize(width: width, height: measured.height)
+    return CGSize(
+      width: width,
+      height: view.preferredSize(in: .init(width: width, height: proposal.height)).height)
   }
 }
 
 final class ComposerSubagentListView: NativeLayoutView {
-  private static let maximumHeightLimit: CGFloat = 380
-
   let list: NativeListView<Int, String>
   private var children: [SubagentChild] = []
   private var childrenByID: [String: SubagentChild] = [:]
@@ -44,53 +44,47 @@ final class ComposerSubagentListView: NativeLayoutView {
   private var environment = NativeViewContext()
   private var metrics = SubagentRowView.Metrics(NativeViewContext())
   private var initialized = false
-
   private var canOpen: Bool { environment.isEnabled && open != nil }
 
   override init(frame: CGRect) {
-    let list = NativeListView<Int, String>(style: .plain, scrolls: true)
-    self.list = list
+    list = NativeListView<Int, String>(style: .plain, scrolls: true)
     super.init(frame: frame)
-    list.preserveScrollAnchor = true
-    list.maximumHeight = Self.maximumHeightLimit
+    (list.preserveScrollAnchor, list.maximumHeight, list.showsSeparators) = (true, 380, false)
     list.contentInsets = ContentInsets(horizontal: 0, vertical: Theme.Spacing.small)
     list.selectionMode = .single(allowsEmpty: true)
-    list.showsSeparators = false
     list.tableView.identify("composer-subagent-list")
     list.makeRow = { _ in SubagentRowView(frame: .zero) }
     list.configureRow = { [weak self] view, id, state in
-      guard let self, let row = view as? SubagentRowView, let child = self.childrenByID[id] else {
+      guard let self, let row = view as? SubagentRowView, let child = childrenByID[id] else {
         return
       }
       row.show(
-        child, metrics: self.metrics, environment: self.environment, enabled: self.canOpen,
+        child, metrics: metrics, environment: environment, enabled: canOpen,
         selected: state.isSelected)
       row.choose = { [weak self] childID in
-        guard let self, self.canOpen else { return }
-        self.open?(childID)
+        guard let self, canOpen else { return }
+        open?(childID)
       }
     }
     list.rowHeight = .measured(estimated: 38) { [weak self] id, _ in
-      guard let self, let child = self.childrenByID[id] else { return 38 }
-      return self.metrics.height(for: child)
+      guard let self, let child = childrenByID[id] else { return 38 }
+      return metrics.height(for: child)
     }
     #if os(macOS)
-      list.highlightStyle = .system
-      list.activationPolicy = .none
-      list.activatesOnReturn = true
-      list.activatesOnSpace = true
-      list.allowsInnerControlFocus = true
+      (list.highlightStyle, list.activationPolicy) = (.system, .none)
+      (list.activatesOnReturn, list.activatesOnSpace, list.allowsInnerControlFocus) = (
+        true, true, true
+      )
       list.onActivate = { [weak self] id, activation in
-        guard let self, self.canOpen, !activation.commandModifier else { return }
-        self.open?(id)
+        guard let self, canOpen, !activation.commandModifier else { return }
+        open?(id)
       }
     #else
-      list.highlightStyle = .none
-      list.activationPolicy = .singleClick
+      (list.highlightStyle, list.activationPolicy) = (.none, .singleClick)
       list.onActivate = { [weak self] id, _ in
-        guard let self, self.canOpen else { return }
-        self.list.setSelection([])
-        self.open?(id)
+        guard let self, canOpen else { return }
+        list.setSelection([])
+        open?(id)
       }
       list.tableView.contentInsetAdjustmentBehavior = .never
       list.tableView.isPrefetchingEnabled = false
@@ -99,13 +93,8 @@ final class ComposerSubagentListView: NativeLayoutView {
     addSubview(list)
   }
 
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    list.preferredSize(in: limit)
-  }
-
-  override func arrange(in rect: CGRect) {
-    list.place(in: rect)
-  }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize { list.preferredSize(in: limit) }
+  override func arrange(in rect: CGRect) { list.place(in: rect) }
 
   func show(_ next: ComposerSubagentList, environment nextEnvironment: NativeViewContext) {
     let previous = children
@@ -114,44 +103,34 @@ final class ComposerSubagentListView: NativeLayoutView {
     let nextMetrics = SubagentRowView.Metrics(nextEnvironment)
     let metricsChanged = metrics != nextMetrics
     let restyle =
-      metricsChanged
-      || environment.layoutDirection != nextEnvironment.layoutDirection
+      metricsChanged || environment.layoutDirection != nextEnvironment.layoutDirection
       || environment.colorScheme != nextEnvironment.colorScheme
       || environment.colorSchemeContrast != nextEnvironment.colorSchemeContrast
       || environment.accessibilityReduceMotion != nextEnvironment.accessibilityReduceMotion
       || (open != nil) != (next.open != nil) || environment.isEnabled != nextEnvironment.isEnabled
 
     let isFirst = !initialized
-    initialized = true
-    metrics = nextMetrics
-    environment = nextEnvironment
+    (initialized, metrics, environment, children) = (true, nextMetrics, nextEnvironment, next.children)
     open = next.open
-    children = next.children
     childrenByID = Dictionary(
       next.children.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
     list.tableView.identify("composer-subagent-list", label: next.label)
     list.isEnabled = canOpen
     if !canOpen && !list.selection.isEmpty { list.setSelection([]) }
-
     guard isFirst || restyle || previous != next.children else { return }
 
-    let validIDs = Set(next.children.map(\.id))
-    let keptSelection = list.selection.intersection(validIDs)
+    let keptSelection = list.selection.intersection(Set(next.children.map(\.id)))
     if keptSelection != list.selection { list.setSelection(keptSelection) }
-
     list.apply(rows: next.children.map(\.id))
-
     guard !isFirst else { return }
     if metricsChanged {
       list.invalidateRowHeights()
       return
     }
-    var resized = Set<String>()
-    for child in next.children {
-      if let oldHeight = oldHeights[child.id], oldHeight != metrics.height(for: child) {
-        resized.insert(child.id)
-      }
-    }
+    let resized = Set(
+      next.children.compactMap { child in
+        oldHeights[child.id].flatMap { $0 != metrics.height(for: child) ? child.id : nil }
+      })
     if !resized.isEmpty { list.invalidateRowHeights(resized) }
   }
 
@@ -205,7 +184,7 @@ final class SubagentRowView: ComposerInteractiveRow {
     }
   }
 
-  private let icon = NativeIcon(symbol: SubagentRows.symbol)
+  private let icon = NativeIcon(symbol: ComposerSubagentList.symbol)
   private let name = NativeLabel("", lines: 1)
   private let subtitle = NativeLabel("", secondary: true, lines: 1)
   private let status = NativeLabel("", lines: 1)
@@ -237,16 +216,11 @@ final class SubagentRowView: ComposerInteractiveRow {
     selected: Bool
   ) {
     let changed = childID != child.id
-    self.metrics = metrics
-    childID = child.id
-    self.enabled = enabled
-    name.font = metrics.name
-    subtitle.font = metrics.tool
-    status.font = metrics.status
-    name.value = child.name
-    subtitle.value = child.composerSubtitle ?? ""
-    subtitle.isHidden = child.composerSubtitle == nil
-    status.value = child.statusLabel
+    (self.metrics, childID, self.enabled) = (metrics, child.id, enabled)
+    (name.font, subtitle.font, status.font) = (metrics.name, metrics.tool, metrics.status)
+    (name.value, subtitle.value, subtitle.isHidden, status.value) = (
+      child.name, child.composerSubtitle ?? "", child.composerSubtitle == nil, child.statusLabel
+    )
     let tint = child.composerStatusTint.resolve(in: environment)
     status.textColor = tint
     dot.setSurface(background: tint, cornerRadius: 3, continuous: false)
@@ -255,8 +229,7 @@ final class SubagentRowView: ComposerInteractiveRow {
     subtitle.align(rtl ? .right : .left)
     status.align(rtl ? .left : .right)
     let busy = child.composerShowsProgress
-    spinner.isHidden = !busy
-    dot.isHidden = busy
+    (spinner.isHidden, dot.isHidden) = (!busy, busy)
     spinner.isSpinning = busy && !environment.accessibilityReduceMotion
     spinner.setIndicatorTint(tint)
     setOpacity(enabled ? 1 : 0.5)
@@ -286,21 +259,19 @@ final class SubagentRowView: ComposerInteractiveRow {
     let statusStart = trailingEdge - statusWidth
     let markStart = statusStart - Theme.Spacing.extraSmall - markWidth
     let nameWidth = max(0, markStart - Theme.Spacing.small - leading)
+    let markFrame: CGRect
     #if os(macOS)
       icon.place(in: placed(edge, 8, 20, 15))
       name.place(in: placed(leading, 8, nameWidth, 16))
       subtitle.place(in: placed(leading, 25, max(0, trailingEdge - leading), 13))
       status.place(in: placed(statusStart, 9, statusWidth, 14))
-      let markFrame = placed(markStart, 8 + (15 - markWidth) / 2, markWidth, markWidth)
-      dot.place(in: markFrame)
-      spinner.place(in: markFrame)
+      markFrame = placed(markStart, 8 + (15 - markWidth) / 2, markWidth, markWidth)
       placeRowButton(in: rect.insetBy(dx: Theme.Spacing.small, dy: 0))
     #else
       let line = metrics.firstLine(busy: dot.isHidden)
       let nameHeight = ceil(metrics.name.lineHeight)
       let nameTop = Theme.Spacing.small + line - nameHeight
       let statusY = nameTop + metrics.name.ascender - metrics.status.ascender
-      let markY = statusY + statusSize.height / 2
       name.place(in: placed(leading, nameTop, nameWidth, nameHeight))
       icon.place(in: placed(edge, Theme.Spacing.small, 20, nameHeight))
       subtitle.place(
@@ -308,10 +279,11 @@ final class SubagentRowView: ComposerInteractiveRow {
           leading, Theme.Spacing.small + line + Theme.Spacing.tiny,
           max(0, trailingEdge - leading), ceil(metrics.tool.lineHeight)))
       status.place(in: placed(statusStart, statusY, statusWidth, statusSize.height))
-      let markFrame = placed(markStart, markY - markWidth / 2, markWidth, markWidth)
-      dot.place(in: markFrame)
-      spinner.place(in: markFrame)
+      markFrame = placed(
+        markStart, statusY + (statusSize.height - markWidth) / 2, markWidth, markWidth)
     #endif
+    dot.place(in: markFrame)
+    spinner.place(in: markFrame)
   }
 }
 

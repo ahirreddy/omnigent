@@ -26,10 +26,7 @@ pub const NAME_MAX_CHARS: usize = 80;
 pub const DESCRIPTION_MAX_CHARS: usize = 2_000;
 
 pub_structs! {
-    /// One of the caller's saved workflows, or one someone shared with them, as a list shows it.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct SavedWorkflow {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SavedWorkflow => "One of the caller's saved workflows, or one someone shared with them, as a list shows it." {
         pub id: String => "Bare 32-character hex id.",
         pub name: String => "One line, unique among its owner's workflows.",
         pub description: String => "What it does and what a run needs.",
@@ -40,29 +37,20 @@ pub_structs! {
         pub created_at: i64 => "When it was saved, in epoch seconds; 0 when the server didn't say.",
         pub updated_at: i64 => "Its last write, in epoch seconds; 0 when the server didn't say.",
     }
-    /// A saved workflow with its steps, as its page shows it (`GET /v1/workflows/{id}`).
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct WorkflowDetail {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct WorkflowDetail => "A saved workflow with its steps, as its page shows it (`GET /v1/workflows/{id}`)." {
         pub workflow: SavedWorkflow => "What a list shows of it.",
         pub steps: Vec<PlanStep> => "The saved plan; empty for a draft.",
         pub planning_session_id: Option<String> => "The conversation where its owner revises the plan.",
         pub description_source: Option<String> => "The planning chat's proposal the description was saved from or kept over.",
     }
-    /// One page of workflows, and the cursor for the next.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct WorkflowPage {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct WorkflowPage => "One page of workflows, and the cursor for the next." {
         pub workflows: Vec<SavedWorkflow> => "The page's workflows.",
         pub next_cursor: Option<String> => "Pass as `after` for the next page; `None` on the last.",
     }
 }
 
 pub_enums! {
-    /// A run's session status, including its active direct sub-agents.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum RunSessionStatus {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum RunSessionStatus => "A run's session status, including its active direct sub-agents." {
         Idle => "Not working.",
         Running => "Working.",
         Failed => "Failed.",
@@ -70,29 +58,18 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// Where a run's latest plan stands, counted by each step's newest status.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct RunProgress {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RunProgress => "Where a run's latest plan stands, counted by each step's newest status." {
         pub total: u32 => "Steps in the plan.",
         pub started: u32 => "Steps in progress.",
         pub done: u32 => "Steps done.",
         pub needs_input: u32 => "Steps waiting for the user.",
         pub failed: u32 => "Steps that failed.",
     }
-    /// The session that started a workflow run.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct RunStarter {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RunStarter => "The session that started a workflow run." {
         pub session_id: String => "Its id.",
         pub title: String => "Its title; empty when it has none yet.",
     }
-    /// One run of a saved workflow: a session that started it.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    #[allow(clippy::struct_excessive_bools, reason = "independent facts of the server's record, mirrored one to one")]
-    #[allow(clippy::use_self, reason = "UniFFI names the nested runs' record type from the field as written")]
-    pub struct WorkflowRun {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[allow(clippy::struct_excessive_bools, reason = "independent facts of the server's record, mirrored one to one")] #[allow(clippy::use_self, reason = "UniFFI names the nested runs' record type from the field as written")] pub struct WorkflowRun => "One run of a saved workflow: a session that started it." {
         pub id: String => "The id of the plan entry that started the run.",
         pub workflow_id: String => "The saved workflow the run follows; empty on servers that don't say.",
         pub plan_graph_revision: Option<GraphRevision> => "The graph's id or legacy position; `None` on older servers.",
@@ -114,10 +91,7 @@ pub_structs! {
         pub descendant_runs_cursor: Option<String> => "Continues `descendant_runs`; `None` when they are all here.",
         pub descendant_runs_active: bool => "Some run below this one, on any page, is working or waiting for input.",
     }
-    /// One page of runs, newest first, and the cursor for the next.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct WorkflowRunPage {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct WorkflowRunPage => "One page of runs, newest first, and the cursor for the next." {
         pub runs: Vec<WorkflowRun> => "The page's runs.",
         pub next_cursor: Option<String> => "Pass as `before` (runs) or `after` (descendant runs) for the next page.",
     }
@@ -485,10 +459,7 @@ pub fn edit_workflow_plan_prompt(workflow: &WorkflowDetail) -> String {
 }
 
 pub_structs! {
-    /// A saved workflow's run, read back from a message or an automation's instructions.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct SavedWorkflowRun {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SavedWorkflowRun => "A saved workflow's run, read back from a message or an automation's instructions." {
         pub id: String => "The workflow's id.",
         pub name: String => "Its name when the message was written.",
         pub details: String => "The run's details; empty when there are none.",

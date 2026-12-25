@@ -26,13 +26,13 @@ private func writeExt(
 ) throws -> URL {
   let (folder, mgr) = (try dir ?? tmpDir(), FileManager.default)
   try mgr.createDirectory(at: folder, withIntermediateDirectories: true)
-  try JSONSerialization.data(withJSONObject: manifest).write(
-    to: folder.appending(path: "manifest.json"))
+  let manData = try JSONSerialization.data(withJSONObject: manifest)
+  try manData.write(to: folder.appending(path: "manifest.json"))
   if !messages.isEmpty {
     let loc = folder.appending(path: "_locales/en")
     try mgr.createDirectory(at: loc, withIntermediateDirectories: true)
-    try JSONSerialization.data(withJSONObject: messages).write(
-      to: loc.appending(path: "messages.json"))
+    let msgData = try JSONSerialization.data(withJSONObject: messages)
+    try msgData.write(to: loc.appending(path: "messages.json"))
   }
   return folder
 }
@@ -80,13 +80,13 @@ struct ExtensionsRestoreAndTabsTests {
     #expect(BrowserExtensionShortcut(chromeKey: "Ctrl+Shift+K")?.display == "⇧⌘K")
     #expect(BrowserExtensionShortcut(chromeKey: "Shift+K") == nil)
     let theme = try writeExt([
-      "manifest_version": 3, "name": "T", "version": "1", "theme": [String: Any](),
+      "manifest_version": 3, "name": "T", "version": "1", "theme": [:] as [String: Any],
     ])
-    #expect(throws: BrowserError.extensionFailed("Themes are not supported.")) {
+    #expect(throws: BErr.extensionFailed("Themes are not supported.")) {
       try ExtMan.load(from: theme)
     }
     let old = try writeExt(["manifest_version": 1, "name": "Old", "version": "1"])
-    #expect(throws: BrowserError.self) { try ExtMan.load(from: old) }
+    #expect(throws: BErr.self) { try ExtMan.load(from: old) }
     let (badRel, okRel) = (ExtMan.relativePath("../secret.html"), ExtMan.relativePath("/a/b.html"))
     #expect(badRel == nil && okRel == "a/b.html")
     let expWarns = [
@@ -112,14 +112,13 @@ struct ExtensionsRestoreAndTabsTests {
     try reopened.remove(testExtID)
     #expect(reopened.extensions.isEmpty && mgr.fileExists(atPath: folder.path))
     let chrSrc = try writeExt()
-    let chrExt = try reopened.inspect(folder: chrSrc, source: .chrome(profile: "Default"))
-    try reopened.install(chrExt)
+    try reopened.install(try reopened.inspect(folder: chrSrc, source: .chrome(profile: "Default")))
     let copied = try #require(reopened.extension(id: testExtID))
     #expect(copied.folder.path.hasSuffix("Extensions/\(testExtID)"))
     try reopened.remove(testExtID)
     #expect(!mgr.fileExists(atPath: copied.folder.path) && mgr.fileExists(atPath: chrSrc.path))
     let comma = try writeExt(in: try tmpDir().appending(path: "a,b"))
-    #expect(throws: BrowserError.self) { try store.inspect(folder: comma, source: .unpacked) }
+    #expect(throws: BErr.self) { try store.inspect(folder: comma, source: .unpacked) }
     #if os(macOS)
       let chrome = try tmpDir()
       let def = chrome.appending(path: "Default/Extensions/\(testExtID)")
@@ -149,12 +148,11 @@ struct ExtensionsRestoreAndTabsTests {
     #expect(decoded == state && decoded.engine == .chromium && legacy.engine == nil)
     let nextVer = Restore.currentVersion + 1
     let future = Data(#"{"version":\#(nextVer),"id":"\#(UUID())","profileID":"\#(UUID())"}"#.utf8)
-    #expect(throws: BrowserError.restoreStateUnsupported(version: nextVer)) { _ = try dec(future) }
+    #expect(throws: BErr.restoreStateUnsupported(version: nextVer)) { _ = try dec(future) }
     func phURL(_ idx: Int) throws -> URL {
       try testURL("about:blank\(Placeholder.fragment(for: history.entries[idx]))")
     }
-    let (ph0, ph1) = (try phURL(0), try phURL(1))
-    let ph2 = try phURL(2)
+    let (ph0, ph1, ph2) = (try phURL(0), try phURL(1), try phURL(2))
     #expect(Placeholder.isPlaceholder(ph0) && Placeholder.entry(from: ph0) == history.entries[0])
     #expect(Placeholder.isPlaceholder(ph1) && Placeholder.entry(from: ph1) == history.entries[1])
     let ent = BrowserNavigationEntry.init(url:title:)
@@ -162,8 +160,8 @@ struct ExtensionsRestoreAndTabsTests {
       entries: [ent(try testURL("about:blank"), ""), ent(ph0, "about:blank"), history.entries[1]],
       currentIndex: 2)
     let saved = raw.normalizedForSaving()
-    #expect(saved.entries == [history.entries[0], history.entries[1]] && saved.currentIndex == 1)
     let script = try Placeholder.rebuildScript(for: history)
+    #expect(saved.entries == [history.entries[0], history.entries[1]] && saved.currentIndex == 1)
     #expect(script.contains("const target = 1;") && script.contains("history.pushState"))
     let (env, prov) = try makeEnv()
     let rState = Restore(
@@ -173,26 +171,25 @@ struct ExtensionsRestoreAndTabsTests {
     #expect(model.isPinned && !model.isActivated && prov.requests.isEmpty)
     #expect(model.snapshotForRestore() == rState)
     model.activate()
-    let tab = try #require(prov.engines[.chromium]?.tabs.first)
+    let tab = try prov.tab()
     #expect(tab.loads == [Placeholder.startURL] && model.isLoading)
     tab.state.isLoading = true
     model.replacePlaceholder(ph0, in: tab)
     #expect(tab.scripts.isEmpty)
     tab.state.isLoading = false
-    #expect(try await waitUntil { tab.scripts.contains { $0.contains("history.pushState") } })
+    #expect(try await wait { tab.scripts.contains { $0.contains("history.pushState") } })
     tab.history = NavHist(
       entries: [ent(ph0, ""), history.entries[1], ent(ph2, "")], currentIndex: 1)
     (tab.state.url, tab.state.title) = (history.entries[1].url, history.entries[1].title)
-    #expect(try await waitUntil { !model.isLoading })
-    #expect(model.snapshotForRestore().history == history)
+    let doneLoad = try await wait { !model.isLoading }
+    #expect(doneLoad && model.snapshotForRestore().history == history)
     tab.state.url = ph0
-    let replaced = try await waitUntil { tab.scripts.contains(Placeholder.replaceScript) }
+    let replaced = try await wait { tab.scripts.contains(Placeholder.replaceScript) }
     #expect(model.url == history.entries[0].url && replaced)
-    let swapErr = BrowserError.scriptFailed(message: "no replace")
-    tab.failure = swapErr
-    tab.state.url = history.entries[1].url
+    let swapErr = BErr.scriptFailed(message: "no replace")
+    (tab.failure, tab.state.url) = (swapErr, history.entries[1].url)
     tab.state.url = ph0
-    let gotErr = try await waitUntil { model.lastError == swapErr }
+    let gotErr = try await wait { model.lastError == swapErr }
     #expect(model.title == history.entries[0].title && gotErr)
     #expect(tab.loads.last == history.entries[0].url)
     let (wkEnv, wkProv) = try makeEnv(engine: .system)
@@ -200,7 +197,7 @@ struct ExtensionsRestoreAndTabsTests {
       profileID: wkEnv.profiles.defaultProfileID, url: history.current?.url, history: history,
       webKitInteractionState: Data([7, 7, 7]))
     wkEnv.restoreTab(wkState).activate()
-    let wkTab = try #require(wkProv.engines[.system]?.tabs.first)
+    let wkTab = try wkProv.tab(.system)
     #expect(wkTab.restoredData == Data([7, 7, 7]) && wkTab.loads.isEmpty)
   }
 
@@ -209,7 +206,7 @@ struct ExtensionsRestoreAndTabsTests {
     let model = env.makeTab(url: try testURL("https://zoom.example/a"))
     model.toggleMute()
     model.activate()
-    let tab = try #require(prov.engines[.chromium]?.tabs.first)
+    let tab = try prov.tab()
     model.zoomIn()
     #expect(tab.state.isMuted && model.snapshotForRestore().isMuted && tab.state.zoomFactor == 1.1)
     model.resetZoom()
@@ -217,7 +214,7 @@ struct ExtensionsRestoreAndTabsTests {
     try model.submitOmnibox("swift testing")
     #expect(env.zoom(for: model.profileID).factors.isEmpty)
     #expect(tab.loads.last?.absoluteString == "https://www.google.com/search?q=swift%20testing")
-    #expect(throws: BrowserError.self) { try model.submitOmnibox("  ") }
+    #expect(throws: BErr.self) { try model.submitOmnibox("  ") }
     let closedState = model.close()
     let reopened = try #require(env.reopenClosedTab())
     #expect(model.isClosed && reopened.id == closedState.id && env.recentlyClosed.states.isEmpty)
@@ -253,21 +250,13 @@ struct ExtensionsRestoreAndTabsTests {
   }
 
   #if os(macOS)
-    private func openTab(_ env: BrowserEnvironment, _ prov: FakeProvider, _ raw: String) throws
-      -> (BrowserTabModel, FakeTab)
-    {
-      let mod = env.makeTab(url: try testURL(raw))
-      mod.activate()
-      return (mod, try #require(prov.engines[.chromium]?.tabs.last))
-    }
-
     @Test func conversationLinkRestoreFailuresPageCloseFindAndSync() async throws {
       let (env, prov) = try makeEnv()
       let link = try testURL("https://example.com/first#notes")
       let mod = env.makeTab(url: link)
       #expect(mod.urlForConversationLink == link)
       mod.activate()
-      let tab = try #require(prov.engines[.chromium]?.tabs.first)
+      let tab = try prov.tab()
       (tab.state.url, tab.state.isLoading) = (nil, true)
       #expect(mod.urlForConversationLink == link)
       tab.state.isLoading = false
@@ -276,12 +265,12 @@ struct ExtensionsRestoreAndTabsTests {
       tab.state.url = redir
       #expect(mod.urlForConversationLink == redir)
       tab.close()
-      #expect(try await waitUntil { mod.isClosed })
+      #expect(try await wait { mod.isClosed })
       var asked: [UUID] = []
       env.onCloseTab = { asked.append($0.id) }
-      let (handled, handledTab) = try openTab(env, prov, "https://a.example/")
+      let (handled, handledTab) = try openTab(env, prov)
       handledTab.close()
-      let askedOK = try await waitUntil { asked == [handled.id] }
+      let askedOK = try await wait { asked == [handled.id] }
       #expect(askedOK && !handled.isClosed)
       let hist = try sampleHistory()
       func restorePair() throws -> (BrowserTabModel, FakeTab) {
@@ -290,20 +279,23 @@ struct ExtensionsRestoreAndTabsTests {
           history: hist)
         let rMod = env.restoreTab(rState)
         rMod.activate()
-        return (rMod, try #require(prov.engines[.chromium]?.tabs.last))
+        return (rMod, try prov.tab(last: true))
       }
       let (toMod, toTab) = try restorePair()
       toMod.restoreTimedOut(ObjectIdentifier(toTab))
-      if case .navigationFailed(_, _, let msg)? = toMod.lastError {
-        #expect(msg.contains("timed out") && toTab.loads.last == hist.current?.url)
-      } else {
-        Issue.record("expected timeout")
-      }
+      let timedOut =
+        if case .navigationFailed(_, _, let msg) = toMod.lastError {
+          msg.contains("timed out")
+        } else {
+          false
+        }
+      #expect(timedOut && toTab.loads.last == hist.current?.url)
       let (failMod, failTab) = try restorePair()
-      let rebuildErr = BrowserError.scriptFailed(message: "rebuild failed")
-      failTab.failure = rebuildErr
-      (failTab.state.url, failTab.state.title) = (Placeholder.startURL, "start")
-      let gotRebuild = try await waitUntil { failMod.lastError == rebuildErr }
+      let rebuildErr = BErr.scriptFailed(message: "rebuild failed")
+      (failTab.failure, failTab.state.url, failTab.state.title) = (
+        rebuildErr, Placeholder.startURL, "start"
+      )
+      let gotRebuild = try await wait { failMod.lastError == rebuildErr }
       #expect(gotRebuild && failTab.loads.last == hist.current?.url)
       let target = try testURL("https://b.example/")
       let bHist = NavHist(
@@ -317,14 +309,14 @@ struct ExtensionsRestoreAndTabsTests {
       sleeping.restore(from: state)
       #expect(sleeping.displayTitle == "B" && sleeping.url == target && sleeping.isPinned)
       #expect(sleeping.favicon != nil && (prov.engines[.chromium]?.tabs.count ?? 0) == beforeTabs)
-      let (open, openTab) = try openTab(env, prov, "https://a.example/")
+      let (open, openTab) = try openTab(env, prov)
       open.restore(from: state)
       #expect(openTab.loads.last == target && openTab.state.isMuted)
-      let fail = BrowserError.featureUnsupported(feature: "x", engine: .chromium)
+      let fail = BErr.featureUnsupported(feature: "x", engine: .chromium)
       openTab.failure = fail
-      for act in [{ open.showDevTools() }, { open.printPage() }, { open.viewSource() }] {
+      for act in [open.showDevTools, open.printPage, open.viewSource] {
         act()
-        #expect(try await waitUntil { open.lastError == fail })
+        #expect(try await wait { open.lastError == fail })
         open.dismissError()
       }
       openTab.failure = nil
@@ -337,30 +329,26 @@ struct ExtensionsRestoreAndTabsTests {
       #expect(open.find.result == nil && openTab.commands.last == "stopFinding")
       openTab.scriptResult = .string("  needle \n")
       await open.showFindBarSeedingSelection()
-      #expect(open.find.isVisible && open.find.query == "needle")
-      #expect(BrowserFindModel.seed(fromSelection: "a\nb") == nil)
+      let noSeed = BrowserFindModel.seed(fromSelection: "a\nb") == nil
+      #expect(open.find.isVisible && open.find.query == "needle" && noSeed)
       openTab.failure = .tabNotReady
       await open.findNext()
       #expect(open.lastError == .tabNotReady && open.find.result == nil)
       let iconFile = try tmpDir().appending(path: "tab-icon.png")
       try squarePNG(size: 32).write(to: iconFile)
       openTab.state.faviconURL = iconFile
-      #expect(try await waitUntil { open.favicon != nil })
+      #expect(try await wait { open.favicon != nil })
       openTab.state.faviconURL = try tmpDir().appending(path: "gone.png")
-      #expect(try await waitUntil { open.faviconError != nil })
+      #expect(try await wait { open.faviconError != nil })
       openTab.state.title = "After"
-      let synced = try await waitUntil {
-        env.history(for: open.profileID).visits.first?.title == "After"
-      }
-      #expect(synced)
+      #expect(try await wait { env.history(for: open.profileID).visits.first?.title == "After" })
     }
 
     @Test func popupRoutingQuitFlushErrorsAndFaviconLoader() async throws {
       let dir = try tmpDir()
       let (env, prov) = try makeEnv(directory: dir)
-      let popURL = try testURL("https://a.example/popup")
-      let popSize = CGSize(width: 300, height: 200)
-      func makePopup(_ opener: any BrowserTab, _ prof: BrowserProfile) throws -> BrowserPopup {
+      let (popURL, popSize) = (try testURL("https://a.example/popup"), dim(300, 200))
+      func makePopup(_ opener: AnyTab, _ prof: BProf) throws -> BrowserPopup {
         let newTab = try prov.engine(for: .chromium).makeTab(profile: prof, initialURL: nil)
         return BrowserPopup(
           tab: newTab, opener: opener, targetURL: popURL, disposition: .popup,
@@ -368,7 +356,7 @@ struct ExtensionsRestoreAndTabsTests {
       }
       var opened: [(BrowserTabModel, BrowserTabOpenContext)] = []
       env.onOpenTab = { opened.append(($0, $1)) }
-      let (mod, openerTab) = try openTab(env, prov, "https://a.example/")
+      let (mod, openerTab) = try openTab(env, prov)
       env.presenter.tab(openerTab, didOpen: try makePopup(openerTab, openerTab.profile))
       #expect(opened.last?.1.opener === mod && opened.last?.0.profileID == mod.profileID)
       #expect(opened.last?.1.requestedSize == popSize)
@@ -382,21 +370,19 @@ struct ExtensionsRestoreAndTabsTests {
       let (url, mgr) = (try testURL("https://a.example/"), FileManager.default)
       env.history(for: defID).recordVisit(url: url, title: "A")
       NotificationCenter.default.post(name: NSApplication.willTerminateNotification, object: nil)
-      let reloaded = try makeEnv(directory: dir).0
-      #expect(reloaded.history(for: defID).visits.first?.url == url)
+      #expect(try makeEnv(directory: dir).0.history(for: defID).visits.first?.url == url)
       try mgr.removeItem(at: dir)
       try Data("x".utf8).write(to: dir)
       defer { try? mgr.removeItem(at: dir) }
       env.history(for: defID).recordVisit(url: try testURL("https://b.example/"), title: "B")
-      #expect(throws: BrowserError.self) { try env.flush() }
+      #expect(throws: BErr.self) { try env.flush() }
       let badMod = try makeEnv(directory: try unwritablePath("sub")).0.makeTab(url: url)
       badMod.toggleBookmark()
       #expect(badMod.lastError != nil)
       let large = try BrowserFavicon.normalized(try squarePNG(size: 256))
       let src = try #require(CGImageSourceCreateWithData(large.pngData as CFData, nil))
-      let img = try #require(CGImageSourceCreateImageAtIndex(src, 0, nil))
-      #expect(img.width == 32)
-      #expect(throws: BrowserError.self) { try BrowserFavicon.normalized(Data("<svg></svg>".utf8)) }
+      #expect(try #require(CGImageSourceCreateImageAtIndex(src, 0, nil)).width == 32)
+      #expect(throws: BErr.self) { try BrowserFavicon.normalized(Data("<svg></svg>".utf8)) }
       let (loader, icon) = (BrowserFaviconLoader(), try tmpDir().appending(path: "favicon.png"))
       try squarePNG(size: 32).write(to: icon)
       let firstIcon = try await loader.favicon(at: icon)
@@ -404,12 +390,12 @@ struct ExtensionsRestoreAndTabsTests {
       #expect(try await loader.favicon(at: icon).pngData == firstIcon.pngData)
       let big = try tmpDir().appending(path: "big.png")
       try Data(repeating: 0, count: 1_000_001).write(to: big)
-      let bigErr = BrowserError.snapshotFailed("The icon is larger than 1 MB.")
+      let bigErr = BErr.snapshotFailed("The icon is larger than 1 MB.")
       await #expect(throws: bigErr) { try await loader.favicon(at: big) }
       let cfg = URLSessionConfiguration.ephemeral
       cfg.protocolClasses = [StatusURLProtocol.self]
       let notFound = try testURL("https://a.example/404")
-      let err404 = BrowserError.navigationFailed(
+      let err404 = BErr.navigationFailed(
         url: notFound, code: 404, message: "The icon request failed.")
       let httpLoader = BrowserFaviconLoader(session: URLSession(configuration: cfg))
       await #expect(throws: err404) { try await httpLoader.favicon(at: notFound) }

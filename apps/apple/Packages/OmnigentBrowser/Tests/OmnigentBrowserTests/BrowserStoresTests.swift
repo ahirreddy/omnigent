@@ -10,6 +10,9 @@ import Testing
   import UniformTypeIdentifiers
 #endif
 
+private typealias Cred = BrowserCredential
+private typealias PSpace = BrowserProtectionSpace
+
 @MainActor
 private final class FakeKeychain {
   var copyAnswer: (status: OSStatus, item: CFTypeRef?) = (errSecItemNotFound, nil)
@@ -36,32 +39,23 @@ private final class FakeKeychain {
 }
 #if os(macOS)
   private final class FailingCredentialStore: BrowserCredentialStore {
-    func credential(for space: BrowserProtectionSpace) throws(BrowserError) -> BrowserCredential? {
-      throw .credentialStoreFailed("locked")
-    }
-    func save(_ credential: BrowserCredential, for space: BrowserProtectionSpace)
-      throws(BrowserError)
-    { throw .credentialStoreFailed("locked") }
-    func removeCredential(for space: BrowserProtectionSpace) throws(BrowserError) {
-      throw .credentialStoreFailed("locked")
-    }
+    func credential(for _: PSpace) throws(BErr) -> Cred? { throw .credentialStoreFailed("locked") }
+    func save(_: Cred, for _: PSpace) throws(BErr) { throw .credentialStoreFailed("locked") }
+    func removeCredential(for _: PSpace) throws(BErr) { throw .credentialStoreFailed("locked") }
   }
   @MainActor
   private struct SheetRig {
     let pres: BrowserPromptPresenter
-    let tab: FakeTab
+    let tab = FakeTab(kind: .system, profile: .server("sheets"))
     let win: NSWindow
     init(creds: any BrowserCredentialStore = InMemoryBrowserCredentialStore()) throws {
       SystemSideEffects.install()
       SystemSideEffects.reset()
       pres = makePresenter(try testDefaults(), creds: creds)
       pres.downloadSettings.askBeforeDownload = true
-      tab = FakeTab(kind: .system, profile: .server("sheets"))
-      win = NSWindow(
-        contentRect: CGRect(x: -20_000, y: -20_000, width: 400, height: 300),
-        styleMask: [.borderless], backing: .buffered, defer: false)
-      win.isReleasedWhenClosed = false
-      win.contentView = tab.platformView
+      let rect = CGRect(x: -20_000, y: -20_000, width: 400, height: 300)
+      win = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+      (win.isReleasedWhenClosed, win.contentView) = (false, tab.platformView)
     }
   }
 #endif
@@ -69,9 +63,8 @@ private final class FakeKeychain {
 @MainActor
 @Suite("Browser stores, keychain, and prompt presenter", .serialized)
 struct BrowserStoresTests {
-  private func mkSpace(_ host: String, _ port: Int, _ sec: Bool) -> BrowserProtectionSpace {
-    BrowserProtectionSpace(
-      host: host, port: port, realm: "Staff", scheme: "basic", isProxy: false, isSecure: sec)
+  private func mkSpace(_ host: String, _ port: Int, _ sec: Bool) -> PSpace {
+    PSpace(host: host, port: port, realm: "Staff", scheme: "basic", isProxy: false, isSecure: sec)
   }
   private func mkDLPrompt(_ name: String, _ ans: @escaping (URL?) -> Void) -> BrowserDownloadPrompt
   {
@@ -93,9 +86,7 @@ struct BrowserStoresTests {
     #expect(store.profiles.map(\.name) == ["Personal"] && store.defaultProfileID == first.id)
     let work = try store.create(name: "  Work ", color: .orange, avatar: .symbol("briefcase.fill"))
     var renamed = work
-    renamed.name = "Day Job"
-    renamed.color = .teal
-    renamed.avatar = .emoji("🛠")
+    (renamed.name, renamed.color, renamed.avatar) = ("Day Job", .teal, .emoji("🛠"))
     try store.update(renamed)
     try store.setDefault(work.id)
     let rel = BrowserProfileStore(fileURL: file)
@@ -108,14 +99,12 @@ struct BrowserStoresTests {
     #expect(prof.storageKey != work.browserProfile.storageKey)
     #expect(BrowserUserProfile.isUserProfile(prof))
     #expect(!BrowserUserProfile.isUserProfile(.ephemeral("agent:1")))
-    #expect(throws: BrowserError.self) { try rel.create(name: "   ", color: .red) }
+    #expect(throws: BErr.self) { try rel.create(name: "   ", color: .red) }
     let unknown = UUID(uuid: UUID_NULL)
-    await #expect(throws: BrowserError.profileNotFound(unknown)) {
-      try await rel.delete(id: unknown)
-    }
+    await #expect(throws: BErr.profileNotFound(unknown)) { try await rel.delete(id: unknown) }
     try await rel.delete(id: work.id)
     #expect(rel.profiles.count == 1 && rel.defaultProfileID == rel.profiles[0].id)
-    await #expect(throws: BrowserError.self) { try await rel.delete(id: rel.profiles[0].id) }
+    await #expect(throws: BErr.self) { try await rel.delete(id: rel.profiles[0].id) }
     let dmgFile = dir.appending(path: "bad.json")
     try Data("{bad".utf8).write(to: dmgFile)
     let recovered = BrowserProfileStore(fileURL: dmgFile)
@@ -123,18 +112,18 @@ struct BrowserStoresTests {
     #expect(recovered.lastError != nil && names.contains { $0.hasPrefix("bad.json.damaged-") })
     let verFile = dir.appending(path: "v.json")
     try Data(#"{"version": 99, "value": [1]}"#.utf8).write(to: verFile)
-    #expect(throws: BrowserError.restoreStateUnsupported(version: 99)) {
+    #expect(throws: BErr.restoreStateUnsupported(version: 99)) {
       _ = try BrowserPersistentFile<[Int]>(url: verFile, version: 1).load()
     }
     let unwritable = try unwritablePath()
     let pFile = BrowserPersistentFile<[String]>(
       url: unwritable, version: 1, debounce: .milliseconds(5))
-    var reported: BrowserError?
+    var reported: BErr?
     pFile.onError = { reported = $0 }
     pFile.schedule(["value"])
-    let gotErr = try await waitUntil { reported != nil }
+    let gotErr = try await wait { reported != nil }
     #expect(pFile.hasPendingWrite && gotErr && pFile.lastError == reported)
-    #expect(throws: BrowserError.self) { try pFile.flush() }
+    #expect(throws: BErr.self) { try pFile.flush() }
     try FileManager.default.removeItem(at: unwritable.deletingLastPathComponent())
     try pFile.flush()
     let loaded = try pFile.load()
@@ -179,8 +168,8 @@ struct BrowserStoresTests {
     #expect(hRel.origins.map(\.absoluteString) == ["https://swift.org"])
     let untoggled = try bRel.toggle(url: swiftURL, title: "Swift")
     #expect(!untoggled && !bRel.isBookmarked(swiftURL))
-    #expect(throws: BrowserError.self) { try bRel.remove(id: bRel.bar.id) }
-    #expect(throws: BrowserError.self) { try bRel.move(id: folder.id, to: inner.id) }
+    #expect(throws: BErr.self) { try bRel.remove(id: bRel.bar.id) }
+    #expect(throws: BErr.self) { try bRel.move(id: folder.id, to: inner.id) }
     try bRel.removeAll()
     #expect(bRel.allBookmarks.isEmpty && bRel.allFolders.count == 2)
     let chrome =
@@ -193,7 +182,7 @@ struct BrowserStoresTests {
     let expNested = try testURL("https://other.example/a?b=1&c=2")
     #expect(imp.bar.children?.map(\.title) == ["Swift & Co", "News"])
     #expect(imp.other.children?.first?.children?.first?.children?.first?.url == expNested)
-    #expect(throws: BrowserError.self) { try imp.importHTML(Data("hello".utf8)) }
+    #expect(throws: BErr.self) { try imp.importHTML(Data("hello".utf8)) }
     for (raw, exp): (String, String?) in [
       ("example.com/path?q=1", "https://example.com/path?q=1"),
       ("localhost:8080/api", "http://localhost:8080/api"), ("192.168.1.10", "http://192.168.1.10"),
@@ -225,23 +214,22 @@ struct BrowserStoresTests {
       kSecAttrAccount as String: "owl", kSecValueData as String: Data("pässword".utf8),
     ]
     keyc.copyAnswer = (errSecSuccess, rawItem as CFDictionary)
-    let gotCred = try store.credential(for: secure)
-    #expect(gotCred == BrowserCredential(username: "owl", password: "pässword"))
-    let cred = BrowserCredential(username: "owl", password: "pw")
+    #expect(try store.credential(for: secure) == Cred(username: "owl", password: "pässword"))
+    let cred = Cred(username: "owl", password: "pw")
     try store.save(cred, for: secure)
     let saved = try #require(keyc.added.first)
     #expect(keyc.order == ["delete", "add"] && attr(saved, kSecAttrAccount) as? String == "owl")
     keyc.deleteStatus = errSecAuthFailed
-    #expect(throws: BrowserError.self) { try store.save(cred, for: secure) }
+    #expect(throws: BErr.self) { try store.save(cred, for: secure) }
     keyc.deleteStatus = errSecItemNotFound
     try store.removeCredential(for: plain)
     for status in [errSecSuccess, errSecAuthFailed] {
       keyc.copyAnswer = (status, nil)
-      #expect(throws: BrowserError.self) { _ = try store.credential(for: secure) }
+      #expect(throws: BErr.self) { _ = try store.credential(for: secure) }
     }
     let defs = try testDefaults()
     let permStore = BrowserPermissionStore(defaults: defs)
-    let (srv, agt) = (BrowserProfile.server("s1"), BrowserProfile.ephemeral("agent:1"))
+    let (srv, agt) = (BProf.server("s1"), BProf.ephemeral("agent:1"))
     permStore.record(.deny, for: [.camera, .microphone], origin: "https://a.test", profile: srv)
     permStore.record(.allow, for: .notifications, origin: "https://a.test", profile: agt)
     let reopened = BrowserPermissionStore(defaults: defs)
@@ -265,8 +253,7 @@ struct BrowserStoresTests {
         url: nil, suggestedName: name, destination: URL(filePath: "/tmp/\(name)"), engine: .system,
         totalBytes: nil, cancel: {})
     }
-    let center = BrowserDownloadCenter()
-    let (run, done) = (mkDL("a"), mkDL("b"))
+    let (center, run, done) = (BrowserDownloadCenter(), mkDL("a"), mkDL("b"))
     done.state = .complete
     center.add(run)
     center.add(done)
@@ -294,12 +281,11 @@ struct BrowserStoresTests {
     pres.resolveInterstitial(for: tab, proceed: true)
     #expect(permAns == .allow && dest == folder.appending(path: "a.zip"))
     #expect(!proceeded && pres.interstitial(for: tab) == nil)
-    let auth = BrowserAuthPrompt(space: plain) { _ in }
-    let cred = BrowserCredential(username: "u", password: "p")
-    pres.rememberCredential(cred, for: auth, tab: FakeTab(kind: .system, profile: .ephemeral("e")))
+    let (auth, crd) = (BrowserAuthPrompt(space: plain) { _ in }, Cred(username: "u", password: "p"))
+    pres.rememberCredential(crd, for: auth, tab: FakeTab(kind: .system, profile: .ephemeral("e")))
     #expect(creds.credential(for: plain) == nil)
-    pres.rememberCredential(cred, for: auth, tab: tab)
-    #expect(creds.credential(for: plain) == cred)
+    pres.rememberCredential(crd, for: auth, tab: tab)
+    #expect(creds.credential(for: plain) == crd)
     var once = 0
     let dlg = dlgPrompt(.confirm) { _, _ in once += 1 }
     dlg.accept()
@@ -314,12 +300,11 @@ struct BrowserStoresTests {
     @Test func macOSSheetsDialogsPermissionsAuthAndQueue() throws {
       let rig = try SheetRig()
       defer { rig.win.close() }
-      let (pres, tab) = (rig.pres, rig.tab)
+      let (pres, tab, origin) = (rig.pres, rig.tab, try testURL("https://a.example/"))
       var dlgAns: [String?] = []
-      let origin = try testURL("https://a.example/")
       for kind: BrowserDialogKind in [.alert, .confirm, .prompt, .beforeUnload] {
-        let dlg = dlgPrompt(kind, origin: origin, msg: "Hi", def: "typed") { acc, txt in
-          dlgAns.append(acc ? txt ?? "ok" : nil)
+        let dlg = dlgPrompt(kind, origin: origin, msg: "Hi", def: "typed") {
+          dlgAns.append($0 ? $1 ?? "ok" : nil)
         }
         pres.tab(tab, didRequest: .dialog(dlg))
       }
@@ -343,18 +328,16 @@ struct BrowserStoresTests {
       let sameAlerts = SystemSideEffects.record.alertMessages.count == alerts
       #expect(permAns == [.dismiss, .allow, .allow] && sameAlerts)
       let space = mkSpace("site.example", 443, true)
-      func askAuth(_ store: any BrowserCredentialStore) throws -> (
-        BrowserCredential?, BrowserError?
-      ) {
+      func askAuth(_ store: any BrowserCredentialStore) throws -> (Cred?, BErr?) {
         let authRig = try SheetRig(creds: store)
         defer { authRig.win.close() }
-        var got: BrowserCredential?
-        let prompt = BrowserAuthPrompt(space: space) { got = $0 }
-        authRig.pres.tab(authRig.tab, didRequest: .authentication(prompt))
+        var got: Cred?
+        authRig.pres.tab(
+          authRig.tab, didRequest: .authentication(BrowserAuthPrompt(space: space) { got = $0 }))
         return (got, authRig.tab.state.lastError)
       }
       let memStore = InMemoryBrowserCredentialStore()
-      let saved = BrowserCredential(username: "ada", password: "lovelace")
+      let saved = Cred(username: "ada", password: "lovelace")
       memStore.save(saved, for: space)
       #expect(try askAuth(memStore).0 == saved)
       #expect(try askAuth(FailingCredentialStore()).1 == .credentialStoreFailed("locked"))
@@ -363,10 +346,10 @@ struct BrowserStoresTests {
       pres.tab(tab, didRequest: .color(color))
       let fin = dlgPrompt { _, _ in qAns.append("finished") }
       let wdr = dlgPrompt { _, _ in qAns.append("withdrawn") }
-      let wait = dlgPrompt { _, _ in qAns.append("waiting") }
-      for dlg in [fin, wdr, wait] { pres.tab(tab, didRequest: .dialog(dlg)) }
+      let queued = dlgPrompt { _, _ in qAns.append("waiting") }
+      for dlg in [fin, wdr, queued] { pres.tab(tab, didRequest: .dialog(dlg)) }
       fin.cancel()
-      qAns.removeAll()
+      qAns = []
       pres.tab(tab, didCancel: .dialog(wdr))
       pres.tab(tab, didCancel: .color(color))
       NotificationCenter.default.post(
@@ -391,7 +374,7 @@ struct BrowserStoresTests {
       let popTab = FakeTab(kind: .system, profile: tab.profile)
       let popup = BrowserPopup(
         tab: popTab, opener: tab, targetURL: try testURL("https://pop.example/"),
-        disposition: .popup, requestedSize: CGSize(width: 320, height: 240))
+        disposition: .popup, requestedSize: dim(320, 240))
       var handled = 0
       pres.onOpenPopup = { _ in handled += 1 }
       pres.tab(tab, didOpen: popup)

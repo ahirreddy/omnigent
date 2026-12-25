@@ -7,9 +7,7 @@ use super::super::test_support::{
 use super::{PinOrderWrite, PinStamp, compare, pin_order_writes, pin_sequence_writes, pin_stamp};
 use crate::SessionError;
 use crate::session_query::{self, SessionFilter};
-
 const NOW: u64 = 1_791_337_307_018;
-
 fn pins(values: &[Option<f64>]) -> Vec<SessionSummary> {
     values
         .iter()

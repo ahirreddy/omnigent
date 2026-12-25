@@ -62,10 +62,10 @@ fn items_page(frames: &[Value]) -> String {
 #[test]
 fn connect_stream_turn_stall_reconnect_and_unauthorized() {
     let mut h = connected();
-    let p = phases(&h.events.all());
-    assert!(
-        matches!(p.last(), Some(ConnectionPhase::Connected { server }) if server.user_id == "local")
-    );
+    assert!(matches!(
+        phases(&h.events.all()).last(),
+        Some(ConnectionPhase::Connected { server }) if server.user_id == "local"
+    ));
 
     h.route_recorded_session(SESSION, EMPTY_ITEMS);
     h.core.open_session(SESSION.into());
@@ -86,9 +86,9 @@ fn connect_stream_turn_stall_reconnect_and_unauthorized() {
         .collect();
     for (i, (_, raw)) in frames.iter().enumerate() {
         let committed: Vec<_> = frames[..=i].iter().map(|(d, _)| d.clone()).collect();
-        h.http.route(
+        h.http.ok(
             &format!("/v1/sessions/{SESSION}/items"),
-            json(200, &items_page(&committed)),
+            &items_page(&committed),
         );
         let mid = raw.len() / 2;
         sink.chunk(raw.as_bytes()[..mid].to_vec());
@@ -220,8 +220,7 @@ fn older_history_side_effects_and_demo() {
             .collect();
         jv!({"data": data, "has_more": more, "last_id": ids.last()}).to_string()
     };
-    h.http
-        .route(&items, json(200, &page(&["msg_3", "msg_2"], true)));
+    h.http.ok(&items, &page(&["msg_3", "msg_2"], true));
     h.http.route_query(
         &items,
         "after",
@@ -240,7 +239,10 @@ fn older_history_side_effects_and_demo() {
         .collect();
     assert_eq!(ids, ["msg_1", "msg_2", "msg_3"]);
 
-    h.http.route(&format!("/v1/sessions/{SESSION}/resources/environments/default/changes"), json(200, r#"{"object":"list","data":[{"path":"src/a.rs","status":"modified"}],"has_more":false}"#));
+    h.http.ok(
+        &format!("/v1/sessions/{SESSION}/resources/environments/default/changes"),
+        r#"{"object":"list","data":[{"path":"src/a.rs","status":"modified"}],"has_more":false}"#,
+    );
     h.events.take();
     let (sink, _, _) = h.streams.last();
     for frame in [
@@ -361,7 +363,10 @@ fn late_callbacks_reentrant_listener_shutdown_and_read_driver() {
     let launch = || {
         let mut h = Harness::with_cache(&folder.0);
         h.local_server();
-        h.http.route("/v1/sessions", json(200, r#"{"object":"list","data":[{"id":"conv_a","status":"idle","title":"A","created_at":1,"updated_at":100,"permission_level":4}],"has_more":false}"#));
+        h.http.ok(
+            "/v1/sessions",
+            r#"{"object":"list","data":[{"id":"conv_a","status":"idle","title":"A","created_at":1,"updated_at":100,"permission_level":4}],"has_more":false}"#,
+        );
         h.call(|c| async move { c.connect(LOCAL_SERVER.into(), Some("local".into())).await })
             .unwrap();
         h

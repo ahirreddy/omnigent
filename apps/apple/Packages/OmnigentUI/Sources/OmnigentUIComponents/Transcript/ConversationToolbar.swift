@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Observation
 import OmnigentCoreFFI
 import OmnigentPlatform
 
@@ -49,8 +50,7 @@ final class ConversationToolbarItems {
     tabCarriesViewSwitch: Bool = false, mode: NativeValue<SessionViewMode>,
     showsInspector: NativeValue<Bool>, dockedOverview: NativeValue<Bool>? = nil,
     showsInfo: NativeValue<Bool>, showShare: @escaping @MainActor () -> Void,
-    creatorAction: TabMenuEntry.Item? = nil,
-    titleMenu: @escaping @MainActor () -> [TabMenuEntry]
+    creatorAction: TabMenuEntry.Item? = nil, titleMenu: @escaping @MainActor () -> [TabMenuEntry]
   ) {
     (self.state, self.extras, self.offersTerminal) = (state, extras, offersTerminal)
     (self.tabsInTitlebar, self.isRegular, self.hasHinge) = (tabsInTitlebar, isRegular, hasHinge)
@@ -113,7 +113,18 @@ private final class ConversationControls: NativeSlot {
   ) {
     let state = items.state
     if items.offersTerminal, items.isRegular, !items.tabCarriesViewSwitch {
-      views.append(ViewModePicker(mode: items.mode, status: state.terminal).makeView(in: context))
+      let mode = items.mode
+      #if os(macOS)
+        let buttons = MacTabModeButtons { mode.value = $0 }
+        buttons.show(
+          mode.value, environment: context, hoverColor: .secondaryText.applyingOpacity(0.1))
+      #else
+        let buttons = MobileTabModeSwitch(frame: .zero)
+        buttons.choose = { mode.value = $0 }
+        buttons.show(mode.value, in: context)
+      #endif
+      buttons.explain("Chat or Terminal (Option-Command-\\)")
+      views.append(SizedContent(buttons, width: 78, height: 26))
     }
     if let split = items.terminalSplit {
       views.append(TerminalSplitToolbarItems(controls: split).makeView(in: context))
@@ -152,7 +163,10 @@ private final class ConversationControls: NativeSlot {
       views.append(button)
     }
     if items.showsSessionMenu {
-      views.append(SessionActionsButton(actions: items.titleMenu).makeView(in: context))
+      let button = contentMenu(
+        "Session", symbol: "ellipsis.circle", in: context, entries: items.titleMenu)
+      button.explain("Session actions")
+      views.append(button.named("header-session-menu"))
     }
     if items.extras.share != nil, items.isRegular {
       let share = ContentAction(
@@ -164,8 +178,8 @@ private final class ConversationControls: NativeSlot {
     if items.isRegular, context.offersSessionOverview {
       views.append(
         SessionCostChip(
-          state: state, costs: items.extras.agentCosts,
-          changes: items.extras.overviewChanges, docked: items.dockedOverview
+          state: state, costs: items.extras.agentCosts, changes: items.extras.overviewChanges,
+          docked: items.dockedOverview
         ).makeView(in: context))
     }
   }
@@ -188,10 +202,12 @@ private final class ConversationControls: NativeSlot {
         let config = SandboxStatusControl(state: sandbox, actions: items.extras.sandbox)
         if let sandboxView {
           config.update(sandboxView, in: context)
+          views.append(sandboxView)
         } else {
-          sandboxView = config.makeView(in: context)
+          let view = config.makeView(in: context)
+          sandboxView = view
+          views.append(view)
         }
-        if let sandboxView { views.append(sandboxView) }
       } else {
         sandboxView = nil
       }
@@ -307,9 +323,7 @@ struct PresenceAvatars {
   static let limit = 3
   static func others(_ viewers: [SectionReading.Viewer], selfName: String?) -> [SectionReading
     .Viewer]
-  {
-    viewers.filter { $0.name != selfName }
-  }
+  { viewers.filter { $0.name != selfName } }
   func makeView(in context: NativeViewContext) -> NativeView {
     let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
     for viewer in viewers.prefix(Self.limit) {
@@ -396,15 +410,11 @@ struct BrowserTargetMenuItems {
         .init(
           title: option.title, symbol: option == state.choice ? "checkmark" : option.systemImage,
           identifier: "browser-target-\(option.rawValue)", enabled: state.allows(option)
-        ) {
-          if state.choice != option, state.allows(option) { choose(option) }
-        })
+        ) { if state.choice != option, state.allows(option) { choose(option) } })
     }
     menu.append(.divider)
     for note in [state.localUnavailableReason, BrowserTargetState.separateLogins].compactMap({ $0 })
-    {
-      menu.append(.action(.init(title: note, enabled: false) {}))
-    }
+    { menu.append(.action(.init(title: note, enabled: false) {})) }
     return menu
   }
   var submenu: TabMenuEntry {
@@ -415,7 +425,6 @@ struct BrowserTargetMenuItems {
 
 #if os(macOS)
   private let defaultTabCarriesViewSwitch = true
-
   extension ConversationToolbarItems {
     var creatorShortcut: TabMenuEntry.Item? {
       guard state.sideChatSourceID == nil, state.parentSessionID == nil else { return nil }
@@ -447,7 +456,6 @@ struct BrowserTargetMenuItems {
   }
 #else
   private let defaultTabCarriesViewSwitch = false
-
   extension ConversationToolbarItems {
     var creatorShortcut: TabMenuEntry.Item? { nil }
     var showsSessionMenu: Bool { tabsInTitlebar || creatorAction != nil }
@@ -462,7 +470,6 @@ struct BrowserTargetMenuItems {
       get { self[UsesPhoneTabMenuOption.self] }
       set { self[UsesPhoneTabMenuOption.self] = newValue }
     }
-
     private enum UsesPhoneTabMenuOption: NativeContextKey { static let defaultValue = false }
   }
 
@@ -541,11 +548,12 @@ struct BrowserTargetMenuItems {
       }
       let others = ConversationToolbar.otherViewers(items.state)
       if !others.isEmpty {
-        let viewers: [TabMenuEntry] = others.map { viewer in
-          .action(
-            .init(title: viewer.isIdle ? "\(viewer.name) (idle)" : viewer.name, enabled: false) {})
-        }
-        entries.append(.submenu("Also viewing", viewers, symbol: "person.2"))
+        entries.append(
+          .submenu(
+            "Also viewing",
+            others.map {
+              .action(.init(title: $0.isIdle ? "\($0.name) (idle)" : $0.name, enabled: false) {})
+            }, symbol: "person.2"))
       }
       return entries
     }
@@ -575,8 +583,8 @@ struct BrowserTargetMenuItems {
     var title: String { isPresented ? "Close right sidebar" : "Open right sidebar" }
     func makeView(in context: NativeViewContext) -> NativeView {
       ContentAction(
-        title, symbol: isPresented ? "sidebar.trailing.fill" : "sidebar.trailing",
-        iconOnly: true, in: context
+        title, symbol: isPresented ? "sidebar.trailing.fill" : "sidebar.trailing", iconOnly: true,
+        in: context
       ) { isPresented.toggle() }.named("toggle-inspector")
     }
     var menuEntry: TabMenuEntry {
@@ -600,8 +608,7 @@ struct BrowserTargetMenuItems {
           }
           if let harness = configuration.harness ?? configuration.selectedAgent?.harness,
             let image = AgentHarnessImageKey(
-              identifier: harness, scheme: context.colorScheme,
-              scale: context.displayScale
+              identifier: harness, scheme: context.colorScheme, scale: context.displayScale
             ).image()
           {
             button.configuration?.image = image.withRenderingMode(.alwaysOriginal)
@@ -629,8 +636,7 @@ struct BrowserTargetMenuItems {
         ) { approval.toolbarEntries }
         if approval.modes.selected?.risk == .fullAccess { button.tintColor = .systemOrange }
         button.configureAccessibility(
-          id: "session-toolbar-approvals",
-          value: approval.modes.selected?.label ?? "Not reported")
+          id: "session-toolbar-approvals", value: approval.modes.selected?.label ?? "Not reported")
         column.append(button)
       }
       return column
@@ -651,3 +657,257 @@ struct BrowserTargetMenuItems {
     }
   }
 #endif
+struct SandboxStatusControl {
+  let state: SandboxStatusState
+  let actions: SandboxStatusActions
+  func makeView(in context: NativeViewContext) -> NativeView { SandboxControl(self, in: context) }
+  func update(_ view: NativeView, in context: NativeViewContext) {
+    (view as? SandboxControl)?.apply(self, in: context)
+  }
+}
+
+private final class SandboxControl: NativeLayoutView {
+  private let model = SandboxPanelModel()
+  private let popover = PullRequestPopover()
+  private let observer = NativeObservation()
+  private let mark = NativeSlot(frame: .zero)
+  private let panel = NativeSlot(frame: .zero)
+  private let button = NativeSlot(frame: .zero)
+  private var input: SandboxStatusControl
+  private var context: NativeViewContext
+  init(_ input: SandboxStatusControl, in context: NativeViewContext) {
+    (self.input, self.context) = (input, context)
+    super.init(frame: .zero)
+    addSubviews([mark, button])
+    apply(input, in: context)
+    attachmentDidChange = { [weak self] attached in if !attached { self?.popover.close() } }
+    observer.bind { [model] in
+      model.isPresented
+    } update: { [weak self] presented in
+      guard let self else { return }
+      if presented, contentIsAttached { show() } else { popover.close() }
+    }
+  }
+  required init?(coder: NSCoder) { nil }
+  func apply(_ input: SandboxStatusControl, in context: NativeViewContext) {
+    if self.input.state.mark != input.state.mark { model.sandboxChanged() }
+    (self.input, self.context) = (input, context)
+    let state = input.state
+    let action = ContentAction(
+      state.title, symbol: "shippingbox", iconOnly: true, in: context,
+      action: { [model] in model.toggle() })
+    action.configureAccessibility(id: "header-sandbox", value: state.statusLine)
+    action.explain("Shows the sandbox’s state and what it can do")
+    #if os(macOS)
+      WorkspaceToolbarIcon.style(action)
+    #endif
+    button.content = ComposerHover(action) { [model] in model.pointerChanged(overControl: $0) }
+    mark.content = SandboxStatusMark(mark: state.mark).makeView(in: context)
+    if popover.isShown { fillPanel() }
+  }
+  private func fillPanel() {
+    let body = SandboxStatusPanel(state: input.state, actions: input.actions, model: model)
+      .makeView(in: context)
+    panel.content = ComposerHover(body) { [model] in model.pointerChanged(overPanel: $0) }
+    panel.sizeDidChange = { [weak self] in
+      if let self, popover.isShown { popover.resize(panelSize) }
+    }
+  }
+  private var panelSize: CGSize {
+    CGSize(width: 320, height: min(560, panel.contentSizeThatFits(width: 320).height))
+  }
+  private func show() {
+    fillPanel()
+    let region = NativeScrollPane(content: panel)
+    region.attachmentDidChange = { [weak model] attached in
+      if !attached { model?.isPresented = false }
+    }
+    popover.present(region, size: panelSize, from: button, in: context)
+  }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    CGSize(width: 30, height: 28)
+  }
+  override func arrange(in rect: CGRect) {
+    button.place(in: rect)
+    mark.place(in: CGRect(x: rect.maxX - 10, y: rect.maxY - 10, width: 10, height: 10))
+  }
+}
+
+struct SandboxStatusMark {
+  let mark: SandboxStatusState.Mark
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let status: NativeView
+    switch mark {
+    case .progress: status = LiveIndicator.makeView(in: context, color: .success)
+    case .attention:
+      status = contentIcon(
+        "exclamationmark.circle.fill", size: 10, color: Theme.attention.resolve(in: context))
+    case .failed:
+      status = contentIcon("xmark.circle.fill", size: 10, color: Theme.failure.resolve(in: context))
+    case .running:
+      status = contentIcon("circle.fill", size: 10, color: Theme.success.resolve(in: context))
+    case .resting: status = contentIcon("moon.circle.fill", size: 10, color: .secondaryText)
+    }
+    status.describeContent(mark.label)
+    return status.named("sandbox-mark-\(mark.rawValue)")
+  }
+}
+
+@MainActor @Observable final class SandboxPanelModel {
+  let openDelay: Duration
+  let closeDelay: Duration
+  var isPresented = false {
+    didSet {
+      guard !isPresented else { return }
+      (isPinned, confirmingID) = (false, nil)
+    }
+  }
+  private(set) var isPinned = false
+  private(set) var runningID: String?
+  private(set) var confirmingID: String?
+  private(set) var failure: String?
+  @ObservationIgnored private var isOverControl = false
+  @ObservationIgnored private var isOverPanel = false
+  @ObservationIgnored private(set) var pending: Task<Void, Never>?
+  @ObservationIgnored private(set) var inFlight: Task<Void, Never>?
+  init(openDelay: Duration = .milliseconds(350), closeDelay: Duration = .milliseconds(400)) {
+    (self.openDelay, self.closeDelay) = (openDelay, closeDelay)
+  }
+  func toggle() {
+    pending?.cancel()
+    pending = nil
+    if isPresented, isPinned {
+      isPresented = false
+    } else {
+      isPinned = true
+      isPresented = true
+    }
+  }
+  func pointerChanged(overControl inside: Bool) {
+    isOverControl = inside
+    followPointer()
+  }
+  func pointerChanged(overPanel inside: Bool) {
+    isOverPanel = inside
+    followPointer()
+  }
+  func sandboxChanged() { failure = nil }
+  private func followPointer() {
+    pending?.cancel()
+    pending = nil
+    let wantsOpen = isOverControl || isOverPanel
+    guard wantsOpen != isPresented, wantsOpen || !isPinned else { return }
+    let delay = wantsOpen ? openDelay : closeDelay
+    pending = Task { [weak self] in
+      do { try await Task.sleep(for: Theme.Timing.pause(delay)) } catch { return }
+      self?.isPresented = wantsOpen
+    }
+  }
+  func request(
+    _ operation: SandboxStatusState.Operation, isTurnRunning: Bool,
+    perform: @escaping @MainActor (String) async -> String?
+  ) {
+    if operation.isDestructive, isTurnRunning, confirmingID != operation.id {
+      confirmingID = operation.id
+      return
+    }
+    (confirmingID, failure, runningID, isPinned) = (nil, nil, operation.id, true)
+    inFlight = Task {
+      let reason = await perform(operation.id)
+      runningID = nil
+      failure = reason.map { "\(operation.title) failed: \($0)" }
+    }
+  }
+  func cancelConfirmation() { confirmingID = nil }
+}
+
+struct SandboxStatusPanel {
+  let state: SandboxStatusState
+  let actions: SandboxStatusActions
+  let model: SandboxPanelModel
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let stack = NativeStack(
+      .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.large))
+    let header = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    header.append(contentIcon("shippingbox", size: 20))
+    header.append(SandboxStatusMark(mark: state.mark).makeView(in: context))
+    header.append(contentLabel(state.title, font: context.font(.headline)), share: 1)
+    stack.append(header)
+    if let profile = state.profile {
+      stack.append(context.formDetail("Profile: \(profile)").named("sandbox-panel-profile"))
+    }
+    appendDetails(to: stack, in: context)
+    if let perform = actions.perform, !state.operations.isEmpty {
+      stack.append(contentDivider())
+      stack.append(
+        ObservedContent {
+          let operations = NativeStack(
+            .vertical, spacing: Theme.Spacing.medium,
+            views: state.operations.map { operationRow($0, perform: perform, in: context) })
+          if let failure = model.failure {
+            operations.append(
+              contentCaption(
+                failure, symbol: "exclamationmark.triangle.fill", in: context,
+                color: Theme.failure.resolve(in: context), selectable: true
+              ).named("sandbox-operation-error"))
+          }
+          return operations
+        })
+    }
+    return stack.named("sandbox-panel")
+  }
+  private func operationRow(
+    _ operation: SandboxStatusState.Operation,
+    perform: @escaping @MainActor (String) async -> String?, in context: NativeViewContext
+  ) -> NativeView {
+    let column = NativeStack(.vertical, spacing: Theme.Spacing.extraSmall)
+    let key = "sandbox-operation-\(operation.id)"
+    let button = ContentAction(operation.title, in: context) {
+      guard operation.unavailableReason == nil, model.runningID == nil else { return }
+      model.request(operation, isTurnRunning: state.isTurnRunning, perform: perform)
+    }
+    if model.confirmingID == operation.id {
+      column.append(
+        contentLabel("A turn is running. \(operation.title) ends it.", font: context.font(.callout))
+      )
+      let cancel = ContentAction("Cancel", in: context) { model.cancelConfirmation() }
+      column.append(
+        NativeStack(
+          .horizontal, spacing: Theme.Spacing.small,
+          views: [button.named("\(key)-confirm"), cancel.named("\(key)-cancel")]))
+    } else {
+      button.isEnabled = operation.unavailableReason == nil && model.runningID == nil
+      button.explain(operation.unavailableReason ?? operation.help)
+      let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
+      if model.runningID == operation.id { line.append(LiveIndicator.makeView(in: context)) }
+      line.append(button.named(key))
+      column.append(line)
+      column.append(
+        context.formDetail(operation.unavailableReason ?? operation.help).named("\(key)-note"))
+    }
+    return column
+  }
+  private func appendDetails(to stack: NativeStack, in context: NativeViewContext) {
+    func row(
+      _ title: String, _ text: String, _ identifier: String, color: NativeColor = .primaryText
+    ) {
+      let line = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .start)
+      line.append(
+        contentLabel(title, font: context.font(.callout), color: .secondaryText), fixed: 82)
+      line.append(
+        contentLabel(text, font: context.font(.callout), color: color, selectable: true).named(
+          "sandbox-panel-\(identifier)"), share: 1)
+      stack.append(line)
+    }
+    row("State", state.statusLine, "state")
+    if let details = state.details {
+      row("Needs you", details, "details", color: Theme.attention.resolve(in: context))
+    }
+    if let error = state.error {
+      row("Error", error, "error", color: Theme.failure.resolve(in: context))
+    }
+    row("Host", state.host.label, "host")
+    row("Agent", state.runner.label, "agent")
+    if let hint = state.hint { stack.append(context.formDetail(hint)) }
+  }
+}

@@ -10,10 +10,7 @@ use crate::macros::pub_structs;
 use crate::server_url;
 
 pub_structs! {
-    /// What the client learned about a server before signing in.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct ServerDiscovery {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ServerDiscovery => "What the client learned about a server before signing in." {
         pub base_url: String => "The normalized server URL, mount path included.",
         pub server_name: Option<String> => "Operator display name; display only.",
         pub server_version: Option<String> => "Server package version; informational.",

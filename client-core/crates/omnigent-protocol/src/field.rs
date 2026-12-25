@@ -95,7 +95,6 @@ pub(crate) const fn is_false(value: &bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[derive(Debug, Deserialize, Serialize, PartialEq)]
     struct Row {
         #[serde(default, skip_serializing_if = "Field::is_absent")]

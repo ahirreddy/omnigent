@@ -7,7 +7,6 @@ use crate::http::{HttpHeader, HttpResponse, HttpTransport, TransportError};
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Reads a scoped message-image reference or a file of `session_id` on this server.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] and [`SessionError::NotConnected`] before any request; [`SessionError::Preview`] with [`PreviewError::NotASessionFile`] for any other reference (nothing is fetched), or the response's status, media type or size refusal (a `401` also ends the connection); [`SessionError::Transport`] or [`SessionError::Cancelled`].
     pub async fn attachment_preview(

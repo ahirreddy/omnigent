@@ -6,19 +6,11 @@ use crate::wire_enum::pub_enums;
 use serde_json::{Map, Value};
 
 pub_enums! {
-    /// Why a wire payload could not be decoded.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum DecodeError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum DecodeError => "Why a wire payload could not be decoded." {
         #[error("not valid JSON: {message}")] Syntax { message: String => "The parser's message." } => "The bytes are not valid JSON.",
         #[error("{context} is not a JSON object")] NotAnObject { context: String => "What was being decoded, for example `item` or `event`." } => "A value that must be a JSON object is something else.",
-        #[error("{context} has no usable `{field}`")] MissingField {
-            context: String => "What was being decoded, for example ``item `error` ``.",
-            field: String => "The field name.",
-        } => "A required field is missing, empty, blank or not a string.",
-        #[error("invalid {context}: {message}")] Invalid {
-            context: String => "What was being decoded, for example ``event `session.status` ``.",
-            message: String => "The decoder's message.",
-        } => "A known shape failed to decode.",
+        #[error("{context} has no usable `{field}`")] MissingField { context: String => "What was being decoded, for example ``item `error` ``.", field: String => "The field name.", } => "A required field is missing, empty, blank or not a string.",
+        #[error("invalid {context}: {message}")] Invalid { context: String => "What was being decoded, for example ``event `session.status` ``.", message: String => "The decoder's message.", } => "A known shape failed to decode.",
     }
 }
 

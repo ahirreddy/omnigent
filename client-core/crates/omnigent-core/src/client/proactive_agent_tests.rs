@@ -1,10 +1,9 @@
 //! Omni Advisor: settings, switches, admin prompt, Run now and summaries.
 
-use serde_json::Value;
-
 use super::super::SessionError;
 use super::super::test_support::{RouteTransport, connected, core_ok, json_str, run};
 use super::{AdvisorRunStarted, AdvisorRuns, AdvisorScope, parse_run_users};
+use serde_json::Value;
 
 #[test]
 fn advisor_settings_prompt_and_runs() {
@@ -47,7 +46,6 @@ fn advisor_settings_prompt_and_runs() {
         Value::Array(core.transport().write_bodies()),
         json_str(want)
     );
-
     let users = parse_run_users(" a@e.com,b@e.com\n a@e.com ,, ");
     assert_eq!(users, ["a@e.com", "b@e.com"]);
     let body = r#"{"started":[{"user_id":"a@e.com","task_id":"t1","run_id":"r1"}],"skipped":[{"user_id":"b@e.com","reason":"turned_off"}],"truncated":false}"#;

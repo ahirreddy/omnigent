@@ -48,28 +48,7 @@ fn paging(events: &[CoreEvent]) -> Vec<(bool, bool)> {
 
 fn project_server() -> Harness {
     let h = Harness::new(UrlPolicy::Development);
-    h.local_server();
-    h.http.route(
-        "/v1/sessions",
-        json(200, &list_json(&[row_json("a", false)], false)),
-    );
-    h.http.route(
-        "/v1/sessions/projects",
-        json(200, r#"[{"id":"p1","name":"Alpha"}]"#),
-    );
-    h.http.route(
-        "/v1/projects/order",
-        json(
-            200,
-            r#"{"sort_mode":"manual","ordered_project_ids":["p1"]}"#,
-        ),
-    );
-    h.http.route_query(
-        "/v1/sessions",
-        "project",
-        "Alpha",
-        json(200, &list_json(&[row_json("f1", false)], false)),
-    );
+    h.route_project_server();
     h
 }
 
@@ -82,7 +61,7 @@ fn list_paging_archived_toggle_and_pins() {
 
     let mut h = Harness::new(UrlPolicy::Development);
     h.local_server();
-    h.http.route("/v1/sessions", json(200, &first));
+    h.http.ok("/v1/sessions", &first);
     h.connect_to(LOCAL_SERVER).unwrap();
     assert_eq!(paging(&h.events.take()), [(true, false)]);
 
@@ -100,7 +79,7 @@ fn list_paging_archived_toggle_and_pins() {
         }
     )));
 
-    h.http.route("/v1/sessions", json(200, &second));
+    h.http.ok("/v1/sessions", &second);
     h.core.load_more_sessions();
     h.pump();
     assert_eq!(
@@ -108,19 +87,16 @@ fn list_paging_archived_toggle_and_pins() {
         (vec![(true, true), (false, false)], rows[1]["id"].as_str())
     );
 
-    h.http.route("/v1/sessions", json(200, &first));
+    h.http.ok("/v1/sessions", &first);
     h.core.set_sidebar_shows_archived(true);
     h.pump();
     assert_eq!(h.last_query("include_archived").as_deref(), Some("true"));
 
     let mut ph = Harness::new(UrlPolicy::Development);
     ph.local_server();
-    ph.http.route(
+    ph.http.ok(
         "/v1/sessions",
-        json(
-            200,
-            &list_json(&[row_json("a", false), row_json("b", true)], true),
-        ),
+        &list_json(&[row_json("a", false), row_json("b", true)], true),
     );
     ph.http.route_query(
         "/v1/sessions",
@@ -165,7 +141,7 @@ fn projects_folders_coalesced_watch_and_sidebar_snapshot() {
             folder_id: "p1".into(),
             is_loaded: true,
             has_more_after: false,
-            is_loading: false
+            is_loading: false,
         }]
     }));
     page.send(()).unwrap();
@@ -225,12 +201,9 @@ fn projects_folders_coalesced_watch_and_sidebar_snapshot() {
     );
 
     let mut snap = project_server();
-    snap.http.route(
+    snap.http.ok(
         "/v1/info",
-        json(
-            200,
-            r#"{"single_user":true,"accounts_enabled":false,"sidebar_snapshot":true}"#,
-        ),
+        r#"{"single_user":true,"accounts_enabled":false,"sidebar_snapshot":true}"#,
     );
     snap.core.set_open_project_folders(vec!["p1".into()]);
     snap.http.route_query(

@@ -4,21 +4,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::client::projects::ProjectSummary;
 use crate::client::sessions::{SessionSummary, SummaryStatus};
-use crate::macros::pub_structs;
+use crate::macros::{pub_enums, pub_structs};
 
-/// Why a session is being marked seen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SeenReason {
-    /// The user opened it: reading it clears an explicit unread.
-    Opened,
-    /// It stays open and focused while it changes, or focus returned to it: an explicit unread stays.
-    Viewing,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum SeenReason => "Why a session is being marked seen." {
+        Opened => "The user opened it: reading it clears an explicit unread.",
+        Viewing => "It stays open and focused while it changes, or focus returned to it: an explicit unread stays.",
+    }
 }
 
 pub_structs! {
-    /// The `PUT /v1/sessions/{id}/read-state` body for one session.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct ReadMark {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ReadMark => "The `PUT /v1/sessions/{id}/read-state` body for one session." {
         pub session_id: String => "The session.",
         pub last_seen: i64 => "The new baseline, Unix seconds.",
         pub unread: bool => "The explicit unread flag to store.",

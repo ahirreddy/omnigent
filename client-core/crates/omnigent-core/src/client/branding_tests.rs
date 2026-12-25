@@ -3,7 +3,6 @@
 use super::super::SessionError as E;
 use super::super::test_support::{Reply, RouteTransport, connected, json_str, run};
 use super::{Branding, MAX_LOGO_BYTES};
-
 const LOGO: &str = "/v1/branding/logo/main";
 
 #[test]

@@ -1,6 +1,5 @@
 import CoreGraphics
 import CoreMedia
-import CoreVideo
 import Foundation
 import OmnigentCoreFFI
 import OmnigentServices
@@ -14,46 +13,55 @@ import VideoToolbox
 #if os(macOS)
   import AppKit
   import OmnigentViewTesting
-#else
-  import UIKit
 #endif
 
-@MainActor
-func wait(_ secs: Int = 2, poll: Duration = .milliseconds(10), _ check: () -> Bool) async throws
-  -> Bool
-{
+func wait(_ secs: Int = 2, step: Int = 10, _ check: () -> Bool) async throws -> Bool {
   let end = ContinuousClock.now + .seconds(secs)
-  while ContinuousClock.now < end {
-    if check() { return true }
-    try await Task.sleep(for: poll)
-  }
+  while ContinuousClock.now < end, !check() { try await Task.sleep(for: .milliseconds(step)) }
   return check()
 }
-
-@MainActor
 func letTasksRun() async { for _ in 0..<40 { await Task.yield() } }
-
+func pnt(_ xVal: CGFloat, _ yVal: CGFloat) -> CGPoint { CGPoint(x: xVal, y: yVal) }
+func dim(_ wid: CGFloat, _ hgt: CGFloat) -> CGSize { CGSize(width: wid, height: hgt) }
+func rng(_ loc: Int, _ len: Int) -> NSRange { NSRange(location: loc, length: len) }
+func vpt(_ wid: UInt32, _ hgt: UInt32, _ dpr: Double = 1) -> RemoteViewport {
+  RemoteViewport(width: wid, height: hgt, dpr: dpr)
+}
+func scrollM(_ off: Double, wid: Double = 400, hgt: Double = 700, cHgt: Double = 5000)
+  -> RemoteScrollMetrics
+{
+  RemoteScrollMetrics(
+    x: 0, y: off, contentWidth: wid, contentHeight: cHgt, viewportWidth: wid, viewportHeight: hgt)
+}
+func thumbJPEG() throws -> Data {
+  let url = try #require(Bundle.module.url(forResource: "thumbnail_320x200", withExtension: "jpg"))
+  return try Data(contentsOf: url)
+}
+func rbStart(
+  _ core: ClientCore, _ sid: String, _ tid: String, _ lst: any RemoteBrowserListener
+) -> RemoteBrowserDriver {
+  let drv = core.remoteBrowserAttach(
+    sessionId: sid, tabId: tid, mode: .control, hostId: nil, listener: lst)
+  drv.start()
+  return drv
+}
 final class MemoryPasteboard: RemotePasteboard {
   var text: String?
   func write(_ text: String) { self.text = text }
   func read() -> String? { text }
 }
-
 enum SharedFixtures {
-  static let directory: URL = {
-    var url = URL(fileURLWithPath: #filePath)
-    for _ in 0..<7 { url.deleteLastPathComponent() }
-    return url.appending(path: "client-core/fixtures/remote_browser")
-  }()
+  static let dir: URL = (0..<7).reduce(URL(filePath: #filePath)) { url, _ in
+    url.deletingLastPathComponent()
+  }.appending(path: "client-core/fixtures/remote_browser")
   static func stream(_ name: String, formatChanged: Bool = false) throws -> FixtureVideoStream {
-    let dir = directory.appending(path: "h264")
+    let base = dir.appending(path: "h264")
     return try FixtureVideoStream(
-      annexB: Data(contentsOf: dir.appending(path: "\(name).annexb")),
-      index: Data(contentsOf: dir.appending(path: "\(name).frames.json")), streamID: 1,
+      annexB: Data(contentsOf: base.appending(path: "\(name).annexb")),
+      index: Data(contentsOf: base.appending(path: "\(name).frames.json")), streamID: 1,
       formatChanged: formatChanged)
   }
 }
-
 nonisolated func makeHardwareDecoder(
   _ format: CMVideoFormatDescription, attributes: CFDictionary? = nil
 ) throws -> VTDecompressionSession {
@@ -66,8 +74,6 @@ nonisolated func makeHardwareDecoder(
   guard err == noErr, let sess else { throw E2EError("no hardware decoder: \(err)") }
   return sess
 }
-
-@MainActor
 func makeTestCore(
   http: any HttpTransport = URLSessionHttpTransport(),
   streams: any EventStreamTransport = URLSessionEventStreamTransport(),
@@ -80,11 +86,45 @@ func makeTestCore(
     scheduler: TaskScheduler(), secureStore: InMemorySecureStore(), entropy: entropy,
     config: HostConfig(urlPolicy: .development, oidcRedirect: oidc, databricks: nil))
 }
-
-@MainActor
+#if os(macOS)
+  enum MacEvents {
+    static func mouse(_ type: NSEvent.EventType, at loc: CGPoint) throws -> NSEvent {
+      try #require(
+        NSEvent.mouseEvent(
+          with: type, location: loc, modifierFlags: [], timestamp: 0, windowNumber: 0,
+          context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+    static func key(
+      _ type: NSEvent.EventType = .keyDown, _ chars: String = "a", code: UInt16 = 0,
+      flags: NSEvent.ModifierFlags = [], rep: Bool = false
+    ) throws -> NSEvent {
+      try #require(
+        NSEvent.keyEvent(
+          with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+          context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: rep,
+          keyCode: code))
+    }
+    static func flags(code: UInt16, flags: CGEventFlags) throws -> NSEvent {
+      let evt = try #require(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
+      (evt.type, evt.flags) = (.flagsChanged, flags)
+      return try #require(NSEvent(cgEvent: evt))
+    }
+    static func scroll(_ deltaY: Int32, _ deltaX: Int32 = 0, at loc: CGPoint) throws -> NSEvent {
+      let evt = try #require(
+        CGEvent(
+          scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: deltaY,
+          wheel2: deltaX, wheel3: 0))
+      evt.location = pnt(loc.x, try #require(NSScreen.screens.first).frame.height - loc.y)
+      return try #require(NSEvent(cgEvent: evt))
+    }
+  }
+#endif
 struct HostedStore {
   let connector = RecordingConnector()
   let store: RemoteBrowserStore
+  var drv: RecordingBrowserDriver { connector.driver }
+  var lst: (any RemoteBrowserListener)? { connector.listener }
+  var driverCalls: [String] { drv.log }
   init(lastURL: String = "", mode: RemoteViewportMode = .keep, tabID: String = "t") {
     #if os(macOS)
       SystemSideEffects.install()
@@ -95,73 +135,66 @@ struct HostedStore {
     store.attach(using: connector, mode: .control, hostID: nil)
     store.viewportMode = mode
   }
-  var driverCalls: [String] { connector.driver.log }
   func finish() {
     store.detach()
     UserDefaults.standard.removeObject(forKey: RemoteViewportModeDefaults.key)
   }
-  static func snapshot(
+  static func snap(
     connection: RemoteBrowserConnection = .attached(mode: .control),
     owner: ControlOwner = .user, holder: ControlHolder? = .this,
-    viewport: RemoteViewport? = RemoteViewport(width: 1000, height: 500, dpr: 1),
-    url: String? = "https://example.com/", edit: Bool = true
+    viewport: RemoteViewport? = vpt(1000, 500), url: String? = "https://example.com/",
+    edit: Bool = true
   ) -> RemoteBrowserSnapshot {
-    var snap = RemoteBrowserSnapshot.initial(url: "", profile: "work")
-    snap.connection = connection
-    snap.nav = url.map {
+    var res = RemoteBrowserSnapshot.initial(url: "", profile: "work")
+    (res.connection, res.viewport, res.capabilities.edit) = (connection, viewport, edit)
+    res.nav = url.map {
       RemoteBrowserNav(
         url: $0, title: "", loading: true, progress: 0.5, canGoBack: false, canGoForward: false,
         faviconUrl: nil)
     }
-    snap.control = holder.map {
+    res.control = holder.map {
       RemoteBrowserControl(owner: owner, holder: $0, userId: nil, handoff: nil)
     }
-    snap.viewport = viewport
-    snap.capabilities.edit = edit
-    return snap
+    return res
   }
   func hostSends(_ snapshot: RemoteBrowserSnapshot) async {
-    connector.listener?.onState(snapshot: snapshot)
+    lst?.onState(snapshot: snapshot)
     await letTasksRun()
   }
 }
-
-@MainActor
-func inControl(
-  _ snapshot: RemoteBrowserSnapshot = HostedStore.snapshot()
-) async -> (HostedStore, RemoteBrowserView) {
+func inControl(_ snapshot: RemoteBrowserSnapshot = HostedStore.snap()) async -> (
+  HostedStore, RemoteBrowserView
+) {
   let hosted = HostedStore()
   let view = RemoteBrowserView(store: hosted.store)
   view.frame = CGRect(x: 0, y: 0, width: 1000, height: 1000)
   await hosted.hostSends(snapshot)
   return (hosted, view)
 }
-
 nonisolated final class RecordingBrowserDriver: RemoteBrowserDriverProtocol {
   private struct State {
     var calls: [String] = []
-    var failure: (any Error & Sendable)?
-    var settings: [RemoteBrowserSettingsUpdate] = []
+    var fail: (any Error & Sendable)?
+    var sets: [RemoteBrowserSettingsUpdate] = []
     var mice: [MouseInput] = []
     var keys: [KeyInput] = []
     var ime: [ImeInput] = []
   }
   private let state = Mutex(State())
   var log: [String] { state.withLock { $0.calls } }
-  var settings: [RemoteBrowserSettingsUpdate] { state.withLock { $0.settings } }
+  var settings: [RemoteBrowserSettingsUpdate] { state.withLock { $0.sets } }
   var mice: [MouseInput] { state.withLock { $0.mice } }
   var keys: [KeyInput] { state.withLock { $0.keys } }
   var ime: [ImeInput] { state.withLock { $0.ime } }
-  func fail(with error: (any Error & Sendable)?) { state.withLock { $0.failure = error } }
+  func fail(with error: (any Error & Sendable)?) { state.withLock { $0.fail = error } }
   private func rec(_ call: String) { state.withLock { $0.calls.append(call) } }
-  private func recThrow(_ call: String, _ edit: (inout State) -> Void = { _ in }) throws {
-    if let err: (any Error & Sendable) = state.withLock({ box in
-      edit(&box)
-      box.calls.append(call)
-      return box.failure
-    }) {
-      throw err
+  private func push(_ call: String, _ edit: (inout State) -> Void = { _ in }) throws {
+    let err: (any Error & Sendable)? = state.withLock {
+      edit(&$0)
+      $0.calls.append(call)
+      return $0.fail
     }
+    if let err { throw err }
   }
   func start() { rec("start") }
   func chromeTab(action: ChromeBrowserAction) { rec("chrome \(action)") }
@@ -174,29 +207,21 @@ nonisolated final class RecordingBrowserDriver: RemoteBrowserDriverProtocol {
   func releaseControl() { rec("release") }
   func replyDialog(id: String, accept: Bool, text: String?) { rec("dialog \(id)") }
   func updateSettings(update: RemoteBrowserSettingsUpdate) {
-    state.withLock {
-      $0.settings.append(update)
-      $0.calls.append("settings")
-    }
+    try? push("settings") { $0.sets.append(update) }
   }
-  func mouse(input: MouseInput) throws { try recThrow("mouse") { $0.mice.append(input) } }
-  func key(input: KeyInput) throws { try recThrow("key") { $0.keys.append(input) } }
-  func ime(input: ImeInput) throws { try recThrow("ime") { $0.ime.append(input) } }
-  func touch(input: TouchInput) throws { try recThrow("touch") }
-  func nav(op operation: NavOp, url: String?) throws {
-    try recThrow("nav \(operation) \(url ?? "")")
-  }
-  func resize(viewport: RemoteViewport) throws { try recThrow("resize") }
-  func setViewport(request: RemoteViewportRequest?) throws { try recThrow("viewport") }
-  func edit(op operation: RemoteEditOp, text: String?) throws {
-    try recThrow("edit \(operation) \(text ?? "")")
-  }
+  func mouse(input: MouseInput) throws { try push("mouse") { $0.mice.append(input) } }
+  func key(input: KeyInput) throws { try push("key") { $0.keys.append(input) } }
+  func ime(input: ImeInput) throws { try push("ime") { $0.ime.append(input) } }
+  func touch(input: TouchInput) throws { try push("touch") }
+  func nav(op kind: NavOp, url: String?) throws { try push("nav \(kind) \(url ?? "")") }
+  func resize(viewport: RemoteViewport) throws { try push("resize") }
+  func setViewport(request: RemoteViewportRequest?) throws { try push("viewport") }
+  func edit(op kind: RemoteEditOp, text: String?) throws { try push("edit \(kind) \(text ?? "")") }
 }
-
 nonisolated final class RecordingConnector: RemoteBrowserConnecting {
   private struct State {
     var listeners: [any RemoteBrowserListener] = []
-    var failure: (any Error & Sendable)?
+    var fail: (any Error & Sendable)?
     var closed: [String] = []
   }
   let driver = RecordingBrowserDriver()
@@ -204,8 +229,8 @@ nonisolated final class RecordingConnector: RemoteBrowserConnecting {
   private let state = Mutex(State())
   var listener: (any RemoteBrowserListener)? { state.withLock { $0.listeners.last } }
   var closedTabs: [String] { state.withLock { $0.closed } }
-  func fail(with error: (any Error & Sendable)?) { state.withLock { $0.failure = error } }
-  private func check() throws { if let err = state.withLock({ $0.failure }) { throw err } }
+  func fail(with error: (any Error & Sendable)?) { state.withLock { $0.fail = error } }
+  private func check() throws { if let err = state.withLock({ $0.fail }) { throw err } }
   func profiles(sessionID: String) throws -> [RemoteBrowserProfile] {
     try check()
     return [RemoteBrowserProfile(name: "work", running: true)]
@@ -228,35 +253,29 @@ nonisolated final class RecordingConnector: RemoteBrowserConnecting {
     return driver
   }
 }
-
 nonisolated final class RecordingBrowserListener: RemoteBrowserListener {
-  private struct State {
-    var states: [RemoteBrowserSnapshot] = []
-    var keyframes: [UInt32] = []
-    var notices: [RemoteBrowserNotice] = []
-  }
-  private let state = Mutex(State())
-  var keyframeStreams: [UInt32] { state.withLock { $0.keyframes } }
-  var lastState: RemoteBrowserSnapshot? { state.withLock { $0.states.last } }
-  var noticeMessages: [String] { state.withLock { $0.notices.map(\.message) } }
+  private let state = Mutex<([RemoteBrowserSnapshot], [UInt32], [RemoteBrowserNotice])>(
+    ([], [], []))
+  var keyframeStreams: [UInt32] { state.withLock { $0.1 } }
+  var lastState: RemoteBrowserSnapshot? { state.withLock { $0.0.last } }
+  var noticeMessages: [String] { state.withLock { $0.2.map(\.message) } }
   func retryDelay(after failures: UInt32) -> UInt64? {
-    state.withLock {
-      $0.states.reversed().compactMap {
+    state.withLock { box in
+      box.0.reversed().compactMap {
         if case .reconnecting(_, failures, let delay) = $0.connection { delay } else { nil }
       }.first
     }
   }
-  func onState(snapshot: RemoteBrowserSnapshot) { state.withLock { $0.states.append(snapshot) } }
+  func onState(snapshot: RemoteBrowserSnapshot) { state.withLock { $0.0.append(snapshot) } }
   func onVideo(frame: VideoFrame) {
-    if frame.keyframe { state.withLock { $0.keyframes.append(frame.streamId) } }
+    if frame.keyframe { state.withLock { $0.1.append(frame.streamId) } }
   }
   func onStill(still: StillImage) {}
   func onChromeFrame(frame: ChromeBrowserFrame) {}
   func onClosed(reason: RemoteTabClosedReason?) {}
-  func onNotice(notice: RemoteBrowserNotice) { state.withLock { $0.notices.append(notice) } }
+  func onNotice(notice: RemoteBrowserNotice) { state.withLock { $0.2.append(notice) } }
   func onClipboard(op operation: RemoteEditOp, text: String) {}
 }
-
 nonisolated struct E2EError: Error, CustomStringConvertible {
   let description: String
   init(_ description: String) { self.description = description }

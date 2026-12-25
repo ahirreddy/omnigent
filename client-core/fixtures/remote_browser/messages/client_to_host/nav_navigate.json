@@ -1,5 +1,1 @@
-{
-  "type": "nav",
-  "op": "navigate",
-  "url": "https://example.com/"
-}
+{"type":"nav","op":"navigate","url":"https://example.com/"}

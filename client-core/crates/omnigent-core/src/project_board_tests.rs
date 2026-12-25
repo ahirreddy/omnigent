@@ -1,11 +1,9 @@
 //! Ported from the web's `projectHome/projectKanban.test.ts` and `leadingSentences` tests.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use super::*;
 use crate::client::sessions::SummaryStatus;
 use crate::session_families::SessionFamily;
-
+use std::collections::{BTreeMap, BTreeSet};
 fn row(id: &str, created_at: i64) -> SessionSummary {
     SessionSummary {
         created_at,

@@ -8,19 +8,14 @@ use super::session::SessionConfiguration;
 use crate::macros::{pub_enums, pub_structs};
 
 pub_enums! {
-    /// How much a mode lets the agent do without asking, lowest first.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum ApprovalRisk {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ApprovalRisk => "How much a mode lets the agent do without asking, lowest first." {
         ReadOnly => "Reads and plans only.",
         Ask => "Asks before edits and commands.",
         AutoEdit => "Applies edits without asking.",
         AutoApprove => "Runs what it judges safe without asking.",
         FullAccess => "Runs everything without asking.",
     }
-    /// The `PATCH /v1/sessions/{id}` field that switches the mode.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub enum ApprovalModeField {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum ApprovalModeField => "The `PATCH /v1/sessions/{id}` field that switches the mode." {
         PermissionMode => "`permission_mode` (Claude Code, Devin).",
         ApprovalMode => "`approval_mode` (Codex).",
     }
@@ -38,10 +33,7 @@ impl ApprovalModeField {
 }
 
 pub_structs! {
-    /// One mode.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct ApprovalModeOption {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ApprovalModeOption => "One mode." {
         pub value: String => "The wire value.",
         pub title: String => "The clear name, for example `Ask first`.",
         pub harness_title: String => "The harness's own name, for example `Manual`.",
@@ -49,9 +41,7 @@ pub_structs! {
         pub risk: ApprovalRisk => "How much it allows.",
         pub switchable: bool => "A running session can be switched into it.",
     }
-    /// A session's approval modes and the current one.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct ApprovalModeMenu {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct ApprovalModeMenu => "A session's approval modes and the current one." {
         pub harness: String => "The harness display label, for example `Codex`.",
         pub field: ApprovalModeField => "The field that switches it.",
         pub options: Vec<ApprovalModeOption> => "The switchable modes in the harness's order, then the current mode when it is not switchable.",

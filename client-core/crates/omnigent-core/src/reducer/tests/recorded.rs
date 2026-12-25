@@ -1,13 +1,10 @@
 //! `insta` snapshots and mid-turn reconciliation regressions on recorded server fixtures.
 
-use omnigent_protocol::{ConversationItem, FromWire, SessionSnapshot};
-
 use super::{Harness, decode_items, fixture, render, sse_data};
 use crate::reconcile::{ConversationSync, header_from_snapshot, history_rows, history_snapshot};
 use crate::reducer::{ActivityKind, ChangeSet, Row, RowRole, TurnStatus};
-
+use omnigent_protocol::{ConversationItem, FromWire, SessionSnapshot};
 const SESSION: &str = "facbcc05b00f4321b98b1929d217abc5";
-
 fn recorded_snapshot() -> SessionSnapshot {
     let env = fixture("items/recorded-session-snapshot-after-turn.json");
     SessionSnapshot::from_value(env["response"].clone()).expect("snapshot decodes")

@@ -1,8 +1,1 @@
-{
-  "type": "key",
-  "kind": "rawkeydown",
-  "code": "KeyA",
-  "key": "a",
-  "modifiers": 0,
-  "repeat": false
-}
+{"type":"key","kind":"rawkeydown","code":"KeyA","key":"a","modifiers":0,"repeat":false}

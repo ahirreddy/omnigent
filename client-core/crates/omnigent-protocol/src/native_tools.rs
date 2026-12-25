@@ -139,9 +139,8 @@ impl Serialize for NativeToolItem {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn identity_unknown_summary_and_generated_image() {

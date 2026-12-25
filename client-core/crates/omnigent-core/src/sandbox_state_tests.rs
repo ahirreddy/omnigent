@@ -1,10 +1,8 @@
 //! Tests of `crate::sandbox_state`: launch phases, liveness transitions, and operation rules.
 
+use super::*;
 use omnigent_protocol::sessions::{SandboxStage, SandboxStatus};
 use serde_json::json;
-
-use super::*;
-
 fn launch(stage: &str) -> SandboxLaunch {
     let st = SandboxStatus {
         stage: SandboxStage::parse(stage),

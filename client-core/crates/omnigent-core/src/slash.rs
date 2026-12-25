@@ -8,18 +8,12 @@ use crate::config::session::{SessionConfiguration, canonical_harness};
 use crate::macros::{pub_enums, pub_structs};
 
 pub_structs! {
-    /// A skill discovered on the session's host (`GET /v1/skills`).
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct Skill {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct Skill => "A skill discovered on the session's host (`GET /v1/skills`)." {
         pub name: String => "The invocation name, for example `triage-issues`.",
         pub description: String => "One line from the skill's frontmatter.",
         pub display_name: Option<String> => "A human-facing label, when the skill has one.",
     }
-    /// A session's skills, and the sources the host could not read.
-    #[derive(Debug, Clone, PartialEq, Eq, Default)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct SkillCatalog {
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SkillCatalog => "A session's skills, and the sources the host could not read." {
         pub skills: Vec<Skill> => "User-invocable skills.",
         pub warnings: Vec<String> => "Non-empty means `skills` is incomplete.",
     }
@@ -56,11 +50,7 @@ impl SkillCatalog {
 }
 
 pub_structs! {
-    /// What the server offers beyond the session's configuration.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    #[allow(clippy::struct_excessive_bools, reason = "independent server capability flags, mirrored one to one from /v1/info")]
-    pub struct SlashOptions {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[allow(clippy::struct_excessive_bools, reason = "independent server capability flags, mirrored one to one from /v1/info")] pub struct SlashOptions => "What the server offers beyond the session's configuration." {
         pub server_clears: bool => "The server takes the `clear` control (`/v1/info.session_event_types` lists `clear`).",
         #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub smart_routing: bool => "`smart_routing_enabled`: sessions may turn Smart Routing (cost routing) on.",
         #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub routes_native_panes: bool => "A router can answer for a native Claude Code or Codex pane (`smart_routing_sources` reports the external or the built-in router; older servers imply both).",
@@ -129,10 +119,7 @@ pub fn offers_smart_routing(configuration: &SessionConfiguration, options: &Slas
 }
 
 pub_structs! {
-    /// One entry of the `/` menu.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct SlashCommand {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SlashCommand => "One entry of the `/` menu." {
         pub name: String => "The name without its prefix.",
         pub prefix: String => "The prefix typed before it: `/`, or `$` for Codex skills.",
         pub description: String => "One line.",
@@ -141,15 +128,9 @@ pub_structs! {
 }
 
 pub_enums! {
-    /// What sending a command does.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum SlashAction {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SlashAction => "What sending a command does." {
         SendText => "Send the text as an ordinary message: the native harness runs it.",
-        RunSkill {
-            name: String => "The skill name.",
-            arguments: String => "Everything after the name.",
-        } => "Run a skill through the server (`slash_command` event).",
+        RunSkill { name: String => "The skill name.", arguments: String => "Everything after the name.", } => "Run a skill through the server (`slash_command` event).",
         Compact => "Compact the context with the harness's compact control (`compact` event).",
         SetModel { model: Option<String> => "The model." } => "Change the model; `None` resets to the default.",
         SetEffort { effort: Option<String> => "The effort." } => "Change the reasoning effort; `None` resets to the model default.",
@@ -436,9 +417,7 @@ fn effort_action(arguments: &str, configuration: &SessionConfiguration) -> Slash
 }
 
 pub_structs! {
-    /// How full the context window is, as `/context` shows it.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-    pub struct ContextUsage {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] pub struct ContextUsage => "How full the context window is, as `/context` shows it." {
         pub tokens_used: Option<u64> => "Tokens in context, once a turn reported them.",
         pub context_window: Option<u64> => "The model's context window, when known.",
         pub items: u64 => "Transcript items in the conversation.",

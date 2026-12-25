@@ -15,8 +15,7 @@ nonisolated struct SegmentEntry: Hashable, Sendable, Identifiable {
   }
 }
 
-@MainActor
-final class TranscriptLayoutMemo {
+@MainActor final class TranscriptLayoutMemo {
   private struct Inputs: Equatable {
     var revision: UInt64
     var sessionID: String
@@ -28,20 +27,19 @@ final class TranscriptLayoutMemo {
     var viewerName: String?
     var pullRequests: ChatPullRequestReferences
     init(_ state: ConversationViewState) {
-      revision = state.revision
-      sessionID = state.header.id
-      rows = state.rows
-      isRunning = state.header.status == .running
-      timestamps = state.timestamps
-      turnDurations = state.turnDurations
-      isShared = state.isShared
-      viewerName = state.viewerName
-      pullRequests = state.chatPullRequestReferences
+      (revision, sessionID, rows, isRunning) = (
+        state.revision, state.header.id, state.rows, state.header.status == .running
+      )
+      (timestamps, turnDurations, isShared, viewerName, pullRequests) = (
+        state.timestamps, state.turnDurations, state.isShared, state.viewerName,
+        state.chatPullRequestReferences
+      )
     }
   }
 
   struct DecorationInputs: Equatable {
     var lastAnswerID: String?
+    var activePromptID: String?
     var timestamps: [String: Date]
     var turnDurations: [String: TimeInterval]
     var isShared: Bool
@@ -116,8 +114,7 @@ final class TranscriptLayoutMemo {
     CLILayout.blocks(
       entries.map(\.segment), durations: state.turnDurations, timestamps: state.timestamps,
       isRunning: state.header.status == .running, closesLastTurn: closesLastTurn, now: now
-    )
-    .map { block in
+    ).map { block in
       CLIBlockEntry(
         block: block,
         decorations: Self.cliDecorations(for: block, state: state, lastAnswerID: lastAnswerID))
@@ -138,12 +135,19 @@ final class TranscriptLayoutMemo {
     let reusedPrefix = layOut(state, isRunning: current.isRunning)
     updateTurns(reusedPrefix: reusedPrefix)
   }
+  private static func activePromptID(in rows: [Row], isRunning: Bool) -> String? {
+    guard isRunning else { return nil }
+    return rows.last {
+      $0.role == .user && !$0.isActivityOnly && !$0.isEphemeral && $0.startupDelivery == nil
+        && $0.awaitingAgentSince == nil
+    }?.id
+  }
   private func layOut(_ state: ConversationViewState, isRunning: Bool) -> Bool {
     let decorations = DecorationInputs(
       lastAnswerID: isRunning ? nil : TranscriptView.lastAnswerID(state.rows),
-      timestamps: state.timestamps, turnDurations: state.turnDurations,
-      isShared: state.isShared, viewerName: state.viewerName,
-      pullRequests: state.chatPullRequestReferences)
+      activePromptID: Self.activePromptID(in: state.rows, isRunning: isRunning),
+      timestamps: state.timestamps, turnDurations: state.turnDurations, isShared: state.isShared,
+      viewerName: state.viewerName, pullRequests: state.chatPullRequestReferences)
     guard let split = state.rows.lastIndex(where: { $0.role == .user && !$0.isActivityOnly }),
       split > 0
     else {
@@ -219,7 +223,8 @@ final class TranscriptLayoutMemo {
       var duration: TimeInterval?
       if case .worked(let id, _, _, _) = segment { duration = workDurations[id] }
       var decorations = Self.decorations(
-        for: segment.items, state: state, lastAnswerID: inputs.lastAnswerID)
+        for: segment.items, state: state, lastAnswerID: inputs.lastAnswerID,
+        activePromptID: inputs.activePromptID)
       if case .item(.message(let row)) = segment, row.role == .assistant, !row.isStreaming,
         let responseID = row.responseId, turnAnswers[responseID] == row.id
       {
@@ -240,18 +245,32 @@ final class TranscriptLayoutMemo {
     return result
   }
   private static func decorations(
-    for items: [TranscriptItem], state: ConversationViewState, lastAnswerID: String?
+    for items: [TranscriptItem], state: ConversationViewState, lastAnswerID: String?,
+    activePromptID: String? = nil
   ) -> [String: MessageDecoration] {
     var result: [String: MessageDecoration] = [:]
     for item in items {
       guard case .message(let row) = item else { continue }
+      let promptState: PromptRunState? =
+        if row.role != .user {
+          nil
+        } else if row.id == activePromptID {
+          .running
+        } else if row.isQueuedPending {
+          .queued
+        } else if row.awaitingAgentSince != nil || (row.isEphemeral && row.startupDelivery == nil) {
+          .submitted
+        } else {
+          nil
+        }
       result[row.id] = MessageDecoration(
         timestamp: state.timestamps[row.id] ?? row.createdAt, showsActions: row.id == lastAnswerID,
         showsAvatar: isOtherAuthor(row, state: state),
         linkedText: row.role == .assistant
           ? state.chatPullRequestReferences.resolve(row.text) : nil,
         promptReferences: row.role == .user && row.text.contains("#")
-          ? state.chatPullRequestReferences : nil)
+          ? state.chatPullRequestReferences : nil,
+        promptState: promptState)
     }
     return result
   }
@@ -259,7 +278,9 @@ final class TranscriptLayoutMemo {
     for block: CLIBlock, state: ConversationViewState, lastAnswerID: String?
   ) -> [String: MessageDecoration] {
     guard case .segment(let segment) = block else { return [:] }
-    return decorations(for: segment.items, state: state, lastAnswerID: lastAnswerID)
+    let activeID = activePromptID(in: state.rows, isRunning: state.header.status == .running)
+    return decorations(
+      for: segment.items, state: state, lastAnswerID: lastAnswerID, activePromptID: activeID)
   }
   private static func isOtherAuthor(_ row: Row, state: ConversationViewState) -> Bool {
     state.isShared && row.role == .user && row.author != nil && row.author != state.viewerName
@@ -270,59 +291,62 @@ extension ConversationActions: FocusedActions {
   /// Which actions exist; rows show or hide controls by it.
   public var menuSignature: [Bool] {
     [
-      loadOlder != nil, openSession != nil, openAttachment != nil, openURL != nil,
-      respond != nil, validateForm != nil, dismissError != nil, retry != nil, forkFrom != nil,
-      messageURL != nil, resume != nil, share != nil, openSideChat != nil, openChild != nil,
-      retryFailedTurn != nil, replyWithSelection != nil, askInSideChat != nil,
-      forkUnavailableReason != nil, forkToRecover != nil, openSignIn != nil,
-      sessionTitle != nil, editSentMessage != nil, typeIntoComposer != nil,
-      pendingSubmission != nil,
+      loadOlder != nil, openSession != nil, openAttachment != nil, openURL != nil, respond != nil,
+      validateForm != nil, dismissError != nil, retry != nil, forkFrom != nil, messageURL != nil,
+      resume != nil, share != nil, openSideChat != nil, openChild != nil, retryFailedTurn != nil,
+      replyWithSelection != nil, askInSideChat != nil, forkUnavailableReason != nil,
+      forkToRecover != nil, openSignIn != nil, sessionTitle != nil, editSentMessage != nil,
+      typeIntoComposer != nil, pendingSubmission != nil,
     ]
   }
 
   /// Forwards the available actions to the most recent conversation controls.
   public func forwarding(to latest: @escaping @MainActor () -> Self?) -> Self {
+    func forward1<Input>(_ path: KeyPath<Self, (@MainActor (Input) -> Void)?>) -> (
+      @MainActor (Input) -> Void
+    )? {
+      guard self[keyPath: path] != nil else { return nil }
+      return { latest()?[keyPath: path]?($0) }
+    }
+    func forward1R<Input, Output>(_ path: KeyPath<Self, (@MainActor (Input) -> Output?)?>) -> (
+      @MainActor (Input) -> Output?
+    )? {
+      guard self[keyPath: path] != nil else { return nil }
+      return { latest()?[keyPath: path]?($0) }
+    }
+    func forward2<First, Second>(_ path: KeyPath<Self, (@MainActor (First, Second) -> Void)?>) -> (
+      @MainActor (First, Second) -> Void
+    )? {
+      guard self[keyPath: path] != nil else { return nil }
+      return { latest()?[keyPath: path]?($0, $1) }
+    }
     var copy = Self(
       loadOlder: Self.forward(loadOlder, \.loadOlder, to: latest),
       dismissError: Self.forward(dismissError, \.dismissError, to: latest),
       retry: Self.forward(retry, \.retry, to: latest),
       resume: Self.forward(resume, \.resume, to: latest),
       share: Self.forward(share, \.share, to: latest))
-    if openSession != nil { copy.openSession = { latest()?.openSession?($0) } }
-    if openAttachment != nil { copy.openAttachment = { latest()?.openAttachment?($0) } }
-    if openURL != nil { copy.openURL = { latest()?.openURL?($0) } }
-    if respond != nil { copy.respond = { latest()?.respond?($0, $1) } }
+    copy.openSession = forward1(\.openSession)
+    copy.openAttachment = forward1(\.openAttachment)
+    copy.openURL = forward1(\.openURL)
+    copy.respond = forward2(\.respond)
     if validateForm != nil { copy.validateForm = { latest()?.validateForm?($0, $1) } }
-    if forkFrom != nil { copy.forkFrom = { latest()?.forkFrom?($0) } }
+    copy.forkFrom = forward1(\.forkFrom)
     copy.forkUnavailableReason = forkUnavailableReason
-    if messageURL != nil { copy.messageURL = { latest()?.messageURL?($0) } }
-    if openSideChat != nil { copy.openSideChat = { latest()?.openSideChat?($0) } }
-    if openChild != nil { copy.openChild = { latest()?.openChild?($0) } }
-    if retryFailedTurn != nil { copy.retryFailedTurn = { latest()?.retryFailedTurn?($0) } }
-    forwardPrompts(into: &copy, to: latest)
-    forwardRecovery(into: &copy, to: latest)
-    return copy
-  }
-  private func forwardRecovery(
-    into copy: inout Self, to latest: @escaping @MainActor () -> Self?
-  ) {
-    if forkToRecover != nil { copy.forkToRecover = { latest()?.forkToRecover?($0) } }
-    if openSignIn != nil {
-      copy.openSignIn = { await latest()?.openSignIn?() ?? .notPending }
-    }
-    if sessionTitle != nil { copy.sessionTitle = { latest()?.sessionTitle?($0) } }
-  }
-  private func forwardPrompts(into copy: inout Self, to latest: @escaping @MainActor () -> Self?) {
-    if replyWithSelection != nil {
-      copy.replyWithSelection = { latest()?.replyWithSelection?($0) }
-    }
-    if askInSideChat != nil { copy.askInSideChat = { latest()?.askInSideChat?($0) } }
-    if editSentMessage != nil { copy.editSentMessage = { latest()?.editSentMessage?($0) } }
-    if typeIntoComposer != nil { copy.typeIntoComposer = { latest()?.typeIntoComposer?($0) } }
-    if pendingSubmission != nil {
-      copy.pendingSubmission = { latest()?.pendingSubmission?($0) }
-    }
+    copy.messageURL = forward1R(\.messageURL)
+    copy.openSideChat = forward1(\.openSideChat)
+    copy.openChild = forward1(\.openChild)
+    copy.retryFailedTurn = forward1(\.retryFailedTurn)
+    copy.replyWithSelection = forward1(\.replyWithSelection)
+    copy.askInSideChat = forward1(\.askInSideChat)
+    copy.editSentMessage = forward1(\.editSentMessage)
+    copy.typeIntoComposer = forward1(\.typeIntoComposer)
+    copy.pendingSubmission = forward1R(\.pendingSubmission)
+    copy.forkToRecover = forward1(\.forkToRecover)
+    if openSignIn != nil { copy.openSignIn = { await latest()?.openSignIn?() ?? .notPending } }
+    copy.sessionTitle = forward1R(\.sessionTitle)
     copy.viewerID = viewerID
+    return copy
   }
 }
 
@@ -410,12 +434,12 @@ extension TranscriptLayoutMemo {
       retainedCalls.isDisjoint(with: earlierCalls)
     else { return false }
     let segments = toolRuns.segments(
-      for: Array(earlier), timestamps: state.timestamps,
-      isRunning: state.header.status == .running, closesLastTurn: true)
+      for: Array(earlier), timestamps: state.timestamps, isRunning: state.header.status == .running,
+      closesLastTurn: true)
     let leading = Self.entries(segments, state, decorations)
     var extended = Prefix(
-      rows: state.rows[..<split], decorations: decorations,
-      responseIDs: responses, callIDs: retainedCalls.union(earlierCalls),
+      rows: state.rows[..<split], decorations: decorations, responseIDs: responses,
+      callIDs: retainedCalls.union(earlierCalls),
       entries: leading + previous.entries[firstEntry...],
       turns: Self.turns(leading[...]) + previous.turns)
     if let known = previous.tableHistory {
@@ -464,9 +488,7 @@ extension TranscriptLayoutMemo {
   }
 }
 
-@MainActor
-@Observable
-final class TranscriptRowsPacer {
+@MainActor @Observable final class TranscriptRowsPacer {
   typealias Rows = (rows: [Row], revision: UInt64)
   static let defaultInterval: Duration = .milliseconds(50)
   private(set) var published = 0
@@ -520,16 +542,10 @@ final class TranscriptRowsPacer {
   }
   private func resetRows() {
     pending?.cancel()
-    pending = nil
     observation &+= 1
-    reader = nil
-    lastPublished = nil
-    latest = ([], 0)
-    warmup = MarkdownWarmup()
-    hasPrepared = false
+    (pending, reader, lastPublished, latest) = (nil, nil, nil, ([], 0))
+    (warmup, hasPrepared, isHeld, isStale) = (MarkdownWarmup(), false, false, false)
     if isPreparing { isPreparing = false }
-    isHeld = false
-    isStale = false
   }
   func setShown(_ isShown: Bool) {
     self.isShown = isShown
@@ -592,9 +608,7 @@ final class TranscriptRowsPacer {
     pending?.cancel()
     pending = Task { [weak self] in
       if delay > .zero {
-        do {
-          try await Task.sleep(for: Theme.Timing.pause(delay))
-        } catch { return }
+        do { try await Task.sleep(for: Theme.Timing.pause(delay)) } catch { return }
       }
       if !Task.isCancelled { self?.publish() }
     }
@@ -641,14 +655,12 @@ final class TranscriptRowsPacer {
   }
 }
 
-@MainActor
-protocol TranscriptRowsSubscriber: AnyObject {
+@MainActor protocol TranscriptRowsSubscriber: AnyObject {
   func flushPendingRows()
   func rowsDidChange()
 }
 
-@MainActor
-private final class ResumeOnce {
+@MainActor private final class ResumeOnce {
   private var continuation: CheckedContinuation<Void, Never>?
   init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
   func resume() {
@@ -657,12 +669,8 @@ private final class ResumeOnce {
   }
 }
 
-@MainActor
-@Observable
-final class TranscriptDisclosures {
-  @MainActor
-  @Observable
-  final class Choice {
+@MainActor @Observable final class TranscriptDisclosures {
+  @MainActor @Observable final class Choice {
     // swiftlint:disable:next discouraged_optional_boolean
     var isExpanded: Bool?
   }
@@ -698,20 +706,16 @@ final class TranscriptDisclosures {
     case (false, nil): return nil
     }
   }
-  func reset() {
-    choices = [:]
-    reasoning = [:]
-  }
+  func reset() { (choices, reasoning) = ([:], [:]) }
 }
 
 extension NativeViewContext {
+  private enum TranscriptDisclosuresOption: NativeContextKey {
+    static let defaultValue: TranscriptDisclosures? = nil
+  }
   var transcriptDisclosures: TranscriptDisclosures? {
     get { self[TranscriptDisclosuresOption.self] }
     set { self[TranscriptDisclosuresOption.self] = newValue }
-  }
-
-  private enum TranscriptDisclosuresOption: NativeContextKey {
-    static let defaultValue: TranscriptDisclosures? = nil
   }
 }
 

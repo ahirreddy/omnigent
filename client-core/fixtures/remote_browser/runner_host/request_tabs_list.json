@@ -1,8 +1,1 @@
-{
-  "type": "request",
-  "id": "r2",
-  "op": "tabs.list",
-  "args": {
-    "session_id": "conv_a"
-  }
-}
+{"type":"request","id":"r2","op":"tabs.list","args":{"session_id":"conv_a"}}

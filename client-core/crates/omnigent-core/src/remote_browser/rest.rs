@@ -18,9 +18,7 @@ pub const DEFAULT_PROFILE: &str = "default";
 pub const MAX_PROFILE_LEN: usize = 32;
 
 pub_enums! {
-    /// Why a remote browser REST call failed.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum RemoteBrowserError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum RemoteBrowserError => "Why a remote browser REST call failed." {
         #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String => "The rejected value." } => "A session or tab id that cannot be a path segment. Nothing was sent.",
         #[error("invalid browser profile name {name:?}")] InvalidProfile { name: String => "The rejected name." } => "A profile name outside `[a-z0-9][a-z0-9_-]{0,31}`. Nothing was sent.",
         #[error("invalid URL {url:?}: use http, https or about:")] InvalidUrl { url: String => "The rejected URL." } => "A URL that is not http(s) or `about:`. Nothing was sent.",
@@ -30,19 +28,10 @@ pub_enums! {
         #[error("not allowed: {reason}")] Forbidden { reason: String => "The server's explanation." } => "HTTP 403: the caller lacks read (list) or edit (create, delete) access.",
         #[error("not found: {reason}")] NotFound { reason: String => "The server's explanation." } => "HTTP 404: the session does not exist (or its runner is not yet bound).",
         #[error("the remote browser is unavailable: {reason}")] BrowserUnavailable { reason: String => "The server's explanation." } => "HTTP 503 with `browser_unavailable`: the machine has no browser host, or it cannot start.",
-        #[error("the session's runner is unavailable (HTTP {status}): {reason}")] RunnerUnavailable {
-            status: u16 => "The status.",
-            reason: String => "The server's explanation.",
-        } => "HTTP 409, 502 or 503: the session's runner is not reachable right now.",
-        #[error("{message}")] Rejected {
-            status: u16 => "The status.",
-            message: String => "The server's explanation.",
-        } => "Another 4xx, for example 400 for a profile or URL the server refuses.",
+        #[error("the session's runner is unavailable (HTTP {status}): {reason}")] RunnerUnavailable { status: u16 => "The status.", reason: String => "The server's explanation.", } => "HTTP 409, 502 or 503: the session's runner is not reachable right now.",
+        #[error("{message}")] Rejected { status: u16 => "The status.", message: String => "The server's explanation.", } => "Another 4xx, for example 400 for a profile or URL the server refuses.",
         #[error("the server redirected the browser request (HTTP {status})")] Redirected { status: u16 => "The status." } => "A 3xx. Redirects are never followed.",
-        #[error("browser request failed with HTTP {status}: {reason}")] HttpStatus {
-            status: u16 => "The status.",
-            reason: String => "The server's explanation.",
-        } => "Another 5xx, or an unexpected 2xx.",
+        #[error("browser request failed with HTTP {status}: {reason}")] HttpStatus { status: u16 => "The status.", reason: String => "The server's explanation.", } => "Another 5xx, or an unexpected 2xx.",
         #[error("could not reach the server: {0}")] Transport(TransportError) => "No response.",
         #[error("browser response is malformed: {detail}")] MalformedResponse { detail: String => "What was wrong." } => "A success body that is not the documented shape.",
     }
@@ -57,11 +46,7 @@ impl RemoteBrowserError {
 }
 
 pub_structs! {
-    /// One remote browser tab, from the resource list.
-    #[allow(clippy::struct_excessive_bools, reason = "independent facts of the wire resource, mirrored one to one as an FFI record")]
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserTab"))]
-    pub struct BrowserTab {
+    #[allow(clippy::struct_excessive_bools, reason = "independent facts of the wire resource, mirrored one to one as an FFI record")] #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserTab"))] pub struct BrowserTab => "One remote browser tab, from the resource list." {
         pub id: String => "Tab id.",
         pub session_id: Option<String> => "Owning session, when the payload names one.",
         pub name: String => "Display name (usually the title).",
@@ -76,29 +61,22 @@ pub_structs! {
         pub can_go_forward: bool => "History forward possible.",
         pub thumbnail_url: Option<String> => "A thumbnail to show before attaching.",
     }
-    /// One browser profile on the session's machine.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserProfile"))]
-    pub struct BrowserProfile {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserProfile"))] pub struct BrowserProfile => "One browser profile on the session's machine." {
         pub name: String => "Name.",
         pub running: Option<bool> => "Whether its host runs; `None` when unknown.",
     }
-    /// A page of the tab list.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct BrowserPage {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct BrowserPage => "A page of the tab list." {
         pub tabs: Vec<BrowserTab> => "The tabs.",
         pub has_more: bool => "More pages follow.",
         pub last_id: Option<String> => "The cursor for the next page.",
     }
 }
 
-/// What a delete achieved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeleteOutcome {
-    /// The tab was closed.
-    Deleted,
-    /// It was already gone (404).
-    AlreadyGone,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum DeleteOutcome => "What a delete achieved." {
+        Deleted => "The tab was closed.",
+        AlreadyGone => "It was already gone (404).",
+    }
 }
 
 /// Whether `name` is a valid profile name.
@@ -119,13 +97,11 @@ fn is_browsable_url(url: &str) -> bool {
         && Url::parse(url).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https" | "about"))
 }
 
-/// The server and session browser requests go to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BrowserEndpoint {
-    /// Server base URL including any mount path, `http` or `https`.
-    pub server_url: Url,
-    /// The session.
-    pub session_id: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct BrowserEndpoint => "The server and session browser requests go to." {
+        pub server_url: Url => "Server base URL including any mount path, `http` or `https`.",
+        pub session_id: String => "The session.",
+    }
 }
 
 fn identifier(value: &str) -> Result<(), RemoteBrowserError> {
@@ -540,11 +516,9 @@ pub fn profiles_response(
 mod tests {
     use super::*;
     use crate::remote_browser::test_support::fixture_json;
-
     fn ep() -> BrowserEndpoint {
         BrowserEndpoint::new(Url::parse("https://example.com/omni").unwrap(), "conv_a").unwrap()
     }
-
     #[allow(clippy::unnecessary_wraps, reason = "mirrors transport result")]
     fn reply(status: u16, body: &str) -> Result<HttpResponse, TransportError> {
         Ok(HttpResponse {
@@ -553,7 +527,6 @@ mod tests {
             body: body.as_bytes().to_vec(),
         })
     }
-
     fn rec(name: &str) -> (Value, Result<HttpResponse, TransportError>) {
         let fix = fixture_json(&format!("rest/{name}.json"));
         let st = u16::try_from(fix["status"].as_u64().unwrap()).unwrap();
@@ -589,7 +562,6 @@ mod tests {
             Err(E::InvalidUrl { .. })
         ));
         assert!(ep.list_request(0, None).is_err() && ep.delete_request("../x").is_err());
-
         let page = list_response(rec("list").1).unwrap();
         assert_eq!(
             (
@@ -619,7 +591,6 @@ mod tests {
             profiles_response(reply(404, "")).unwrap()[0].name,
             "default"
         );
-
         let list = |s: u16, b: &str| list_response(reply(s, b)).unwrap_err();
         assert!(list(401, "").requires_sign_in());
         assert!(matches!(list(503, "{}"), E::RunnerUnavailable { .. }));

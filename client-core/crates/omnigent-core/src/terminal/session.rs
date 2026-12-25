@@ -40,9 +40,7 @@ pub fn attach_options(permission_level: Option<i64>, host_id: Option<&str>) -> A
 }
 
 pub_enums! {
-    /// What the session's Terminal view can show.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum HarnessTerminal {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum HarnessTerminal => "What the session's Terminal view can show." {
         NotTerminalFirst => "Not a terminal-first session: there is no Terminal view.",
         StartingUp => "Terminal-first, and the runner is creating the pane.",
         Unavailable => "Terminal-first, and the pane is not there (the runner is stopped or the pane exited).",
@@ -81,14 +79,12 @@ impl TerminalInventory {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn harness_terminal_discovery_and_typing_permissions() {
         use HarnessTerminal as H;
-
         let labels = |v: Option<&str>| {
             v.map(|s| BTreeMap::from([(TERMINAL_UI_LABEL.to_owned(), s.to_owned())]))
                 .unwrap_or_default()
@@ -109,7 +105,6 @@ mod tests {
         let tui = TerminalResource::decode(json!({"id": "terminal_codex_main"})).unwrap();
         inv.apply_snapshot(vec![shell, tui.clone()]);
         assert_eq!(inv.harness_terminal(&tf, false), H::Ready { terminal: tui });
-
         assert!(can_type(None) && can_type(Some(4)) && !can_type(Some(3)) && !can_type(Some(1)));
         let ro = AttachOptions {
             read_only: true,

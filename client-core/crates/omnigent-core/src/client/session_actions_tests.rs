@@ -4,7 +4,6 @@ use super::super::test_support::{
     RouteTransport, cache_row, connected, json_str, lines_after_connect, query_value, record, run,
 };
 use super::super::{ClientEvent, SessionError};
-
 const SESS: &str = "/v1/sessions/conv_a";
 const EV: &str = "/v1/sessions/conv_a/events";
 const OWNED: &str = r#"{"id":"conv_a","status":"running","created_at":1,"permission_level":4,"host_id":"host-1","runner_id":"runner-1"}"#;

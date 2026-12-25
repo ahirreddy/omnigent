@@ -22,8 +22,8 @@
     private var area: NSTrackingArea?
 
     func retainsStandaloneSession(_ id: MacSidebarTable.RowID) -> Bool {
-      guard case .session = id, rowID == id, let source else { return false }
-      return source.snapshot.session.family == nil
+      if case .session = id, rowID == id { return source?.snapshot.session.family == nil }
+      return false
     }
 
     override init(frame: NSRect) {
@@ -42,19 +42,14 @@
       }
       registerForDraggedTypes([.string])
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func show(
       _ source: SidebarSessionSource, id: MacSidebarTable.RowID, environment: NativeViewContext
     ) {
       bindBeforeInteraction = nil
-      let reusing = rowID != id
-      self.source = source
-      rowID = id
-      self.environment = environment
-      if reusing { face.dropTarget = nil }
+      if rowID != id { face.dropTarget = nil }
+      (self.source, rowID, self.environment) = (source, id, environment)
       feed.follow(source) { [weak self] row in
         self?.current = row
         self?.refresh()
@@ -68,22 +63,16 @@
 
     override func prepareForReuse() {
       super.prepareForReuse()
-      table = nil
       bindBeforeInteraction = nil
       feed.cancel()
       clearCreatorTooltip()
       face.editing.closeField(in: face)
-      face.dropTarget = nil
-      current = nil
-      source = nil
-      rowID = nil
-      hovered = false
+      (table, face.dropTarget, current, source, rowID, hovered) = (nil, nil, nil, nil, nil, false)
     }
 
     private func refresh() {
       guard let source, let row = current else { return }
-      face.projectBox = source.box
-      face.hasNestTarget = source.drag.joinsNest
+      (face.projectBox, face.hasNestTarget) = (source.box, source.drag.joinsNest)
       let previousHeight = face.intrinsicContentSize.height
       face.show(row, in: environment)
       if previousHeight != face.intrinsicContentSize.height { invalidateIntrinsicContentSize() }
@@ -100,17 +89,13 @@
       super.updateTrackingAreas()
       installHoverTracking(&area)
     }
+    override func mouseEntered(with event: NSEvent) { setHovered(true) }
+    override func mouseExited(with event: NSEvent) { setHovered(false) }
 
-    override func mouseEntered(with event: NSEvent) {
-      guard !hovered else { return }
-      hovered = true
-      bindIfNeeded()
-      updateFaceInteraction()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-      guard hovered else { return }
-      hovered = false
+    private func setHovered(_ active: Bool) {
+      guard hovered != active else { return }
+      hovered = active
+      if active { bindIfNeeded() }
       updateFaceInteraction()
     }
 
@@ -124,9 +109,9 @@
     private func updateFaceInteraction() {
       if let row = current {
         creator.update(for: row, hovered: hovered) { [weak self] in
-          guard let self, let current = self.current else { return }
-          self.face.creatorTitle = self.creator.title
-          self.face.updateAge(current)
+          guard let self, let current else { return }
+          face.creatorTitle = creator.title
+          face.updateAge(current)
         }
       } else {
         clearCreatorTooltip()
@@ -154,9 +139,7 @@
       item.setString(payload, forType: .string)
       if let account = drag.gridAccount,
         let data = try? JSONEncoder().encode(GridSessionDrag(id: drag.id, account: account))
-      {
-        item.setData(data, forType: .init(UTType.gridSession.identifier))
-      }
+      { item.setData(data, forType: .init(UTType.gridSession.identifier)) }
       return item
     }
 
@@ -175,17 +158,389 @@
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
       face.dropTarget = nil
-      guard let item = sender.sidebarDragItem else { return false }
-      return drop(item, at: face.convert(sender.draggingLocation, from: nil).y)
+      return sender.sidebarDragItem.map { drop($0, at: face.convert(sender.draggingLocation, from: nil).y) }
+        ?? false
     }
 
     func drop(_ item: SidebarDragItem, at offset: CGFloat) -> Bool {
       bindIfNeeded()
       guard let source else { return false }
-      let zone =
+      return source.drop(
+        item,
         source.drag.joinsNest
-        ? SidebarRowDropZone.at(offset, height: Theme.Control.sidebarRow) : .row
-      return source.drop(item, zone)
+          ? SidebarRowDropZone.at(offset, height: Theme.Control.sidebarRow) : .row)
+    }
+  }
+
+  final class MacSidebarSessionFace: NSView {
+    private struct Display: Equatable {
+      let sessionID: String
+      let title: String
+      let attention: SessionAttentionState
+      let failure: String?
+      let archived: Bool
+      let pinned: Bool
+      let muted: Bool
+      let representative: String?
+      let info: SessionRowInfo
+      let isUnread: Bool
+      let requests: Int
+      let details: Set<SessionRowDetail>
+      let projectName: String?
+      let projectIcon: String?
+      let family: String?
+      let harness: HarnessIconStyle
+      let dark: Bool
+      let scale: CGFloat
+      let contrast: InterfaceContrast
+      let direction: InterfaceDirection
+      let size: InterfaceTextSize
+      let bold: Bool
+      let unread: NativeColor
+      let indicator: SessionActivityContent
+    }
+    var editing = MacSidebarSessionEditing()
+    let labels = MacSessionRowTextView(frame: .zero)
+    private(set) var family = MacSidebarFamilyGutter()
+    var hasNestTarget = false
+    var dropTarget: NSColor? { didSet { if dropTarget != oldValue { needsDisplay = true } } }
+    private let harness = NSImageView()
+    private(set) var sharingMark: NativeIcon?
+    let activity = SidebarActivityView()
+    private var height = Theme.Control.sidebarRow
+    var projectBox: SidebarBoxPart? { didSet { if projectBox != oldValue { needsDisplay = true } } }
+    private var display: Display?
+    private var updatedAt: Int64?
+    private var referenceDate: Date?
+    private var sessionMenu: SessionRowMenu?
+    private(set) var controls: MacSidebarSessionControls?
+    private var highlight: MacSidebarRowHighlight?
+    private var markKey: AgentHarnessImageKey?
+    var creatorTitle: String?
+    var willReadActions: (() -> Void)?
+    var selectSession: (() -> Bool)?
+
+    override init(frame: NSRect) {
+      super.init(frame: frame)
+      for child in [harness, labels, activity] as [NSView] {
+        child.configureAccessibility(isElement: false)
+        addSubview(child)
+      }
+      configureAccessibility(role: .group, isElement: true)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize {
+      NSSize(width: NSView.noIntrinsicMetric, height: height)
+    }
+
+    func show(_ row: SessionRow, in environment: NativeViewContext) {
+      editing.update(row, in: self)
+      sessionMenu = row.menu
+      family.show(row, in: self, environment: environment)
+      family.disclosure?.willToggle = willReadActions
+      let session = row.session
+      let indicator = SessionActivityContent(row, now: row.now ?? Date(), in: environment)
+      let next = Display(
+        sessionID: session.id, title: session.title, attention: session.attention,
+        failure: session.failureMessage, archived: session.isArchived, pinned: session.isPinned,
+        muted: session.isMuted, representative: session.family?.representativeID, info: row.info,
+        isUnread: row.isUnread, requests: row.attention, details: row.details,
+        projectName: row.project?.name, projectIcon: row.project?.icon, family: row.familyDetail,
+        harness: row.harnessIcon, dark: environment.colorScheme == .dark,
+        scale: environment.displayScale, contrast: environment.colorSchemeContrast,
+        direction: environment.layoutDirection, size: environment.dynamicTypeSize,
+        bold: environment.legibilityWeight == .bold, unread: Theme.unread.resolve(in: environment),
+        indicator: indicator)
+      guard next != display else {
+        if updatedAt != row.session.updatedAt || referenceDate != row.now { updateAge(row) }
+        return
+      }
+      display = next
+      if row.info.isShared, sharingMark == nil {
+        let icon = NativeIcon(symbol: "person.2")
+        icon.imageScaling = .scaleProportionallyDown
+        addSubview(icon)
+        sharingMark = icon
+      }
+      sharingMark?.isHidden = !row.info.isShared
+      labels.show(row.nativeText(row.visibleDetails), environment: environment)
+      userInterfaceLayoutDirection = next.direction == .rightToLeft ? .rightToLeft : .leftToRight
+      let nextHeight = max(Theme.Control.sidebarRow, labels.idealHeight)
+      if height != nextHeight {
+        height = nextHeight
+        invalidateIntrinsicContentSize()
+      }
+      let key = row.harnessImageKey(in: environment)
+      harness.isHidden = key == nil
+      if key != markKey {
+        markKey = key
+        if let key { harness.image = key.image() }
+      }
+      activity.show(
+        indicator, marker: row.activityMarker, help: row.activityMarker.map { row.help(for: $0) })
+      activity.isHidden = indicator.isEmpty
+      identify("session-row-\(row.session.id)")
+      updateAge(row)
+      needsLayout = true
+    }
+
+    func updateAge(_ row: SessionRow) {
+      (updatedAt, referenceDate) = (row.session.updatedAt, row.now)
+      let now = row.now ?? Date()
+      if activity.updateAgeText(RelativeTime.short(row.session.updatedDate, now: now)) {
+        needsLayout = true
+      }
+      let help = SessionRowTooltip.text(
+        row.session, info: row.info, now: now, family: row.familyDetail, creatorTitle: creatorTitle)
+      if toolTip != help { toolTip = help }
+      let label = row.accessibilityText(for: row.visibleDetails)
+      if accessibilityLabel() != label { setAccessibilityLabel(label) }
+    }
+
+    func updateInteraction(
+      selected: Bool, hovered: Bool, quickActions: Bool, in environment: NativeViewContext
+    ) {
+      let selected = editing.isSelecting ? editing.checked : selected
+      let paint = MacSidebarRowHighlight(selected: selected, hovered: hovered, in: environment)
+      if paint != highlight {
+        (highlight, needsDisplay) = (paint, true)
+        setAccessibilitySelected(selected)
+      }
+      let showsControls = editing.showsControls && hovered && sessionMenu?.showsHoverActions == true
+      if showsControls, let sessionMenu {
+        let view = controls ?? MacSidebarSessionControls(frame: .zero)
+        if controls == nil {
+          controls = view
+          addSubview(view)
+        }
+        let (wasHidden, oldWidth) = (view.isHidden, view.width)
+        view.show(sessionMenu, quickActions: quickActions, in: environment)
+        if wasHidden { view.isHidden = false }
+        if wasHidden || oldWidth != view.width || view.frame.isEmpty { needsLayout = true }
+      } else if let controls, !controls.isHidden {
+        (controls.isHidden, needsLayout) = (true, true)
+      }
+      sharingMark?.isHidden = showsControls || display?.info.isShared != true
+      activity.isHidden = showsControls || activity.isEmpty
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+      willReadActions?()
+      return editing.field == nil ? (selectSession?() ?? false) : false
+    }
+
+    // AppKit declares the collection optional.
+    // swiftlint:disable:next discouraged_optional_collection
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+      willReadActions?()
+      guard let menu = sessionMenu else { return nil }
+      return menu.accessibleActions.filter(\.enabled).map { action in
+        let (title, id) = (action.title, menu.session.id)
+        return NSAccessibilityCustomAction(name: title) { [weak self] in
+          MainActor.assumeIsolated {
+            self?.willReadActions?()
+            guard let menu = self?.sessionMenu, menu.session.id == id,
+              let current = menu.accessibleActions.first(where: { $0.title == title && $0.enabled })
+            else { return false }
+            current.perform()
+            return true
+          }
+        }
+      }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+      super.viewDidChangeEffectiveAppearance()
+      if projectBox != nil { needsDisplay = true }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+      super.draw(dirtyRect)
+      if let projectBox, let context = NSGraphicsContext.current?.cgContext {
+        projectBox.draw(in: bounds, context: context)
+      }
+      let mirrored =
+        userInterfaceLayoutDirection == .rightToLeft ? NSGraphicsContext.current?.cgContext : nil
+      mirrored?.saveGState()
+      mirrored?.translateBy(x: bounds.width, y: 0)
+      mirrored?.scaleBy(x: -1, y: 1)
+      highlight?.draw(in: bounds, box: projectBox, indent: family.indent)
+      let turn = harness.isHidden ? labels.frame.minY + labels.firstLineHeight / 2 : bounds.midY
+      family.draw(in: bounds, inset: SidebarBoxMetrics.contentInset, turn: turn)
+      mirrored?.restoreGState()
+      if let dropTarget {
+        let outline = NSBezierPath(
+          roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75),
+          xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
+        outline.lineWidth = 1.5
+        if hasNestTarget {
+          dropTarget.withAlphaComponent(0.12).setFill()
+          outline.fill()
+        }
+        dropTarget.setStroke()
+        outline.stroke()
+      }
+    }
+
+    override func layout() {
+      super.layout()
+      let (inset, rtl) = (
+        SidebarBoxMetrics.contentInset, userInterfaceLayoutDirection == .rightToLeft
+      )
+      family.layout(in: bounds, inset: inset)
+      var leading = editing.placeCheck(
+        at: inset + family.indent + SessionFamilyMetrics.lead, in: bounds, rtl: rtl)
+      let end = max(leading, bounds.maxX - inset)
+      if !harness.isHidden {
+        let width = SessionFamilyMetrics.markWidth
+        harness.frame = bounds.horizontalSlot(leading, width: width, height: width, rtl: rtl)
+        leading += width + Theme.Spacing.small
+      }
+      var trailing = end
+      if let controls, !controls.isHidden {
+        let width = min(controls.width, max(0, end - leading))
+        trailing -= width
+        controls.frame = bounds.horizontalSlot(
+          trailing, width: width, height: bounds.height, rtl: rtl)
+      } else if !activity.isHidden {
+        let size = activity.idealSize
+        let width = min(size.width, max(0, end - leading))
+        trailing -= width
+        activity.frame = bounds.horizontalSlot(
+          trailing, width: width, height: size.height, rtl: rtl)
+      }
+      if let sharingMark, !sharingMark.isHidden {
+        if trailing < end { trailing -= Theme.Spacing.extraSmall }
+        let size = min(
+          NSFont.preferredFont(forTextStyle: .caption2).pointSize, max(0, trailing - leading))
+        trailing -= size
+        sharingMark.frame = bounds.horizontalSlot(trailing, width: size, height: size, rtl: rtl)
+      }
+      labels.frame = bounds.horizontalSlot(
+        leading, width: max(0, trailing - leading - 4), height: labels.idealHeight, rtl: rtl)
+      editing.placeField(in: labels)
+    }
+  }
+
+  final class MacSessionRowTextView: NSView {
+    private static let titleFont = NSFont.preferredFont(forTextStyle: .callout)
+    private static let unreadFont = NSFont.systemFont(
+      ofSize: titleFont.pointSize, weight: .semibold)
+    private static let captionFont = NSFont.preferredFont(forTextStyle: .caption1)
+    private static let rightAligned = paragraphStyle(.right)
+    private static let truncating = paragraphStyle(.natural)
+    static let titleHeight = titleFont.lineHeight
+    var isEditingTitle = false { didSet { if isEditingTitle != oldValue { needsDisplay = true } } }
+    private var content: SessionRowLabels?
+    private var style: Style?
+    private(set) var currentTitleFont = MacSessionRowTextView.titleFont
+    var firstLineHeight: CGFloat { lines.first?.height ?? Self.titleHeight }
+    private struct Style: Equatable {
+      var size: InterfaceTextSize
+      var bold: Bool
+      var rtl: Bool
+    }
+    private var lines: [Line] = []
+    private(set) var idealHeight: CGFloat = 0
+    var idealSize: CGSize {
+      CGSize(
+        width: lines.reduce(0) { max($0, ceil($1.inset + $1.text.size().width)) },
+        height: idealHeight)
+    }
+    @objc var drawnText: String { lines.map(\.text.string).joined(separator: "\n") }
+    private struct Line {
+      var text: NSAttributedString
+      var symbol: NSImage?
+      var height: CGFloat
+      var inset: CGFloat { symbol.map { $0.size.width + Theme.Spacing.tiny } ?? 0 }
+    }
+    private struct Symbol: Hashable {
+      let name: String
+      let size: CGFloat
+      let color: NSColor
+    }
+    private static var symbols = BoundedCache<Symbol, NSImage?>(limit: 32)
+
+    private static func paragraphStyle(_ alignment: NSTextAlignment) -> NSParagraphStyle {
+      let paragraph = NSMutableParagraphStyle()
+      (paragraph.lineBreakMode, paragraph.alignment) = (.byTruncatingTail, alignment)
+      return paragraph
+    }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func show(_ next: SessionRowLabels, environment: NativeViewContext = NativeViewContext()) {
+      let nextStyle = Style(
+        size: environment.dynamicTypeSize, bold: environment.legibilityWeight == .bold,
+        rtl: environment.layoutDirection == .rightToLeft)
+      guard next != content || nextStyle != style else { return }
+      (content, style, userInterfaceLayoutDirection) = (
+        next, nextStyle, nextStyle.rtl ? .rightToLeft : .leftToRight
+      )
+      let captionFont: NSFont
+      if nextStyle.size == .large && !nextStyle.bold {
+        (currentTitleFont, captionFont) = (
+          next.unread ? Self.unreadFont : Self.titleFont, Self.captionFont
+        )
+      } else {
+        (currentTitleFont, captionFont) = (
+          environment.font(.callout, weight: next.unread || nextStyle.bold ? .semibold : .regular),
+          environment.font(.caption1, weight: nextStyle.bold ? .semibold : .regular)
+        )
+      }
+      lines =
+        [
+          line(
+            .init(text: next.title), font: currentTitleFont,
+            color: next.muted ? .secondaryLabelColor : .labelColor)
+        ]
+        + [next.goal, next.metadata].compactMap { $0 }.map {
+          line($0, font: captionFont, color: .secondaryLabelColor)
+        }
+      (idealHeight, needsDisplay) = (lines.reduce(CGFloat(lines.count - 1)) { $0 + $1.height }, true)
+    }
+
+    private func line(_ caption: SessionRowLabels.Caption, font: NSFont, color: NSColor) -> Line {
+      let text = NSAttributedString(
+        string: caption.text,
+        attributes: [
+          .font: font, .foregroundColor: color,
+          .paragraphStyle: style?.rtl == true ? Self.rightAligned : Self.truncating,
+        ])
+      let image = caption.symbol.flatMap { name in
+        Self.symbols.value(for: Symbol(name: name, size: font.pointSize, color: color)) {
+          NativeImage.symbol(name, pointSize: font.pointSize, tint: color)
+        }
+      }
+      return Line(text: text, symbol: image, height: font.lineHeight)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+      var top: CGFloat = 0
+      let rtl = userInterfaceLayoutDirection == .rightToLeft
+      for (index, line) in lines.enumerated() {
+        defer { top += line.height + 1 }
+        if index == 0 && isEditingTitle { continue }
+        var frame = CGRect(x: 0, y: top, width: bounds.width, height: line.height)
+        if let image = line.symbol {
+          let size = image.size
+          image.draw(
+            in: CGRect(
+              x: rtl ? bounds.maxX - size.width : bounds.minX,
+              y: frame.midY - size.height / 2, width: size.width, height: size.height),
+            from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+          if !rtl { frame.origin.x += line.inset }
+          frame.size.width = max(0, frame.width - line.inset)
+        }
+        line.text.draw(with: frame, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+      }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+      super.viewDidChangeEffectiveAppearance()
+      needsDisplay = true
     }
   }
 
@@ -215,7 +570,6 @@
     var sidebarDragItem: SidebarDragItem? {
       draggingPasteboard.string(forType: .string).flatMap(SidebarDragItem.init(payload:))
     }
-
     var sidebarDropOperation: NSDragOperation {
       let mask = draggingSourceOperationMask
       return mask.contains(.move) ? .move : mask.intersection(.copy)
@@ -224,15 +578,10 @@
 
   extension NSButton {
     func configureSidebarIcon(symbol: String? = nil, target: AnyObject?, action: Selector) {
-      title = ""
-      isBordered = false
-      imagePosition = .imageOnly
+      (title, isBordered, imagePosition, imageScaling, contentTintColor, self.target, self.action) =
+        ("", false, .imageOnly, .scaleProportionallyDown, .secondaryLabelColor, target, action)
       setButtonType(.momentaryPushIn)
-      imageScaling = .scaleProportionallyDown
-      contentTintColor = .secondaryLabelColor
       if let symbol { image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-      self.target = target
-      self.action = action
     }
   }
 
@@ -254,9 +603,7 @@
       }
       set(more, title: String(localized: "More actions"), symbol: "ellipsis")
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func show(_ menu: SessionRowMenu, quickActions: Bool, in environment: NativeViewContext) {
       current = menu
@@ -266,37 +613,37 @@
       let hidePin = !quickActions || !menu.offersPin
       let hideArchive = !quickActions || menu.actions.setArchived == nil || !session.canArchive
       if pin.isHidden != hidePin || archive.isHidden != hideArchive {
-        pin.isHidden = hidePin
-        archive.isHidden = hideArchive
-        needsLayout = true
+        (pin.isHidden, archive.isHidden, needsLayout) = (hidePin, hideArchive, true)
       }
-      pin.isEnabled = environment.isEnabled && (session.isPinned || !menu.pinLimitReached)
-      archive.isEnabled = environment.isEnabled
-      more.isEnabled = environment.isEnabled
+      (pin.isEnabled, archive.isEnabled, more.isEnabled) = (
+        environment.isEnabled && (session.isPinned || !menu.pinLimitReached), environment.isEnabled,
+        environment.isEnabled
+      )
       if !pin.isHidden {
         set(
-          pin, title: session.isPinned ? String(localized: "Unpin") : String(localized: "Pin"),
+          pin, title: String(localized: session.isPinned ? "Unpin" : "Pin"),
           symbol: session.isPinned ? "pin.slash" : "pin")
       }
       if !archive.isHidden {
         set(
-          archive,
-          title: session.isArchived ? String(localized: "Unarchive") : String(localized: "Archive"),
+          archive, title: String(localized: session.isArchived ? "Unarchive" : "Archive"),
           symbol: session.isArchived ? "tray.and.arrow.up" : "archivebox")
       }
     }
 
     private func set(_ button: NSButton, title: String, symbol: String) {
       guard button.toolTip != title else { return }
-      button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-      button.toolTip = title
+      (button.image, button.toolTip) = (
+        NSImage(systemSymbolName: symbol, accessibilityDescription: title), title
+      )
       button.setAccessibilityLabel(title)
     }
 
     @objc private func togglePin() { current?.togglePin() }
     @objc private func toggleArchive() {
-      guard let current, current.session.canArchive else { return }
-      current.actions.setArchived?(current.session, !current.session.isArchived)
+      if let current, current.session.canArchive {
+        current.actions.setArchived?(current.session, !current.session.isArchived)
+      }
     }
     var actionMenu: NSMenu? { current?.nativeMenu(in: environment) }
     @objc private func openMenu() {
@@ -311,8 +658,7 @@
 
     override func layout() {
       super.layout()
-      let shown = buttons
-      let spacing = Theme.Spacing.tiny
+      let (shown, spacing) = (buttons, Theme.Spacing.tiny)
       let width = min(
         Self.buttonWidth,
         max(0, (bounds.width - CGFloat(shown.count - 1) * spacing) / CGFloat(shown.count)))
@@ -331,11 +677,12 @@
 
     init(selected: Bool, hovered: Bool, in environment: NativeViewContext) {
       let fill = environment.appearsActive ? Theme.selection : ThemeColor.primary.opacity(0.08)
-      selection = selected ? fill.resolve(in: environment) : nil
-      hover = hovered ? ThemeColor.hover.resolve(in: environment) : nil
-      border =
+      (selection, hover, border) = (
+        selected ? fill.resolve(in: environment) : nil,
+        hovered ? ThemeColor.hover.resolve(in: environment) : nil,
         selected && environment.colorSchemeContrast == .increased
-        ? ThemeColor.border.resolve(in: environment) : nil
+          ? ThemeColor.border.resolve(in: environment) : nil
+      )
     }
 
     func draw(in bounds: CGRect, box: SidebarBoxPart?, indent: CGFloat) {
@@ -349,12 +696,8 @@
       guard rect.width > 0, rect.height > 0 else { return }
       let shape = NSBezierPath(
         roundedRect: rect, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
-      if let selection {
-        selection.setFill()
-        shape.fill()
-      }
-      if let hover {
-        hover.setFill()
+      for color in [selection, hover].compactMap(\.self) {
+        color.setFill()
         shape.fill()
       }
       if let border {
@@ -397,24 +740,20 @@
           let editor = MacSidebarTitleField(sessionID: row.session.id, rename: rename)
           field = editor
           face.addSubview(editor)
-          face.labels.isEditingTitle = true
-          face.needsLayout = true
+          (face.labels.isEditingTitle, face.needsLayout) = (true, true)
         }
       }
     }
 
     mutating func closeField(in face: MacSidebarSessionFace) {
       field?.retire()
-      field = nil
-      face.labels.isEditingTitle = false
+      (field, face.labels.isEditingTitle) = (nil, false)
     }
 
     func placeCheck(at leading: CGFloat, in bounds: CGRect, rtl: Bool) -> CGFloat {
       guard let check else { return leading }
       let size = SessionFamilyMetrics.markWidth
-      check.frame = CGRect(
-        x: rtl ? bounds.maxX - leading - size : leading, y: bounds.midY - size / 2, width: size,
-        height: size)
+      check.frame = bounds.horizontalSlot(leading, width: size, height: size, rtl: rtl)
       return leading + size + Theme.Spacing.small
     }
 
@@ -425,8 +764,8 @@
       field.alignment = labels.userInterfaceLayoutDirection == .rightToLeft ? .right : .left
       let height = max(field.intrinsicContentSize.height, labels.firstLineHeight)
       field.frame = CGRect(
-        x: frame.minX, y: frame.minY + (labels.firstLineHeight - height) / 2,
-        width: frame.width, height: height)
+        x: frame.minX, y: frame.minY + (labels.firstLineHeight - height) / 2, width: frame.width,
+        height: height)
     }
   }
 
@@ -438,17 +777,11 @@
 
     init() {
       super.init(frame: .zero)
-      title = ""
-      isBordered = false
+      (title, isBordered, target, action) = ("", false, self, #selector(toggleFamily))
       setButtonType(.momentaryPushIn)
       configureAccessibility(role: .button, isElement: true)
-      target = self
-      action = #selector(toggleFamily)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: CGSize {
       CGSize(width: SessionFamilyMetrics.gutter, height: SessionFamilyMetrics.gutter)
@@ -457,10 +790,8 @@
     func show(sessionID: String, expanded: Bool, toggle: @escaping @MainActor () -> Void) {
       self.toggle = toggle
       guard self.sessionID != sessionID || self.expanded != expanded else { return }
-      self.sessionID = sessionID
-      self.expanded = expanded
+      (self.sessionID, self.expanded, needsDisplay) = (sessionID, expanded, true)
       SessionRow.configureFamilyDisclosure(self, sessionID: sessionID, expanded: expanded)
-      needsDisplay = true
     }
 
     @objc private func toggleFamily() {
@@ -469,8 +800,9 @@
     }
 
     override func draw(_ dirtyRect: NSRect) {
-      let rtl = userInterfaceLayoutDirection == .rightToLeft
-      let span = SessionFamilyMetrics.chevronWidth
+      let (rtl, span) = (
+        userInterfaceLayoutDirection == .rightToLeft, SessionFamilyMetrics.chevronWidth
+      )
       let direction: CGFloat = rtl ? -1 : 1
       let center = CGPoint(
         x: (rtl ? bounds.maxX : bounds.minX) + direction * span / 2, y: bounds.midY)
@@ -484,9 +816,7 @@
         path.line(to: CGPoint(x: center.x + direction * span / 4, y: center.y))
         path.line(to: CGPoint(x: center.x - direction * span / 4, y: center.y + span / 2))
       }
-      path.lineJoinStyle = .round
-      path.lineCapStyle = .round
-      path.lineWidth = 1.5
+      (path.lineJoinStyle, path.lineCapStyle, path.lineWidth) = (.round, .round, 1.5)
       (isHighlighted ? NSColor.labelColor : .secondaryLabelColor).setStroke()
       path.stroke()
     }
@@ -520,19 +850,13 @@
         if case .nested(let continues) = row.family {
           Branch(continues: continues, ink: Theme.mutedText.resolve(in: environment))
         } else { nil }
-      if branch != next {
-        branch = next
-        view.needsLayout = true
-        view.needsDisplay = true
-      }
+      if branch != next { (branch, view.needsLayout, view.needsDisplay) = (next, true, true) }
     }
 
     func layout(in bounds: CGRect, inset: CGFloat) {
       let size = SessionFamilyMetrics.gutter
-      let rtl = disclosure?.userInterfaceLayoutDirection == .rightToLeft
-      disclosure?.frame = CGRect(
-        x: rtl ? bounds.maxX - inset - size : inset, y: bounds.midY - size / 2, width: size,
-        height: size)
+      disclosure?.frame = bounds.horizontalSlot(
+        inset, width: size, height: size, rtl: disclosure?.userInterfaceLayoutDirection == .rightToLeft)
     }
 
     func draw(in bounds: CGRect, inset: CGFloat, turn: CGFloat) {

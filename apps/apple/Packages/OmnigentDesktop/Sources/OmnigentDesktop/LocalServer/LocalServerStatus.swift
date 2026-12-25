@@ -1,15 +1,19 @@
 public import Foundation
 public import Observation
 
+nonisolated func ignoringMissingFile<Value>(_ body: () throws -> Value?) throws -> Value? {
+  do { return try body() } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+    return nil
+  }
+}
+
 /// Who started a process, which decides whether quitting the app stops it.
 nonisolated public enum LocalServiceOwnership: Equatable, Sendable {
   case owned
   case recovered
   case adopted
-
   /// Whether the app stops it when it quits.
   public var stopsOnQuit: Bool { self != .adopted }
-
   /// "Started by Omnigent", "Started outside Omnigent".
   public var label: String {
     switch self {
@@ -30,24 +34,17 @@ nonisolated public struct LocalServerEndpoint: Equatable, Sendable {
   public var pid: Int32?
   /// What its manifest advertised; `nil` for servers older than the manifest route.
   public var manifest: LocalServerManifest?
-
   /// Creates an endpoint, or `nil` when `port` is outside 1...65535.
   public init?(port: Int, pid: Int32?, manifest: LocalServerManifest?) {
     guard let url = Self.loopbackURL(port: port) else { return nil }
-    self.url = url
-    self.port = port
-    self.pid = pid
-    self.manifest = manifest
+    (self.url, self.port, self.pid, self.manifest) = (url, port, pid, manifest)
   }
-
   /// `http://127.0.0.1:<port>`, the URL the CLI records and prints.
   public static func loopbackURL(port: Int) -> URL? {
     guard (1...65_535).contains(port) else { return nil }
-    var components = URLComponents()
-    components.scheme = "http"
-    components.host = "127.0.0.1"
-    components.port = port
-    return components.url
+    var comps = URLComponents()
+    (comps.scheme, comps.host, comps.port) = ("http", "127.0.0.1", port)
+    return comps.url
   }
 }
 
@@ -69,19 +66,14 @@ nonisolated public enum LocalServerStatus: Equatable, Sendable {
   case stopping
   case crashed(LocalProcessExit, restartAt: Date?)
   case failed(LocalServerError)
-
   /// The endpoint while running.
   public var endpoint: LocalServerEndpoint? {
-    if case .running(let endpoint, _) = self { return endpoint }
-    return nil
+    if case .running(let end, _) = self { end } else { nil }
   }
-
   /// Who started it, while running.
   public var ownership: LocalServiceOwnership? {
-    if case .running(_, let ownership) = self { return ownership }
-    return nil
+    if case .running(_, let own) = self { own } else { nil }
   }
-
   /// Whether Start Server is meaningful now.
   public var canStart: Bool {
     switch self {
@@ -89,7 +81,6 @@ nonisolated public enum LocalServerStatus: Equatable, Sendable {
     default: false
     }
   }
-
   /// Whether Stop Server is meaningful now.
   public var canStop: Bool {
     switch self {
@@ -97,7 +88,6 @@ nonisolated public enum LocalServerStatus: Equatable, Sendable {
     default: false
     }
   }
-
   /// A short description for menus and Settings.
   public var summary: String {
     switch self {
@@ -106,11 +96,11 @@ nonisolated public enum LocalServerStatus: Equatable, Sendable {
     case .checking: "Checking\u{2026}"
     case .starting(.restart(let attempt)): "Restarting (attempt \(attempt))\u{2026}"
     case .starting: "Starting\u{2026}"
-    case .running(let endpoint, _): "Running at \(endpoint.url.absoluteString)"
+    case .running(let end, _): "Running at \(end.url.absoluteString)"
     case .stopping: "Stopping\u{2026}"
     case .crashed(let exit, let restartAt):
       restartAt == nil ? "Crashed: \(exit.summary)" : "Crashed; restarting soon"
-    case .failed(let error): error.message
+    case .failed(let err): err.message
     }
   }
 }
@@ -125,7 +115,6 @@ nonisolated public enum LocalHostStatus: Equatable, Sendable {
   case stopping
   case crashed(serverURL: URL, LocalProcessExit, restartAt: Date?)
   case failed(LocalServerError)
-
   /// The server being hosted for, while connecting or connected.
   public var serverURL: URL? {
     switch self {
@@ -135,7 +124,6 @@ nonisolated public enum LocalHostStatus: Equatable, Sendable {
     default: nil
     }
   }
-
   /// Whether Start Host is meaningful now.
   public var canStart: Bool {
     switch self {
@@ -143,7 +131,6 @@ nonisolated public enum LocalHostStatus: Equatable, Sendable {
     default: false
     }
   }
-
   /// Whether Stop Host is meaningful now.
   public var canStop: Bool {
     switch self {
@@ -151,7 +138,6 @@ nonisolated public enum LocalHostStatus: Equatable, Sendable {
     default: false
     }
   }
-
   /// A short description for menus and Settings.
   public var summary: String {
     switch self {
@@ -163,7 +149,7 @@ nonisolated public enum LocalHostStatus: Equatable, Sendable {
     case .stopping: "Stopping\u{2026}"
     case .crashed(_, let exit, let restartAt):
       restartAt == nil ? "Crashed: \(exit.summary)" : "Crashed; restarting soon"
-    case .failed(let error): error.message
+    case .failed(let err): err.message
     }
   }
 }
@@ -175,7 +161,6 @@ nonisolated public struct LocalServerRecord: Codable, Equatable, Sendable {
     case server
     case host
   }
-
   /// Which process.
   public var kind: Kind
   /// Its PID and start time. The start time guards against a reused PID.
@@ -188,18 +173,13 @@ nonisolated public struct LocalServerRecord: Codable, Equatable, Sendable {
   public var commandLine: String
   /// When the record was written.
   public var recordedAt: Date
-
   /// Creates a record.
   public init(
     kind: Kind, process: LocalProcessIdentity, port: Int? = nil, serverURL: URL? = nil,
     commandLine: String, recordedAt: Date = Date()
   ) {
-    self.kind = kind
-    self.process = process
-    self.port = port
-    self.serverURL = serverURL
-    self.commandLine = commandLine
-    self.recordedAt = recordedAt
+    (self.kind, self.process, self.port, self.serverURL, self.commandLine, self.recordedAt) =
+      (kind, process, port, serverURL, commandLine, recordedAt)
   }
 }
 
@@ -207,63 +187,49 @@ nonisolated public struct LocalServerRecord: Codable, Equatable, Sendable {
 nonisolated public struct LocalServerRecordStore: Sendable {
   /// The directory holding `server.json` and `host.json`.
   public let directory: URL
-
   /// Creates a store.
   public init(directory: URL) { self.directory = directory }
-
   /// `~/Library/Application Support/<bundle identifier>/LocalServer`.
   public static func applicationSupport(bundleIdentifier: String?) -> Self {
-    let base = URL.applicationSupportDirectory
-      .appending(path: bundleIdentifier ?? "ai.omnigent.desktop", directoryHint: .isDirectory)
-    return Self(directory: base.appending(path: "LocalServer", directoryHint: .isDirectory))
+    Self(
+      directory: URL.applicationSupportDirectory
+        .appending(path: bundleIdentifier ?? "ai.omnigent.desktop", directoryHint: .isDirectory)
+        .appending(path: "LocalServer", directoryHint: .isDirectory))
   }
-
   /// The file for a kind.
   public func fileURL(_ kind: LocalServerRecord.Kind) -> URL {
     directory.appending(path: "\(kind.rawValue).json")
   }
-
   /// Reads a record.
   public func read(_ kind: LocalServerRecord.Kind) throws(LocalServerError) -> LocalServerRecord? {
     let url = fileURL(kind)
-    let data: Data
-    do {
-      data = try Data(contentsOf: url)
-    } catch CocoaError.fileReadNoSuchFile {
-      return nil
-    } catch {
+    let data: Data?
+    do { data = try ignoringMissingFile { try Data(contentsOf: url) } } catch {
       throw .recordFailed("reading \(url.path): \(error.localizedDescription)")
     }
+    guard let data else { return nil }
     do { return try JSONDecoder().decode(LocalServerRecord.self, from: data) } catch {
       throw .recordFailed("\(url.path) is not a valid record: \(error)")
     }
   }
-
   /// Writes a record atomically, readable only by the user.
   public func write(_ record: LocalServerRecord) throws(LocalServerError) {
     let url = fileURL(record.kind)
     do {
       try FileManager.default.createDirectory(
         at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      let encoder = JSONEncoder()
-      encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-      try encoder.encode(record).write(to: url, options: [.atomic])
+      let enc = JSONEncoder()
+      enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+      try enc.encode(record).write(to: url, options: [.atomic])
       try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-    } catch {
-      throw .recordFailed("writing \(url.path): \(error.localizedDescription)")
-    }
+    } catch { throw .recordFailed("writing \(url.path): \(error.localizedDescription)") }
   }
-
   /// Deletes a record; a missing one is not an error.
   public func remove(_ kind: LocalServerRecord.Kind) throws(LocalServerError) {
     let url = fileURL(kind)
-    do {
-      try FileManager.default.removeItem(at: url)
-    } catch CocoaError.fileNoSuchFile {
+    do { try FileManager.default.removeItem(at: url) } catch CocoaError.fileNoSuchFile {
       return
-    } catch {
-      throw .recordFailed("removing \(url.path): \(error.localizedDescription)")
-    }
+    } catch { throw .recordFailed("removing \(url.path): \(error.localizedDescription)") }
   }
 }
 
@@ -275,12 +241,10 @@ nonisolated public struct CanonicalServerRecord: Equatable, Sendable {
   public var port: Int
   /// When the file was last written.
   public var modified: Date
-
   /// The pidfile path.
   public static func fileURL(dataDirectory: URL) -> URL {
     dataDirectory.appending(path: "local_server.pid")
   }
-
   /// Parses the two-line format. Like the CLI, a malformed file counts as no record.
   public static func parse(_ text: String) -> (pid: Int32, port: Int)? {
     let lines = text.split(whereSeparator: \.isNewline).map {
@@ -291,22 +255,18 @@ nonisolated public struct CanonicalServerRecord: Equatable, Sendable {
     else { return nil }
     return (pid, port)
   }
-
   /// Reads the pidfile.
   public static func read(dataDirectory: URL) throws(LocalServerError) -> Self? {
     let url = fileURL(dataDirectory: dataDirectory)
-    let text: String
-    let modified: Date
+    let raw: (String, Date)?
     do {
-      text = try String(contentsOf: url, encoding: .utf8)
-      let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-      modified = attributes[.modificationDate] as? Date ?? .distantPast
-    } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
-      return nil
-    } catch {
-      throw .recordFailed("reading \(url.path): \(error.localizedDescription)")
-    }
-    guard let parsed = parse(text) else { return nil }
+      raw = try ignoringMissingFile {
+        let text = try String(contentsOf: url, encoding: .utf8)
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        return (text, attrs[.modificationDate] as? Date ?? .distantPast)
+      }
+    } catch { throw .recordFailed("reading \(url.path): \(error.localizedDescription)") }
+    guard let (text, modified) = raw, let parsed = parse(text) else { return nil }
     return Self(pid: parsed.pid, port: parsed.port, modified: modified)
   }
 }
@@ -327,7 +287,6 @@ nonisolated public enum LocalServerError: Error, Equatable, Sendable {
   case hostAuthenticationRequired(serverURL: URL, detail: String)
   case restartLimitReached(attempts: Int, lastExit: LocalProcessExit)
   case unavailable(LocalServerUnavailableReason)
-
   /// One or two sentences for Settings, the menu bar and the issue log.
   public var message: String {
     switch self {
@@ -337,21 +296,19 @@ nonisolated public enum LocalServerError: Error, Equatable, Sendable {
     case .configuredCLIInvalid(let path):
       "The CLI path set in Settings, \(path), is not an executable file. Choose another file "
         + "or switch back to automatic detection."
-    case .spawnFailed(let executable, let code):
-      "Could not run \(executable): \(Errno.describe(code))."
+    case .spawnFailed(let exe, let code): "Could not run \(exe): \(Errno.describe(code))."
     case .spawnSetupFailed(let detail): "Could not prepare the process: \(detail)."
     case .portUnavailable(let port):
       "Port \(port) is already in use. No process was stopped. Free the port or choose "
         + "Automatic in Settings."
     case .exitedBeforeReady(let exit, _): "The process \(exit.summary) before it was ready."
-    case .readinessTimedOut(let seconds, let problem):
-      "Not ready after \(seconds) seconds" + (problem.map { ": \($0)." } ?? ".")
+    case .readinessTimedOut(let secs, let problem):
+      "Not ready after \(secs) seconds" + (problem.map { ": \($0)." } ?? ".")
     case .notAnOmnigentServer(let url, let detail):
       "\(url.absoluteString) is not an Omnigent server: \(detail)."
     case .recordFailed(let detail): "Could not update the local server record: \(detail)."
-    case .commandFailed(let command, let exit, let output):
-      "`\(command)` \(exit?.summary ?? "did not finish")"
-        + (output.isEmpty ? "." : ": \(output)")
+    case .commandFailed(let cmd, let exit, let out):
+      "`\(cmd)` \(exit?.summary ?? "did not finish")" + (out.isEmpty ? "." : ": \(out)")
     case .noServerForHost:
       "Start the local server or open a window on a server before hosting on this Mac."
     case .hostAuthenticationRequired(let url, _):
@@ -368,17 +325,15 @@ nonisolated public enum LocalProcessExit: Equatable, Sendable {
   case exited(Int32)
   case signaled(Int32)
   case unknown
-
   /// "exited with status 1", "was ended by signal 9 (Killed)".
   public var summary: String {
     switch self {
     case .exited(let status): "exited with status \(status)"
-    case .signaled(let signal):
-      "was ended by signal \(signal) (\(unsafe String(cString: strsignal(signal))))"
+    case .signaled(let sig):
+      "was ended by signal \(sig) (\(unsafe String(cString: strsignal(sig))))"
     case .unknown: "exited"
     }
   }
-
   /// Whether the exit was a clean `exit(0)`.
   public var isSuccess: Bool { self == .exited(0) }
 }
@@ -387,14 +342,12 @@ nonisolated public enum LocalProcessExit: Equatable, Sendable {
 nonisolated public enum LocalServerCapability: Equatable, Sendable {
   case available
   case unavailable(LocalServerUnavailableReason)
-
   /// `.unavailable(.appSandbox)` inside App Sandbox, otherwise `.available`.
   public static func detect(
     environment: [String: String] = ProcessInfo.processInfo.environment
   ) -> Self {
     environment["APP_SANDBOX_CONTAINER_ID"] == nil ? .available : .unavailable(.appSandbox)
   }
-
   /// Whether processes may be spawned.
   public var isAvailable: Bool { self == .available }
 }
@@ -403,7 +356,6 @@ nonisolated public enum LocalServerCapability: Equatable, Sendable {
 nonisolated public enum LocalServerUnavailableReason: Equatable, Sendable {
   case appSandbox
   case disabled(String)
-
   /// A sentence or two for Settings and the menu bar.
   public var explanation: String {
     switch self {
@@ -418,74 +370,52 @@ nonisolated public enum LocalServerUnavailableReason: Equatable, Sendable {
 }
 
 /// Settings > Local Server, persisted in `UserDefaults`.
-@Observable
-public final class LocalServerPreferences {
-  enum Key {
-    static let cliPath = "desktop.localServer.cliPath"
-    static let startOnLaunch = "desktop.localServer.startOnLaunch"
-    static let port = "desktop.localServer.port"
-    static let dataDirectory = "desktop.localServer.dataDirectory"
-    static let restartOnCrash = "desktop.localServer.restartOnCrash"
-    static let localHostingStopped = "desktop.localServer.hostingStopped"
-    static let showsMenuBarExtra = "desktop.menuBarExtra.shown"
-  }
-
+@Observable public final class LocalServerPreferences {
   @ObservationIgnored private let defaults: UserDefaults
-
   /// The CLI chosen in Settings, or `nil` to find it automatically.
-  public var cliPath: String? { didSet { persist(cliPath, oldValue, forKey: Key.cliPath) } }
+  public var cliPath: String? { didSet { save(cliPath, oldValue, "cliPath") } }
   /// Start (or adopt) the local server when the app opens. Off by default.
-  public var startOnLaunch: Bool {
-    didSet { persist(startOnLaunch, oldValue, forKey: Key.startOnLaunch) }
-  }
+  public var startOnLaunch: Bool { didSet { save(startOnLaunch, oldValue, "startOnLaunch") } }
   /// A fixed port, or `nil` for automatic.
-  public var port: Int? { didSet { persist(port, oldValue, forKey: Key.port) } }
+  public var port: Int? { didSet { save(port, oldValue, "port") } }
   /// The CLI data directory (`OMNIGENT_DATA_DIR`), or `nil` for `~/.omnigent`.
-  public var dataDirectory: String? {
-    didSet { persist(dataDirectory, oldValue, forKey: Key.dataDirectory) }
-  }
+  public var dataDirectory: String? { didSet { save(dataDirectory, oldValue, "dataDirectory") } }
   /// The user stopped this Mac hosting its local server.
   public var localHostingStopped: Bool {
-    didSet { persist(localHostingStopped, oldValue, forKey: Key.localHostingStopped) }
+    didSet { save(localHostingStopped, oldValue, "hostingStopped") }
   }
   /// Restart a server or host the app started when it crashes. On by default.
-  public var restartOnCrash: Bool {
-    didSet { persist(restartOnCrash, oldValue, forKey: Key.restartOnCrash) }
-  }
+  public var restartOnCrash: Bool { didSet { save(restartOnCrash, oldValue, "restartOnCrash") } }
   /// Show the Omnigent menu bar extra. On by default.
   public var showsMenuBarExtra: Bool {
-    didSet { persist(showsMenuBarExtra, oldValue, forKey: Key.showsMenuBarExtra) }
+    didSet { save(showsMenuBarExtra, oldValue, "desktop.menuBarExtra.shown", scoped: false) }
   }
-
   /// Loads settings.
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
-    cliPath = Self.nonEmptyString(defaults, forKey: Key.cliPath)
-    startOnLaunch = defaults.object(forKey: Key.startOnLaunch) as? Bool ?? false
-    port = (defaults.object(forKey: Key.port) as? Int).flatMap {
+    let prefix = "desktop.localServer."
+    cliPath = defaults.nonEmptyString(forKey: prefix + "cliPath")
+    startOnLaunch = defaults.bool(forKey: prefix + "startOnLaunch", default: false)
+    port = (defaults.object(forKey: prefix + "port") as? Int).flatMap {
       (1...65_535).contains($0) ? $0 : nil
     }
-    dataDirectory = Self.nonEmptyString(defaults, forKey: Key.dataDirectory)
-    localHostingStopped = defaults.bool(forKey: Key.localHostingStopped)
-    restartOnCrash = defaults.object(forKey: Key.restartOnCrash) as? Bool ?? true
-    showsMenuBarExtra = defaults.object(forKey: Key.showsMenuBarExtra) as? Bool ?? true
+    dataDirectory = defaults.nonEmptyString(forKey: prefix + "dataDirectory")
+    localHostingStopped = defaults.bool(forKey: prefix + "hostingStopped")
+    restartOnCrash = defaults.bool(forKey: prefix + "restartOnCrash", default: true)
+    showsMenuBarExtra = defaults.bool(forKey: "desktop.menuBarExtra.shown", default: true)
   }
-
-  private static func nonEmptyString(_ defaults: UserDefaults, forKey key: String) -> String? {
-    defaults.string(forKey: key).flatMap { $0.isEmpty ? nil : $0 }
+  private func save<Value: Equatable>(
+    _ value: Value?, _ oldValue: Value?, _ key: String, scoped: Bool = true
+  ) {
+    if value != oldValue {
+      defaults.set(value, forKey: scoped ? "desktop.localServer.\(key)" : key)
+    }
   }
-
-  private func persist<Value: Equatable>(_ value: Value?, _ oldValue: Value?, forKey key: String) {
-    guard value != oldValue else { return }
-    defaults.set(value, forKey: key)
-  }
-
   /// The data directory in effect: the setting, else `OMNIGENT_DATA_DIR`, else `~/.omnigent`.
   public func effectiveDataDirectory(environment: [String: String], home: URL) -> URL {
     Self.omnigentDirectory(
       configured: dataDirectory, envKey: "OMNIGENT_DATA_DIR", environment: environment, home: home)
   }
-
   nonisolated static func omnigentDirectory(
     configured: String? = nil, envKey: String, environment: [String: String], home: URL
   ) -> URL {
@@ -493,12 +423,12 @@ public final class LocalServerPreferences {
     guard let raw, !raw.isEmpty else {
       return home.appending(path: ".omnigent", directoryHint: .isDirectory)
     }
-    let directory =
+    let dir =
       raw.hasPrefix("~")
       ? home.appending(
         path: String(raw.dropFirst()).trimmingPrefix("/"), directoryHint: .isDirectory)
       : URL(filePath: raw, directoryHint: .isDirectory)
-    return directory.standardizedFileURL
+    return dir.standardizedFileURL
   }
 }
 
@@ -510,23 +440,18 @@ nonisolated public struct LocalRestartPolicy: Equatable, Sendable {
   public var maximumAttempts: Int
   /// Uptime after which a crash starts a fresh run of attempts.
   public var stableUptime: Duration
-
   /// Creates a policy.
   public init(
     delays: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(16)],
     maximumAttempts: Int = 5, stableUptime: Duration = .seconds(60)
   ) {
-    self.delays = delays.isEmpty ? [.seconds(1)] : delays
-    self.maximumAttempts = maximumAttempts
-    self.stableUptime = stableUptime
+    (self.delays, self.maximumAttempts, self.stableUptime) =
+      (delays.isEmpty ? [.seconds(1)] : delays, maximumAttempts, stableUptime)
   }
-
   /// The delay before restart `attempt`, or `nil` once attempts are exhausted.
   public func delay(forAttempt attempt: Int) -> Duration? {
-    guard attempt >= 1, attempt <= maximumAttempts else { return nil }
-    return delays[min(attempt, delays.count) - 1]
+    (1...maximumAttempts).contains(attempt) ? delays[min(attempt, delays.count) - 1] : nil
   }
-
   /// The attempt number for a new crash.
   public func attempt(after previousAttempts: Int, uptime: Duration?) -> Int {
     uptime.map { $0 >= stableUptime ? 1 : previousAttempts + 1 } ?? previousAttempts + 1

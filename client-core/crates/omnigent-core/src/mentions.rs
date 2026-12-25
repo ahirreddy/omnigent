@@ -1,6 +1,7 @@
 //! Workspace files and folders tagged with `@` in the composer.
 
 use crate::config::session::canonical_harness;
+use crate::macros::pub_structs;
 
 /// The marker line for `path`: Codex says "Attached file", the others "Attached".
 #[must_use]
@@ -25,14 +26,11 @@ pub fn mention_preamble(harness: Option<&str>, paths: &[String]) -> String {
     format!("{}\n\n", lines.join("\n"))
 }
 
-/// A sent message as Edit and resend puts it back in the composer.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct RecalledMessage {
-    /// The paths its leading marker lines tagged, to show as `@` chips again.
-    pub mentions: Vec<String>,
-    /// The text after them.
-    pub text: String,
+pub_structs! {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RecalledMessage => "A sent message as Edit and resend puts it back in the composer." {
+        pub mentions: Vec<String> => "The paths its leading marker lines tagged, to show as `@` chips again.",
+        pub text: String => "The text after them.",
+    }
 }
 
 /// `text`, a sent message, back as the composer takes it to edit (the web's `recallFileMentions`).
@@ -90,7 +88,6 @@ mod tests {
             "[Attached file: src/main.rs]\n\n"
         );
         assert_eq!(mention_preamble(None, &[]), "");
-
         let body = "Explain [Attached: x] here\nand there";
         for h in ["claude-native", "codex-native"] {
             let sent = format!("{}{body}", mention_preamble(Some(h), &paths));

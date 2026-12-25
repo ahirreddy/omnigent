@@ -5,12 +5,12 @@ import Testing
 
 @testable import OmnigentStores
 
-@MainActor
 @Suite("Design request outbox")
 struct DesignRequestOutboxTests {
+  private typealias Copy = DesignRequestOutbox.Copy
   final class Sender {
     var running: Set<String> = []
-    var failures: [any Error] = []
+    var fails: [any Error] = []
     var sent: [String] = []
     var signedIn: DesignOutboxOwner? = DesignRequestOutboxTests.ada
     var hangs = false
@@ -19,14 +19,13 @@ struct DesignRequestOutboxTests {
       slow: Duration = .seconds(60), stalled: Duration = .seconds(180)
     ) -> DesignRequestOutbox {
       var timing = DesignRequestOutbox.Timing(poll: .milliseconds(5), turnStart: .milliseconds(30))
-      timing.slow = slow
-      timing.stalled = stalled
-      return DesignRequestOutbox(
+      (timing.slow, timing.stalled) = (slow, stalled)
+      return .init(
         timing: timing, isRunning: { self.running.contains($0) }, owner: { self.signedIn },
         storage: storage, now: now,
         deliver: { req in
           while self.hangs { try await Task.sleep(for: .milliseconds(5)) }
-          if !self.failures.isEmpty { throw self.failures.removeFirst() }
+          if !self.fails.isEmpty { throw self.fails.removeFirst() }
           self.sent.append(req.text)
         })
     }
@@ -37,141 +36,136 @@ struct DesignRequestOutboxTests {
     name: "design-element.png", mediaType: "image/png", data: Data([1, 2, 3]))
   @discardableResult
   private func queue(
-    _ box: DesignRequestOutbox, _ text: String, session: String = "conv_a",
+    _ box: DesignRequestOutbox, _ text: String, sid: String = "conv_a",
     tool: DesignOutboxRequest.Tool = .annotate,
-    outcomes: @escaping (DesignOutboxOutcome) -> Void = { _ in }
+    out: @escaping (DesignOutboxOutcome) -> Void = { _ in }
   ) -> UUID {
-    let req = DesignOutboxRequest.Message(
-      tool: tool, label: "Annotate \(text)", text: text, files: [Self.shot])
-    return box.queue(req, to: session, outcome: outcomes)
+    box.queue(
+      .init(tool: tool, label: "Annotate \(text)", text: text, files: [Self.shot]), to: sid,
+      outcome: out)
   }
-
   @Test func queueOrderingFailuresAndAccountGuard() async throws {
-    let sender = Sender()
-    sender.running = ["conv_a"]
-    let box = sender.outbox()
-    var outcomes: [DesignOutboxOutcome] = []
-    queue(box, "Bigger") { outcomes.append($0) }
+    let snd = Sender()
+    snd.running = ["conv_a"]
+    let box = snd.outbox()
+    var outs: [DesignOutboxOutcome] = []
+    queue(box, "Bigger") { outs.append($0) }
     try await Task.sleep(for: .milliseconds(40))
-    #expect(sender.sent.isEmpty && box.requests(in: "conv_a").first?.status == .waiting)
-    sender.running = []
-    try await eventually("sent") { outcomes == [.sent] }
-    #expect(sender.sent == ["Bigger"] && box.requests.isEmpty)
-    queue(box, "First")
-    queue(box, "Second")
-    queue(box, "Elsewhere", session: "conv_b")
-    try await eventually("all sent") { sender.sent.count == 4 }
-    let firstIdx = try #require(sender.sent.firstIndex(of: "First"))
-    let secondIdx = try #require(sender.sent.firstIndex(of: "Second"))
-    #expect(secondIdx > firstIdx)
-    let hostOff = CoreError.Session(
-      kind: .hostOffline, message: "offline", detail: nil, requiresSignIn: false,
-      deliveryUncertain: false)
-    sender.failures = [hostOff]
-    var failOutcomes: [DesignOutboxOutcome] = []
-    let failedID = queue(box, "RetryMe") { failOutcomes.append($0) }
-    try await eventually("host offline") { !failOutcomes.isEmpty }
-    let offlineCopy = DesignRequestOutbox.Copy.hostOffline
-    #expect(failOutcomes == [.failed(offlineCopy)])
-    #expect(box.requests.first?.status == .failed(offlineCopy, canRetry: true))
-    box.retry(failedID)
-    try await eventually("retried") { failOutcomes.count == 2 }
-    #expect(failOutcomes.last == .sent && sender.sent.last == "RetryMe")
-    sender.failures = [CoreError.InvalidState(message: "nope")]
-    let droppedID = queue(box, "Other")
-    try await eventually("failed") {
-      box.requests.first?.status == .failed("Couldn't send: nope", canRetry: true)
+    #expect(snd.sent.isEmpty && box.requests(in: "conv_a").first?.status == .waiting)
+    snd.running = []
+    try await waitFor { outs == [.sent] }
+    #expect(snd.sent == ["Bigger"] && box.requests.isEmpty)
+    for (txt, sid) in [("First", "conv_a"), ("Second", "conv_a"), ("Elsewhere", "conv_b")] {
+      queue(box, txt, sid: sid)
     }
-    box.remove(droppedID)
-    #expect(box.requests.isEmpty)
-    sender.running = ["conv_a"]
-    var switched: [DesignOutboxOutcome] = []
-    let switchedID = queue(box, "ForAda") { switched.append($0) }
-    sender.signedIn = Self.grace
-    sender.running = []
-    try await eventually("mismatch") { !switched.isEmpty }
-    #expect(
-      switched == [.failed(DesignRequestOutbox.Copy.accountChanged)] && sender.sent.last != "ForAda"
+    try await waitFor { snd.sent.count == 4 }
+    let (idx1, idx2) = (
+      try #require(snd.sent.firstIndex(of: "First")),
+      try #require(snd.sent.firstIndex(of: "Second"))
     )
-    sender.signedIn = Self.ada
-    box.retry(switchedID)
-    try await eventually("retried as ada") { sender.sent.last == "ForAda" }
+    #expect(idx2 > idx1)
+    func checkFail(
+      _ txt: String, _ copy: String, retry: Bool = true, afterQueue: () -> Void = {},
+      beforeRetry: () -> Void = {}
+    ) async throws {
+      var res: [DesignOutboxOutcome] = []
+      let id = queue(box, txt) { res.append($0) }
+      afterQueue()
+      try await waitFor { !res.isEmpty }
+      #expect(
+        res == [.failed(copy)] && box.requests.first?.status == .failed(copy, canRetry: true)
+          && snd.sent.last != txt)
+      if retry {
+        beforeRetry()
+        box.retry(id)
+        try await waitFor { res.count == 2 }
+        #expect(res.last == .sent && snd.sent.last == txt)
+      } else {
+        box.remove(id)
+        #expect(box.requests.isEmpty)
+      }
+    }
+    snd.fails = [
+      CoreError.Session(
+        kind: .hostOffline, message: "offline", detail: nil, requiresSignIn: false,
+        deliveryUncertain: false)
+    ]
+    try await checkFail("RetryMe", Copy.hostOffline)
+    snd.fails = [CoreError.InvalidState(message: "nope")]
+    try await checkFail("Other", "Couldn't send: nope", retry: false)
+    snd.running = ["conv_a"]
+    try await checkFail(
+      "ForAda", Copy.accountChanged, afterQueue: { (snd.signedIn, snd.running) = (Self.grace, []) },
+      beforeRetry: { snd.signedIn = Self.ada })
   }
-
   @Test func slowStalledCoreUploadAndPersistence() async throws {
-    let sender = Sender()
-    sender.hangs = true
-    let box = sender.outbox(slow: .milliseconds(20), stalled: .milliseconds(80))
-    var outcomes: [DesignOutboxOutcome] = []
-    let first = queue(box, "First", tool: .draw) { outcomes.append($0) }
+    let snd = Sender()
+    snd.hangs = true
+    let box = snd.outbox(slow: .milliseconds(20), stalled: .milliseconds(80))
+    var outs: [DesignOutboxOutcome] = []
+    let first = queue(box, "First", tool: .draw) { outs.append($0) }
     queue(box, "Second", tool: .draw)
-    try await eventually("slow") { box.requests.first?.isSlow == true }
+    try await waitFor { box.requests.first?.isSlow == true }
     #expect(box.requests.first?.status == .sending)
-    try await eventually("stalled") { !outcomes.isEmpty }
-    let stalledCopy = DesignRequestOutbox.Copy.stalled
-    #expect(outcomes == [.failed(stalledCopy)] && box.requests.first?.isSlow == false)
-    #expect(box.requests.first?.status == .failed(stalledCopy, canRetry: true))
-    sender.hangs = false
-    try await eventually("second sends") { sender.sent == ["Second"] && box.requests.count == 1 }
+    try await waitFor { !outs.isEmpty }
+    #expect(outs == [.failed(Copy.stalled)] && box.requests.first?.isSlow == false)
+    #expect(box.requests.first?.status == .failed(Copy.stalled, canRetry: true))
+    snd.hangs = false
+    try await waitFor { snd.sent == ["Second"] && box.requests.count == 1 }
     box.remove(first)
     #expect(box.requests.isEmpty)
-    let live = try await LiveComposer()
-    live.acceptMessages()
-    let filesPath = "\(sessionPath)/resources/files"
-    live.server.route(
-      filesPath, method: "POST", .json(#"{"id":"file_1","session_id":"conv_a"}"#, status: 201))
-    live.composer.text = "my own draft"
-    var coreOutcomes: [DesignOutboxOutcome] = []
-    queue(DesignRequestOutbox(connection: live.store), "Make it red") { coreOutcomes.append($0) }
-    try await eventually("core sent") { coreOutcomes == [.sent] }
-    #expect(live.postedTexts == ["Make it red"] && live.composer.text == "my own draft")
-    #expect(live.server.requests(to: filesPath, method: "POST").count == 1)
-
-    let relaunchDir = makeTempDir("design-outbox")
-    defer { try? FileManager.default.removeItem(at: relaunchDir) }
-    let closed = Sender()
-    closed.running = ["conv_a"]
-    queue(closed.outbox(storage: .init(folder: relaunchDir)), "Rounder corners", tool: .draw)
-    let afterSender = Sender()
-    afterSender.running = ["conv_a"]
-    let after = afterSender.outbox(storage: .init(folder: relaunchDir))
+    let live = try await Live()
+    live.accept()
+    live.allowUpload()
+    live.comp.text = "my own draft"
+    var coreOut: [DesignOutboxOutcome] = []
+    queue(DesignRequestOutbox(connection: live.store), "Make it red") { coreOut.append($0) }
+    try await waitFor { coreOut == [.sent] }
+    #expect(live.sent == ["Make it red"] && live.comp.text == "my own draft")
+    #expect(live.srv.hits("\(convA)/resources/files", "POST") == 1)
+    let root = makeTempDir("design-outbox")
+    defer { rmDir(root) }
+    let (relDir, expDir, closed, afterSnd) = (
+      root.appending(path: "rel"), root.appending(path: "exp"), Sender(), Sender()
+    )
+    (closed.running, afterSnd.running) = (["conv_a"], ["conv_a"])
+    queue(closed.outbox(storage: .init(folder: relDir)), "Rounder corners", tool: .draw)
+    let after = afterSnd.outbox(storage: .init(folder: relDir))
     after.restoreSaved()
-    let restored = try #require(after.requests.first)
-    #expect(restored.text == "Rounder corners" && restored.files == [Self.shot])
-    #expect(restored.status == .failed(DesignRequestOutbox.Copy.restored, canRetry: true))
-    afterSender.running = []
+    let rest = try #require(after.requests.first)
+    #expect(
+      rest.text == "Rounder corners" && rest.files == [Self.shot]
+        && rest.status == .failed(Copy.restored, canRetry: true))
+    afterSnd.running = []
     try await Task.sleep(for: .milliseconds(40))
-    #expect(afterSender.sent.isEmpty)
-    after.retry(restored.id)
-    try await eventually("retried") {
-      afterSender.sent == ["Rounder corners"] && after.requests.isEmpty
-    }
-    let again = afterSender.outbox(storage: .init(folder: relaunchDir))
+    #expect(afterSnd.sent.isEmpty)
+    after.retry(rest.id)
+    try await waitFor { afterSnd.sent == ["Rounder corners"] && after.requests.isEmpty }
+    let again = afterSnd.outbox(storage: .init(folder: relDir))
     again.restoreSaved()
     #expect(again.requests.isEmpty)
-    let expiryDir = makeTempDir("design-outbox-expiry")
-    defer { try? FileManager.default.removeItem(at: expiryDir) }
     var now = Date(timeIntervalSince1970: 1_800_000_000)
-    let expirySender = Sender()
-    expirySender.running = ["conv_a"]
-    let storage = DesignOutboxStorage(folder: expiryDir) { now }
-    queue(expirySender.outbox(storage: storage, now: { now }), "Old", tool: .draw)
-    now += 3_600
-    expirySender.signedIn = Self.grace
-    queue(expirySender.outbox(storage: storage, now: { now }), "Grace's", tool: .draw)
-    let elsewhere = DesignOutboxOwner(server: "https://other.example.org", account: "ada")
-    expirySender.signedIn = elsewhere
-    queue(expirySender.outbox(storage: storage, now: { now }), "Elsewhere", tool: .draw)
+    let expSnd = Sender()
+    expSnd.running = ["conv_a"]
+    let (stor, other) = (
+      DesignOutboxStorage(folder: expDir) { now },
+      DesignOutboxOwner(server: "https://other.example.org", account: "ada")
+    )
+    for (owner, shift, label) in [
+      (Self.ada, 0.0, "Old"), (Self.grace, 3_600.0, "Grace's"), (other, 0.0, "Elsewhere"),
+    ] {
+      (now, expSnd.signedIn) = (now + shift, owner)
+      queue(expSnd.outbox(storage: stor, now: { now }), label, tool: .draw)
+    }
     now += DesignOutboxStorage.lifetime
     let restoreAs: (DesignOutboxOwner) -> [String] = { owner in
-      expirySender.signedIn = owner
-      let restoredBox = expirySender.outbox(storage: DesignOutboxStorage(folder: expiryDir) { now })
-      { now }
-      restoredBox.restoreSaved()
-      return restoredBox.requests.map(\.text)
+      expSnd.signedIn = owner
+      let rBox = expSnd.outbox(storage: .init(folder: expDir) { now }, now: { now })
+      rBox.restoreSaved()
+      return rBox.requests.map(\.text)
     }
     #expect(
-      restoreAs(Self.ada).isEmpty && restoreAs(elsewhere) == ["Elsewhere"]
+      restoreAs(Self.ada).isEmpty && restoreAs(other) == ["Elsewhere"]
         && restoreAs(Self.grace).isEmpty)
   }
 }

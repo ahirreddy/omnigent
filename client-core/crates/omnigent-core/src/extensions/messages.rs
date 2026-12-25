@@ -63,17 +63,11 @@ pub fn granted_host_methods(permissions: &[String]) -> Vec<String> {
 }
 
 pub_enums! {
-    /// A message from an extension's page.
-    #[derive(Debug, Clone, PartialEq)]
-    pub enum ExtensionInbound {
+    #[derive(Debug, Clone, PartialEq)] pub enum ExtensionInbound => "A message from an extension's page." {
         Ready => "The page activated.",
         Incompatible { sdk_api_version: f64 => "The SDK's version." } => "The page's SDK speaks another bridge version.",
         Failed { message: String => "Why." } => "The page failed to activate.",
-        Request {
-            request_id: String => "Unique among the page's requests in flight.",
-            method: String => "The method.",
-            params: Option<Value> => "Its parameters, as sent.",
-        } => "A host method call.",
+        Request { request_id: String => "Unique among the page's requests in flight.", method: String => "The method.", params: Option<Value> => "Its parameters, as sent.", } => "A host method call.",
         Cancel { request_id: String => "The request." } => "The page gave up on a request.",
     }
 }

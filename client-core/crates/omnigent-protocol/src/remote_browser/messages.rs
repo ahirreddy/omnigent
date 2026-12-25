@@ -10,36 +10,34 @@ use crate::wire_enum::{eq_structs, pub_enums, pub_structs, wire_enum, wire_struc
 pub const PROTOCOL_VERSION: u32 = 1;
 
 wire_enum! {
-    /// The connection's mode.
-    pub enum AttachMode {
+    pub enum AttachMode => "The connection's mode." {
         View = "view" => "Read-only viewer (`LEVEL_READ`).",
         Control = "control" => "May take control (`LEVEL_OWNER`).",
+
     }
-    /// Who owns a tab.
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "ControlOwner"))]
-    pub enum Owner {
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "ControlOwner"))] pub enum Owner => "Who owns a tab." {
         Agent = "agent" => "The agent.",
         User = "user" => "The user.",
+
     }
-    /// Which connection holds the user's control, from this connection's point of view.
-    pub enum Holder {
+    pub enum Holder => "Which connection holds the user's control, from this connection's point of view." {
         This = "this" => "This connection.",
         Other = "other" => "Another connection.",
+
     }
-    /// Encode quality preset.
-    pub enum Quality {
+    pub enum Quality => "Encode quality preset." {
         Low = "low" => "About half the default bitrate.",
         Medium = "medium" => "The default.",
         High = "high" => "About twice the default bitrate.",
+
     }
-    /// Stream codec preference.
-    pub enum CodecPreference {
+    pub enum CodecPreference => "Stream codec preference." {
         Auto = "auto" => "The host picks (H.264).",
         H264 = "h264" => "H.264.",
         Jpeg = "jpeg" => "JPEG frames (low power).",
+
     }
-    /// The focused field's virtual keyboard mode.
-    pub enum TextInputMode {
+    pub enum TextInputMode => "The focused field's virtual keyboard mode." {
         None = "none" => "No editable field is focused.",
         Text = "text" => "Plain text.",
         Tel = "tel" => "Telephone number.",
@@ -48,25 +46,23 @@ wire_enum! {
         Numeric = "numeric" => "Integer.",
         Decimal = "decimal" => "Decimal number.",
         Search = "search" => "Search field.",
+
     }
-    /// A JS dialog's kind.
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteDialogKind"))]
-    pub enum DialogKind {
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteDialogKind"))] pub enum DialogKind => "A JS dialog's kind." {
         Alert = "alert" => "`alert()`.",
         Confirm = "confirm" => "`confirm()`.",
         Prompt = "prompt" => "`prompt()`.",
         BeforeUnload = "beforeunload" => "`onbeforeunload`.",
         FileChooser = "file_chooser" => "`<input type=file>`.",
+
     }
-    /// Why a tab ended.
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteTabClosedReason"))]
-    pub enum TabClosedReason {
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteTabClosedReason"))] pub enum TabClosedReason => "Why a tab ended." {
         Closed = "closed" => "Closed by the agent, the user or the session's end.",
         Crashed = "crashed" => "The renderer crashed.",
         HostExit = "host_exit" => "The host exited.",
+
     }
-    /// Why the control state changed.
-    pub enum ControlReason {
+    pub enum ControlReason => "Why the control state changed." {
         Take = "take" => "A connection took control.",
         Release = "release" => "The holder released control.",
         Handoff = "handoff" => "An agent handoff opened or closed.",
@@ -74,83 +70,82 @@ wire_enum! {
         GraceExpired = "grace_expired" => "The grace period ended; the agent owns the tab again.",
         Agent = "agent" => "The agent took the tab back.",
         AgentActivity = "agent_activity" => "The agent's activity on the tab changed.",
+
     }
-    /// What an agent driving the tab over Chrome's debugging protocol does.
-    pub enum AgentActivity {
+    pub enum AgentActivity => "What an agent driving the tab over Chrome's debugging protocol does." {
         Active = "active" => "It acted in the last few seconds.",
         Idle = "idle" => "It holds the tab but has not acted recently.",
+
     }
-    /// Why the client asks for an IDR.
-    pub enum KeyframeReason {
+    pub enum KeyframeReason => "Why the client asks for an IDR." {
         DecoderError = "decoder_error" => "The decoder failed.",
         Flush = "flush" => "The renderer flushed.",
         Gap = "gap" => "A frame was missing or unreadable.",
         User = "user" => "The user asked.",
+
     }
-    /// Which JPEG to send.
-    pub enum StillKind {
+    pub enum StillKind => "Which JPEG to send." {
         Still = "still" => "Full viewport.",
         Thumbnail = "thumbnail" => "At most 320 px wide.",
+
     }
-    /// A mouse event's kind.
-    pub enum MouseKind {
+    pub enum MouseKind => "A mouse event's kind." {
         Move = "move" => "Pointer moved.",
         Down = "down" => "Button pressed.",
         Up = "up" => "Button released.",
         Wheel = "wheel" => "Wheel or trackpad scroll.",
         Leave = "leave" => "The pointer left the view.",
+
     }
-    /// A mouse button.
-    pub enum MouseButton {
+    pub enum MouseButton => "A mouse button." {
         Left = "left" => "Primary.",
         Middle = "middle" => "Middle.",
         Right = "right" => "Secondary.",
+
     }
-    /// A key event's kind.
-    pub enum KeyKind {
+    pub enum KeyKind => "A key event's kind." {
         RawKeyDown = "rawkeydown" => "Key down, before text is produced.",
         KeyUp = "keyup" => "Key up.",
         Char = "char" => "Text produced by a key press.",
+
     }
-    /// An IME operation.
-    pub enum ImeOp {
+    pub enum ImeOp => "An IME operation." {
         SetComposition = "set_composition" => "Replace the marked text.",
         Commit = "commit" => "Commit text.",
         Finish = "finish" => "Finish composing, keeping the marked text.",
         Cancel = "cancel" => "Cancel composing.",
+
     }
-    /// A navigation command.
-    pub enum NavOp {
+    pub enum NavOp => "A navigation command." {
         Navigate = "navigate" => "Load `url`.",
         Back = "back" => "History back.",
         Forward = "forward" => "History forward.",
         Reload = "reload" => "Reload.",
         Stop = "stop" => "Stop loading.",
+
     }
-    /// A control request.
-    pub enum ControlOp {
+    pub enum ControlOp => "A control request." {
         Take = "take" => "Take control.",
         Release = "release" => "Hand back to the agent.",
+
     }
-    /// Who created a tab.
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "TabCreator"))]
-    pub enum CreatedBy {
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "TabCreator"))] pub enum CreatedBy => "Who created a tab." {
         Agent = "agent" => "The agent.",
         User = "user" => "The user.",
+
     }
-    /// Whose viewport is applied (protocol v1.1, design doc section 16.2).
-    pub enum ViewportScope {
+    pub enum ViewportScope => "Whose viewport is applied (protocol v1.1, design doc section 16.2)." {
         Tab = "tab" => "The tab's own (the agent's).",
         Control = "control" => "The holder's, restored when control returns to the agent.",
+
     }
-    /// Mobile emulation (protocol v1.1).
-    pub enum MobileEmulation {
+    pub enum MobileEmulation => "Mobile emulation (protocol v1.1)." {
         Off = "off" => "A desktop page.",
         Layout = "layout" => "Mobile layout: meta viewport, overlay scroll bars and touch support.",
         Site = "site" => "Mobile layout and a mobile user agent.",
+
     }
-    /// An edit command (protocol v1.1).
-    pub enum EditOp {
+    pub enum EditOp => "An edit command (protocol v1.1)." {
         Copy = "copy" => "Copy the selection.",
         Cut = "cut" => "Cut the selection.",
         Paste = "paste" => "Insert `text` as a paste.",
@@ -158,13 +153,14 @@ wire_enum! {
         Undo = "undo" => "Undo.",
         Redo = "redo" => "Redo.",
         Delete = "delete" => "Delete the selection.",
+
     }
-    /// A touch point's phase (protocol v1.1).
-    pub enum TouchKind {
+    pub enum TouchKind => "A touch point's phase (protocol v1.1)." {
         Start = "start" => "The finger went down.",
         Move = "move" => "The finger moved.",
         End = "end" => "The finger lifted.",
         Cancel = "cancel" => "The system cancelled the touch.",
+
     }
 }
 
@@ -212,36 +208,24 @@ pub mod modifiers {
 }
 
 pub_structs! {
-    /// The tab's viewport in CSS px.
-    #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteViewport"))]
-    pub struct Viewport {
+    #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteViewport"))] pub struct Viewport => "The tab's viewport in CSS px." {
         #[cfg_attr(feature = "uniffi", uniffi(name = "width"))] pub w: u32 => "Width.",
         #[cfg_attr(feature = "uniffi", uniffi(name = "height"))] pub h: u32 => "Height.",
         pub dpr: f64 => "Device pixel ratio.",
     }
-    /// A rectangle in viewport CSS px.
-    #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteRect"))]
-    pub struct Rect {
+    #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteRect"))] pub struct Rect => "A rectangle in viewport CSS px." {
         pub x: f64 => "Left.",
         pub y: f64 => "Top.",
         #[cfg_attr(feature = "uniffi", uniffi(name = "width"))] pub w: f64 => "Width.",
         #[cfg_attr(feature = "uniffi", uniffi(name = "height"))] pub h: f64 => "Height.",
     }
-    /// `selection` (v1.1): the page's selection or caret.
-    #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteSelection"))]
-    pub struct SelectionState {
+    #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteSelection"))] pub struct SelectionState => "`selection` (v1.1): the page's selection or caret." {
         pub editable: bool => "The focus is an editable field.",
         pub collapsed: bool => "Nothing is selected (a caret, or no selection).",
         pub length: u32 => "Selected UTF-16 code units.",
         #[serde(default, skip_serializing_if = "Option::is_none")] pub rect: Option<Rect> => "Where the selection (or the focused field) is, in viewport CSS px.",
     }
-    /// `scroll` (v1.1): the main frame's scroll offset and sizes, CSS px.
-    #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteScrollMetrics"))]
-    pub struct ScrollMetrics {
+    #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteScrollMetrics"))] pub struct ScrollMetrics => "`scroll` (v1.1): the main frame's scroll offset and sizes, CSS px." {
         pub x: f64 => "Horizontal offset.",
         pub y: f64 => "Vertical offset.",
         #[cfg_attr(feature = "uniffi", uniffi(name = "content_width"))] pub content_w: f64 => "Content width.",
@@ -249,17 +233,11 @@ pub_structs! {
         #[cfg_attr(feature = "uniffi", uniffi(name = "viewport_width"))] pub viewport_w: f64 => "Layout viewport width.",
         #[cfg_attr(feature = "uniffi", uniffi(name = "viewport_height"))] pub viewport_h: f64 => "Layout viewport height.",
     }
-    /// A pending agent handoff (`browser_request_human`).
-    #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserHandoff"))]
-    pub struct Handoff {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserHandoff"))] pub struct Handoff => "A pending agent handoff (`browser_request_human`)." {
         pub id: String => "The elicitation id.",
         pub reason: String => "What the agent asks the user to do.",
     }
-    /// `nav`: the page's navigation state.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserNav"))]
-    pub struct NavState {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserNav"))] pub struct NavState => "`nav`: the page's navigation state." {
         pub url: String => "Current URL.",
         pub title: String => "Page title.",
         pub loading: bool => "Loading.",
@@ -268,20 +246,14 @@ pub_structs! {
         pub can_go_forward: bool => "History forward is possible.",
         #[serde(default, skip_serializing_if = "Option::is_none")] pub favicon_url: Option<String> => "Favicon.",
     }
-    /// `dialog`.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserDialog"))]
-    pub struct DialogOpened {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserDialog"))] pub struct DialogOpened => "`dialog`." {
         pub id: String => "Id for `dialog_reply`.",
         pub kind: DialogKind => "Kind.",
         pub message: String => "The page's message.",
         #[serde(default, skip_serializing_if = "Option::is_none")] pub default_text: Option<String> => "`prompt()`'s default text.",
         #[serde(default, skip_serializing_if = "Option::is_none")] pub origin: Option<String> => "The page origin.",
     }
-    /// `stats`.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserStats"))]
-    pub struct Stats {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserStats"))] pub struct Stats => "`stats`." {
         pub fps: f64 => "Frames per second sent.",
         pub kbps: f64 => "Kilobits per second sent.",
         pub encode_ms_p50: f64 => "Median encode time.",
@@ -290,55 +262,50 @@ pub_structs! {
         pub in_flight_bytes: u64 => "Unacked bytes.",
         pub host_cpu: f64 => "Host CPU in cores.",
     }
-    /// A UTF-16 range.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ImeRange"))]
-    pub struct TextRange {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ImeRange"))] pub struct TextRange => "A UTF-16 range." {
         pub start: u32 => "Start offset.",
         pub end: u32 => "End offset.",
     }
 }
 
 eq_structs! {
-    /// `edit` (v1.1).
-    pub struct EditCommand {
+    pub struct EditCommand => "`edit` (v1.1)." {
         req op: EditOp => "The command.",
         opt text: String => "The text to paste.",
+
     }
-    /// `clipboard` (v1.1): the text a `copy` or `cut` took from the page.
-    pub struct ClipboardText {
+    pub struct ClipboardText => "`clipboard` (v1.1): the text a `copy` or `cut` took from the page." {
         req op: EditOp => "`copy` or `cut`.",
         req text: String => "The text.",
+
     }
-    /// Control ownership as one connection sees it.
-    pub struct ControlState {
+    pub struct ControlState => "Control ownership as one connection sees it." {
         req owner: Owner => "Who owns the tab.",
         opt holder: Holder => "Which connection holds the user's control.",
         opt user_id: String => "The controlling user.",
         opt handoff: Handoff => "A pending handoff.",
         opt agent: AgentActivity => "The agent's activity while its proxy holds the tab.",
+
     }
-    /// The ack window.
-    #[derive(Copy)]
-    pub struct AckWindow {
+    #[derive(Copy)] pub struct AckWindow => "The ack window." {
         req max_frames: u32 => "Unacked frames allowed.",
         req max_bytes: u64 => "Unacked bytes allowed.",
+
     }
-    /// `control`.
-    pub struct ControlUpdate {
+    pub struct ControlUpdate => "`control`." {
         /// The new state.
         #[serde(flatten)]
         state: ControlState,
         opt reason: ControlReason => "Why it changed.",
+
     }
-    /// `error`.
-    pub struct HostError {
+    pub struct HostError => "`error`." {
         req code: String => "Machine-readable code, for example `not_in_control`.",
         req message: String => "Detail.",
         req fatal: bool => "A close follows.",
+
     }
-    /// The client's `hello`.
-    pub struct ClientHello {
+    pub struct ClientHello => "The client's `hello`." {
         req protocol: u32 => "Protocol major.",
         req client: String => "Client name and platform.",
         req decoders: Vec<String> => "Codecs the client decodes.",
@@ -347,59 +314,56 @@ eq_structs! {
         /// Optional capabilities.
         #[serde(default)]
         features: Vec<String>,
+
     }
-    /// `key`.
-    pub struct KeyEvent {
+    pub struct KeyEvent => "`key`." {
         req kind: KeyKind => "Kind.",
         req code: String => "DOM `KeyboardEvent.code`.",
         req key: String => "DOM `KeyboardEvent.key`.",
         opt text: String => "Characters to insert, for `char`.",
         req modifiers: u32 => "[`modifiers`] bits.",
         req repeat: bool => "Auto-repeat.",
+
     }
-    /// `ime`.
-    pub struct ImeEvent {
+    pub struct ImeEvent => "`ime`." {
         req op: ImeOp => "Operation.",
         opt text: String => "Marked or committed text.",
         opt selection: TextRange => "Selection within `text`.",
         opt replacement: TextRange => "Range of the field to replace.",
+
     }
-    /// `nav` from the client.
-    pub struct NavCommand {
+    pub struct NavCommand => "`nav` from the client." {
         req op: NavOp => "Operation.",
         opt url: String => "URL, for `navigate`.",
+
     }
-    /// `dialog_reply`.
-    pub struct DialogReply {
+    pub struct DialogReply => "`dialog_reply`." {
         req id: String => "The dialog.",
         req accept: bool => "OK or Cancel.",
         opt text: String => "Text for `prompt()`.",
+
     }
 }
 
 wire_structs! {
-    /// `viewport` from the host: the viewport and, in v1.1, whose it is.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct ViewportUpdate {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct ViewportUpdate => "`viewport` from the host: the viewport and, in v1.1, whose it is." {
         /// The viewport.
         #[serde(flatten)]
         viewport: Viewport,
         opt scope: ViewportScope => "Whose viewport it is; absent means `tab`.",
         opt mobile: MobileEmulation => "Mobile emulation; absent means `off`.",
         opt agent: Viewport => "The agent's viewport while `scope` is `control`.",
+
     }
-    /// `resize` from the client.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct ResizeRequest {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct ResizeRequest => "`resize` from the client." {
         /// The viewport wanted.
         #[serde(flatten)]
         viewport: Viewport,
         opt scope: ViewportScope => "Whose viewport this is; absent means `tab`.",
         opt mobile: MobileEmulation => "Mobile emulation; non-`off` forces `scope: control`.",
+
     }
-    /// `touch` (v1.1): one touch point.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct TouchEvent {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct TouchEvent => "`touch` (v1.1): one touch point." {
         req kind: TouchKind => "Phase.",
         req id: u32 => "Stable per finger.",
         req x: f64 => "X in CSS px.",
@@ -407,18 +371,16 @@ wire_structs! {
         opt radius: f64 => "Contact radius in CSS px.",
         opt pressure: f64 => "Pressure, 0–1.",
         req modifiers: u32 => "[`modifiers`] bits.",
+
     }
-    /// Effective stream settings.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct Settings {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct Settings => "Effective stream settings." {
         req max_fps: u32 => "Frame-rate cap.",
         req quality: Quality => "Quality preset.",
         req scale: f64 => "Encode scale, 0.25–1.",
         req codec: CodecPreference => "Codec preference.",
+
     }
-    /// The host's `hello`.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct HostHello {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct HostHello => "The host's `hello`." {
         req protocol: u32 => "Protocol major in use.",
         req tab_id: String => "The tab.",
         req profile: String => "The tab's profile.",
@@ -434,30 +396,26 @@ wire_structs! {
         /// Optional capabilities.
         #[serde(default)]
         features: Vec<String>,
+
     }
-    /// A custom cursor image.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct CustomCursor {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct CustomCursor => "A custom cursor image." {
         req png_base64: String => "PNG, base64.",
         req hotspot_x: f64 => "Hotspot x in image px.",
         req hotspot_y: f64 => "Hotspot y in image px.",
         req scale: f64 => "Image scale (device px per CSS px).",
+
     }
-    /// `cursor`.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct CursorUpdate {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct CursorUpdate => "`cursor`." {
         req cursor: String => "A CSS `cursor` keyword, or `custom`.",
         opt custom: CustomCursor => "The image for `custom`.",
+
     }
-    /// `text_input`.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct TextInputUpdate {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct TextInputUpdate => "`text_input`." {
         req mode: TextInputMode => "Virtual keyboard mode.",
         opt caret_rect: Rect => "Caret position.",
+
     }
-    /// `mouse`.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    pub struct MouseEvent {
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct MouseEvent => "`mouse`." {
         req kind: MouseKind => "Kind.",
         req x: f64 => "X in CSS px.",
         req y: f64 => "Y in CSS px.",
@@ -466,28 +424,23 @@ wire_structs! {
         req modifiers: u32 => "[`modifiers`] bits.",
         opt dx: f64 => "Wheel x delta, CSS px.",
         opt dy: f64 => "Wheel y delta, CSS px; positive scrolls content down.",
+
     }
-    /// `settings` from the client: only the fields to change.
-    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-    pub struct SettingsUpdate {
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)] pub struct SettingsUpdate => "`settings` from the client: only the fields to change." {
         opt max_fps: u32 => "Frame-rate cap.",
         opt quality: Quality => "Quality preset.",
         opt scale: f64 => "Encode scale.",
         opt codec: CodecPreference => "Codec preference.",
         opt stats: bool => "Per-connection stats.",
+
     }
 }
 
 pub_enums! {
-    /// Why a text frame could not be decoded.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum MessageError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum MessageError => "Why a text frame could not be decoded." {
         #[error("message is not JSON: {message}")] Syntax { message: String => "The parser's message." } => "Not JSON.",
         #[error("message is not an object with a string type")] NoType => "Not an object with a string `type`.",
-        #[error("message {message_type:?} is malformed: {message}")] Invalid {
-            message_type: String => "Its `type`.",
-            message: String => "The decoder's message.",
-        } => "A known type with the wrong shape.",
+        #[error("message {message_type:?} is malformed: {message}")] Invalid { message_type: String => "Its `type`.", message: String => "The decoder's message.", } => "A known type with the wrong shape.",
         #[error("message could not be encoded: {message}")] Encode { message: String => "The serializer's message." } => "Encoding failed (a non-finite number).",
     }
 }
@@ -689,9 +642,7 @@ remote_messages! {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     struct Refusing;
-
     impl Serialize for Refusing {
         fn serialize<S: serde::Serializer>(&self, _s: S) -> Result<S::Ok, S::Error> {
             Err(serde::ser::Error::custom("refused"))

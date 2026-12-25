@@ -22,12 +22,10 @@ pub mod keys {
 /// How many recent servers are kept.
 pub const MAX_RECENT_SERVERS: usize = 5;
 
-/// A host storage failure, with the platform's message.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{message}")]
-pub struct SettingsStorageError {
-    /// Host-provided detail.
-    pub message: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] #[error("{message}")] pub struct SettingsStorageError => "A host storage failure, with the platform's message." {
+        pub message: String => "Host-provided detail.",
+    }
 }
 
 /// Host key-value persistence (`UserDefaults`, a JSON file, `localStorage`).
@@ -44,17 +42,9 @@ pub trait SettingsStorage {
 }
 
 pub_enums! {
-    /// Why a settings operation failed.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum SettingsError {
-        #[error("settings storage failed for {key}: {source}")] Storage {
-            key: String => "The key being read or written.",
-            #[source] source: SettingsStorageError => "The host's error.",
-        } => "The host store failed for `key`.",
-        #[error("stored setting {key} is not {expected}")] UnexpectedValue {
-            key: String => "The key.",
-            expected: &'static str => "What was expected, for example `\"an array of strings\"`.",
-        } => "The stored value under `key` has the wrong type.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum SettingsError => "Why a settings operation failed." {
+        #[error("settings storage failed for {key}: {source}")] Storage { key: String => "The key being read or written.", #[source] source: SettingsStorageError => "The host's error.", } => "The host store failed for `key`.",
+        #[error("stored setting {key} is not {expected}")] UnexpectedValue { key: String => "The key.", expected: &'static str => "What was expected, for example `\"an array of strings\"`.", } => "The stored value under `key` has the wrong type.",
         #[error("the settings to import are not a JSON object")] ImportNotAnObject => "The Electron settings to import are not a JSON object.",
     }
 }
@@ -352,16 +342,12 @@ impl<S: SettingsStorage> SettingsStore<S> {
 }
 
 pub_structs! {
-    /// What [`SettingsStore::import_electron_settings`] did.
-    #[derive(Debug, Clone, PartialEq, Eq, Default)]
-    pub struct ElectronImportReport {
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct ElectronImportReport => "What [`SettingsStore::import_electron_settings`] did." {
         pub imported_server_url: bool => "Whether `server_url` became the saved server.",
         pub imported_recent_servers: usize => "How many recent servers were added.",
         pub skipped: Vec<SkippedSetting> => "Values that were not imported, and why.",
     }
-    /// One Electron setting that was not imported.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct SkippedSetting {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SkippedSetting => "One Electron setting that was not imported." {
         pub key: String => "The Electron key, with an index for list entries (`recent_servers[2]`).",
         pub value: String => "The value as JSON text.",
         pub reason: SkipReason => "Why it was skipped.",
@@ -369,9 +355,7 @@ pub_structs! {
 }
 
 pub_enums! {
-    /// Why an Electron setting was not imported.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum SkipReason {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum SkipReason => "Why an Electron setting was not imported." {
         NotAString => "The value is not a string.",
         NotAnArray => "The value is not an array.",
         AlreadySet => "The native store already has a saved server.",
@@ -464,20 +448,16 @@ fn read_string_list(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use serde_json::json;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::rc::Rc;
-
-    use serde_json::json;
-
-    use super::*;
-
     #[derive(Debug, Clone, Default)]
     struct MemoryStorage {
         values: Rc<RefCell<HashMap<String, Value>>>,
         fail_writes: Rc<RefCell<bool>>,
     }
-
     impl SettingsStorage for MemoryStorage {
         fn get(&self, key: &str) -> Result<Option<Value>, SettingsStorageError> {
             Ok(self.values.borrow().get(key).cloned())
@@ -508,7 +488,6 @@ mod tests {
         }
         assert_eq!(s.recent_servers().len(), MAX_RECENT_SERVERS);
         assert_eq!(s.recent_servers()[0], "https://c.example.com");
-
         let saved = "https://omnigent.example.com/omnigent";
         s.set_server_url(Some(saved.into())).unwrap();
         assert_eq!(
@@ -525,7 +504,6 @@ mod tests {
             !s.is_protocol_allowed("vscode", "https://two.example.com")
                 .unwrap()
         );
-
         assert!(
             s.suppress_auto_opening_oidc_server("https://OMNIGENT.example.com/omnigent/")
                 .unwrap()
@@ -535,14 +513,12 @@ mod tests {
         assert_eq!(s.auto_open_server_url().unwrap(), Some(saved));
         assert!(s.stop_auto_opening_oidc_server(saved).unwrap());
         assert_eq!(s.server_url(), None);
-
         *mem.fail_writes.borrow_mut() = true;
         assert!(matches!(
             s.set_server_url(Some("https://a.example.com".into())),
             Err(SettingsError::Storage { .. })
         ));
         assert_eq!(s.server_url(), None);
-
         let mut imp = SettingsStore::load(MemoryStorage::default()).unwrap();
         imp.remember_recent_server("https://native.example.com")
             .unwrap();

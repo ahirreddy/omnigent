@@ -327,13 +327,11 @@ fn form_post(
     })
 }
 
-/// A session token minted by sign-in or refresh. `Debug` is redacted.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OidcSession {
-    /// The session JWT: `Authorization: Bearer` or the session cookie value.
-    pub token: SecretString,
-    /// When the server said it expires, measured from the request time; `None` when unsaid.
-    pub expires_at_ms: Option<u64>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct OidcSession => "A session token minted by sign-in or refresh. `Debug` is redacted." {
+        pub token: SecretString => "The session JWT: `Authorization: Bearer` or the session cookie value.",
+        pub expires_at_ms: Option<u64> => "When the server said it expires, measured from the request time; `None` when unsaid.",
+    }
 }
 
 impl OidcSession {
@@ -345,13 +343,11 @@ impl OidcSession {
     }
 }
 
-/// A stored refresh grant.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OidcGrant {
-    /// The refresh token.
-    pub refresh_token: SecretString,
-    /// The server's user id at sign-in, when it said.
-    pub user_id: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct OidcGrant => "A stored refresh grant." {
+        pub refresh_token: SecretString => "The refresh token.",
+        pub user_id: Option<String> => "The server's user id at sign-in, when it said.",
+    }
 }
 
 impl OidcGrant {
@@ -391,29 +387,21 @@ impl OidcGrant {
 }
 
 pub_structs! {
-    /// A completed sign-in.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct SignedIn {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SignedIn => "A completed sign-in." {
         pub session: OidcSession => "The new session.",
         pub user_id: Option<String> => "The server's user id.",
         pub stale_grant_error: Option<SecureStoreError> => "The server issued no refresh grant, and forgetting an older one for this origin failed.",
     }
-    /// A grant forgotten locally and still to be revoked on the server. `Debug` is redacted.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct PendingRevocation {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PendingRevocation => "A grant forgotten locally and still to be revoked on the server. `Debug` is redacted." {
         server: OidcServer,
         grant: OidcGrant,
     }
-    /// The local half of a sign-out.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct ForgottenGrant {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ForgottenGrant => "The local half of a sign-out." {
         pub revocation: Option<PendingRevocation> => "The grant to revoke, when one was stored and readable.",
         pub load_error: Option<OidcError> => "Reading the stored grant failed, so it cannot be revoked (it is still deleted).",
         pub delete_error: Option<OidcError> => "Deleting the stored grant failed: it may still be used. The sign-out is incomplete.",
     }
-    /// What a whole sign-out did.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct SignOutReport {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SignOutReport => "What a whole sign-out did." {
         pub revocation: Option<RevokeOutcome> => "`None` when there was nothing to revoke.",
         pub load_error: Option<OidcError> => "See [`ForgottenGrant::load_error`].",
         pub delete_error: Option<OidcError> => "See [`ForgottenGrant::delete_error`].",

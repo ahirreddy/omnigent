@@ -44,12 +44,7 @@ pub const PRIVATE_CONTENT_TYPES: &[&str] = &[
     "redacted_reasoning",
 ];
 
-const PRIVATE_KEYS: &str = "\
-    authorization proxyauthorization cookie setcookie credentials credential apikey xapikey \
-    accesskey privatekey token accesstoken refreshtoken idtoken sessiontoken authtoken bearer \
-    accesskeyid reasoning thinking reasoningcontent reasoningtext rawreasoning hiddenreasoning \
-    thinkingtext thinkingcontent hiddenthoughts analysis chainofthought hiddencontent filedata \
-    imagedata audiodata b64json signature compactedmessages";
+const PRIVATE_KEYS: &str = "authorization proxyauthorization cookie setcookie credentials credential apikey xapikey accesskey privatekey token accesstoken refreshtoken idtoken sessiontoken authtoken bearer accesskeyid reasoning thinking reasoningcontent reasoningtext rawreasoning hiddenreasoning thinkingtext thinkingcontent hiddenthoughts analysis chainofthought hiddencontent filedata imagedata audiodata b64json signature compactedmessages";
 
 const PRIVATE_KEY_FRAGMENTS: &[&str] = &["password", "secret", "encrypted", "base64"];
 
@@ -245,9 +240,8 @@ fn number_text(number: &serde_json::Number) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn sanitization_and_budgets() {
@@ -275,7 +269,6 @@ mod tests {
                 .len()
                 < MAX_ENTRIES
         );
-
         let obj50: Map<String, Value> = (0..50).map(|i| (format!("k{i:02}"), json!(i))).collect();
         let ot = safe_display_text(&Value::Object(obj50));
         assert!(ot.contains(OMITTED_FIELDS) && !ot.contains("k45"));
@@ -309,7 +302,6 @@ mod tests {
         assert!(redacted.contains(OMITTED_ENTRIES) && !redacted.contains("PRIVATE_"));
         let thinking = json!([{"type": "thinking", "summary": "Gist", "thinking": "PRIVATE"}]);
         assert_eq!(safe_display_text(&thinking), "Gist");
-
         let b64 = "QUJD".repeat(100);
         for (raw, want) in [
             ("data:image/png;base64,AAAA", OMITTED_EMBEDDED_DATA),

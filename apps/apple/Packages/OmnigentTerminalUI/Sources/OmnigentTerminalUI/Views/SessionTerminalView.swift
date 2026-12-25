@@ -16,19 +16,16 @@ extension TerminalThemeMode {
 /// Opens a validated terminal link using the surrounding app's route.
 public struct TerminalLinkOpener {
   let open: @MainActor (URL) async -> Bool
-
   /// Installs the route used for this terminal.
   public init(_ open: @escaping @MainActor (URL) async -> Bool) { self.open = open }
 }
 
 final class TerminalLinkHandler {
   var open: (@MainActor (URL) async -> Bool)?
-
   func bind(to controller: TerminalSurfaceController, opener: TerminalLinkOpener?) {
     open = opener?.open
     controller.linkHandler = self
   }
-
   func unbind(from controller: TerminalSurfaceController?) {
     if controller?.linkHandler === self { controller?.linkHandler = nil }
     open = nil
@@ -45,8 +42,7 @@ extension TerminalSearch {
   var matchText: String? {
     guard let total else { return nil }
     guard total > 0 else { return "No matches" }
-    if let selected { return "\(min(selected, total - 1) + 1) of \(total)" }
-    return "\(total) matches"
+    return selected.map { "\(min($0, total - 1) + 1) of \(total)" } ?? "\(total) matches"
   }
 }
 
@@ -55,12 +51,10 @@ struct TerminalStatusCard: Equatable {
   let detail: String
   let symbol: String
   let canRetry: Bool
-
   init?(_ state: TerminalConnectionState) {
     switch state {
     case .closed(let reason):
-      title = Self.closedTitle(reason)
-      detail = Self.closedDetail(reason)
+      (title, detail) = Self.closedCopy(reason)
       symbol = "terminal"
       canRetry = true
     case .failed(let failure) where Self.shellIsGone(failure.message):
@@ -78,53 +72,39 @@ struct TerminalStatusCard: Equatable {
     default: return nil
     }
   }
-
   static func shellIsGone(_ message: String) -> Bool {
     message.contains("runner attach factory failed")
   }
-
-  private static func closedTitle(_ reason: TerminalCloseReason) -> String {
+  private static func closedCopy(_ reason: TerminalCloseReason) -> (String, String) {
     switch reason {
-    case .terminalEnded: "Terminal ended"
-    case .detached: "Terminal detached"
-    case .serverClosed: "Connection closed"
-    case .stopped: "Disconnected"
-    }
-  }
-
-  private static func closedDetail(_ reason: TerminalCloseReason) -> String {
-    switch reason {
-    case .terminalEnded(let reason):
-      reason.isEmpty ? "The terminal's program exited." : reason
-    case .detached(let reason):
-      reason.isEmpty ? "The terminal is still running. Reattach to continue." : reason
-    case .serverClosed(let code, let reason):
-      reason.isEmpty ? "The server closed the terminal (code \(code))." : "\(reason) (code \(code))"
-    case .stopped:
-      "You detached from this terminal."
+    case .terminalEnded(let text):
+      ("Terminal ended", text.isEmpty ? "The terminal's program exited." : text)
+    case .detached(let text):
+      (
+        "Terminal detached",
+        text.isEmpty ? "The terminal is still running. Reattach to continue." : text
+      )
+    case .serverClosed(let code, let text):
+      (
+        "Connection closed",
+        text.isEmpty ? "The server closed the terminal (code \(code))." : "\(text) (code \(code))"
+      )
+    case .stopped: ("Disconnected", "You detached from this terminal.")
     }
   }
 }
 
-typealias TerminalControllerMaker =
-  (any TerminalConnection) throws(GhosttyError) -> TerminalSurfaceController
-
 @MainActor
 final class TerminalControllerHolder {
   var result: Result<TerminalSurfaceController, GhosttyError>?
-
   func load(
     _ connection: any TerminalConnection,
-    make: TerminalControllerMaker = { connection throws(GhosttyError) in
-      try TerminalSurfaceController(connection: connection)
+    make: (any TerminalConnection) throws(GhosttyError) -> TerminalSurfaceController = {
+      try TerminalSurfaceController(connection: $0)
     }
   ) {
     guard result == nil else { return }
-    do {
-      result = .success(try make(connection))
-    } catch {
-      result = .failure(error)
-    }
+    do { result = .success(try make(connection)) } catch { result = .failure(error) }
   }
 }
 
@@ -144,20 +124,10 @@ public final class SessionTerminalView: NativeLayoutView {
     private var shown = false
     private var active = false
   #endif
-
   /// Links follow this pane's owner even when a controller moves between windows.
-  public var openTerminalURL: TerminalLinkOpener? {
-    didSet { updatePage() }
-  }
-
+  public var openTerminalURL: TerminalLinkOpener? { didSet { updatePage() } }
   /// Allows the pane owner to disable terminal actions while presenting modal UI.
-  public var isEnabled = true {
-    didSet {
-      guard oldValue != isEnabled else { return }
-      updatePage()
-    }
-  }
-
+  public var isEnabled = true { didSet { if oldValue != isEnabled { updatePage() } } }
   /// Mounts the existing controller when the view enters a window.
   public convenience init(controller: TerminalSurfaceController, opener: TerminalLinkOpener? = nil)
   {
@@ -165,21 +135,18 @@ public final class SessionTerminalView: NativeLayoutView {
     current = controller
     openTerminalURL = opener
   }
-
   /// Builds a controller for the connection once, when first shown.
   public convenience init(connection: any TerminalConnection, opener: TerminalLinkOpener? = nil) {
     self.init(frame: .zero)
     self.connection = connection
     openTerminalURL = opener
   }
-
   private override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(page)
     attachmentDidChange = { [weak self] in self?.movedToWindow($0) }
     onAppearanceChange { [weak self] in self?.applyAppearance() }
   }
-
   /// Reuses this pane when the active session changes.
   public func show(_ controller: TerminalSurfaceController) {
     guard controller !== current else {
@@ -195,21 +162,19 @@ public final class SessionTerminalView: NativeLayoutView {
     unavailable = nil
     if mounted { attach() }
   }
-
   /// Whether this pane is visible and is the active pane.
   public func updateFocus(isShown: Bool, isActive: Bool) {
     #if os(macOS)
       shown = isShown
       active = isActive
       if keyboard == nil {
-        let focus = PageFocusView(frame: .zero)
-        addSubview(focus)
-        keyboard = focus
+        let view = PageFocusView(frame: .zero)
+        addSubview(view)
+        keyboard = view
       }
       keyboard?.update(target: current?.view, isShown: isShown, isActive: isActive)
     #endif
   }
-
   private func movedToWindow(_ visible: Bool) {
     guard mounted != visible else { return }
     mounted = visible
@@ -228,21 +193,17 @@ public final class SessionTerminalView: NativeLayoutView {
       appliedAppearance = nil
     }
   }
-
   private func attach() {
     if let connection, current == nil {
       holder.load(connection)
       switch holder.result {
-      case .success(let controller):
-        current = controller
-      case .failure(let error):
-        if unavailable == nil {
-          let failure = TerminalUnavailableView(message: error.description)
-          failure.frame = bounds
-          addSubview(failure)
-          unavailable = failure
-        }
-      case nil: break
+      case .success(let controller): current = controller
+      case .failure(let error) where unavailable == nil:
+        let failure = TerminalUnavailableView(message: error.description)
+        failure.frame = bounds
+        addSubview(failure)
+        unavailable = failure
+      default: break
       }
     }
     guard let current else { return }
@@ -253,14 +214,12 @@ public final class SessionTerminalView: NativeLayoutView {
     #endif
     applyAppearance()
   }
-
   private func updatePage() {
     guard mounted, let current else { return }
     var context = NativeViewContext(view: self)
     context.isEnabled = isEnabled
     page.show(current, opener: openTerminalURL, context: context)
   }
-
   private func applyAppearance() {
     guard mounted, let current, current.view.parentView === page else { return }
     let scheme = TerminalThemeMode.current(in: self)
@@ -271,11 +230,9 @@ public final class SessionTerminalView: NativeLayoutView {
       try current.runtime.followColorScheme(scheme)
       appliedAppearance = appearance
       updatePage()
-    } catch {
-      current.report(error.description)
-    }
+    } catch { current.report(error.description) }
   }
-
+  /// Arranges the terminal surface and fallback error view.
   public override func arrange(in rect: CGRect) {
     page.place(in: rect)
     unavailable?.place(in: rect)
@@ -284,35 +241,27 @@ public final class SessionTerminalView: NativeLayoutView {
 
 final class TerminalUnavailableView: NativeLayoutView {
   private let stack: NativeStack
-
   init(message: String) {
     let icon = NativeIcon(symbol: "exclamationmark.triangle", pointSize: 28)
     let title = NativeLabel("Terminal unavailable", font: .preferredFont(forTextStyle: .headline))
-    title.align(.center)
     let detail = NativeLabel(message, secondary: true)
-    detail.align(.center)
+    for label in [title, detail] { label.align(.center) }
     stack = NativeStack(.vertical, spacing: 8, alignment: .center, views: [icon, title, detail])
     super.init(frame: .zero)
     addSubview(stack)
   }
-
   override func arrange(in rect: CGRect) {
-    let maxWidth = min(520, rect.width * 0.92)
-    let size = stack.contentSizeThatFits(width: maxWidth)
-    stack.place(
-      x: floor(rect.minX + (rect.width - size.width) / 2),
-      y: floor(rect.minY + (rect.height - size.height) / 2),
-      width: size.width, height: size.height)
+    let size = stack.contentSizeThatFits(width: min(520, rect.width * 0.92))
+    let left = floor(rect.minX + (rect.width - size.width) / 2)
+    let top = floor(rect.minY + (rect.height - size.height) / 2)
+    stack.place(x: left, y: top, width: size.width, height: size.height)
   }
 }
-
-// MARK: - Keyboard focus (macOS)
 
 #if os(macOS)
   extension TerminalSurfaceController {
     /// The typing target for a page that stays mounted while its terminal starts.
     public var keyboardTarget: NSView { view }
-
     /// The terminal receiving keystrokes in the key window, for the View menu.
     public static var focusedSurface: TerminalSurfaceController? {
       (NSApp.keyWindow?.firstResponder as? TerminalSurfaceNSView)?.controller
@@ -321,24 +270,17 @@ final class TerminalUnavailableView: NativeLayoutView {
 
   final class TerminalFocusRequest {
     static let settleDelay = Duration.milliseconds(100)
-
-    weak var window: NSWindow? {
-      didSet { recordBaseline() }
-    }
+    private static let activationKeys: Set<UInt16> = [0x24, 0x4C, 0x31]
+    weak var window: NSWindow? { didSet { recordBaseline() } }
     private(set) var isPending = false
     private weak var baseline: AnyObject?
     private var needsBaseline = false
-
     func begin(after event: NSEvent?) {
       isPending = !Self.movesThroughList(event)
       needsBaseline = isPending
       recordBaseline()
     }
-
-    func cancel() {
-      isPending = false
-    }
-
+    func cancel() { isPending = false }
     @discardableResult
     func complete(_ view: NSView) -> Bool {
       guard isPending, let window, unsafe view.window === window else { return false }
@@ -348,27 +290,18 @@ final class TerminalUnavailableView: NativeLayoutView {
       guard window.attachedSheet == nil, current === view || !movedAway else { return false }
       return window.makeFirstResponder(view)
     }
-
     static func release(_ view: NSView) {
       guard let window = unsafe view.window, window.firstResponder === view else { return }
       window.makeFirstResponder(nil)
     }
-
-    private static let activationKeys: Set<UInt16> = [0x24, 0x4C, 0x31]
-
     static func movesThroughList(_ event: NSEvent?) -> Bool {
       guard let event, event.type == .keyDown else { return false }
       return event.modifierFlags.isDisjoint(with: [.command, .control])
         && !activationKeys.contains(event.keyCode)
     }
-
     static func owner(of responder: NSResponder?) -> AnyObject? {
-      if let editor = responder as? NSTextView, editor.isFieldEditor, let field = editor.delegate {
-        return field
-      }
-      return responder
+      (responder as? NSTextView).flatMap { $0.isFieldEditor ? $0.delegate : nil } ?? responder
     }
-
     private func recordBaseline() {
       guard needsBaseline, let window else { return }
       baseline = Self.owner(of: window.firstResponder)
@@ -383,15 +316,14 @@ final class TerminalUnavailableView: NativeLayoutView {
     private var shown = false
     private var wantsKeyboard = false
     private var pending: Task<Void, Never>?
-
+    /// Transparent to mouse events.
     public override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
+    /// Tracks the hosting window for pending focus requests.
     public override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       request.window = unsafe window
       scheduleFocus()
     }
-
     /// Requests focus when this page becomes active and gives it up when hidden.
     public func update(target: NSView?, isShown: Bool, isActive: Bool) {
       let wants = isShown && isActive
@@ -408,18 +340,12 @@ final class TerminalUnavailableView: NativeLayoutView {
         TerminalFocusRequest.release(leaving)
       }
     }
-
     private func scheduleFocus() {
       pending?.cancel()
       pending = nil
       guard request.isPending, request.window != nil, let target else { return }
       pending = Task { [weak self, weak target] in
-        do {
-          try await Task.sleep(for: TerminalFocusRequest.settleDelay)
-        } catch {
-          // Hiding or moving the page cancels its wait.
-          return
-        }
+        do { try await Task.sleep(for: TerminalFocusRequest.settleDelay) } catch { return }
         guard !Task.isCancelled, let self, let target else { return }
         request.complete(target)
       }

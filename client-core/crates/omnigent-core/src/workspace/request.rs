@@ -29,9 +29,7 @@ pub const DEFAULT_ENVIRONMENT_ID: &str = "default";
 pub const MAX_DIRECTORY_LIMIT: u32 = 1000;
 
 pub_structs! {
-    /// One page of a directory.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct DirectoryQuery {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct DirectoryQuery => "One page of a directory." {
         pub path: WorkspacePath => "The directory; the root lists the environment root.",
         pub limit: u32 => "Entries per page, `1..=1000`.",
         pub after: Option<String> => "The previous page's [`DirectoryPage::next_cursor`].",
@@ -51,33 +49,25 @@ impl DirectoryQuery {
 }
 
 pub_structs! {
-    /// One page of session files.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct SessionFilesQuery {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SessionFilesQuery => "One page of session files." {
         pub limit: u32 => "Files per page, `1..=1000`.",
         pub after: Option<String> => "The previous page's [`SessionFilesPage::next_cursor`].",
     }
-    /// A file's new text.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct FileWrite {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct FileWrite => "A file's new text." {
         pub path: WorkspacePath => "The file; created with its parent folders when missing.",
         pub content: String => "The whole new content, written as UTF-8.",
     }
-    /// A file's raw bytes.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct FileDownloadQuery {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct FileDownloadQuery => "A file's raw bytes." {
         pub path: WorkspacePath => "The file.",
         pub range: Option<ByteRange> => "The bytes wanted; `None` for the whole file.",
     }
 }
 
-/// The server-enforced boundary for an automatic chat image read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChatImageScope {
-    /// A file under the displayed session's workspace.
-    Workspace,
-    /// An absolute path under a same-host worker's workspace, authorized by the server.
-    Family,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum ChatImageScope => "The server-enforced boundary for an automatic chat image read." {
+        Workspace => "A file under the displayed session's workspace.",
+        Family => "An absolute path under a same-host worker's workspace, authorized by the server.",
+    }
 }
 
 impl ChatImageScope {
@@ -90,17 +80,12 @@ impl ChatImageScope {
 }
 
 pub_enums! {
-    /// What to ask for.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum WorkspaceOperation {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum WorkspaceOperation => "What to ask for." {
         ListEnvironments => "The session's environments.",
         GetEnvironment => "The request's environment.",
         ListDirectory(DirectoryQuery) => "A directory page.",
         ReadFile(WorkspacePath) => "A file's content.",
-        ReadChatImage {
-            path: WorkspacePath => "The canonical path segments, without a leading slash.",
-            scope: ChatImageScope => "The boundary the server must enforce.",
-        } => "An inline image, with a scope the server must acknowledge.",
+        ReadChatImage { path: WorkspacePath => "The canonical path segments, without a leading slash.", scope: ChatImageScope => "The boundary the server must enforce.", } => "An inline image, with a scope the server must acknowledge.",
         WriteFile(FileWrite) => "Replaces a file's content.",
         SearchPaths(PathSearchQuery) => "Files by name.",
         SearchContent(ContentSearchQuery) => "Lines by content.",
@@ -109,9 +94,7 @@ pub_enums! {
         DownloadFile(FileDownloadQuery) => "A file's raw bytes, whole or one range, without the read cap.",
         ListSessionFiles(SessionFilesQuery) => "Files uploaded to the session. The environment is not used.",
     }
-    /// A decoded response.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum WorkspaceResponse {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum WorkspaceResponse => "A decoded response." {
         Environments(Vec<WorkspaceEnvironment>) => "[`WorkspaceOperation::ListEnvironments`].",
         Environment(WorkspaceEnvironment) => "[`WorkspaceOperation::GetEnvironment`].",
         Directory(DirectoryPage) => "[`WorkspaceOperation::ListDirectory`].",

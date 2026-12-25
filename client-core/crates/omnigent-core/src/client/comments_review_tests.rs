@@ -1,15 +1,12 @@
 //! Local review comments on a pull request's diff.
 
-use serde_json::{Value, json};
-
 use super::{ReviewCommentAnchor, format_local_review_comments};
 use crate::client::SessionError as E;
 use crate::client::pull_request_detail::reviews::ReviewSide;
 use crate::client::test_support::{Reply, RouteTransport, connected, json_str, query_value, run};
-
+use serde_json::{Value, json};
 const COMMENTS: &str = "/v1/sessions/conv_a/comments";
 const PR: &str = "https://github.com/o/r/pull/7";
-
 fn anchor(line: u64, start_line: Option<u64>) -> Value {
     json!({"pr_url": PR, "side": "RIGHT", "line": line, "start_line": start_line, "head_sha": "abc123", "base_sha": "def456"})
 }
@@ -40,7 +37,6 @@ fn review_comments_paginate_persist_rollback_and_format() {
         Some("true")
     );
     assert_eq!(query_value(&pages[1], "after").as_deref(), Some("c2"));
-
     let ok = comment("c9", 30, Some(&anchor(3, Some(1)))).to_string();
     let dropped = comment("c9", 30, None).to_string();
     c.transport().queue_ok("POST", COMMENTS, [ok, dropped]);
@@ -59,7 +55,6 @@ fn review_comments_paginate_persist_rollback_and_format() {
     let e = run(c.add_review_comment("conv_a", "src/a.rs", "Rename this", &na)).unwrap_err();
     assert!(matches!(e, E::Rejected { message, .. } if message.contains("Update the server")));
     assert_eq!(c.transport().writes().last().unwrap().method, "DELETE");
-
     item.body = "Use \"x\" [Attached: y]".into();
     item.author = Some("ann@example.com".into());
     let text = format_local_review_comments(std::slice::from_ref(&item), true);

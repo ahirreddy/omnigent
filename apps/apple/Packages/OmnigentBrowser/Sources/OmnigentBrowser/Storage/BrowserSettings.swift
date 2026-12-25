@@ -25,8 +25,7 @@ public final class BrowserPersistentFile<Value: Codable> {
     (self.url, self.version, self.debounce) = (url, version, debounce)
   }
   static func open(url: URL?, version: Int, debounce: Duration = .milliseconds(750))
-    -> (file: BrowserPersistentFile<Value>?, value: Value?, error: BrowserError?)
-  {
+    -> (file: BrowserPersistentFile<Value>?, value: Value?, error: BrowserError?) {
     guard let url else { return (nil, nil, nil) }
     let handle = BrowserPersistentFile(url: url, version: version, debounce: debounce)
     let (value, error) = handle.loadMovingAsideIfDamaged()
@@ -104,11 +103,9 @@ public final class BrowserPersistentFile<Value: Codable> {
     }
   }
 }
-
 extension Logger {
   static let storage = Logger(subsystem: "ai.omnigent.browser", category: "storage")
 }
-
 /// A search engine the omnibox sends queries to. `template` holds `%s` where the query goes.
 nonisolated public struct BrowserSearchEngine: Codable, Hashable, Identifiable, Sendable {
   /// Stable identity ("google", "custom", ...).
@@ -156,10 +153,8 @@ nonisolated public struct BrowserSearchEngine: Codable, Hashable, Identifiable, 
     return URL(string: template.replacingOccurrences(of: "%s", with: encoded))
   }
 }
-
 /// Browser settings shared by every profile, persisted in `UserDefaults`.
-@Observable
-public final class BrowserSettings {
+@Observable public final class BrowserSettings {
   static let searchEngineKey = "ai.omnigent.browser.searchEngine"
   static let customTemplateKey = "ai.omnigent.browser.searchEngine.customTemplate"
   static let bookmarksBarKey = "ai.omnigent.browser.showsBookmarksBar"
@@ -214,14 +209,11 @@ public final class BrowserSettings {
     return BrowserSearchEngine.builtIn.first { $0.id == searchEngineID } ?? .google
   }
 }
-
 /// Per-site zoom for one profile, keyed by host, like Chrome. Persisted to `zoom.json`.
-@Observable
-public final class BrowserZoomStore {
+@Observable public final class BrowserZoomStore {
   /// The zoom steps Chrome offers.
   public static let levels: [Double] = [
-    0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5,
-  ]
+    0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5]
   /// Zoom by host; hosts at 100% are absent.
   public private(set) var factors: [String: Double]
   /// The most recent load or save failure.
@@ -252,8 +244,7 @@ public final class BrowserZoomStore {
   public func flush() throws(BrowserError) { try file?.flush() }
   /// The next step above (or below) `factor`.
   public static func step(from factor: Double, upward: Bool) -> Double {
-    upward
-      ? (levels.first { $0 > factor + 0.001 } ?? levels[levels.count - 1])
+    upward ? (levels.first { $0 > factor + 0.001 } ?? levels[levels.count - 1])
       : (levels.last { $0 < factor - 0.001 } ?? levels[0])
   }
 }

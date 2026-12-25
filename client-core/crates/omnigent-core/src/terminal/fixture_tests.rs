@@ -1,16 +1,13 @@
 //! Terminal REST request builders, resource/list decoders, and error fixtures.
 
-use serde_json::Value;
-use url::Url;
-
 use super::*;
 use crate::client::test_support::fixture_json;
 use crate::http::HttpResponse;
-
+use serde_json::Value;
+use url::Url;
 fn cap(name: &str) -> Value {
     fixture_json(&format!("terminal/{name}"))
 }
-
 fn resp(v: &Value) -> HttpResponse {
     let status = u16::try_from(v["status"].as_u64().unwrap()).unwrap();
     let body = v["body"].to_string().into_bytes();
@@ -20,7 +17,6 @@ fn resp(v: &Value) -> HttpResponse {
         body,
     }
 }
-
 fn res(name: &str) -> Result<TerminalResource, TerminalError> {
     resource_response(Ok(resp(&cap(name))))
 }

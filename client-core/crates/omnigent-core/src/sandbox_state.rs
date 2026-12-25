@@ -8,10 +8,7 @@ use crate::macros::{enum_table, pub_enums, pub_structs};
 use crate::session_environment::sandbox_label;
 
 pub_enums! {
-    /// A stage of a sandbox launch.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "SandboxLaunchStage"))]
-    pub enum LaunchStage {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "SandboxLaunchStage"))] pub enum LaunchStage => "A stage of a sandbox launch." {
         Provisioning => "Creating the sandbox.",
         ActionRequired => "Creating the sandbox, which waits on the user.",
         Cloning => "Cloning the repository workspace.",
@@ -63,10 +60,7 @@ impl LaunchStage {
 }
 
 pub_structs! {
-    /// A sandbox launch as the server last reported it.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct SandboxLaunch {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxLaunch => "A sandbox launch as the server last reported it." {
         pub stage: LaunchStage => "The stage.",
         pub provider: Option<String> => "The provider being launched, for example `modal`.",
         pub details: Option<String> => "What the user must do, when the stage is [`LaunchStage::ActionRequired`].",
@@ -121,14 +115,11 @@ impl SandboxLaunch {
     }
 }
 
-/// The profile a sandbox launched with, as the session names it (`sandbox_profile`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct SandboxProfileName {
-    /// The profile's provider.
-    pub provider: String,
-    /// Its display name.
-    pub name: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxProfileName => "The profile a sandbox launched with, as the session names it (`sandbox_profile`)." {
+        pub provider: String => "The profile's provider.",
+        pub name: String => "Its display name.",
+    }
 }
 
 impl SandboxProfileName {
@@ -150,10 +141,7 @@ impl SandboxProfileName {
 }
 
 pub_structs! {
-    /// What a session reports about its sandbox.
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct SandboxSignals {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxSignals => "What a session reports about its sandbox." {
         pub launch: Option<SandboxLaunch> => "The launch as last reported, a finished one included.",
         pub profile: Option<SandboxProfileName> => "The profile it launched with.",
         pub host_sandbox: Option<String> => "The bound host's sandbox name in the host list (\"Modal Sandbox\"); `None` for a machine.",
@@ -168,10 +156,7 @@ pub_structs! {
 }
 
 pub_enums! {
-    /// Where a sandbox is in its life.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum SandboxPhase {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SandboxPhase => "Where a sandbox is in its life." {
         Launching => "A launch is under way.",
         ActionRequired => "A launch waits on the user.",
         Failed => "The launch failed.",
@@ -182,17 +167,11 @@ pub_enums! {
         Offline => "The sandbox is gone; the server can only launch a new one.",
         Unknown => "The server has not said.",
     }
-    /// Something a client can ask of a sandbox session.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum SandboxOperation {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SandboxOperation => "Something a client can ask of a sandbox session." {
         Wake => "Wake the sandbox, or relaunch it, and start its agent (`retry_session`).",
         Stop => "End the agent's process (`stop_session`); the sandbox sleeps on its own when idle.",
     }
-    /// What the server did with an operation it took.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum SandboxOperationOutcome {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SandboxOperationOutcome => "What the server did with an operation it took." {
         Started => "It is bringing the sandbox and its agent back.",
         AlreadyRunning => "Nothing needed waking: the agent's runner was already connected.",
         Stopped => "It ended the agent's process, or found none running.",
@@ -200,20 +179,14 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// One operation as a button: its title and why it does not apply now.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct SandboxOperationState {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxOperationState => "One operation as a button: its title and why it does not apply now." {
         pub operation: SandboxOperation => "The operation.",
         pub title: String => "The button's title in the current phase.",
         pub help: String => "What it does.",
         pub unavailable_reason: Option<String> => "Why it cannot run now; `None` when it can.",
         pub is_destructive: bool => "It ends running work, so it is confirmed while a turn runs.",
     }
-    /// A session's sandbox, ready to show.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct SandboxState {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxState => "A session's sandbox, ready to show." {
         pub phase: SandboxPhase => "Where it is in its life.",
         pub stage: Option<LaunchStage> => "The launch stage, until the launch is ready.",
         pub title: String => "The provider's name, for example \"Modal Sandbox\"; \"Sandbox\" when unknown.",

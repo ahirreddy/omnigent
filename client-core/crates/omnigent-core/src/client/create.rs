@@ -20,6 +20,7 @@ use crate::creation::{
     merge_user_agents, parent_directory, sandbox_creation_body,
 };
 use crate::http::{HttpHeader, HttpTransport};
+use crate::macros::{pub_enums, pub_structs};
 use crate::reconcile::UNTITLED_SESSION;
 use crate::sandbox::{SandboxModelPreview, SandboxModelStatus};
 
@@ -83,22 +84,18 @@ const USER_AGENT_LIMIT: usize = 50;
 
 const USER_AGENT_PAGES: usize = 5;
 
-/// How the first message of a newly created session went.
-#[derive(Debug, Clone, PartialEq)]
-pub enum FirstMessage {
-    /// Sent.
-    Sent(MessageSent),
-    /// Not sent, or its outcome is unknown.
-    Failed(SessionError),
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq)] pub enum FirstMessage => "How the first message of a newly created session went." {
+        Sent(MessageSent) => "Sent.",
+        Failed(SessionError) => "Not sent, or its outcome is unknown.",
+    }
 }
 
-/// A created session and its first message.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CreatedSession {
-    /// The creation acknowledgement.
-    pub receipt: CreationReceipt,
-    /// The first message's outcome.
-    pub first_message: FirstMessage,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq)] pub struct CreatedSession => "A created session and its first message." {
+        pub receipt: CreationReceipt => "The creation acknowledgement.",
+        pub first_message: FirstMessage => "The first message's outcome.",
+    }
 }
 
 pub(crate) struct RawPage {
@@ -224,7 +221,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The server's hosts, de-duplicated by id (the sidebar's environment line).
-    ///
     /// # Errors
     /// The read errors and [`SessionError::MalformedResponse`].
     pub async fn hosts(&self) -> Result<Vec<CreationHost>, SessionError> {
@@ -257,7 +253,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// What a new sandbox of `provider` offers `harness` for `agent_id` (whose own provider settings win), before one is provisioned: the web's `useSandboxModelOptions`.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`], [`SessionError::MalformedResponse`] and the read errors.
     pub async fn sandbox_model_preview(
@@ -302,7 +297,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The hosts and agents a session can be created with, de-duplicated by id.
-    ///
     /// # Errors
     /// The read errors, [`SessionError::MalformedResponse`] and [`SessionError::InvalidPagination`].
     pub async fn creation_catalog(&self) -> Result<CreationCatalog, SessionError> {
@@ -340,7 +334,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Directories on `host_id` to offer as workspaces (other absolute paths may be typed).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::InvalidPagination`] for a cursor that does not advance.
     pub async fn creation_workspaces(
@@ -355,7 +348,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The directories in `directory` on `host_id` (the host's home when `None`), for the folder browser, with the listed path and its parent.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, also for a path that is not absolute or cannot be sent; the read errors; [`SessionError::InvalidPagination`].
     pub async fn host_directory(
@@ -385,7 +377,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Verifies a directory without walking every page.
-    ///
     /// # Errors
     /// The same path and listing errors as [`Self::host_directory`].
     pub async fn probe_host_directory(
@@ -407,7 +398,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The git worktrees of the repository at `path` on `host_id`, main first; empty when `path` is not in a git repository (the server's 400).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; the other read errors.
     pub async fn host_worktrees(
@@ -436,7 +426,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The files and folders in the absolute `directory` on `host_id`, for the new-session `@` menu before a session exists.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, also for a path that is not absolute or cannot be sent; the read errors; [`SessionError::InvalidPagination`].
     pub async fn host_entries(
@@ -517,7 +506,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The models the host advertises for `agent_id`'s harness; empty for harnesses without a preview.
-    ///
     /// # Errors
     /// [`SessionError::Creation`] when the agent cannot be created on the host, and the read errors.
     pub async fn creation_models(
@@ -538,7 +526,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The models `agent_id` can run on a new sandbox of `provider`, from the server's preview for that provider: no host exists yet to ask.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`]; [`SessionError::Creation`] for an agent the catalog does not have; the read errors.
     pub async fn sandbox_creation_models(
@@ -578,7 +565,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates an external-host session for `selection`, re-validating readiness and the model against a fresh catalog first.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`]; [`SessionError::Creation`] with [`CreationError::Unavailable`] (nothing sent), [`CreationError::Rejected`] or [`CreationError::Uncertain`]; [`SessionError::Unauthorized`] (the connection ends); the catalog read errors.
     pub async fn create_session(
@@ -592,7 +578,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates a session whose first message, `text`, the caller sends next (with attachments uploaded to it in between).
-    ///
     /// # Errors
     /// As [`Self::create_session`].
     pub async fn create_session_for_message(
@@ -607,7 +592,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates a session, then sends `text` to it.
-    ///
     /// # Errors
     /// As [`Self::create_session`].
     pub async fn create_session_and_send(
@@ -631,7 +615,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Sends the first message of a session this client just created, with the attachments staged and uploaded to it, without waiting for its live stream (as [`Self::create_session_and_send`] does).
-    ///
     /// # Errors
     /// As [`Self::send_message`] without `StreamNotReady`.
     pub async fn send_first_message(
@@ -699,7 +682,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates a session for `selection`'s agent, effort and approval mode on a new sandbox the server provisions (`host_type: "managed"`) as `target` describes.
-    ///
     /// # Errors
     /// As [`Self::create_session`]; [`CreationError::Unavailable`] for a provider the server does not offer or repositories it would refuse.
     pub async fn create_sandbox_session(

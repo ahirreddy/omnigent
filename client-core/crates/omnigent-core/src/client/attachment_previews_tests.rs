@@ -3,9 +3,7 @@
 use super::SessionError as E;
 use super::test_support::{LOCAL, Reply, RouteTransport, connected, header, run, still_pending};
 use crate::attachments::PreviewError as PE;
-
 const CONTENT: &str = "/v1/sessions/conv_a/resources/files/file_1/content";
-
 fn typed(status: u16, ct: &str, body: &[u8]) -> Reply {
     Reply::Typed {
         status,
@@ -45,7 +43,6 @@ fn preview_scoping_media_check_and_401_disconnect() {
         .filter(|r| r.url.contains("/resources/"))
         .collect();
     assert!(hits.len() == 5 && header(hits[0], "Accept") == Some("*/*"));
-
     let gated = RouteTransport::local();
     let gate = gated.gate("GET", CONTENT);
     gated.enqueue("GET", CONTENT, vec![png(200)]);

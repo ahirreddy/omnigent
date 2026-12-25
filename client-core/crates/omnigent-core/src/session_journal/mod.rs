@@ -13,9 +13,7 @@ use crate::macros::{enum_table, pub_enums, pub_structs};
 pub const WAITING_FOR_YOU: &str = "Waiting for you";
 
 pub_enums! {
-    /// The kind of a journal entry.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub enum JournalEntryKind {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub enum JournalEntryKind => "The kind of a journal entry." {
         Status => "A step's status.",
         Note => "A note.",
         Dispatch => "Work handed to another session.",
@@ -63,10 +61,7 @@ uniffi::custom_type!(JournalEntryKind, String, {
 });
 
 pub_enums! {
-    /// A step status the agent writes.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum StepStatus {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum StepStatus => "A step status the agent writes." {
         Started => "The step started, or resumed.",
         Done => "The step is done.",
         NeedsInput => "The step waits for the user.",
@@ -91,10 +86,7 @@ enum_table! {
 }
 
 pub_structs! {
-    /// One step of a plan.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct PlanStep {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PlanStep => "One step of a plan." {
         pub id: String => "Stable id, for example `build`.",
         pub name: String => "One line, for example `Build`.",
         pub goal: Option<String> => "What it achieves.",
@@ -102,14 +94,11 @@ pub_structs! {
     }
 }
 
-/// The revision of a plan's graph: the server's id, or (from older servers) a position.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum GraphRevision {
-    /// `content.graph_revision` as a string.
-    Text(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] String),
-    /// A number: `content.graph_revision`, or the position of the plan that set the graph.
-    Number(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] i64),
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum GraphRevision => "The revision of a plan's graph: the server's id, or (from older servers) a position." {
+        Text(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] String) => "`content.graph_revision` as a string.",
+        Number(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] i64) => "A number: `content.graph_revision`, or the position of the plan that set the graph.",
+    }
 }
 
 impl GraphRevision {
@@ -123,10 +112,7 @@ impl GraphRevision {
 }
 
 pub_structs! {
-    /// One entry of a session's journal, with the content fields the Tasks tab reads.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct JournalEntry {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct JournalEntry => "One entry of a session's journal, with the content fields the Tasks tab reads." {
         pub id: String => "Entry id.",
         pub position: i64 => "Its place in the journal: 0, 1, 2, ...",
         pub created_at: i64 => "When it was appended, in epoch seconds.",
@@ -233,9 +219,7 @@ impl JournalEntry {
 }
 
 pub_structs! {
-    /// One page of a session's journal.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct JournalPage {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct JournalPage => "One page of a session's journal." {
         pub data: Vec<JournalEntry> => "The entries, in the order asked for.",
         pub last_id: Option<String> => "The last entry's id, the cursor for the next page.",
         pub has_more: bool => "More entries follow in the order asked for.",

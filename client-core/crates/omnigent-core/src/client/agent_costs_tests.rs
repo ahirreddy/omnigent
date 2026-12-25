@@ -2,7 +2,6 @@
 
 use super::AgentCost;
 use crate::client::test_support::{RouteTransport, connected, path_of, query_value, run};
-
 const PATH: &str = "/v1/sessions/conv_a/agent_costs";
 
 #[test]
@@ -22,14 +21,12 @@ fn cost_labels_and_paginated_costs_with_404_fallback() {
         };
         assert_eq!(cost.label().as_deref(), expected);
     }
-
     let p1 = r#"{"object":"list","data":[{"id":"conv_a","cost_usd":1.5,"estimated_cost_usd":null}],"has_more":true,"last_id":"conv_a"}"#;
     let p2 = r#"{"object":"list","data":[{"id":"conv_b","cost_usd":null,"estimated_cost_usd":0.2}],"has_more":false,"last_id":"conv_b"}"#;
     let nf = r#"{"detail":"Not Found"}"#;
     let core = connected(RouteTransport::local());
     core.transport()
         .queue("GET", PATH, [(200, p1), (200, p2), (404, nf)]);
-
     let costs = run(core.agent_costs("conv_a")).unwrap().expect("supported");
     let ids: Vec<_> = costs.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["conv_a", "conv_b"]);

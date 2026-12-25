@@ -24,7 +24,6 @@ impl From<ChangedFilesUpdate> for ChangedFiles {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Reads `request`'s session (`include_items=false`) and newest history page, and folds them into `sync`.
-    ///
     /// # Errors
     /// The read errors, or [`SessionError::Sync`] when the history cannot be applied.
     pub async fn hydrate(
@@ -63,7 +62,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Reads the page of history above what `sync` holds and prepends it.
-    ///
     /// # Errors
     /// The read errors, or [`SessionError::Sync`] when the page cannot be shown.
     pub async fn load_older_history(
@@ -105,11 +103,6 @@ impl<T: HttpTransport> ClientCore<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::pin::pin;
-
-    use futures::executor::block_on;
-    use omnigent_protocol::{ConversationItem, FromWire};
-
     use super::*;
     use crate::client::test_support::{
         Reply, RouteTransport, connected, query_value, still_pending,
@@ -117,10 +110,11 @@ mod tests {
     use crate::http::TransportError;
     use crate::reconcile::{HistoryPaging, SyncError};
     use crate::reducer::ProjectionError;
-
+    use futures::executor::block_on;
+    use omnigent_protocol::{ConversationItem, FromWire};
+    use std::pin::pin;
     const ITEMS: &str = "/v1/sessions/conv_a/items";
     const SESS: &str = "/v1/sessions/conv_a";
-
     fn transport() -> RouteTransport {
         let t = RouteTransport::local();
         t.ok(
@@ -134,7 +128,6 @@ mod tests {
         );
         t
     }
-
     fn page(items: &[(&str, i64)], has_more: bool) -> String {
         let data: Vec<_> = items
             .iter()
@@ -157,14 +150,12 @@ mod tests {
             data.join(",")
         )
     }
-
     fn open_sync(core: &ClientCore<RouteTransport>) -> ConversationSync {
         let mut sync = ConversationSync::new("conv_a");
         let req = sync.open_stream();
         block_on(core.hydrate(&mut sync, &req)).unwrap();
         sync
     }
-
     fn ids(sync: &ConversationSync) -> Vec<String> {
         sync.published()
             .map_or(&[][..], |s| &s.rows)
@@ -172,7 +163,6 @@ mod tests {
             .map(|r| r.id.clone())
             .collect()
     }
-
     fn offline() -> Reply {
         Reply::Fail(TransportError::Offline {
             message: "lost".into(),
@@ -193,7 +183,6 @@ mod tests {
         );
         gate.open();
         assert_eq!(block_on(read).unwrap().items.len(), 1);
-
         let mut sync = open_sync(&core);
         assert!(core.is_live_session("conv_a"));
         assert!(
@@ -202,7 +191,6 @@ mod tests {
                 .revision
                 > 0
         );
-
         let bad_role = transport();
         bad_role.ok(ITEMS, r#"{"data":[{"id":"m1","type":"message","role":"narrator","content":"Hi"}],"has_more":false}"#);
         let c1 = connected(bad_role);
@@ -214,7 +202,6 @@ mod tests {
             SessionError::Sync(SyncError::Projection(ProjectionError::UnknownRole { .. }))
         ));
         assert!(!c1.is_live_session("conv_a"));
-
         let fail_t = transport();
         fail_t.respond(None, ITEMS, None, offline());
         let c2 = connected(fail_t);
@@ -249,7 +236,6 @@ mod tests {
             Some("200")
         );
         assert_eq!(ids(&ps), ["m2", "m3", "m4", "m5"]);
-
         let stale = ps.begin_older_history().unwrap();
         pc.transport()
             .ok(ITEMS, page(&[("m9", 0), ("m8", 0)], true));
@@ -277,7 +263,6 @@ mod tests {
                 is_loading: false
             }
         );
-
         let side = RouteTransport::local();
         side.ok(SESS, r#"{"id":"conv_a","status":"idle","created_at":10,"permission_level":4,"harness":"claude-native","labels":{"omnigent.side_chat":"1"}}"#);
         side.ok(ITEMS, page(&[("m4", 13), ("m3", 12)], true));

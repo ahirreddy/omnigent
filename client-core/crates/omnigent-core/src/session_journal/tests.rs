@@ -1,20 +1,16 @@
 //! The Tasks tab against `client-core/fixtures/journal/` and `sessionJournal.test.ts`.
 
-use std::collections::BTreeSet;
-
-use serde_json::{Value, json};
-
 use super::tasks::{
     NativeTask, NativeTaskStatus, StepState, failed_upstream, is_plan_complete, session_task_list,
     task_preview_text,
 };
 use super::view::{TaskAction, TaskDetail, TasksContext, tasks_view};
 use super::*;
-
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
 type Ns = NativeTaskStatus;
 type Ss = StepState;
 type Ta = TaskAction;
-
 const WORKING: TasksContext = TasksContext {
     session_working: true,
     awaiting_user: false,
@@ -26,7 +22,6 @@ const IDLE: TasksContext = TasksContext {
     session_working: false,
     ..WORKING
 };
-
 fn val(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap()
 }
@@ -132,7 +127,6 @@ fn recorded_plan_transitions_and_run_boundaries() {
         },
     );
     assert!(read.rows.iter().all(|r| r.action.is_none()));
-
     let three = r#"[{"id":"a","name":"A","depends_on":[]},{"id":"b","name":"B","depends_on":["a"]},{"id":"c","name":"C","depends_on":["b"]}]"#;
     let mut seq = vec![plan("p", 0, three)];
     for (pos, st) in [(1, "started"), (2, "failed"), (3, "started"), (4, "done")] {

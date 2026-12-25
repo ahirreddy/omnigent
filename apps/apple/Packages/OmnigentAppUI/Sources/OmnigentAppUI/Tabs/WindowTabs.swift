@@ -1,9 +1,12 @@
+import CoreGraphics
 public import Foundation
+public import Observation
 import OmnigentCoreFFI
-import OmnigentPlatform
+public import OmnigentPlatform
 import OmnigentRemoteBrowser
 import OmnigentStores
 import OmnigentTerminalStores
+import OmnigentTerminalUI
 public import OmnigentUIComponents
 import OmnigentWorkspaceUI
 
@@ -23,11 +26,11 @@ public struct TabWindowContext {
     browser: (any BrowserTabHosting)? = nil,
     reportCommands: (@MainActor (TabCommandActions?) -> Void)? = nil
   ) {
-    (self.window, self.persistence) = (window, persistence)
-    (self.browser, self.reportCommands) = (browser, reportCommands)
+    (self.window, self.persistence, self.browser, self.reportCommands) = (
+      window, persistence, browser, reportCommands
+    )
   }
 }
-
 struct WindowTabs {
   let session: ServerSession
   let context: TabWindowContext
@@ -74,8 +77,9 @@ struct WindowTabs {
       } else {
         actions.toggleSplit = store.toggleSplit
       }
-      (actions.showInPane, actions.focusPane) = (store.show, store.focus)
-      actions.setSplitFraction = store.setSplitFraction
+      (actions.showInPane, actions.focusPane, actions.setSplitFraction) = (
+        store.show, store.focus, store.setSplitFraction
+      )
     }
     actions.newTabMenu = {
       NewTabOptions(state: newTabState, actions: newTabActions(replacing: nil))
@@ -118,8 +122,9 @@ struct WindowTabs {
       }
     }
     if supportsSplit {
-      (commands.supportsSplit, commands.hasNumberedLayout) = (true, store.layout != nil)
-      commands.isSplit = store.split != nil || store.layout != nil
+      (commands.supportsSplit, commands.hasNumberedLayout, commands.isSplit) = (
+        true, store.layout != nil, store.split != nil || store.layout != nil
+      )
       if store.tilingEnabled, let selected {
         commands.splitPane = { store.splitPane(selected.id, axis: $0) }
       }
@@ -136,8 +141,9 @@ struct WindowTabs {
     }
     if !store.closed.isEmpty { commands.reopenClosedTab = { store.reopenClosed() } }
     if store.tabs.count > 1 {
-      commands.selectNextTab = store.selectNext
-      commands.selectPreviousTab = store.selectPrevious
+      (commands.selectNextTab, commands.selectPreviousTab) = (
+        store.selectNext, store.selectPrevious
+      )
     }
     if browser != nil { commands.openBrowser = { openBrowser(in: sessionID) } }
     if let selected, Self.offersTerminal(selected.content) {
@@ -211,10 +217,8 @@ struct WindowTabs {
     }
     return actions
   }
-  @discardableResult
-  func show(
-    _ content: AppTabContent, in sessionID: String, replacing id: String?,
-    browserState: Data? = nil
+  @discardableResult func show(
+    _ content: AppTabContent, in sessionID: String, replacing id: String?, browserState: Data? = nil
   ) -> AppTab? {
     let tab = groups.group(sessionID).open(content, replacing: id, browserState: browserState)
     groups.show(.session(sessionID))
@@ -229,10 +233,9 @@ struct WindowTabs {
   }
   func open(_ content: AppTabContent, title: String? = nil) { groups.open(content, title: title) }
   static func offersTerminal(_ content: AppTabContent) -> Bool {
-    switch content {
-    case .chat, .terminal: true
-    default: false
-    }
+    if case .chat = content { return true }
+    if case .terminal = content { return true }
+    return false
   }
   func toggleTerminal(_ sessionID: String) {
     if case .terminal = groups.group(sessionID).selected?.content {
@@ -488,9 +491,7 @@ struct WindowTabs {
           .remoteBrowser(sessionID: sessionID, tabID: opened.tab.id), replacing: id,
           browserState: try encode(opened.record))
         return
-      } catch {
-        report("The remote browser tab could not be saved: \(error)")
-      }
+      } catch { report("The remote browser tab could not be saved: \(error)") }
     }
     do { try await remote.close(sessionID: sessionID, tabID: opened.tab.id) } catch {
       fail("The unused remote browser tab could not be closed: \(error)")
@@ -502,10 +503,10 @@ struct WindowTabs {
     guard issue == .unconfirmed || issue == .serverDisabled || issue == .sandboxUnavailable else {
       return issue.detail
     }
-    switch await session.refreshRemoteBrowserOffer() {
-    case .available: return session.remoteBrowserLaunchIssue(in: sessionID)?.detail
-    case .disabled: return RemoteBrowserLaunchIssue.serverDisabled.detail
-    case .unknown: return "Couldn’t check remote browser availability. Try Remote Browser again."
+    return switch await session.refreshRemoteBrowserOffer() {
+    case .available: session.remoteBrowserLaunchIssue(in: sessionID)?.detail
+    case .disabled: RemoteBrowserLaunchIssue.serverDisabled.detail
+    case .unknown: "Couldn’t check remote browser availability. Try Remote Browser again."
     }
   }
   func pullRequestLauncher(replacing id: String? = nil) -> (@MainActor () -> Void)? {
@@ -528,11 +529,9 @@ struct WindowTabs {
     }
   }
 }
-
 extension AppTabContent {
   var browserID: UUID? { if case .browser(let id) = self { id } else { nil } }
 }
-
 extension TabStore {
   func beginRemoteBrowserLaunch(_ launch: UUID, for id: String?) -> Bool {
     guard let id else { return true }
@@ -556,7 +555,6 @@ extension TabStore {
     if remoteBrowserLaunchErrors[id] != nil { remoteBrowserLaunchErrors.removeValue(forKey: id) }
   }
 }
-
 struct ConversationTabRoutes {
   var openHarness: @MainActor () -> Void
   var openTerminal: @MainActor (String) -> Void
@@ -575,13 +573,13 @@ struct ConversationTabRoutes {
   var viewChoice: SessionViewChoice?
   var windowPanel: WindowPanelRoute?
 }
-
 struct WindowPanelRoute {
   let chrome: SessionChromeState
   let isSessionChat: Bool
   let show: @MainActor (InspectorTab) -> Void
 }
-
+extension PullRequestsPanel: PageContent {}
+extension TabOverviewPresentation: PageContent {}
 struct PullRequestTabPage: PageAdapter {
   let session: ServerSession
   let sessionID: String
@@ -619,22 +617,405 @@ struct PullRequestTabPage: PageAdapter {
       local.openedCommit = true
       panel.showPullRequestCommit(commit)
     }
-    page.show(
-      PullRequestsPanel(
-        state: PullRequestAdapter.state(panel), extras: extras(panel, in: page.context),
-        open: asyncAction(opener.open), refresh: asyncAction(panel.reloadPullRequests),
-        autoSelectSingle: false))
-  }
-  private func extras(_ panel: SessionPanelStore, in context: NativeViewContext)
-    -> PullRequestPanelExtras
-  {
     let canEdit = session.connection.conversation(sessionID)?.header?.readOnly == false
     var extras = PullRequestPanelSlots.extras(
       panel, canEdit: canEdit, openCommitInTab: openCommit, openStackMember: { open($0) },
-      in: context)
-    (extras.actions.select, extras.actions.showList) = ({ open($0) }, { open(nil) })
-    return extras
+      in: page.context)
+    extras.actions.select = { open($0) }
+    extras.actions.showList = { open(nil) }
+    page.show(
+      PullRequestsPanel(
+        state: PullRequestAdapter.state(panel), extras: extras, open: asyncAction(opener.open),
+        refresh: asyncAction(panel.reloadPullRequests), autoSelectSingle: false))
   }
 }
-
-extension PullRequestsPanel: PageContent {}
+final class WindowTabEffects: NSObject {
+  let anchor: NativeStack
+  private let overview = NativeSlot(content: nil)
+  private let picker = NativeSlot(content: nil)
+  private let presenter = TabOverviewPresenter()
+  private let showingOverview = NativeValue.local(
+    ProcessInfo.processInfo.arguments.contains("-OmnigentShowTabOverview"))
+  private let choosingSession = NativeValue.local(false)
+  private let commands = NativeObservation()
+  private let relay = FocusedActionsRelay<TabCommandActions>()
+  private var published: TabCommandActions?
+  private var reportCommands: (@MainActor (TabCommandActions?) -> Void)?
+  private let viewed = NativeObservation()
+  private var previousViewed: Viewed?
+  private let navigation = NativeObservation()
+  private var previousPages: WindowPages?
+  private let closing = NativeObservation()
+  private var closeTarget: TabPageOwner?
+  private var closeTask: Task<Void, Never>?
+  private weak var owner: ServerSession?
+  private var restoration: Task<Void, Never>?
+  private struct Viewed: Equatable {
+    let sessionID: String?
+    let focused: Bool
+  }
+  struct Actions {
+    let restored: @MainActor (SidebarDestination?) -> Void
+    let report: @MainActor () -> Void
+    let rename: @MainActor (String) -> Void
+  }
+  override init() {
+    anchor = NativeStack(views: [overview, picker])
+    super.init()
+    presenter.open = { [weak self] in self?.showOverview() }
+    observeMemoryWarning(self, action: #selector(memoryWarning))
+  }
+  deinit {
+    closeTask?.cancel()
+    restoration?.cancel()
+    NotificationCenter.default.removeObserver(self)
+  }
+  func showOverview() { showingOverview.value = true }
+  func chooseNewTabSession() { choosingSession.value = true }
+  func newTabButton(in context: NativeViewContext) -> NativeView {
+    let button = ContentAction("New Tab", symbol: "plus", iconOnly: true, in: context) {
+      [weak self] in self?.chooseNewTabSession()
+    }
+    button.explain("New tab (Command-T)")
+    return button.named("tab-new-without-session")
+  }
+  func update(
+    tabs: WindowTabs, selection: NativeValue<SidebarDestination?>, focused: Bool,
+    context: inout NativeViewContext, actions: Actions
+  ) {
+    if owner != nil, owner !== tabs.session { stop() }
+    owner = tabs.session
+    let owned = context.windowRestoresTabs
+    if owned {
+      navigation.cancel()
+      restoration?.cancel()
+      (previousPages, restoration) = (nil, nil)
+    } else {
+      navigation.bind {
+        WindowPages(selected: selection.value, shown: tabs.groups.page)
+      } update: { [weak self] current in
+        guard let self else { return }
+        let prior = previousPages
+        previousPages = current
+        guard let prior, prior != current else { return }
+        current.reconcile(from: prior, tabs: tabs.groups) { destination in
+          selection.value = destination
+          // A second tab change can arrive before the selection observer runs again.
+          previousPages = WindowPages(selected: selection.value, shown: current.shown)
+        }
+        if current.shown == tabs.groups.page, current.shown != prior.shown { actions.report() }
+      }
+      if restoration == nil {
+        let binding = TabRestorationBinding(
+          session: tabs.session, context: tabs.context, restored: actions.restored)
+        restoration = Task { await binding.observe() }
+      }
+    }
+    viewed.bind {
+      Viewed(sessionID: tabs.groups.viewedSessionID, focused: focused)
+    } update: { [weak self] current in
+      guard let self, previousViewed != current else { return }
+      let shouldReport = owned || previousViewed != nil
+      previousViewed = current
+      if shouldReport {
+        tabs.session.connection.setView(sessionID: current.sessionID, focused: current.focused)
+      }
+    }
+    reportCommands = tabs.context.reportCommands
+    commands.observe { [weak self] in
+      guard let self else { return }
+      let fresh = relay.publish(tabs.commands)
+      if published?.menuSignature != fresh?.menuSignature {
+        published = fresh
+        reportCommands?(fresh)
+      }
+    }
+    (context.tabCommands, context.tabOverviewPresenter) = (published, presenter)
+    configureTabPreviewCapture(&context, previews: tabs.groups.previews)
+    let values = context
+    closing.observe { [weak self] in self?.confirmClosures(tabs, in: values) }
+    overview.mount(
+      OverviewAdapter(tabs: tabs, isPresented: showingOverview, renameSession: actions.rename),
+      in: values)
+    picker.mount(SessionlessNewTab(tabs: tabs, isPresented: choosingSession), in: values)
+  }
+  private func confirmClosures(_ tabs: WindowTabs, in context: NativeViewContext) {
+    if let failure = tabs.groups.sideChatStopFailure {
+      tabs.groups.sideChatStopFailure = nil
+      tabs.fail(failure)
+    }
+    let target = tabs.store?.closingShell.map { TabPageOwner(tabs.store, "", $0) }
+    guard target != closeTarget else { return }
+    closeTask?.cancel()
+    closeTarget = target
+    guard target != nil, let group = tabs.store else { return }
+    let (session, fail) = (tabs.session, tabs.fail)
+    let prompt = ShellClosePrompt(
+      pending: NativeValue(
+        get: { session.tabs.current === group ? group.closingShell : nil },
+        set: { group.closingShell = $0 }),
+      targets: { id in
+        group.requestedTabs(id).compactMap { tab -> ShellCloseTarget?? in
+          guard case .terminal(let sessionID, let terminalID) = tab.content else { return nil }
+          return session.terminals(of: sessionID).map {
+            ShellCloseTarget(store: $0, terminalID: terminalID, name: tab.title)
+          }
+        }
+      },
+      close: { id in
+        guard let current = session.tabs.current, current === group, current.closingShell == id
+        else { return }
+        for tab in current.requestedTabs(id) {
+          guard let shell = current.closeShell(tab.id),
+            let terminals = session.terminals(of: shell.sessionID)?.terminals
+          else { continue }
+          Task {
+            await terminals.delete(shell.terminalID)
+            if let error = terminals.lastError {
+              fail("The shell could not be closed: \(error.message)")
+            }
+          }
+        }
+        current.closingShell = nil
+      })
+    closeTask = Task { await prompt.present(in: context) }
+  }
+  func stop() {
+    commands.cancel()
+    _ = relay.publish(nil)
+    reportCommands?(nil)
+    closing.cancel()
+    closeTask?.cancel()
+    viewed.cancel()
+    navigation.cancel()
+    restoration?.cancel()
+    if !showingOverview.value { owner?.tabs.previews.clear() }
+    (published, reportCommands, closeTask, closeTarget) = (nil, nil, nil, nil)
+    (previousViewed, previousPages, restoration, owner) = (nil, nil, nil, nil)
+    (overview.content, picker.content) = (nil, nil)
+    (showingOverview.value, choosingSession.value) = (false, false)
+  }
+  @objc private func memoryWarning() { owner?.tabs.previews.removePictures() }
+  private struct OverviewAdapter: PageAdapter {
+    let tabs: WindowTabs
+    let isPresented: NativeValue<Bool>
+    let renameSession: @MainActor (String) -> Void
+    var identity: AnyHashable { ObjectIdentifier(tabs.groups) }
+    func render(in page: PageAdapterContent<Self>) {
+      let strip = isPresented.value ? tabs.strip : nil
+      var actions = strip?.actions ?? TabActions()
+      actions.renameSession = {
+        isPresented.value = false
+        renameSession($0)
+      }
+      page.show(
+        TabOverviewPresentation(
+          isPresented: isPresented, state: strip?.state ?? TabsState(), actions: actions))
+    }
+  }
+}
+extension SessionTabGroups {
+  var viewedSessionID: String? {
+    if currentGrid != nil { return currentSessionID }
+    guard let tabs = current else { return quickViewSessionID }
+    return tabs.visibleIDs.compactMap(tabs.tab).lazy.compactMap {
+      if case .chat(let id) = $0.content { id } else { nil }
+    }.first
+  }
+  func chrome(_ sessionID: String) -> SessionChromeState {
+    if let chrome = chromes[sessionID] { return chrome }
+    let chrome = SessionChromeState(viewChoice: viewChoice(sessionID)) { [weak self] in
+      self?.revealChat(sessionID)
+    }
+    chromes[sessionID] = chrome
+    return chrome
+  }
+  var shownPanel: NativeValue<Bool> {
+    currentSessionID.map { chrome($0).panelIsShown } ?? .constant(false)
+  }
+  func revealChat(_ sessionID: String) {
+    if currentGrid?.sessions.contains(sessionID) == true {
+      focusGridCell(sessionID)
+      return
+    }
+    let chat = AppTabContent.chat(sessionID: sessionID)
+    if groups[sessionID]?.shownTabs.contains(where: { $0.content == chat }) != true {
+      showChat(sessionID)
+    }
+  }
+}
+@Observable final class SessionChromeState {
+  static let isWindowHosted = AppPlatform.isMac
+  let panel: ConversationPanelRoute
+  let views = WorkspacePanelViews()
+  let panelIsShown: NativeValue<Bool>
+  let panelWidth: NativeValue<CGFloat?>
+  let panelChoice: NativeValue<WorkspacePanelDefault?>
+  var linkedFileSessionID: String?
+  var inspectorTab = DefaultWorkspaceTab.stored().inspectorTab
+  let forkFlow = ForkFlow()
+  let failures = ConversationFailures()
+  var export: TranscriptExport?
+  var shareStore: ShareStore?
+  @ObservationIgnored var hasReadPullRequests = false
+  private let viewChoice: SessionViewChoice
+  private let revealChat: @MainActor () -> Void
+  init(viewChoice: SessionViewChoice, revealChat: @escaping @MainActor () -> Void) {
+    (self.viewChoice, self.revealChat) = (viewChoice, revealChat)
+    let panel = ConversationPanelRoute()
+    panel.startsShown(WorkspacePanelDefault.stored().showsPanel(isSheet: false))
+    self.panel = panel
+    (panelIsShown, panelWidth, panelChoice) = (
+      .bind(panel, \.isShown), .bind(panel, \.preferredWidth), .bind(panel, \.choice)
+    )
+  }
+  var mode: SessionViewMode {
+    get { viewChoice.mode ?? .chat }
+    set {
+      if viewChoice.mode != newValue { viewChoice.mode = newValue }
+      revealChat()
+    }
+  }
+  func show(_ tab: InspectorTab) {
+    if inspectorTab != tab { inspectorTab = tab }
+    panel.isShown = true
+  }
+}
+extension NativeViewContext {
+  /// Set by a window that owns tab restoration for its whole lifetime.
+  public var windowRestoresTabs: Bool {
+    get { self[WindowRestorationKey.self] }
+    set { self[WindowRestorationKey.self] = newValue }
+  }
+  private enum WindowRestorationKey: NativeContextKey { static let defaultValue = false }
+}
+/// The host's selection survives a change of server or replacement of the content view.
+@Observable public final class WindowPageSelection {
+  /// The destination chosen by the sidebar, a command or a deep link.
+  public var selection: SidebarDestination?
+  func reconcile(with tabs: SessionTabGroups, previous: inout WindowPages?) {
+    let current = WindowPages(selected: selection, shown: tabs.page)
+    if let previous, previous != current {
+      current.reconcile(from: previous, tabs: tabs) { selection = $0 }
+    }
+    previous = WindowPages(selected: selection, shown: tabs.page)
+  }
+}
+struct WindowPages: Equatable {
+  let selected: SidebarDestination?
+  let shown: SidebarDestination?
+  func reconcile(from previous: Self, tabs: SessionTabGroups, select: (SidebarDestination?) -> Void)
+  {
+    guard selected != shown else { return }
+    // Explicit navigation wins over a tab change in the same turn.
+    if selected != previous.selected { tabs.show(selected) } else { select(shown) }
+  }
+}
+/// Tracks tab restoration and live sessions for the lifetime of one window or scene.
+public final class WindowTabRestoration {
+  /// Shared by the native window and any hosted controls.
+  public let navigation = WindowPageSelection()
+  private weak var session: ServerSession?
+  private var task: Task<Void, Never>?
+  /// Creates a window's restoration owner.
+  public init() {}
+  deinit { task?.cancel() }
+  /// Starts observing a session once, independently of connected content mounting or focus.
+  public func start(session: ServerSession, context: TabWindowContext) {
+    guard self.session !== session else { return }
+    stop()
+    self.session = session
+    let navigation = navigation
+    let binding = TabRestorationBinding(session: session, context: context) { saved in
+      session.restoreTabPage(saved, current: navigation.selection) { navigation.selection = $0 }
+    }
+    task = Task { await binding.observe(navigation: navigation) }
+  }
+  /// Stops before the window releases its persisted page and browser registrations.
+  public func stop() {
+    task?.cancel()
+    (task, session) = (nil, nil)
+  }
+}
+struct ShellCloseTarget {
+  let store: TerminalStore
+  let terminalID: String
+  let name: String?
+  var lastInput: ContinuousClock.Instant? {
+    (store.controllers[terminalID]?.connection as? CoreTerminalConnection)?.lastInput
+  }
+}
+struct ShellClosePrompt {
+  let pending: NativeValue<String?>
+  let targets: @MainActor (String) -> [ShellCloseTarget?]
+  let close: @MainActor (String) -> Void
+  func present(in context: NativeViewContext) async {
+    guard let id = pending.value, !Task.isCancelled else { return }
+    let (targets, started) = (targets(id), ContinuousClock.now)
+    var finished = false
+    let reader = Task {
+      let readings = await Self.read(targets)
+      guard !Task.isCancelled, pending.value == id else { return }
+      finished = true
+      let fresh =
+        started.duration(to: .now) < .milliseconds(500)
+        && targets.allSatisfy { $0?.lastInput.map { $0 < started } ?? true }
+      let idle =
+        !readings.isEmpty && readings.allSatisfy { if case .idle = $0 { true } else { false } }
+      if fresh && idle {
+        close(id)
+      } else {
+        confirm(id, message: Self.message(targets, readings: fresh ? readings : []), in: context)
+      }
+    }
+    await withTaskCancellationHandler {
+      guard (try? await Task.sleep(for: .milliseconds(500))) != nil, !finished, !reader.isCancelled,
+        pending.value == id
+      else { return }
+      reader.cancel()
+      confirm(id, message: Self.message(targets, readings: []), in: context)
+    } onCancel: {
+      reader.cancel()
+    }
+  }
+  private func confirm(_ id: String, message: String, in context: NativeViewContext) {
+    let asked = context.confirm(
+      "Close shell?", message: message, accept: "Close Shell", destructive: true,
+      onCancel: { if pending.value == id { pending.value = nil } },
+      action: { if pending.value == id { close(id) } })
+    if !asked, pending.value == id { pending.value = nil }
+  }
+  private static func read(_ targets: [ShellCloseTarget?]) async -> [ShellActivity] {
+    var readings: [ShellActivity] = []
+    let tasks = targets.map { target in
+      Task { () -> ShellActivity in
+        if let target {
+          await target.store.terminals.shellActivity(target.terminalID)
+        } else {
+          .unknown
+        }
+      }
+    }
+    await withTaskCancellationHandler {
+      for task in tasks { readings.append(await task.value) }
+    } onCancel: {
+      for task in tasks { task.cancel() }
+    }
+    return readings
+  }
+  static func message(_ targets: [ShellCloseTarget?], readings: [ShellActivity]) -> String {
+    if targets.count == 1 {
+      return message(targets.first.flatMap { $0 }?.name, activity: readings.first ?? .unknown)
+    }
+    return "This terminates \(targets.count) shells and ends any processes running in them."
+  }
+  static func message(_ name: String?, activity: ShellActivity) -> String {
+    let shell = name ?? "the shell"
+    if case .busy(let command, let jobs) = activity {
+      let background = jobs.flatMap { $0 == 0 ? nil : "\($0) background job\($0 == 1 ? "" : "s")" }
+      let processes = [command, background].compactMap(\.self).joined(separator: " and ")
+      if !processes.isEmpty { return "Closing \(shell) will stop \(processes)." }
+    }
+    return "This terminates \(shell) and ends any process running in it. This can’t be undone."
+  }
+}

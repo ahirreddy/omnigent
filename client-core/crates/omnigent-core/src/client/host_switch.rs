@@ -10,46 +10,32 @@ use super::requests::{
 use super::{ClientCore, SessionError, lock};
 use crate::creation::{CreationError, CreationGit, CreationHost, is_branch_name};
 use crate::http::HttpTransport;
+use crate::macros::{pub_enums, pub_structs};
 use crate::sandbox::{compose_sandbox_workspace, sandbox_move_problem};
 
-/// A move into a new sandbox after the old host let go of the session.
-#[derive(Debug)]
-pub enum SandboxMove {
-    /// The server is starting the sandbox; the session reports its progress.
-    Started,
-    /// The sandbox request failed or its answer was lost, so the session may run nowhere.
-    Unconfirmed(SessionError),
+pub_enums! {
+    #[derive(Debug)] pub enum SandboxMove => "A move into a new sandbox after the old host let go of the session." {
+        Started => "The server is starting the sandbox; the session reports its progress.",
+        Unconfirmed(SessionError) => "The sandbox request failed or its answer was lost, so the session may run nowhere.",
+    }
 }
 
-/// Where a session moves: a sandbox provider and the repository it clones.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SandboxMoveTarget {
-    /// The provider; `None` for the server's default.
-    pub provider: Option<String>,
-    /// The repository URL; blank starts an empty sandbox.
-    pub repository: String,
-    /// Its branch; blank for the default branch.
-    pub branch: String,
-    /// The new sandbox's host id, kept only where the server takes one (`request_managed_sandbox_host_id`).
-    pub host_id: Option<String>,
-}
-
-/// The sign-in prompt the session's terminal shows now.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "SessionSignInLink"))]
-pub struct SignInLink {
-    /// A sign-in is waiting in the terminal.
-    pub pending: bool,
-    /// The page to open, while one is pending.
-    pub url: Option<String>,
-    /// The one-time code the page asks for, when there is one.
-    pub code: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SandboxMoveTarget => "Where a session moves: a sandbox provider and the repository it clones." {
+        pub provider: Option<String> => "The provider; `None` for the server's default.",
+        pub repository: String => "The repository URL; blank starts an empty sandbox.",
+        pub branch: String => "Its branch; blank for the default branch.",
+        pub host_id: Option<String> => "The new sandbox's host id, kept only where the server takes one (`request_managed_sandbox_host_id`).",
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "SessionSignInLink"))] pub struct SignInLink => "The sign-in prompt the session's terminal shows now." {
+        pub pending: bool => "A sign-in is waiting in the terminal.",
+        pub url: Option<String> => "The page to open, while one is pending.",
+        pub code: Option<String> => "The one-time code the page asks for, when there is one.",
+    }
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Moves `session_id` to `host_id`, starting its runner in `workspace` there: releases the current runner (clearing the model override, which belongs to the old host's catalog) and launches on the new host.
-    ///
     /// # Errors
     /// Before any write: [`SessionError::InvalidIdentifier`], [`SessionError::ReadOnly`] (the cached row is not the owner's), and [`CreationError::Unavailable`] for a path that is not absolute or a host that is unknown, a sandbox or offline.
     pub async fn switch_session_host(
@@ -84,7 +70,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Moves `session_id` into a new managed sandbox: releases its runner, as a switch does, then asks the server to start the sandbox with the repository cloned as the working directory.
-    ///
     /// # Errors
     /// Before any write: [`SessionError::InvalidIdentifier`], [`SessionError::ReadOnly`], the `/v1/info` read errors, and [`CreationError::Unavailable`] for a repository or branch the server would refuse or a provider that doesn't take moved sessions.
     pub async fn move_session_to_sandbox(
@@ -148,7 +133,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The sandbox providers Switch Host offers a move into, as the web's: those that take a moved session, when the server moves sessions into sandboxes at all.
-    ///
     /// # Errors
     /// The `/v1/info` read errors and [`SessionError::MalformedResponse`].
     pub async fn sandbox_move_options(&self) -> Result<Vec<String>, SessionError> {
@@ -161,7 +145,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Starts `session_id`, bound to no runner, on `host_id` in `workspace`, in a new worktree when `git` names a branch.
-    ///
     /// # Errors
     /// As [`Self::switch_session_host`] before any write, also [`CreationError::Unavailable`] for an invalid branch; then the launch's write errors, its `404` (the session is gone, or is not the caller's) as [`SessionError::SessionNotFound`].
     pub async fn resume_session_on_host(
@@ -181,7 +164,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Asks the session's host for the sign-in its terminal waits on now.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; the read errors (the runner being offline included) and [`SessionError::MalformedResponse`].
     pub async fn session_sign_in_link(&self, session_id: &str) -> Result<SignInLink, SessionError> {

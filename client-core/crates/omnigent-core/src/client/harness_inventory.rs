@@ -10,6 +10,7 @@ use super::requests::{
 };
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::{pub_enums, pub_structs};
 use crate::slash::Skill;
 
 /// The family of a native harness whose inventory the page lists: `claude`, `codex`, `cursor` or `pi`; `None` for any other harness.
@@ -54,29 +55,19 @@ pub fn mcp_server_display_name(name: &str) -> String {
         .map_or_else(|| name.to_lowercase(), |brand| (*brand).to_owned())
 }
 
-/// One MCP server a host's harness has configured (`McpServerSummary`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostMcpServer {
-    /// Its configured name.
-    pub name: String,
-    /// The family it belongs to.
-    pub harness: String,
-    /// The plugin that ships it, if any.
-    pub plugin: Option<String>,
-    /// The plugin server's id.
-    pub source_id: Option<String>,
-    /// The host of an HTTP server's URL.
-    pub url_host: Option<String>,
-    /// Turned off for Omnigent sessions; `None` where the harness can't say.
-    pub enabled: Option<bool>,
-    /// Pinned for every user on the host by an organization.
-    pub managed: bool,
-    /// Its Omnigent switch is fixed by an organization's policy.
-    pub locked: bool,
-    /// The host's sign-in manager's account state: `connected` or `sign_in_required`.
-    pub auth_status: Option<String>,
-    /// Where to finish signing in, with `sign_in_required`.
-    pub sign_in_url: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HostMcpServer => "One MCP server a host's harness has configured (`McpServerSummary`)." {
+        pub name: String => "Its configured name.",
+        pub harness: String => "The family it belongs to.",
+        pub plugin: Option<String> => "The plugin that ships it, if any.",
+        pub source_id: Option<String> => "The plugin server's id.",
+        pub url_host: Option<String> => "The host of an HTTP server's URL.",
+        pub enabled: Option<bool> => "Turned off for Omnigent sessions; `None` where the harness can't say.",
+        pub managed: bool => "Pinned for every user on the host by an organization.",
+        pub locked: bool => "Its Omnigent switch is fixed by an organization's policy.",
+        pub auth_status: Option<String> => "The host's sign-in manager's account state: `connected` or `sign_in_required`.",
+        pub sign_in_url: Option<String> => "Where to finish signing in, with `sign_in_required`.",
+    }
 }
 
 impl HostMcpServer {
@@ -87,157 +78,80 @@ impl HostMcpServer {
     }
 }
 
-/// One plugin installed for Claude (`PluginSummary`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent facts the host reports about one plugin"
-)]
-pub struct HostPlugin {
-    /// Its id; `None` from an older host.
-    pub id: Option<String>,
-    /// Its name.
-    pub name: String,
-    /// The marketplace it came from.
-    pub marketplace: String,
-    /// Its version.
-    pub version: Option<String>,
-    /// What it does.
-    pub description: Option<String>,
-    /// Turned on in Claude.
-    pub enabled: bool,
-    /// Its skills: entry id and name, or names alone from an older host.
-    pub skills: Vec<(Option<String>, String)>,
-    /// Its MCP servers: entry id and name, or names alone from an older host.
-    pub mcp_servers: Vec<(Option<String>, String)>,
-    /// The host reported entry ids for its skills.
-    pub has_skill_entries: bool,
-    /// The host reported entry ids for its MCP servers.
-    pub has_mcp_entries: bool,
-    /// It has hooks.
-    pub has_hooks: bool,
-    /// It has commands.
-    pub has_commands: bool,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[allow(clippy::struct_excessive_bools, reason = "independent facts the host reports about one plugin")] pub struct HostPlugin => "One plugin installed for Claude (`PluginSummary`)." {
+        pub id: Option<String> => "Its id; `None` from an older host.",
+        pub name: String => "Its name.",
+        pub marketplace: String => "The marketplace it came from.",
+        pub version: Option<String> => "Its version.",
+        pub description: Option<String> => "What it does.",
+        pub enabled: bool => "Turned on in Claude.",
+        pub skills: Vec<(Option<String>, String)> => "Its skills: entry id and name, or names alone from an older host.",
+        pub mcp_servers: Vec<(Option<String>, String)> => "Its MCP servers: entry id and name, or names alone from an older host.",
+        pub has_skill_entries: bool => "The host reported entry ids for its skills.",
+        pub has_mcp_entries: bool => "The host reported entry ids for its MCP servers.",
+        pub has_hooks: bool => "It has hooks.",
+        pub has_commands: bool => "It has commands.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct McpRow => "A row of the MCP servers tab." {
+        pub id: String => "A stable id.",
+        pub title: String => "The name as the web shows it.",
+        pub detail: Option<String> => "The plugin and the URL's host, joined with \" · \".",
+        pub plugin: Option<String> => "The plugin that ships it.",
+        pub is_off: bool => "Turned off for Omnigent sessions.",
+        pub name: String => "Its configured name, which the tool probe asks for.",
+        pub source_id: Option<String> => "The plugin server's id, which the tool probe names.",
+        pub switch: Option<McpSwitch> => "Its Omnigent on/off switch, where the host reports one.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct McpSwitch => "An MCP server's Omnigent on/off switch, as the web's `McpSwitch`." {
+        pub harness: String => "The harness it belongs to (`claude` or `codex`), which a change names.",
+        pub enabled: bool => "On for Omnigent sessions.",
+        pub locked: bool => "An organization pins it, so it can't change here.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "InventorySkill"))] pub struct SkillRow => "A row of the Skills tab, or a plugin's skill." {
+        pub name: String => "The name the skill page asks for: `review`, or `plugin:review`.",
+        pub title: String => "The name it shows.",
+        pub description: String => "What it does.",
+        pub source_id: Option<String> => "The plugin skill's id, for its page.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PluginRow => "A row of the Plugins tab, with its own page's lists." {
+        pub id: String => "A stable id.",
+        pub name: String => "Its name.",
+        pub detail: String => "Version, marketplace, state and counts, joined with \" · \" (`pluginDetail`).",
+        pub description: Option<String> => "What it does.",
+        pub skills: Vec<SkillRow> => "Its skills.",
+        pub mcp_servers: Vec<McpRow> => "Its MCP servers.",
+        pub skills_notice: Option<String> => "Why its skills can't be read here: the host is older.",
+        pub mcp_notice: Option<String> => "Why its MCP servers can't be inspected: off in Claude, or an older host.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct HarnessInventory => "A harness's inventory on a host, as its tabs list it." {
+        pub mcp_servers: Vec<McpRow> => "MCP servers.",
+        pub skills: Vec<SkillRow> => "Skills that no plugin ships.",
+        pub plugins: Vec<PluginRow> => "Plugins.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "SkillContentRecord"))] pub struct SkillContent => "A skill's contents (`SkillContentResponse`)." {
+        pub name: String => "The name asked for.",
+        pub description: String => "What it does.",
+        pub content: String => "`SKILL.md` without its frontmatter.",
+        pub truncated: bool => "Cut at the host's 256 KiB limit.",
+    }
 }
 
-/// A row of the MCP servers tab.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpRow {
-    /// A stable id.
-    pub id: String,
-    /// The name as the web shows it.
-    pub title: String,
-    /// The plugin and the URL's host, joined with " · ".
-    pub detail: Option<String>,
-    /// The plugin that ships it.
-    pub plugin: Option<String>,
-    /// Turned off for Omnigent sessions.
-    pub is_off: bool,
-    /// Its configured name, which the tool probe asks for.
-    pub name: String,
-    /// The plugin server's id, which the tool probe names.
-    pub source_id: Option<String>,
-    /// Its Omnigent on/off switch, where the host reports one.
-    pub switch: Option<McpSwitch>,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "InventoryReadState"))] pub enum InventoryRead => "How one of the inventory's reads went." {
+        Loaded => "It answered.",
+        Failed => "It failed: \"Couldn't load … from {host}.\"",
+        Unsupported => "The host is too old to answer (501): \"Please update host {host} to list MCP servers.\"",
+    }
 }
 
-/// An MCP server's Omnigent on/off switch, as the web's `McpSwitch`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpSwitch {
-    /// The harness it belongs to (`claude` or `codex`), which a change names.
-    pub harness: String,
-    /// On for Omnigent sessions.
-    pub enabled: bool,
-    /// An organization pins it, so it can't change here.
-    pub locked: bool,
-}
-
-/// A row of the Skills tab, or a plugin's skill.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "InventorySkill"))]
-pub struct SkillRow {
-    /// The name the skill page asks for: `review`, or `plugin:review`.
-    pub name: String,
-    /// The name it shows.
-    pub title: String,
-    /// What it does.
-    pub description: String,
-    /// The plugin skill's id, for its page.
-    pub source_id: Option<String>,
-}
-
-/// A row of the Plugins tab, with its own page's lists.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginRow {
-    /// A stable id.
-    pub id: String,
-    /// Its name.
-    pub name: String,
-    /// Version, marketplace, state and counts, joined with " · " (`pluginDetail`).
-    pub detail: String,
-    /// What it does.
-    pub description: Option<String>,
-    /// Its skills.
-    pub skills: Vec<SkillRow>,
-    /// Its MCP servers.
-    pub mcp_servers: Vec<McpRow>,
-    /// Why its skills can't be read here: the host is older.
-    pub skills_notice: Option<String>,
-    /// Why its MCP servers can't be inspected: off in Claude, or an older host.
-    pub mcp_notice: Option<String>,
-}
-
-/// A harness's inventory on a host, as its tabs list it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct HarnessInventory {
-    /// MCP servers.
-    pub mcp_servers: Vec<McpRow>,
-    /// Skills that no plugin ships.
-    pub skills: Vec<SkillRow>,
-    /// Plugins.
-    pub plugins: Vec<PluginRow>,
-}
-
-/// A skill's contents (`SkillContentResponse`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "SkillContentRecord"))]
-pub struct SkillContent {
-    /// The name asked for.
-    pub name: String,
-    /// What it does.
-    pub description: String,
-    /// `SKILL.md` without its frontmatter.
-    pub content: String,
-    /// Cut at the host's 256 KiB limit.
-    pub truncated: bool,
-}
-
-/// How one of the inventory's reads went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "InventoryReadState"))]
-pub enum InventoryRead {
-    /// It answered.
-    Loaded,
-    /// It failed: "Couldn't load … from {host}."
-    Failed,
-    /// The host is too old to answer (501): "Please update host {host} to list MCP servers."
-    Unsupported,
-}
-
-/// A harness's inventory on a host and how each of its reads went.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostInventory {
-    /// The tabs' rows.
-    pub inventory: HarnessInventory,
-    /// The MCP servers' read.
-    pub mcp_servers: InventoryRead,
-    /// The skills' read.
-    pub skills: InventoryRead,
-    /// The plugins' read: Claude's list, or the names when there is none.
-    pub plugins: InventoryRead,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HostInventory => "A harness's inventory on a host and how each of its reads went." {
+        pub inventory: HarnessInventory => "The tabs' rows.",
+        pub mcp_servers: InventoryRead => "The MCP servers' read.",
+        pub skills: InventoryRead => "The skills' read.",
+        pub plugins: InventoryRead => "The plugins' read: Claude's list, or the names when there is none.",
+    }
 }
 
 const fn read_state<V>(result: &Result<V, SessionError>) -> InventoryRead {
@@ -575,7 +489,6 @@ fn list<T>(
 
 impl<T: HttpTransport> ClientCore<T> {
     /// `harness`'s MCP servers, skills and plugins on `host_id`, as its Settings page lists them: each read on its own, so one failing leaves the others.
-    ///
     /// # Errors
     /// [`SessionError::InvalidInput`] for a harness whose inventory isn't listed; `InvalidIdentifier` before any request.
     pub async fn host_harness_inventory(
@@ -587,7 +500,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// As [`Self::host_harness_inventory`], with the plugins read from Claude's plugin list when `plugin_list` (Settings, which shows installed but disabled plugins too), else from the `plugin:skill` names and the MCP servers' plugins: only the active ones, as the web's import review shows them.
-    ///
     /// # Errors
     /// As [`Self::host_harness_inventory`].
     pub async fn host_inventory(
@@ -636,7 +548,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The MCP servers every harness on `host_id` has configured.
-    ///
     /// # Errors
     /// `InvalidIdentifier` before any request; the read errors (409 while the host is offline, 501 from a host too old to list them); [`SessionError::MalformedResponse`].
     pub async fn host_mcp_servers(
@@ -650,7 +561,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Turns a row's server on or off for Omnigent sessions of its harness on `host_id` (`PUT /v1/hosts/{id}/mcp-servers/enabled`), as the web's switch; the server as it is now.
-    ///
     /// # Errors
     /// `InvalidIdentifier` before any request, also for a row without a free switch; `Rejected` for one the host refuses (an organization's, say); the write errors; `DeliveryUncertain` for an unreadable answer.
     pub async fn set_host_mcp_server_enabled(
@@ -683,7 +593,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Claude's plugins on `host_id`; `None` from a host or server too old to list them (404 or 501), whose plugins come from the skill and server names instead.
-    ///
     /// # Errors
     /// `InvalidIdentifier` before any request; the other read errors; [`SessionError::MalformedResponse`].
     pub async fn host_plugins(
@@ -701,7 +610,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// A skill's contents on `host_id` for `harness` (`plugin:skill` with its `source_id` for a plugin's skill).
-    ///
     /// # Errors
     /// `InvalidIdentifier` before any request; the read errors (404 where the harness shows none, 501 from an older host); [`SessionError::MalformedResponse`].
     pub async fn host_skill_content(

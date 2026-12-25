@@ -9,19 +9,15 @@ nonisolated public enum RenderMode: String, Sendable, Hashable, CaseIterable {
   case remoteLayer
   /// Host sends each frame's `IOSurface` over the channel using public APIs.
   case ioSurface
-
   var wireValue: OWLRenderMode { self == .remoteLayer ? .remoteLayer : .ioSurface }
-
   init(wireValue: UInt64) {
     self = wireValue == OWLRenderMode.ioSurface.rawValue ? .ioSurface : .remoteLayer
   }
 }
-
 /// Start-up and supervision settings for the Chromium web host.
 nonisolated public struct SessionConfiguration: Sendable, Hashable {
   /// Name of the host bundle and executable.
   public static let hostAppName = "Omnigent Web Host"
-
   /// Bundled `Omnigent Web Host.app` URL to launch.
   public var hostAppURL: URL
   /// App-private directory storing persistent Chromium profiles.
@@ -33,7 +29,7 @@ nonisolated public struct SessionConfiguration: Sendable, Hashable {
   /// Enables pipe-backed agent DevTools behind `Session.agentDevToolsEndpoint(scope:)`.
   public var agentDevTools: Bool
   /// Idle duration before the loopback DevTools gate closes automatically.
-  public var agentDevToolsIdleTimeout: Duration
+  public var agentDevToolsIdleTimeout: Duration = .seconds(60)
   /// Uses Chromium's mock keychain to avoid Keychain prompts on unsigned builds.
   public var useMockKeychain: Bool
   /// Keychain service name for Chromium's cookie-encryption key.
@@ -43,62 +39,39 @@ nonisolated public struct SessionConfiguration: Sendable, Hashable {
   /// Disables Chromium's helper-process sandbox (diagnostic use only).
   public var disableSandbox: Bool
   /// Maximum time from spawn to host Hello.
-  public var handshakeTimeout: Duration
+  public var handshakeTimeout: Duration = .seconds(10)
   /// Maximum time from spawn to Chromium Ready.
-  public var readyTimeout: Duration
+  public var readyTimeout: Duration = .seconds(30)
   /// Interval between watchdog pings.
-  public var pingInterval: Duration
+  public var pingInterval: Duration = .seconds(1)
   /// Unanswered ping duration before terminating a hung host.
-  public var hangTimeout: Duration
+  public var hangTimeout: Duration = .seconds(8)
   /// Grace period for host shutdown before SIGKILL.
-  public var shutdownGrace: Duration
+  public var shutdownGrace: Duration = .seconds(3)
   /// Timeout for evaluate, snapshot, and DevTools requests.
-  public var requestTimeout: Duration
+  public var requestTimeout: Duration = .seconds(30)
   /// Unpacked Chrome extension directories loaded into persistent profiles at start-up.
   public var extensionDirectories: [URL] = []
-
   /// Creates a web host session configuration.
-  public init(
-    hostAppURL: URL,
-    rootCacheURL: URL,
-    renderMode: RenderMode = .remoteLayer,
-    remoteDebuggingPort: Int = 0,
-    useMockKeychain: Bool = false,
-    keychainServiceName: String? = nil,
-    locale: String? = nil,
-    disableSandbox: Bool = false,
-    agentDevTools: Bool = false
-  ) {
-    self.hostAppURL = hostAppURL
-    self.rootCacheURL = rootCacheURL
-    self.renderMode = renderMode
-    self.remoteDebuggingPort = remoteDebuggingPort
-    self.useMockKeychain = useMockKeychain
-    self.keychainServiceName = keychainServiceName
-    self.locale = locale
-    self.disableSandbox = disableSandbox
-    self.agentDevTools = agentDevTools
-    agentDevToolsIdleTimeout = .seconds(60)
-    handshakeTimeout = .seconds(10)
-    readyTimeout = .seconds(30)
-    pingInterval = .seconds(1)
-    hangTimeout = .seconds(8)
-    shutdownGrace = .seconds(3)
-    requestTimeout = .seconds(30)
+  public init(hostAppURL: URL, rootCacheURL: URL, renderMode: RenderMode = .remoteLayer,
+    remoteDebuggingPort: Int = 0, useMockKeychain: Bool = false,
+    keychainServiceName: String? = nil, locale: String? = nil,
+    disableSandbox: Bool = false, agentDevTools: Bool = false) {
+    (self.hostAppURL, self.rootCacheURL, self.renderMode, self.remoteDebuggingPort,
+      self.useMockKeychain, self.keychainServiceName, self.locale, self.disableSandbox,
+      self.agentDevTools) = (
+      hostAppURL, rootCacheURL, renderMode, remoteDebuggingPort, useMockKeychain,
+      keychainServiceName, locale, disableSandbox, agentDevTools)
   }
-
   /// Resolves the host bundle inside `bundle`'s `Contents/Helpers`.
   public static func bundledHostURL(in bundle: Bundle = .main) -> URL {
-    bundle.bundleURL
-      .appending(path: "Contents/Helpers", directoryHint: .isDirectory)
+    bundle.bundleURL.appending(path: "Contents/Helpers", directoryHint: .isDirectory)
       .appending(path: "\(hostAppName).app", directoryHint: .isDirectory)
   }
-
   /// Standard configuration derived from `bundle` using Application Support storage.
   public static func standard(bundle: Bundle = .main) -> Self {
     let bundleID = bundle.bundleIdentifier ?? "ai.omnigent.weblayer"
-    let root = URL.applicationSupportDirectory
-      .appending(path: bundleID, directoryHint: .isDirectory)
+    let root = URL.applicationSupportDirectory.appending(path: bundleID, directoryHint: .isDirectory)
       .appending(path: "Chromium", directoryHint: .isDirectory)
     #if DEBUG
       let mockKeychain = true
@@ -106,17 +79,13 @@ nonisolated public struct SessionConfiguration: Sendable, Hashable {
       let mockKeychain = false
     #endif
     return Self(
-      hostAppURL: bundledHostURL(in: bundle),
-      rootCacheURL: root,
-      useMockKeychain: mockKeychain,
+      hostAppURL: bundledHostURL(in: bundle), rootCacheURL: root, useMockKeychain: mockKeychain,
       keychainServiceName: "\(bundleID) Browser Safe Storage")
   }
-
   var hostExecutableURL: URL {
     hostAppURL.appending(path: "Contents/MacOS/\(Self.hostAppName)", directoryHint: .notDirectory)
   }
 }
-
 /// Runtime metadata reported by an active Chromium web host.
 nonisolated public struct HostInfo: Sendable, Hashable {
   /// Host process ID.
@@ -138,7 +107,6 @@ nonisolated public struct HostInfo: Sendable, Hashable {
   /// Host-reported initialization time in milliseconds.
   public let hostInitMilliseconds: UInt64
 }
-
 /// Lifecycle state of the Chromium web host.
 nonisolated public enum SessionState: Sendable, Hashable {
   /// Not started.
@@ -153,7 +121,6 @@ nonisolated public enum SessionState: Sendable, Hashable {
   case crashed(WebLayerError)
   /// Shut down on request.
   case stopped
-
   /// Underlying error for `.failed` or `.crashed`.
   public var error: WebLayerError? {
     switch self {
@@ -162,10 +129,8 @@ nonisolated public enum SessionState: Sendable, Hashable {
     }
   }
 }
-
 /// Per-profile browser storage context (`CefRequestContext`) isolating cookies and cache.
-@Observable
-public final class Profile {
+@Observable public final class Profile {
   /// Storage persistence mode for a browser profile.
   public enum Persistence: Sendable, Hashable {
     /// Stored on disk under the session's root cache directory.
@@ -173,7 +138,6 @@ public final class Profile {
     /// Kept in memory and discarded on close or host restart.
     case ephemeral
   }
-
   /// Session-unique wire identifier.
   public let id: UInt64
   /// Caller-chosen profile identity.
@@ -184,26 +148,18 @@ public final class Profile {
   public internal(set) var lastError: WebLayerError?
   /// Whether `close()` has been called.
   public private(set) var isClosed = false
-
   @ObservationIgnored let session: Session
-
   init(session: Session, id: UInt64, identifier: String, persistence: Persistence) {
-    self.session = session
-    self.id = id
-    self.identifier = identifier
-    self.persistence = persistence
+    (self.session, self.id, self.identifier, self.persistence) = (session, id, identifier, persistence)
   }
-
   /// Filesystem-safe hex key derived from the first 16 bytes of `SHA256(identifier)`.
   public var storageKey: String { Self.storageKey(for: identifier) }
-
   /// Creates and registers a `WebView` backed by this profile.
   public func makeWebView(initialURL: URL? = nil) -> WebView {
     let view = WebView(profile: self, id: session.allocateID(), initialURL: initialURL)
     session.register(view)
     return view
   }
-
   /// Closes every view in this profile and releases its host context.
   public func close() {
     guard !isClosed else { return }
@@ -212,20 +168,17 @@ public final class Profile {
     session.remove(self)
   }
 }
-
 nonisolated enum SHA256Digest16 {
   static func hex(_ text: String) -> String {
     SHA256.hash(data: Data(text.utf8)).prefix(16).map(\.hexByte).joined()
   }
 }
-
 extension UInt8 {
   nonisolated var hexByte: String {
     let digits = String(self, radix: 16)
     return digits.count == 1 ? "0" + digits : digits
   }
 }
-
 /// Errors reported by the web layer to callers and UI observers.
 nonisolated public enum WebLayerError: Error, Hashable, Sendable {
   /// Host app bundle is missing.
@@ -280,97 +233,73 @@ nonisolated public enum WebLayerError: Error, Hashable, Sendable {
   case popupBlocked(url: URL?, reason: String)
   /// Prompt was already answered or withdrawn (protocol 1.1).
   case promptFinished(String)
-
   /// Whether restarting the host can recover from this error.
   public var isRecoverableByRestart: Bool {
     switch self {
     case .hostExited, .hostUnresponsive, .hostTimedOut, .channelFailed, .hostInitializationFailed:
       true
-    default:
-      false
+    default: false
     }
   }
-
   /// Whether this error represents a cancelled or superseded navigation.
-  public var isCancellation: Bool {
-    if case .navigationCancelled = self { return true }
-    return false
-  }
+  public var isCancellation: Bool { if case .navigationCancelled = self { true } else { false } }
 }
-
 extension WebLayerError: LocalizedError {
   /// Human-readable description for alerts and inline banners.
   nonisolated public var errorDescription: String? {
+    func whole(_ seconds: Double) -> String {
+      Int(exactly: seconds.rounded()).map(String.init) ?? "\(seconds)"
+    }
     switch self {
     case .hostNotBundled(let path):
-      "The Chromium web host is not bundled with this app (\(path))."
-    case .launchFailed(let message):
-      "The Chromium web host could not be launched: \(message)"
+      return "The Chromium web host is not bundled with this app (\(path))."
+    case .launchFailed(let message): return "The Chromium web host could not be launched: \(message)"
     case .channelFailed(let message):
-      "The connection to the Chromium web host failed: \(message)"
-    case .handshakeFailed(let message):
-      "The Chromium web host handshake failed: \(message)"
+      return "The connection to the Chromium web host failed: \(message)"
+    case .handshakeFailed(let message): return "The Chromium web host handshake failed: \(message)"
     case .protocolMismatch(let host, let client):
-      "The Chromium web host speaks protocol \(host), but this app needs \(client)."
-    case .hostInitializationFailed(let message):
-      "Chromium failed to start: \(message)"
+      return "The Chromium web host speaks protocol \(host), but this app needs \(client)."
+    case .hostInitializationFailed(let message): return "Chromium failed to start: \(message)"
     case .hostTimedOut(let phase, let seconds):
-      "The Chromium web host did not finish \(phase) within \(Self.wholeSeconds(seconds)) seconds."
+      return "The Chromium web host did not finish \(phase) within \(whole(seconds)) seconds."
     case .hostExited(let status, let reason):
-      "The Chromium web host stopped (\(reason), status \(status))."
+      return "The Chromium web host stopped (\(reason), status \(status))."
     case .hostUnresponsive(let seconds):
-      "The Chromium web host stopped responding for \(Self.wholeSeconds(seconds)) seconds and was restarted."
+      return "The Chromium web host stopped responding for \(whole(seconds)) seconds and was restarted."
     case .hostError(let code, let message):
-      "The Chromium web host reported error \(code): \(message)"
-    case .notReady:
-      "The page is still starting."
-    case .viewClosed:
-      "The page was closed."
+      return "The Chromium web host reported error \(code): \(message)"
+    case .notReady: return "The page is still starting."
+    case .viewClosed: return "The page was closed."
     case .navigationFailed(let url, let code, let message):
-      "Could not load \(url?.absoluteString ?? "the page") (\(code)): \(message)"
+      return "Could not load \(url?.absoluteString ?? "the page") (\(code)): \(message)"
     case .navigationCancelled(let url):
-      "Loading \(url?.absoluteString ?? "the page") was cancelled."
-    case .rendererTerminated(let message):
-      "The page's renderer process stopped. \(message)"
-    case .scriptFailed(let message):
-      "Script failed: \(message)"
+      return "Loading \(url?.absoluteString ?? "the page") was cancelled."
+    case .rendererTerminated(let message): return "The page's renderer process stopped. \(message)"
+    case .scriptFailed(let message): return "Script failed: \(message)"
     case .unsupportedScriptResult(let type):
-      "Script returned an unsupported value of type \(type)."
-    case .devToolsFailed(let method, let message):
-      "DevTools call \(method) failed: \(message)"
-    case .snapshotFailed(let message):
-      "Could not capture the page: \(message)"
+      return "Script returned an unsupported value of type \(type)."
+    case .devToolsFailed(let method, let message): return "DevTools call \(method) failed: \(message)"
+    case .snapshotFailed(let message): return "Could not capture the page: \(message)"
     case .downloadBlocked(let url):
-      "Downloads are not supported yet (\(url?.absoluteString ?? "unknown URL"))."
+      return "Downloads are not supported yet (\(url?.absoluteString ?? "unknown URL"))."
     case .featureBlocked(let feature, let detail):
-      "\(feature) is not supported yet and was blocked: \(detail)"
-    case .renderingUnavailable(let message):
-      "The page cannot be displayed: \(message)"
-    case .invalidArgument(let message):
-      "Invalid argument: \(message)"
+      return "\(feature) is not supported yet and was blocked: \(detail)"
+    case .renderingUnavailable(let message): return "The page cannot be displayed: \(message)"
+    case .invalidArgument(let message): return "Invalid argument: \(message)"
     case .navigationBlocked(let url, let reason):
-      "Navigation to \(url?.absoluteString ?? "the page") was blocked: \(reason)"
+      return "Navigation to \(url?.absoluteString ?? "the page") was blocked: \(reason)"
     case .popupBlocked(let url, let reason):
-      "A popup for \(url?.absoluteString ?? "a page") was blocked: \(reason)"
-    case .promptFinished(let message):
-      "The request was already handled: \(message)"
+      return "A popup for \(url?.absoluteString ?? "a page") was blocked: \(reason)"
+    case .promptFinished(let message): return "The request was already handled: \(message)"
     }
   }
-
-  private static func wholeSeconds(_ seconds: Double) -> String {
-    Int(exactly: seconds.rounded()).map(String.init) ?? "\(seconds)"
-  }
 }
-
-/// Formats Chromium renderer termination status and wait code into user-facing text.
 nonisolated struct RendererTermination {
   let status: Int64
   let code: Int64
   let hostMessage: String
-
   var summary: String {
-    let sentence =
-      switch status {
+    let sentence = switch status {
       case 0: "It exited unexpectedly (\(ending))."
       case 1: "It was killed (\(ending))."
       case 2: "It crashed (\(ending))."
@@ -381,21 +310,13 @@ nonisolated struct RendererTermination {
       }
     return (hostMessage.isEmpty || hostMessage == "\(code)") ? sentence : "\(sentence) \(hostMessage)"
   }
-
   private var ending: String {
     let signal = code & 0x7f
     guard signal != 0 else { return "exit code \((code >> 8) & 0xff)" }
-    guard let meaning = Self.signalMeanings[signal] else { return "signal \(signal)" }
-    return "signal \(signal): \(meaning)"
+    return Self.signalMeanings[signal].map { "signal \(signal): \($0)" } ?? "signal \(signal)"
   }
-
   private static let signalMeanings: [Int64: String] = [
-    4: "an illegal instruction",
-    5: "out of memory or a failed internal check",
-    6: "an abort",
-    9: "a forced kill",
-    10: "an invalid memory access",
-    11: "an invalid memory access",
-    15: "a request to quit",
-  ]
+    4: "an illegal instruction", 5: "out of memory or a failed internal check", 6: "an abort",
+    9: "a forced kill", 10: "an invalid memory access", 11: "an invalid memory access",
+    15: "a request to quit"]
 }

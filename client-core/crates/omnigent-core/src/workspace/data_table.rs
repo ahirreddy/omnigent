@@ -23,10 +23,7 @@ const SNIFF_RECORDS: usize = 20;
 const UTF8: &str = "utf-8";
 
 pub_enums! {
-    /// What a column holds, inferred from its non-empty cells.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "WorkspaceDataColumnType"))]
-    pub enum DataColumnType {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "WorkspaceDataColumnType"))] pub enum DataColumnType => "What a column holds, inferred from its non-empty cells." {
         Number => "Every cell is a number, `1,234.5` or `25%` included.",
         Date => "Every cell is an ISO date or date and time.",
         Text => "Anything else.",
@@ -34,9 +31,7 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// A delimited file as the table preview shows it.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct DataTable {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct DataTable => "A delimited file as the table preview shows it." {
         pub header: Vec<String> => "Column names: the first record, with `column N` for columns past it.",
         pub rows: Vec<Vec<String>> => "The kept rows, each padded to the header's width.",
         pub total_rows: usize => "Data rows in the content, kept or not.",
@@ -86,14 +81,11 @@ impl DataTable {
     }
 }
 
-/// A binary data file the apps read into the table preview (web `isSpreadsheetPath`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum SpreadsheetFormat {
-    /// An Excel workbook (`.xlsx`): a table per visible sheet.
-    Xlsx,
-    /// A Parquet file: one table.
-    Parquet,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SpreadsheetFormat => "A binary data file the apps read into the table preview (web `isSpreadsheetPath`)." {
+        Xlsx => "An Excel workbook (`.xlsx`): a table per visible sheet.",
+        Parquet => "A Parquet file: one table.",
+    }
 }
 
 fn extension(path: &str) -> Option<&str> {

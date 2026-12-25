@@ -71,9 +71,7 @@ impl From<&str> for SecretString {
 }
 
 pub_structs! {
-    /// Tokens a sign-in or refresh produced.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct TokenSet {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TokenSet => "Tokens a sign-in or refresh produced." {
         pub access_token: SecretString => "The bearer (or session-cookie) value for API requests.",
         pub refresh_token: Option<SecretString> => "The grant to mint the next access token, when the server issued one.",
         pub expires_at_ms: Option<u64> => "When `access_token` stops working, in ms since the Unix epoch; `None` when unknown.",
@@ -89,14 +87,11 @@ impl TokenSet {
     }
 }
 
-/// Where a secret lives in the host's secure store.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct SecureStoreKey {
-    /// Which flow owns the item, e.g. [`SecureStoreKey::OIDC_NAMESPACE`].
-    pub namespace: String,
-    /// The item within the namespace, usually a normalized server origin or a scope string.
-    pub account: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SecureStoreKey => "Where a secret lives in the host's secure store." {
+        pub namespace: String => "Which flow owns the item, e.g. [`SecureStoreKey::OIDC_NAMESPACE`].",
+        pub account: String => "The item within the namespace, usually a normalized server origin or a scope string.",
+    }
 }
 
 impl SecureStoreKey {
@@ -116,20 +111,11 @@ impl SecureStoreKey {
     }
 }
 
-/// Why the host's secure store failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
-pub enum SecureStoreError {
-    /// The store cannot be read right now, typically because the device is locked.
-    Unavailable {
-        /// Host-provided detail (e.g. the `OSStatus`).
-        message: String,
-    },
-    /// Any other storage failure.
-    Other {
-        /// Host-provided detail.
-        message: String,
-    },
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Error))] pub enum SecureStoreError => "Why the host's secure store failed." {
+        Unavailable { message: String => "Host-provided detail (e.g. the `OSStatus`)." } => "The store cannot be read right now, typically because the device is locked.",
+        Other { message: String => "Host-provided detail." } => "Any other storage failure.",
+    }
 }
 
 impl fmt::Display for SecureStoreError {
@@ -172,14 +158,9 @@ pub trait SecureStore {
 }
 
 pub_enums! {
-    /// Why the host could not supply random bytes.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum EntropyError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum EntropyError => "Why the host could not supply random bytes." {
         #[error("random bytes unavailable: {message}")] Unavailable { message: String => "Host-provided detail." } => "The platform RNG failed.",
-        #[error("asked for {requested} random bytes, got {received}")] ShortRead {
-            requested: usize => "Bytes asked for.",
-            received: usize => "Bytes returned.",
-        } => "The host returned fewer bytes than requested.",
+        #[error("asked for {requested} random bytes, got {received}")] ShortRead { requested: usize => "Bytes asked for.", received: usize => "Bytes returned.", } => "The host returned fewer bytes than requested.",
     }
 }
 
@@ -248,7 +229,6 @@ mod tests {
             .is_expired(u64::MAX)
         );
         assert_eq!(secret.into_inner(), "hunter2");
-
         assert!(is_header_safe_token("eyJ.abc-_~+/=.sig"));
         for bad in ["", "a b", "a;b", "a\"b", "a\nb", "é"] {
             assert!(!is_header_safe_token(bad), "{bad:?}");

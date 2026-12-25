@@ -6,7 +6,7 @@ use url::Url;
 
 use super::errors::OidcError;
 use super::oidc::{OidcServer, OidcSession};
-use crate::macros::pub_structs;
+use crate::macros::{pub_enums, pub_structs};
 use crate::server_url;
 
 /// A background renewal that could not reach the server tries again after this.
@@ -14,13 +14,11 @@ pub const RETRY_DELAY_MS: u64 = 30_000;
 /// A sign-in request this soon after a renewal means the server rejected the renewed session.
 pub const REJECTED_RENEWAL_WINDOW_MS: u64 = 15_000;
 
-/// The server routes a host handles itself instead of loading them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OidcAuthRoute {
-    /// `<mount>/auth/login`.
-    Login,
-    /// `<mount>/auth/logout`.
-    Logout,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum OidcAuthRoute => "The server routes a host handles itself instead of loading them." {
+        Login => "`<mount>/auth/login`.",
+        Logout => "`<mount>/auth/logout`.",
+    }
 }
 
 impl OidcAuthRoute {
@@ -66,9 +64,7 @@ pub enum SameSite {
 }
 
 pub_structs! {
-    /// A session cookie for the host to install. `Debug` is redacted.
-    #[derive(Clone, PartialEq, Eq)]
-    pub struct SessionCookie {
+    #[derive(Clone, PartialEq, Eq)] pub struct SessionCookie => "A session cookie for the host to install. `Debug` is redacted." {
         pub name: String => "Cookie name.",
         pub value: super::SecretString => "The session token.",
         pub domain: String => "Host-only domain (no leading dot), lower case.",
@@ -138,9 +134,7 @@ pub fn ticket_session_cookie(
 }
 
 pub_structs! {
-    /// A cookie as the host's jar reports it.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct StoredCookie {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct StoredCookie => "A cookie as the host's jar reports it." {
         pub name: String => "Name.",
         pub has_value: bool => "Whether the value is non-empty (the value itself never needs to cross into the core).",
         pub domain: String => "Domain as stored, possibly with a leading dot.",
@@ -254,8 +248,7 @@ pub fn signed_out_message(host: &str, complete: bool) -> String {
         format!("You're signed out of {host}.")
     } else {
         format!(
-            "Couldn't finish signing out of {host}; its saved sign-in may still be used. Connect, \
-             then sign out again."
+            "Couldn't finish signing out of {host}; its saved sign-in may still be used. Connect, then sign out again."
         )
     }
 }
@@ -323,10 +316,8 @@ impl SignOutGenerations {
 mod tests {
     use super::*;
     use crate::auth::SecretString;
-
     const NOW: u64 = 1_000_000_000;
     const HOST: &str = "omnigent.example.com";
-
     fn url(raw: &str) -> Url {
         Url::parse(raw).unwrap()
     }
@@ -346,7 +337,6 @@ mod tests {
             is_page(&url("https://example.com/omnigent/c/1"), &s1)
                 && !is_page(&url("https://example.com/omnigenty/c/1"), &s1)
         );
-
         let mut g = RenewalGuard::default();
         assert!(
             g.should_renew(1_000_000, false)
@@ -357,7 +347,6 @@ mod tests {
         let a = gens.current("https://a.example.com");
         gens.sign_out("https://a.example.com");
         assert!(!gens.is_current(a, "https://a.example.com"));
-
         let hc = "__Host-ap_session";
         let cs = [
             StoredCookie {
@@ -382,7 +371,6 @@ mod tests {
             Some(1)
         );
         assert!(!path_matches("/omnigent", "/omnigentx/v1/me"));
-
         let https = OidcServer::new("https://Omnigent.Example.com/omnigent/").unwrap();
         let ok = session_cookie(
             &OidcSession {
@@ -400,7 +388,6 @@ mod tests {
             ticket_session_cookie(&https, &SecretString::new("aaa.bbb.ccc; Domain=x")),
             None
         );
-
         let expired = OidcError::GrantExpired { host: HOST.into() };
         assert_eq!(remembered_renewal_cause(&expired), Some(expired.clone()));
         assert_eq!(

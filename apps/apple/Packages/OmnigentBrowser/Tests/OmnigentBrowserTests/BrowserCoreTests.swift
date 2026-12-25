@@ -11,6 +11,12 @@ import Testing
   import UIKit
 #endif
 
+typealias AnyTab = any BrowserTab
+typealias AgMods = BrowserAgentModifiers
+typealias BErr = BrowserError
+typealias SVal = BrowserScriptValue
+typealias BProf = BrowserProfile
+
 extension BrowserPrompt {
   func payload<Prompt>(_ type: Prompt.Type = Prompt.self) -> Prompt? {
     Mirror(reflecting: self).children.first?.value as? Prompt
@@ -21,13 +27,13 @@ extension BrowserError {
 }
 @MainActor
 final class RecordingAgentInput: BrowserAgentInput {
-  var isRendererDirect: Bool { true }
+  let isRendererDirect = true
   var needsHostWindow = false
   var preparedViewport: CGSize?
   var holds: [Bool] = []
   var clicks: [CGPoint] = []
   var inserted: [String] = []
-  var presses: [(BrowserAgentKey, BrowserAgentModifiers)] = []
+  var presses: [(BrowserAgentKey, AgMods)] = []
   var scrolls: [Double] = []
   var onClick: (() -> Void)?
   func prepareForAgent(viewport: CGSize) { preparedViewport = viewport }
@@ -38,9 +44,7 @@ final class RecordingAgentInput: BrowserAgentInput {
   }
   func scroll(at point: CGPoint, deltaX: Double, deltaY: Double) { scrolls.append(deltaY) }
   func insertText(_ text: String) { inserted.append(text) }
-  func press(_ key: BrowserAgentKey, modifiers: BrowserAgentModifiers) {
-    presses.append((key, modifiers))
-  }
+  func press(_ key: BrowserAgentKey, modifiers: AgMods) { presses.append((key, modifiers)) }
 }
 @MainActor
 final class RecordingTabDelegate: BrowserTabDelegate {
@@ -50,14 +54,14 @@ final class RecordingTabDelegate: BrowserTabDelegate {
   var blocked: [BrowserBlockedPopup] = []
   var started: [BrowserDownload] = []
   var onPrompt: (BrowserPrompt) -> Void = { _ in }
-  func tab(_ tab: any BrowserTab, didRequest prompt: BrowserPrompt) {
+  func tab(_ tab: AnyTab, didRequest prompt: BrowserPrompt) {
     requested.append(prompt)
     onPrompt(prompt)
   }
-  func tab(_ tab: any BrowserTab, didCancel prompt: BrowserPrompt) { cancelled.append(prompt) }
-  func tab(_ tab: any BrowserTab, didOpen popup: BrowserPopup) { opened.append(popup) }
-  func tab(_ tab: any BrowserTab, didBlock popup: BrowserBlockedPopup) { blocked.append(popup) }
-  func tab(_ tab: any BrowserTab, didStart download: BrowserDownload) { started.append(download) }
+  func tab(_ tab: AnyTab, didCancel prompt: BrowserPrompt) { cancelled.append(prompt) }
+  func tab(_ tab: AnyTab, didOpen popup: BrowserPopup) { opened.append(popup) }
+  func tab(_ tab: AnyTab, didBlock popup: BrowserBlockedPopup) { blocked.append(popup) }
+  func tab(_ tab: AnyTab, didStart download: BrowserDownload) { started.append(download) }
   func last<Prompt>(_ type: Prompt.Type = Prompt.self) throws -> Prompt {
     try #require(requested.last?.payload(type))
   }
@@ -70,7 +74,7 @@ struct RefusingPolicy: BrowserURLPolicy {
 @MainActor
 final class FakeTab: BrowserTab {
   let engineKind: BrowserEngineKind
-  let profile: BrowserProfile
+  let profile: BProf
   let state = BrowserTabState()
   let platformView = BrowserPlatformView(frame: .zero)
   let recorder = RecordingAgentInput()
@@ -81,16 +85,16 @@ final class FakeTab: BrowserTab {
   var loads: [URL] = []
   var commands: [String] = []
   var scripts: [String] = []
-  var failure: BrowserError?
-  var scriptResult = BrowserScriptValue.bool(true)
+  var failure: BErr?
+  var scriptResult = SVal.bool(true)
   var findResult = BrowserFindResult(matchFound: false, matchCount: nil, activeMatch: nil)
   var history = BrowserNavigationHistory.empty
   var restoredData: Data?
   let agentMode: Bool
   var pageNotReady = false
-  var respond: ((String) throws(BrowserError) -> BrowserScriptValue)?
+  var respond: ((String) throws(BErr) -> SVal)?
   init(
-    kind: BrowserEngineKind = .chromium, profile: BrowserProfile, initialURL: URL? = nil,
+    kind: BrowserEngineKind = .chromium, profile: BProf, initialURL: URL? = nil,
     agentMode: Bool = false
   ) {
     (engineKind, self.profile, self.agentMode) = (kind, profile, agentMode)
@@ -116,9 +120,9 @@ final class FakeTab: BrowserTab {
   func setAudioMuted(_ muted: Bool) { state.isMuted = muted }
   func close() { state.isClosed = true }
   func takeSnapshotPNG() -> Data { Data([0x89, 0x50, 0x4E, 0x47]) }
-  func showDevTools() throws(BrowserError) { if let failure { throw failure } }
-  func printPage() throws(BrowserError) { if let failure { throw failure } }
-  func evaluateJavaScript(_ script: String) throws(BrowserError) -> BrowserScriptValue {
+  func showDevTools() throws(BErr) { if let failure { throw failure } }
+  func printPage() throws(BErr) { if let failure { throw failure } }
+  func evaluateJavaScript(_ script: String) throws(BErr) -> SVal {
     scripts.append(script)
     if let failure { throw failure }
     if agentMode, script.contains("document.readyState") {
@@ -131,9 +135,7 @@ final class FakeTab: BrowserTab {
     }
     return try respond?(script) ?? (agentMode ? .undefined : scriptResult)
   }
-  func find(_ text: String, forward: Bool, caseSensitive: Bool) throws(BrowserError)
-    -> BrowserFindResult
-  {
+  func find(_ text: String, forward: Bool, caseSensitive: Bool) throws(BErr) -> BrowserFindResult {
     commands.append("find \(text) \(forward) \(caseSensitive)")
     if let failure { throw failure }
     return findResult
@@ -141,8 +143,7 @@ final class FakeTab: BrowserTab {
   var navigationHistory: BrowserNavigationHistory {
     if !history.entries.isEmpty { return history }
     return state.url.map {
-      BrowserNavigationHistory(
-        entries: [BrowserNavigationEntry(url: $0, title: state.title)], currentIndex: 0)
+      BrowserNavigationHistory(entries: [.init(url: $0, title: state.title)], currentIndex: 0)
     } ?? .empty
   }
   var engineRestoreData: Data? { nil }
@@ -151,7 +152,7 @@ final class FakeTab: BrowserTab {
     restoredData = data
     return true
   }
-  func viewSourceURL() throws(BrowserError) -> URL {
+  func viewSourceURL() throws(BErr) -> URL {
     if let failure { throw failure }
     guard let url = state.url else { throw .tabNotReady }
     return url
@@ -163,41 +164,46 @@ final class FakeEngine: BrowserEngine, BrowserEngineProvider {
   let agentMode: Bool
   var configure: (FakeTab) -> Void = { _ in }
   var tabs: [FakeTab] = []
-  var removed: [(BrowserDataTypes, BrowserProfile)] = []
-  var deleted: [BrowserProfile] = []
+  var removed: [(BrowserDataTypes, BProf)] = []
+  var deleted: [BProf] = []
   init(_ kind: BrowserEngineKind, agentMode: Bool = false) {
     (self.kind, self.agentMode) = (kind, agentMode)
   }
   var offeredEngines: [BrowserEngineKind] { [kind] }
   func availability(of kind: BrowserEngineKind) -> BrowserEngineAvailability { .available }
   func engine(for kind: BrowserEngineKind) -> any BrowserEngine { self }
-  func makeTab(profile: BrowserProfile, initialURL: URL?) -> any BrowserTab {
+  func makeTab(profile: BProf, initialURL: URL?) -> AnyTab {
     let tab = FakeTab(kind: kind, profile: profile, initialURL: initialURL, agentMode: agentMode)
     configure(tab)
     tabs.append(tab)
     return tab
   }
-  func removeData(
-    _ types: BrowserDataTypes, for profile: BrowserProfile, since: Date?, origins: [URL]
-  ) { removed.append((types, profile)) }
-  func deleteProfileData(_ profile: BrowserProfile) { deleted.append(profile) }
+  func removeData(_ types: BrowserDataTypes, for prof: BProf, since: Date?, origins: [URL]) {
+    removed.append((types, prof))
+  }
+  func deleteProfileData(_ profile: BProf) { deleted.append(profile) }
 }
 @MainActor
 final class FakeProvider: BrowserEngineProvider {
-  var failures: [BrowserEngineKind: BrowserError] = [:]
+  var failures: [BrowserEngineKind: BErr] = [:]
   var engines: [BrowserEngineKind: FakeEngine] = [:]
   var requests: [BrowserEngineKind] = []
   func availability(of kind: BrowserEngineKind) -> BrowserEngineAvailability {
     failures[kind].map { .unavailable($0) } ?? .available
   }
-  func engine(for kind: BrowserEngineKind) throws(BrowserError) -> any BrowserEngine {
+  func engine(for kind: BrowserEngineKind) throws(BErr) -> any BrowserEngine {
     requests.append(kind)
     if let err = failures[kind] { throw err }
     let eng = engines[kind] ?? FakeEngine(kind)
     engines[kind] = eng
     return eng
   }
+  func tab(_ kind: BrowserEngineKind = .chromium, last: Bool = false) throws -> FakeTab {
+    try #require(last ? engines[kind]?.tabs.last : engines[kind]?.tabs.first)
+  }
 }
+func pnt(_ xVal: Double, _ yVal: Double) -> CGPoint { CGPoint(x: xVal, y: yVal) }
+func dim(_ wid: Double, _ hgt: Double) -> CGSize { CGSize(width: wid, height: hgt) }
 func testDefaults() throws -> UserDefaults { try #require(UserDefaults(suiteName: "\(UUID())")) }
 func testURL(_ string: String) throws -> URL { try #require(URL(string: string)) }
 func tmpDir() throws -> URL {
@@ -211,7 +217,7 @@ func unwritablePath(_ name: String = "store.json") throws -> URL {
   return blocker.appending(path: name)
 }
 @MainActor
-func waitUntil(steps: Int = 500, _ cond: () -> Bool) async throws -> Bool {
+func wait(steps: Int = 500, _ cond: () -> Bool) async throws -> Bool {
   for _ in 0..<steps where !cond() { try await Task.sleep(for: .milliseconds(20)) }
   return cond()
 }
@@ -240,6 +246,14 @@ func makeEnv(
   return (env, provider)
 }
 @MainActor
+func openTab(
+  _ env: BrowserEnvironment, _ prov: FakeProvider, _ raw: String = "https://a.example/"
+) throws -> (BrowserTabModel, FakeTab) {
+  let mod = env.makeTab(url: try testURL(raw))
+  mod.activate()
+  return (mod, try prov.tab(last: true))
+}
+@MainActor
 func dlgPrompt(
   _ kind: BrowserDialogKind = .alert, origin: URL? = nil, msg: String = "", def: String = "",
   _ answer: @escaping (Bool, String?) -> Void = { _, _ in }
@@ -257,8 +271,8 @@ func rgbCtx(_ wid: Int, _ hgt: Int, rowBytes: Int = 0) throws -> CGContext {
   let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
   return try #require(
     CGContext(
-      data: nil, width: wid, height: hgt, bitsPerComponent: 8, bytesPerRow: rowBytes, space: space,
-      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+      data: nil, width: wid, height: hgt, bitsPerComponent: 8, bytesPerRow: rowBytes,
+      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
 }
 func solidImage(_ wid: Int, _ hgt: Int) throws -> CGImage {
   let ctx = try rgbCtx(wid, hgt)
@@ -278,11 +292,11 @@ struct CoreBrowserTests {
   #if os(macOS)
     private final class FakeFactory: BrowserEngineFactory {
       let kind = BrowserEngineKind.chromium
-      let startError: BrowserError?
+      let startError: BErr?
       var starts = 0
-      init(_ err: BrowserError? = nil) { startError = err }
+      init(_ err: BErr? = nil) { startError = err }
       func availability() -> BrowserEngineAvailability { .available }
-      func start() throws(BrowserError) -> any BrowserEngine {
+      func start() throws(BErr) -> any BrowserEngine {
         starts += 1
         if let startError { throw startError }
         return FakeEngine(kind)
@@ -291,21 +305,20 @@ struct CoreBrowserTests {
   #endif
 
   @Test func profilesScriptValuesPreferencesAndProviders() throws {
-    let (alpha, dup) = (BrowserProfile.server("alpha"), BrowserProfile.server("alpha"))
-    let (beta, key) = (BrowserProfile.server("beta"), alpha.storageKey)
+    let (alpha, dup) = (BProf.server("alpha"), BProf.server("alpha"))
+    let (beta, key) = (BProf.server("beta"), alpha.storageKey)
     #expect(key == dup.storageKey && key != beta.storageKey && key.count == 32)
     #expect(key.allSatisfy(\.isHexDigit) && alpha.dataStoreIdentifier == dup.dataStoreIdentifier)
     #expect(alpha.dataStoreIdentifier != beta.dataStoreIdentifier)
-    for (obj, exp): (Any?, BrowserScriptValue) in [
+    for (obj, exp): (Any?, SVal) in [
       (nil, .undefined), (NSNull(), .null), (true, .bool(true)), (1, .number(1)),
       (["a": [1, "x"]], .object(["a": .array([.number(1), .string("x")])])),
-    ] { #expect(try BrowserScriptValue(foundationObject: obj) == exp) }
-    let parsed = try BrowserScriptValue(jsonData: Data("[1, true]".utf8))
-    #expect(parsed == .array([.number(1), .bool(true)]))
-    #expect(throws: BrowserError.unsupportedScriptResult("NSObject")) {
-      try BrowserScriptValue(foundationObject: NSObject())
+    ] { #expect(try SVal(foundationObject: obj) == exp) }
+    #expect(try SVal(jsonData: Data("[1, true]".utf8)) == .array([.number(1), .bool(true)]))
+    #expect(throws: BErr.unsupportedScriptResult("NSObject")) {
+      try SVal(foundationObject: NSObject())
     }
-    #expect(throws: BrowserError.self) { try BrowserScriptValue(jsonData: Data("{".utf8)) }
+    #expect(throws: BErr.self) { try SVal(jsonData: Data("{".utf8)) }
     let unavail = BrowserEngineAvailability.unavailable(.engineNotBundled(.chromium, reason: "no"))
     #expect(BrowserPreferences.defaultEngine(chromiumAvailability: unavail) == .system)
     #if os(macOS)
@@ -313,8 +326,7 @@ struct CoreBrowserTests {
     #else
       #expect(BrowserPreferences.defaultEngine(chromiumAvailability: .available) == .system)
     #endif
-    let defs = try testDefaults()
-    let engKey = BrowserPreferences.engineDefaultsKey
+    let (defs, engKey) = (try testDefaults(), BrowserPreferences.engineDefaultsKey)
     defs.set("gecko", forKey: engKey)
     let prefs = BrowserPreferences(defaults: defs, defaultEngine: .chromium)
     #expect(prefs.storedEngine == nil && prefs.engine == .chromium)
@@ -325,16 +337,14 @@ struct CoreBrowserTests {
     let defProv = DefaultBrowserEngineProvider()
     let (sys1, sys2) = (try defProv.engine(for: .system), try defProv.engine(for: .system))
     #expect(defProv.offeredEngines == [.system] && sys1 === sys2)
-    #expect(throws: BrowserError.self) { try defProv.engine(for: .chromium) }
+    #expect(throws: BErr.self) { try defProv.engine(for: .chromium) }
     defs.set("chromium", forKey: engKey)
     #expect(BrowserPreferences(defaults: defs, provider: defProv).engine == .system)
     #if os(macOS)
-      let fac = FakeFactory()
-      let custom = DefaultBrowserEngineProvider(additionalEngines: [fac])
+      let (fac, err) = (FakeFactory(), BErr.engineFailedToStart(.chromium, reason: "boom"))
+      let (custom, bad) = (DefaultBrowserEngineProvider(additionalEngines: [fac]), FakeFactory(err))
       let (chr1, chr2) = (try custom.engine(for: .chromium), try custom.engine(for: .chromium))
       #expect(custom.offeredEngines == [.chromium, .system] && chr1 === chr2 && fac.starts == 1)
-      let err = BrowserError.engineFailedToStart(.chromium, reason: "boom")
-      let bad = FakeFactory(err)
       let badProv = DefaultBrowserEngineProvider(additionalEngines: [bad])
       #expect(throws: err) { try badProv.engine(for: .chromium) }
       #expect(bad.starts == 1 && badProv.availability(of: .chromium) == .unavailable(err))
@@ -342,25 +352,23 @@ struct CoreBrowserTests {
   }
 
   @Test func controllerFallbackSwitchingPinnedAddressesAndExternalApps() async throws {
-    let (url, prov) = (try testURL("https://example.com"), FakeProvider())
-    let fail = BrowserError.engineFailedToStart(.chromium, reason: "boom")
+    let (url, next, prov) = (
+      try testURL("https://example.com"), try testURL("https://example.org/page"), FakeProvider()
+    )
+    let fail = BErr.engineFailedToStart(.chromium, reason: "boom")
     prov.failures[.chromium] = fail
     let prefs = BrowserPreferences(defaults: try testDefaults(), defaultEngine: .chromium)
     let ctrl = BrowserController(
       profile: .server("a"), preferences: prefs, provider: prov, initialURL: url)
     ctrl.activate()
-    guard case .engineUnavailable(.chromium, fail) = ctrl.content else {
-      Issue.record("expected engineUnavailable")
-      return
-    }
-    #expect(prefs.engine == .chromium && ctrl.tab == nil)
+    let isDown = if case .engineUnavailable(.chromium, fail) = ctrl.content { true } else { false }
+    #expect(isDown && prefs.engine == .chromium && ctrl.tab == nil)
     ctrl.switchEngine(to: .system)
     ctrl.activate()
     let sysTab = try #require(ctrl.tab as? FakeTab)
     #expect(sysTab.engineKind == .system && sysTab.loads == [url] && prefs.storedEngine == .system)
-    let next = try testURL("https://example.org/page")
     sysTab.load(next)
-    prov.failures.removeAll()
+    prov.failures = [:]
     ctrl.switchEngine(to: .chromium)
     let chrTab = try #require(ctrl.tab as? FakeTab)
     #expect(prov.engines[.system]?.tabs.count == 1 && sysTab.state.isClosed)
@@ -375,11 +383,10 @@ struct CoreBrowserTests {
     pinned.switchEngine(to: .system)
     #expect(pinned.pinnedEngine == nil && pinned.tab?.engineKind == .system)
     let (env, envProv) = try makeEnv()
-    let model = env.makeTab(url: url)
-    model.activate()
+    let (model, _) = try openTab(env, envProv, "https://example.com")
     model.setAgentControl(.idle)
     model.controller.retry()
-    let repl = try #require(envProv.engines[.chromium]?.tabs.last?.recorder)
+    let repl = try envProv.tab(last: true).recorder
     #expect(envProv.engines[.chromium]?.tabs.count == 2 && repl.holds == [true])
     model.setAgentControl(nil)
     #expect(repl.holds == [true, false])
@@ -387,39 +394,37 @@ struct CoreBrowserTests {
       (" example.com ", "https://example.com"), ("http://localhost:8080", "http://localhost:8080"),
     ] { #expect(try BrowserController.url(fromAddressText: raw).absoluteString == exp) }
     for bad in ["two words", ""] {
-      #expect(throws: BrowserError.invalidURL(bad)) {
-        try BrowserController.url(fromAddressText: bad)
-      }
+      #expect(throws: BErr.invalidURL(bad)) { try BrowserController.url(fromAddressText: bad) }
     }
     let page = BrowserAddressDisplay(url: try testURL("https://www.example.com/path?q=1"))
     let local = BrowserAddressDisplay(url: try testURL("http://127.0.0.1:6767/c/abc"))
+    let blank = try BrowserAddressDisplay(url: testURL("about:blank"))
     #expect(page.domain == "example.com" && page.isSecure && local.domain == "127.0.0.1")
-    #expect(!local.isSecure && BrowserAddressDisplay(url: nil).isEmpty)
-    #expect(try BrowserAddressDisplay(url: testURL("about:blank")).isEmpty)
+    #expect(!local.isSecure && BrowserAddressDisplay(url: nil).isEmpty && blank.isEmpty)
     for (raw, ext) in [
       ("zoommtg://join", true), ("https://a.example/", false), ("file:///tmp/x", false),
       ("javascript:1", false), ("about:blank", false),
     ] { #expect(BrowserExternalApplication.isExternal(try testURL(raw)) == ext, "\(raw)") }
     let del = RecordingTabDelegate()
-    func ask(_ raw: String, origin: URL? = nil, kind: BrowserEngineKind = .system) throws -> FakeTab
+    func ask(_ raw: String, _ origin: URL? = nil, _ kind: BrowserEngineKind = .system) throws
+      -> FakeTab
     {
       let tab = FakeTab(kind: kind, profile: .ephemeral("ext"))
       BrowserExternalApplication.request(try testURL(raw), origin: origin, from: tab, delegate: del)
       return tab
     }
-    let webTab = try ask("https://a.example/", kind: .chromium)
+    let webTab = try ask("https://a.example/", nil, .chromium)
     #expect(webTab.state.lastError?.tag == "featureUnsupported" && del.requested.isEmpty)
     #if os(macOS)
       defer { SystemSideEffects.reset() }
-      let mail = "mailto:owl@example.com"
-      let decTab = try ask(mail, origin: url)
+      let (mail, decTab) = ("mailto:owl@example.com", try ask("mailto:owl@example.com", url))
       let confirm: BrowserDialogPrompt = try del.last()
       confirm.cancel()
       #expect(confirm.kind == .confirm && decTab.state.pendingPrompts.isEmpty)
       SystemSideEffects.answer(opensFail: true)
-      let failTab = try ask(mail, origin: url)
+      let failTab = try ask(mail, url)
       try del.last(BrowserDialogPrompt.self).accept()
-      #expect(try await waitUntil { failTab.state.lastError?.tag == "engineError" })
+      #expect(try await wait { failTab.state.lastError?.tag == "engineError" })
     #endif
   }
 }

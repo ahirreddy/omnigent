@@ -2,51 +2,80 @@ public import Foundation
 
 #if os(macOS)
   public import AppKit
-  /// Platform text content hint for autofill and keyboard hints.
+  /// Platform text content hint for autofill and keyboard suggestions.
   public typealias NativeTextContentType = NSTextContentType
+  private typealias PlatformField = NSTextField
 #else
   public import UIKit
-  /// Platform text content hint for autofill and keyboard hints.
+  /// Platform text content hint for autofill and keyboard suggestions.
   public typealias NativeTextContentType = UITextContentType
+  private typealias PlatformField = UITextField
 #endif
 
-/// Single-line native text input with IME composition guards, secure entry, and keyboard hooks.
+extension PlatformField {
+  #if os(macOS)
+    fileprivate var plainPlaceholder: String {
+      get { placeholderString ?? "" }
+      set { placeholderString = newValue }
+    }
+    fileprivate var hasActiveMarkedText: Bool {
+      (currentEditor() as? NSTextView)?.hasMarkedText() == true
+    }
+    fileprivate var liveValue: String {
+      get { currentEditor()?.string ?? stringValue }
+      set {
+        guard !hasActiveMarkedText, liveValue != newValue else { return }
+        stringValue = newValue
+        if let editor = currentEditor(), editor.string != newValue { editor.string = newValue }
+      }
+    }
+  #else
+    fileprivate var plainPlaceholder: String {
+      get { placeholder ?? "" }
+      set { placeholder = newValue }
+    }
+    fileprivate var hasActiveMarkedText: Bool { markedTextRange != nil }
+    fileprivate var liveValue: String {
+      get { text ?? "" }
+      set {
+        guard markedTextRange == nil, text != newValue else { return }
+        text = newValue
+      }
+    }
+  #endif
+}
+
+/// Single-line native text input with IME composition guards, secure entry, and key hooks.
 @MainActor
 public final class NativeTextField: NativeLayoutView {
   #if os(macOS)
-    /// Underlying AppKit field (`NSSecureTextField` when ``isSecure`` is true).
+    /// Underlying AppKit text field (`NSSecureTextField` when ``isSecure`` is true).
     public let textField: NSTextField
     private let bridge = TextFieldMacBridge()
   #else
-    /// Underlying UIKit field.
+    /// Underlying UIKit text field.
     public let textField: UITextField
     private let input: TextFieldTouchInput
   #endif
-
-  /// Whether input is masked as a password. Fixed at initialization.
+  /// Whether input is masked as a password.
   public let isSecure: Bool
-  /// Disables autocorrection, autocapitalization, and smart punctuation.
-  public var verbatim: Bool {
-    didSet { applyVerbatim() }
-  }
-  /// Clears the field contents automatically when removed from a window.
+  /// Disables autocorrection, autocapitalization, and smart substitutions.
+  public var verbatim: Bool { didSet { applyVerbatim() } }
+  /// Clears field contents automatically when removed from a window.
   public var clearOnDetach: Bool
-  /// Lowercases committed text edits (never interfering with active IME marked text).
+  /// Lowercases committed text edits without disturbing active IME composition.
   public var lowercasesInput: Bool
   /// Autofill and keyboard content type hint.
-  public var contentType: NativeTextContentType? {
-    didSet { applyContentType() }
-  }
-
-  /// Fired whenever the committed or live text changes.
+  public var contentType: NativeTextContentType? { didSet { applyContentType() } }
+  /// Invoked when live text changes.
   public var changed: ((String) -> Void)?
-  /// Fired when editing begins.
+  /// Invoked when editing begins.
   public var began: (() -> Void)?
-  /// Fired when editing ends.
+  /// Invoked when editing ends.
   public var ended: (() -> Void)?
-  /// Fired on Return / Enter (ignored while IME marked text is active).
+  /// Invoked on Return / Enter when no IME marked text is active.
   public var submitted: (() -> Void)?
-  /// Fired on Shift+Return (ignored while IME marked text is active).
+  /// Invoked on Shift+Return when no IME marked text is active.
   public var shiftSubmitted: (() -> Void)? {
     didSet {
       #if os(macOS)
@@ -54,49 +83,42 @@ public final class NativeTextField: NativeLayoutView {
       #endif
     }
   }
-  /// Fired on Escape (ignored while IME marked text is active).
+  /// Invoked on Escape when no IME marked text is active.
   public var escaped: (() -> Void)?
-  /// Fired on Tab (`false`) or Shift+Tab (`true`); return `true` if handled.
+  /// Invoked on Tab (`false`) or Shift+Tab (`true`); returns whether handled.
   public var navigateTab: ((Bool) -> Bool)?
-
-  /// Creates a native single-line text field. Secure fields default to clearing on detach.
+  /// Creates a native single-line text field.
   public init(
     _ placeholder: String = "", id: String? = nil, label: String? = nil, isSecure: Bool = false,
     contentType: NativeTextContentType? = nil, verbatim: Bool = true, clearOnDetach: Bool = false,
     lowercasesInput: Bool = false, acceptsShiftReturn: Bool = false
   ) {
-    self.isSecure = isSecure
-    self.verbatim = verbatim
-    self.clearOnDetach = clearOnDetach || isSecure
-    self.lowercasesInput = lowercasesInput
-    self.contentType = contentType
+    (self.isSecure, self.verbatim, self.clearOnDetach, self.lowercasesInput, self.contentType) = (
+      isSecure, verbatim, clearOnDetach || isSecure, lowercasesInput, contentType
+    )
     #if os(macOS)
       let control: NSTextField = isSecure ? NSSecureTextField() : NSTextField()
       if !isSecure && acceptsShiftReturn {
         control.cell = SubmissionCell(textCell: "")
-        control.isEditable = true
-        control.isBezeled = true
-        control.drawsBackground = true
+        (control.isEditable, control.isBezeled, control.drawsBackground) = (true, true, true)
       }
-      control.usesSingleLineMode = true
-      control.bezelStyle = .roundedBezel
-      control.placeholderString = placeholder
+      (control.usesSingleLineMode, control.bezelStyle, control.placeholderString) = (
+        true, .roundedBezel, placeholder
+      )
       textField = control
     #else
       let control = TextFieldTouchInput(frame: .zero)
-      control.placeholder = placeholder
-      control.borderStyle = .roundedRect
+      (control.placeholder, control.borderStyle, control.isSecureTextEntry) = (
+        placeholder, .roundedRect, isSecure
+      )
       control.font = .preferredFont(forTextStyle: .callout)
       control.adjustsFontForContentSizeCategory = true
-      control.isSecureTextEntry = isSecure
-      input = control
-      textField = control
+      (input, textField) = (control, control)
     #endif
     super.init(frame: .zero)
     addSubview(textField)
     #if os(macOS)
-      bridge.owner = self
-      textField.delegate = bridge
+      (bridge.owner, textField.delegate) = (self, bridge)
       if let cell = textField.cell as? SubmissionCell { cell.owner = self }
     #else
       input.owner = self
@@ -113,25 +135,11 @@ public final class NativeTextField: NativeLayoutView {
       #endif
     }
   }
-
-  /// Placeholder prompt displayed when the field is empty.
+  /// Placeholder prompt shown when empty.
   public var placeholder: String {
-    get {
-      #if os(macOS)
-        textField.placeholderString ?? ""
-      #else
-        textField.placeholder ?? ""
-      #endif
-    }
-    set {
-      #if os(macOS)
-        textField.placeholderString = newValue
-      #else
-        textField.placeholder = newValue
-      #endif
-    }
+    get { textField.plainPlaceholder }
+    set { textField.plainPlaceholder = newValue }
   }
-
   /// Font used by the input field.
   public var font: NativeFont? {
     get { textField.font }
@@ -140,59 +148,45 @@ public final class NativeTextField: NativeLayoutView {
       invalidateMeasurement()
     }
   }
-
   /// Whether the field accepts user interaction.
   public var isEnabled: Bool {
     get { textField.isEnabled }
     set { textField.isEnabled = newValue }
   }
-
-  /// Current text value; setting is ignored while IME composition is active.
+  /// Current text value; ignored on write while IME composition is active.
   public var value: String {
-    get {
-      #if os(macOS)
-        textField.currentEditor()?.string ?? textField.stringValue
-      #else
-        textField.text ?? ""
-      #endif
+    get { textField.liveValue }
+    set { textField.liveValue = newValue }
+  }
+  /// Whether an input method currently has uncommitted marked text.
+  public var hasMarkedText: Bool { textField.hasActiveMarkedText }
+  /// Moves keyboard focus into the field.
+  public func focus() { textField.focusKeyboard() }
+  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    textField.contentSizeThatFits(width: limit.width, height: limit.height)
+  }
+  public override func arrange(in rect: CGRect) { textField.place(in: rect) }
+  fileprivate func handleTextChange() {
+    if lowercasesInput, !hasMarkedText {
+      let current = value
+      let lowered = current.lowercased()
+      if current != lowered {
+        #if os(macOS)
+          replace(lowered, selection: textField.currentEditor()?.selectedRange)
+        #else
+          let selection = textField.selectedTextRange
+          textField.text = lowered
+          textField.selectedTextRange = selection
+        #endif
+      }
     }
-    set {
-      #if os(macOS)
-        guard !hasMarkedText else { return }
-        if value != newValue {
-          textField.stringValue = newValue
-          if let editor = textField.currentEditor(), editor.string != newValue {
-            editor.string = newValue
-          }
-        }
-      #else
-        guard textField.markedTextRange == nil else { return }
-        if textField.text != newValue { textField.text = newValue }
-      #endif
-    }
+    changed?(value)
   }
-
-  /// True while an input method is composing uncommitted marked text.
-  public var hasMarkedText: Bool {
-    #if os(macOS)
-      (textField.currentEditor() as? NSTextView)?.hasMarkedText() == true
-    #else
-      textField.markedTextRange != nil
-    #endif
-  }
-
-  /// Moves keyboard focus into the underlying text field.
-  public func focus() {
-    textField.focusKeyboard()
-  }
-
-  /// Unmarks any active composition and replaces the field value and optional selection range.
+  /// Unmarks active IME composition and replaces the text and optional selection range.
   public func replace(_ nextValue: String, selection: NSRange? = nil) {
     #if os(macOS)
       if let editor = textField.currentEditor() {
-        if let textView = editor as? NSTextView, textView.hasMarkedText() {
-          textView.unmarkText()
-        }
+        if let textView = editor as? NSTextView, textView.hasMarkedText() { textView.unmarkText() }
         editor.string = nextValue
         editor.selectedRange = selection ?? NSRange(location: nextValue.utf16.count, length: 0)
       }
@@ -209,61 +203,27 @@ public final class NativeTextField: NativeLayoutView {
       }
     #endif
   }
-
-  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    textField.contentSizeThatFits(width: limit.width, height: limit.height)
-  }
-
-  public override func arrange(in rect: CGRect) {
-    textField.place(in: rect)
-  }
-
-  private func applyVerbatim() {
-    #if os(macOS)
-      if let textView = textField.currentEditor() as? NSTextView {
-        configureEditor(textView)
-      }
-    #else
-      textField.autocapitalizationType = verbatim ? .none : .sentences
-      textField.autocorrectionType = verbatim ? .no : .default
-      textField.spellCheckingType = verbatim ? .no : .default
-      textField.smartQuotesType = verbatim ? .no : .default
-      textField.smartDashesType = verbatim ? .no : .default
-    #endif
-  }
-
-  private func applyContentType() {
-    #if os(macOS)
-      textField.contentType = contentType
-    #else
-      textField.textContentType = contentType
-      textField.keyboardType = contentType == .URL ? .URL : .default
-    #endif
-  }
-
   #if os(macOS)
+    private func applyVerbatim() {
+      if let textView = textField.currentEditor() as? NSTextView { configureEditor(textView) }
+    }
+    private func applyContentType() { textField.contentType = contentType }
     private func installSubmissionCellIfNeeded() {
       guard !isSecure, !(textField.cell is SubmissionCell), textField.currentEditor() == nil else {
         return
       }
-      let currentText = textField.stringValue
-      let currentPlaceholder = textField.placeholderString
-      let currentFont = textField.font
-      let enabled = textField.isEnabled
-      let cell = SubmissionCell(textCell: currentText)
+      let (text, placeholder, font, enabled) = (
+        textField.stringValue, textField.placeholderString, textField.font, textField.isEnabled
+      )
+      let cell = SubmissionCell(textCell: text)
       cell.owner = self
       textField.cell = cell
-      textField.isEditable = true
-      textField.isBezeled = true
-      textField.drawsBackground = true
-      textField.usesSingleLineMode = true
-      textField.bezelStyle = .roundedBezel
-      textField.placeholderString = currentPlaceholder
-      textField.font = currentFont
-      textField.isEnabled = enabled
-      textField.stringValue = currentText
+      (textField.isEditable, textField.isBezeled, textField.drawsBackground) = (true, true, true)
+      (textField.usesSingleLineMode, textField.bezelStyle) = (true, .roundedBezel)
+      (textField.placeholderString, textField.font, textField.isEnabled, textField.stringValue) = (
+        placeholder, font, enabled, text
+      )
     }
-
     fileprivate func configureEditor(_ textView: NSTextView) {
       guard verbatim else { return }
       textView.isAutomaticQuoteSubstitutionEnabled = false
@@ -272,50 +232,111 @@ public final class NativeTextField: NativeLayoutView {
       textView.isAutomaticSpellingCorrectionEnabled = false
       textView.isContinuousSpellCheckingEnabled = false
     }
-
-    fileprivate func handleMacChange() {
-      if lowercasesInput, !hasMarkedText {
-        let current = value
-        let lowered = current.lowercased()
-        if current != lowered {
-          let selection = textField.currentEditor()?.selectedRange
-          replace(lowered, selection: selection)
-        }
-      }
-      changed?(value)
-    }
   #else
-    fileprivate func handleTouchChange() {
-      if lowercasesInput, textField.markedTextRange == nil {
-        let current = value
-        let lowered = current.lowercased()
-        if current != lowered {
-          let selection = textField.selectedTextRange
-          textField.text = lowered
-          textField.selectedTextRange = selection
-        }
-      }
-      changed?(value)
+    private func applyVerbatim() {
+      textField.autocapitalizationType = verbatim ? .none : .sentences
+      textField.autocorrectionType = verbatim ? .no : .default
+      textField.spellCheckingType = verbatim ? .no : .default
+      textField.smartQuotesType = verbatim ? .no : .default
+      textField.smartDashesType = verbatim ? .no : .default
+    }
+    private func applyContentType() {
+      textField.textContentType = contentType
+      textField.keyboardType = contentType == .URL ? .URL : .default
     }
   #endif
+}
+
+/// Cross-platform search field with IME guards and submit/escape/navigation hooks.
+@MainActor
+public final class NativeSearchField: NativeLayoutView {
+  #if os(macOS)
+    /// Underlying AppKit search field.
+    public let searchField: NSSearchField
+    private let bridge = SearchFieldMacBridge()
+  #else
+    /// Underlying UIKit search text field.
+    public let searchField: UISearchTextField
+    private let input: SearchFieldTouchInput
+  #endif
+  /// Invoked when search text changes or clears.
+  public var onChange: ((String) -> Void)?
+  /// Invoked on Return / Enter when no IME marked text is active.
+  public var onSubmit: (() -> Void)?
+  /// Invoked on Escape when no IME marked text is active.
+  public var onEscape: (() -> Void)?
+  /// Invoked on Down (`true`) or Up (`false`) arrow keys when no IME marked text is active.
+  public var onMoveSelection: ((Bool) -> Void)?
+  /// Creates a native search field with optional placeholder and accessibility identity.
+  public init(_ placeholder: String = "", id: String? = nil, label: String? = nil) {
+    #if os(macOS)
+      let control = NSSearchField()
+      (control.usesSingleLineMode, control.placeholderString) = (true, placeholder)
+      (control.sendsSearchStringImmediately, control.sendsWholeSearchString) = (true, false)
+      searchField = control
+    #else
+      let control = SearchFieldTouchInput(frame: .zero)
+      (control.placeholder, control.autocapitalizationType, control.autocorrectionType) = (
+        placeholder, .none, .no
+      )
+      (control.returnKeyType, control.clearButtonMode) = (.search, .whileEditing)
+      (input, searchField) = (control, control)
+    #endif
+    super.init(frame: .zero)
+    addSubview(searchField)
+    #if os(macOS)
+      (bridge.owner, searchField.delegate) = (self, bridge)
+    #else
+      input.owner = self
+    #endif
+    searchField.identify(id, label: label ?? placeholder)
+  }
+  /// Current search text; ignored on write while IME composition is active.
+  public var value: String {
+    get { searchField.liveValue }
+    set { searchField.liveValue = newValue }
+  }
+  /// Placeholder prompt shown when empty.
+  public var placeholder: String {
+    get { searchField.plainPlaceholder }
+    set { searchField.plainPlaceholder = newValue }
+  }
+  /// Font used by the search field.
+  public var font: NativeFont? {
+    get { searchField.font }
+    set {
+      searchField.font = newValue
+      invalidateMeasurement()
+    }
+  }
+  /// Whether the search field accepts interaction.
+  public var isEnabled: Bool {
+    get { searchField.isEnabled }
+    set { searchField.isEnabled = newValue }
+  }
+  /// Whether an input method currently has uncommitted marked text.
+  public var hasMarkedText: Bool { searchField.hasActiveMarkedText }
+  /// Moves keyboard focus into the search field.
+  public func focus() { searchField.focusKeyboard() }
+  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    searchField.contentSizeThatFits(width: limit.width, height: limit.height)
+  }
+  public override func arrange(in rect: CGRect) { searchField.place(in: rect) }
 }
 
 #if os(macOS)
   private final class SubmissionCell: NSTextFieldCell {
     weak var owner: NativeTextField?
     private lazy var editor = SubmissionEditor()
-
     override func fieldEditor(for controlView: NSView) -> NSTextView? {
-      editor.isFieldEditor = true
-      editor.owner = owner
-      if let owner { owner.configureEditor(editor) }
+      (editor.isFieldEditor, editor.owner) = (true, owner)
+      owner?.configureEditor(editor)
       return editor
     }
   }
 
   private final class SubmissionEditor: NSTextView {
     weak var owner: NativeTextField?
-
     override func keyDown(with event: NSEvent) {
       if event.keyCode == 36 || event.keyCode == 76,
         event.modifierFlags.intersection([.command, .shift, .option, .control]) == .shift,
@@ -331,7 +352,6 @@ public final class NativeTextField: NativeLayoutView {
   @MainActor
   private final class TextFieldMacBridge: NSObject, NSTextFieldDelegate {
     weak var owner: NativeTextField?
-
     func controlTextDidBeginEditing(_ notification: Notification) {
       guard let owner else { return }
       if let textView = owner.textField.currentEditor() as? NSTextView {
@@ -339,227 +359,36 @@ public final class NativeTextField: NativeLayoutView {
       }
       owner.began?()
     }
-
-    func controlTextDidEndEditing(_ notification: Notification) {
-      owner?.ended?()
-    }
-
-    func controlTextDidChange(_ notification: Notification) {
-      owner?.handleMacChange()
-    }
-
+    func controlTextDidEndEditing(_ notification: Notification) { owner?.ended?() }
+    func controlTextDidChange(_ notification: Notification) { owner?.handleTextChange() }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool
     {
       guard let owner, !textView.hasMarkedText() else { return false }
-      if command == #selector(NSResponder.insertTab(_:)), let navigate = owner.navigateTab {
-        return navigate(false)
-      }
-      if command == #selector(NSResponder.insertBacktab(_:)), let navigate = owner.navigateTab {
-        return navigate(true)
-      }
-      if command == #selector(NSResponder.insertNewline(_:)), let submitted = owner.submitted {
+      switch command {
+      case #selector(NSResponder.insertTab(_:)): return owner.navigateTab?(false) ?? false
+      case #selector(NSResponder.insertBacktab(_:)): return owner.navigateTab?(true) ?? false
+      case #selector(NSResponder.insertNewline(_:)):
+        guard let submitted = owner.submitted else { return false }
         submitted()
         return true
-      }
-      if command == #selector(NSResponder.cancelOperation(_:)), let escaped = owner.escaped {
+      case #selector(NSResponder.cancelOperation(_:)):
+        guard let escaped = owner.escaped else { return false }
         escaped()
         return true
+      default: return false
       }
-      return false
-    }
-  }
-#else
-  @MainActor
-  private final class TextFieldTouchInput: UITextField, UITextFieldDelegate {
-    weak var owner: NativeTextField?
-
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      delegate = self
-      addTarget(self, action: #selector(edited), for: .editingChanged)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    @objc private func edited() { owner?.handleTouchChange() }
-
-    func textFieldDidBeginEditing(_ textField: UITextField) { owner?.began?() }
-
-    func textFieldDidEndEditing(_ textField: UITextField) { owner?.ended?() }
-
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-      guard markedTextRange == nil else { return false }
-      owner?.submitted?()
-      return false
-    }
-
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-      if let key = presses.first?.key, markedTextRange == nil {
-        if key.keyCode == .keyboardReturnOrEnter, key.modifierFlags == .shift,
-          let shiftSubmitted = owner?.shiftSubmitted
-        {
-          shiftSubmitted()
-          return
-        }
-        if key.keyCode == .keyboardEscape, key.modifierFlags.isEmpty, let escaped = owner?.escaped {
-          escaped()
-          return
-        }
-        if key.keyCode == .keyboardTab, key.modifierFlags.isSubset(of: [.shift]),
-          owner?.navigateTab?(key.modifierFlags.contains(.shift)) == true
-        {
-          return
-        }
-      }
-      super.pressesBegan(presses, with: event)
-    }
-  }
-#endif
-
-// MARK: - NativeSearchField
-
-/// Cross-platform search field with IME composition guards, submit/escape hooks.
-@MainActor
-public final class NativeSearchField: NativeLayoutView {
-  #if os(macOS)
-    /// Underlying AppKit search field.
-    public let searchField: NSSearchField
-    private let bridge = SearchFieldMacBridge()
-  #else
-    /// Underlying UIKit search text field.
-    public let searchField: UISearchTextField
-    private let input: SearchFieldTouchInput
-  #endif
-
-  /// Fired when the search text changes or is cleared.
-  public var onChange: ((String) -> Void)?
-  /// Fired on Return / Enter (ignored while IME marked text is active).
-  public var onSubmit: (() -> Void)?
-  /// Fired on Escape (ignored while IME marked text is active).
-  public var onEscape: (() -> Void)?
-  /// Fired on Down (`true`) or Up (`false`) arrow keys while no IME marked text is active.
-  public var onMoveSelection: ((Bool) -> Void)?
-
-  /// Creates a native search field with optional placeholder and accessibility identity.
-  public init(_ placeholder: String = "", id: String? = nil, label: String? = nil) {
-    #if os(macOS)
-      let control = NSSearchField()
-      control.usesSingleLineMode = true
-      control.placeholderString = placeholder
-      control.sendsSearchStringImmediately = true
-      control.sendsWholeSearchString = false
-      searchField = control
-    #else
-      let control = SearchFieldTouchInput(frame: .zero)
-      control.placeholder = placeholder
-      control.autocapitalizationType = .none
-      control.autocorrectionType = .no
-      control.returnKeyType = .search
-      control.clearButtonMode = .whileEditing
-      input = control
-      searchField = control
-    #endif
-    super.init(frame: .zero)
-    addSubview(searchField)
-    #if os(macOS)
-      bridge.owner = self
-      searchField.delegate = bridge
-    #else
-      input.owner = self
-    #endif
-    searchField.identify(id, label: label ?? placeholder)
-  }
-
-  /// Current search text; programmatic updates are ignored while IME composition is active.
-  public var value: String {
-    get {
-      #if os(macOS)
-        searchField.currentEditor()?.string ?? searchField.stringValue
-      #else
-        searchField.text ?? ""
-      #endif
-    }
-    set {
-      guard !hasMarkedText, value != newValue else { return }
-      #if os(macOS)
-        searchField.stringValue = newValue
-        if let editor = searchField.currentEditor(), editor.string != newValue {
-          editor.string = newValue
-        }
-      #else
-        searchField.text = newValue
-      #endif
     }
   }
 
-  /// Placeholder prompt shown when the search field is empty.
-  public var placeholder: String {
-    get {
-      #if os(macOS)
-        searchField.placeholderString ?? ""
-      #else
-        searchField.placeholder ?? ""
-      #endif
-    }
-    set {
-      #if os(macOS)
-        searchField.placeholderString = newValue
-      #else
-        searchField.placeholder = newValue
-      #endif
-    }
-  }
-
-  /// Font applied to the search field text.
-  public var font: NativeFont? {
-    get { searchField.font }
-    set {
-      searchField.font = newValue
-      invalidateMeasurement()
-    }
-  }
-
-  /// Whether the search field accepts interaction.
-  public var isEnabled: Bool {
-    get { searchField.isEnabled }
-    set { searchField.isEnabled = newValue }
-  }
-
-  /// True while an input method is composing uncommitted marked text.
-  public var hasMarkedText: Bool {
-    #if os(macOS)
-      (searchField.currentEditor() as? NSTextView)?.hasMarkedText() == true
-    #else
-      searchField.markedTextRange != nil
-    #endif
-  }
-
-  /// Moves keyboard focus into the underlying search field.
-  public func focus() {
-    searchField.focusKeyboard()
-  }
-
-  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    searchField.contentSizeThatFits(width: limit.width, height: limit.height)
-  }
-
-  public override func arrange(in rect: CGRect) { searchField.place(in: rect) }
-}
-
-#if os(macOS)
   @MainActor
   private final class SearchFieldMacBridge: NSObject, NSSearchFieldDelegate {
     weak var owner: NativeSearchField?
-
     func controlTextDidChange(_ notification: Notification) {
       if let owner { owner.onChange?(owner.value) }
     }
-
     func searchFieldDidEndSearching(_ sender: NSSearchField) {
       owner?.onChange?(sender.stringValue)
     }
-
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool
     {
       guard let owner, !textView.hasMarkedText() else { return false }
@@ -582,31 +411,65 @@ public final class NativeSearchField: NativeLayoutView {
   }
 #else
   @MainActor
-  private final class SearchFieldTouchInput: UISearchTextField, UITextFieldDelegate {
-    weak var owner: NativeSearchField?
-
+  private final class TextFieldTouchInput: UITextField, UITextFieldDelegate {
+    weak var owner: NativeTextField?
     override init(frame: CGRect) {
       super.init(frame: frame)
       delegate = self
       addTarget(self, action: #selector(edited), for: .editingChanged)
     }
-
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+    @objc private func edited() { owner?.handleTextChange() }
+    func textFieldDidBeginEditing(_ textField: UITextField) { owner?.began?() }
+    func textFieldDidEndEditing(_ textField: UITextField) { owner?.ended?() }
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+      guard markedTextRange == nil else { return false }
+      owner?.submitted?()
+      return false
+    }
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+      if let key = presses.first?.key, markedTextRange == nil {
+        if key.keyCode == .keyboardReturnOrEnter, key.modifierFlags == .shift,
+          let shiftSubmitted = owner?.shiftSubmitted
+        {
+          shiftSubmitted()
+          return
+        }
+        if key.keyCode == .keyboardEscape, key.modifierFlags.isEmpty, let escaped = owner?.escaped {
+          escaped()
+          return
+        }
+        if key.keyCode == .keyboardTab, key.modifierFlags.isSubset(of: [.shift]),
+          owner?.navigateTab?(key.modifierFlags.contains(.shift)) == true
+        {
+          return
+        }
+      }
+      super.pressesBegan(presses, with: event)
+    }
+  }
 
+  @MainActor
+  private final class SearchFieldTouchInput: UISearchTextField, UITextFieldDelegate {
+    weak var owner: NativeSearchField?
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      delegate = self
+      addTarget(self, action: #selector(edited), for: .editingChanged)
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
     @objc private func edited() { owner?.onChange?(text ?? "") }
-
     func textFieldShouldClear(_ textField: UITextField) -> Bool {
       if !isEditing { owner?.onChange?("") }
       return true
     }
-
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
       guard markedTextRange == nil else { return false }
       owner?.onSubmit?()
       return false
     }
-
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       if let key = presses.first?.key, markedTextRange == nil, key.modifierFlags.isEmpty {
         switch key.keyCode {

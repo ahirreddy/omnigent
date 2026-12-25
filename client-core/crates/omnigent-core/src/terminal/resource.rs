@@ -26,9 +26,7 @@ pub const AGENT_TERMINAL_IDS: [&str; 13] = [
 pub const DIRECT_ATTACH_PREFIX: &str = "ws://127.0.0.1:";
 
 pub_structs! {
-    /// One terminal resource.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct TerminalResource {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalResource => "One terminal resource." {
         pub id: String => "Opaque resource id used in every terminal route, for example `terminal_bash_s1`.",
         pub session_id: Option<String> => "The owning session, when the payload names one.",
         pub terminal_name: String => "The declared terminal name, for example `bash` (`metadata.terminal_name`, else the part of `name` before `:`).",
@@ -123,9 +121,7 @@ impl TerminalResource {
 }
 
 pub_structs! {
-    /// One page of `GET /v1/sessions/{id}/resources/terminals`.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct TerminalPage {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalPage => "One page of `GET /v1/sessions/{id}/resources/terminals`." {
         pub terminals: Vec<TerminalResource> => "The terminals, in the requested order.",
         pub last_id: Option<String> => "The cursor for the next page, when there is one.",
         pub has_more: bool => "Whether more rows follow.",
@@ -173,9 +169,8 @@ impl TerminalPage {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn decode_resources_direct_attach_and_pages() {
@@ -198,7 +193,6 @@ mod tests {
         );
         assert_eq!(r.display_label(), "bash · s1");
         assert!(!r.is_agent_terminal() && r.raw["metadata"]["future"] == 1);
-
         let ag = dec(json!({"id": "terminal_claude_main", "name": "claude:main"})).unwrap();
         assert_eq!(
             (ag.terminal_name.as_str(), ag.session_key.as_str()),
@@ -210,7 +204,6 @@ mod tests {
             dec(json!({"id": "terminal_x"})).unwrap().display_label(),
             "terminal_x"
         );
-
         let direct = |u: &str| {
             dec(json!({"id": "t1", "metadata": {"direct_attach_url": u}}))
                 .unwrap()
@@ -220,7 +213,6 @@ mod tests {
         assert_eq!(direct(ok).as_deref(), Some(ok));
         assert_eq!(direct("wss://evil.example/x"), None);
         assert_eq!(direct("ws://127.0.0.1.evil.example/x"), None);
-
         for bad in [
             json!([]),
             json!({"type": "terminal"}),
@@ -231,7 +223,6 @@ mod tests {
         ] {
             assert!(dec(bad).is_err());
         }
-
         let page_dec = TerminalPage::decode;
         let non_obj = page_dec(json!([])).map(|p| p.has_more);
         assert_eq!(non_obj, Err("terminal list is not a JSON object".into()));

@@ -13,23 +13,19 @@ use super::sessions::{ListedSessions, SessionPage};
 use super::{ClientCore, SessionError, lock};
 use crate::auth::endpoint::ServerIdentityScope;
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 
 /// A single initial read may include this many open folders.
 pub const MAX_SIDEBAR_FOLDERS: usize = 16;
 
-/// The initial pages, plus the owner's project index and ordering.
-#[derive(Debug)]
-pub struct SidebarSnapshot {
-    /// The first page of the session list.
-    pub sessions: SessionPage,
-    /// Pinned rows and family members.
-    pub pinned: SessionPage,
-    /// Owned projects, in the owner's preferred order.
-    pub projects: Vec<ProjectSummary>,
-    /// The user's project ordering choice.
-    pub sort_mode: ProjectSortMode,
-    /// First pages of requested, currently owned folders, keyed by their stable folder ID.
-    pub folders: BTreeMap<String, SessionPage>,
+pub_structs! {
+    #[derive(Debug)] pub struct SidebarSnapshot => "The initial pages, plus the owner's project index and ordering." {
+        pub sessions: SessionPage => "The first page of the session list.",
+        pub pinned: SessionPage => "Pinned rows and family members.",
+        pub projects: Vec<ProjectSummary> => "Owned projects, in the owner's preferred order.",
+        pub sort_mode: ProjectSortMode => "The user's project ordering choice.",
+        pub folders: BTreeMap<String, SessionPage> => "First pages of requested, currently owned folders, keyed by their stable folder ID.",
+    }
 }
 
 #[derive(Deserialize)]
@@ -43,7 +39,6 @@ struct WireSidebar {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Reads and projects the requested first pages for the account that scheduled the read.
-    ///
     /// # Errors
     /// Returns the HTTP or decoding error, or `NotConnected` if the account changed.
     pub async fn sidebar_snapshot(

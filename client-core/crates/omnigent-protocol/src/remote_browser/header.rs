@@ -15,9 +15,7 @@ const FLAG_KEYFRAME: u16 = 1;
 const FLAG_NEW_STREAM: u16 = 1 << 1;
 
 pub_enums! {
-    /// What a binary frame carries.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub enum MediaKind {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum MediaKind => "What a binary frame carries." {
         H264 => "One H.264 access unit, Annex-B.",
         JpegStill => "A full-viewport JPEG.",
         JpegThumbnail => "A JPEG thumbnail, at most 320 px wide.",
@@ -50,9 +48,7 @@ impl MediaKind {
 }
 
 pub_structs! {
-    /// A decoded media header.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub struct MediaHeader {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct MediaHeader => "A decoded media header." {
         pub kind: MediaKind => "What the payload is.",
         pub keyframe: bool => "The access unit is an IDR.",
         pub new_stream: bool => "The first frame of `stream_id`.",
@@ -63,20 +59,11 @@ pub_structs! {
 }
 
 pub_enums! {
-    /// Why a binary frame could not be decoded.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum HeaderError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum HeaderError => "Why a binary frame could not be decoded." {
         #[error("binary frame of {len} bytes is shorter than the 24-byte media header")] Truncated { len: usize => "The frame length." } => "Fewer bytes than a header.",
         #[error("binary frame magic is {found:#06x}, not 0x4252")] BadMagic { found: u16 => "The value read." } => "The first two bytes are not `RB`.",
-        #[error("binary frame header version {version} is not supported")] UnsupportedVersion {
-            version: u8 => "The version read.",
-            seq: u32 => "The sequence number, so the frame can still be acked.",
-        } => "A header version this client does not speak.",
-        #[error("binary frame header length {header_len} does not fit a {frame_len}-byte frame")] BadHeaderLen {
-            header_len: u16 => "The value read.",
-            frame_len: usize => "The frame length.",
-            seq: u32 => "The sequence number, so the frame can still be acked.",
-        } => "`header_len` is below 24 or past the end of the frame.",
+        #[error("binary frame header version {version} is not supported")] UnsupportedVersion { version: u8 => "The version read.", seq: u32 => "The sequence number, so the frame can still be acked.", } => "A header version this client does not speak.",
+        #[error("binary frame header length {header_len} does not fit a {frame_len}-byte frame")] BadHeaderLen { header_len: u16 => "The value read.", frame_len: usize => "The frame length.", seq: u32 => "The sequence number, so the frame can still be acked.", } => "`header_len` is below 24 or past the end of the frame.",
         #[error("binary frame of {len} bytes exceeds the 16 MiB limit")] TooLarge { len: usize => "The frame length." } => "The frame is over [`MAX_FRAME_BYTES`].",
     }
 }
@@ -205,9 +192,8 @@ pub fn decode_frame(bytes: &[u8]) -> Result<MediaFrame<'_>, HeaderError> {
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::*;
-
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn layout_rejections_and_extensions() {
@@ -225,7 +211,6 @@ mod tests {
             [0x52, 0x42, 1, 1, 3, 0, 24, 0, 1, 0, 0, 0, 7, 0, 0, 0]
         );
         assert_eq!(&b[16..24], &1_000_000_u64.to_le_bytes());
-
         assert_eq!(
             decode_frame(&[0x52, 0x42]),
             Err(HeaderError::Truncated { len: 2 })
@@ -250,14 +235,12 @@ mod tests {
             decode_frame(&big),
             Err(HeaderError::TooLarge { .. })
         ));
-
         let mut ext = b.to_vec();
         (ext[4], ext[6]) = (0xFF, 28);
         ext.extend_from_slice(&[9, 9, 9, 9, 0xAA]);
         let frame = decode_frame(&ext).unwrap();
         assert!(frame.payload == [0xAA] && frame.header.keyframe && frame.header.new_stream);
     }
-
     proptest! {
         #[test]
         fn header_round_trips(

@@ -8,16 +8,122 @@ import QuartzCore
   import AppKit
   typealias MacTabModeButtons = TabModeSwitchView
   typealias MacTabOverflowFade = TabOverflowFadeMask
-  typealias MacTabOverviewMenu = TabOverviewMenu
 #else
   import UIKit
   typealias MobileTabModeSwitch = TabModeSwitchView
   typealias MobileTabOverviewMenu = TabOverviewMenu
 #endif
 
+@MainActor
+func withoutLayerAnimations(_ body: () -> Void) {
+  CATransaction.begin()
+  CATransaction.setDisableActions(true)
+  body()
+  CATransaction.commit()
+}
+
+extension CGRect {
+  func horizontalSlot(
+    _ leading: CGFloat, width: CGFloat, height: CGFloat, rtl: Bool,
+    yOffset: CGFloat = 0, roundY: Bool = false
+  ) -> CGRect {
+    let rawY = (self.height - height) / 2 + yOffset
+    return CGRect(
+      x: rtl ? maxX - leading - width : minX + leading,
+      y: minY + (roundY ? rawY.rounded() : rawY), width: width, height: height)
+  }
+}
+
+func uniqueTabsByID(_ tabs: [TabItemState]) -> (byID: [String: TabItemState], ids: [String]) {
+  var byID: [String: TabItemState] = [:]
+  let ids = tabs.compactMap { tab -> String? in
+    guard byID[tab.id] == nil else { return nil }
+    byID[tab.id] = tab
+    return tab.id
+  }
+  return (byID, ids)
+}
+
+func singleSectionSnapshot<ID: Hashable & Sendable>(_ ids: [ID])
+  -> NSDiffableDataSourceSnapshot<Int, ID>
+{
+  var snapshot = NSDiffableDataSourceSnapshot<Int, ID>()
+  snapshot.appendSections([0])
+  snapshot.appendItems(ids)
+  return snapshot
+}
+
+struct TabStripItemFrames {
+  let badge: CGRect?
+  let mode: CGRect?
+  let close: CGRect?
+  let face: CGRect
+
+  init(
+    in bounds: CGRect, pinned: Bool, rtl: Bool, badgeWidth: CGFloat,
+    hasMode: Bool, closeWidth: CGFloat, closeHeight: CGFloat, closeMargin: CGFloat,
+    faceHeight: CGFloat
+  ) {
+    let (gap, margin) = (Theme.Spacing.small - 2, Theme.Spacing.small + 2)
+    var leading =
+      pinned
+      ? max(0, (bounds.width - Theme.Control.icon - badgeWidth - (badgeWidth == 0 ? 0 : gap)) / 2)
+      : margin
+    if badgeWidth > 0 {
+      badge = bounds.horizontalSlot(leading, width: badgeWidth, height: 15, rtl: rtl)
+      leading += badgeWidth + gap
+    } else { badge = nil }
+    if hasMode {
+      let width = TabViewModeSwitch.side.width * 2 + 2
+      mode = bounds.horizontalSlot(
+        leading, width: width, height: TabViewModeSwitch.side.height + 2, rtl: rtl)
+      leading += width + gap
+    } else { mode = nil }
+    var trailing = bounds.width - margin
+    if closeWidth > 0 {
+      let closeLeading = bounds.width - closeMargin - closeWidth
+      close = bounds.horizontalSlot(closeLeading, width: closeWidth, height: closeHeight, rtl: rtl)
+      trailing = min(trailing, closeLeading - (closeMargin > 0 ? gap : 0))
+    } else { close = nil }
+    face = bounds.horizontalSlot(
+      leading, width: pinned ? Theme.Control.icon : max(0, trailing - leading),
+      height: faceHeight, rtl: rtl)
+  }
+
+  @MainActor func apply(
+    badge badgeView: NativeView?, mode modeView: NativeView?, close closeView: NativeView?,
+    face faceView: NativeView
+  ) {
+    if let rect = badge { badgeView?.frame = rect }
+    if let rect = mode { modeView?.frame = rect }
+    if let rect = close { closeView?.frame = rect }
+    faceView.frame = face
+  }
+}
+
 class PassthroughLayoutView: NativeLayoutView {
   var hitTestDelegateView: NativeView? { nil }
   var passesAllHits: Bool { false }
+
+  #if os(macOS)
+    override func hitTest(_ point: NSPoint) -> NSView? {
+      if passesAllHits { return nil }
+      if let target = hitTestDelegateView {
+        return unsafe target.hitTest(convert(point, from: superview))
+      }
+      let hit = super.hitTest(point)
+      return hit === self ? nil : hit
+    }
+  #else
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      if passesAllHits { return nil }
+      if let target = hitTestDelegateView {
+        return target.hitTest(convert(point, to: target), with: event)
+      }
+      let hit = super.hitTest(point, with: event)
+      return hit === self ? nil : hit
+    }
+  #endif
 }
 
 struct TabThemeAppearance: Equatable {
@@ -31,14 +137,11 @@ struct TabThemeAppearance: Equatable {
   let active: Bool
 
   init(_ values: NativeViewContext) {
-    scheme = values.colorScheme
-    contrast = values.colorSchemeContrast
-    theme = values.omnigentTheme
-    textSize = values.dynamicTypeSize
-    locale = values.locale
-    layoutDirection = values.layoutDirection
-    reduceMotion = values.accessibilityReduceMotion
-    active = values.appearsActive && values.windowIsActive
+    (scheme, contrast, theme, textSize, locale, layoutDirection, reduceMotion, active) = (
+      values.colorScheme, values.colorSchemeContrast, values.omnigentTheme, values.dynamicTypeSize,
+      values.locale, values.layoutDirection, values.accessibilityReduceMotion,
+      values.appearsActive && values.windowIsActive
+    )
   }
 }
 
@@ -61,30 +164,52 @@ final class TabPaneBadgeLabel: NativeLayoutView {
     label.contentSizeThatFits(width: limit.width, height: limit.height)
   }
 
-  func show(_ number: Int?) {
+  func show(_ number: Int?, padded: Bool = false) {
     isHidden = number == nil
-    if let number { label.value = String(number) }
+    if let number { label.value = padded ? " \(number) " : String(number) }
   }
+
+  static func sync(
+    _ badge: inout TabPaneBadgeLabel?, number: Int?, in owner: NativeView, fontSize: CGFloat
+  ) {
+    guard let number else {
+      badge?.isHidden = true
+      return
+    }
+    let label = badge ?? TabPaneBadgeLabel(fontSize: fontSize)
+    if badge == nil {
+      owner.addSubview(label)
+      badge = label
+    }
+    label.show(number)
+  }
+
+  #if os(iOS)
+    func useDynamicCaptionFont() {
+      (label.font, label.adjustsFontForContentSizeCategory) = (
+        .preferredFont(forTextStyle: .caption2), true
+      )
+    }
+  #endif
 }
 
 final class TabFaceIcon: NativeLayoutView {
   private let symbol = NativeIcon()
-
   private struct Marks {
     let pinned = NativeView(frame: .zero)
     let profile = NativeView(frame: .zero)
     let agent = NativeIcon()
-
     init(in owner: NativeView) {
       for child in [pinned, agent, profile] as [NativeView] {
         child.configureAccessibility(isElement: false)
         child.setInteractionEnabled(false)
         owner.addSubview(child)
       }
-      TabPlatform.configureAgentBadgeIcon(agent)
+      #if os(iOS)
+        agent.contentMode = .center
+      #endif
     }
   }
-
   private var marks: Marks?
   private var data: Data?
   private var favicon: NativeImage?
@@ -107,8 +232,7 @@ final class TabFaceIcon: NativeLayoutView {
   func show(_ tab: TabItemState, selected: Bool, environment: NativeViewContext) {
     let newIcon = data != tab.favicon
     if newIcon {
-      data = tab.favicon
-      favicon = data.flatMap(NativeImage.originalData(_:))
+      (data, favicon) = (tab.favicon, tab.favicon.flatMap(NativeImage.originalData(_:)))
     }
     if newIcon || lastKind != tab.kind {
       symbol.image =
@@ -116,7 +240,11 @@ final class TabFaceIcon: NativeLayoutView {
       lastKind = tab.kind
     }
     let tint: NativeColor = selected ? .primaryLabel : .secondaryLabel
-    symbol.setTint(favicon == nil ? tint : TabPlatform.faviconTint(tint))
+    #if os(macOS)
+      symbol.setTint(favicon == nil ? tint : nil)
+    #else
+      symbol.setTint(tint)
+    #endif
     let dot = tab.isPinned ? tab.status.pinnedDotColor : nil
     if marks == nil, dot != nil || tab.profileColor != nil || tab.agentControl != nil {
       marks = Marks(in: self)
@@ -124,14 +252,14 @@ final class TabFaceIcon: NativeLayoutView {
     }
     guard let marks else { return }
     let surface = ThemeColor.surface.resolve(in: environment)
-    marks.pinned.isHidden = dot == nil
+    (marks.pinned.isHidden, marks.profile.isHidden, marks.agent.isHidden) = (
+      dot == nil, tab.profileColor == nil, tab.agentControl == nil
+    )
     marks.pinned.setSurface(
       background: dot?.resolve(in: environment), cornerRadius: 3, continuous: false)
-    marks.profile.isHidden = tab.profileColor == nil
     marks.profile.setSurface(
       background: tab.profileColor?.resolved(in: environment), border: surface, borderWidth: 1,
       cornerRadius: 3, continuous: false)
-    marks.agent.isHidden = tab.agentControl == nil
     if let control = tab.agentControl {
       if control != lastControl {
         marks.agent.image = NativeImage.symbol(control.badgeSymbol, pointSize: 7, weight: .bold)
@@ -149,10 +277,10 @@ final class TabFaceIcon: NativeLayoutView {
   override func arrange(in rect: CGRect) {
     symbol.place(in: rect)
     guard let marks else { return }
-    let rtl = isLayoutRightToLeft
-    marks.pinned.place(x: rtl ? -3 : rect.maxX - 3, y: -2, width: 6, height: 6)
-    marks.profile.place(x: rtl ? -3 : rect.maxX - 3, y: rect.maxY - 4, width: 6, height: 6)
-    marks.agent.place(x: rtl ? rect.maxX - 7 : -4, y: -3, width: 11, height: 11)
+    let edge = isLayoutRightToLeft ? -3 : rect.maxX - 3
+    marks.pinned.place(x: edge, y: -2, width: 6, height: 6)
+    marks.profile.place(x: edge, y: rect.maxY - 4, width: 6, height: 6)
+    marks.agent.place(x: isLayoutRightToLeft ? rect.maxX - 7 : -4, y: -3, width: 11, height: 11)
   }
 }
 
@@ -171,12 +299,13 @@ final class TabStatusMarkView: NativeLayoutView {
   }
 
   func show(_ status: TabStatus, environment: NativeViewContext) {
-    preferredWidth = status == .none ? 0 : 12
-    isHidden = status == .none
+    (preferredWidth, isHidden) = (status == .none ? 0 : 12, status == .none)
     let isBusy = status == .running || status == .loading
-    let showSpinner = TabPlatform.showsStatusSpinner(
-      isBusy: isBusy, reduceMotion: environment.accessibilityReduceMotion)
-    let showNeedsIcon = TabPlatform.showsNeedsYouGlyph(for: status)
+    #if os(macOS)
+      let (showSpinner, showNeedsIcon) = (isBusy, status == .needsYou)
+    #else
+      let (showSpinner, showNeedsIcon) = (isBusy && !environment.accessibilityReduceMotion, false)
+    #endif
     if showSpinner {
       let indicator = spinner ?? NativeSpinner(size: .mini)
       if spinner == nil {
@@ -219,11 +348,10 @@ final class TabStatusMarkView: NativeLayoutView {
           : (status == .failed ? "exclamationmark.triangle.fill" : "stop.circle")
         glyph.image = NativeImage.symbol(name, pointSize: status == .needsYou ? 11 : 10)
       }
-      let tint: NativeColor =
+      glyph.setTint(
         status == .needsYou
-        ? Theme.attention.resolve(in: environment)
-        : (status == .failed ? Theme.failure.resolve(in: environment) : .secondaryLabel)
-      glyph.setTint(tint)
+          ? Theme.attention.resolve(in: environment)
+          : (status == .failed ? Theme.failure.resolve(in: environment) : .secondaryLabel))
     }
     lastStatus = status
     requestLayout()
@@ -244,10 +372,13 @@ final class TabFaceView: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    clipsToBounds = false
-    hitTestBehavior = .ignoreAll
+    (clipsToBounds, hitTestBehavior) = (false, .ignoreAll)
     setInteractionEnabled(false)
-    TabPlatform.configureSingleLineTitle(title)
+    #if os(macOS)
+      title.usesSingleLineMode = true
+    #else
+      title.lineBreakMode = .byTruncatingTail
+    #endif
     for child in [icon, title, mark] as [NativeView] {
       child.configureAccessibility(isElement: false)
       child.setInteractionEnabled(false)
@@ -259,9 +390,8 @@ final class TabFaceView: NativeLayoutView {
     _ tab: TabItemState, selected: Bool, shown: Bool, showsIcon: Bool, marks: TabFaceMarks,
     environment: NativeViewContext
   ) {
-    icon.isHidden = !showsIcon
+    (icon.isHidden, title.isHidden) = (!showsIcon, tab.isPinned)
     if showsIcon { icon.show(tab, selected: selected, environment: environment) }
-    title.isHidden = tab.isPinned
     if !tab.isPinned {
       title.value = tab.displayTitle
       let font = environment.font(.callout, weight: selected || shown ? .medium : .regular)
@@ -282,42 +412,43 @@ final class TabFaceView: NativeLayoutView {
   }
 
   override func arrange(in rect: CGRect) {
-    let spacing = Theme.Spacing.small - 2
-    let rtl = isLayoutRightToLeft
-    func slot(_ offset: CGFloat, width: CGFloat, height: CGFloat) -> CGRect {
-      CGRect(
-        x: rtl ? rect.width - offset - width : offset,
-        y: ((rect.height - height) / 2).rounded(), width: width, height: height)
-    }
-    var leading: CGFloat = 0
-    var trailing = rect.width
+    let (spacing, rtl) = (Theme.Spacing.small - 2, isLayoutRightToLeft)
+    var (leading, trailing) = (CGFloat(0), rect.width)
     if !icon.isHidden {
       let size = Theme.Control.icon
-      icon.place(in: slot(0, width: size, height: size))
+      icon.place(in: rect.horizontalSlot(0, width: size, height: size, rtl: rtl, roundY: true))
       leading += size + spacing
     }
     let statusWidth = mark.preferredWidth
     if statusWidth > 0 {
       trailing -= statusWidth
-      mark.place(in: slot(trailing, width: statusWidth, height: statusWidth))
+      mark.place(
+        in: rect.horizontalSlot(
+          trailing, width: statusWidth, height: statusWidth, rtl: rtl, roundY: true))
     }
     if let audio, !audio.isHidden {
       if statusWidth > 0 { trailing -= Theme.Spacing.extraSmall }
       trailing -= 13
-      audio.place(in: slot(trailing, width: 13, height: 13))
+      audio.place(in: rect.horizontalSlot(trailing, width: 13, height: 13, rtl: rtl, roundY: true))
     }
     if !title.isHidden {
       if statusWidth > 0 || audio?.isHidden == false { trailing -= spacing }
       title.place(
-        in: slot(
-          leading, width: max(0, trailing - leading), height: title.intrinsicContentSize.height))
+        in: rect.horizontalSlot(
+          leading, width: max(0, trailing - leading), height: title.intrinsicContentSize.height,
+          rtl: rtl, roundY: true))
     }
   }
 }
 
 final class TabModeSwitchView: PassthroughLayoutView {
-  fileprivate let chat = TabPlatform.makeModeButton()
-  fileprivate let terminal = TabPlatform.makeModeButton()
+  #if os(macOS)
+    private let chat = ContentButton(frame: .zero)
+    private let terminal = ContentButton(frame: .zero)
+  #else
+    private let chat = TouchPrimaryActionButton(type: .system)
+    private let terminal = TouchPrimaryActionButton(type: .system)
+  #endif
   private let pill = CALayer()
   private var selected: SessionViewMode?
   private var accent = NativeColor.clear
@@ -332,26 +463,36 @@ final class TabModeSwitchView: PassthroughLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    pill.cornerCurve = .continuous
-    pill.cornerRadius = TabViewModeSwitch.radius
-    pill.borderWidth = 1
+    (pill.cornerCurve, pill.cornerRadius, pill.borderWidth) = (
+      .continuous, TabViewModeSwitch.radius, 1
+    )
     addOverlayLayer(pill)
-    configure(chat, side: .chat)
-    configure(terminal, side: .terminal)
+    for (button, side) in [(chat, SessionViewMode.chat), (terminal, .terminal)] {
+      let help = TabViewModeSwitch.help(side)
+      button.configureAccessibility(
+        id: TabViewModeSwitch.identifier(side), label: side.title, help: help)
+      button.setToolTip(help)
+      #if os(macOS)
+        (button.title, button.isBordered, button.wantsLayer, button.imagePosition, button.target,
+          button.action) = ("", false, true, .imageOnly, self, #selector(chooseSide(_:)))
+      #else
+        button.isPointerInteractionEnabled = true
+        button.addAction(
+          UIAction { [weak self] _ in self?.choose?(side) }, for: .primaryActionTriggered)
+      #endif
+      addSubview(button)
+    }
     configureAccessibility(
       id: TabViewModeSwitch.groupIdentifier, label: TabViewModeSwitch.label, role: .group,
       isElement: true)
     setAccessibleElements([chat, terminal])
   }
 
-  private func configure(_ button: ContentButton, side: SessionViewMode) {
-    let help = TabViewModeSwitch.help(side)
-    button.configureAccessibility(
-      id: TabViewModeSwitch.identifier(side), label: side.title, help: help)
-    button.setToolTip(help)
-    configureModeButton(button, side: side)
-    addSubview(button)
-  }
+  #if os(macOS)
+    @objc private func chooseSide(_ sender: ContentButton) {
+      choose?(sender === chat ? .chat : .terminal)
+    }
+  #endif
 
   func show(_ mode: SessionViewMode, in environment: NativeViewContext) {
     show(mode, environment: environment, hoverColor: nil)
@@ -360,9 +501,18 @@ final class TabModeSwitchView: PassthroughLayoutView {
   func show(_ mode: SessionViewMode, environment: NativeViewContext, hoverColor: NativeColor? = nil)
   {
     let fill = hoverColor ?? ThemeColor.hover.resolve(in: environment)
-    let tint = TabPlatform.tabModeAccent(in: environment)
-    let selectionChanged = selected != mode
-    let tintChanged = tint != accent
+    #if os(macOS)
+      let (tint, selectedTint, unselectedTint, fillAlpha, borderAlpha) = (
+        environment.controlAccent, NativeColor.labelColor, NativeColor.secondaryLabelColor,
+        CGFloat(0.24), CGFloat(0.40)
+      )
+    #else
+      let tint = Theme.accent.resolve(in: environment)
+      let (selectedTint, unselectedTint, fillAlpha, borderAlpha) = (
+        tint, NativeColor.tertiaryLabel, CGFloat(0.18), CGFloat(0.45)
+      )
+    #endif
+    let (selectionChanged, tintChanged) = (selected != mode, tint != accent)
     if fill != background {
       background = fill
       setSurface(background: fill, cornerRadius: TabViewModeSwitch.radius + 1)
@@ -371,8 +521,7 @@ final class TabModeSwitchView: PassthroughLayoutView {
     let animated =
       selected != nil && selectionChanged && Theme.Motion.isEnabled
       && !environment.accessibilityReduceMotion
-    selected = mode
-    accent = tint
+    (selected, accent) = (mode, tint)
     for (button, side) in [(chat, SessionViewMode.chat), (terminal, .terminal)] {
       let chosen = mode == side
       if selectionChanged {
@@ -382,13 +531,12 @@ final class TabModeSwitchView: PassthroughLayoutView {
         button.configureAccessibility(
           value: chosen ? TabViewModeSwitch.shown : "", role: .button, selected: chosen)
       }
-      button.setTint(
-        chosen ? TabPlatform.tabModeSelectedTint(accent: tint) : TabPlatform.tabModeUnselectedTint()
-      )
+      button.setTint(chosen ? selectedTint : unselectedTint)
     }
     if tintChanged {
-      pill.backgroundColor = tint.withAlphaComponent(TabPlatform.tabModePillFillAlpha).cgColor
-      pill.borderColor = tint.withAlphaComponent(TabPlatform.tabModePillBorderAlpha).cgColor
+      (pill.backgroundColor, pill.borderColor) = (
+        tint.withAlphaComponent(fillAlpha).cgColor, tint.withAlphaComponent(borderAlpha).cgColor
+      )
     }
     if selectionChanged { positionPill(animated: animated) }
   }
@@ -402,9 +550,8 @@ final class TabModeSwitchView: PassthroughLayoutView {
 
   static func frame(for side: SessionViewMode, in bounds: CGRect, rightToLeft: Bool) -> CGRect {
     let size = TabViewModeSwitch.side
-    let leading = (side == .chat) != rightToLeft
     return CGRect(
-      x: leading ? bounds.minX + 1 : bounds.maxX - size.width - 1,
+      x: ((side == .chat) != rightToLeft) ? bounds.minX + 1 : bounds.maxX - size.width - 1,
       y: bounds.midY - size.height / 2, width: size.width, height: size.height)
   }
 
@@ -428,11 +575,30 @@ final class TabOverflowFadeMask {
 
   init(width: CGFloat) {
     self.width = width
-    gradient.startPoint = CGPoint(x: 0, y: 0.5)
-    gradient.endPoint = CGPoint(x: 1, y: 0.5)
+    (gradient.startPoint, gradient.endPoint) = (CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5))
   }
 
-  fileprivate func apply(bounds: CGRect, left: Bool, right: Bool, to layer: CALayer?) {
+  #if os(macOS)
+    func update(_ scroll: NSScrollView) {
+      guard let document = scroll.documentView else { return }
+      let visible = scroll.contentView.bounds
+      apply(
+        bounds: scroll.bounds, left: visible.minX > 1,
+        right: visible.maxX < document.bounds.maxX - 1, to: scroll.layer)
+    }
+  #else
+    func update(_ scroll: UIScrollView) {
+      guard scroll.isScrollEnabled else {
+        if scroll.layer.mask != nil { scroll.layer.mask = nil }
+        return
+      }
+      apply(
+        bounds: scroll.bounds, left: scroll.bounds.minX > 1,
+        right: scroll.bounds.maxX < scroll.contentSize.width - 1, to: scroll.layer)
+    }
+  #endif
+
+  private func apply(bounds: CGRect, left: Bool, right: Bool, to layer: CALayer?) {
     guard bounds.width > 0, let layer else { return }
     let edges = TabOverflow(leading: left, trailing: right)
     guard edges != shownEdges || gradient.frame != bounds else { return }
@@ -442,15 +608,14 @@ final class TabOverflowFadeMask {
       return
     }
     let edge = min(0.5, width / bounds.width)
-    let opaque = NativeColor.black.cgColor
-    let clear = NativeColor.clear.cgColor
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    gradient.frame = bounds
-    gradient.colors = [left ? clear : opaque, opaque, opaque, right ? clear : opaque]
-    gradient.locations = [0, edge, 1 - edge, 1].map { .init(value: Double($0)) }
-    if layer.mask !== gradient { layer.mask = gradient }
-    CATransaction.commit()
+    let (opaque, clear) = (NativeColor.black.cgColor, NativeColor.clear.cgColor)
+    withoutLayerAnimations {
+      (gradient.frame, gradient.colors, gradient.locations) = (
+        bounds, [left ? clear : opaque, opaque, opaque, right ? clear : opaque],
+        [0, edge, 1 - edge, 1].map { .init(value: Double($0)) }
+      )
+      if layer.mask !== gradient { layer.mask = gradient }
+    }
   }
 }
 
@@ -458,7 +623,6 @@ struct TabOverviewMenu: NativeControlConfiguration {
   let state: TabsState
   let actions: TabActions
   let showAll: @MainActor () -> Void
-
   typealias Coordinator = Void
   typealias Control = NativeMenuButton
 
@@ -470,16 +634,27 @@ struct TabOverviewMenu: NativeControlConfiguration {
   static func makeButton() -> NativeMenuButton {
     let button = NativeMenuButton()
     button.identify("tab-overview")
-    TabPlatform.configureOverviewMenuButton(button)
+    #if os(macOS)
+      (button.symbolConfiguration, button.contentTintColor) = (
+        .init(pointSize: 12, weight: .semibold), .labelColor
+      )
+    #else
+      (button.tintColor, button.isPointerInteractionEnabled) = (.secondaryLabel, true)
+    #endif
     return button
   }
 
   func configure(_ button: NativeMenuButton, locale: Locale) {
-    let count = state.tabs.count
-    let label = String(localized: "Tab overview, \(count) tabs", locale: locale)
-    let help = String(localized: "Search and switch tabs", locale: locale)
-    button.show(label, symbol: "chevron.down", iconOnly: true, help: help)
-    TabPlatform.finalizeOverviewMenuButton(button)
+    button.show(
+      String(localized: "Tab overview, \(state.tabs.count) tabs", locale: locale),
+      symbol: "chevron.down", iconOnly: true,
+      help: String(localized: "Search and switch tabs", locale: locale))
+    #if os(macOS)
+      button.synchronizeTitleAndSelectedItem()
+    #else
+      button.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
+        pointSize: 11, weight: .semibold)
+    #endif
     button.items = { [state, actions, showAll] in
       Self.menuItems(state: state, actions: actions, showAll: showAll, locale: locale)
     }
@@ -506,84 +681,69 @@ struct TabOverviewMenu: NativeControlConfiguration {
     }
     if !state.recentlyClosed.isEmpty {
       let heading = String(localized: "Recently Closed", locale: locale)
-      for tab in state.recentlyClosed.prefix(8) {
-        items.append(
-          NativeMenuItem(
-            title: tab.displayTitle, symbol: tab.kind.systemImage,
-            identifier: "reopen-tab-\(tab.id)", isEnabled: actions.reopenTab != nil, group: heading
-          ) { actions.reopenTab?(tab.id) })
+      items += state.recentlyClosed.prefix(8).map { tab in
+        NativeMenuItem(
+          title: tab.displayTitle, symbol: tab.kind.systemImage,
+          identifier: "reopen-tab-\(tab.id)", isEnabled: actions.reopenTab != nil, group: heading
+        ) { actions.reopenTab?(tab.id) }
       }
     }
     return items
   }
 }
 
-#if os(macOS)
-  enum TabPlatform {
+enum TabPlatform {
+  #if os(macOS)
     nonisolated static let tabDividerHandleWidth: CGFloat = 9
     static let tabBarHeight: CGFloat = 30
     static let tabStripHeight: CGFloat = 38
     static let tabModeSwitchSide = CGSize(width: 25, height: 22)
     static let tabStripTitlebarInset: CGFloat = Theme.Spacing.extraSmall
-    static let tabModePillFillAlpha: CGFloat = 0.24
-    static let tabModePillBorderAlpha: CGFloat = 0.40
     static let newTabChooserMinHeight: CGFloat = 22
     static let partnerPickerID = "arrange-partner"
     static let shortcutListStyle: NativeListStyle = .plain
     static let shortcutFooterText: String? = nil
     static let refreshesSectionOriginsOnArrange = true
     static var shortcutKeysFontSize: CGFloat { NSFont.smallSystemFontSize }
-    static func showsNeedsYouGlyph(for status: TabStatus) -> Bool { status == .needsYou }
-    static func showsStatusSpinner(isBusy: Bool, reduceMotion: Bool) -> Bool { isBusy }
     static func tabDividerWidth(scale: CGFloat) -> CGFloat { 1 }
-    static func faviconTint(_ tint: NativeColor) -> NativeColor? { nil }
-    static func tabModeAccent(in context: NativeViewContext) -> NativeColor {
-      context.controlAccent
-    }
-    static func tabModeSelectedTint(accent: NativeColor) -> NativeColor { .labelColor }
-    static func tabModeUnselectedTint() -> NativeColor { .secondaryLabelColor }
-    static func makeModeButton() -> ContentButton { ContentButton(frame: .zero) }
-    static func configureAgentBadgeIcon(_ icon: NativeIcon) {}
-    static func configureSingleLineTitle(_ label: NativeLabel) { label.usesSingleLineMode = true }
-    static func configureOverviewMenuButton(_ button: NativeMenuButton) {
-      button.symbolConfiguration = .init(pointSize: 12, weight: .semibold)
-      button.contentTintColor = .labelColor
-    }
-    static func finalizeOverviewMenuButton(_ button: NativeMenuButton) {
-      button.synchronizeTitleAndSelectedItem()
-    }
     static func configureSmallChooserControl(_ control: NativeView, captionFont _: NativeFont?) {
       (control as? NSControl)?.controlSize = .small
     }
     static func stylePaneEditorActionButtons(_ buttons: [NativeButton]) {}
-  }
-
-  extension PassthroughLayoutView {
-    override func hitTest(_ point: NSPoint) -> NSView? {
-      if passesAllHits { return nil }
-      if let target = hitTestDelegateView {
-        return unsafe target.hitTest(convert(point, from: superview))
+  #else
+    nonisolated static let tabDividerHandleWidth: CGFloat = 44
+    static let tabBarHeight: CGFloat = 34
+    static let tabStripHeight: CGFloat = 44
+    static let tabModeSwitchSide = CGSize(width: 22, height: 20)
+    static let tabStripTitlebarInset: CGFloat = 0
+    static let newTabChooserMinHeight: CGFloat = 44
+    static let partnerPickerID = "arrange-split-partner"
+    static let shortcutListStyle: NativeListStyle = .insetGrouped
+    static let refreshesSectionOriginsOnArrange = false
+    static var shortcutFooterText: String? {
+      String(localized: "With a touch keyboard, Return inserts a new line.")
+    }
+    static var shortcutKeysFontSize: CGFloat {
+      UIFont.preferredFont(forTextStyle: .callout).pointSize
+    }
+    static func tabDividerWidth(scale: CGFloat) -> CGFloat { 1 / max(1, scale) }
+    static func configureSmallChooserControl(_ control: NativeView, captionFont: NativeFont?) {
+      (control as? UIButton)?.titleLabel?.font = captionFont
+    }
+    static func stylePaneEditorActionButtons(_ buttons: [NativeButton]) {
+      for button in buttons {
+        var config = button.configuration ?? .plain()
+        (
+          config.background.backgroundColor, config.background.cornerRadius, config.imagePadding,
+          config.contentInsets
+        ) = (.tertiarySystemFill, 8, 6, .init(top: 8, leading: 12, bottom: 8, trailing: 12))
+        button.configuration = config
       }
-      let hit = super.hitTest(point)
-      return hit === self ? nil : hit
     }
-  }
+  #endif
+}
 
-  extension TabModeSwitchView {
-    fileprivate func configureModeButton(_ button: ContentButton, side _: SessionViewMode) {
-      button.title = ""
-      button.isBordered = false
-      button.wantsLayer = true
-      button.imagePosition = .imageOnly
-      button.target = self
-      button.action = #selector(chooseSide(_:))
-    }
-
-    @objc private func chooseSide(_ sender: ContentButton) {
-      choose?(sender === chat ? .chat : .terminal)
-    }
-  }
-
+#if os(macOS)
   extension NativeView {
     var tabCoordinates: CGRect {
       var frame = convert(bounds, to: nil)
@@ -592,7 +752,6 @@ struct TabOverviewMenu: NativeControlConfiguration {
     }
     func setLayoutDirectionRTL(_ rtl: Bool) {}
     func setAccessibilityHidden(_ hidden: Bool) {}
-    func setInteractionEnabled(_ enabled: Bool) {}
     func setRequiredHorizontalCompression() {}
     func announceLayoutChange(focusing target: NativeView) {}
     func setWindowTitle(_ title: String) { unsafe window?.title = title }
@@ -613,24 +772,12 @@ struct TabOverviewMenu: NativeControlConfiguration {
   }
 
   extension NativeIcon { func setTint(_ color: NativeColor?) { contentTintColor = color } }
-
   extension ContentButton {
     func setTint(_ color: NativeColor?) { contentTintColor = color }
     func setAttributedLabel(_ text: NSAttributedString) { attributedTitle = text }
   }
-
   extension NativeImage {
     static func originalData(_ data: Data) -> NativeImage? { NSImage(data: data) }
-  }
-
-  extension TabOverflowFadeMask {
-    func update(_ scroll: NSScrollView) {
-      guard let document = scroll.documentView else { return }
-      let visible = scroll.contentView.bounds
-      apply(
-        bounds: scroll.bounds, left: visible.minX > 1,
-        right: visible.maxX < document.bounds.maxX - 1, to: scroll.layer)
-    }
   }
 
   extension TabContextMenu {
@@ -651,12 +798,11 @@ struct TabOverviewMenu: NativeControlConfiguration {
           let item = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
           let submenu = NSMenu(title: title)
           append(children, to: submenu)
-          item.submenu = submenu
-          item.image = symbol.flatMap {
-            NSImage(systemSymbolName: $0, accessibilityDescription: nil)
-          }
+          (item.submenu, item.image, item.isEnabled) = (
+            submenu, symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) },
+            !children.isEmpty
+          )
           if let identifier { item.setAccessibilityIdentifier(identifier) }
-          item.isEnabled = !children.isEmpty
         case .action(let command):
           menu.addItem(
             NativeMenuItem(
@@ -668,89 +814,12 @@ struct TabOverviewMenu: NativeControlConfiguration {
     }
   }
 #else
-  enum TabPlatform {
-    nonisolated static let tabDividerHandleWidth: CGFloat = 44
-    static let tabBarHeight: CGFloat = 34
-    static let tabStripHeight: CGFloat = 44
-    static let tabModeSwitchSide = CGSize(width: 22, height: 20)
-    static let tabStripTitlebarInset: CGFloat = 0
-    static let tabModePillFillAlpha: CGFloat = 0.18
-    static let tabModePillBorderAlpha: CGFloat = 0.45
-    static let newTabChooserMinHeight: CGFloat = 44
-    static let partnerPickerID = "arrange-split-partner"
-    static let shortcutListStyle: NativeListStyle = .insetGrouped
-    static let refreshesSectionOriginsOnArrange = false
-    static var shortcutFooterText: String? {
-      String(localized: "With a touch keyboard, Return inserts a new line.")
-    }
-    static var shortcutKeysFontSize: CGFloat {
-      UIFont.preferredFont(forTextStyle: .callout).pointSize
-    }
-    static func showsNeedsYouGlyph(for status: TabStatus) -> Bool { false }
-    static func showsStatusSpinner(isBusy: Bool, reduceMotion: Bool) -> Bool {
-      isBusy && !reduceMotion
-    }
-    static func tabDividerWidth(scale: CGFloat) -> CGFloat { 1 / max(1, scale) }
-    static func faviconTint(_ tint: NativeColor) -> NativeColor? { tint }
-    static func tabModeAccent(in context: NativeViewContext) -> NativeColor {
-      Theme.accent.resolve(in: context)
-    }
-    static func tabModeSelectedTint(accent: NativeColor) -> NativeColor { accent }
-    static func tabModeUnselectedTint() -> NativeColor { .tertiaryLabel }
-    static func makeModeButton() -> ContentButton { TouchPrimaryActionButton(type: .system) }
-    static func configureAgentBadgeIcon(_ icon: NativeIcon) { icon.contentMode = .center }
-    static func configureSingleLineTitle(_ label: NativeLabel) {
-      label.lineBreakMode = .byTruncatingTail
-    }
-    static func configureOverviewMenuButton(_ button: NativeMenuButton) {
-      button.tintColor = .secondaryLabel
-      button.isPointerInteractionEnabled = true
-    }
-    static func finalizeOverviewMenuButton(_ button: NativeMenuButton) {
-      button.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
-        pointSize: 11, weight: .semibold)
-    }
-    static func configureSmallChooserControl(_ control: NativeView, captionFont: NativeFont?) {
-      (control as? UIButton)?.titleLabel?.font = captionFont
-    }
-    static func stylePaneEditorActionButtons(_ buttons: [NativeButton]) {
-      for button in buttons {
-        var config = button.configuration ?? .plain()
-        config.background.backgroundColor = .tertiarySystemFill
-        config.background.cornerRadius = 8
-        config.imagePadding = 6
-        config.contentInsets = .init(top: 8, leading: 12, bottom: 8, trailing: 12)
-        button.configuration = config
-      }
-    }
-  }
-
-  extension PassthroughLayoutView {
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-      if passesAllHits { return nil }
-      if let target = hitTestDelegateView {
-        return target.hitTest(convert(point, to: target), with: event)
-      }
-      let hit = super.hitTest(point, with: event)
-      return hit === self ? nil : hit
-    }
-  }
-
-  extension TabModeSwitchView {
-    fileprivate func configureModeButton(_ button: ContentButton, side: SessionViewMode) {
-      button.isPointerInteractionEnabled = true
-      button.addAction(
-        UIAction { [weak self] _ in self?.choose?(side) }, for: .primaryActionTriggered)
-    }
-  }
-
   extension NativeView {
     var tabCoordinates: CGRect { convert(bounds, to: nil) }
     func setLayoutDirectionRTL(_ rtl: Bool) {
       semanticContentAttribute = rtl ? .forceRightToLeft : .forceLeftToRight
     }
     func setAccessibilityHidden(_ hidden: Bool) { accessibilityElementsHidden = hidden }
-    func setInteractionEnabled(_ enabled: Bool) { isUserInteractionEnabled = enabled }
     func setRequiredHorizontalCompression() {
       setContentCompressionResistancePriority(.required, for: .horizontal)
     }
@@ -773,27 +842,13 @@ struct TabOverviewMenu: NativeControlConfiguration {
   }
 
   extension NativeIcon { func setTint(_ color: NativeColor?) { tintColor = color } }
-
   extension ContentButton {
     func setTint(_ color: NativeColor?) { tintColor = color }
     func setAttributedLabel(_ text: NSAttributedString) { setAttributedTitle(text, for: .normal) }
   }
-
   extension NativeImage {
     static func originalData(_ data: Data) -> NativeImage? {
       UIImage(data: data)?.withRenderingMode(.alwaysOriginal)
-    }
-  }
-
-  extension TabOverflowFadeMask {
-    func update(_ scroll: UIScrollView) {
-      guard scroll.isScrollEnabled else {
-        if scroll.layer.mask != nil { scroll.layer.mask = nil }
-        return
-      }
-      apply(
-        bounds: scroll.bounds, left: scroll.bounds.minX > 1,
-        right: scroll.bounds.maxX < scroll.contentSize.width - 1, to: scroll.layer)
     }
   }
 
@@ -802,19 +857,16 @@ struct TabOverviewMenu: NativeControlConfiguration {
       entries.isEmpty ? nil : UIMenu(children: elements(entries))
     }
 
-    static func accessible(_ entries: [TabMenuEntry]) -> [TabMenuEntry.Item] {
-      func actions(_ entries: [TabMenuEntry], prefix: String) -> [TabMenuEntry.Item] {
-        entries.flatMap { entry -> [TabMenuEntry.Item] in
-          switch entry {
-          case .action(let item):
-            item.enabled ? [.init(title: prefix + item.title, run: item.run)] : []
-          case .submenu(let title, let children, _, _):
-            actions(children, prefix: prefix + title + ", ")
-          case .divider: []
-          }
+    static func accessible(_ entries: [TabMenuEntry], prefix: String = "") -> [TabMenuEntry.Item] {
+      entries.flatMap { entry -> [TabMenuEntry.Item] in
+        switch entry {
+        case .action(let item):
+          item.enabled ? [.init(title: prefix + item.title, run: item.run)] : []
+        case .submenu(let title, let children, _, _):
+          accessible(children, prefix: prefix + title + ", ")
+        case .divider: []
         }
       }
-      return actions(entries, prefix: "")
     }
 
     static func elements(_ entries: [TabMenuEntry]) -> [UIMenuElement] {
@@ -827,9 +879,9 @@ struct TabOverviewMenu: NativeControlConfiguration {
               title: item.title, image: item.symbol.flatMap { UIImage(systemName: $0) },
               attributes: item.enabled ? [] : [.disabled]
             ) { _ in item.run() }
-            action.subtitle = item.subtitle
-            action.accessibilityHint = item.help
-            action.accessibilityIdentifier = item.identifier
+            (action.subtitle, action.accessibilityHint, action.accessibilityIdentifier) = (
+              item.subtitle, item.help, item.identifier
+            )
             return action
           case .submenu(let title, let children, let symbol, let identifier):
             let menu = UIMenu(

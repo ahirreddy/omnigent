@@ -8,12 +8,10 @@ fn agent_info_lists_deduped_tools_policies_and_404_fallback() {
     let pols = r#"{"object":"list","data":[{"name":"block_push","source":"spec"},{"name":"audit","source":"admin"}]}"#;
     let core = core_ok("/v1/agents/agent_1", agent);
     core.transport().ok("/v1/sessions/conv_a/policies", pols);
-
     let info = run(core.agent_info("conv_a", "agent_1")).unwrap();
     assert_eq!(info.name, "Polly");
     assert_eq!(info.tools, ["github", "linear"]);
     assert_eq!(info.policies, ["block_push", "audit"]);
-
     core.transport()
         .ok("/v1/agents/agent_1", r#"{"id":"agent_1","name":"Polly"}"#);
     core.transport().on(

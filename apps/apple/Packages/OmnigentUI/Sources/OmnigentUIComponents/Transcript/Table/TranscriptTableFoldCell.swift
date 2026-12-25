@@ -8,16 +8,18 @@ import QuartzCore
   import AppKit
   typealias TranscriptTableFoldCell = TranscriptFoldCell
   typealias TranscriptFoldHeaderButton = TranscriptTableFoldButton
+  typealias TranscriptTableHistoryCell = TranscriptHistoryCell
 #else
   import UIKit
   typealias TranscriptCollectionFoldView = TranscriptFoldCell
   typealias TranscriptFoldHeaderButton = UIButton
+  typealias TranscriptCollectionHistoryView = TranscriptHistoryCell
 #endif
 
 final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
   let style: TranscriptNativeTextStyle
   fileprivate let disclosures: TranscriptDisclosures
-  let button: TranscriptFoldHeaderButton
+  let button = TranscriptFoldCell.makeHeaderButton()
   let divider = NativeRule(.horizontal)
   fileprivate var mixed: TranscriptWorkedContent?
   fileprivate var toolItems: TranscriptTableFoldToolGroup?
@@ -29,35 +31,25 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
   fileprivate var expanded = false
   private var styleSerial = -1
   fileprivate var rtl = false
-  private(set) var shown: TranscriptTableShown?
   var kind: TranscriptTableCellKind? { .native(.worked) }
-  var flashView: NativeView?
-  var flashingRowID: String?
-  var flashFading: Task<Void, Never>?
-
-  #if os(macOS)
-    fileprivate var fittedItems: TranscriptTableFoldItemsView?
-  #else
-    fileprivate let hostedDetails = TranscriptCollectionHostedContent()
+  fileprivate let hostedDetails = TranscriptHostedContent()
+  #if os(iOS)
     fileprivate var reasoning: MobileReasoningFold?
   #endif
 
   init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures) {
     (self.style, self.disclosures) = (style, disclosures)
-    button = TranscriptFoldCell.makeHeaderButton()
     super.init(frame: .zero)
-    addSubview(button)
-    addSubview(divider)
+    addSubviews([button, divider])
     configureHeaderButton()
   }
   required init?(coder: NSCoder) { nil }
   var isExpanded: Bool {
-    guard !items.isEmpty else { return false }
-    return disclosures.madeChoice(WorkedFold.disclosureKey(items: items)) ?? isLive
+    !items.isEmpty && (disclosures.madeChoice(WorkedFold.disclosureKey(items: items)) ?? isLive)
   }
   var flashFrame: CGRect {
-    CGRect(x: divider.frame.minX, y: 0, width: divider.frame.width, height: contentHeight)
-      .insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
+    CGRect(x: divider.frame.minX, y: 0, width: divider.frame.width, height: contentHeight).insetBy(
+      dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
   }
   func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
     guard case .segment(let entry) = row.content,
@@ -77,15 +69,13 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
         removeMixed()
         clearPlatformDetails()
       }
-      self.items = items
-      toolRow = TranscriptTableRow.toolGroup(in: items)
-      decorations = entry.decorations
-      title = WorkedFold.title(items: items)
-      isLive = live
+      (self.items, toolRow, decorations, title, isLive) = (
+        items, TranscriptTableRow.toolGroup(in: items), entry.decorations,
+        WorkedFold.title(items: items), live
+      )
       updateHeaderMetadata(items: items, duration: entry.duration)
     }
-    (shown, styleSerial, rtl) = (next, style.serial, nextRTL)
-    expanded = open
+    (shown, styleSerial, rtl, expanded) = (next, style.serial, nextRTL, open)
     let previous = idealHeight
     render()
     showPlatformFlash()
@@ -102,9 +92,8 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
   fileprivate func render() {
     guard let shown else { return }
     let metrics = style.metrics(width: shown.width)
-    let width = metrics.columnWidth
     layoutHeader(metrics: metrics)
-    showDetails(width: width, id: shown.id)
+    showDetails(width: metrics.columnWidth, id: shown.id)
     placeDetails(refreshMixed: false)
   }
   fileprivate func itemsSizeChanged() {
@@ -112,15 +101,39 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
     placeDetails()
     if abs(previous - idealHeight) >= 0.5 { notifyRowSizeChanged() }
   }
+  fileprivate func mountToolItems() -> TranscriptTableFoldToolGroup {
+    mount(&toolItems) {
+      let view = TranscriptTableFoldToolGroup(style: style, disclosures: disclosures)
+      view.group.setRowSizeChanged { [weak self] in self?.itemsSizeChanged() }
+      return view
+    }
+  }
+  fileprivate func mountMixed(id: String, version: Int, width: CGFloat) -> Bool {
+    let view = mixed ?? TranscriptWorkedContent(style: style, disclosures: disclosures)
+    guard view.show(items, id: id, version: version, width: width, rightToLeft: rtl) else {
+      return false
+    }
+    if mixed == nil {
+      mixed = view
+      view.changed = { [weak self] in self?.itemsSizeChanged() }
+    }
+    if view.parentView == nil { addSubview(view) }
+    return true
+  }
+  fileprivate func showHostedDetails(id: String, width: CGFloat) {
+    hostedDetails.show(
+      TranscriptTableFoldItemsRoot(
+        id: id, items: items, decorations: decorations, width: width, environment: style.environment
+      ), in: self
+    ) { [weak self] in self?.itemsSizeChanged() }
+  }
   fileprivate func removeMixed() {
     mixed?.changed = nil
-    mixed?.removeFromSuperview()
-    mixed = nil
+    detachView(&mixed)
   }
   fileprivate func removeToolItems() {
     toolItems?.group.setRowSizeChanged {}
-    toolItems?.removeFromSuperview()
-    toolItems = nil
+    detachView(&toolItems)
   }
   fileprivate var detailsTop: CGFloat { divider.frame.maxY + (expanded ? Theme.Spacing.small : 0) }
   fileprivate func updateIdealHeight() {
@@ -136,19 +149,91 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
   }
 }
 
+final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRowProtocol {
+  fileprivate typealias History = TranscriptTableHeader.History
+  fileprivate let style: TranscriptNativeTextStyle
+  private let disclosures: TranscriptDisclosures
+  private let loadOlder: () -> Void
+  private var plan: NativePlanCardView?
+  private var styleSerial = -1
+  fileprivate var history = History.none
+  var kind: TranscriptTableCellKind? { .native(.header) }
+  #if os(macOS)
+    fileprivate let cli: TranscriptTableCLIStyle
+    fileprivate var button: NSButton?
+    fileprivate var progress: TranscriptHistoryProgress?
+    init(
+      style: TranscriptTableTextStyle, cli: TranscriptTableCLIStyle, folds: TranscriptTableFolds,
+      loadOlder: @escaping () -> Void
+    ) {
+      (self.style, self.cli, disclosures, self.loadOlder) = (
+        style, cli, folds.disclosures, loadOlder
+      )
+      super.init(frame: .zero)
+    }
+  #else
+    fileprivate var hydration: TranscriptCollectionLoadingCaption?
+    fileprivate var button: UIButton?
+    fileprivate var spinner: UIActivityIndicatorView?
+    fileprivate var caption: NativeLabel?
+    fileprivate var progress: UIStackView?
+    init(style: TranscriptCollectionTextStyle, loadOlder: @escaping () -> Void) {
+      (self.style, disclosures, self.loadOlder) = (style, style.disclosures, loadOlder)
+      super.init(frame: .zero)
+    }
+  #endif
+
+  required init?(coder: NSCoder) { nil }
+  func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
+    guard case .header(let header) = row.content, canShowHeader(header) else { return }
+    let serial = headerStyleSerial(header)
+    let next = TranscriptTableShown(id: row.id, version: version, width: width)
+    let choice = header.plan.map { disclosures.madeChoice(PlanCard.disclosureKey($0)) ?? false }
+    guard next != shown || styleSerial != serial || choice != plan?.expanded else { return }
+    (styleSerial, shown) = (serial, next)
+    let available = header.isCLI ? max(0, width) : style.metrics(width: width).columnWidth
+    let gap = TranscriptTableHeaderView.rowGap(isCLI: header.isCLI)
+    idealHeight = layoutHeaderControls(
+      header, top: headerTopPadding(header), gap: gap, width: width, available: available)
+    if let section = header.plan, let expanded = choice {
+      showPlan(section, expanded: expanded, at: idealHeight, width: width, gap: gap)
+    } else {
+      detachView(&plan)
+    }
+    updateAnimation()
+  }
+  private func showPlan(
+    _ section: EventSection, expanded: Bool, at top: CGFloat, width: CGFloat, gap: CGFloat
+  ) {
+    let card = mount(&plan) { NativePlanCardView(frame: .zero) }
+    let key = PlanCard.disclosureKey(section)
+    let values = style.environment.unobservedValues ?? NativeViewContext()
+    card.update(section, expanded: expanded, environment: values) { [weak self, weak card] open in
+      guard let self, let card, plan === card, allowsPlanToggle else { return }
+      disclosures.choice(key).isExpanded = open
+      didTogglePlan()
+      showPlan(section, expanded: open, at: top, width: width, gap: gap)
+      notifyRowSizeChanged()
+    }
+    let (leading, columnWidth) = planFrameMetrics(width: width, values: values)
+    card.frame = CGRect(origin: CGPoint(x: leading, y: top), size: card.size(at: columnWidth))
+    idealHeight = card.frame.maxY + gap
+  }
+  @objc fileprivate func requestPage() { if history == .offersOlder { loadOlder() } }
+  override func attachmentChanged() { updateAnimation() }
+}
+
 #if os(macOS)
   extension TranscriptFoldCell {
     static let dividerHeight: CGFloat = 1
     convenience init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds) {
       self.init(style: style, disclosures: folds.disclosures)
     }
-    var itemsView: NSView? { toolItems ?? mixed as NSView? ?? fittedItems as NSView? }
+    var itemsView: NSView? { toolItems ?? mixed as NSView? ?? hostedDetails.view }
     fileprivate static func makeHeaderButton() -> TranscriptTableFoldButton {
       TranscriptTableFoldButton()
     }
-    fileprivate func configureHeaderButton() {
-      button.toggled = { [weak self] in self?.toggle() }
-    }
+    fileprivate func configureHeaderButton() { button.toggled = { [weak self] in self?.toggle() } }
     fileprivate func updateHeaderMetadata(items: [TranscriptItem], duration: TimeInterval?) {
       button.show(
         title: title, identifier: items.first?.id ?? "empty",
@@ -156,10 +241,9 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
         hover: style.palette?.hover)
     }
     fileprivate func refreshVisibleDetailsIfNeeded() {
-      if toolItems != nil || mixed != nil || button.isExpanded != isExpanded {
-        expanded = isExpanded
-        render()
-      }
+      guard toolItems != nil || mixed != nil || button.isExpanded != isExpanded else { return }
+      expanded = isExpanded
+      render()
     }
     fileprivate func layoutHeader(metrics: TranscriptTableTextMetrics) {
       button.show(
@@ -182,42 +266,22 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
       if style.usesNativeTableGrid, let toolRow, let shown {
         removeMixed()
         clearPlatformDetails()
-        let view =
-          toolItems ?? TranscriptTableFoldToolGroup(style: style, disclosures: disclosures)
-        if toolItems == nil {
-          toolItems = view
-          view.group.setRowSizeChanged { [weak self] in self?.itemsSizeChanged() }
-          addSubview(view)
-        }
-        view.show(toolRow, version: shown.version, width: width)
+        mountToolItems().show(toolRow, version: shown.version, width: width)
         return
       }
-      if style.usesNativeTableGrid, let shown {
-        let view = mixed ?? TranscriptWorkedContent(style: style, disclosures: disclosures)
-        if view.show(items, id: id, version: shown.version, width: width) {
-          removeToolItems()
-          clearPlatformDetails()
-          if mixed == nil {
-            mixed = view
-            view.changed = { [weak self] in self?.itemsSizeChanged() }
-            addSubview(view)
-          }
-          return
-        }
+      if style.usesNativeTableGrid, let shown,
+        mountMixed(id: id, version: shown.version, width: width)
+      {
+        removeToolItems()
+        clearPlatformDetails()
+        return
       }
       removeMixed()
       removeToolItems()
-      let view = fittedItems ?? TranscriptTableFoldItemsView.make(environment: style.environment)
-      if fittedItems == nil {
-        fittedItems = view
-        view.sizeChanged = { [weak self] in self?.itemsSizeChanged() }
-        addSubview(view)
-      }
-      view.show(id: id, items: items, decorations: decorations, width: width)
+      showHostedDetails(id: id, width: width)
     }
     fileprivate func placeDetails(refreshMixed: Bool = true) {
-      let origin = CGPoint(x: divider.frame.minX, y: detailsTop)
-      let width = divider.frame.width
+      let (origin, width) = (CGPoint(x: divider.frame.minX, y: detailsTop), divider.frame.width)
       if expanded, let toolItems, let toolRow, let shown {
         if refreshMixed { toolItems.show(toolRow, version: shown.version, width: width) }
         toolItems.frame = CGRect(
@@ -227,26 +291,98 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
           _ = mixed.show(items, id: shown.id, version: shown.version, width: width)
         }
         mixed.frame = CGRect(origin: origin, size: CGSize(width: width, height: mixed.height))
-      } else if expanded, let fittedItems {
-        fittedItems.frame = CGRect(
-          origin: origin, size: CGSize(width: width, height: fittedItems.idealHeight))
+      } else if expanded {
+        hostedDetails.place(at: origin, width: width)
       }
       updateIdealHeight()
     }
     fileprivate var contentHeight: CGFloat {
       detailsTop
-        + (expanded
-          ? toolItems?.group.idealHeight ?? mixed?.height ?? fittedItems?.idealHeight ?? 0 : 0)
+        + (expanded ? toolItems?.group.idealHeight ?? mixed?.height ?? hostedDetails.height : 0)
     }
-    fileprivate func clearPlatformDetails() {
-      fittedItems?.sizeChanged = nil
-      fittedItems?.removeFromSuperview()
-      fittedItems = nil
-    }
+    fileprivate func clearPlatformDetails() { hostedDetails.close() }
     fileprivate func showPlatformFlash() {}
     fileprivate func finishToggle(previousHeight: CGFloat) {
       if let itemsView { button.reveal(itemsView) }
       if abs(previousHeight - idealHeight) >= 0.5 { notifyRowSizeChanged() }
+    }
+  }
+
+  extension TranscriptHistoryCell {
+    fileprivate func canShowHeader(_ header: TranscriptTableHeader) -> Bool { true }
+    fileprivate func headerStyleSerial(_ header: TranscriptTableHeader) -> Int {
+      header.plan == nil ? style.serial : cli.serial
+    }
+    fileprivate func headerTopPadding(_ header: TranscriptTableHeader) -> CGFloat {
+      TranscriptTableHeaderView.topPadding(isCLI: header.isCLI)
+    }
+    fileprivate var allowsPlanToggle: Bool { true }
+    fileprivate func didTogglePlan() {}
+    fileprivate func planFrameMetrics(width: CGFloat, values _: NativeViewContext) -> (
+      leading: CGFloat, width: CGFloat
+    ) {
+      let column = cli.column(width: width)
+      return (column.leading, column.width)
+    }
+    fileprivate func layoutHeaderControls(
+      _ header: TranscriptTableHeader, top: CGFloat, gap: CGFloat, width: CGFloat,
+      available: CGFloat
+    ) -> CGFloat {
+      history = header.history
+      let initialRead = header.empty != nil
+      let showsProgress = initialRead || history == .loading
+      button?.isHidden = history != .offersOlder
+      progress?.indicator.isHidden = !showsProgress
+      progress?.label.isHidden = !showsProgress
+      if showsProgress {
+        let padding = initialRead ? EmptyTranscriptView.loadingPadding : 0
+        let controls =
+          progress
+          ?? {
+            let controls = TranscriptHistoryProgress()
+            addSubviews([controls.indicator, controls.label])
+            progress = controls
+            return controls
+          }()
+        let spacing = controls.configure(initialRead: initialRead, in: style.environment.values)
+        let (indicator, label) = (controls.indicator, controls.label)
+        indicator.frame = centered(
+          indicator.fittingSize, at: top + padding, width: width, available: available)
+        let labelWidth = initialRead ? available : min(available, label.intrinsicContentSize.width)
+        label.frame = centered(
+          NSSize(width: labelWidth, height: label.contentSizeThatFits(width: labelWidth).height),
+          at: indicator.frame.maxY + spacing, width: width, available: available)
+        return ceil(label.frame.maxY) + padding + gap
+      }
+      guard history == .offersOlder else { return top }
+      let control = mount(&button) {
+        let button = NSButton(
+          title: History.loadTitle, target: self, action: #selector(requestPage))
+        (button.isBordered, button.imagePosition, button.contentTintColor) = (
+          false, .imageLeading, .controlAccent
+        )
+        button.image = NativeImage.symbol(History.loadSymbol)
+        button.identify(History.loadIdentifier)
+        return button
+      }
+      control.frame = centered(
+        control.intrinsicContentSize, at: top, width: width, available: available)
+      return control.frame.maxY + gap
+    }
+    private func centered(_ size: NSSize, at top: CGFloat, width: CGFloat, available: CGFloat)
+      -> NSRect
+    {
+      let fittedWidth = min(available, max(0, ceil(size.width)))
+      return NSRect(
+        x: floor((width - fittedWidth) / 2), y: top, width: fittedWidth, height: ceil(size.height))
+    }
+    fileprivate func updateAnimation() {
+      guard let indicator = progress?.indicator else { return }
+      if !indicator.isHidden, isAttachedToWindow {
+        indicator.startAnimation(nil)
+      } else {
+        indicator.stopAnimation(nil)
+      }
     }
   }
 
@@ -262,8 +398,8 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
       }
     }
   }
-  @MainActor
-  final class TranscriptTableFolds {
+
+  @MainActor final class TranscriptTableFolds {
     let disclosures: TranscriptDisclosures
     init(disclosures: TranscriptDisclosures = TranscriptDisclosures()) {
       self.disclosures = disclosures
@@ -274,29 +410,21 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
     }
   }
 
-  final class TranscriptTableFoldItemsView: TranscriptTablePieceView<TranscriptTableFoldItemsRoot> {
-    static func make(environment: TranscriptTableEnvironment) -> TranscriptTableFoldItemsView {
-      TranscriptTableFoldItemsView(
-        rootView: TranscriptTableFoldItemsRoot(
-          id: nil, items: [], decorations: [:], width: 0, environment: environment))
-    }
-    func show(
-      id: String, items: [TranscriptItem], decorations: [String: MessageDecoration],
-      width: CGFloat
-    ) {
-      let root = rootView
-      guard
-        id != root.id || items != root.items || decorations != root.decorations
-          || width != root.width
-      else { return }
-      present(
-        TranscriptTableFoldItemsRoot(
-          id: id, items: items, decorations: decorations, width: width,
-          environment: root.environment))
-    }
-  }
-
   final class TranscriptTableFoldButton: NSView {
+    static let labelInset: CGFloat = 2
+    private static let labelColor = NSColor(name: nil) { _ in
+      NSColor.labelColor.withAlphaComponent(0.76)
+    }
+    private static let symbolStyle = NSImage.SymbolConfiguration(
+      pointSize: NSFont.preferredFont(forTextStyle: .caption2).pointSize, weight: .semibold)
+    static let chevronImage = NSImage(
+      systemSymbolName: "chevron.right", accessibilityDescription: nil)?.withSymbolConfiguration(
+        symbolStyle)
+    private static let tintedChevron = chevronImage?.withSymbolConfiguration(
+      symbolStyle.applying(.init(paletteColors: [.labelColor])))
+    static var animates: Bool {
+      Theme.Motion.isEnabled && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
     var toggled: (() -> Void)?
     let title = NSTextFieldCell(textCell: "")
     private var titleSize: NSSize = .zero
@@ -304,19 +432,12 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
     private var isHovered = false
     private var hoverColor: NSColor?
     private var size: CGFloat = 0
-    @objc dynamic private var hoverOpacity: CGFloat = 0 {
-      didSet { needsDisplay = true }
-    }
-    @objc dynamic private var chevronAngle: CGFloat = 0 {
-      didSet { needsDisplay = true }
-    }
+    @objc dynamic private var hoverOpacity: CGFloat = 0 { didSet { needsDisplay = true } }
+    @objc dynamic private var chevronAngle: CGFloat = 0 { didSet { needsDisplay = true } }
     override static func defaultAnimation(forKey key: NSAnimatablePropertyKey) -> Any? {
-      if key == #keyPath(chevronAngle) || key == #keyPath(hoverOpacity) {
-        return CABasicAnimation()
-      }
-      return super.defaultAnimation(forKey: key)
+      key == #keyPath(chevronAngle) || key == #keyPath(hoverOpacity)
+        ? CABasicAnimation() : super.defaultAnimation(forKey: key)
     }
-    static let labelInset: CGFloat = 2
     var isExpanded = false {
       didSet {
         guard isExpanded != oldValue else { return }
@@ -326,9 +447,9 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
     }
     init() {
       super.init(frame: .zero)
-      title.textColor = Self.labelColor
-      title.lineBreakMode = .byClipping
-      title.usesSingleLineMode = true
+      (title.textColor, title.lineBreakMode, title.usesSingleLineMode) = (
+        Self.labelColor, .byClipping, true
+      )
       configureAccessibility(value: "Collapsed", role: .button, isElement: true)
     }
     required init?(coder: NSCoder) { nil }
@@ -337,10 +458,7 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
     ) {
       if title.stringValue != text || size != self.size {
         title.stringValue = text
-        if size != self.size {
-          self.size = size
-          title.font = .systemFont(ofSize: size)
-        }
+        if size != self.size { (self.size, title.font) = (size, .systemFont(ofSize: size)) }
         let measured = title.attributedStringValue.size()
         titleSize = NSSize(width: ceil(measured.width), height: ceil(measured.height))
         setNeedsRedraw()
@@ -350,27 +468,17 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
       if isHovered { setNeedsRedraw() }
       configureAccessibility(id: "worked-fold-\(identifier)", label: text)
     }
-    private static let labelColor = NSColor(name: nil) { _ in
-      NSColor.labelColor.withAlphaComponent(0.76)
-    }
-    private static let symbolStyle = NSImage.SymbolConfiguration(
-      pointSize: NSFont.preferredFont(forTextStyle: .caption2).pointSize, weight: .semibold)
-    static let chevronImage = NSImage(
-      systemSymbolName: "chevron.right", accessibilityDescription: nil)?
-      .withSymbolConfiguration(symbolStyle)
-    private static let tintedChevron = chevronImage?.withSymbolConfiguration(
-      symbolStyle.applying(.init(paletteColors: [.labelColor])))
     static func controlHeight(font: NSFont) -> CGFloat {
       let text = (font.ascender - font.descender + font.leading).rounded(.up)
-      let content = max(text, chevronImage?.size.height ?? 0)
-      return max(Theme.Control.target, content + 2 * Theme.Spacing.extraSmall)
+      return max(
+        Theme.Control.target,
+        max(text, chevronImage?.size.height ?? 0) + 2 * Theme.Spacing.extraSmall)
     }
     override var fittingSize: NSSize {
-      let font = title.font ?? .systemFont(ofSize: size)
       let symbol = Self.chevronImage?.size ?? .zero
       return NSSize(
         width: titleSize.width + Theme.Spacing.small + max(symbol.width, symbol.height),
-        height: Self.controlHeight(font: font))
+        height: Self.controlHeight(font: title.font ?? .systemFont(ofSize: size)))
     }
     override func draw(_ dirtyRect: NSRect) {
       if hoverOpacity > 0, let hoverColor {
@@ -378,16 +486,16 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
         NSBezierPath(roundedRect: bounds, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
           .fill()
       }
-      let label = CGRect(
-        x: -Self.labelInset, y: ((bounds.height - titleSize.height) / 2).rounded(),
-        width: titleSize.width + 2 * Self.labelInset, height: titleSize.height)
-      title.draw(withFrame: label, in: self)
+      title.draw(
+        withFrame: CGRect(
+          x: -Self.labelInset, y: ((bounds.height - titleSize.height) / 2).rounded(),
+          width: titleSize.width + 2 * Self.labelInset, height: titleSize.height), in: self)
       guard let image = Self.tintedChevron, let context = NSGraphicsContext.current?.cgContext
       else { return }
       let rect = CGRect(
         x: titleSize.width + Theme.Spacing.small,
-        y: ((bounds.height - image.size.height) / 2).rounded(),
-        width: image.size.width, height: image.size.height)
+        y: ((bounds.height - image.size.height) / 2).rounded(), width: image.size.width,
+        height: image.size.height)
       context.saveGState()
       defer { context.restoreGState() }
       if chevronAngle != 0 {
@@ -400,27 +508,18 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
     func reveal(_ content: NSView) {
       guard Self.animates else { return }
       let rotation = chevronAngle
-      chevronAngle = isExpanded ? 0 : -.pi / 2
-      content.alphaValue = 0
+      (chevronAngle, content.alphaValue) = (isExpanded ? 0 : -.pi / 2, 0)
       NSAnimationContext.runAnimationGroup { context in
-        context.duration = 0.2
-        context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        animator().chevronAngle = rotation
-        content.animator().alphaValue = 1
+        (context.duration, context.timingFunction) = (
+          0.2, CAMediaTimingFunction(name: .easeInEaseOut)
+        )
+        (animator().chevronAngle, content.animator().alphaValue) = (rotation, 1)
       }
-    }
-    static var animates: Bool {
-      Theme.Motion.isEnabled && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
     override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      guard area == nil else { return }
-      let area = NSTrackingArea(
-        rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
-        owner: self)
-      addTrackingArea(area)
-      self.area = area
+      ensureHoverTracking(&area)
     }
     override func mouseEntered(with event: NSEvent) { setHovered(true) }
     override func mouseExited(with event: NSEvent) { setHovered(false) }
@@ -433,15 +532,13 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
         return
       }
       NSAnimationContext.runAnimationGroup { context in
-        context.duration = 0.16
-        context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        (context.duration, context.timingFunction) = (0.16, CAMediaTimingFunction(name: .easeOut))
         animator().hoverOpacity = alpha
       }
     }
     override func mouseDown(with event: NSEvent) {}
     override func mouseUp(with event: NSEvent) {
-      guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
-      toggled?()
+      if bounds.contains(convert(event.locationInWindow, from: nil)) { toggled?() }
     }
     override func accessibilityPerformPress() -> Bool {
       toggled?()
@@ -455,13 +552,14 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
     var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
     private(set) var idealHeight: CGFloat = 0
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
-      shown = TranscriptTableShown(id: row.id, version: version, width: width)
-      kind = .native(row.kind)
-      switch row.content {
-      case .footer(let footer):
+      (shown, kind) = (
+        TranscriptTableShown(id: row.id, version: version, width: width), .native(row.kind)
+      )
+      if case .footer(let footer) = row.content {
         idealHeight = TranscriptTableFooterView.bottomPadding(
           isCLI: footer.isCLI, hasContent: false)
-      case .segment, .block, .header: idealHeight = 0
+      } else {
+        idealHeight = 0
       }
     }
     func settle() {}
@@ -474,17 +572,16 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
     init() {
       label.align(.center)
       label.configureAccessibility(isElement: false)
-      indicator.style = .spinning
-      indicator.controlSize = .small
-      indicator.isDisplayedWhenStopped = true
+      (indicator.style, indicator.controlSize, indicator.isDisplayedWhenStopped) = (
+        .spinning, .small, true
+      )
       indicator.sizeToFit()
     }
     func configure(initialRead: Bool, in context: NativeViewContext?) -> CGFloat {
       let title =
         initialRead ? EmptyTranscriptView.loadingTitle : TranscriptTableHeader.History.loadingTitle
       if label.value != title {
-        label.value = title
-        indicator.controlSize = initialRead ? .regular : .small
+        (label.value, indicator.controlSize) = (title, initialRead ? .regular : .small)
         indicator.sizeToFit()
         indicator.configureAccessibility(
           id: initialRead
@@ -499,151 +596,13 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
       return initialRead ? font.capHeight / 2 : Theme.Spacing.small
     }
     func initialView(in context: NativeViewContext) -> NativeStack {
-      let spacing = configure(initialRead: true, in: context)
       let stack = NativeStack(
-        .vertical, spacing: spacing, alignment: .center, views: [indicator, label])
+        .vertical, spacing: configure(initialRead: true, in: context), alignment: .center,
+        views: [indicator, label])
       stack.attachmentDidChange = { [weak indicator] attached in
         if attached { indicator?.startAnimation(nil) } else { indicator?.stopAnimation(nil) }
       }
       return stack
-    }
-  }
-
-  final class TranscriptTableHistoryCell: TranscriptNativeCellView, TranscriptTableCell {
-    private(set) var shown: TranscriptTableShown?
-    private(set) var kind: TranscriptTableCellKind?
-    private let style: TranscriptTableTextStyle
-    private let cli: TranscriptTableCLIStyle
-    private let folds: TranscriptTableFolds
-    private var plan: MacPlanCardView?
-    private var styleSerial = -1
-    private let loadOlder: () -> Void
-    private var history = TranscriptTableHeader.History.none
-    private var button: NSButton?
-    private var progress: TranscriptHistoryProgress?
-    init(
-      style: TranscriptTableTextStyle, cli: TranscriptTableCLIStyle, folds: TranscriptTableFolds,
-      loadOlder: @escaping () -> Void
-    ) {
-      (self.cli, self.folds, self.style, self.loadOlder) = (cli, folds, style, loadOlder)
-      super.init(frame: .zero)
-    }
-    required init?(coder: NSCoder) { nil }
-    func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
-      let next = TranscriptTableShown(id: row.id, version: version, width: width)
-      guard case .header(let header) = row.content else { return }
-      let serial = header.plan == nil ? style.serial : cli.serial
-      let choice = header.plan.map { folds.isExpanded(PlanCard.disclosureKey($0), isLive: false) }
-      guard next != shown || styleSerial != serial || choice != plan?.expanded else { return }
-      (styleSerial, shown, kind, history) = (serial, next, .native(.header), header.history)
-      let top = TranscriptTableHeaderView.topPadding(isCLI: header.isCLI)
-      let gap = TranscriptTableHeaderView.rowGap(isCLI: header.isCLI)
-      let available = header.isCLI ? max(0, width) : style.metrics(width: width).columnWidth
-      let initialRead = header.empty != nil
-      let showsProgress = initialRead || history == .loading
-      button?.isHidden = history != .offersOlder
-      progress?.indicator.isHidden = !showsProgress
-      progress?.label.isHidden = !showsProgress
-      if showsProgress {
-        let padding = initialRead ? EmptyTranscriptView.loadingPadding : 0
-        idealHeight =
-          layoutProgress(
-            initialRead: initialRead, at: top + padding, width: width, available: available)
-          + padding + gap
-      } else if history == .offersOlder {
-        let control = historyButton()
-        control.frame = centered(
-          control.intrinsicContentSize, at: top, width: width, available: available)
-        idealHeight = control.frame.maxY + gap
-      } else {
-        idealHeight = top
-      }
-      if let section = header.plan {
-        let plan = plan ?? MacPlanCardView(frame: .zero)
-        if plan.parentView == nil { addSubview(plan) }
-        self.plan = plan
-        showPlan(section, in: plan, width: width, top: idealHeight, gap: gap)
-      } else {
-        plan?.removeFromSuperview()
-        plan = nil
-      }
-      updateAnimation()
-    }
-    private func layoutProgress(
-      initialRead: Bool, at top: CGFloat, width: CGFloat, available: CGFloat
-    ) -> CGFloat {
-      let controls = progressControls()
-      let spacing = controls.configure(initialRead: initialRead, in: style.environment.values)
-      let indicator = controls.indicator
-      let label = controls.label
-      indicator.frame = centered(
-        indicator.fittingSize, at: top, width: width, available: available)
-      let labelWidth = initialRead ? available : min(available, label.intrinsicContentSize.width)
-      let height = label.contentSizeThatFits(width: labelWidth).height
-      label.frame = centered(
-        NSSize(width: labelWidth, height: height),
-        at: indicator.frame.maxY + spacing, width: width, available: available)
-      return ceil(label.frame.maxY)
-    }
-    private func showPlan(
-      _ section: EventSection, in plan: MacPlanCardView, width: CGFloat, top: CGFloat, gap: CGFloat
-    ) {
-      let key = PlanCard.disclosureKey(section)
-      let expanded = folds.isExpanded(key, isLive: false)
-      let choose: (Bool) -> Void = { [weak self, weak plan] expanded in
-        guard let self, let plan else { return }
-        self.folds.setExpanded(expanded, for: key)
-        self.showPlan(section, in: plan, width: width, top: top, gap: gap)
-        self.notifyRowSizeChanged()
-      }
-      plan.update(
-        section, expanded: expanded, environment: style.environment.values ?? NativeViewContext(),
-        choose: choose)
-      let column = cli.column(width: width)
-      let size = plan.size(at: column.width)
-      plan.frame = NSRect(x: column.leading, y: top, width: size.width, height: size.height)
-      idealHeight = plan.frame.maxY + gap
-    }
-    private func centered(_ size: NSSize, at top: CGFloat, width: CGFloat, available: CGFloat)
-      -> NSRect
-    {
-      let fittedWidth = min(available, max(0, ceil(size.width)))
-      return NSRect(
-        x: floor((width - fittedWidth) / 2), y: top, width: fittedWidth, height: ceil(size.height))
-    }
-    private func historyButton() -> NSButton {
-      if let button { return button }
-      let button = NSButton(
-        title: TranscriptTableHeader.History.loadTitle, target: self, action: #selector(requestPage)
-      )
-      button.isBordered = false
-      button.image = NativeImage.symbol(TranscriptTableHeader.History.loadSymbol)
-      button.imagePosition = .imageLeading
-      button.contentTintColor = .controlAccent
-      button.identify(TranscriptTableHeader.History.loadIdentifier)
-      addSubview(button)
-      self.button = button
-      return button
-    }
-    @objc private func requestPage() {
-      if history == .offersOlder { loadOlder() }
-    }
-    private func progressControls() -> TranscriptHistoryProgress {
-      if let progress { return progress }
-      let controls = TranscriptHistoryProgress()
-      addSubview(controls.indicator)
-      addSubview(controls.label)
-      progress = controls
-      return controls
-    }
-    override func attachmentChanged() { updateAnimation() }
-    private func updateAnimation() {
-      guard let indicator = progress?.indicator else { return }
-      if !indicator.isHidden, isAttachedToWindow {
-        indicator.startAnimation(nil)
-      } else {
-        indicator.stopAnimation(nil)
-      }
     }
   }
 
@@ -664,9 +623,7 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
       self.image = image
       let size = image?.size ?? .zero
       let top =
-        image.map {
-          baseline - font.capHeight / 2 - (size.height - $0.alignmentRect.midY)
-        } ?? 0
+        image.map { baseline - font.capHeight / 2 - (size.height - $0.alignmentRect.midY) } ?? 0
       textTop = -min(0, top)
       imageFrame = CGRect(origin: CGPoint(x: 0, y: textTop + top), size: size)
       height = max(textHeight, top + size.height) + textTop
@@ -688,18 +645,17 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
     }
     fileprivate func layoutHeader(metrics: TranscriptTableTextMetrics) {
       let width = metrics.columnWidth
-      button.semanticContentAttribute = rtl ? .forceRightToLeft : .forceLeftToRight
+      button.applyLayoutDirection(rtl)
       var label = AttributedString(title)
       label.font = UIFont.systemFont(ofSize: style.ramp.body)
       var config = UIButton.Configuration.plain()
-      config.attributedTitle = label
-      config.image = UIImage(systemName: expanded ? "chevron.down" : "chevron.forward")
-      config.imagePlacement = .trailing
-      config.imagePadding = Theme.Spacing.small
-      config.preferredSymbolConfigurationForImage =
-        UIImage.SymbolConfiguration(pointSize: style.captionFont.pointSize, weight: .semibold)
-      config.contentInsets = .zero
-      config.baseForegroundColor = .secondaryLabel
+      (config.attributedTitle, config.image, config.imagePlacement, config.imagePadding) = (
+        label, UIImage(systemName: expanded ? "chevron.down" : "chevron.forward"), .trailing,
+        Theme.Spacing.small
+      )
+      config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
+        pointSize: style.captionFont.pointSize, weight: .semibold)
+      (config.contentInsets, config.baseForegroundColor) = (.zero, .secondaryLabel)
       button.configuration = config
       button.configureAccessibility(
         label: title,
@@ -727,71 +683,39 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
       }
       if items.count == 1, case .activity(let row) = items[0], row.activity?.kind == .reasoning {
         removeMixed()
-        showReasoning(row, width: width)
+        hostedDetails.close()
+        removeToolItems()
+        let thought = mount(&reasoning) {
+          let view = MobileReasoningFold(
+            style: style, disclosures: disclosures, showsLeadingRule: true)
+          view.changed = { [weak self] in
+            self?.placeDetails()
+            self?.notifyRowSizeChanged()
+          }
+          return view
+        }
+        thought.show(row, width: width, rightToLeft: rtl)
       } else if toolRow != nil {
         removeMixed()
         clearPlatformDetails()
-        if toolItems == nil {
-          let view = TranscriptTableFoldToolGroup(style: style, disclosures: disclosures)
-          view.group.setRowSizeChanged { [weak self] in self?.itemsSizeChanged() }
-          toolItems = view
-        }
-        if let toolItems, toolItems.parentView == nil { addSubview(toolItems) }
+        _ = mountToolItems()
       } else {
-        removeReasoning()
+        detachView(&reasoning)
         removeToolItems()
-        if showMixed(width: width, id: id) { return }
+        if items.count > 1, let shown, mountMixed(id: id, version: shown.version, width: width) {
+          hostedDetails.close()
+          return
+        }
         removeMixed()
-        let content = TranscriptTableFoldItemsRoot(
-          id: id, items: items, decorations: decorations, width: width,
-          environment: style.environment)
-        hostedDetails.show(content, in: self) { [weak self] in
-          self?.placeDetails()
-          self?.notifyRowSizeChanged()
-        }
+        showHostedDetails(id: id, width: width)
       }
-    }
-    private func showMixed(width: CGFloat, id: String) -> Bool {
-      guard items.count > 1, let shown else { return false }
-      let view = mixed ?? TranscriptWorkedContent(style: style, disclosures: disclosures)
-      guard view.show(items, id: id, version: shown.version, width: width, rightToLeft: rtl) else {
-        return false
-      }
-      hostedDetails.close()
-      if mixed == nil {
-        mixed = view
-        view.changed = { [weak self] in self?.itemsSizeChanged() }
-      }
-      if view.parentView == nil { addSubview(view) }
-      return true
-    }
-    private func showReasoning(_ row: Row, width: CGFloat) {
-      hostedDetails.close()
-      removeToolItems()
-      let thought =
-        reasoning
-        ?? MobileReasoningFold(style: style, disclosures: disclosures, showsLeadingRule: true)
-      if reasoning == nil {
-        reasoning = thought
-        addSubview(thought)
-        thought.changed = { [weak self] in
-          self?.placeDetails()
-          self?.notifyRowSizeChanged()
-        }
-      }
-      thought.show(row, width: width, rightToLeft: rtl)
-    }
-    private func removeReasoning() {
-      reasoning?.removeFromSuperview()
-      reasoning = nil
     }
     fileprivate func clearPlatformDetails() {
-      removeReasoning()
+      detachView(&reasoning)
       hostedDetails.close()
     }
     fileprivate func placeDetails(refreshMixed: Bool = true) {
-      let origin = CGPoint(x: divider.frame.minX, y: detailsTop)
-      let width = divider.frame.width
+      let (origin, width) = (CGPoint(x: divider.frame.minX, y: detailsTop), divider.frame.width)
       if expanded, let reasoning {
         reasoning.frame = CGRect(
           origin: origin, size: CGSize(width: width, height: reasoning.height))
@@ -820,5 +744,117 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
       showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
     }
     fileprivate func finishToggle(previousHeight _: CGFloat) { notifyRowSizeChanged() }
+  }
+
+  extension TranscriptHistoryCell {
+    fileprivate func canShowHeader(_ header: TranscriptTableHeader) -> Bool {
+      header.usesNativeCollectionHeader
+    }
+    fileprivate func headerStyleSerial(_ header: TranscriptTableHeader) -> Int { style.serial }
+    fileprivate func headerTopPadding(_ header: TranscriptTableHeader) -> CGFloat {
+      TranscriptTableHeaderView.topPadding(isCLI: header.isCLI, hasHinge: style.hasHinge)
+    }
+    fileprivate var allowsPlanToggle: Bool {
+      style.environment.unobservedValues?.isEnabled != false
+    }
+    fileprivate func didTogglePlan() { disclosures.changed() }
+    fileprivate func planFrameMetrics(width: CGFloat, values: NativeViewContext) -> (
+      leading: CGFloat, width: CGFloat
+    ) {
+      let points =
+        style.cli?.text.points
+        ?? UIFontMetrics(forTextStyle: .body).scaledValue(
+          for: CGFloat(values.transcriptAppearance.fontSize), compatibleWith: currentTraits)
+      let column = TranscriptTableCLIColumn(
+        rowWidth: width, points: points, layoutWidth: style.layoutWidth, maxWidth: style.maxWidth,
+        scale: style.scale, hasHinge: style.hasHinge)
+      let leading =
+        style.layoutDirection == .rightToLeft
+        ? width - column.leading - column.width : column.leading
+      return (leading, column.width)
+    }
+    private var currentTraits: UITraitCollection {
+      UITraitCollection(
+        preferredContentSizeCategory: style.environment.values?.dynamicTypeSize.category
+          ?? traitCollection.preferredContentSizeCategory)
+    }
+    fileprivate func layoutHeaderControls(
+      _ header: TranscriptTableHeader, top: CGFloat, gap: CGFloat, width: CGFloat,
+      available: CGFloat
+    ) -> CGFloat {
+      if history != header.history {
+        if history == .offersOlder { button?.removeFromSuperview() }
+        if history == .loading {
+          spinner?.stopAnimating()
+          progress?.removeFromSuperview()
+        }
+        history = header.history
+      }
+      let traits = currentTraits
+      if header.empty != nil {
+        let category = traits.preferredContentSizeCategory
+        let view = mount(&hydration) { TranscriptCollectionLoadingCaption(category: category) }
+        view.category = category
+        view.frame = CGRect(
+          x: floor((width - available) / 2), y: top + EmptyTranscriptView.loadingPadding,
+          width: available, height: view.contentSizeThatFits(width: available).height)
+        return view.frame.maxY + EmptyTranscriptView.loadingPadding
+          + TranscriptTableHeaderView.rowGap(isCLI: false)
+      }
+      hydration?.removeFromSuperview()
+      guard history != .none else { return top }
+      let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+      let (view, size): (UIView, CGSize)
+      if history == .offersOlder {
+        let control = mount(&button) {
+          var config = UIButton.Configuration.plain()
+          (config.image, config.imagePadding) = (
+            NativeImage.symbol(History.loadSymbol), Theme.Spacing.small
+          )
+          (config.titleLineBreakMode, config.titleAlignment) = (.byWordWrapping, .center)
+          let button = UIButton(configuration: config)
+          button.configureAccessibility(id: History.loadIdentifier, label: History.loadTitle)
+          button.setPrimaryAction(target: self, action: #selector(requestPage))
+          return button
+        }
+        var title = AttributedString(History.loadTitle)
+        title.font = font
+        control.configuration?.attributedTitle = title
+        control.configuration?.preferredSymbolConfigurationForImage = .init(font: font)
+        let fit = control.sizeThatFits(CGSize(width: available, height: .greatestFiniteMagnitude))
+        (view, size) = (
+          control,
+          CGSize(width: min(available, max(44, ceil(fit.width))), height: max(44, ceil(fit.height)))
+        )
+      } else {
+        let stack = mount(&progress) {
+          let indicator = UIActivityIndicatorView(style: .medium)
+          indicator.hidesWhenStopped = false
+          let label = NativeLabel(History.loadingTitle, secondary: true)
+          label.align(.center)
+          (spinner, caption) = (indicator, label)
+          let stack = UIStackView(arrangedSubviews: [indicator, label])
+          (stack.axis, stack.alignment, stack.spacing) = (.vertical, .center, Theme.Spacing.small)
+          stack.configureAccessibility(
+            id: History.loadingIdentifier, label: History.loadingTitle, role: .staticText,
+            isElement: true)
+          return stack
+        }
+        caption?.font = font
+        (view, size) = (
+          stack,
+          stack.systemLayoutSizeFitting(
+            CGSize(width: available, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+        )
+      }
+      view.frame = CGRect(
+        x: floor((width - size.width) / 2), y: top, width: size.width, height: ceil(size.height))
+      return view.frame.maxY + gap
+    }
+    fileprivate func updateAnimation() {
+      guard history == .loading else { return }
+      if isAttachedToWindow { spinner?.startAnimating() } else { spinner?.stopAnimating() }
+    }
   }
 #endif

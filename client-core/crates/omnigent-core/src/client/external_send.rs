@@ -8,7 +8,6 @@ use crate::http::HttpTransport;
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Sends `text` with `files` to `session_id` from outside its composer: each file uploads to the session, then the message posts.
-    ///
     /// # Errors
     /// [`SessionError::EmptyMessage`] and [`SessionError::InvalidIdentifier`] before any request; the cached-row errors; an upload's errors as [`Self::upload_attachment`]'s; then the message's as [`Self::send_message`]'s, of which [`SessionError::HostOffline`] and [`SessionError::MessageDenied`] were refused and only [`SessionError::DeliveryUncertain`] may have delivered.
     pub async fn send_external_message(

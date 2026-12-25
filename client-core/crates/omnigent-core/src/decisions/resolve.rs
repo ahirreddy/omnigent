@@ -18,18 +18,13 @@ use crate::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
 use crate::macros::{pub_enums, pub_structs};
 
 pub_enums! {
-    /// What the user chose.
-    #[derive(Debug, Clone, PartialEq)]
-    pub enum DecisionResponse {
+    #[derive(Debug, Clone, PartialEq)] pub enum DecisionResponse => "What the user chose." {
         Approve => "Accept a binary approval, or say a page card's page is done.",
         Decline => "Decline any answerable card.",
         Cancel => "Dismiss any answerable card without an explicit choice (MCP `cancel`).",
         Answer(String) => "One of a [`DecisionKind::Choice`]'s options.",
         Form(BTreeMap<String, ElicitationValue>) => "Values for a [`DecisionKind::Form`], keyed by field key.",
-        FormWithNotes {
-            values: BTreeMap<String, ElicitationValue> => "The answers, as for [`DecisionResponse::Form`].",
-            notes: BTreeMap<String, String> => "The notes.",
-        } => "Values for a form, plus notes on fields that [accept them](super::FormField::accepts_notes), keyed by field key.",
+        FormWithNotes { values: BTreeMap<String, ElicitationValue> => "The answers, as for [`DecisionResponse::Form`].", notes: BTreeMap<String, String> => "The notes.", } => "Values for a form, plus notes on fields that [accept them](super::FormField::accepts_notes), keyed by field key.",
         ApproveAllEdits => "Accept and allow all edits (`allow_all_edits`).",
         ApproveAutoMode => "Accept and switch to auto mode (`allow_auto_mode`).",
         ApproveDirectories => "Accept and allow the offered directories (`permission_directories`).",
@@ -40,9 +35,7 @@ pub_enums! {
         ApprovePlanMode(PermissionMode) => "Approve the plan and switch to one of its [`plan_modes`](super::PermissionOptions::plan_modes).",
         DeclineWithFeedback(String) => "Decline with feedback the agent receives, on a card that [accepts it](Decision::accepts_feedback).",
     }
-    /// Why an answer cannot be sent. Nothing was sent.
-    #[derive(Debug, Clone, PartialEq, thiserror::Error)]
-    pub enum DecisionError {
+    #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum DecisionError => "Why an answer cannot be sent. Nothing was sent." {
         #[error("This request is no longer available.")] NotFound { decision_id: String => "The id asked for." } => "The session shows no card with this id.",
         #[error("This request has already been answered.")] AlreadyResolved { decision_id: String => "The id." } => "The card was already answered here, or the server resolved it.",
         #[error("You have read-only access to this session.")] ReadOnly => "The session is read-only for this user.",
@@ -51,18 +44,14 @@ pub_enums! {
         #[error("{0}")] InvalidAnswer(AnswerError) => "A form answer that fails validation.",
         #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String => "The value." } => "A session or elicitation id that cannot be a path segment.",
     }
-    /// Which route carries the answer. Both resolve through the same server helper.
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-    pub enum ResolveRoute {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)] pub enum ResolveRoute => "Which route carries the answer. Both resolve through the same server helper." {
         #[default] Dedicated => "`POST /v1/sessions/{target}/elicitations/{id}/resolve` with the `ElicitationResult`.",
         ApprovalEvent => "`POST /v1/sessions/{target}/events` with `{type: \"approval\", data: {elicitation_id, ...}}`.",
     }
 }
 
 pub_structs! {
-    /// A validated answer, ready to send.
-    #[derive(Debug, Clone, PartialEq)]
-    pub struct ResolveRequest {
+    #[derive(Debug, Clone, PartialEq)] pub struct ResolveRequest => "A validated answer, ready to send." {
         pub session_id: String => "The session to post to: the card's target, which may be a child of the viewed session.",
         pub elicitation_id: String => "The elicitation id.",
         pub result: ElicitationResult => "The MCP result.",
@@ -383,9 +372,7 @@ pub struct ResolveAcknowledgement {
 }
 
 pub_enums! {
-    /// Why a resolve did not succeed.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum ResolveError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ResolveError => "Why a resolve did not succeed." {
         #[error("{0}")] Endpoint(HostedAuthError) => "The request could not be built.",
         #[error("could not encode the answer: {message}")] Encode { message: String => "Encoder detail." } => "The result could not be encoded.",
         #[error("the answer may or may not have been delivered: {message}")] Uncertain { message: String => "What happened." } => "The outcome is unknown (no response, or a 5xx): the answer may have been delivered.",
@@ -393,10 +380,7 @@ pub_enums! {
         #[error("not signed in")] Unauthorized => "HTTP 401: the caller must drop the connection and ask for sign-in again.",
         #[error("not allowed to answer requests in this session")] Forbidden => "HTTP 403: no edit permission on the target session.",
         #[error("this session is no longer available")] SessionNotFound => "HTTP 404: the target session does not exist.",
-        #[error("the server rejected the answer with HTTP {status}: {body}")] Rejected {
-            status: u16 => "The status.",
-            body: String => "Response body, decoded lossily.",
-        } => "Any other 4xx: the server refused the answer.",
+        #[error("the server rejected the answer with HTTP {status}: {body}")] Rejected { status: u16 => "The status.", body: String => "Response body, decoded lossily.", } => "Any other 4xx: the server refused the answer.",
     }
 }
 
@@ -427,10 +411,9 @@ pub fn resolve_response(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use omnigent_protocol::FromWire;
     use serde_json::{Value, json};
-
-    use super::*;
 
     #[test]
     fn non_permission_encode_and_approval_body() {

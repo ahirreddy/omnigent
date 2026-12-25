@@ -157,12 +157,9 @@ fn rest_calls_and_activity_badge_lifecycle() {
     );
 
     h.writable_session("conv_a");
-    h.http.route(
+    h.http.ok(
         list,
-        json(
-            200,
-            &format!(r#"{{"object":"list","data":[{term}],"has_more":false}}"#),
-        ),
+        &format!(r#"{{"object":"list","data":[{term}],"has_more":false}}"#),
     );
     h.open_live("conv_a");
     let (sink, _, _) = h.streams.last();

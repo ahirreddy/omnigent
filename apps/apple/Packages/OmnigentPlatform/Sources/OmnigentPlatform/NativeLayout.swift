@@ -1,43 +1,38 @@
+public import CoreGraphics
+
 #if os(macOS)
   public import AppKit
 #else
   public import UIKit
 #endif
 
-/// Directional margins used by the shared layout code.
+/// Directional margins used by shared layout containers.
 public struct ContentInsets: Equatable, Sendable {
-  /// Space above the content in points.
+  /// Top inset in points.
   public var top: CGFloat
-  /// Space before the content in reading order.
+  /// Leading inset in points.
   public var leading: CGFloat
-  /// Space below the content in points.
+  /// Bottom inset in points.
   public var bottom: CGFloat
-  /// Space after the content in reading order.
+  /// Trailing inset in points.
   public var trailing: CGFloat
-
-  /// Set individual edges in reading order.
+  /// Creates insets for individual edges in reading order.
   public init(top: CGFloat = 0, leading: CGFloat = 0, bottom: CGFloat = 0, trailing: CGFloat = 0) {
-    self.top = top
-    self.leading = leading
-    self.bottom = bottom
-    self.trailing = trailing
+    (self.top, self.leading, self.bottom, self.trailing) = (top, leading, bottom, trailing)
   }
-
-  /// Use symmetric padding on each axis.
+  /// Creates symmetric horizontal and vertical insets.
   public init(horizontal: CGFloat, vertical: CGFloat) {
     self.init(top: vertical, leading: horizontal, bottom: vertical, trailing: horizontal)
   }
-
-  /// Use the same inset on all four sides.
+  /// Creates uniform insets on all four sides.
   public init(_ all: CGFloat) { self.init(horizontal: all, vertical: all) }
-  /// No space on any edge.
+  /// Zero insets on all sides.
   public static let zero = Self()
-  /// Width consumed by the two side insets.
+  /// Sum of leading and trailing insets.
   public var horizontal: CGFloat { leading + trailing }
-  /// Height consumed above and below the content.
+  /// Sum of top and bottom insets.
   public var vertical: CGFloat { top + bottom }
-
-  /// Apply the insets in the given layout direction without returning negative sizes.
+  /// Returns `bounds` shrunk by these insets in the given layout direction.
   public func inset(_ bounds: CGRect, rtl: Bool) -> CGRect {
     CGRect(
       x: bounds.minX + (rtl ? trailing : leading), y: bounds.minY + top,
@@ -45,8 +40,18 @@ public struct ContentInsets: Equatable, Sendable {
   }
 }
 
+/// Clamps proposed layout dimensions to at least a minimum size.
+public enum MinimumSizeLayout {
+  /// Resolves `proposal` against `minimum`, never returning smaller than `minimum`.
+  public static func size(for proposal: ControlSizeLimit, minimum: CGSize) -> CGSize {
+    CGSize(
+      width: max(minimum.width, proposal.width ?? minimum.width),
+      height: max(minimum.height, proposal.height ?? minimum.height))
+  }
+}
+
 extension NativeView {
-  /// Measures the native control at its real wrapping width, without a constraint update pass.
+  /// Measures the view within optional width and height limits without Auto Layout.
   public func contentSizeThatFits(width: CGFloat? = nil, height: CGFloat? = nil) -> CGSize {
     let width = width.flatMap { $0.isFinite ? max(0, $0) : nil }
     let height = height.flatMap { $0.isFinite ? max(0, $0) : nil }
@@ -59,7 +64,6 @@ extension NativeView {
           size = cell.cellSize(
             forBounds: CGRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude))
         } else if let label = self as? NSTextField, !label.isEditable, let cell = label.cell {
-          // A label's intrinsic width can omit the insets its cell uses when drawing.
           let intrinsic = label.intrinsicContentSize
           size = CGSize(width: max(intrinsic.width, cell.cellSize.width), height: intrinsic.height)
         } else {
@@ -80,17 +84,12 @@ extension NativeView {
       width: min(measuredWidth, width ?? measuredWidth),
       height: min(measuredHeight, height ?? measuredHeight))
   }
-
-  /// Suppresses redundant frame notifications during scrolling and live resize.
-  public func place(in rect: CGRect) {
-    if frame != rect { frame = rect }
-  }
-
-  /// Places the view at explicit coordinates, clamping negative dimensions to zero.
+  /// Sets `frame` only when `rect` differs from the current frame.
+  public func place(in rect: CGRect) { if frame != rect { frame = rect } }
+  /// Sets `frame` at explicit coordinates, clamping negative dimensions to zero.
   public func place(x left: CGFloat, y top: CGFloat, width: CGFloat, height: CGFloat) {
     place(in: CGRect(x: left, y: top, width: max(0, width), height: max(0, height)))
   }
-
   /// Attaches `child` when `visible` is true and detaches it otherwise.
   public func display(_ child: NativeView, when visible: Bool) {
     if visible {
@@ -99,21 +98,17 @@ extension NativeView {
       child.removeFromSuperview()
     }
   }
-
-  /// Embeds `controller` under the nearest ancestor view controller and adds its view.
+  /// Embeds `controller` under the nearest ancestor controller and attaches its view.
   public func attachChildController(_ controller: NativeViewController) {
     guard let owner = containingController, controller.parent !== owner else { return }
     if controller.parent != nil { detachChildController(controller) }
     owner.addChild(controller)
-    #if os(macOS)
-      if unsafe controller.view.superview !== self { addSubview(controller.view) }
-    #else
-      if controller.view.superview !== self { addSubview(controller.view) }
+    if controller.view.parentView !== self { addSubview(controller.view) }
+    #if os(iOS)
       controller.didMove(toParent: owner)
     #endif
   }
-
-  /// Removes an embedded child view controller and its view from this hierarchy.
+  /// Detaches an embedded child view controller and removes its view.
   public func detachChildController(_ controller: NativeViewController) {
     guard controller.parent != nil else { return }
     #if os(iOS)
@@ -122,8 +117,7 @@ extension NativeView {
     controller.view.removeFromSuperview()
     controller.removeFromParent()
   }
-
-  /// Direction of the actual control, including a window's local override.
+  /// Whether this view's effective layout direction is right-to-left.
   public var isLayoutRightToLeft: Bool {
     #if os(macOS)
       userInterfaceLayoutDirection == .rightToLeft
@@ -131,8 +125,7 @@ extension NativeView {
       effectiveUserInterfaceLayoutDirection == .rightToLeft
     #endif
   }
-
-  /// Schedule a layout pass without changing the preferred size.
+  /// Schedules a layout pass without invalidating measurement.
   public func requestLayout() {
     #if os(macOS)
       needsLayout = true
@@ -140,8 +133,7 @@ extension NativeView {
       setNeedsLayout()
     #endif
   }
-
-  /// Stable identity used by native accessibility and focus restoration.
+  /// Sets the accessibility identifier across platforms and macOS button cells.
   public func identify(_ identifier: String?) {
     #if os(macOS)
       setAccessibilityIdentifier(identifier)
@@ -150,8 +142,7 @@ extension NativeView {
       accessibilityIdentifier = identifier
     #endif
   }
-
-  /// Sets both stable accessibility identity and spoken accessibility label.
+  /// Sets both accessibility identifier and spoken accessibility label.
   public func identify(_ id: String?, label: String) {
     identify(id)
     #if os(macOS)
@@ -165,18 +156,16 @@ extension NativeView {
 
 /// Hit-testing behavior for ``NativeLayoutView`` containers and overlays.
 public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
-  case normal
-  case passThroughBackground
-  case ignoreAll
+  case normal, passThroughBackground, ignoreAll
 }
 
-/// A top-left coordinate space for native panes, rows and overlays.
+/// Top-left coordinate layout base view for native panes, rows, and overlays.
 @MainActor open class NativeLayoutView: NativeView, NativeMeasuring {
-  /// Container-owned callbacks must capture their owners weakly.
+  /// Invoked when ``invalidateMeasurement()`` is called.
   public var sizeDidChange: (() -> Void)?
-  /// Receives true when the view enters a window and false when it leaves.
+  /// Invoked when the view enters (`true`) or leaves (`false`) a window.
   public var attachmentDidChange: ((Bool) -> Void)?
-  /// Controls whether hits on empty background or the whole view pass through.
+  /// Controls whether empty background or all hits pass through.
   public var hitTestBehavior: NativeHitTestBehavior = .normal {
     didSet {
       #if os(iOS)
@@ -188,15 +177,13 @@ public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
   #if os(iOS)
     private var observesAppearanceTraits = false
   #endif
-
   public override init(frame: CGRect) {
     super.init(frame: frame)
     #if os(macOS)
       setAccessibilityElement(false)
     #endif
   }
-
-  /// Registers a callback invoked when appearance, contrast, or text size traits change.
+  /// Registers a callback invoked when appearance, contrast, or text-size traits change.
   public func onAppearanceChange(_ handler: @escaping @MainActor () -> Void) {
     appearanceHandler = handler
     #if os(iOS)
@@ -205,21 +192,17 @@ public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
       registerForTraitChanges([
         UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self,
         UITraitAccessibilityContrast.self,
-      ]) { (view: NativeLayoutView, _: UITraitCollection) in
-        view.appearanceHandler?()
-      }
+      ]) { (view: NativeLayoutView, _: UITraitCollection) in view.appearanceHandler?() }
     #endif
   }
-
-  /// Layout views are created in code.
+  /// Layout views are created programmatically.
   @available(*, unavailable)
   public required init?(coder: NSCoder) { nil }
-
+  /// Returns the preferred size fitting within `limit`.
   open func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     CGSize(width: limit.width ?? 0, height: limit.height ?? 0)
   }
-
-  /// Called only for a size-affecting change, never from the layout pass itself.
+  /// Invalidates intrinsic size, schedules layout, and notifies ancestors.
   public func invalidateMeasurement() {
     invalidateIntrinsicContentSize()
     requestLayout()
@@ -229,16 +212,20 @@ public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
       (parentView as? NativeLayoutView)?.invalidateMeasurement()
     }
   }
-
-  /// Arranges existing children. Views with a single child fill the available area by default.
+  /// Lays out visible subviews within `rect`.
   open func arrange(in rect: CGRect) {
     for child in subviews where !child.isHidden { child.place(in: rect) }
   }
-
   open override var intrinsicContentSize: CGSize {
     preferredSize(in: .init(width: bounds.width > 0 ? bounds.width : nil))
   }
-
+  private func filterHit(_ hit: NativeView?) -> NativeView? {
+    switch hitTestBehavior {
+    case .normal: hit
+    case .ignoreAll: nil
+    case .passThroughBackground: hit === self ? nil : hit
+    }
+  }
   #if os(macOS)
     public override var isFlipped: Bool { true }
     open override func layout() {
@@ -254,43 +241,28 @@ public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
       appearanceHandler?()
     }
     open override func hitTest(_ point: NSPoint) -> NSView? {
-      switch hitTestBehavior {
-      case .normal: return super.hitTest(point)
-      case .ignoreAll: return nil
-      case .passThroughBackground:
-        let hit = super.hitTest(point)
-        return hit === self ? nil : hit
-      }
+      hitTestBehavior == .ignoreAll ? nil : filterHit(super.hitTest(point))
     }
   #else
     open override func layoutSubviews() {
       super.layoutSubviews()
       arrange(in: bounds)
     }
-    open override func sizeThatFits(_ size: CGSize) -> CGSize {
-      preferredSize(in: .init(size))
-    }
+    open override func sizeThatFits(_ size: CGSize) -> CGSize { preferredSize(in: .init(size)) }
     open override func didMoveToWindow() {
       super.didMoveToWindow()
       attachmentDidChange?(window != nil)
     }
     open override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-      switch hitTestBehavior {
-      case .normal: return super.hitTest(point, with: event)
-      case .ignoreAll: return nil
-      case .passThroughBackground:
-        let hit = super.hitTest(point, with: event)
-        return hit === self ? nil : hit
-      }
+      hitTestBehavior == .ignoreAll ? nil : filterHit(super.hitTest(point, with: event))
     }
   #endif
 }
 
-/// A replaceable child for small conditional regions, such as the result of an asynchronous load.
+/// Replaceable single-child container for conditional view regions.
 @MainActor open class NativeSlot: NativeLayoutView {
   private var child: NativeView?
-
-  /// The mounted view, replaced only when its identity changes.
+  /// Currently mounted child view, replaced only on identity change.
   public var content: NativeView? {
     get { child }
     set {
@@ -301,55 +273,42 @@ public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
       invalidateMeasurement()
     }
   }
-
-  public override init(frame: CGRect) {
-    super.init(frame: frame)
-  }
-
-  /// Create a slot with an optional first child.
+  public override init(frame: CGRect) { super.init(frame: frame) }
+  /// Creates a slot with an optional initial child view.
   public convenience init(content: NativeView?) {
     self.init(frame: .zero)
     self.content = content
   }
-
   open override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     guard let content, !content.isHidden else { return .zero }
     return content.contentSizeThatFits(width: limit.width, height: limit.height)
   }
 }
 
-/// A layout surface that tracks observable model reads, appearance/trait updates, and RTL layout.
+/// Layout surface tracking observable model reads, appearance traits, and RTL placement.
 @MainActor open class NativeObservedSurface: NativeLayoutView {
   private var render: (@MainActor () -> Void)?
   private let observation = NativeObservation()
   private var supplied: NativeViewContext?
-
-  /// Resolved window traits or the caller-supplied override context.
+  /// Resolved window traits or explicit caller override.
   public private(set) var context = NativeViewContext()
-
   /// Reading direction resolved from ``context``.
   public var isRightToLeft: Bool { context.isRightToLeft }
-
   public override init(frame: CGRect) {
     super.init(frame: frame)
     #if os(iOS)
       registerForTraitChanges([
         UITraitUserInterfaceStyle.self, UITraitDisplayScale.self, UITraitLayoutDirection.self,
         UITraitPreferredContentSizeCategory.self, UITraitHorizontalSizeClass.self,
-      ]) { (view: Self, _: UITraitCollection) in
-        view.refresh()
-      }
+      ]) { (view: Self, _: UITraitCollection) in view.refresh() }
     #endif
   }
-
-  /// Connects an observed render pass with an optional context override.
+  /// Connects an observed render closure with an optional context override.
   public func bind(_ context: NativeViewContext?, render: @escaping @MainActor () -> Void) {
-    supplied = context
-    self.render = render
+    (supplied, self.render) = (context, render)
     refresh()
   }
-
-  /// Updates ``context`` from explicit overrides or current window traits and re-runs observation.
+  /// Refreshes ``context`` from overrides or window traits and restarts observation.
   open func refresh() {
     context = supplied ?? NativeViewContext(view: self)
     if supplied != nil {
@@ -370,16 +329,13 @@ public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
       self?.requestLayout()
     }
   }
-
   /// Applies an explicit view context override and refreshes the surface.
   public func use(_ context: NativeViewContext) {
-    self.context = context
-    supplied = context
+    (self.context, supplied) = (context, context)
     refresh()
     requestLayout()
   }
-
-  /// Places `child` from the leading edge, mirroring automatically in RTL layouts.
+  /// Places `child` from the leading edge, mirroring in RTL layouts.
   public func position(
     _ child: NativeView, leading: CGFloat, top: CGFloat, width: CGFloat, height: CGFloat
   ) {
@@ -387,19 +343,15 @@ public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
       x: isRightToLeft ? bounds.width - leading - width : leading, y: top,
       width: width, height: height)
   }
-
-  /// Hook invoked whenever resolved appearance or traits refresh.
+  /// Called whenever resolved appearance or traits refresh.
   open func appearanceDidChange() {}
-
-  /// Hook invoked when the view attaches to or detaches from a window.
+  /// Called when the surface attaches to or detaches from a window.
   open func attached(_ visible: Bool) {}
-
   #if os(macOS)
     open override func viewDidChangeEffectiveAppearance() {
       super.viewDidChangeEffectiveAppearance()
       if supplied == nil { refresh() }
     }
-
     open override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       attached(unsafe window != nil)

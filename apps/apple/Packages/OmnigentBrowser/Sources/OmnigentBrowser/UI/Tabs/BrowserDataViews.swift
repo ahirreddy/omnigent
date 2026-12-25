@@ -6,13 +6,10 @@ internal import OmnigentPlatform
 #else
   internal import UIKit
 #endif
-
 final class BrowserClearDataView: BrowserSheetPanel {
   private let environment: BrowserEnvironment
   private let profileID: UUID
   private let picker = NativeChoicePicker(label: "Time range", id: "browser.clearData.range")
-  private let contentStack = NativeStack(.vertical, spacing: 6)
-  private lazy var scroll = NativeScrollPane(content: contentStack)
   private var range = Range.allTime
   private var types: BrowserDataTypes = [.history, .cookies, .cache, .siteData]
   private var running = false
@@ -43,34 +40,30 @@ final class BrowserClearDataView: BrowserSheetPanel {
     picker.selectedID = range.rawValue
     picker.onSelect = { [weak self] in if let choice = Range(rawValue: $0) { self?.range = choice }
     }
+    let contentStack = NativeStack(.vertical, spacing: 6)
     let profileRow = NativeStack(.horizontal)
     profileRow.append(BrowserProfileChip(profile: environment.profiles.profile(id: profileID)))
     profileRow.appendSpace()
     let rangeRow = NativeStack(.horizontal, spacing: 8)
     rangeRow.append(NativeLabel.browser("Time range"), share: 1)
     rangeRow.append(picker)
-    contentStack.append(profileRow)
-    contentStack.append(rangeRow)
-    for (title, type): (String, BrowserDataTypes) in [
-      ("Browsing history", .history), ("Cookies", .cookies),
-      ("Cached images and files", .cache),
-      ("Site storage (local storage, databases, service workers)", .siteData),
-      ("Site permissions and zoom levels", .siteSettings),
-      ("Downloads list (files stay on disk)", .downloads),
-    ] {
-      contentStack.append(
-        DataToggle(title, selected: types.contains(type)) { [weak self] selected in
-          guard let self else { return }
-          if selected { types.insert(type) } else { types.remove(type) }
-          done.isEnabled = !types.isEmpty && !running
+    contentStack.setViews([profileRow, rangeRow]
+        + [("Browsing history", BrowserDataTypes.history), ("Cookies", .cookies),
+          ("Cached images and files", .cache),
+          ("Site storage (local storage, databases, service workers)", .siteData),
+          ("Site permissions and zoom levels", .siteSettings),
+          ("Downloads list (files stay on disk)", .downloads)].map { title, type in
+          DataToggle(title, selected: types.contains(type)) { [weak self] selected in
+            guard let self else { return }
+            if selected { types.insert(type) } else { types.remove(type) }
+            done.isEnabled = !types.isEmpty && !running
+          }
         })
-    }
-    addSubview(scroll)
+    setBody(NativeScrollPane(content: contentStack))
   }
   private func clear() {
     guard !running, !types.isEmpty else { return }
-    running = true
-    done.isEnabled = false
+    (running, done.isEnabled) = (true, false)
     let (selection, since) = (types, range.since)
     Task {
       do throws(BrowserError) {
@@ -78,13 +71,10 @@ final class BrowserClearDataView: BrowserSheetPanel {
           profileID: profileID, types: selection, since: since)
         dismissSheet()
       } catch { showIssue(error.localizedDescription) }
-      running = false
-      done.isEnabled = !types.isEmpty
+      (running, done.isEnabled) = (false, !types.isEmpty)
     }
   }
-  override func arrange(in rect: CGRect) { scroll.place(in: placeSheet(in: rect)) }
 }
-
 final class DataToggle: NativeLayoutView {
   private let label = NativeLabel.browser("", lines: 0)
   private let toggle = NativeToggle()
@@ -97,17 +87,14 @@ final class DataToggle: NativeLayoutView {
     configure(title, selected: selected, change: change)
   }
   func configure(
-    _ title: String, selected: Bool, singleLine: Bool = false, change: @escaping (Bool) -> Void
-  ) {
-    label.value = title
-    label.maximumNumberOfLines = singleLine ? 1 : 0
+    _ title: String, selected: Bool, singleLine: Bool = false, change: @escaping (Bool) -> Void) {
+    (label.value, label.maximumNumberOfLines) = (title, singleLine ? 1 : 0)
     if singleLine {
       label.lineBreakMode = .byTruncatingMiddle
       label.setToolTip(title)
     }
-    toggle.isOn = selected
+    (toggle.isOn, toggle.onChange) = (selected, change)
     toggle.configureAccessibility(label: title)
-    toggle.onChange = change
     invalidateMeasurement()
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -116,7 +103,6 @@ final class DataToggle: NativeLayoutView {
       width: measured.width, height: max(browserValue(mac: 24, touch: 44), measured.height))
   }
 }
-
 final class BrowserSiteSettingsView: BrowserSheetPanel {
   private let store: BrowserPermissionStore
   private let profile: BrowserProfile
@@ -124,10 +110,8 @@ final class BrowserSiteSettingsView: BrowserSheetPanel {
   init(store: BrowserPermissionStore, profile: BrowserProfile) {
     (self.store, self.profile) = (store, profile)
     super.init(title: "Site Permissions")
-    let empty = NativeLabel.browser("No Remembered Permissions", lines: 0)
-    empty.align(.center)
-    list.emptyView = NativeStack.centered([empty])
-    addSubview(list)
+    list.setEmpty("No Remembered Permissions")
+    setBody(list)
     refresh()
   }
   private func refresh() {
@@ -141,9 +125,7 @@ final class BrowserSiteSettingsView: BrowserSheetPanel {
       }
     }
   }
-  override func arrange(in rect: CGRect) { list.place(in: placeSheet(in: rect)) }
 }
-
 private final class PermissionRow: NativeLayoutView {
   let forget = NativeButton.plain("Forget", symbol: "xmark.circle")
   private let origin = NativeLabel.browser()
@@ -160,21 +142,18 @@ private final class PermissionRow: NativeLayoutView {
   }
   func show(key: String, allowed: Bool) {
     let parts = key.split(separator: "|")
-    origin.value = parts.first.map(String.init) ?? key
     let bit = parts.last.map(String.init) ?? ""
-    permission.value =
-      BrowserPermissions.named.first { String($0.0.rawValue) == bit }?.1 ?? "Permission \(bit)"
-    status.value = allowed ? "Allowed" : "Blocked"
+    (origin.value, permission.value, status.value) = (parts.first.map(String.init) ?? key,
+      BrowserPermissions.named.first { String($0.0.rawValue) == bit }?.1 ?? "Permission \(bit)",
+      allowed ? "Allowed" : "Blocked")
     requestLayout()
   }
 }
-
 final class BrowserBookmarksManagerView: BrowserSheetPanel {
   private let store: BrowserBookmarkStore
   private let open: (URL, Bool) -> Void
   private let list = BrowserRowList(rowHeight: 46)
-  private let loadButton: NativeButton? = browserValue(
-    mac: .bordered(
+  private let loadButton: NativeButton? = browserValue(mac: .bordered(
       "Import from HTML…", symbol: "square.and.arrow.down", id: "browser.bookmarks.import"),
     touch: nil)
   private let observation = NativeObservation()
@@ -209,8 +188,7 @@ final class BrowserBookmarksManagerView: BrowserSheetPanel {
     list.show(rows, make: BrowserBookmarkRow.init) { [weak self] row, entry in
       guard let self else { return }
       let (item, level) = entry
-      row.apply(
-        item, level: level, expanded: expanded.contains(item.id),
+      row.apply(item, level: level, expanded: expanded.contains(item.id),
         actions: { level == 0 ? [] : self.actions(for: item) },
         activate: { [weak self] in self?.activate(item) })
     }
@@ -226,19 +204,14 @@ final class BrowserBookmarksManagerView: BrowserSheetPanel {
     }
   }
   private func actions(for item: BrowserBookmark) -> [NativeMenuItem] {
-    var actions: [NativeMenuItem] = []
-    if let url = item.url {
-      actions += [
-        NativeMenuItem(title: "Open") { [weak self] in self?.activate(item) },
-        NativeMenuItem(title: "Open in New Tab") { [open] in open(url, true) },
-      ]
-    }
-    return actions + [
-      NativeMenuItem(title: "Rename…") { [weak self] in self?.rename(item) },
+    let linkActions: [NativeMenuItem] = item.url.map { url in
+      [NativeMenuItem(title: "Open") { [weak self] in self?.activate(item) },
+        NativeMenuItem(title: "Open in New Tab") { [open] in open(url, true) }]
+    } ?? []
+    return linkActions + [NativeMenuItem(title: "Rename…") { [weak self] in self?.rename(item) },
       NativeMenuItem(title: "Delete", isDestructive: true) { [weak self, store] in
         self?.run { () throws(BrowserError) in try store.remove(id: item.id) }
-      },
-    ]
+      }]
   }
   private func updateMessage() {
     let problem = error ?? store.lastError
@@ -261,8 +234,7 @@ final class BrowserBookmarksManagerView: BrowserSheetPanel {
   private func loadHTML(_ url: URL) {
     do {
       let count = try store.importHTML(Data(contentsOf: url))
-      message = "Imported \(count) \(count == 1 ? "bookmark" : "bookmarks")."
-      error = nil
+      (message, error) = ("Imported \(count) \(count == 1 ? "bookmark" : "bookmarks").", nil)
     } catch let failure as BrowserError { error = failure } catch {
       self.error = .storageFailed(
         "Could not read \(url.lastPathComponent): \(error.localizedDescription)")
@@ -282,7 +254,6 @@ final class BrowserBookmarksManagerView: BrowserSheetPanel {
     list.place(in: frame)
   }
 }
-
 private final class BrowserBookmarkRename: BrowserSheetPanel {
   let field = NativeTextField("Title", id: "browser.bookmarks.title", verbatim: false)
   init(title: String, save: @escaping (String) -> Void) {
@@ -294,15 +265,13 @@ private final class BrowserBookmarkRename: BrowserSheetPanel {
       save(field.value)
       dismissSheet()
     }
-    field.submitted = done.onPress
-    field.escaped = cancel.onPress
+    (field.submitted, field.escaped) = (done.onPress, cancel.onPress)
   }
   override func arrange(in rect: CGRect) {
     let frame = placeSheet(in: rect)
     field.place(x: frame.minX, y: frame.minY, width: frame.width, height: controlHeight)
   }
 }
-
 private final class BrowserBookmarkRow: NativeLayoutView {
   private let title = NativeLabel.browser()
   private let address = NativeLabel.browser(secondary: true, style: .caption1)
@@ -318,34 +287,26 @@ private final class BrowserBookmarkRow: NativeLayoutView {
     labels.setInteractionEnabled(false)
     addSubviews([image, labels, button, more])
   }
-  func apply(
-    _ item: BrowserBookmark, level: Int, expanded: Bool,
+  func apply(_ item: BrowserBookmark, level: Int, expanded: Bool,
     actions makeActions: @escaping @MainActor () -> [NativeMenuItem],
-    activate: @escaping @MainActor () -> Void
-  ) {
-    self.level = level
-    title.value = item.title
-    title.font = .preferredFont(forTextStyle: level == 0 ? .headline : .body)
-    address.isHidden = item.url == nil
-    address.value = item.url.map(BrowserHistoryStore.displayAddress) ?? ""
+    activate: @escaping @MainActor () -> Void) {
+    (self.level, title.value, title.font, address.isHidden, address.value) = (
+      level, item.title, .preferredFont(forTextStyle: level == 0 ? .headline : .body),
+      item.url == nil, item.url.map(BrowserHistoryStore.displayAddress) ?? "")
     for view in [image, button, more] as [NativeView] { view.isHidden = level == 0 }
-    button.onPress = activate
-    image.show(
-      symbol: item.isFolder ? (expanded ? "folder.fill" : "folder") : "bookmark",
+    (button.onPress, more.items) = (activate, makeActions)
+    image.show(symbol: item.isFolder ? (expanded ? "folder.fill" : "folder") : "bookmark",
       tintColor: .secondaryLabel)
-    button.configureAccessibility(
-      label: item.title,
+    button.configureAccessibility(label: item.title,
       value: item.isFolder ? (expanded ? "Expanded" : "Collapsed") : address.value)
-    more.items = makeActions
     button.attachContextMenu(makeActions)
     attachContextMenu(makeActions)
     requestLayout()
   }
   override func arrange(in rect: CGRect) {
     let offset = min(rect.width / 3, CGFloat(max(0, level - 1)) * 18) + 8
-    let rtl = isLayoutRightToLeft
-    let inset = image.isHidden ? offset : offset + 26
-    let end: CGFloat = more.isHidden ? 0 : 44
+    let (rtl, inset, end): (Bool, CGFloat, CGFloat) = (
+      isLayoutRightToLeft, image.isHidden ? offset : offset + 26, more.isHidden ? 0 : 44)
     let width = max(0, rect.width - inset - end)
     let height = labels.contentSizeThatFits(width: width).height
     image.place(x: rtl ? rect.width - offset - 18 : offset, y: rect.midY - 9, width: 18, height: 18)
@@ -355,7 +316,6 @@ private final class BrowserBookmarkRow: NativeLayoutView {
     more.place(x: rtl ? 0 : rect.width - end, y: 0, width: end, height: rect.height)
   }
 }
-
 nonisolated struct BrowserTabImport {
   var pages: [URL] = []
   mutating func add(_ urls: [String]) {
@@ -366,8 +326,7 @@ nonisolated struct BrowserTabImport {
         ["http", "https"].contains(components.scheme?.lowercased()),
         components.user == nil, components.password == nil, components.host?.isEmpty == false
       else { continue }
-      components.query = nil
-      components.fragment = nil
+      (components.query, components.fragment) = (nil, nil)
       if let url = components.url, seen.insert(url).inserted { pages.append(url) }
     }
   }
@@ -379,21 +338,14 @@ nonisolated struct BrowserTabImport {
     add(links(result.toolbar + result.other))
   }
   @MainActor func open(
-    _ selection: Set<URL>, in environment: BrowserEnvironment, beside opener: BrowserTabModel
-  ) {
+    _ selection: Set<URL>, in environment: BrowserEnvironment, beside opener: BrowserTabModel) {
     for (index, url) in pages.filter(selection.contains).enumerated() {
-      environment.openTab(
-        url: url, profileID: opener.profileID, opener: opener,
+      environment.openTab(url: url, profileID: opener.profileID, opener: opener,
         disposition: index == 0 ? .foregroundTab : .backgroundTab)
     }
   }
 }
-
 final class BrowserTabImportView: BrowserSheetPanel {
-  private let explanation = NativeLabel.browser(
-    "Paste page addresses on separate lines or choose a bookmarks HTML export. Query strings "
-      + "and fragments are removed. Sign in to sites in this browser profile.",
-    secondary: true, lines: 0, style: .callout)
   private let draft = BrowserTextEditor("Page addresses", identifier: "browser.import.addresses")
   private let reviewButton = NativeButton.bordered("Review Addresses", id: "browser.import.review")
   private let chooseFile = NativeButton.bordered("Choose HTML File…", id: "browser.import.file")
@@ -408,7 +360,10 @@ final class BrowserTabImportView: BrowserSheetPanel {
     let buttons = NativeStack(.horizontal, spacing: 8, alignment: .fill)
     buttons.append(reviewButton, share: 1)
     buttons.append(chooseFile, share: 1)
-    bodyStack.append(explanation)
+    bodyStack.append(NativeLabel.browser(
+        "Paste page addresses on separate lines or choose a bookmarks HTML export. Query strings "
+          + "and fragments are removed. Sign in to sites in this browser profile.",
+        secondary: true, lines: 0, style: .callout))
     bodyStack.append(draft, fixed: 76)
     bodyStack.append(buttons, fixed: controlHeight)
     bodyStack.append(list, share: 1)
@@ -438,16 +393,13 @@ final class BrowserTabImportView: BrowserSheetPanel {
     let count = review.pages.count
     review.add(draft.text.components(separatedBy: .newlines))
     showIssue(review.pages.count == count ? "No new web page addresses were found." : nil)
-    draft.text = ""
-    reviewButton.isEnabled = false
+    (draft.text, reviewButton.isEnabled) = ("", false)
     draft.dismissKeyboard()
     refresh()
   }
   private func refresh() {
     updateButtons()
-    list.show(review.pages) {
-      DataToggle("", selected: false) { _ in }
-    } update: {
+    list.show(review.pages, make: { DataToggle("", selected: false) { _ in } }) {
       [weak self] row, page in
       guard let self else { return }
       row.configure(page.absoluteString, selected: chosen.contains(page), singleLine: true) {
@@ -459,8 +411,7 @@ final class BrowserTabImportView: BrowserSheetPanel {
     }
   }
   private func updateButtons() {
-    done.isEnabled = !chosen.isEmpty
-    selectAll.isHidden = review.pages.isEmpty
+    (done.isEnabled, selectAll.isHidden) = (!chosen.isEmpty, review.pages.isEmpty)
     selectAll.setTitle(chosen.count == review.pages.count ? "Deselect All" : "Select All")
     requestLayout()
   }

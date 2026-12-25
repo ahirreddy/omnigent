@@ -124,7 +124,6 @@ mod tests {
         let pair = PkcePair::generate(&entropy).unwrap();
         assert_eq!(pair.challenge, code_challenge_s256(pair.verifier.expose()));
         assert_ne!(pair.verifier.expose(), value);
-
         let short = EntropyError::ShortRead {
             requested: 32,
             received: 8,
@@ -132,7 +131,6 @@ mod tests {
         assert_eq!(random_value(&FixedEntropy::short(8)), Err(short));
         let fail = PkcePair::generate(&FixedEntropy::failing());
         assert!(matches!(fail, Err(EntropyError::Unavailable { .. })));
-
         let body = form_body(&[("grant_type", "refresh_token"), ("t", "a+b/c=d e&f~g")]);
         assert_eq!(
             String::from_utf8(body).unwrap(),

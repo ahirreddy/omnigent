@@ -151,9 +151,7 @@ nonisolated struct TranscriptRowHeights: Sendable {
     }
     measured[row.id] = Measured(version: version, width: width, height: height)
   }
-  mutating func markStale(_ ids: Set<String>) {
-    for id in ids { measured[id]?.version = -1 }
-  }
+  mutating func markStale(_ ids: Set<String>) { for id in ids { measured[id]?.version = -1 } }
   mutating func remove(_ id: String) { measured[id] = nil }
 }
 
@@ -276,9 +274,7 @@ nonisolated struct TranscriptTableModel: Sendable {
     self.width = width
     return true
   }
-  mutating func invalidateHeights() {
-    for id in ids { versions[id, default: 0] += 1 }
-  }
+  mutating func invalidateHeights() { for id in ids { versions[id, default: 0] += 1 } }
   func index(of id: String) -> Int? { rowIndex.index(of: id) }
   func version(at index: Int) -> Int { versions[ids[index]] ?? 0 }
   func height(at index: Int) -> CGFloat {
@@ -317,8 +313,7 @@ nonisolated struct TranscriptTableModel: Sendable {
   func needsMeasure(at index: Int) -> Bool {
     !heights.isCurrent(ids[index], version: version(at: index), width: width)
   }
-  @discardableResult
-  mutating func record(_ height: CGFloat, at index: Int) -> Bool {
+  @discardableResult mutating func record(_ height: CGFloat, at index: Int) -> Bool {
     let row = rows[index]
     let estimate = cachedEstimate(at: index)
     heights.record(height, for: row, version: version(at: index), width: width, estimate: estimate)
@@ -354,9 +349,7 @@ nonisolated final class TranscriptTableHistory: Sendable {
   let identity = Identity()
   let rows: Rows
   let retained: Retained?
-  init(_ rows: Rows, retained: Retained? = nil) {
-    (self.rows, self.retained) = (rows, retained)
-  }
+  init(_ rows: Rows, retained: Retained? = nil) { (self.rows, self.retained) = (rows, retained) }
 }
 
 nonisolated struct TranscriptTableRows: RandomAccessCollection, Sendable {
@@ -407,8 +400,7 @@ nonisolated struct TranscriptTableChange: Equatable, Sendable {
   var isEmpty: Bool { !orderChanged && changed.isEmpty }
   static func between(_ old: TranscriptTableRows, _ new: TranscriptTableRows) -> Self {
     if let retained = new.history?.retained, retained.identity === old.history?.identity,
-      old.tail.count == new.tail.count,
-      zip(old.tail, new.tail).allSatisfy({ $0.id == $1.id })
+      old.tail.count == new.tail.count, zip(old.tail, new.tail).allSatisfy({ $0.id == $1.id })
     {
       var changed = old.header == new.header ? [] : [0]
       let tailStart = new.endIndex - new.tail.count
@@ -469,8 +461,7 @@ struct TranscriptTableInputs {
   }
 }
 
-@MainActor
-final class TranscriptTableUpdates: TranscriptRowsSubscriber {
+@MainActor final class TranscriptTableUpdates: TranscriptRowsSubscriber {
   let controller: TranscriptListController
   private var content: TranscriptTableInputs?
   private var environment: NativeViewContext?
@@ -505,9 +496,7 @@ final class TranscriptTableUpdates: TranscriptRowsSubscriber {
   func rowsDidChange() {
     guard !awaitsRows else { return }
     awaitsRows = true
-    MainRunLoop.perform { [weak self] in
-      MainActor.assumeIsolated { self?.flushPendingRows() }
-    }
+    MainRunLoop.onMain { [weak self] in self?.flushPendingRows() }
   }
   func flushPendingRows() {
     guard awaitsRows, let content, content.pacer.isShown, let environment else { return }
@@ -518,8 +507,8 @@ final class TranscriptTableUpdates: TranscriptRowsSubscriber {
     let rows = content.rows(for: state)
     controller.locateMessage = content.locator(for: state, rows: rows)
     controller.update(
-      rows: rows, state: state, actions: content.actions,
-      isCLI: content.isCLI, environment: environment)
+      rows: rows, state: state, actions: content.actions, isCLI: content.isCLI,
+      environment: environment)
     content.rail.surface?.refreshPreview()
     let turns = content.layout.turns(for: state)
     let several = state.rows.lazy.filter { $0.role == .user }.prefix(2).count == 2
@@ -529,9 +518,7 @@ final class TranscriptTableUpdates: TranscriptRowsSubscriber {
     navigation = next
     guard !awaitsNavigation else { return }
     awaitsNavigation = true
-    MainRunLoop.perform { [weak self] in
-      MainActor.assumeIsolated { self?.publishNavigation() }
-    }
+    MainRunLoop.onMain { [weak self] in self?.publishNavigation() }
   }
   private func publishNavigation() {
     awaitsNavigation = false
@@ -607,9 +594,7 @@ nonisolated struct TranscriptRowIndex: Sendable {
   private var places: [String: Int] = [:]
   private var origin = 0
   var hasRepeatedIDs: Bool { places.count != ids.count }
-  func index(of id: String) -> Int? {
-    places[id].map { $0 - origin }
-  }
+  func index(of id: String) -> Int? { places[id].map { $0 - origin } }
   mutating func replace(_ removed: Range<Int>, with incoming: [String]) {
     let hadRepeats = hasRepeatedIDs
     for id in ids[removed] { places[id] = nil }
@@ -656,8 +641,7 @@ extension TranscriptTableRow {
   }
 }
 
-@MainActor
-final class TranscriptScrollFeed {
+@MainActor final class TranscriptScrollFeed {
   var offsetChanged: (CGFloat) -> Void = { _ in }
   var scrollPhaseChanged: (Bool) -> Void = { _ in }
   var selectionMoved: () -> Void = {}

@@ -12,22 +12,17 @@ nonisolated enum ParquetValue {
   case date(millis: Int64?)
   case list([Self])
   case object([ParquetField])
-
   static let maxDateMillis: Int64 = 8_640_000_000_000_000
-
   static func date(_ millis: Int64?) -> Self {
     .date(millis: millis.flatMap { abs($0) <= maxDateMillis ? $0 : nil })
   }
 }
-
 nonisolated struct ParquetField {
   let name: String
   let value: ParquetValue
 }
-
 nonisolated enum ParquetText {
   static let skippedNested = "(too many values to preview)"
-
   static func cell(_ value: ParquetValue, isDate: Bool, limit: Int = .max) -> String {
     switch value {
     case .missing, .null: ""
@@ -41,39 +36,30 @@ nonisolated enum ParquetText {
     case .list, .object: json(value, limit: limit)
     }
   }
-
   private static func dateText(_ millis: Int64?, isDate: Bool) -> String {
     guard let millis else { return "(out-of-range date)" }
     let iso = isoText(millis)
-    if isDate || iso.hasSuffix("T00:00:00.000Z") { return String(iso.prefix { $0 != "T" }) }
-    return iso.replacing(".000Z", with: "Z")
+    return isDate || iso.hasSuffix("T00:00:00.000Z")
+      ? String(iso.prefix { $0 != "T" }) : iso.replacing(".000Z", with: "Z")
   }
-
   private static func json(_ value: ParquetValue, limit: Int) -> String {
     var writer = JSONText(limit: limit)
     do {
       try writer.write(value)
       return writer.text
-    } catch {
-      return SpreadsheetText.prefix(writer.text, utf16Count: limit) + "\u{2026}"
-    }
+    } catch { return SpreadsheetText.prefix(writer.text, utf16Count: limit) + "\u{2026}" }
   }
-
   static func isoText(_ millis: Int64) -> String {
     let (date, time) = SpreadsheetText.civil(millis)
     return "\(date)T\(time.textWithMillis)Z"
   }
 }
-
 nonisolated struct JSONText {
   struct PastLimit: Error {}
-
   let limit: Int
   private(set) var text = ""
   private var length = 0
-
   init(limit: Int) { self.limit = limit }
-
   // swiftlint:disable:next cyclomatic_complexity
   mutating func write(_ value: ParquetValue) throws(PastLimit) {
     switch value {
@@ -106,13 +92,11 @@ nonisolated struct JSONText {
       try emit("}")
     }
   }
-
   private mutating func emit(_ piece: String) throws(PastLimit) {
     text += piece
     length += piece.utf16.count
     if length > limit { throw PastLimit() }
   }
-
   static func quoted(_ string: String) -> String {
     var quoted = "\""
     for scalar in string.unicodeScalars {
@@ -132,22 +116,18 @@ nonisolated struct JSONText {
     return quoted + "\""
   }
 }
-
 nonisolated struct ParquetLeafData {
   var definitions: [Int] = []
   var repetitions: [Int] = []
   var values: [ParquetValue] = []
 }
-
 nonisolated enum ParquetAssembly {
   static func lists(_ data: ParquetLeafData, path: [ParquetRepetition]) throws(ParquetMalformed)
-    -> [ParquetValue]
-  {
-    let maxDefinition = path.dropFirst().count(where: { $0 != .required })
-    let count = max(data.definitions.count, data.repetitions.count)
+    -> [ParquetValue] {
+    let (maxDefinition, count) = (path.dropFirst().count(where: { $0 != .required }),
+      max(data.definitions.count, data.repetitions.count))
     guard count > 0 else { return data.values }
-    var lists = OpenLists(path: path)
-    var valueIndex = 0
+    var (lists, valueIndex) = (OpenLists(path: path), 0)
     for index in 0..<count {
       let definition =
         data.definitions.indices.contains(index) ? data.definitions[index] : maxDefinition
@@ -158,28 +138,23 @@ nonisolated enum ParquetAssembly {
         guard data.values.indices.contains(valueIndex) else { throw ParquetMalformed() }
         lists.append(data.values[valueIndex])
         valueIndex += 1
-      } else {
-        lists.append(lists.depth == path.count - 2 ? .null : .list([]))
-      }
+      } else { lists.append(lists.depth == path.count - 2 ? .null : .list([])) }
     }
     return lists.rows()
   }
-
   static func nested(_ data: inout [String: [ParquetValue]], _ node: ParquetSchemaNode, depth: Int)
-    throws(ParquetMalformed)
-  {
+    throws(ParquetMalformed) {
+    guard !node.children.isEmpty else { return }
     let optional = node.repetition == .optional
     let nextDepth = optional ? depth + 1 : depth
+    let assembled: [ParquetValue]
     if node.isListLike {
-      var element = node.children[0]
-      var elementDepth = nextDepth
-      if element.children.count == 1 {
-        element = element.children[0]
-        elementDepth += 1
-      }
+      let inner = node.children[0]
+      let (element, elementDepth) =
+        inner.children.count == 1 ? (inner.children[0], nextDepth + 1) : (inner, nextDepth)
       try nested(&data, element, depth: elementDepth)
       guard let values = data.removeValue(forKey: element.key) else { throw ParquetMalformed() }
-      data[node.key] = optional ? flatten(values, depth: depth) : values
+      assembled = values
     } else if node.isMapLike {
       let entries = node.children[0]
       for child in entries.children { try nested(&data, child, depth: nextDepth + 1) }
@@ -188,9 +163,8 @@ nonisolated enum ParquetAssembly {
       guard let keys = data.removeValue(forKey: keyNode.key),
         let values = data.removeValue(forKey: valueNode.key), keys.count == values.count
       else { throw ParquetMalformed() }
-      let maps = try self.maps(keys, values, depth: nextDepth)
-      data[node.key] = optional ? flatten(maps, depth: depth) : maps
-    } else if !node.children.isEmpty {
+      assembled = try maps(keys, values, depth: nextDepth)
+    } else {
       let invertDepth = node.repetition == .required ? depth : depth + 1
       var members: [(String, [ParquetValue])] = []
       for child in node.children {
@@ -198,37 +172,31 @@ nonisolated enum ParquetAssembly {
         guard let values = data.removeValue(forKey: child.key) else { throw ParquetMalformed() }
         members.append((child.name, values))
       }
-      let structs = try invert(members, depth: invertDepth)
-      data[node.key] = optional ? flatten(structs, depth: depth) : structs
+      assembled = try invert(members, depth: invertDepth)
     }
+    data[node.key] = optional ? flatten(assembled, depth: depth) : assembled
   }
-
   private static func flatten(_ values: [ParquetValue], depth: Int) -> [ParquetValue] {
     values.map { value in
       guard case .list(let items) = value else { return depth > 0 ? value : .missing }
       return depth > 0 ? .list(flatten(items, depth: depth - 1)) : items.first ?? .missing
     }
   }
-
   private static func maps(_ keys: [ParquetValue], _ values: [ParquetValue], depth: Int)
-    throws(ParquetMalformed) -> [ParquetValue]
-  {
+    throws(ParquetMalformed) -> [ParquetValue] {
     try zip(keys, values).map { (pair) throws(ParquetMalformed) -> ParquetValue in
       let (keyItems, valueItems) = (items(pair.0), items(pair.1))
       if depth > 0 { return .list(try maps(keyItems, valueItems, depth: depth - 1)) }
       guard case .list = pair.0 else { return .missing }
-      return .object(
-        keyItems.enumerated().map { index, name in
+      return .object(keyItems.enumerated().map { index, name in
           var item = valueItems.indices.contains(index) ? valueItems[index] : .null
           if case .missing = item { item = .null }
           return ParquetField(name: ParquetText.cell(name, isDate: false), value: item)
         })
     }
   }
-
   private static func invert(_ members: [(String, [ParquetValue])], depth: Int)
-    throws(ParquetMalformed) -> [ParquetValue]
-  {
+    throws(ParquetMalformed) -> [ParquetValue] {
     let length = members.first?.1.count ?? 0
     guard members.allSatisfy({ $0.1.count == length }) else { throw ParquetMalformed() }
     return try (0..<length).map { (index: Int) throws(ParquetMalformed) -> ParquetValue in
@@ -238,25 +206,20 @@ nonisolated enum ParquetAssembly {
       return .object(members.map { ParquetField(name: $0.0, value: $0.1[index]) })
     }
   }
-
   private static func items(_ value: ParquetValue) -> [ParquetValue] {
     if case .list(let items) = value { items } else { [] }
   }
 }
-
 nonisolated private struct OpenLists {
   let path: [ParquetRepetition]
   private var stack: [[ParquetValue]] = [[]]
   private(set) var depth = 0
   private var definitionLevel = 0
   private var repetitionLevel = 0
-
   init(path: [ParquetRepetition]) { self.path = path }
-
   private func repetition(_ index: Int) -> ParquetRepetition? {
     path.indices.contains(index) ? path[index] : nil
   }
-
   mutating func close(repeatingAt level: Int) {
     while depth > 0, level < repetitionLevel || repetition(depth) != .repeated {
       if repetition(depth) != .required {
@@ -267,11 +230,9 @@ nonisolated private struct OpenLists {
       depth -= 1
     }
   }
-
   mutating func open(definedTo definition: Int) {
     while depth < path.count - 2 || repetition(depth + 1) == .repeated,
-      definitionLevel < definition || repetition(depth + 1) == .required
-    {
+      definitionLevel < definition || repetition(depth + 1) == .required {
       depth += 1
       if repetition(depth) != .required {
         stack.append([])
@@ -280,55 +241,46 @@ nonisolated private struct OpenLists {
       if repetition(depth) == .repeated { repetitionLevel += 1 }
     }
   }
-
   mutating func append(_ value: ParquetValue) { stack[stack.count - 1].append(value) }
-
   mutating func rows() -> [ParquetValue] {
     while stack.count > 1 { closeInnermost() }
     return stack[0]
   }
-
   private mutating func closeInnermost() {
     let finished = stack.removeLast()
     stack[stack.count - 1].append(.list(finished))
   }
 }
-
 nonisolated struct ParquetConverter {
   private static let dayMillis = SpreadsheetText.dayMillis
   private static let unixJulianDay: Int64 = 2_440_588
-
   let type: ParquetPhysicalType
   let meaning: ParquetMeaning
   let typeLength: Int
-
+  private static func dateDays(_ days: Int64) -> ParquetValue {
+    let (millis, overflow) = days.multipliedReportingOverflow(by: dayMillis)
+    return .date(overflow ? nil : millis)
+  }
   func value(_ raw: Int32) -> ParquetValue {
     switch meaning {
-    case .date:
-      let (millis, overflow) = Int64(raw).multipliedReportingOverflow(by: Self.dayMillis)
-      return .date(overflow ? nil : millis)
-    case .decimal(let scale): return .number(Double(raw) * pow(10, -Double(scale)))
-    case .unsigned: return .number(Double(UInt32(bitPattern: raw)))
-    default: return .number(Double(raw))
+    case .date: Self.dateDays(Int64(raw))
+    case .decimal(let scale): .number(Double(raw) * pow(10, -Double(scale)))
+    case .unsigned: .number(Double(UInt32(bitPattern: raw)))
+    default: .number(Double(raw))
     }
   }
-
   func value(_ raw: Int64) -> ParquetValue {
     switch meaning {
-    case .timestamp(let perMillisecond): return .date(raw / perMillisecond)
-    case .decimal(let scale): return .number(Double(raw) * pow(10, -Double(scale)))
-    case .unsigned: return .bigUnsigned(UInt64(bitPattern: raw))
-    case .date:
-      let (millis, overflow) = raw.multipliedReportingOverflow(by: Self.dayMillis)
-      return .date(overflow ? nil : millis)
-    default: return .bigInt(raw)
+    case .timestamp(let perMillisecond): .date(raw / perMillisecond)
+    case .decimal(let scale): .number(Double(raw) * pow(10, -Double(scale)))
+    case .unsigned: .bigUnsigned(UInt64(bitPattern: raw))
+    case .date: Self.dateDays(raw)
+    default: .bigInt(raw)
     }
   }
-
   func value(_ raw: Float) -> ParquetValue { .number(Double(raw)) }
   func value(_ raw: Double) -> ParquetValue { .number(raw) }
   func value(_ raw: Bool) -> ParquetValue { .bool(raw) }
-
   func value(_ bytes: ArraySlice<UInt8>) -> ParquetValue {
     if type == .int96 { return int96(bytes) }
     switch meaning {
@@ -339,7 +291,6 @@ nonisolated struct ParquetConverter {
     default: return .bytes(bytes.count)
     }
   }
-
   private func int96(_ bytes: ArraySlice<UInt8>) -> ParquetValue {
     guard bytes.count == 12 else { return .date(nil) }
     let little = { (range: Range<Int>) in
@@ -347,31 +298,26 @@ nonisolated struct ParquetConverter {
         $0 = $0 << 8 | UInt64(bytes[bytes.startIndex + $1])
       }
     }
-    let nanos = Int64(bitPattern: little(0..<8))
-    let day = Int64(Int32(truncatingIfNeeded: little(8..<12)))
+    let (nanos, day) = (
+      Int64(bitPattern: little(0..<8)), Int64(Int32(truncatingIfNeeded: little(8..<12))))
     let (days, overflow) = (day - Self.unixJulianDay).multipliedReportingOverflow(
       by: Self.dayMillis)
     return .date(overflow ? nil : days.addingReportingOverflow(nanos / 1_000_000).partialValue)
   }
-
   private static func signedBigEndian(_ bytes: ArraySlice<UInt8>) -> Double {
-    let value = bytes.reduce(0.0) { $0 * 256 + Double($1) }
-    let bits = Double(bytes.count * 8)
+    let (value, bits) = (bytes.reduce(0.0) { $0 * 256 + Double($1) }, Double(bytes.count * 8))
     return value >= pow(2, bits - 1) ? value - pow(2, bits) : value
   }
-
   private static func uuid(_ bytes: ArraySlice<UInt8>) -> String {
     let hex = bytes.map { SpreadsheetText.pad(Int64($0), 2, hex: true) }.joined()
     return [0..<8, 8..<12, 12..<16, 16..<20, 20..<32].map {
       String(hex.dropFirst($0.lowerBound).prefix($0.count))
     }.joined(separator: "-")
   }
-
   private static func half(_ bytes: ArraySlice<UInt8>) -> Double {
     let bits = Int(bytes[bytes.startIndex]) | Int(bytes[bytes.startIndex + 1]) << 8
-    let sign = bits & 0x8000 != 0 ? -1.0 : 1.0
-    let exponent = (bits >> 10) & 0x1F
-    let fraction = Double(bits & 0x3FF)
+    let (sign, exponent, fraction) = (
+      bits & 0x8000 != 0 ? -1.0 : 1.0, (bits >> 10) & 0x1F, Double(bits & 0x3FF))
     switch exponent {
     case 0: return sign * fraction * pow(2, -24)
     case 0x1F: return fraction == 0 ? sign * .infinity : .nan

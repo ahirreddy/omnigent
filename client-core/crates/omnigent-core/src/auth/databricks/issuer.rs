@@ -167,7 +167,6 @@ mod tests {
                 .unwrap()
                 .is_account()
         );
-
         let host = format!("workspace.cloud.{WORKSPACE_DOMAIN}");
         for bad in [
             format!("http://{host}/oidc"),
@@ -184,7 +183,6 @@ mod tests {
                 "{bad}"
             );
         }
-
         let iss = OAuthIssuer::parse(acc).unwrap();
         let valid = format!(
             r#"{{"issuer":"{}","token_endpoint":"{}"}}"#,

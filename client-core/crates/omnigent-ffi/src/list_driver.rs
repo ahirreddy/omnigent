@@ -17,50 +17,29 @@ use omnigent_core::sidebar_snapshot::SidebarSnapshot;
 use crate::engine::{Engine, Msg};
 use crate::errors::CoreError;
 use crate::events::{CoreEvent, ErrorScope};
+use crate::macros::u32_of;
 use crate::project_driver::{FolderRead, Folders};
 use crate::runtime::abort_opt;
 
 pub(crate) enum ListMsg {
     Refresh,
-    SnapshotLoaded {
-        generation: u64,
-        projects_read: u64,
-        result: Box<Result<SidebarSnapshot, SessionError>>,
-    },
-    Loaded {
-        generation: u64,
-        result: Result<SessionPage, SessionError>,
-    },
+    SnapshotLoaded(u64, u64, Box<Result<SidebarSnapshot, SessionError>>),
+    Loaded(u64, Result<SessionPage, SessionError>),
     LoadMore,
     ShowArchived(bool),
-    MoreLoaded {
-        generation: u64,
-        result: Result<SessionPage, SessionError>,
-    },
-    PinsLoaded {
-        generation: u64,
-        result: Result<Option<SessionPage>, SessionError>,
-    },
+    MoreLoaded(u64, Result<SessionPage, SessionError>),
+    PinsLoaded(u64, Result<Option<SessionPage>, SessionError>),
     RefreshProjects,
-    PollProjects {
-        read: u64,
-    },
-    ProjectsLoaded {
-        read: u64,
-        periodic: bool,
-        result: Result<(Vec<CoreProject>, CoreSortMode), SessionError>,
-    },
+    PollProjects(u64),
+    ProjectsLoaded(
+        u64,
+        bool,
+        Result<(Vec<CoreProject>, CoreSortMode), SessionError>,
+    ),
     OpenFolders(BTreeSet<String>),
     LoadFolder(CoreProject, bool),
-    FolderLoaded {
-        folder: String,
-        token: u64,
-        read: FolderRead,
-        result: Result<SessionPage, SessionError>,
-    },
-    HoldElapsed {
-        generation: u64,
-    },
+    FolderLoaded(String, u64, FolderRead, Result<SessionPage, SessionError>),
+    HoldElapsed(u64),
 }
 
 pub(crate) const LIST_RECONCILE_INTERVAL_MS: u64 = 60_000;
@@ -107,19 +86,17 @@ impl ReloadPages {
     }
 
     fn next_read(&mut self, page: &SessionPage) -> Result<Option<(String, u32)>, SessionError> {
-        self.remaining = self
-            .remaining
-            .saturating_sub(u32::try_from(page.selected_rows).unwrap_or(u32::MAX));
-        let next = match &page.next_cursor {
+        self.remaining = self.remaining.saturating_sub(u32_of(page.selected_rows));
+        match &page.next_cursor {
             Some(cursor) if !self.cursors.insert(cursor.clone()) => {
-                return Err(SessionError::InvalidPagination);
+                Err(SessionError::InvalidPagination)
             }
-            Some(cursor) if self.remaining > 0 => {
-                Some((cursor.clone(), self.remaining.min(CANVAS_PAGE_LIMIT)))
-            }
-            _ => None,
-        };
-        Ok(next)
+            Some(cursor) if self.remaining > 0 => Ok(Some((
+                cursor.clone(),
+                self.remaining.min(CANVAS_PAGE_LIMIT),
+            ))),
+            _ => Ok(None),
+        }
     }
 
     fn finish(self, last: SessionPage, sessions: &crate::runtime::Sessions) -> SessionPage {
@@ -137,13 +114,13 @@ impl ReloadPages {
         let ids: Vec<_> = result
             .sessions
             .into_iter()
-            .map(|row| row.id)
+            .map(|r| r.id)
             .filter(|id| seen.insert(id.clone()))
             .collect();
         result.sessions = sessions.shown_summaries(&ids);
         seen.clear();
         result.rows.reverse();
-        result.rows.retain(|row| seen.insert(row.id.clone()));
+        result.rows.retain(|r| seen.insert(r.id.clone()));
         result.rows.reverse();
         result
     }
@@ -153,15 +130,15 @@ impl ListWindow {
     pub(crate) fn remove_sessions(&mut self, ids: &[String]) {
         let removed: BTreeSet<_> = ids.iter().map(String::as_str).collect();
         self.folders.remove_sessions(&removed);
-        self.pins.retain(|row| !removed.contains(row.id.as_str()));
-        for page in self.held.iter_mut().chain(&mut self.early_pins).chain(
-            self.reload_pages
-                .iter_mut()
-                .flat_map(|reload| &mut reload.pages),
-        ) {
-            page.sessions
-                .retain(|row| !removed.contains(row.id.as_str()));
-            page.rows.retain(|row| !removed.contains(row.id.as_str()));
+        self.pins.retain(|r| !removed.contains(r.id.as_str()));
+        for page in self
+            .held
+            .iter_mut()
+            .chain(&mut self.early_pins)
+            .chain(self.reload_pages.iter_mut().flat_map(|r| &mut r.pages))
+        {
+            page.sessions.retain(|r| !removed.contains(r.id.as_str()));
+            page.rows.retain(|r| !removed.contains(r.id.as_str()));
         }
     }
 
@@ -174,44 +151,36 @@ impl Engine {
     pub(crate) fn list_message(&mut self, message: ListMsg) {
         match message {
             ListMsg::Refresh => self.refresh_list(),
-            ListMsg::SnapshotLoaded {
-                generation,
-                projects_read,
-                result,
-            } => self.sidebar_loaded(generation, projects_read, *result),
-            ListMsg::Loaded { generation, result } => self.list_loaded(generation, result),
+            ListMsg::SnapshotLoaded(generation, pr, res) => {
+                self.sidebar_loaded(generation, pr, *res);
+            }
+            ListMsg::Loaded(generation, res) => self.list_loaded(generation, res),
             ListMsg::LoadMore => self.load_more_sessions(),
             ListMsg::ShowArchived(shown) => self.show_archived(shown),
-            ListMsg::MoreLoaded { generation, result } => self.more_loaded(generation, result),
-            ListMsg::PinsLoaded { generation, result } => self.pins_loaded(generation, result),
+            ListMsg::MoreLoaded(generation, res) => self.more_loaded(generation, res),
+            ListMsg::PinsLoaded(generation, res) => self.pins_loaded(generation, res),
             ListMsg::RefreshProjects => self.read_projects(),
-            ListMsg::PollProjects { read } => self.poll_projects(read),
-            ListMsg::ProjectsLoaded {
-                read,
-                periodic,
-                result,
-            } => self.projects_loaded(read, periodic, result),
+            ListMsg::PollProjects(read) => self.poll_projects(read),
+            ListMsg::ProjectsLoaded(read, periodic, res) => {
+                self.projects_loaded(read, periodic, res);
+            }
             ListMsg::OpenFolders(open) => self.set_open_folders(open),
             ListMsg::LoadFolder(project, next) => self.load_folder(project, next),
-            ListMsg::FolderLoaded {
-                folder,
-                token,
-                read,
-                result,
-            } => self.folder_loaded(&folder, token, read, result),
-            ListMsg::HoldElapsed { generation } => {
-                if generation == self.list.generation {
-                    self.release_held_page(true);
-                }
+            ListMsg::FolderLoaded(f, tok, read, res) => self.folder_loaded(&f, tok, read, res),
+            ListMsg::HoldElapsed(generation) if generation == self.list.generation => {
+                self.release_held_page(true);
             }
+            ListMsg::HoldElapsed(_) => {}
         }
     }
 
     pub(crate) fn reset_list_window(&mut self) {
         self.cancel_list_timers();
-        let generation = self.list.generation;
-        let folders = self.list.folders.for_new_connection();
-        let listed = self.list.listed;
+        let (generation, folders, listed) = (
+            self.list.generation,
+            self.list.folders.for_new_connection(),
+            self.list.listed,
+        );
         self.list = ListWindow {
             generation,
             folders,
@@ -222,16 +191,9 @@ impl Engine {
     }
 
     pub(crate) fn cancel_list_timers(&mut self) {
-        for timer in [
-            self.list.refresh.take(),
-            self.list.reconcile.take(),
-            self.list.hold_timer.take(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            timer.abort();
-        }
+        abort_opt(&mut self.list.refresh);
+        abort_opt(&mut self.list.reconcile);
+        abort_opt(&mut self.list.hold_timer);
     }
 
     pub(crate) fn recheck_empty_watch(&mut self, now: u64) {
@@ -248,42 +210,43 @@ impl Engine {
 
     fn schedule_list_reconcile(&mut self) {
         abort_opt(&mut self.list.reconcile);
-        if self.is_demo() {
-            return;
+        if !self.is_demo() {
+            self.list.reconcile = Some(self.host.post_after(
+                LIST_RECONCILE_INTERVAL_MS,
+                &self.tx,
+                Msg::List(ListMsg::Refresh),
+            ));
         }
-        self.list.reconcile = Some(self.host.post_after(
-            LIST_RECONCILE_INTERVAL_MS,
-            &self.tx,
-            Msg::List(ListMsg::Refresh),
-        ));
     }
 
     pub(crate) fn first_sidebar_read(&mut self) {
         self.list.retry_initial_page = true;
-        let server = self
+        let Some(server) = self
             .sessions
             .connected_server()
-            .filter(|server| server.sidebar_read == SidebarRead::Snapshot);
-        let Some(server) = server else {
+            .filter(|s| s.sidebar_read == SidebarRead::Snapshot)
+        else {
             self.refresh_list();
             self.read_projects();
             self.read_open_folders();
             return;
         };
         self.list.generation = self.list.generation.wrapping_add(1);
-        let generation = self.list.generation;
+        let (generation, listed, limit) = (
+            self.list.generation,
+            self.list.listed,
+            self.list.reload_limit(),
+        );
         let (projects_read, ids) = self.list.folders.reserve_snapshot();
-        let listed = self.list.listed;
-        let limit = self.list.reload_limit();
         self.spawn_msg(move |sessions| async move {
-            let result = sessions
+            let res = sessions
                 .sidebar_snapshot(&server.scope, listed, limit, &ids)
                 .await;
-            Msg::List(ListMsg::SnapshotLoaded {
+            Msg::List(ListMsg::SnapshotLoaded(
                 generation,
                 projects_read,
-                result: Box::new(result),
-            })
+                Box::new(res),
+            ))
         });
     }
 
@@ -297,7 +260,7 @@ impl Engine {
             return;
         }
         let snapshot = match result {
-            Ok(snapshot) => snapshot,
+            Ok(s) => s,
             Err(error) => {
                 let reason = CoreError::from(error);
                 if reason.requires_sign_in() {
@@ -338,23 +301,24 @@ impl Engine {
         self.list.held = None;
         self.list.reload_pages = ReloadPages::new(self.list.rows);
         self.read_reload_page(None, self.list.reload_limit());
-        let generation = self.list.generation;
         if self.is_demo() {
             return;
         }
+        let generation = self.list.generation;
         self.spawn_msg(move |sessions| async move {
-            let result = sessions.pinned_session_page().await;
-            Msg::List(ListMsg::PinsLoaded { generation, result })
+            Msg::List(ListMsg::PinsLoaded(
+                generation,
+                sessions.pinned_session_page().await,
+            ))
         });
         self.refresh_folders();
     }
 
     fn read_reload_page(&self, after: Option<String>, limit: u32) {
-        let generation = self.list.generation;
-        let listed = self.list.listed;
+        let (generation, listed) = (self.list.generation, self.list.listed);
         self.spawn_msg(move |sessions| async move {
-            let result = sessions.listed_page(after.as_deref(), limit, listed).await;
-            Msg::List(ListMsg::Loaded { generation, result })
+            let res = sessions.listed_page(after.as_deref(), limit, listed).await;
+            Msg::List(ListMsg::Loaded(generation, res))
         });
     }
 
@@ -394,7 +358,7 @@ impl Engine {
                 self.list.hold_timer = Some(self.host.post_after(
                     HELD_PAGE_MAX_MS,
                     &self.tx,
-                    Msg::List(ListMsg::HoldElapsed { generation }),
+                    Msg::List(ListMsg::HoldElapsed(generation)),
                 ));
                 self.release_held_page(false);
             }
@@ -408,7 +372,7 @@ impl Engine {
                 if !timed_out {
                     self.leave_early();
                 }
-                self.list_failed(error);
+                self.fail_or_sign_in(ErrorScope::SessionList, error);
             }
         }
     }
@@ -428,20 +392,18 @@ impl Engine {
     }
 
     fn show_page(&mut self, page: SessionPage) {
-        self.list.rows = u32::try_from(page.selected_rows).unwrap_or(u32::MAX);
+        self.list.rows = u32_of(page.selected_rows);
         self.list.next_cursor = page.next_cursor;
         self.list.page_shown = true;
         let mut shown = page.sessions;
-        let mut kept: BTreeSet<String> = shown.iter().map(|row| row.id.clone()).collect();
+        let mut kept: BTreeSet<_> = shown.iter().map(|r| r.id.clone()).collect();
         let early = self.list.early_pins.take();
-        let pins = early
-            .as_ref()
-            .map_or(&self.list.pins, |early| &early.sessions);
-        let others: Vec<String> = pins
+        let pins = early.as_ref().map_or(&self.list.pins, |e| &e.sessions);
+        let others: Vec<_> = pins
             .iter()
             .chain(self.list.folders.rows())
-            .filter(|row| kept.insert(row.id.clone()))
-            .map(|row| row.id.clone())
+            .filter(|r| kept.insert(r.id.clone()))
+            .map(|r| r.id.clone())
             .collect();
         shown.extend(self.sessions.shown_summaries(&others));
         self.emit_sessions_reset(&shown);
@@ -462,30 +424,21 @@ impl Engine {
             return;
         }
         self.list.pins_answered = true;
-        self.apply_pins(result);
-        self.release_held_page(false);
-    }
-
-    fn apply_pins(&mut self, result: Result<Option<SessionPage>, SessionError>) {
-        let page = match result {
-            Ok(Some(page)) => page,
-            Ok(None) => {
-                self.list.pins.clear();
-                return;
+        match result {
+            Ok(Some(page)) if !self.list.page_shown => self.list.early_pins = Some(page),
+            Ok(Some(page)) => {
+                if !page.sessions.is_empty() {
+                    self.emit_sessions_upsert(&page.sessions);
+                    self.read_observe(&page.sessions);
+                    self.update_watch();
+                    self.saved_list_more(&page.rows);
+                }
+                self.list.pins = page.sessions;
             }
-            Err(error) => return self.list_failed(error),
-        };
-        if !self.list.page_shown {
-            self.list.early_pins = Some(page);
-            return;
+            Ok(None) => self.list.pins.clear(),
+            Err(error) => self.fail_or_sign_in(ErrorScope::SessionList, error),
         }
-        if !page.sessions.is_empty() {
-            self.emit_sessions_upsert(&page.sessions);
-            self.read_observe(&page.sessions);
-            self.update_watch();
-            self.saved_list_more(&page.rows);
-        }
-        self.list.pins = page.sessions;
+        self.release_held_page(false);
     }
 
     pub(crate) fn show_saved_list(
@@ -500,7 +453,7 @@ impl Engine {
                 .saved
                 .list
                 .as_ref()
-                .and_then(|list| list.viewer_id.as_deref());
+                .and_then(|l| l.viewer_id.as_deref());
             self.read.set_projects(&saved.projects, viewer);
             self.emit(CoreEvent::ProjectsLoaded {
                 projects: saved.projects.clone(),
@@ -526,13 +479,12 @@ impl Engine {
         };
         self.list.loading_more = true;
         self.emit_list_paging();
-        let generation = self.list.generation;
-        let listed = self.list.listed;
+        let (generation, listed) = (self.list.generation, self.list.listed);
         self.spawn_msg(move |sessions| async move {
-            let result = sessions
+            let res = sessions
                 .listed_page(Some(&cursor), DEFAULT_PAGE_LIMIT, listed)
                 .await;
-            Msg::List(ListMsg::MoreLoaded { generation, result })
+            Msg::List(ListMsg::MoreLoaded(generation, res))
         });
     }
 
@@ -543,8 +495,7 @@ impl Engine {
         self.list.loading_more = false;
         match result {
             Ok(page) => {
-                let added = u32::try_from(page.selected_rows).unwrap_or(u32::MAX);
-                self.list.rows = self.list.rows.saturating_add(added);
+                self.list.rows = self.list.rows.saturating_add(u32_of(page.selected_rows));
                 self.list.next_cursor = page.next_cursor;
                 if !page.sessions.is_empty() {
                     self.emit_sessions_upsert(&page.sessions);
@@ -556,7 +507,7 @@ impl Engine {
             }
             Err(error) => {
                 self.emit_list_paging();
-                self.list_failed(error);
+                self.fail_or_sign_in(ErrorScope::SessionList, error);
             }
         }
     }
@@ -567,29 +518,23 @@ impl Engine {
         } else {
             ListedSessions::Active
         };
-        if listed == self.list.listed {
-            return;
+        if listed != self.list.listed {
+            self.list.listed = listed;
+            self.list.rows = 0;
+            self.list.next_cursor = None;
+            self.refresh_list();
         }
-        self.list.listed = listed;
-        self.list.rows = 0;
-        self.list.next_cursor = None;
-        self.refresh_list();
-    }
-
-    fn list_failed(&mut self, error: SessionError) {
-        self.fail_or_sign_in(ErrorScope::SessionList, error);
     }
 
     fn emit_list_paging(&mut self) {
         let state = (self.list.next_cursor.is_some(), self.list.loading_more);
-        if self.list.reported == Some(state) {
-            return;
+        if self.list.reported != Some(state) {
+            self.list.reported = Some(state);
+            self.emit(CoreEvent::SessionListPagingChanged {
+                has_more: state.0,
+                is_loading: state.1,
+            });
         }
-        self.list.reported = Some(state);
-        self.emit(CoreEvent::SessionListPagingChanged {
-            has_more: state.0,
-            is_loading: state.1,
-        });
     }
 }
 

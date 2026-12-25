@@ -1,12 +1,10 @@
 //! Pull-request review threads: decoding, pagination, replies and validation.
 
-use serde_json::Value;
-
 use super::reviews::{
     MAX_REVIEW_COMMENT_CHARACTERS, ReviewAnchor, ReviewSide, review_comment_problem,
 };
 use crate::client::test_support::{Reply, RouteTransport, connected, json_str, query_value, run};
-
+use serde_json::Value;
 const THREADS: &str = "/v1/sessions/conv_a/resources/github/review-threads";
 const PR: &str = "https://github.com/o/r/pull/7";
 

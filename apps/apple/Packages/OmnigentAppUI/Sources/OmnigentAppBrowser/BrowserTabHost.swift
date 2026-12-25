@@ -1,3 +1,4 @@
+import CoreGraphics
 public import Foundation
 public import OSLog
 public import OmnigentAppUI
@@ -12,10 +13,8 @@ import OmnigentUIComponents
 #else
   public import UIKit
 #endif
-
 /// The app's browser tabs over `OmnigentBrowser`: one `BrowserTabModel` per tab, app-wide.
-@MainActor
-public final class BrowserTabHost: BrowserTabHosting {
+@MainActor public final class BrowserTabHost: BrowserTabHosting {
   /// The browser's profiles, history and prompts.
   public let environment: BrowserEnvironment
   private let agent: AgentBrowserController?
@@ -88,15 +87,14 @@ public final class BrowserTabHost: BrowserTabHosting {
   /// Returns the current toolbar and tab-strip status for browser tab `id`.
   public func status(of id: UUID) -> BrowserTabStatus? {
     guard let model = models[id] else { return nil }
-    // The profile dot only tells profiles apart, so it shows once there is more than one.
-    let profileColor =
-      environment.profiles.profiles.count > 1 ? model.profile?.color.platformColor : nil
     return BrowserTabStatus(
       title: model.displayTitle, url: model.url, isLoading: model.isLoading,
       isAudible: model.isAudible || model.isMuted,
       hasError: model.pageError.map { !$0.isCancellation } ?? false,
-      favicon: model.favicon?.pngData, profileColor: profileColor,
-      agentControl: model.agentControl.map(Self.badge))
+      favicon: model.favicon?.pngData,
+      profileColor: environment.profiles.profiles.count > 1
+        ? model.profile?.color.platformColor : nil, agentControl: model.agentControl.map(Self.badge)
+    )
   }
   /// Returns a reusable URL for conversation links when tab `id` is eligible.
   public func reusableLinkURL(of id: UUID) -> URL? {
@@ -146,10 +144,8 @@ public final class BrowserTabHost: BrowserTabHosting {
       if let model = models.removeValue(forKey: id) { closeOwned(model) }
     }
   }
-  @discardableResult
-  private func closeOwned(_ model: BrowserTabModel) -> BrowserTabRestoreState {
+  @discardableResult private func closeOwned(_ model: BrowserTabModel) -> BrowserTabRestoreState {
     let state = model.close()
-    // The page was pushed by `close()` just now; the tab store's entry replaces it.
     if environment.recentlyClosed.states.last?.id == state.id {
       _ = environment.recentlyClosed.popLast()
     }
@@ -162,7 +158,6 @@ public final class BrowserTabHost: BrowserTabHosting {
       decoded.id = id
       model = environment.restoreTab(decoded)
     } else {
-      // A tab saved before its page had any state: start it fresh at the new-tab page.
       model = environment.makeTab()
     }
     models[id] = model
@@ -170,7 +165,6 @@ public final class BrowserTabHost: BrowserTabHosting {
   }
   func encode(_ model: BrowserTabModel) -> Data? {
     do { return try encodeState(model.snapshotForRestore()) } catch {
-      // The tab still opens; it saves once the page reports a state that encodes.
       logger.error(
         "A new browser tab's state did not encode: \(String(describing: error), privacy: .public)")
       return nil
@@ -197,7 +191,6 @@ public final class BrowserTabHost: BrowserTabHosting {
       return
     }
     models[model.id] = model
-    // The opener's session is shown, so the new tab joins it.
     if let opener { tabs.select(opener.tab.id) }
     tabs.open(
       .browser(browserID: model.id), select: context.disposition != .backgroundTab,
@@ -217,116 +210,6 @@ public final class BrowserTabHost: BrowserTabHosting {
     }
     location.window.close(location.tab.id)
   }
-}
-
-func browserErrorView(
-  _ title: String, _ message: String, in context: NativeViewContext
-) -> NativeView {
-  NativeStack(
-    spacing: 8, insets: .init(16),
-    views: [
-      context.formHeading(title),
-      contentCaption(message, symbol: "exclamationmark.triangle", in: context, selectable: true),
-    ])
-}
-
-extension NativeViewContext {
-  /// Resolved when the menu is used so a hidden or closed tab cannot receive a command.
-  public var activeBrowserTab: BrowserTabController? { self[ActiveBrowser.self]?() }
-  fileprivate enum ActiveBrowser: NativeContextKey {
-    static let defaultValue: (@MainActor () -> BrowserTabController?)? = nil
-  }
-}
-
-private struct BrowserPageControl: NativeControlConfiguration {
-  typealias Control = BrowserTabController
-  typealias Coordinator = Void
-  let controller: BrowserTabController
-  func makeControl(context: Context) -> BrowserTabController {
-    refresh(controller, context: context)
-    return controller
-  }
-  func refresh(_ control: BrowserTabController, context: Context) {
-    let values = context.environment
-    control.commandsActive = values.isActiveTabPane && !values.isTabContentHidden
-  }
-}
-
-private final class BrowserHostPage: NativeLayoutView {
-  private let page: BoundControl<BrowserPageControl>
-  private let revision = NativeObservation()
-  private let title = NativeObservation()
-  private let focusHost = BrowserPageFocusHost()
-  init(
-    _ controller: BrowserTabController, in context: NativeViewContext,
-    onChange: @escaping @MainActor () -> Void
-  ) {
-    page = BrowserPageControl(controller: controller).makeView(in: context)
-    super.init(frame: .zero)
-    addSubview(page)
-    focusHost.attach(to: self)
-    let model = controller.model
-    var last = model.restoreRevision
-    revision.bind {
-      model.restoreRevision
-    } update: { next in
-      if next != last {
-        last = next
-        onChange()
-      }
-    }
-    update(in: context)
-  }
-  func update(in context: NativeViewContext) {
-    let controller = page.control
-    page.apply(page.configuration, in: context)
-    let model = controller.model
-    focusHost.update(model: model, in: context)
-    title.cancel()
-    guard controller.commandsActive else { return }
-    var output = context
-    output[NativeViewContext.ActiveBrowser.self] = { [weak self, weak controller] in
-      guard let controller, self?.contentIsAttached == true, controller.commandsActive,
-        !controller.model.isClosed
-      else { return nil }
-      return controller
-    }
-    output.workspaceCommands?(output)
-    title.bind {
-      model.displayTitle
-    } update: {
-      context.sessionTitle?($0, "")
-    }
-  }
-}
-
-#if os(macOS)
-  @MainActor private final class BrowserPageFocusHost {
-    private let focus = PageFocusView()
-    private let target = NativeObservation()
-    func attach(to parent: NativeView) { parent.addSubview(focus) }
-    func update(model: BrowserTabModel, in context: NativeViewContext) {
-      target.bind {
-        BrowserPageFocus.keyboardView(of: model)
-      } update: { [weak focus] keyboard in
-        focus?.update(
-          target: keyboard, isShown: !context.isTabContentHidden, isActive: context.isActiveTabPane)
-      }
-    }
-  }
-  enum BrowserPageFocus {
-    static func keyboardView(of model: BrowserTabModel) -> NSView? {
-      model.showsEmptyPage ? nil : model.tab?.keyboardView
-    }
-  }
-#else
-  @MainActor private struct BrowserPageFocusHost {
-    func attach(to parent: NativeView) {}
-    func update(model: BrowserTabModel, in context: NativeViewContext) {}
-  }
-#endif
-
-extension BrowserTabHost {
   func queueDesignRequest(_ request: BrowserDesignRequest, from model: BrowserTabModel)
     throws(BrowserError)
   {
@@ -347,49 +230,6 @@ extension BrowserTabHost {
       }
     }
   }
-}
-
-enum DesignRequestMessage {
-  static func text(_ request: BrowserDesignRequest) -> String {
-    switch request.content {
-    case .element(let element, let words):
-      DesignToolPrompt.annotate(
-        element: DesignPromptElement(
-          tag: element.tag, id: element.id, classes: element.classes, text: element.text,
-          testID: element.testID, ariaLabel: element.ariaLabel, role: element.role),
-        request: words, screenshotAttached: request.screenshotPNG != nil)
-    case .drawing(let note, _): DesignToolPrompt.draw(note: note, url: request.pageURL)
-    }
-  }
-  static func files(_ request: BrowserDesignRequest) -> [DesignOutboxRequest.File] {
-    guard let png = request.screenshotPNG else { return [] }
-    let name = request.tool == .annotate ? "design-element.png" : "design-drawing.png"
-    return [DesignOutboxRequest.File(name: name, mediaType: "image/png", data: png)]
-  }
-}
-
-/// A page an agent may drive over Chrome DevTools, as the runner's proxy lists it.
-nonisolated public struct BrowserDevToolsTab: Encodable, Equatable, Sendable {
-  /// The app tab's id.
-  public let tabID: String
-  /// The page's DevTools target id.
-  public let targetID: String
-  /// The committed URL.
-  public let url: String
-  /// The title.
-  public let title: String
-  /// `user` while the user holds the page, else `agent`.
-  public let owner: String
-  enum CodingKeys: String, CodingKey {
-    case tabID = "tab_id"
-    case targetID = "target_id"
-    case url
-    case title
-    case owner
-  }
-}
-
-extension BrowserTabHost {
   private static let targetWait = Duration.seconds(5)
   private static let targetPoll = Duration.milliseconds(100)
   static func badge(_ control: BrowserAgentControl) -> TabAgentControl {
@@ -429,7 +269,6 @@ extension BrowserTabHost {
     let appTab = tabs.group(sessionID).open(
       .browser(browserID: page.id), select: false, browserState: page.state)
     guard let target = await devToolsTarget(of: page.id, model: model, waiting: true) else {
-      // A page the agent cannot reach is no use to it; it never shows as a stray tab.
       tabs.close(appTab.id)
       throw .devToolsFailed(
         method: "Target.getTargetInfo",
@@ -441,18 +280,19 @@ extension BrowserTabHost {
   }
   /// Closes `sessionID`'s tab whose page is `targetID`.
   public func closeDevToolsTab(sessionID: String, targetID: String) throws(BrowserError) {
-    let id = try page(target: targetID, sessionID: sessionID)
-    guard let place = location(of: id) else { throw .tabClosed }
+    guard let place = location(of: try page(target: targetID, sessionID: sessionID)) else {
+      throw .tabClosed
+    }
     place.window.close(place.tab.id)
     keepHeldSessionsOpen()
   }
   /// Records what the agent does on a page.
   public func setDevToolsAgentState(
-    sessionID: String, targetID: String, state: String,
-    stopTurn: @escaping @MainActor () -> Void
+    sessionID: String, targetID: String, state: String, stopTurn: @escaping @MainActor () -> Void
   ) throws(BrowserError) {
-    let id = try page(target: targetID, sessionID: sessionID)
-    guard let model = models[id] else { throw .tabClosed }
+    guard let model = models[try page(target: targetID, sessionID: sessionID)] else {
+      throw .tabClosed
+    }
     switch state {
     case "active", "idle":
       guard model.agentControl != .user else { return }
@@ -464,9 +304,7 @@ extension BrowserTabHost {
   }
   /// Returns user control to the agent after a handoff completed in the page.
   public func finishHandoff(on id: UUID) {
-    if let model = models[id], model.agentControl == .user {
-      model.performAgentControl(.handBack)
-    }
+    if let model = models[id], model.agentControl == .user { model.performAgentControl(.handBack) }
   }
   func keepHeldSessionsOpen() {
     for groups in windows.values {
@@ -509,7 +347,6 @@ extension BrowserTabHost {
           devToolsTargets[id] = target
           return target
         } catch {
-          // A page that is still starting has no DevTools session yet.
           guard ContinuousClock.now < deadline else {
             logger.info(
               "A browser page has no DevTools target yet: \(String(describing: error), privacy: .public)"
@@ -544,7 +381,214 @@ extension BrowserTabHost {
       title: model.displayTitle, owner: model.agentControl == .user ? "user" : "agent")
   }
 }
-
+func browserErrorView(_ title: String, _ message: String, in context: NativeViewContext)
+  -> NativeView
+{
+  NativeStack(
+    spacing: 8, insets: .init(16),
+    views: [
+      context.formHeading(title),
+      contentCaption(message, symbol: "exclamationmark.triangle", in: context, selectable: true),
+    ])
+}
+extension NativeViewContext {
+  /// Resolved when the menu is used so a hidden or closed tab cannot receive a command.
+  public var activeBrowserTab: BrowserTabController? { self[ActiveBrowser.self]?() }
+  fileprivate enum ActiveBrowser: NativeContextKey {
+    static let defaultValue: (@MainActor () -> BrowserTabController?)? = nil
+  }
+}
+private struct BrowserPageControl: NativeControlConfiguration {
+  typealias Control = BrowserTabController
+  typealias Coordinator = Void
+  let controller: BrowserTabController
+  func makeControl(context: Context) -> BrowserTabController {
+    refresh(controller, context: context)
+    return controller
+  }
+  func refresh(_ control: BrowserTabController, context: Context) {
+    control.commandsActive =
+      context.environment.isActiveTabPane && !context.environment.isTabContentHidden
+  }
+}
+private final class BrowserHostPage: NativeLayoutView {
+  private let page: BoundControl<BrowserPageControl>
+  private let revision = NativeObservation()
+  private let title = NativeObservation()
+  #if os(macOS)
+    private let focus = PageFocusView()
+    private let focusTarget = NativeObservation()
+  #endif
+  init(
+    _ controller: BrowserTabController, in context: NativeViewContext,
+    onChange: @escaping @MainActor () -> Void
+  ) {
+    page = BrowserPageControl(controller: controller).makeView(in: context)
+    super.init(frame: .zero)
+    addSubview(page)
+    #if os(macOS)
+      addSubview(focus)
+    #endif
+    let model = controller.model
+    var last = model.restoreRevision
+    revision.bind {
+      model.restoreRevision
+    } update: { next in
+      if next != last {
+        last = next
+        onChange()
+      }
+    }
+    update(in: context)
+  }
+  func update(in context: NativeViewContext) {
+    let controller = page.control
+    page.apply(page.configuration, in: context)
+    let model = controller.model
+    #if os(macOS)
+      focusTarget.bind {
+        model.showsEmptyPage ? nil : model.tab?.keyboardView
+      } update: { [weak focus] keyboard in
+        focus?.update(
+          target: keyboard, isShown: !context.isTabContentHidden, isActive: context.isActiveTabPane)
+      }
+    #endif
+    title.cancel()
+    guard controller.commandsActive else { return }
+    var output = context
+    output[NativeViewContext.ActiveBrowser.self] = { [weak self, weak controller] in
+      guard let controller, self?.contentIsAttached == true, controller.commandsActive,
+        !controller.model.isClosed
+      else { return nil }
+      return controller
+    }
+    output.workspaceCommands?(output)
+    title.bind {
+      model.displayTitle
+    } update: {
+      context.sessionTitle?($0, "")
+    }
+  }
+}
+enum DesignRequestMessage {
+  static func text(_ request: BrowserDesignRequest) -> String {
+    switch request.content {
+    case .element(let element, let words):
+      DesignToolPrompt.annotate(
+        element: DesignPromptElement(
+          tag: element.tag, id: element.id, classes: element.classes, text: element.text,
+          testID: element.testID, ariaLabel: element.ariaLabel, role: element.role), request: words,
+        screenshotAttached: request.screenshotPNG != nil)
+    case .drawing(let note, _): DesignToolPrompt.draw(note: note, url: request.pageURL)
+    }
+  }
+  static func files(_ request: BrowserDesignRequest) -> [DesignOutboxRequest.File] {
+    request.screenshotPNG.map {
+      [
+        DesignOutboxRequest.File(
+          name: request.tool == .annotate ? "design-element.png" : "design-drawing.png",
+          mediaType: "image/png", data: $0)
+      ]
+    } ?? []
+  }
+}
+/// A page an agent may drive over Chrome DevTools, as the runner's proxy lists it.
+nonisolated public struct BrowserDevToolsTab: Encodable, Equatable, Sendable {
+  /// The app tab's id.
+  public let tabID: String
+  /// The page's DevTools target id.
+  public let targetID: String
+  /// The committed URL.
+  public let url: String
+  /// The title.
+  public let title: String
+  /// `user` while the user holds the page, else `agent`.
+  public let owner: String
+  enum CodingKeys: String, CodingKey {
+    case tabID = "tab_id"
+    case targetID = "target_id"
+    case url, title, owner
+  }
+}
 extension AppTab {
   fileprivate var browserPageID: UUID? { if case .browser(let id) = content { id } else { nil } }
+}
+private final class AgentBrowserMirror: NativeLayoutView {
+  private let tab: any BrowserTab
+  private let refreshInterval: Duration
+  private let status = NativeObservation()
+  private let snapshot = NativeIcon()
+  private let body = NativeSlot(content: nil)
+  private var context = NativeViewContext()
+  private var refresh: Task<Void, Never>?
+  private var attached = false
+  init(
+    tab: any BrowserTab, refreshInterval: Duration = .seconds(1),
+    in context: NativeViewContext = .init()
+  ) {
+    (self.tab, self.refreshInterval) = (tab, refreshInterval)
+    super.init(frame: .zero)
+    identify("agent-browser-tab")
+    let header = NativeStack(.horizontal, spacing: 8, insets: .init(8), alignment: .center)
+    header.append(
+      contentCaption("The agent is browsing. This view is read-only.", symbol: "eye", in: context))
+    let address = contentLabel("", font: context.font(.callout), color: .secondaryText, lines: 1)
+    address.lineBreakMode = .byTruncatingMiddle
+    header.append(address, share: 1)
+    let stack = NativeStack(views: [header])
+    stack.append(contentDivider(), fixed: 1)
+    stack.append(body, share: 1)
+    addSubview(stack)
+    body.content = LoadingCaptionView(title: "Loading page")
+    snapshot.configureAccessibility(label: "The page the agent is on", isElement: true)
+    attachmentDidChange = { [weak self] attached in
+      self?.attached = attached
+      self?.syncCapture()
+    }
+    status.observe { [weak self] in
+      address.setContent(tab.state.url?.absoluteString ?? "")
+      self?.showTitle()
+    }
+    update(in: context)
+  }
+  func update(in context: NativeViewContext) {
+    self.context = context
+    showTitle()
+    syncCapture()
+  }
+  private func showTitle() {
+    guard !context.isTabContentHidden, context.isActiveTabPane else { return }
+    context.sessionTitle?(tab.state.title.isEmpty ? "Agent Browser" : tab.state.title, "")
+  }
+  private func syncCapture() {
+    guard attached && !context.isTabContentHidden else {
+      refresh?.cancel()
+      refresh = nil
+      return
+    }
+    guard refresh == nil else { return }
+    refresh = Task { [weak self, tab, refreshInterval] in
+      while !Task.isCancelled, self != nil {
+        do {
+          let data = try await tab.takeSnapshotPNG()
+          guard !Task.isCancelled else { break }
+          if let image = NativeImage(data: data) {
+            self?.snapshot.image = image
+            self?.body.content = self?.snapshot
+          } else {
+            self?.showFailure("The page's picture could not be read.")
+          }
+        } catch {
+          if Task.isCancelled { break }
+          self?.showFailure(error.localizedDescription)
+        }
+        if (try? await Task.sleep(for: refreshInterval)) == nil { break }
+      }
+    }
+  }
+  private func showFailure(_ message: String) {
+    (snapshot.image, body.content) = (
+      nil, browserErrorView("No Picture of the Page", message, in: context)
+    )
+  }
 }

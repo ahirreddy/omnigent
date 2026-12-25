@@ -3,28 +3,19 @@ import OmnigentCoreFFI
 public import OmnigentStores
 public import OmnigentTerminalUI
 
-/// One session's terminal surfaces: one ``TerminalSurfaceController`` per terminal, kept alive
-/// across view changes (a Chat/Terminal switch, the terminal list) so the screen and scrollback
-/// survive. The terminal list and the harness view come from ``terminals``.
-///
-/// Keep one store per open session (for example next to its `ConversationStore`) and release it
-/// when the session closes; releasing it detaches every terminal.
+/// Keeps one ``TerminalSurfaceController`` per terminal alive for a session.
 @Observable
 public final class TerminalStore {
-  /// The session's terminal list and harness view.
+  /// The session's terminal list and harness state.
   public let terminals: SessionTerminalsStore
-  /// Surfaces by terminal id.
+  /// Active surface controllers keyed by terminal ID.
   public private(set) var controllers: [String: TerminalSurfaceController] = [:]
-  /// The last surface failure (libghostty could not start or create the surface).
+  /// The most recent surface creation failure.
   public internal(set) var lastError: GhosttyError?
-
   @ObservationIgnored private let makeController:
     (CoreTerminalConnection) throws(GhosttyError) -> TerminalSurfaceController
 
-  /// A store over `terminals`.
-  /// - Parameters:
-  ///   - terminals: The session's terminal list, from `ConnectionStore.terminals(_:)`.
-  ///   - runtime: The libghostty runtime; the shared one when `nil`.
+  /// Creates a store backed by `terminals` and an optional libghostty runtime.
   public convenience init(terminals: SessionTerminalsStore, runtime: GhosttyRuntime? = nil) {
     self.init(terminals: terminals) { connection throws(GhosttyError) in
       try TerminalSurfaceController(
@@ -33,10 +24,6 @@ public final class TerminalStore {
     }
   }
 
-  /// A store whose surfaces come from `makeController`, so a renderer failure can be tested.
-  /// - Parameters:
-  ///   - terminals: The session's terminal list.
-  ///   - makeController: Creates the surface of a connection.
   init(
     terminals: SessionTerminalsStore,
     makeController:
@@ -46,16 +33,10 @@ public final class TerminalStore {
     self.makeController = makeController
   }
 
-  /// The session.
+  /// The session identifier.
   public var sessionID: String { terminals.sessionID }
 
-  /// The surface of `terminalID`, creating (and starting) it on first use.
-  /// - Parameters:
-  ///   - terminalID: The terminal.
-  ///   - permissionLevel: The caller's permission level on the session; below owner attaches
-  ///     read-only.
-  ///   - hostID: The session's host, for sharded routing.
-  /// - Returns: The surface, or `nil` after recording the failure in ``lastError``.
+  /// Returns or creates the surface controller for `terminalID`.
   public func controller(for terminalID: String, permissionLevel: Int64?, hostID: String?)
     -> TerminalSurfaceController?
   {
@@ -74,11 +55,7 @@ public final class TerminalStore {
     }
   }
 
-  /// The surface of the session's harness TUI, when the core reports it is ready.
-  /// - Parameters:
-  ///   - permissionLevel: The caller's permission level on the session.
-  ///   - hostID: The session's host.
-  /// - Returns: The surface, or `nil` when there is none yet (see `terminals.harness`).
+  /// Returns the surface controller for the session's harness TUI when ready.
   public func harnessController(permissionLevel: Int64?, hostID: String?)
     -> TerminalSurfaceController?
   {
@@ -86,16 +63,13 @@ public final class TerminalStore {
     return controller(for: terminal.id, permissionLevel: permissionLevel, hostID: hostID)
   }
 
-  /// Detaches `terminalID` and drops its surface.
-  /// - Parameter terminalID: The terminal.
+  /// Detaches `terminalID` and releases its surface controller.
   public func close(_ terminalID: String) {
     controllers.removeValue(forKey: terminalID)?.connection?.stop()
   }
 
-  /// The app or window became visible: pending reconnects run now.
+  /// Resumes pending reconnects when the app or window becomes visible.
   public func foreground() {
-    for controller in controllers.values {
-      controller.connection?.foreground()
-    }
+    for controller in controllers.values { controller.connection?.foreground() }
   }
 }

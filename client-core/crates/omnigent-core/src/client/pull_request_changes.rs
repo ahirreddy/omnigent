@@ -10,6 +10,7 @@ use crate::client::json::{
 use crate::client::requests::{invalid_input, malformed};
 use crate::client::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::{pub_enums, pub_structs};
 
 /// The most commits the server lists for one pull request (GitHub's own limit).
 pub const PULL_REQUEST_COMMITS_LIMIT: u64 = 250;
@@ -31,19 +32,13 @@ pub struct Revision<'a> {
     pub head_sha: &'a str,
 }
 
-/// How a file changed in the pull request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestFileStatus"))]
-pub enum ChangedFileStatus {
-    /// Added.
-    Created,
-    /// Changed in place.
-    Modified,
-    /// Removed.
-    Deleted,
-    /// Moved, possibly with changes.
-    Renamed,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestFileStatus"))] pub enum ChangedFileStatus => "How a file changed in the pull request." {
+        Created => "Added.",
+        Modified => "Changed in place.",
+        Deleted => "Removed.",
+        Renamed => "Moved, possibly with changes.",
+    }
 }
 
 impl ChangedFileStatus {
@@ -57,91 +52,44 @@ impl ChangedFileStatus {
     }
 }
 
-/// One file the pull request changes, as the provider lists it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestChangedFile"))]
-pub struct ChangedFile {
-    /// The current path (the new name of a renamed file).
-    pub path: String,
-    /// How it changed.
-    pub status: ChangedFileStatus,
-    /// Added lines; `None` when the provider has no line counts.
-    pub lines_added: Option<u64>,
-    /// Removed lines; `None` when the provider has no line counts.
-    pub lines_removed: Option<u64>,
-    /// The old path of a renamed file.
-    pub previous_path: Option<String>,
-}
-
-/// The pull request's changed files, as the Changes list shows them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct PullRequestChanges {
-    /// `false` when the session has no workspace to read them from.
-    pub available: bool,
-    /// The files, in the provider's order.
-    pub files: Vec<ChangedFile>,
-    /// The provider truncated the list.
-    pub has_more: bool,
-    /// Why the list may be incomplete.
-    pub warning: Option<String>,
-    /// The provider's total changed-file count, when known.
-    pub total_count: Option<u64>,
-    /// The head the list describes, when the read was pinned and verified.
-    pub head_sha: Option<String>,
-    /// The base the list describes, when the read was pinned and verified.
-    pub base_sha: Option<String>,
-}
-
-/// One file's full text before and after the pull request, for expanding context.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct PullRequestFileContents {
-    /// The file.
-    pub path: String,
-    /// The text at the base; `None` for an added file.
-    pub before: Option<String>,
-    /// The text at the head; `None` for a deleted file.
-    pub after: Option<String>,
-}
-
-/// Another pull request whose head is a commit, such as a stacked PR's parent.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct CommitHeadOf {
-    /// Its number.
-    pub number: u64,
-    /// Its page.
-    pub url: Option<String>,
-    /// `OPEN`, `MERGED` or `CLOSED`.
-    pub state: Option<String>,
-}
-
-/// One commit of the pull request.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct PullRequestCommit {
-    /// The full commit id.
-    pub sha: String,
-    /// The first line of the message.
-    pub title: String,
-    /// The git author.
-    pub author: Option<String>,
-    /// The author date, ISO 8601.
-    pub date: Option<String>,
-    /// Other pull requests this commit heads.
-    pub head_of: Vec<CommitHeadOf>,
-}
-
-/// The pull request's commits, oldest first.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct PullRequestCommits {
-    /// At most [`PULL_REQUEST_COMMITS_LIMIT`].
-    pub commits: Vec<PullRequestCommit>,
-    /// The pull request has more commits than listed.
-    pub has_more: bool,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestChangedFile"))] pub struct ChangedFile => "One file the pull request changes, as the provider lists it." {
+        pub path: String => "The current path (the new name of a renamed file).",
+        pub status: ChangedFileStatus => "How it changed.",
+        pub lines_added: Option<u64> => "Added lines; `None` when the provider has no line counts.",
+        pub lines_removed: Option<u64> => "Removed lines; `None` when the provider has no line counts.",
+        pub previous_path: Option<String> => "The old path of a renamed file.",
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestChanges => "The pull request's changed files, as the Changes list shows them." {
+        pub available: bool => "`false` when the session has no workspace to read them from.",
+        pub files: Vec<ChangedFile> => "The files, in the provider's order.",
+        pub has_more: bool => "The provider truncated the list.",
+        pub warning: Option<String> => "Why the list may be incomplete.",
+        pub total_count: Option<u64> => "The provider's total changed-file count, when known.",
+        pub head_sha: Option<String> => "The head the list describes, when the read was pinned and verified.",
+        pub base_sha: Option<String> => "The base the list describes, when the read was pinned and verified.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestFileContents => "One file's full text before and after the pull request, for expanding context." {
+        pub path: String => "The file.",
+        pub before: Option<String> => "The text at the base; `None` for an added file.",
+        pub after: Option<String> => "The text at the head; `None` for a deleted file.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CommitHeadOf => "Another pull request whose head is a commit, such as a stacked PR's parent." {
+        pub number: u64 => "Its number.",
+        pub url: Option<String> => "Its page.",
+        pub state: Option<String> => "`OPEN`, `MERGED` or `CLOSED`.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestCommit => "One commit of the pull request." {
+        pub sha: String => "The full commit id.",
+        pub title: String => "The first line of the message.",
+        pub author: Option<String> => "The git author.",
+        pub date: Option<String> => "The author date, ISO 8601.",
+        pub head_of: Vec<CommitHeadOf> => "Other pull requests this commit heads.",
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestCommits => "The pull request's commits, oldest first." {
+        pub commits: Vec<PullRequestCommit> => "At most [`PULL_REQUEST_COMMITS_LIMIT`].",
+        pub has_more: bool => "The pull request has more commits than listed.",
+    }
 }
 
 fn pinned_query(
@@ -163,7 +111,6 @@ fn pinned_query(
 }
 
 /// Decodes a `/changes` body.
-///
 /// # Errors
 /// A description of the first malformed field.
 pub fn decode_changes(value: &Value) -> Result<PullRequestChanges, String> {
@@ -205,7 +152,6 @@ fn decode_head_of(commit: &Map<String, Value>) -> Result<Vec<CommitHeadOf>, Stri
 }
 
 /// Decodes a `/commits` body.
-///
 /// # Errors
 /// A description of the first malformed field.
 pub fn decode_commits(value: &Value) -> Result<PullRequestCommits, String> {
@@ -275,7 +221,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The pull request's changed files, pinned to `revision` when given.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::Rejected`] with the host's reason (a revision the PR moved past among them); [`SessionError::HostOffline`]; the read errors; [`SessionError::MalformedResponse`].
     pub async fn pull_request_changes(
@@ -292,7 +237,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The whole of `pr_url` as one unified-diff patch, pinned to `revision` when given; the answer names the revision it was read at.
-    ///
     /// # Errors
     /// As [`ClientCore::pull_request_changes`], with a `404` an error.
     pub async fn pull_request_patch(
@@ -309,7 +253,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// One file's text before and after the pull request, for expanding unchanged context.
-    ///
     /// # Errors
     /// [`SessionError::InvalidInput`] for a path with empty, `.` or `..` segments; otherwise as [`ClientCore::pull_request_patch`].
     pub async fn pull_request_file_contents(
@@ -340,7 +283,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The pull request's commits at `head_sha`, oldest first; `None` when the server or host predates the commit routes (it answers `404`).
-    ///
     /// # Errors
     /// As [`ClientCore::pull_request_patch`], except a `404`.
     pub async fn pull_request_commits(
@@ -358,7 +300,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// One commit's patch, read by its full id; `None` when the server or host predates the commit routes.
-    ///
     /// # Errors
     /// As [`ClientCore::pull_request_commits`].
     pub async fn pull_request_commit_diff(
@@ -376,7 +317,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The pull request's changes after `from_sha`, one of its commits, up to `head_sha`.
-    ///
     /// # Errors
     /// As [`ClientCore::pull_request_patch`]; a server or host without the route is [`SessionError::Rejected`] with [`COMPARE_UNSUPPORTED`].
     pub async fn pull_request_compare_diff(

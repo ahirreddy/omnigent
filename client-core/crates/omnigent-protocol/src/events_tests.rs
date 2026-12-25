@@ -1,20 +1,13 @@
 //! Server stream event wire decoding, unknown forward-compatibility, strict error guards,
 //! fixture sweeps, and recorded SSE frame snapshots.
 
-use serde_json::json;
-
+#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::*;
 use crate::Field;
 use crate::elicitation::{ElicitationAction, ElicitationResolution};
 use crate::items::ItemData;
-use crate::test_support::{all_fixtures, fixture_lines, parse_json};
-
-macro_rules! chk {
-    ($e:expr => $p:pat if $g:expr) => {
-        assert!(matches!($e, $p if $g));
-    };
-}
-
+use crate::test_support::{all_fixtures, asserts, chk, eqs, fixture_lines, parse_json};
+use serde_json::json;
 fn decode(value: Value) -> ServerStreamEvent {
     let text = value.to_string();
     ServerStreamEvent::from_value(value).unwrap_or_else(|e| panic!("{text}: {e}"))
@@ -29,53 +22,41 @@ fn known_union_dispatch_sparse_fields_and_bounded_unknown_fallback() {
     let mut types = E::KNOWN_TYPES.to_vec();
     types.sort_unstable();
     types.dedup();
-    assert!(E::KNOWN_TYPES.len() == 60 && types.len() == 60);
     for ev_ty in E::KNOWN_TYPES {
         if let Ok(ev) = E::from_value(json!({"type": ev_ty})) {
             assert!(!ev.is_unknown() && ev.event_type() == *ev_ty);
         }
     }
     for phantom in ["response.started", "session.skills"] {
-        let raw = format!(r#"{{"type":"{phantom}","conversation_id":"c"}}"#);
-        assert!(decode_str(&raw).is_unknown());
+        assert!(
+            decode_str(&format!(r#"{{"type":"{phantom}","conversation_id":"c"}}"#)).is_unknown()
+        );
     }
-    let unk = decode(json!({
-        "type": "response.future_activity", "id": "future-event", "message": "Useful future activity",
-        "payload": {"text": "visible ".repeat(20_000), "api_key": "PRIVATE_KEY", "encrypted_content": "PRIVATE_DATA"}
-    }));
+    let unk = decode(
+        json!({"type": "response.future_activity", "id": "future-event", "message": "Useful future activity", "payload": {"text": "visible ".repeat(20_000), "api_key": "PRIVATE_KEY", "encrypted_content": "PRIVATE_DATA"}}),
+    );
     let t = unk.unknown_display_text().unwrap();
-    assert!(t.contains("Useful future activity") && t.chars().count() < 50_000);
-    assert!(!t.contains("PRIVATE_"));
-    assert_eq!(serde_json::to_value(&unk).unwrap()["id"], "future-event");
-    let known = decode_str(r#"{"type":"session.model","model":"m"}"#);
-    assert_eq!(known.unknown_display_text(), None);
-    chk!(decode_str(r#"{"type":"session.model"}"#) => E::SessionModel(a) if a.model == Field::Absent);
-    chk!(decode_str(r#"{"type":"session.model","model":null}"#) => E::SessionModel(n) if n.model == Field::Null);
+    asserts! { t.contains("Useful future activity"); t.chars().count() < 50_000; !t.contains("PRIVATE_"); }
+    chk! {
+        decode_str(r#"{"type":"session.model"}"#) => E::SessionModel(a) if a.model == Field::Absent;
+        decode_str(r#"{"type":"session.model","model":null}"#) => E::SessionModel(n) if n.model == Field::Null;
+    }
+    eqs! {
+        (E::KNOWN_TYPES.len(), types.len()) => (60, 60);
+        (serde_json::to_value(&unk).unwrap()["id"].as_str(), decode_str(r#"{"type":"session.model","model":"m"}"#).unknown_display_text()) => (Some("future-event"), None);
+    }
 }
 
 #[test]
-fn typed_events_elicitations_and_todos() {
+fn typed_events_elicitations_todos_and_malformed_guards() {
     use ServerStreamEvent as E;
     let ev = |ty: &str, body: &str| decode_str(&format!(r#"{{"type":"{ty}",{body}}}"#));
-    chk!(ev("session.codex_approval_mode", r#""approval_mode":"approve-for-me""#) => E::SessionCodexApprovalMode(m) if m.approval_mode == CodexApprovalMode::ApproveForMe);
-    chk!(ev("session.goal.updated", r#""conversation_id":"s","source":"codex-native","reported_at":42,"goal":{"objective":"Review","status":"paused"}"#) => E::SessionGoalUpdated(g) if g.observation.goal.as_ref().unwrap().status == "paused");
-    chk!(ev("session.background_tasks", r#""conversation_id":"c","background_task_count":1,"background_tasks":[{"id":"bg1","command":"sleep 120"}]"#) => E::SessionBackgroundTasks(bg) if bg.background_tasks[0].command.as_deref() == Some("sleep 120"));
-    chk!(ev("session.journal.appended", r#""conversation_id":"c","entry":{"id":"e1","position":2,"created_at":1,"kind":"status","content":{"status":"done"}}"#) => E::SessionJournalAppended(jr) if jr.entry.to_value()["content"]["status"] == "done");
-    chk!(ev("response.elicitation_resolved", r#""elicitation_id":"e1","action":"accept""#) => E::ElicitationResolved(el) if el.resolution() == ElicitationResolution::Answered(ElicitationAction::Accept));
-    chk!(ev("session.input.consumed", r#""data":{"item_id":"i1","type":"message","cleared_pending_id":"p1","data":{"role":"user","content":[{"type":"input_text","text":"hi"}]}}"#) => E::SessionInputConsumed(inp) if inp.data.item().unwrap().id == "i1");
     let E::SessionTodos(todos) = ev(
         "session.todos",
         r#""todos":[{"content":"a","status":"brand_new"},{"id":"toolu_1","content":"b","status":"pending"},{"id":"","content":"c","status":"completed"}]"#,
     ) else {
         panic!()
     };
-    let keys: Vec<String> = todos.valid_todos().into_iter().map(|t| t.key).collect();
-    assert_eq!(keys, ["toolu_1", "task-3"]);
-}
-
-#[test]
-fn malformed_events_and_broken_items_fail_decode() {
-    use ServerStreamEvent as E;
     for raw in [
         r#""session.status""#,
         r#"{"type":""}"#,
@@ -90,10 +71,17 @@ fn malformed_events_and_broken_items_fail_decode() {
     ] {
         assert!(E::from_value(parse_json(raw)).is_err(), "{raw}");
     }
-    let syn = E::from_json(b"data: [DONE]");
-    assert!(matches!(syn, Err(DecodeError::Syntax { .. })));
-    let raw = r#"{"type":"response.output_item.done","item":{"id":"x","type":"future_item"}}"#;
-    chk!(decode_str(raw) => E::OutputItemDone(d) if matches!(d.item.data, ItemData::Unknown { .. }));
+    chk! {
+        ev("session.codex_approval_mode", r#""approval_mode":"approve-for-me""#) => E::SessionCodexApprovalMode(m) if m.approval_mode == CodexApprovalMode::ApproveForMe;
+        ev("session.goal.updated", r#""conversation_id":"s","source":"codex-native","reported_at":42,"goal":{"objective":"Review","status":"paused"}"#) => E::SessionGoalUpdated(g) if g.observation.goal.as_ref().unwrap().status == "paused";
+        ev("session.background_tasks", r#""conversation_id":"c","background_task_count":1,"background_tasks":[{"id":"bg1","command":"sleep 120"}]"#) => E::SessionBackgroundTasks(bg) if bg.background_tasks[0].command.as_deref() == Some("sleep 120");
+        ev("session.journal.appended", r#""conversation_id":"c","entry":{"id":"e1","position":2,"created_at":1,"kind":"status","content":{"status":"done"}}"#) => E::SessionJournalAppended(jr) if jr.entry.to_value()["content"]["status"] == "done";
+        ev("response.elicitation_resolved", r#""elicitation_id":"e1","action":"accept""#) => E::ElicitationResolved(el) if el.resolution() == ElicitationResolution::Answered(ElicitationAction::Accept);
+        ev("session.input.consumed", r#""data":{"item_id":"i1","type":"message","cleared_pending_id":"p1","data":{"role":"user","content":[{"type":"input_text","text":"hi"}]}}"#) => E::SessionInputConsumed(inp) if inp.data.item().unwrap().id == "i1";
+        E::from_json(b"data: [DONE]") => Err(DecodeError::Syntax { .. });
+        decode_str(r#"{"type":"response.output_item.done","item":{"id":"x","type":"future_item"}}"#) => E::OutputItemDone(d) if matches!(d.item.data, ItemData::Unknown { .. });
+    }
+    eqs! { todos.valid_todos().into_iter().map(|t| t.key).collect::<Vec<_>>() => ["toolu_1", "task-3"]; }
 }
 
 #[test]
@@ -106,11 +94,11 @@ fn every_fixture_event_decodes_and_recorded_stream_frames_snapshot() {
         while let Some(value) = stack.pop() {
             match value {
                 Value::Object(fields) => {
-                    let is_ev = fields
+                    if fields
                         .get("type")
                         .and_then(Value::as_str)
-                        .is_some_and(|t| t.contains('.'));
-                    if is_ev {
+                        .is_some_and(|t| t.contains('.'))
+                    {
                         let obj = Value::Object(fields);
                         match ServerStreamEvent::from_value(obj.clone()) {
                             Ok(ev) if ev.is_unknown() => unknown.push(ev.event_type().to_owned()),
@@ -136,23 +124,27 @@ fn every_fixture_event_decodes_and_recorded_stream_frames_snapshot() {
     unknown.sort();
     unknown.dedup();
     assert_eq!(unknown, ["session.skills"]);
-    for needle in
-        r#""context_tokens":"bad" "context_tokens":-1 "reasoning_effort":42 "index":0.5"#.split(' ')
-    {
+    for needle in [
+        r#""context_tokens":"bad""#,
+        r#""context_tokens":-1"#,
+        r#""reasoning_effort":42"#,
+        r#""index":0.5"#,
+    ] {
         assert!(rejected.iter().any(|r| r.contains(needle)), "{needle}");
     }
     assert!(rejected.len() == 4 && decoded > 250, "{decoded}");
-    let one = |frame: Value| {
-        let ev = decode(frame["data"].clone());
-        assert!(frame["event"].as_str() == Some(ev.event_type()) && !ev.is_unknown());
-        ev
-    };
     for name in [
         "recorded-turn-text-tool-completion",
         "recorded-reconnect-last-event-id-turn2",
     ] {
-        let lines = fixture_lines(&format!("sse/{name}.jsonl"));
-        let events: Vec<_> = lines.into_iter().map(one).collect();
+        let events: Vec<_> = fixture_lines(&format!("sse/{name}.jsonl"))
+            .into_iter()
+            .map(|frame| {
+                let ev = decode(frame["data"].clone());
+                assert!(frame["event"].as_str() == Some(ev.event_type()) && !ev.is_unknown());
+                ev
+            })
+            .collect();
         insta::assert_json_snapshot!(name, events);
     }
 }

@@ -19,37 +19,29 @@ mod state;
     reason = "test helpers are shared with the reconcile tests"
 )]
 pub(crate) mod tests;
-
-use omnigent_protocol::{DecodeError, FromWire, ServerStreamEvent};
-use serde_json::{Map, Value};
-
 use crate::macros::pub_enums;
 use crate::realtime::StreamEvent;
-
 pub use activity::{ProjectionError, drop_handback_results, interrupted_reply, project_item};
 pub use live::{BrowserActionRequest, Effects, LiveReducer, Outcome};
+use omnigent_protocol::{DecodeError, FromWire, ServerStreamEvent};
 pub use ops::{ChangeSet, RowOp, RowOpError, apply_row_ops, diff_rows};
 pub use presentation::{
     EventSection, capitalized, display_text, effort_label, fingerprint, model_label, sections,
 };
+use serde_json::{Map, Value};
 pub use state::{
     Activity, ActivityKind, Attachment, AttachmentKind, ChangedFile, ChangedFiles,
     ConversationSnapshot, Decision, DetailSection, EVENT_PREFIX, LIVE_PREFIX, MAX_RECORDS,
     QuickAnswer, ReportedValue, Row, RowRole, SessionEventState, SessionHeader, SessionSettings,
     TurnStatus, WorkspaceFileAccess,
 };
-
 pub_enums! {
-    /// Why an event could not be applied. The reducer state is unchanged.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum ReducerError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ReducerError => "Why an event could not be applied. The reducer state is unchanged." {
         #[error("could not decode stream event: {0}")] Decode(#[from] DecodeError) => "The event payload does not decode (a known type with a broken shape).",
         #[error("could not present committed item: {0}")] Projection(#[from] ProjectionError) => "A committed item cannot be shown.",
     }
 }
-
 const TASK_STATUS_ALIAS: &str = ".TaskStatus.";
-
 /// The canonical type of a wire event type: `response.TaskStatus.COMPLETED` becomes `response.completed` and the retired `response.started` becomes `response.in_progress` (wire-contract divergence D3).
 #[must_use]
 pub fn canonical_event_type(event_type: &str) -> String {
@@ -62,11 +54,9 @@ pub fn canonical_event_type(event_type: &str) -> String {
     }
     event_type.to_owned()
 }
-
 fn string<'a>(fields: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     fields.get(key).and_then(Value::as_str)
 }
-
 fn complete_item(fields: &mut Map<String, Value>) {
     let event_response = string(fields, "response_id").map(str::to_owned);
     let Some(Value::Object(item)) = fields.get_mut("item") else {
@@ -94,7 +84,6 @@ fn complete_item(fields: &mut Map<String, Value>) {
         item.insert("response_id".to_owned(), Value::String(response));
     }
 }
-
 /// Decodes one stream event payload (the SSE `data:` JSON) for the conversation `session_id`.
 /// # Errors
 /// The payload is not an object, has no `type`, or is a known type with a broken shape (for example a negative `context_tokens` or a fractional chunk `index`).
@@ -126,7 +115,6 @@ pub fn decode_event(
     fields.insert("type".to_owned(), Value::String(event_type));
     ServerStreamEvent::from_value(Value::Object(fields)).map(Some)
 }
-
 impl LiveReducer {
     /// Decodes and applies one stream event payload (the SSE `data:` JSON).
     /// # Errors
@@ -137,7 +125,6 @@ impl LiveReducer {
         };
         self.apply(&event)
     }
-
     /// Decodes and applies one event from the session stream machine.
     /// # Errors
     /// As [`LiveReducer::apply_value`].

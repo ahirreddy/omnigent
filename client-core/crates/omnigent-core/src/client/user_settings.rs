@@ -5,29 +5,22 @@ use serde_json::{Value, json};
 use super::json::{as_object, opt_str_non_empty, opt_u64};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 
 const TITLE_INSTRUCTIONS_PATH: &str = "/v1/settings/session-title-instructions";
 
 /// The server's limit until its first answer reports one.
 pub const DEFAULT_TITLE_INSTRUCTIONS_MAX_CHARS: u64 = 4000;
 
-/// The caller's saved title instructions and the limit the server enforces.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    feature = "uniffi",
-    derive(uniffi::Record),
-    uniffi(name = "SessionTitleInstructionsRecord")
-)]
-pub struct SessionTitleInstructions {
-    /// Saved guidance; `None` when only the server's or the default title prompt applies.
-    pub instructions: Option<String>,
-    /// The longest guidance the server accepts, in characters (code points).
-    pub max_chars: u64,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "SessionTitleInstructionsRecord"))] pub struct SessionTitleInstructions => "The caller's saved title instructions and the limit the server enforces." {
+        pub instructions: Option<String> => "Saved guidance; `None` when only the server's or the default title prompt applies.",
+        pub max_chars: u64 => "The longest guidance the server accepts, in characters (code points).",
+    }
 }
 
 impl SessionTitleInstructions {
     /// Decodes a `GET` or `PUT` answer.
-    ///
     /// # Errors
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
@@ -42,7 +35,6 @@ impl SessionTitleInstructions {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The caller's title instructions (`GET /v1/settings/session-title-instructions`).
-    ///
     /// # Errors
     /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn session_title_instructions(
@@ -57,7 +49,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Saves the caller's title instructions, trimmed; blank or `None` clears them (`PUT /v1/settings/session-title-instructions`).
-    ///
     /// # Errors
     /// `Rejected` (400) for guidance over the server's limit; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn save_session_title_instructions(

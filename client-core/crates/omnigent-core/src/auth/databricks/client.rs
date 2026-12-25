@@ -133,8 +133,6 @@ impl<'a, T: HttpTransport> OAuthClient<'a, T> {
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-
     use super::*;
     use crate::auth::databricks::test_support::{
         ACCOUNT_ISSUER, TOKEN_BODY, attempt_for, discovery_body, form_fields, url,
@@ -143,11 +141,10 @@ mod tests {
         FixedEntropy, ScriptedTransport, WORKSPACE_DOMAIN, header, response,
     };
     use crate::http::TransportError;
-
+    use futures::executor::block_on;
     fn ws() -> String {
         format!("https://test-workspace.cloud.{WORKSPACE_DOMAIN}")
     }
-
     fn exchange(t: &ScriptedTransport) -> Result<DatabricksTokens, DatabricksError> {
         let att = attempt_for(&ws(), &FixedEntropy::counting());
         let st = att.state().expose();
@@ -159,7 +156,6 @@ mod tests {
     #[test]
     fn exchange_refresh_and_error_sanitization() {
         use DatabricksError as E;
-
         let att = attempt_for(&ws(), &FixedEntropy::counting());
         let issuer = OAuthIssuer::parse(ACCOUNT_ISSUER).unwrap();
         let auth = AuthorizationResponse {
@@ -189,14 +185,12 @@ mod tests {
             assert!(r.url.starts_with(ACCOUNT_ISSUER));
         }
         assert_eq!(form_fields(&reqs[2])["refresh_token"], "old+/=&r");
-
         let disc = discovery_body(&format!("{}/oidc", ws()));
         t.json(200, &disc).json(401, "sensitive");
         let err = exchange(&t).unwrap_err();
         assert_eq!(err, E::TokenExchangeFailed { status: 401 });
         assert!(!format!("{err:?} {err}").contains("sensitive"));
         t.take();
-
         let loc = crate::http::HttpHeader::new("Location", "https://example.org/token");
         t.json(200, &disc).push(Ok(HttpResponse {
             status: 307,
@@ -219,7 +213,6 @@ mod tests {
     #[test]
     fn refresh_invalidates_only_on_400_invalid_grant() {
         use DatabricksError as E;
-
         let scope = attempt_for(&ws(), &FixedEntropy::counting())
             .scope()
             .clone();

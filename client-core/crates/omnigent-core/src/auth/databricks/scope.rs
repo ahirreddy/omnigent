@@ -146,7 +146,6 @@ mod tests {
             legacy,
             scope(&format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}"))
         );
-
         let org1 = scope(&format!("{base}/omnigent?o=123"));
         let org1_same = scope(&format!("{base}/omnigent/c/abc?view=chat&o=123#frag"));
         assert_eq!((&org1, org1.workspace_id()), (&org1_same, Some("123")));
@@ -158,7 +157,6 @@ mod tests {
             org1.account(),
             scope(&format!("{base}/omnigent?o=456")).account()
         );
-
         let cfg = config_with("test-client");
         for bad in ["o=", "o=123&o=456", "o=abc", "o=-1"] {
             let u = Url::parse(&format!("{base}/omnigent?{bad}")).unwrap();

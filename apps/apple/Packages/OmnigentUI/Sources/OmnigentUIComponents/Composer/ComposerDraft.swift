@@ -16,6 +16,7 @@ public struct ComposerDraft {
   public let get: @MainActor () -> String
   /// Replaces the text.
   public let set: @MainActor (String) -> Void
+  private var makeBinding: (@MainActor () -> NativeValue<String>)?
 
   /// Creates a draft from its accessors.
   public init(get: @escaping @MainActor () -> String, set: @escaping @MainActor (String) -> Void) {
@@ -34,17 +35,13 @@ public struct ComposerDraft {
     self.makeBinding = makeBinding
   }
 
-  private var makeBinding: (@MainActor () -> NativeValue<String>)?
-
   static func editorText(_ text: String) -> String {
     var draft = text
     draft.makeContiguousUTF8()
     return draft
   }
 
-  var binding: NativeValue<String> {
-    makeBinding?() ?? NativeValue(get: get, set: set)
-  }
+  var binding: NativeValue<String> { makeBinding?() ?? NativeValue(get: get, set: set) }
 }
 
 struct ComposerDraftInput {
@@ -70,30 +67,28 @@ struct ComposerDraftInput {
       pasted.retainFiles(state.attachments.map(\.id))
       return MacComposerTextEditor(
         text: $draft, source: source, style: style, placeholder: prompts.full,
-        compactPlaceholder: prompts.compact,
-        minLines: minLines, maxLines: maxLines, focus: focus, expansion: expansion,
-        paste: paste, shortcut: shortcut, references: pasted)
+        compactPlaceholder: prompts.compact, minLines: minLines, maxLines: maxLines, focus: focus,
+        expansion: expansion, paste: paste, shortcut: shortcut, references: pasted)
     }
   #else
     typealias Editor = TouchComposerTextEditor
 
     func editor() -> Editor {
       TouchComposerTextEditor(
-        text: $draft, source: source, style: style, placeholder: prompts.full,
-        minLines: minLines, maxLines: maxLines, focus: focus, shortcut: shortcut)
+        text: $draft, source: source, style: style, placeholder: prompts.full, minLines: minLines,
+        maxLines: maxLines, focus: focus, shortcut: shortcut)
     }
   #endif
 
   private func shortcut(
-    _ key: ShortcutKey, _ modifiers: ShortcutModifiers,
-    _ atBoundary: Bool, _ undoManager: UndoManager?
+    _ key: ShortcutKey, _ modifiers: ShortcutModifiers, _ atBoundary: Bool,
+    _ undoManager: UndoManager?
   ) -> ShortcutResult {
     switch key {
     case .return: keyboard().handleReturn(modifiers)
     case .tab: keyboard().handleTab(modifiers)
     case .upArrow, .downArrow:
-      keyboard().handleArrow(
-        key, modifiers: modifiers, atBoundary: atBoundary, editor: pasted)
+      keyboard().handleArrow(key, modifiers: modifiers, atBoundary: atBoundary, editor: pasted)
     case .escape: keyboard().handleEscape()
     case .delete:
       actions.deleteLastMention(
@@ -105,7 +100,6 @@ struct ComposerDraftInput {
 
 struct ComposerDraftStyle: Equatable {
   static let horizontalPadding: CGFloat = 5
-
   struct CLIColors: Equatable {
     let text: SRGB
     let placeholder: SRGB
@@ -118,34 +112,20 @@ struct ComposerDraftStyle: Equatable {
 
   var nativeFont: NativeFont {
     cli == nil
-      ? NativeFont.systemFont(ofSize: fontSize)
-      : NativeFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+      ? .systemFont(ofSize: fontSize) : .monospacedSystemFont(ofSize: fontSize, weight: .regular)
   }
-
   var paragraphStyle: NSMutableParagraphStyle {
     let style = NSMutableParagraphStyle()
     style.lineSpacing = leading
     return style
   }
-
-  var textColor: NativeColor {
-    #if os(macOS)
-      cli?.text.platformColor ?? .textColor
-    #else
-      cli?.text.platformColor ?? .label
-    #endif
-  }
-
-  var placeholderColor: NativeColor {
-    cli?.placeholder.platformColor ?? .secondaryLabel
-  }
-
+  var textColor: NativeColor { cli?.text.platformColor ?? ComposerPlatform.draftTextColor }
+  var placeholderColor: NativeColor { cli?.placeholder.platformColor ?? .secondaryLabel }
   var placeholderAttributes: [NSAttributedString.Key: Any] {
     [.font: nativeFont, .foregroundColor: placeholderColor, .paragraphStyle: paragraphStyle]
   }
 }
 
-/// Shared text, completion and command state for the chat and terminal-style composers.
 final class ComposerEditing {
   var input: ComposerView
   var context: NativeViewContext
@@ -165,18 +145,14 @@ final class ComposerEditing {
   private var previousDraft: String?
 
   init(_ input: ComposerView, in context: NativeViewContext) {
-    self.input = input
-    self.context = context
+    (self.input, self.context) = (input, context)
   }
 
   private var state: ComposerViewState { input.state }
   private var actions: ComposerActions { input.actions }
   private var draft: String { input.draft.value }
   var isEditable: Bool { state.isEditable && !state.isReadOnly && context.isEnabled }
-
-  var canAttach: Bool {
-    isEditable && state.acceptsAttachments && actions.addAttachments != nil
-  }
+  var canAttach: Bool { isEditable && state.acceptsAttachments && actions.addAttachments != nil }
 
   struct Edit: Equatable {
     let draft: String
@@ -199,8 +175,8 @@ final class ComposerEditing {
       hovered: input.isCLI && hovering.value, listening: composerIsDictating,
       highlighted: highlighted.value, dismissed: dismissed.value,
       pastedNames: pasted.names(in: state.attachments, target: actions.extras.pasteTarget),
-      shell: actions.extras.shellHint.map { $0(text) } ?? state.shellHint,
-      mode: mode.value, error: attachmentError.value)
+      shell: actions.extras.shellHint.map { $0(text) } ?? state.shellHint, mode: mode.value,
+      error: attachmentError.value)
   }
 
   func sync(_ edit: Edit) {
@@ -224,7 +200,6 @@ final class ComposerEditing {
 
   var keyboard: ComposerKeyboard { keyboard(rules: rules(read())) }
 
-  /// Rendering already resolved any live shell hint. A later key press reads it afresh.
   func keyboard(rules: ComposerSendRules) -> ComposerKeyboard {
     ComposerKeyboard(
       state: state, actions: actions, rules: rules, completions: completions,
@@ -242,15 +217,14 @@ final class ComposerEditing {
 
   func controls(_ rules: ComposerSendRules) -> ComposerControlParts {
     ComposerControlParts(
-      state: state, actions: actions, rules: rules,
-      hasDraft: rules.hasContent, isEditable: isEditable, canAttach: canAttach,
-      layout: context.composerLayoutStyle, isImporting: importing, isPickingPhotos: pickingPhotos,
-      isExpanded: expanded, loadProviders: load, perform: perform, pillDictate: dictate,
+      state: state, actions: actions, rules: rules, hasDraft: rules.hasContent,
+      isEditable: isEditable, canAttach: canAttach, layout: context.composerLayoutStyle,
+      isImporting: importing, isPickingPhotos: pickingPhotos, isExpanded: expanded,
+      loadProviders: load, perform: perform, pillDictate: dictate,
       showsSendChord: context.composerFillsWindow)
   }
 
   func editor(_ edit: Edit, rules: ComposerSendRules) -> ComposerDraftInput.Editor {
-    let cli = input.isCLI
     let source = ComposerTokenSource(
       commands: state.slashCommands, isShell: edit.shell != nil,
       mentions: state.mentions + edit.pastedNames)
@@ -259,7 +233,7 @@ final class ComposerEditing {
     return ComposerDraftInput(
       draft: input.draft, source: source, focus: focus.binding, pasted: pasted, state: state,
       actions: actions, keyboard: { self.keyboard }, prompts: rules.prompts,
-      minLines: edit.expanded ? 10 : (context.composerFillsWindow && !cli ? 3 : 1),
+      minLines: edit.expanded ? 10 : (context.composerFillsWindow && !input.isCLI ? 3 : 1),
       maxLines: edit.expanded ? 28 : maxLines, style: typography, expansion: expanded,
       pasteProviders: load
     ).editor()
@@ -267,8 +241,7 @@ final class ComposerEditing {
 
   private var typography: ComposerDraftStyle {
     if input.isCLI {
-      let size = CLIFontSize(context)
-      let palette = context.cliPalette
+      let (size, palette) = (CLIFontSize(context), context.cliPalette)
       return ComposerDraftStyle(
         fontSize: size.points, leading: size.lineSpacing, lineHeight: size.line,
         cli: .init(text: palette.userText, placeholder: palette.placeholder))
@@ -293,25 +266,21 @@ final class ComposerEditing {
       attachmentError.value = AttachmentLoading.unavailable(state.availability.reason)
       return
     }
-    let target = actions.extras.pasteTarget
-    let state = state
+    let (target, state) = (actions.extras.pasteTarget, state)
     Task { [weak self, pasted] in
       let result = await pasted.load(providers, target: target, state: state)
-      guard let self, target?.owner == self.actions.extras.pasteTarget?.owner else { return }
-      self.apply(result)
+      if let self, target?.owner == self.actions.extras.pasteTarget?.owner { self.apply(result) }
     }
   }
 
   func dictate() {
     guard isEditable else { return }
     #if os(iOS)
-      let base = draft
-      let binding = input.draft
+      let (base, binding) = (draft, input.draft)
       Task { [weak self] in
-        let problem = await SpeechDictation.shared.toggle { words in
-          binding.value = SpeechDictation.appending(words, to: base)
-        }
-        if let problem { self?.attachmentError.value = problem }
+        if let problem = await SpeechDictation.shared.toggle(update: {
+          binding.value = SpeechDictation.appending($0, to: base)
+        }) { self?.attachmentError.value = problem }
       }
     #else
       focus.binding.value = true
@@ -339,7 +308,6 @@ final class ComposerEditing {
     if let error = attachmentError.value { warnings.append(error) }
     return warnings
   }
-
 }
 
 /// Inputs that determine draft token tinting.
@@ -353,19 +321,12 @@ nonisolated public struct ComposerTokenSource: Hashable, Sendable {
 
   /// Creates a token source.
   public init(commands: [SlashCommand] = [], isShell: Bool = false, mentions: [String] = []) {
-    self.commands = commands
-    self.isShell = isShell
-    self.mentions = mentions
+    (self.commands, self.isShell, self.mentions) = (commands, isShell, mentions)
   }
 }
 
 nonisolated struct ComposerTokens: Hashable, Sendable {
-  enum Kind: Hashable, Sendable {
-    case command
-    case shell
-    case mention
-  }
-
+  enum Kind: Hashable, Sendable { case command, shell, mention }
   struct Token: Hashable, Sendable {
     var kind: Kind
     var range: Range<Int>
@@ -385,8 +346,9 @@ nonisolated struct ComposerTokens: Hashable, Sendable {
     let mentions = Self.mentions(in: draft, paths: source.mentions).filter { range in
       !taken.contains { $0.overlaps(range) }
     }
-    tokens += mentions.map { Token(kind: .mention, range: $0) }
-    self.tokens = tokens.sorted { $0.range.lowerBound < $1.range.lowerBound }
+    self.tokens = (tokens + mentions.map { Token(kind: .mention, range: $0) }).sorted {
+      $0.range.lowerBound < $1.range.lowerBound
+    }
   }
 
   static func command(in draft: String, commands: [SlashCommand]) -> Range<Int>? {
@@ -394,16 +356,11 @@ nonisolated struct ComposerTokens: Hashable, Sendable {
     let content = draft.drop(while: \.isWhitespace)
     guard let initial = content.unicodeScalars.first else { return nil }
     if initial != "/", initial != "$", commands.allSatisfy({ $0.prefix == "/" || $0.prefix == "$" })
-    {
-      return nil
-    }
-    let firstWord = content.prefix { !$0.isWhitespace }
-    let word = String(firstWord)
+    { return nil }
+    let word = String(content.prefix { !$0.isWhitespace })
     let lowercasedWord = word.lowercased()
-    let known = commands.contains { command in
-      command.isSkill ? command.id == word : command.id.lowercased() == lowercasedWord
-    }
-    guard known else { return nil }
+    guard commands.contains(where: { $0.isSkill ? $0.id == word : $0.id.lowercased() == lowercasedWord })
+    else { return nil }
     let leading = draft.distance(from: draft.startIndex, to: content.startIndex)
     return leading..<leading + word.count
   }
@@ -416,7 +373,6 @@ nonisolated struct ComposerTokens: Hashable, Sendable {
     let tokens = Set(paths.map { "@\($0)" }).map(Array.init).sorted { $0.count > $1.count }
     let firstIndex = String.Index(first, within: draft) ?? draft.startIndex
     let lastIndex = String.Index(last, within: draft) ?? draft.endIndex
-    // Keep the adjacent characters for word boundaries and match paths by whole graphemes.
     let lower = firstIndex == draft.startIndex ? firstIndex : draft.index(before: firstIndex)
     let upper =
       draft.index(
@@ -461,28 +417,33 @@ struct ReplaceDraftPrompt {
     return context.confirm(
       "Replace your draft?",
       message:
-        "The composer already has an unsent message. Editing this message replaces that text "
-        + "and its attachments.", accept: "Replace draft", identifier: "replace-draft-confirm",
-      cancel: "Keep draft", onCancel: { keep?() }, action: replace)
+        "The composer already has an unsent message. Editing this message replaces that text and its attachments.",
+      accept: "Replace draft", identifier: "replace-draft-confirm", cancel: "Keep draft",
+      onCancel: { keep?() }, action: replace)
   }
 }
 
 final class ComposerDraftMeasurement {
+  private struct Bounds: Hashable {
+    let width: CGFloat
+    let limit: CGFloat
+  }
   private var framesetter: CTFramesetter?
   private var length = 0
   private var previousFont: NativeFont?
   private var leading: CGFloat = 0
   private var previousDraft: String?
+  private var heights: [Bounds: CGFloat] = [:]
 
   func size(
-    of draft: String, proposedWidth: CGFloat?, style: ComposerDraftStyle,
-    minLines: Int, maxLines: Int
+    of draft: String, proposedWidth: CGFloat?, style: ComposerDraftStyle, minLines: Int,
+    maxLines: Int
   ) -> CGSize {
     let width = proposedWidth.flatMap { $0.isFinite ? $0 : nil } ?? 320
     let limit = style.lineHeight * CGFloat(maxLines)
     let height = height(
-      of: draft, width: max(1, width - 2 * ComposerDraftStyle.horizontalPadding),
-      limit: limit, font: style.nativeFont, leading: style.leading)
+      of: draft, width: max(1, width - 2 * ComposerDraftStyle.horizontalPadding), limit: limit,
+      font: style.nativeFont, leading: style.leading)
     return CGSize(
       width: width, height: min(limit, max(style.lineHeight * CGFloat(minLines), height)))
   }
@@ -491,48 +452,29 @@ final class ComposerDraftMeasurement {
     of draft: String, width: CGFloat, limit: CGFloat, font: NativeFont, leading: CGFloat
   ) -> CGFloat {
     if previousDraft != draft || previousFont != font || self.leading != leading {
-      previousDraft = draft
-      previousFont = font
-      self.leading = leading
-      framesetter = nil
+      (previousDraft, previousFont, self.leading, framesetter) = (draft, font, leading, nil)
       heights.removeAll(keepingCapacity: true)
     }
     let bounds = Bounds(width: width, limit: limit)
     if let cached = heights[bounds] { return cached }
     let result = measure(draft, width: width, limit: limit, font: font, leading: leading)
-    // A pane only needs its recent proposals, even during a long resize gesture.
     if heights.count == 4 { heights.removeAll(keepingCapacity: true) }
     heights[bounds] = result
     return result
-  }
-
-  private struct Bounds: Hashable {
-    let width: CGFloat
-    let limit: CGFloat
-  }
-
-  private var heights: [Bounds: CGFloat] = [:]
-
-  /// A trailing empty line needs a glyph in the measuring copy to reserve room for the caret.
-  private func measurementText(for draft: String) -> String {
-    guard let last = draft.last else { return " " }
-    return last.isNewline ? draft + " " : draft
   }
 
   private func measure(
     _ draft: String, width: CGFloat, limit: CGFloat, font: NativeFont, leading: CGFloat
   ) -> CGFloat {
     let fullLines = Int(ceil(limit / (font.ascender - font.descender))) + 1
-    // A pasted log can fill the editor with hard breaks alone, at any width.
     if Theme.lineCount(draft, upTo: fullLines) >= fullLines { return limit }
     if framesetter == nil {
       let style = NSMutableParagraphStyle()
       style.lineSpacing = leading
+      let measured = draft.last.map { $0.isNewline ? draft + " " : draft } ?? " "
       let text = NSAttributedString(
-        string: measurementText(for: draft),
-        attributes: [.font: font, .paragraphStyle: style])
-      framesetter = CTFramesetterCreateWithAttributedString(text)
-      length = text.length
+        string: measured, attributes: [.font: font, .paragraphStyle: style])
+      (framesetter, length) = (CTFramesetterCreateWithAttributedString(text), text.length)
     }
     guard let framesetter else { return 0 }
     var fitted = CFRange()
@@ -542,7 +484,7 @@ final class ComposerDraftMeasurement {
   }
 }
 
-struct ComposerTextStyler {
+final class ComposerTextStyler {
   private var lastStyle: ComposerDraftStyle?
   private var lastSource: ComposerTokenSource?
   private var lastAccent: NativeColor?
@@ -550,15 +492,11 @@ struct ComposerTextStyler {
   private var hadTokens = false
   private(set) var baseColor: NativeColor?
 
-  mutating func invalidateText() { lastText = nil }
-  mutating func invalidateAll() {
-    lastStyle = nil
-    lastText = nil
-  }
-
+  func invalidateText() { lastText = nil }
+  func invalidateAll() { (lastStyle, lastText) = (nil, nil) }
   func typographyChanged(for style: ComposerDraftStyle) -> Bool { lastStyle != style }
 
-  mutating func apply(
+  func apply(
     draft: String, style: ComposerDraftStyle, source: ComposerTokenSource, accent: NativeColor,
     storage: NSMutableAttributedString,
     onTypography: (NativeFont, NativeColor, NSMutableParagraphStyle) -> Void
@@ -568,30 +506,24 @@ struct ComposerTextStyler {
     guard styleChanged || lastText != draft else { return }
     let base = style.textColor
     if typography {
-      baseColor = base
+      (baseColor, lastStyle) = (base, style)
       onTypography(style.nativeFont, base, style.paragraphStyle)
-      lastStyle = style
     }
     let tokens = ComposerTokens(draft: draft, source: source).tokens
     if hadTokens || !tokens.isEmpty || styleChanged {
       ComposerTextTint.apply(tokens, to: storage, accent: accent, base: baseColor ?? base)
     }
-    hadTokens = !tokens.isEmpty
-    lastSource = source
-    lastAccent = accent
-    lastText = draft
+    (hadTokens, lastSource, lastAccent, lastText) = (!tokens.isEmpty, source, accent, draft)
   }
 }
 
 enum ComposerTextTint {
-  /// Changes only mismatched color runs, preserving text, selection and typing attributes.
   static func apply(
-    _ tokens: [ComposerTokens.Token], to storage: NSMutableAttributedString,
-    accent: NativeColor, base: NativeColor
+    _ tokens: [ComposerTokens.Token], to storage: NSMutableAttributedString, accent: NativeColor,
+    base: NativeColor
   ) {
     let draft = storage.string
-    var cursor = draft.startIndex
-    var offset = 0
+    var (cursor, offset) = (draft.startIndex, 0)
     storage.beginEditing()
     defer { storage.endEditing() }
     for token in tokens {
@@ -601,8 +533,7 @@ enum ComposerTextTint {
       color(
         storage, NSRange(start..<end, in: draft), accent,
         token.kind == .mention ? accent.withAlphaComponent(0.12) : nil)
-      cursor = end
-      offset = token.range.upperBound
+      (cursor, offset) = (end, token.range.upperBound)
     }
     color(storage, NSRange(cursor..<draft.endIndex, in: draft), base, nil)
   }

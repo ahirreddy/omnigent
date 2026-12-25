@@ -17,11 +17,9 @@ nonisolated public struct NotificationActivation: Hashable, Sendable {
   public var serverURL: URL
   /// Where to go.
   public var route: DeepLinkRoute
-
   /// Creates an activation.
   public init(serverURL: URL, route: DeepLinkRoute) {
-    self.serverURL = serverURL
-    self.route = route
+    (self.serverURL, self.route) = (serverURL, route)
   }
 }
 
@@ -49,8 +47,7 @@ nonisolated protocol NotificationSystemCenter: AnyObject {
 extension UNUserNotificationCenter: NotificationSystemCenter {}
 
 /// `UNUserNotificationCenter` wrapper.
-@Observable
-public final class DesktopNotificationCenter: NSObject {
+@Observable public final class DesktopNotificationCenter: NSObject {
   /// Notification permission.
   public enum Authorization: Hashable, Sendable {
     case unknown
@@ -59,20 +56,15 @@ public final class DesktopNotificationCenter: NSObject {
     case authorized
     case provisional
   }
-
   nonisolated static let payloadKey = "omnigent.desktop"
-
   /// The last authorization read.
   public internal(set) var authorization: Authorization = .unknown
-
   /// Frontmost window state, usually `ServerWindowRegistry.notificationContext`.
   @ObservationIgnored public var contextProvider: () -> NotificationContext = {
-    NotificationContext(appIsActive: false, viewing: nil, activeServerCount: 0)
+    .init(appIsActive: false, viewing: nil, activeServerCount: 0)
   }
   /// The user's notification choices.
-  @ObservationIgnored public var preferencesProvider: () -> NotificationPreferences = {
-    NotificationPreferences()
-  }
+  @ObservationIgnored public var preferencesProvider: () -> NotificationPreferences = { .init() }
   /// The chosen system sound.
   @ObservationIgnored public var soundNameProvider: () -> String = { SystemSounds.defaultName }
   /// Called when the user clicks a notification.
@@ -83,66 +75,50 @@ public final class DesktopNotificationCenter: NSObject {
   @ObservationIgnored private let reportIssue: DesktopIssueReporter
   @ObservationIgnored var systemCenter: @MainActor () -> (any NotificationSystemCenter)? =
     DesktopNotificationCenter.currentSystemCenter
-
   /// Creates the wrapper. Call `installAsDelegate()` from `applicationWillFinishLaunching`.
   public init(reportIssue: @escaping DesktopIssueReporter = StandardErrorIssueReporter.report) {
     self.reportIssue = reportIssue
     super.init()
   }
-
   /// Whether this process can use `UNUserNotificationCenter`.
   public static var isAvailable: Bool { Bundle.main.bundleIdentifier != nil }
-
   static func systemSettingsURL(bundleIdentifier: String?) -> URL? {
-    var components = URLComponents()
-    components.scheme = "x-apple.systempreferences"
-    components.path = "com.apple.Notifications-Settings.extension"
-    components.queryItems = bundleIdentifier.map { [URLQueryItem(name: "id", value: $0)] }
-    return components.url
+    var comps = URLComponents(
+      string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+    comps?.queryItems = bundleIdentifier.map { [URLQueryItem(name: "id", value: $0)] }
+    return comps?.url
   }
-
   private static func currentSystemCenter() -> (any NotificationSystemCenter)? {
     guard isAvailable else { return nil }
     // coverage:off only in an app bundle
     return UNUserNotificationCenter.current()
     // coverage:on
   }
-
   private func center() throws(DesktopNotificationError) -> any NotificationSystemCenter {
     guard let center = systemCenter() else { throw .unavailable }
     return center
   }
-
   /// Becomes the center's delegate so banners show while frontmost and taps are routed.
-  public func installAsDelegate() throws(DesktopNotificationError) {
-    try center().delegate = self
-  }
-
+  public func installAsDelegate() throws(DesktopNotificationError) { try center().delegate = self }
   /// Registers the categories whose action buttons notifications may use.
   public func setCategories(_ categories: Set<UNNotificationCategory>)
     throws(DesktopNotificationError)
-  {
-    try center().setNotificationCategories(categories)
-  }
-
+  { try center().setNotificationCategories(categories) }
   /// Asks for alert, sound and badge permission. The badge is needed for the Dock count.
-  @discardableResult
-  public func requestAuthorization() async throws(DesktopNotificationError) -> Bool {
+  @discardableResult public func requestAuthorization() async throws(DesktopNotificationError)
+    -> Bool
+  {
     let center = try center()
     let granted: Bool
     do { granted = try await center.requestAuthorization(options: [.alert, .sound, .badge]) } catch
-    {
-      throw .authorization(error)
-    }
+    { throw .authorization(error) }
     try await refreshAuthorization()
     return granted
   }
-
   /// Re-reads the permission, for example when the Settings window appears.
   public func refreshAuthorization() async throws(DesktopNotificationError) {
-    let settings = try await center().notificationSettings()
     authorization =
-      switch settings.authorizationStatus {
+      switch try await center().notificationSettings().authorizationStatus {
       case .notDetermined: .notDetermined
       case .denied: .denied
       case .authorized, .ephemeral: .authorized
@@ -150,36 +126,31 @@ public final class DesktopNotificationCenter: NSObject {
       @unknown default: .unknown
       }
   }
-
   /// Applies the policy and posts the notification if it passes.
-  @discardableResult
-  public func post(_ event: DesktopNotificationEvent) async throws(DesktopNotificationError)
-    -> NotificationDecision
+  @discardableResult public func post(_ event: DesktopNotificationEvent)
+    async throws(DesktopNotificationError) -> NotificationDecision
   {
     let decision = NotificationPolicy.decide(
       event, context: contextProvider(), preferences: preferencesProvider())
-    guard case .deliver(let delivery) = decision else { return decision }
+    guard case .deliver(let del) = decision else { return decision }
     let center = try center()
     let content = UNMutableNotificationContent()
-    content.title = delivery.title
-    content.body = delivery.body
-    content.threadIdentifier = delivery.threadIdentifier
-    if let category = delivery.categoryIdentifier { content.categoryIdentifier = category }
+    (content.title, content.body, content.threadIdentifier) =
+      (del.title, del.body, del.threadIdentifier)
+    if let cat = del.categoryIdentifier { content.categoryIdentifier = cat }
     content.userInfo = [Self.payloadKey: Self.payload(for: event)]
     // Sound is played by the app so it can be chosen, opt-in and throttled per session.
     content.sound = nil
-    let request = UNNotificationRequest(
-      identifier: delivery.identifier, content: content, trigger: nil)
-    do { try await center.add(request) } catch { throw .post(error) }
-    if delivery.wantsSound, throttle.shouldPlay(key: delivery.identifier, now: Date()) {
+    let req = UNNotificationRequest(identifier: del.identifier, content: content, trigger: nil)
+    do { try await center.add(req) } catch { throw .post(error) }
+    if del.wantsSound, throttle.shouldPlay(key: del.identifier, now: Date()) {
       do { try SystemSounds.play(soundNameProvider()) } catch {
         reportIssue(.notificationFailed(error))
       }
     }
-    if delivery.requestsAttention { DockAttention.requestAttention() }
+    if del.requestsAttention { DockAttention.requestAttention() }
     return decision
   }
-
   /// Removes delivered notifications for a conversation, for example once the user opens it.
   public func removeDelivered(sessionID: String, origin: ServerOrigin)
     throws(DesktopNotificationError)
@@ -187,50 +158,35 @@ public final class DesktopNotificationCenter: NSObject {
     try center().removeDeliveredNotifications(
       withIdentifiers: [NotificationPolicy.identifier(origin: origin, sessionID: sessionID)])
   }
-
   static func payload(for event: DesktopNotificationEvent) -> [String: any Sendable] {
-    var payload: [String: any Sendable] = [
-      "version": 1, "serverURL": event.serverURL.absoluteString,
-    ]
-    if let sessionID = event.sessionID { payload["sessionID"] = sessionID }
-    if let actions = event.actions { payload["actionContext"] = actions.context }
-    return payload
+    var out: [String: any Sendable] = ["version": 1, "serverURL": event.serverURL.absoluteString]
+    if let sid = event.sessionID { out["sessionID"] = sid }
+    if let actions = event.actions { out["actionContext"] = actions.context }
+    return out
   }
-
   nonisolated static func activation(from userInfo: [AnyHashable: Any]) -> NotificationActivation? {
-    guard let payload = userInfo[payloadKey] as? [String: Any], payload["version"] as? Int == 1,
-      let rawURL = payload["serverURL"] as? String, let serverURL = URL(string: rawURL)
+    guard let data = userInfo[payloadKey] as? [String: Any], data["version"] as? Int == 1,
+      let raw = data["serverURL"] as? String, let url = URL(string: raw)
     else { return nil }
-    guard let sessionID = payload["sessionID"] as? String else {
-      return NotificationActivation(serverURL: serverURL, route: .home)
-    }
-    guard !sessionID.isEmpty, !sessionID.contains("/") else { return nil }
-    return NotificationActivation(serverURL: serverURL, route: .conversation(sessionID: sessionID))
+    guard let sid = data["sessionID"] as? String else { return .init(serverURL: url, route: .home) }
+    guard !sid.isEmpty, !sid.contains("/") else { return nil }
+    return .init(serverURL: url, route: .conversation(sessionID: sid))
   }
-
-  func presentationOptions(for activation: NotificationActivation?)
-    -> UNNotificationPresentationOptions
-  {
-    guard let activation, case .conversation(let sessionID) = activation.route else {
-      return [.banner, .list]
-    }
+  func presentationOptions(for act: NotificationActivation?) -> UNNotificationPresentationOptions {
+    guard let act, case .conversation(let sid) = act.route else { return [.banner, .list] }
     let origin: ServerOrigin
-    do { origin = try ServerOrigin(url: activation.serverURL) } catch {
-      reportIssue(.invalidServerURL(activation.serverURL, error))
+    do { origin = try ServerOrigin(url: act.serverURL) } catch {
+      reportIssue(.invalidServerURL(act.serverURL, error))
       return [.banner, .list]
     }
-    let context = contextProvider()
-    return context.appIsActive
-      && context.viewing == ViewedSession(origin: origin, sessionID: sessionID)
+    let ctx = contextProvider()
+    return ctx.appIsActive && ctx.viewing == ViewedSession(origin: origin, sessionID: sid)
       ? [] : [.banner, .list]
   }
-
   private func perform(_ action: NotificationActionResponse) async { await onAction(action) }
-
   private func activate(_ activation: NotificationActivation?, identifier: String) {
     guard let activation else {
-      reportIssue(.unrecognizedNotificationPayload(identifier: identifier))
-      return
+      return reportIssue(.unrecognizedNotificationPayload(identifier: identifier))
     }
     onActivate(activation)
   }
@@ -241,10 +197,9 @@ extension DesktopNotificationCenter: UNUserNotificationCenterDelegate {
   nonisolated public func userNotificationCenter(
     _ center: UNUserNotificationCenter, willPresent notification: UNNotification
   ) async -> UNNotificationPresentationOptions {
-    let activation = Self.activation(from: notification.request.content.userInfo)
-    return await MainActor.run { presentationOptions(for: activation) }
+    let act = Self.activation(from: notification.request.content.userInfo)
+    return await MainActor.run { presentationOptions(for: act) }
   }
-
   /// Routes a click on the notification body to its conversation.
   nonisolated public func userNotificationCenter(
     _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
@@ -255,25 +210,22 @@ extension DesktopNotificationCenter: UNUserNotificationCenterDelegate {
       userInfo: response.notification.request.content.userInfo,
       text: (response as? UNTextInputNotificationResponse)?.userText)
   }
-
   nonisolated func respond(
     actionIdentifier: String, identifier: String, userInfo: [AnyHashable: Any], text: String?
   ) async {
-    let activation = Self.activation(from: userInfo)
+    let act = Self.activation(from: userInfo)
     switch actionIdentifier {
     case UNNotificationDefaultActionIdentifier:
-      await MainActor.run { activate(activation, identifier: identifier) }
-    case UNNotificationDismissActionIdentifier:
-      return
+      await MainActor.run { activate(act, identifier: identifier) }
+    case UNNotificationDismissActionIdentifier: return
     default:
       let payload = userInfo[Self.payloadKey] as? [String: Any]
-      guard let activation, let context = payload?["actionContext"] as? [String: String] else {
+      guard let act, let ctx = payload?["actionContext"] as? [String: String] else {
         await MainActor.run { activate(nil, identifier: identifier) }
         return
       }
       await perform(
-        NotificationActionResponse(
-          activation: activation, actionIdentifier: actionIdentifier, text: text, context: context))
+        .init(activation: act, actionIdentifier: actionIdentifier, text: text, context: ctx))
     }
   }
 }
@@ -287,7 +239,6 @@ nonisolated public struct DesktopNotificationEvent: Hashable, Sendable {
     case elicitation
     case runnerOffline(runnerID: String)
   }
-
   /// What happened.
   public var kind: Kind
   /// The server that reported it.
@@ -302,19 +253,13 @@ nonisolated public struct DesktopNotificationEvent: Hashable, Sendable {
   public var body: String
   /// Action buttons for one request, when the notification can answer it.
   public var actions: NotificationActions?
-
   /// Creates an event.
   public init(
     kind: Kind, origin: ServerOrigin, serverURL: URL, sessionID: String?, title: String,
     body: String, actions: NotificationActions? = nil
   ) {
-    self.kind = kind
-    self.origin = origin
-    self.serverURL = serverURL
-    self.sessionID = sessionID
-    self.title = title
-    self.body = body
-    self.actions = actions
+    (self.kind, self.origin, self.serverURL, self.sessionID, self.title, self.body, self.actions) =
+      (kind, origin, serverURL, sessionID, title, body, actions)
   }
 }
 
@@ -326,12 +271,10 @@ nonisolated public struct NotificationActions: Hashable, Sendable {
   public var identifier: String
   /// Routing identifiers handed back with the chosen action. Never shown.
   public var context: [String: String]
-
   /// Creates the actions.
   public init(categoryIdentifier: String, identifier: String, context: [String: String]) {
-    self.categoryIdentifier = categoryIdentifier
-    self.identifier = identifier
-    self.context = context
+    (self.categoryIdentifier, self.identifier, self.context) =
+      (categoryIdentifier, identifier, context)
   }
 }
 
@@ -341,11 +284,9 @@ nonisolated public struct ViewedSession: Hashable, Sendable {
   public var origin: ServerOrigin
   /// The conversation.
   public var sessionID: String
-
   /// Creates a viewed session.
   public init(origin: ServerOrigin, sessionID: String) {
-    self.origin = origin
-    self.sessionID = sessionID
+    (self.origin, self.sessionID) = (origin, sessionID)
   }
 }
 
@@ -357,12 +298,10 @@ nonisolated public struct NotificationContext: Hashable, Sendable {
   public var viewing: ViewedSession?
   /// Distinct servers with an open window. Titles name the server when this exceeds one.
   public var activeServerCount: Int
-
   /// Creates a context.
   public init(appIsActive: Bool, viewing: ViewedSession?, activeServerCount: Int) {
-    self.appIsActive = appIsActive
-    self.viewing = viewing
-    self.activeServerCount = activeServerCount
+    (self.appIsActive, self.viewing, self.activeServerCount) =
+      (appIsActive, viewing, activeServerCount)
   }
 }
 
@@ -376,16 +315,13 @@ nonisolated public struct NotificationPreferences: Hashable, Sendable {
   public var runnerOffline: Bool
   /// Play a sound. Opt-in, as in the Electron app.
   public var soundEnabled: Bool
-
   /// Creates preferences. Every kind is on and sound is off by default.
   public init(
     turnEnded: Bool = true, elicitations: Bool = true, runnerOffline: Bool = true,
     soundEnabled: Bool = false
   ) {
-    self.turnEnded = turnEnded
-    self.elicitations = elicitations
-    self.runnerOffline = runnerOffline
-    self.soundEnabled = soundEnabled
+    (self.turnEnded, self.elicitations, self.runnerOffline, self.soundEnabled) =
+      (turnEnded, elicitations, runnerOffline, soundEnabled)
   }
 }
 
@@ -433,31 +369,28 @@ nonisolated public enum NotificationPolicy {
       case .runnerOffline: preferences.runnerOffline
       }
     guard enabled else { return .suppress(.disabledByUser) }
-    if context.appIsActive, let sessionID = event.sessionID,
-      context.viewing == ViewedSession(origin: event.origin, sessionID: sessionID)
+    if context.appIsActive, let sid = event.sessionID,
+      context.viewing == ViewedSession(origin: event.origin, sessionID: sid)
     {
       return .suppress(.viewingSession)
     }
     let title =
       context.activeServerCount > 1 ? "[\(event.origin.authority)] \(event.title)" : event.title
     return .deliver(
-      NotificationDelivery(
+      .init(
         identifier: identifier(for: event), threadIdentifier: event.origin.serialized, title: title,
         body: event.body, wantsSound: preferences.soundEnabled,
         requestsAttention: !context.appIsActive,
         categoryIdentifier: event.actions?.categoryIdentifier))
   }
-
   /// One identifier per conversation, so repeats replace rather than stack.
   public static func identifier(for event: DesktopNotificationEvent) -> String {
-    if let actions = event.actions { return actions.identifier }
-    return switch event.kind {
-    case .runnerOffline(let runnerID): "\(event.origin.serialized)/runner/\(runnerID)"
-    case .turnFinished, .turnFailed, .elicitation:
-      identifier(origin: event.origin, sessionID: event.sessionID ?? "")
+    if let id = event.actions?.identifier { return id }
+    if case .runnerOffline(let runnerID) = event.kind {
+      return "\(event.origin.serialized)/runner/\(runnerID)"
     }
+    return identifier(origin: event.origin, sessionID: event.sessionID ?? "")
   }
-
   /// The identifier shared by every notification for one conversation.
   public static func identifier(origin: ServerOrigin, sessionID: String) -> String {
     "\(origin.serialized)/c/\(sessionID)"
@@ -469,10 +402,8 @@ nonisolated public struct SoundThrottle: Sendable {
   /// The quiet period per key.
   public let interval: TimeInterval
   private var lastPlayed: [String: Date] = [:]
-
   /// Creates a throttle.
   public init(interval: TimeInterval = 3) { self.interval = interval }
-
   /// Records a play and returns `true` unless `key` played within the interval.
   public mutating func shouldPlay(key: String, now: Date) -> Bool {
     if let last = lastPlayed[key], now.timeIntervalSince(last) < interval { return false }
@@ -488,7 +419,6 @@ public enum DockAttention {
   public static func setBadge(_ count: Int) {
     NSApplication.shared.dockTile.badgeLabel = count > 0 ? String(count) : nil
   }
-
   /// Bounces the Dock icon once. AppKit ignores the request while the app is active.
   public static func requestAttention() {
     _ = NSApplication.shared.requestUserAttention(.informationalRequest)
@@ -499,18 +429,14 @@ public enum DockAttention {
 public enum SystemSounds {
   /// The default notification sound, as in the Electron app.
   public static let defaultName = "Glass"
-
   /// Installed sound names without extension, sorted.
   public static func names() throws -> [String] {
-    let directory = URL(filePath: "/System/Library/Sounds", directoryHint: .isDirectory)
-    return try FileManager.default.contentsOfDirectory(
-      at: directory, includingPropertiesForKeys: nil
-    )
-    .filter { $0.pathExtension == "aiff" }
-    .map { $0.deletingPathExtension().lastPathComponent }
-    .sorted()
+    try FileManager.default.contentsOfDirectory(
+      at: URL(filePath: "/System/Library/Sounds", directoryHint: .isDirectory),
+      includingPropertiesForKeys: nil
+    ).compactMap { $0.pathExtension == "aiff" ? $0.deletingPathExtension().lastPathComponent : nil }
+      .sorted()
   }
-
   /// Plays a system sound by name.
   public static func play(_ name: String) throws(DesktopNotificationError) {
     guard let sound = NSSound(named: NSSound.Name(name)), sound.play() else {

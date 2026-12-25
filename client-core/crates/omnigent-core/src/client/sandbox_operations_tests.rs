@@ -8,7 +8,6 @@ use super::test_support::{
 use crate::sandbox_state::LaunchStage::{self, Cloning, Provisioning};
 use crate::sandbox_state::SandboxOperation::{Stop, Wake};
 use crate::sandbox_state::SandboxOperationOutcome::{AlreadyRunning, Started, Stopped};
-
 const EVENTS: &str = "/v1/sessions/conv_a/events";
 
 #[test]

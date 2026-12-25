@@ -8,23 +8,17 @@ nonisolated struct ParquetReader {
     message: "This file isn't a readable Parquet file.")
   private static let pastMemoryLimit = SpreadsheetFailure(
     message: "Reading this file would exceed the preview's memory limit. Download it to open it.")
-
   let bytes: [UInt8]
   let decompressLZO: ParquetLZODecoder?
   let metadata: ParquetMetadata
-
   static func read(
     _ bytes: [UInt8], maxValues: Int = Self.maxValues, decompressLZO: ParquetLZODecoder? = nil
   ) throws(SpreadsheetFailure) -> SpreadsheetRecords? {
-    try Self(
-      bytes: bytes, decompressLZO: decompressLZO,
-      metadata: try footer(bytes, hasLZO: decompressLZO != nil)
-    ).records(maxValues: maxValues)
+    try Self(bytes: bytes, decompressLZO: decompressLZO,
+      metadata: try footer(bytes, hasLZO: decompressLZO != nil)).records(maxValues: maxValues)
   }
-
   private static func footer(_ bytes: [UInt8], hasLZO: Bool) throws(SpreadsheetFailure)
-    -> ParquetMetadata
-  {
+    -> ParquetMetadata {
     let magic = Array("PAR1".utf8)
     guard bytes.count >= 12, bytes.starts(with: magic), bytes.suffix(4).elementsEqual(magic)
     else { throw notParquet }
@@ -40,14 +34,12 @@ nonisolated struct ParquetReader {
     }) {
       let names = ParquetMetadata.codecNames
       let name = names.indices.contains(Int(codec)) ? names[Int(codec)] : "codec \(codec)"
-      throw SpreadsheetFailure(
-        message:
+      throw SpreadsheetFailure(message:
           "This file is compressed with \(name), which the preview can't read yet. "
           + "Download it to open it.")
     }
     return metadata
   }
-
   private func records(maxValues: Int) throws(SpreadsheetFailure) -> SpreadsheetRecords? {
     guard !metadata.fields.isEmpty else { return nil }
     let columns = Array(metadata.fields.prefix(DataTablePreview.maxColumns))
@@ -59,51 +51,39 @@ nonisolated struct ParquetReader {
       throw Self.pastMemoryLimit
     }
     let rowCount = Int(clamping: max(0, min(metadata.rowCount, Int64(DataTablePreview.maxRows))))
-    let values = try rows(of: read, count: rowCount)
-    let header = columns.map(\.name)
+    let (values, header) = (try rows(of: read, count: rowCount), columns.map(\.name))
     var records = [header]
-    var budget =
-      DataTablePreview.maxChars
+    var budget = DataTablePreview.maxChars
       - header.reduce(into: 0) { $0 += min($1.utf16.count, DataTablePreview.maxNameChars) }
     for row in 0..<rowCount where budget >= 0 {
-      records.append(
-        columns.map { column in
-          let text =
-            skipNested && nested.contains(column.name)
-            ? ParquetText.skippedNested
-            : ParquetText.cell(
+      records.append(columns.map { column in
+          let text = skipNested && nested.contains(column.name)
+            ? ParquetText.skippedNested : ParquetText.cell(
               values[column.name]?[row] ?? .missing, isDate: column.meaning == .date,
               limit: max(budget, 0) + 1)
           budget -= text.utf16.count
           return text
         })
     }
-    return SpreadsheetRecords(
-      records: records, totalRows: Int(clamping: metadata.rowCount),
+    return SpreadsheetRecords(records: records, totalRows: Int(clamping: metadata.rowCount),
       totalColumns: metadata.fields.count, description: SpreadsheetFormat.parquet.title)
   }
-
   private func withinReadBudget(_ columns: Set<String>, maxValues: Int) -> Bool {
-    var rows: Int64 = 0
-    var values: Int64 = 0
-    var bytes: Int64 = 0
+    var (rows, values, bytes): (Int64, Int64, Int64) = (0, 0, 0)
     for group in metadata.rowGroups where rows < Int64(DataTablePreview.maxRows) {
       guard group.rowCount >= 0 else { return false }
       guard group.rowCount > 0 else { continue }
       rows += group.rowCount
       for chunk in group.columns where columns.contains(chunk.path.first ?? "") {
         guard chunk.valueCount >= 0, chunk.uncompressedSize >= 0 else { return false }
-        values += chunk.valueCount
-        bytes += chunk.uncompressedSize
+        (values, bytes) = (values + chunk.valueCount, bytes + chunk.uncompressedSize)
         if values > Int64(maxValues) || bytes > Self.maxBytes { return false }
       }
     }
     return true
   }
-
   private func rows(of fields: [ParquetSchemaNode], count: Int) throws(SpreadsheetFailure)
-    -> [String: [ParquetValue]]
-  {
+    -> [String: [ParquetValue]] {
     var rows = Dictionary(uniqueKeysWithValues: fields.map { ($0.name, [ParquetValue]()) })
     guard !fields.isEmpty else { return rows }
     var read = 0
@@ -119,19 +99,15 @@ nonisolated struct ParquetReader {
     }
     return rows
   }
-
   private func groupRows(of field: ParquetSchemaNode, in group: ParquetRowGroup, needed: Int)
-    throws(SpreadsheetFailure) -> [ParquetValue]
-  {
-    let chunks = Dictionary(
-      group.columns.map { ($0.path.joined(separator: "\u{1F}"), $0) },
+    throws(SpreadsheetFailure) -> [ParquetValue] {
+    let chunks = Dictionary(group.columns.map { ($0.path.joined(separator: "\u{1F}"), $0) },
       uniquingKeysWith: { first, _ in first })
     var data: [String: [ParquetValue]] = [:]
     do {
       for chain in field.leaves() {
         guard let column = ParquetLeafColumn(chain: chain), let chunk = chunks[column.node.key],
-          !chunk.external
-        else { throw ParquetPageFailure.malformed }
+          !chunk.external else { throw ParquetPageFailure.malformed }
         let leaf = try ParquetPageReader(
           file: bytes, chunk: chunk, column: column, decompressLZO: decompressLZO
         ).read(rows: needed)
@@ -139,23 +115,18 @@ nonisolated struct ParquetReader {
       }
       try ParquetAssembly.nested(&data, field, depth: 0)
     } catch ParquetPageFailure.unsupportedEncoding(let name) {
-      throw SpreadsheetFailure(
-        message:
+      throw SpreadsheetFailure(message:
           "This file uses an encoding the preview can't read yet (\(name)). "
           + "Download it to open it.")
-    } catch {
-      throw .generic
-    }
+    } catch { throw .generic }
     return data[field.key] ?? []
   }
 }
-
 nonisolated enum ParquetRepetition {
   case required
   case optional
   case repeated
 }
-
 nonisolated enum ParquetPhysicalType: Int64 {
   case boolean = 0
   case int32 = 1
@@ -166,7 +137,6 @@ nonisolated enum ParquetPhysicalType: Int64 {
   case byteArray = 6
   case fixedLengthByteArray = 7
 }
-
 nonisolated enum ParquetMeaning: Hashable {
   case plain
   case string
@@ -179,7 +149,6 @@ nonisolated enum ParquetMeaning: Hashable {
   case list
   case map
 }
-
 nonisolated struct ParquetSchemaNode {
   let name: String
   let repetition: ParquetRepetition
@@ -188,26 +157,21 @@ nonisolated struct ParquetSchemaNode {
   let meaning: ParquetMeaning
   var children: [Self] = []
   var path: [String] = []
-
   var key: String { path.joined(separator: "\u{1F}") }
-
   var isListLike: Bool {
     meaning == .list && children.count == 1 && children[0].children.count <= 1
       && children[0].repetition == .repeated
   }
-
   var isMapLike: Bool {
     meaning == .map && children.count == 1 && children[0].repetition == .repeated
       && children[0].children.count == 2
       && children[0].children.allSatisfy { $0.repetition != .repeated }
   }
-
   func leaves(from ancestors: [Self] = []) -> [[Self]] {
     let chain = ancestors + [self]
     return children.isEmpty ? [chain] : children.flatMap { $0.leaves(from: chain) }
   }
 }
-
 nonisolated struct ParquetColumnChunk {
   let path: [String]
   let codec: Int64
@@ -217,20 +181,16 @@ nonisolated struct ParquetColumnChunk {
   let start: Int64
   let external: Bool
 }
-
 nonisolated struct ParquetRowGroup {
   let rowCount: Int64
   let columns: [ParquetColumnChunk]
 }
-
 nonisolated struct ParquetMetadata {
   static let codecNames = [
-    "UNCOMPRESSED", "SNAPPY", "GZIP", "LZO", "BROTLI", "LZ4", "ZSTD", "LZ4_RAW",
-  ]
+    "UNCOMPRESSED", "SNAPPY", "GZIP", "LZO", "BROTLI", "LZ4", "ZSTD", "LZ4_RAW"]
   let rowCount: Int64
   let rowGroups: [ParquetRowGroup]
   let fields: [ParquetSchemaNode]
-
   init(_ file: ThriftStruct) throws(ThriftMalformed) {
     rowCount = file.int(3) ?? 0
     let elements = file.structures(2)
@@ -238,53 +198,40 @@ nonisolated struct ParquetMetadata {
     var index = 1
     let fieldCount = Int(root.int(5) ?? 0)
     guard fieldCount >= 0 else { throw ThriftMalformed() }
-    var parsed: [ParquetSchemaNode] = []
-    for _ in 0..<fieldCount { parsed.append(try Self.node(elements, at: &index, path: [])) }
-    fields = parsed
+    fields = try (0..<fieldCount).map { _ throws(ThriftMalformed) in
+      try Self.node(elements, at: &index, path: [])
+    }
     rowGroups = file.structures(4).map {
       ParquetRowGroup(rowCount: $0.int(3) ?? 0, columns: $0.structures(1).map(Self.chunk))
     }
   }
-
   private static func node(_ elements: [ThriftStruct], at index: inout Int, path: [String])
-    throws(ThriftMalformed) -> ParquetSchemaNode
-  {
+    throws(ThriftMalformed) -> ParquetSchemaNode {
     guard index < elements.count else { throw ThriftMalformed() }
     let element = elements[index]
     index += 1
     let name = element.string(4) ?? ""
-    var node = ParquetSchemaNode(
-      name: name, repetition: repetition(element.int(3)),
+    let repetition: ParquetRepetition =
+      element.int(3) == 1 ? .optional : element.int(3) == 2 ? .repeated : .required
+    var node = ParquetSchemaNode(name: name, repetition: repetition,
       physicalType: element.int(1).flatMap(ParquetPhysicalType.init(rawValue:)),
       typeLength: Int(element.int(2) ?? 0), meaning: meaning(element), path: path + [name])
     let childCount = Int(element.int(5) ?? 0)
     guard childCount >= 0, childCount <= elements.count - index else { throw ThriftMalformed() }
-    for _ in 0..<childCount {
-      node.children.append(try Self.node(elements, at: &index, path: node.path))
+    node.children = try (0..<childCount).map { _ throws(ThriftMalformed) in
+      try Self.node(elements, at: &index, path: node.path)
     }
     return node
   }
-
-  private static func repetition(_ value: Int64?) -> ParquetRepetition {
-    switch value ?? 0 {
-    case 1: .optional
-    case 2: .repeated
-    default: .required
-    }
-  }
-
   private static func chunk(_ chunk: ThriftStruct) -> ParquetColumnChunk {
     let meta = chunk.structure(3) ?? ThriftStruct()
     let dictionary = meta.int(11) ?? 0
-    return ParquetColumnChunk(
-      path: meta.list(3).compactMap {
+    return ParquetColumnChunk(path: meta.list(3).compactMap {
         if case .binary(let bytes) = $0 { SpreadsheetText.utf8(bytes) } else { nil }
-      },
-      codec: meta.int(4) ?? -1, valueCount: meta.int(5) ?? -1,
+      }, codec: meta.int(4) ?? -1, valueCount: meta.int(5) ?? -1,
       uncompressedSize: meta.int(6) ?? -1, compressedSize: meta.int(7) ?? -1,
       start: dictionary > 0 ? dictionary : meta.int(9) ?? -1, external: chunk.string(1) != nil)
   }
-
   private static func meaning(_ element: ThriftStruct) -> ParquetMeaning {
     if let logical = element.structure(10), let parsed = logicalMeaning(logical) { return parsed }
     switch element.int(6) ?? -1 {
@@ -299,7 +246,6 @@ nonisolated struct ParquetMetadata {
     default: return .plain
     }
   }
-
   private static func logicalMeaning(_ logical: ThriftStruct) -> ParquetMeaning? {
     switch logical.unionField ?? -1 {
     case 1, 4, 12: return .string
@@ -317,78 +263,62 @@ nonisolated struct ParquetMetadata {
     }
   }
 }
-
 nonisolated enum ParquetPageFailure: Error {
   case malformed
   case unsupportedEncoding(String)
 }
-
 nonisolated struct ParquetLeafColumn {
   let node: ParquetSchemaNode
   let repetitionPath: [ParquetRepetition]
   let maxDefinition: Int
   let maxRepetition: Int
-
   init?(chain: [ParquetSchemaNode]) {
     guard let leaf = chain.last, leaf.physicalType != nil else { return nil }
-    node = leaf
-    repetitionPath = [.required] + chain.map(\.repetition)
-    maxDefinition = chain.count(where: { $0.repetition != .required })
-    maxRepetition = chain.count(where: { $0.repetition == .repeated })
+    (node, repetitionPath, maxDefinition, maxRepetition) = (
+      leaf, [.required] + chain.map(\.repetition), chain.count(where: { $0.repetition != .required }),
+      chain.count(where: { $0.repetition == .repeated }))
   }
-
   var converter: ParquetConverter {
     ParquetConverter(
       type: node.physicalType ?? .byteArray, meaning: node.meaning, typeLength: node.typeLength)
   }
 }
-
 nonisolated struct ParquetPageReader {
   private static let encodingNames = [
     "PLAIN", "GROUP_VAR_INT", "PLAIN_DICTIONARY", "RLE", "BIT_PACKED", "DELTA_BINARY_PACKED",
-    "DELTA_LENGTH_BYTE_ARRAY", "DELTA_BYTE_ARRAY", "RLE_DICTIONARY", "BYTE_STREAM_SPLIT",
-  ]
+    "DELTA_LENGTH_BYTE_ARRAY", "DELTA_BYTE_ARRAY", "RLE_DICTIONARY", "BYTE_STREAM_SPLIT"]
   static let maxPageBytes = 64 * 1024 * 1024
-
   let file: [UInt8]
   let chunk: ParquetColumnChunk
   let column: ParquetLeafColumn
   let decompressLZO: ParquetLZODecoder?
-
   static func unsupported(_ encoding: Int64) -> ParquetPageFailure {
-    .unsupportedEncoding(
-      encodingNames.indices.contains(Int(encoding))
+    .unsupportedEncoding(encodingNames.indices.contains(Int(encoding))
         ? encodingNames[Int(encoding)] : "encoding \(encoding)")
   }
-
   static func bitWidth(_ max: Int) -> Int { max > 0 ? Int.bitWidth - max.leadingZeroBitCount : 0 }
-
-  private static func checked<Value>(_ body: () throws -> Value) throws(ParquetPageFailure)
-    -> Value
+  private static func checked<Value>(_ body: () throws -> Value) throws(ParquetPageFailure) -> Value
   {
     do { return try body() } catch let failure as ParquetPageFailure { throw failure } catch {
       throw .malformed
     }
   }
-
   func read(rows: Int) throws(ParquetPageFailure) -> ParquetLeafData {
-    let start = Int(clamping: chunk.start)
-    let end = start + Int(clamping: chunk.compressedSize)
+    let (start, end) = (Int(clamping: chunk.start), Int(clamping: chunk.start) + Int(clamping: chunk.compressedSize))
     guard start >= 4, chunk.compressedSize >= 0, end <= file.count else { throw .malformed }
-    var data = ParquetLeafData()
-    var dictionary: [ParquetValue] = []
-    var position = start
-    var valuesRead = 0
+    var (data, dictionary, position, valuesRead) = (ParquetLeafData(), [ParquetValue](), start, 0)
     while position < end, Int64(valuesRead) < chunk.valueCount, !complete(data, rows: rows) {
       var reader = ThriftReader(bytes: file, position: position)
       let header = try Self.checked { try reader.readStruct() }
       guard let size = header.int(3).map({ Int(clamping: $0) }), size >= 0,
-        size <= end - reader.position
-      else { throw .malformed }
+        size <= end - reader.position else { throw .malformed }
       let page = file[reader.position..<(reader.position + size)]
       position = reader.position + size
       switch header.int(1) ?? -1 {
-      case 2: dictionary = try dictionaryPage(page, header: header)
+      case 2:
+        guard let count = header.structure(7)?.int(1) else { throw .malformed }
+        var cursor = ParquetCursor(try decompress(page, size: header.int(2)))
+        dictionary = try plain(&cursor, count: Int(clamping: count))
       case 0, 3:
         valuesRead += try dataPage(page, header: header, dictionary: dictionary, into: &data)
       default: continue
@@ -396,21 +326,10 @@ nonisolated struct ParquetPageReader {
     }
     return data
   }
-
   private func complete(_ data: ParquetLeafData, rows: Int) -> Bool {
-    column.maxRepetition == 0
-      ? max(data.definitions.count, data.values.count) >= rows
+    column.maxRepetition == 0 ? max(data.definitions.count, data.values.count) >= rows
       : data.repetitions.count(where: { $0 == 0 }) > rows
   }
-
-  private func dictionaryPage(_ page: ArraySlice<UInt8>, header: ThriftStruct)
-    throws(ParquetPageFailure) -> [ParquetValue]
-  {
-    guard let count = header.structure(7)?.int(1) else { throw .malformed }
-    var cursor = ParquetCursor(try decompress(page, size: header.int(2)))
-    return try plain(&cursor, count: Int(clamping: count))
-  }
-
   private struct PageLevels {
     let count: Int
     let encoding: Int64
@@ -418,21 +337,15 @@ nonisolated struct ParquetPageReader {
     let repetitions: [Int]
     let values: ArraySlice<UInt8>
   }
-
-  private func dataPage(
-    _ page: ArraySlice<UInt8>, header: ThriftStruct, dictionary: [ParquetValue],
-    into data: inout ParquetLeafData
-  ) throws(ParquetPageFailure) -> Int {
+  private func dataPage(_ page: ArraySlice<UInt8>, header: ThriftStruct, dictionary: [ParquetValue],
+    into data: inout ParquetLeafData) throws(ParquetPageFailure) -> Int {
     let levels: PageLevels
     if let first = header.structure(5) {
       levels = try pageV1(page, header: header, page: first)
     } else if let second = header.structure(8) {
       levels = try pageV2(page, header: header, page: second)
-    } else {
-      throw .malformed
-    }
-    let present =
-      column.maxDefinition > 0
+    } else { throw .malformed }
+    let present = column.maxDefinition > 0
       ? levels.definitions.count(where: { $0 == column.maxDefinition }) : levels.count
     data.definitions += levels.definitions
     data.repetitions += levels.repetitions
@@ -440,10 +353,8 @@ nonisolated struct ParquetPageReader {
       levels.values, encoding: levels.encoding, count: present, dictionary: dictionary)
     return levels.count
   }
-
   private func pageV1(_ bytes: ArraySlice<UInt8>, header: ThriftStruct, page: ThriftStruct)
-    throws(ParquetPageFailure) -> PageLevels
-  {
+    throws(ParquetPageFailure) -> PageLevels {
     let count = try valueCount(page.int(1))
     var cursor = ParquetCursor(try decompress(bytes, size: header.int(2)))
     let repetitions = try pageV1Levels(
@@ -454,46 +365,35 @@ nonisolated struct ParquetPageReader {
       count: count, encoding: page.int(2) ?? -1, definitions: definitions, repetitions: repetitions,
       values: cursor.rest)
   }
-
   private func pageV2(_ bytes: ArraySlice<UInt8>, header: ThriftStruct, page: ThriftStruct)
-    throws(ParquetPageFailure) -> PageLevels
-  {
+    throws(ParquetPageFailure) -> PageLevels {
     let count = try valueCount(page.int(1))
     var cursor = ParquetCursor(bytes)
-    let (repetitionBytes, definitionBytes) = try Self.checked {
-      (
-        try cursor.take(Int(clamping: page.int(6) ?? 0)),
-        try cursor.take(Int(clamping: page.int(5) ?? 0))
-      )
+    let (repBytes, defBytes) = try Self.checked {
+      (try cursor.take(Int(clamping: page.int(6) ?? 0)), try cursor.take(Int(clamping: page.int(5) ?? 0)))
     }
-    let repetitions = try levels(repetitionBytes, max: column.maxRepetition, count: count)
-    let definitions = try levels(definitionBytes, max: column.maxDefinition, count: count)
-    let levelBytes = Int64(repetitionBytes.count + definitionBytes.count)
-    let values =
-      page.flag(7, default: true)
+    let repetitions = try levels(repBytes, max: column.maxRepetition, count: count)
+    let definitions = try levels(defBytes, max: column.maxDefinition, count: count)
+    let levelBytes = Int64(repBytes.count + defBytes.count)
+    let values = page.flag(7, default: true)
       ? try decompress(cursor.rest, size: header.int(2).map { $0 - levelBytes }) : cursor.rest
     return PageLevels(
       count: count, encoding: page.int(4) ?? -1, definitions: definitions, repetitions: repetitions,
       values: values)
   }
-
   private func levels(_ bytes: ArraySlice<UInt8>, max: Int, count: Int)
-    throws(ParquetPageFailure) -> [Int]
-  {
+    throws(ParquetPageFailure) -> [Int] {
     guard max > 0 else { return [] }
     return try Self.checked {
       try ParquetEncodings.hybrid(bytes, bitWidth: Self.bitWidth(max), count: count)
     }
   }
-
   private func valueCount(_ count: Int64?) throws(ParquetPageFailure) -> Int {
     guard let count, count >= 0, count <= chunk.valueCount else { throw .malformed }
     return Int(count)
   }
-
   private func pageV1Levels(_ cursor: inout ParquetCursor, encoding: Int64?, max: Int, count: Int)
-    throws(ParquetPageFailure) -> [Int]
-  {
+    throws(ParquetPageFailure) -> [Int] {
     guard max > 0 else { return [] }
     guard let encoding else { throw .malformed }
     switch encoding {
@@ -508,10 +408,8 @@ nonisolated struct ParquetPageReader {
     default: throw Self.unsupported(encoding)
     }
   }
-
   private func decompress(_ page: ArraySlice<UInt8>, size: Int64?) throws(ParquetPageFailure)
-    -> ArraySlice<UInt8>
-  {
+    -> ArraySlice<UInt8> {
     guard let size, size >= 0, size <= Self.maxPageBytes else { throw .malformed }
     if chunk.codec == 0 { return page }
     return try Self.checked {
@@ -520,7 +418,6 @@ nonisolated struct ParquetPageReader {
       return output[...]
     }
   }
-
   private func decodeBlock(_ page: ArraySlice<UInt8>, size: Int) throws -> [UInt8] {
     switch chunk.codec {
     case 1: return try Snappy.decompress(page, limit: size)
@@ -537,7 +434,6 @@ nonisolated struct ParquetPageReader {
     default: throw ParquetPageFailure.malformed
     }
   }
-
   // swiftlint:disable:next cyclomatic_complexity
   func decodeValues(
     _ bytes: ArraySlice<UInt8>, encoding: Int64, count: Int, dictionary: [ParquetValue]
@@ -547,7 +443,14 @@ nonisolated struct ParquetPageReader {
     return try Self.checked {
       switch encoding {
       case 0: return try plain(&cursor, count: count)
-      case 2, 8: return try dictionaryValues(bytes, count: count, dictionary: dictionary)
+      case 2, 8:
+        guard count > 0 else { return [] }
+        guard let width = bytes.first else { throw ParquetMalformed() }
+        return try ParquetEncodings.hybrid(bytes.dropFirst(), bitWidth: Int(width), count: count)
+          .map { (index: Int) throws(ParquetMalformed) -> ParquetValue in
+            guard dictionary.indices.contains(index) else { throw ParquetMalformed() }
+            return dictionary[index]
+          }
       case 3 where converter.type == .boolean:
         let slice = try cursor.take(Int(try cursor.number(bytes: 4)))
         return try ParquetEncodings.hybrid(slice, bitWidth: 1, count: count).map {
@@ -562,45 +465,22 @@ nonisolated struct ParquetPageReader {
         }
       case 6:
         return try ParquetEncodings.deltaLengthByteArray(&cursor).prefix(count).map(converter.value)
-      case 7:
-        return try ParquetEncodings.deltaByteArray(&cursor).prefix(count).map(converter.value)
-      case 9: return try streamSplit(bytes, count: count)
+      case 7: return try ParquetEncodings.deltaByteArray(&cursor).prefix(count).map(converter.value)
+      case 9:
+        let width = switch converter.type {
+          case .int32, .float: 4
+          case .int64, .double: 8
+          case .fixedLengthByteArray: column.node.typeLength
+          default: 0
+          }
+        let values = try ParquetEncodings.byteStreamSplit(bytes, width: width, count: count)
+        var flat = ParquetCursor(ArraySlice(values.flatMap(\.self)))
+        return try plain(&flat, count: count)
       default: throw Self.unsupported(encoding)
       }
     }
   }
-
-  private func dictionaryValues(_ bytes: ArraySlice<UInt8>, count: Int, dictionary: [ParquetValue])
-    throws(ParquetMalformed) -> [ParquetValue]
-  {
-    guard count > 0 else { return [] }
-    guard let width = bytes.first else { throw ParquetMalformed() }
-    let indices = try ParquetEncodings.hybrid(bytes.dropFirst(), bitWidth: Int(width), count: count)
-    return try indices.map { (index: Int) throws(ParquetMalformed) -> ParquetValue in
-      guard dictionary.indices.contains(index) else { throw ParquetMalformed() }
-      return dictionary[index]
-    }
-  }
-
-  private func streamSplit(_ bytes: ArraySlice<UInt8>, count: Int) throws(ParquetPageFailure)
-    -> [ParquetValue]
-  {
-    let width: Int =
-      switch column.converter.type {
-      case .int32, .float: 4
-      case .int64, .double: 8
-      case .fixedLengthByteArray: column.node.typeLength
-      default: 0
-      }
-    return try Self.checked {
-      let values = try ParquetEncodings.byteStreamSplit(bytes, width: width, count: count)
-      var cursor = ParquetCursor(ArraySlice(values.flatMap(\.self)))
-      return try plain(&cursor, count: count)
-    }
-  }
-
-  func plain(_ cursor: inout ParquetCursor, count: Int) throws(ParquetPageFailure)
-    -> [ParquetValue]
+  func plain(_ cursor: inout ParquetCursor, count: Int) throws(ParquetPageFailure) -> [ParquetValue]
   {
     let converter = column.converter
     guard count >= 0, count * (converter.type == .boolean ? 0 : 1) <= cursor.remaining else {
@@ -613,18 +493,15 @@ nonisolated struct ParquetPageReader {
           converter.value($0 == 1)
         }
       }
-      var values: [ParquetValue] = []
-      values.reserveCapacity(count)
-      for _ in 0..<count { values.append(try plainValue(&cursor, converter: converter)) }
-      return values
+      return try (0..<count).map { _ throws(ParquetMalformed) in
+        try plainValue(&cursor, converter: converter)
+      }
     }
   }
-
   private func plainValue(_ cursor: inout ParquetCursor, converter: ParquetConverter)
-    throws(ParquetMalformed) -> ParquetValue
-  {
+    throws(ParquetMalformed) -> ParquetValue {
     switch converter.type {
-    case .boolean: converter.value((try cursor.take(1).first ?? 0) & 1 == 1)
+    case .boolean: converter.value((try cursor.byte() & 1) == 1)
     case .int32: converter.value(Int32(truncatingIfNeeded: try cursor.number(bytes: 4)))
     case .int64: converter.value(Int64(bitPattern: try cursor.number(bytes: 8)))
     case .int96: converter.value(try cursor.take(12))
@@ -635,57 +512,48 @@ nonisolated struct ParquetPageReader {
     }
   }
 }
-
 nonisolated struct ParquetMalformed: Error {}
-
 nonisolated struct ParquetCursor {
   let bytes: ArraySlice<UInt8>
   private(set) var position: Int
-
-  init(_ bytes: ArraySlice<UInt8>) {
-    self.bytes = bytes
-    position = bytes.startIndex
-  }
-
+  init(_ bytes: ArraySlice<UInt8>) { (self.bytes, position) = (bytes, bytes.startIndex) }
   var remaining: Int { bytes.endIndex - position }
   var rest: ArraySlice<UInt8> { bytes[position...] }
-
+  mutating func byte() throws(ParquetMalformed) -> UInt8 {
+    guard position < bytes.endIndex else { throw ParquetMalformed() }
+    defer { position += 1 }
+    return bytes[position]
+  }
   mutating func take(_ count: Int) throws(ParquetMalformed) -> ArraySlice<UInt8> {
     guard count >= 0, count <= remaining else { throw ParquetMalformed() }
     defer { position += count }
     return bytes[position..<(position + count)]
   }
-
   mutating func number(bytes count: Int) throws(ParquetMalformed) -> UInt64 {
     try take(count).reversed().reduce(into: UInt64(0)) { $0 = $0 << 8 | UInt64($1) }
   }
-
   mutating func varint() throws(ParquetMalformed) -> UInt64 {
     var value: UInt64 = 0
     for shift in stride(from: UInt64(0), to: 64, by: 7) {
-      let next = try take(1).first ?? 0
+      let next = try byte()
       value |= UInt64(next & 0x7F) << shift
       if next & 0x80 == 0 { return value }
     }
     throw ParquetMalformed()
   }
-
   mutating func zigzag() throws(ParquetMalformed) -> Int64 {
     let value = try varint()
     return Int64(bitPattern: value >> 1) ^ -Int64(bitPattern: value & 1)
   }
 }
-
 nonisolated enum ParquetEncodings {
   static func bitPackedLevels(_ cursor: inout ParquetCursor, maximum: Int, count: Int)
-    throws(ParquetMalformed) -> [Int]
-  {
+    throws(ParquetMalformed) -> [Int] {
     let width = ParquetPageReader.bitWidth(maximum)
     guard width > 0, count >= 0, count <= (Int.max - 7) / width else { throw ParquetMalformed() }
     let bytes = try cursor.take((count * width + 7) / 8)
-    var result: [Int] = []
+    var (result, bit) = ([Int](), 0)
     result.reserveCapacity(count)
-    var bit = 0
     for _ in 0..<count {
       var level = 0
       for _ in 0..<width {
@@ -697,17 +565,13 @@ nonisolated enum ParquetEncodings {
     }
     return result
   }
-
   static func hybrid(_ bytes: ArraySlice<UInt8>, bitWidth: Int, count: Int) throws(ParquetMalformed)
-    -> [Int]
-  {
+    -> [Int] {
     guard (0...32).contains(bitWidth) else { throw ParquetMalformed() }
-    var cursor = ParquetCursor(bytes)
-    var values: [Int] = []
+    var (cursor, values) = (ParquetCursor(bytes), [Int]())
     values.reserveCapacity(count)
     while values.count < count {
-      let header = try cursor.varint()
-      let left = count - values.count
+      let (header, left) = (try cursor.varint(), count - values.count)
       if header & 1 == 1 {
         let groups = Int(clamping: header >> 1)
         let packed = try cursor.take(
@@ -721,21 +585,17 @@ nonisolated enum ParquetEncodings {
     }
     return values
   }
-
   static func unpack(_ bytes: ArraySlice<UInt8>, bitWidth: Int, count: Int) -> [Int] {
     unpackBits(bytes, bitWidth: bitWidth, count: count).map { Int(truncatingIfNeeded: $0) }
   }
-
   private static func unpackBits(_ bytes: ArraySlice<UInt8>, bitWidth: Int, count: Int) -> [UInt64]
   {
     guard bitWidth > 0 else { return Array(repeating: 0, count: count) }
     let width = min(bitWidth, 64)
-    var values: [UInt64] = []
+    var (values, bit) = ([UInt64](), 0)
     values.reserveCapacity(count)
-    var bit = 0
     for _ in 0..<count {
-      var value: UInt64 = 0
-      var taken = 0
+      var (value, taken): (UInt64, Int) = (0, 0)
       while taken < width {
         let index = bytes.startIndex + (bit + taken) / 8
         guard index < bytes.endIndex else { break }
@@ -749,11 +609,10 @@ nonisolated enum ParquetEncodings {
     }
     return values
   }
-
   static func deltaBinaryPacked(_ cursor: inout ParquetCursor) throws(ParquetMalformed) -> [Int64] {
-    let blockSize = Int(clamping: try cursor.varint())
-    let miniblocks = Int(clamping: try cursor.varint())
-    let total = Int(clamping: try cursor.varint())
+    let (blockSize, miniblocks, total) = (
+      Int(clamping: try cursor.varint()), Int(clamping: try cursor.varint()),
+      Int(clamping: try cursor.varint()))
     var value = try cursor.zigzag()
     guard miniblocks > 0, blockSize > 0, blockSize.isMultiple(of: miniblocks), total <= 1 << 30
     else { throw ParquetMalformed() }
@@ -774,25 +633,17 @@ nonisolated enum ParquetEncodings {
     }
     return values
   }
-
   static func deltaLengthByteArray(_ cursor: inout ParquetCursor) throws(ParquetMalformed)
-    -> [ArraySlice<UInt8>]
-  {
-    let lengths = try deltaBinaryPacked(&cursor)
-    var values: [ArraySlice<UInt8>] = []
-    values.reserveCapacity(lengths.count)
-    for length in lengths { values.append(try cursor.take(Int(clamping: length))) }
-    return values
+    -> [ArraySlice<UInt8>] {
+    try deltaBinaryPacked(&cursor).map { length throws(ParquetMalformed) in
+      try cursor.take(Int(clamping: length))
+    }
   }
-
   static func deltaByteArray(_ cursor: inout ParquetCursor) throws(ParquetMalformed)
-    -> [ArraySlice<UInt8>]
-  {
-    let prefixes = try deltaBinaryPacked(&cursor)
-    let suffixes = try deltaLengthByteArray(&cursor)
+    -> [ArraySlice<UInt8>] {
+    let (prefixes, suffixes) = (try deltaBinaryPacked(&cursor), try deltaLengthByteArray(&cursor))
     guard prefixes.count == suffixes.count else { throw ParquetMalformed() }
-    var previous: [UInt8] = []
-    var values: [ArraySlice<UInt8>] = []
+    var (previous, values) = ([UInt8](), [ArraySlice<UInt8>]())
     values.reserveCapacity(suffixes.count)
     for (prefix, suffix) in zip(prefixes, suffixes) {
       guard prefix >= 0, prefix <= previous.count else { throw ParquetMalformed() }
@@ -801,10 +652,8 @@ nonisolated enum ParquetEncodings {
     }
     return values
   }
-
   static func byteStreamSplit(_ bytes: ArraySlice<UInt8>, width: Int, count: Int)
-    throws(ParquetMalformed) -> [ArraySlice<UInt8>]
-  {
+    throws(ParquetMalformed) -> [ArraySlice<UInt8>] {
     guard width > 0, width * count <= bytes.count else { throw ParquetMalformed() }
     let base = bytes.startIndex
     return (0..<count).map { index in

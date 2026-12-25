@@ -17,15 +17,11 @@ pub const WORKSPACE_VERSION: u64 = 1;
 pub const INTERRUPTED_REPLY_NOTE: &str = "Sample reply interrupted when the app closed.";
 
 pub_structs! {
-    /// One saved session.
-    #[derive(Debug, Clone, PartialEq)]
-    pub struct WorkspaceSession {
+    #[derive(Debug, Clone, PartialEq)] pub struct WorkspaceSession => "One saved session." {
         pub revision: u64 => "Bumped by every change.",
         pub snapshot: SessionSnapshot => "The session as the demo server serves it, items and pending decisions included.",
     }
-    /// The saved workspace.
-    #[derive(Debug, Clone, PartialEq)]
-    pub struct Workspace {
+    #[derive(Debug, Clone, PartialEq)] pub struct Workspace => "The saved workspace." {
         pub version: u64 => "The format version; only [`WORKSPACE_VERSION`] loads.",
         pub sessions: Vec<WorkspaceSession> => "Sessions, in list order.",
         pub drafts: BTreeMap<String, String> => "Composer drafts by session id, exactly as typed.",
@@ -85,9 +81,7 @@ pub(crate) fn append_text(item: &mut omnigent_protocol::ConversationItem, note: 
 }
 
 pub_enums! {
-    /// Why a workspace could not be read or written.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum WorkspaceError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum WorkspaceError => "Why a workspace could not be read or written." {
         #[error("the saved workspace is corrupt: {message}")] Corrupt { message: String => "What was wrong." } => "The stored bytes are not a workspace.",
         #[error("the saved workspace has version {version}, which this build cannot read")] UnsupportedVersion { version: u64 => "The stored version." } => "The workspace was written by a newer build.",
         #[error("the saved workspace lists session {id} twice")] DuplicateSession { id: String => "The repeated id." } => "Two sessions share an id.",
@@ -245,20 +239,16 @@ impl<S: WorkspaceStorage> WorkspaceStore<S> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-    use std::future::ready;
-
+    use super::*;
     use futures::executor::block_on;
     use serde_json::json;
-
-    use super::*;
-
+    use std::cell::RefCell;
+    use std::future::ready;
     #[derive(Debug, Default)]
     struct MemoryFile {
         bytes: RefCell<Option<Vec<u8>>>,
         writes: RefCell<usize>,
     }
-
     impl WorkspaceStorage for MemoryFile {
         fn read(&self) -> impl Future<Output = Result<Option<Vec<u8>>, WorkspaceError>> {
             ready(Ok(self.bytes.borrow().clone()))
@@ -269,7 +259,6 @@ mod tests {
             ready(Ok(()))
         }
     }
-
     fn running_session() -> WorkspaceSession {
         let snapshot = omnigent_protocol::FromWire::from_value(json!({
             "id": "running", "status": "running", "created_at": 1, "title": "Demo",
@@ -284,7 +273,6 @@ mod tests {
             snapshot,
         }
     }
-
     fn text_of(session: &WorkspaceSession) -> String {
         let ItemData::Message(msg) = &session.snapshot.items[0].data else {
             panic!("not message")
@@ -299,7 +287,6 @@ mod tests {
         let before = item.clone();
         append_text(&mut item, "stopped");
         assert_eq!(item, before);
-
         let drafts = BTreeMap::from([("running".into(), "Next question".into())]);
         let rec = Workspace::new(vec![running_session()], drafts).recovering_interrupted_replies();
         let s = &rec.sessions[0];
@@ -310,7 +297,6 @@ mod tests {
         );
         assert!(!is_streaming(&s.snapshot.items[0]) && rec.drafts["running"] == "Next question");
         assert_eq!(rec.clone().recovering_interrupted_replies(), rec);
-
         let mut empty = running_session();
         if let ItemData::Message(m) = &mut empty.snapshot.items[0].data {
             m.content.clear();
@@ -324,7 +310,6 @@ mod tests {
     fn store_missing_corrupt_future_duplicate_and_encode() {
         let store = WorkspaceStore::new(MemoryFile::default());
         assert_eq!(block_on(store.load()), Ok(None));
-
         *store.storage().bytes.borrow_mut() = Some(b"not-json".to_vec());
         assert!(matches!(
             block_on(store.load()),
@@ -335,7 +320,6 @@ mod tests {
             Some(&b"not-json"[..])
         );
         assert_eq!(*store.storage().writes.borrow(), 0);
-
         let mut future = Workspace::new(Vec::new(), BTreeMap::new());
         future.version = 999;
         block_on(store.save(&future)).unwrap();
@@ -345,14 +329,12 @@ mod tests {
             Err(WorkspaceError::UnsupportedVersion { version: 999 })
         );
         assert_eq!(*store.storage().bytes.borrow(), saved);
-
         let demo = crate::demo::sample_workspace().unwrap().sessions[0].clone();
         block_on(store.save(&Workspace::new(vec![demo.clone(), demo], BTreeMap::new()))).unwrap();
         let dup = WorkspaceError::DuplicateSession {
             id: "demo-design".into(),
         };
         assert_eq!(block_on(store.load()), Err(dup));
-
         let err = serde_json::from_str::<Value>("{").unwrap_err();
         assert_eq!(
             encode_error(&err),

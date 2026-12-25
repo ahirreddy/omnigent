@@ -30,32 +30,30 @@ fn timed_out() -> TransportError {
 }
 
 fn route_oidc(h: &Harness, access: &str) {
-    h.http.route("/auth/native-token", json(200, &jv!({"token": access, "refresh_token": "grant-1", "user_id": "ada", "expires_in": 3_600}).to_string()));
-    h.http.route(
+    h.http.ok(
+        "/auth/native-token",
+        &jv!({"token": access, "refresh_token": "grant-1", "user_id": "ada", "expires_in": 3_600})
+            .to_string(),
+    );
+    h.http.ok(
         "/oauth/token",
-        json(
-            200,
-            &jv!({"access_token": access, "expires_in": 3_600}).to_string(),
-        ),
+        &jv!({"access_token": access, "expires_in": 3_600}).to_string(),
     );
 }
 
 fn oidc_server() -> Harness {
     let h = Harness::new(UrlPolicy::Development);
-    h.http.route("/.well-known/omnigent.json", json(200, r#"{"manifest_version":1,"server_name":"Lab","auth":{"mode":"oidc","native_redirect_uris":["ai.omnigent.ios:/callback"]}}"#));
-    h.http.route(
+    h.http.ok("/.well-known/omnigent.json", r#"{"manifest_version":1,"server_name":"Lab","auth":{"mode":"oidc","native_redirect_uris":["ai.omnigent.ios:/callback"]}}"#);
+    h.http.ok(
         "/v1/info",
-        json(
-            200,
-            r#"{"single_user":false,"accounts_enabled":false,"login_url":"/auth/login"}"#,
-        ),
+        r#"{"single_user":false,"accounts_enabled":false,"login_url":"/auth/login"}"#,
     );
-    h.http.route("/v1/me", json(200, r#"{"user_id":"ada"}"#));
-    h.http.route(
+    h.http.ok("/v1/me", r#"{"user_id":"ada"}"#);
+    h.http.ok(
         "/v1/sessions",
-        json(200, r#"{"object":"list","data":[],"has_more":false}"#),
+        r#"{"object":"list","data":[],"has_more":false}"#,
     );
-    h.http.route("/oauth/revoke", json(200, "{}"));
+    h.http.ok("/oauth/revoke", "{}");
     route_oidc(&h, "token-1");
     h
 }
@@ -162,22 +160,22 @@ fn oidc_sign_in_renewal_sign_out_and_drop() {
 #[test]
 fn accounts_setup_mismatch_and_browser_ticket() {
     let mut h = Harness::new(UrlPolicy::Development);
-    h.http.route(
+    h.http.ok(
         "/.well-known/omnigent.json",
-        json(200, r#"{"manifest_version":1,"auth":{"mode":"accounts"}}"#),
+        r#"{"manifest_version":1,"auth":{"mode":"accounts"}}"#,
     );
-    h.http.route("/v1/info", json(200, r#"{"single_user":false,"accounts_enabled":true,"needs_setup":true,"login_url":"/login"}"#));
-    h.http.route(
+    h.http.ok(
+        "/v1/info",
+        r#"{"single_user":false,"accounts_enabled":true,"needs_setup":true,"login_url":"/login"}"#,
+    );
+    h.http.ok(
         "/auth/setup",
-        json(
-            200,
-            r#"{"token":"tok-admin","expires_in":3600,"user":{"id":"admin"}}"#,
-        ),
+        r#"{"token":"tok-admin","expires_in":3600,"user":{"id":"admin"}}"#,
     );
-    h.http.route("/v1/me", json(200, r#"{"user_id":"admin"}"#));
-    h.http.route(
+    h.http.ok("/v1/me", r#"{"user_id":"admin"}"#);
+    h.http.ok(
         "/v1/sessions",
-        json(200, r#"{"object":"list","data":[],"has_more":false}"#),
+        r#"{"object":"list","data":[],"has_more":false}"#,
     );
     assert!(
         matches!(
@@ -193,7 +191,7 @@ fn accounts_setup_mismatch_and_browser_ticket() {
     );
     h.core.disconnect();
     h.pump();
-    h.http.route("/v1/me", json(200, r#"{"user_id":"other"}"#));
+    h.http.ok("/v1/me", r#"{"user_id":"other"}"#);
     let err = h
         .call(|c| async move { c.connect(SERVER.into(), Some("admin".into())).await })
         .unwrap_err();
@@ -210,7 +208,7 @@ fn accounts_setup_mismatch_and_browser_ticket() {
 
     let mut ticket = oidc_server();
     ticket.connect_to(SERVER).unwrap();
-    ticket.http.route("/auth/cli-login", json(200, r#"{"ticket":"t-1","login_url":"/auth/cli-consent?ticket=t-1","user_code":"ABCD-EFGH","expires_in":600}"#));
+    ticket.http.ok("/auth/cli-login", r#"{"ticket":"t-1","login_url":"/auth/cli-consent?ticket=t-1","user_code":"ABCD-EFGH","expires_in":600}"#);
     ticket.http.route("/auth/cli-poll", json(202, "{}"));
     let info = ticket
         .call(|c| async move { c.begin_browser_login().await })
@@ -218,12 +216,9 @@ fn accounts_setup_mismatch_and_browser_ticket() {
     assert_eq!(info.user_code.as_deref(), Some("ABCD-EFGH"));
     ticket.advance(4_000);
     assert_eq!(ticket.http.count("/auth/cli-poll"), 2);
-    ticket.http.route(
+    ticket.http.ok(
         "/auth/cli-poll",
-        json(
-            200,
-            r#"{"token":"tok-b","expires_in":3600,"user":{"id":"ada"}}"#,
-        ),
+        r#"{"token":"tok-b","expires_in":3600,"user":{"id":"ada"}}"#,
     );
     ticket.advance(2_000);
     assert!(matches!(
@@ -257,7 +252,10 @@ fn composer_uncertain_send_attachments_previews_and_demo_upload() {
         .unwrap();
     assert_eq!(core.composer_text(SESSION.into()).unwrap(), "hello");
     let sent = h
-        .call(|c| async move { c.send_message(SESSION.into(), "hello".into()).await })
+        .call(|c| async move {
+            c.send_queued_message(SESSION.into(), "hello".into(), None, None, Vec::new())
+                .await
+        })
         .unwrap();
     assert_eq!(
         (sent.queued, sent.item_id.as_deref(), sent.draft.as_str()),
@@ -267,8 +265,11 @@ fn composer_uncertain_send_attachments_previews_and_demo_upload() {
     h.http
         .fail_next(&format!("/v1/sessions/{SESSION}/events"), timed_out());
     assert!(matches!(
-        h.call(|c| async move { c.send_message(SESSION.into(), "once".into()).await })
-            .unwrap_err(),
+        h.call(|c| async move {
+            c.send_queued_message(SESSION.into(), "once".into(), None, None, Vec::new())
+                .await
+        })
+        .unwrap_err(),
         CoreError::Session {
             delivery_uncertain: true,
             ..

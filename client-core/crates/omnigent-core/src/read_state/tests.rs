@@ -1,15 +1,13 @@
 //! Read state: unseen rules with the server authoritative, `viewer_*` decoding, and
 //! `PUT /v1/sessions/{id}/read-state`.
 
-use futures::executor::block_on;
-use serde_json::{Value, json};
-
 use super::SeenReason::{Opened, Viewing};
 use super::*;
 use crate::client::SessionError;
 use crate::client::sessions::ViewerRead;
 use crate::client::test_support::{Reply, RouteTransport, connected};
-
+use futures::executor::block_on;
+use serde_json::{Value, json};
 fn row(id: &str, updated_at: i64, read: Option<ViewerRead>) -> SessionSummary {
     let mut item = SessionSummary::new(id, id, "");
     (item.updated_at, item.viewer_read) = (updated_at, read);
@@ -89,7 +87,6 @@ fn muted_projects_list_decoding_and_put_read_state() {
         Some(mark("member", 170, false))
     );
     assert!(state.muted_unseen_ids().is_empty());
-
     let core = connected(RouteTransport::local());
     for (extra, seen, unread) in [
         (

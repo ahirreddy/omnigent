@@ -17,10 +17,7 @@ macro_rules! error_kind_map {
         }
         $( leading { $( $pre_pat:pat => $PreVar:ident, )* } )?
     ) => {
-        $(#[$meta])*
-        #[allow(missing_docs, reason = "each variant mirrors the core error variant of the same name")]
-        pub enum $Kind { $( $(#[$vmeta])* $Variant, )* }
-
+        $(#[$meta])* pub enum $Kind { $( $(#[$vmeta])* $Variant, )* }
         const fn $fn_name(error: &$Core) -> $Kind {
             use $Core as Core;
             error_kind_map!(@match error, $Kind,
@@ -29,24 +26,23 @@ macro_rules! error_kind_map {
             )
         }
     };
-    (@match $error:ident, $Kind:ident, [ $($arms:tt)* ]) => { match $error { $($arms)* } };
-    (@match $error:ident, $Kind:ident, [ $($arms:tt)* ] $Variant:ident = _, $($rest:tt)*) => {
-        error_kind_map!(@match $error, $Kind, [ $($arms)* ] $($rest)*)
+    (@match $error:ident, $Kind:ident, [$($arms:tt)*]) => { match $error { $($arms)* } };
+    (@match $error:ident, $Kind:ident, [$($arms:tt)*] $V:ident = _, $($rest:tt)*) => {
+        error_kind_map!(@match $error, $Kind, [$($arms)*] $($rest)*)
     };
-    (@match $error:ident, $Kind:ident, [ $($arms:tt)* ] $Variant:ident ( $($t:tt)* ), $($rest:tt)*) => {
-        error_kind_map!(@match $error, $Kind, [ $($arms)* Core::$Variant($($t)*) => $Kind::$Variant, ] $($rest)*)
+    (@match $error:ident, $Kind:ident, [$($arms:tt)*] $V:ident ($($t:tt)*), $($rest:tt)*) => {
+        error_kind_map!(@match $error, $Kind, [$($arms)* Core::$V($($t)*) => $Kind::$V,] $($rest)*)
     };
-    (@match $error:ident, $Kind:ident, [ $($arms:tt)* ] $Variant:ident { $($s:tt)* }, $($rest:tt)*) => {
-        error_kind_map!(@match $error, $Kind, [ $($arms)* Core::$Variant { $($s)* } => $Kind::$Variant, ] $($rest)*)
+    (@match $error:ident, $Kind:ident, [$($arms:tt)*] $V:ident {$($s:tt)*}, $($rest:tt)*) => {
+        error_kind_map!(@match $error, $Kind, [$($arms)* Core::$V {$($s)*} => $Kind::$V,] $($rest)*)
     };
-    (@match $error:ident, $Kind:ident, [ $($arms:tt)* ] $Variant:ident, $($rest:tt)*) => {
-        error_kind_map!(@match $error, $Kind, [ $($arms)* Core::$Variant => $Kind::$Variant, ] $($rest)*)
+    (@match $error:ident, $Kind:ident, [$($arms:tt)*] $V:ident, $($rest:tt)*) => {
+        error_kind_map!(@match $error, $Kind, [$($arms)* Core::$V => $Kind::$V,] $($rest)*)
     };
 }
 pub(crate) use error_kind_map;
 
 error_kind_map! {
-    /// The kind of a transport failure.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
     pub enum TransportErrorKind => transport_kind(&core::http::TransportError) {
         Offline { .. }, Timeout { .. }, Cancelled, Tls { .. }, Other { .. },
@@ -54,7 +50,6 @@ error_kind_map! {
 }
 
 error_kind_map! {
-    /// `SessionError` variants.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
     pub enum SessionErrorKind => session_kind(&SessionError) {
         NotConnected, InvalidIdentifier { .. }, InvalidPageLimit { .. }, InvalidPagination,
@@ -68,7 +63,6 @@ error_kind_map! {
 }
 
 error_kind_map! {
-    /// `HostedAuthError` variants.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
     pub enum AuthErrorKind => auth_kind(&HostedAuthError) {
         InvalidBaseUrl, NotConnected, UnsupportedAuthentication, IdentityUnavailable,
@@ -80,7 +74,6 @@ error_kind_map! {
 }
 
 error_kind_map! {
-    /// `OidcError` variants.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
     pub enum OidcErrorKind => oidc_kind(&OidcError) {
         InvalidServerUrl, RedirectNotAccepted { .. }, BrowserUnavailable { .. },
@@ -91,7 +84,6 @@ error_kind_map! {
 }
 
 error_kind_map! {
-    /// `LinkError` variants describing why a realtime connection ended.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
     pub enum LinkErrorKind => link_kind(&LinkError) {
         HttpStatus { .. }, UnexpectedContentType { .. }, Connection(_), EndOfStream, Stalled { .. },
@@ -105,7 +97,6 @@ error_kind_map! {
 }
 
 error_kind_map! {
-    /// `DatabricksError` variants.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
     pub enum DatabricksErrorKind => databricks_kind(&DatabricksError) {
         NotConfigured = _, InvalidClientId, InvalidRedirectUrl, InvalidWorkspace,
@@ -120,12 +111,7 @@ error_kind_map! {
     }
 }
 
-/// Every failure the core reports to the host.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
-#[allow(
-    missing_docs,
-    reason = "variants and fields mirror the core error types"
-)]
 pub enum CoreError {
     #[error("{message}")]
     InvalidUrl { message: String },
@@ -269,25 +255,6 @@ impl CoreError {
     }
 }
 
-fn truncated(text: &str) -> String {
-    text.chars().take(MAX_BODY_CHARS).collect()
-}
-
-impl From<&core::http::TransportError> for TransportErrorKind {
-    fn from(error: &core::http::TransportError) -> Self {
-        transport_kind(error)
-    }
-}
-
-impl From<core::http::TransportError> for CoreError {
-    fn from(error: core::http::TransportError) -> Self {
-        Self::Transport {
-            kind: (&error).into(),
-            message: error.to_string(),
-        }
-    }
-}
-
 fn auth_detail(error: &HostedAuthError) -> Option<String> {
     match error {
         HostedAuthError::BrowserLoginExpired { reason }
@@ -295,42 +262,11 @@ fn auth_detail(error: &HostedAuthError) -> Option<String> {
         | HostedAuthError::AccountRefused { reason, .. }
         | HostedAuthError::Unauthorized { reason } => reason.clone(),
         HostedAuthError::MalformedResponse { detail } => Some(detail.clone()),
-        HostedAuthError::Transport(error) => Some(error.to_string()),
-        HostedAuthError::Store(error) => Some(error.to_string()),
-        HostedAuthError::Entropy(error) => Some(error.to_string()),
+        HostedAuthError::Transport(e) => Some(e.to_string()),
+        HostedAuthError::Store(e) => Some(e.to_string()),
+        HostedAuthError::Entropy(e) => Some(e.to_string()),
         HostedAuthError::HttpStatus { status } => Some(format!("HTTP {status}")),
         _ => None,
-    }
-}
-
-impl From<HostedAuthError> for CoreError {
-    fn from(error: HostedAuthError) -> Self {
-        Self::Auth {
-            kind: auth_kind(&error),
-            failure: error.failure(),
-            message: error.to_string(),
-            detail: auth_detail(&error),
-        }
-    }
-}
-
-impl From<OidcError> for CoreError {
-    fn from(error: OidcError) -> Self {
-        Self::Oidc {
-            kind: oidc_kind(&error),
-            failure: error.failure(),
-            message: error.to_string(),
-        }
-    }
-}
-
-impl From<LinkError> for CoreError {
-    fn from(error: LinkError) -> Self {
-        Self::Link {
-            kind: link_kind(&error),
-            requires_sign_in: error.requires_sign_in(),
-            message: error.to_string(),
-        }
     }
 }
 
@@ -348,105 +284,70 @@ fn session_detail(error: &SessionError) -> Option<String> {
             reason.clone()
         }
         SessionError::SessionNotFound { session_id } => Some(format!("session {session_id}")),
-        SessionError::Transport(error) => Some(error.to_string()),
-        SessionError::Auth(error) => auth_detail(error),
+        SessionError::Transport(e) => Some(e.to_string()),
+        SessionError::Auth(e) => auth_detail(e),
         _ => None,
     }
 }
 
-impl From<SessionError> for CoreError {
-    fn from(error: SessionError) -> Self {
-        Self::Session {
-            kind: session_kind(&error),
-            message: error.to_string(),
-            detail: session_detail(&error),
-            requires_sign_in: error.requires_sign_in(),
-            delivery_uncertain: matches!(
-                error.submission_outcome(),
-                core::ledger::SubmissionOutcome::Uncertain
-            ),
-        }
-    }
+macro_rules! impl_core_errors {
+    ($( $Src:path => |$e:ident| $body:expr ),+ $(,)?) => {
+        $(impl From<$Src> for CoreError {
+            fn from($e: $Src) -> Self { $body }
+        })+
+    };
 }
 
-impl From<core::CoreError> for CoreError {
-    fn from(error: core::CoreError) -> Self {
+impl_core_errors! {
+    core::http::TransportError => |e| Self::Transport { kind: transport_kind(&e), message: e.to_string() },
+    HostedAuthError => |e| Self::Auth { kind: auth_kind(&e), failure: e.failure(), message: e.to_string(), detail: auth_detail(&e) },
+    OidcError => |e| Self::Oidc { kind: oidc_kind(&e), failure: e.failure(), message: e.to_string() },
+    LinkError => |e| Self::Link { kind: link_kind(&e), requires_sign_in: e.requires_sign_in(), message: e.to_string() },
+    SessionError => |e| Self::Session {
+        kind: session_kind(&e), message: e.to_string(), detail: session_detail(&e),
+        requires_sign_in: e.requires_sign_in(),
+        delivery_uncertain: matches!(e.submission_outcome(), core::ledger::SubmissionOutcome::Uncertain),
+    },
+    core::auth::SecureStoreError => |e| Self::SecureStore {
+        unavailable: matches!(e, core::auth::SecureStoreError::Unavailable { .. }),
+        message: e.to_string(),
+    },
+    core::message_cache::CacheError => |e| Self::MessageCache { message: e.to_string() },
+    core::attachments::AttachmentError => |e| Self::Attachment { message: e.to_string() },
+    core::auth::EntropyError => |e| Self::Entropy { message: e.to_string() },
+    DatabricksError => |e| Self::Databricks {
+        kind: databricks_kind(&e),
+        requires_sign_in: matches!(
+            e,
+            DatabricksError::InvalidRefreshGrant
+                | DatabricksError::InvalidCredentialData
+                | DatabricksError::CredentialsChanged
+                | DatabricksError::ReauthenticationRequired
+        ),
+        message: e.user_message().unwrap_or_default(),
+    },
+    core::CoreError => |e| {
         use core::CoreError as C;
-        macro_rules! msg_variants {
-            ($e:expr, $( $V:ident ),+ $(,)?) => {
-                match $e {
-                    C::InvalidUrl { message } => Self::InvalidUrl { message },
-                    C::Transport(e) => e.into(),
-                    C::HttpStatus { status, body } => Self::HttpStatus { status, body: truncated(&body) },
-                    C::Auth(e) => e.into(),
-                    C::Oidc(e) => e.into(),
-                    C::Link(e) => e.into(),
-                    C::ManagedConfig(e) => Self::ManagedConfig {
-                        message: e.to_string(),
-                        ios_code: e.ios_code(),
-                        domain: e.domain().map(str::to_owned),
-                    },
-                    $( C::$V(e) => Self::$V { message: e.to_string() }, )+
-                    e @ C::Decode { .. } => Self::Decode { message: e.to_string() },
-                }
-            };
+        match e {
+            C::InvalidUrl { message } => Self::InvalidUrl { message },
+            C::Transport(e) => e.into(),
+            C::HttpStatus { status, body } => Self::HttpStatus { status, body: body.chars().take(MAX_BODY_CHARS).collect() },
+            C::Auth(e) => e.into(),
+            C::Oidc(e) => e.into(),
+            C::Link(e) => e.into(),
+            C::ManagedConfig(e) => Self::ManagedConfig { message: e.to_string(), ios_code: e.ios_code(), domain: e.domain().map(str::to_owned) },
+            C::Watch(e) => Self::Watch { message: e.to_string() },
+            C::Sync(e) => Self::Sync { message: e.to_string() },
+            C::ConfigurationRead(e) => Self::ConfigurationRead { message: e.to_string() },
+            C::RowOps(e) => Self::RowOps { message: e.to_string() },
+            C::Settings(e) => Self::Settings { message: e.to_string() },
+            C::DeepLink(e) => Self::DeepLink { message: e.to_string() },
+            C::Notification(e) => Self::Notification { message: e.to_string() },
+            e @ C::Decode { .. } => Self::Decode { message: e.to_string() },
         }
-        msg_variants!(
-            error,
-            Watch,
-            Sync,
-            ConfigurationRead,
-            RowOps,
-            Settings,
-            DeepLink,
-            Notification
-        )
-    }
+    },
 }
 
 pub(crate) fn core_error(error: impl Into<core::CoreError>) -> CoreError {
     error.into().into()
-}
-
-impl From<core::auth::SecureStoreError> for CoreError {
-    fn from(error: core::auth::SecureStoreError) -> Self {
-        Self::SecureStore {
-            unavailable: matches!(error, core::auth::SecureStoreError::Unavailable { .. }),
-            message: error.to_string(),
-        }
-    }
-}
-
-macro_rules! message_from {
-    ($( $Src:path => $Variant:ident ),+ $(,)?) => {
-        $(
-            impl From<$Src> for CoreError {
-                fn from(error: $Src) -> Self {
-                    Self::$Variant { message: error.to_string() }
-                }
-            }
-        )+
-    };
-}
-
-message_from! {
-    core::message_cache::CacheError => MessageCache,
-    core::attachments::AttachmentError => Attachment,
-    core::auth::EntropyError => Entropy,
-}
-
-impl From<DatabricksError> for CoreError {
-    fn from(error: DatabricksError) -> Self {
-        Self::Databricks {
-            kind: databricks_kind(&error),
-            requires_sign_in: matches!(
-                error,
-                DatabricksError::InvalidRefreshGrant
-                    | DatabricksError::InvalidCredentialData
-                    | DatabricksError::CredentialsChanged
-                    | DatabricksError::ReauthenticationRequired
-            ),
-            message: error.user_message().unwrap_or_default(),
-        }
-    }
 }

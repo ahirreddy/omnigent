@@ -1,8 +1,5 @@
 //! Loopback servers authenticate by their reported auth mode rather than assuming single-user.
 
-use futures::executor::block_on;
-use omnigent_protocol::{AuthMode, ManifestAuth};
-
 use super::SecretString;
 use super::accounts::{
     AccountLoginOptions, load_credential, login, remove_credential, save_credential,
@@ -12,13 +9,13 @@ use super::errors::HostedAuthError;
 use super::hosted::HostedConnection;
 use super::mode::{AuthenticationMode, ServerInfo, mode_from_info, resolve_mode};
 use super::testing::{MemoryStore, ScriptedTransport, header};
-
+use futures::executor::block_on;
+use omnigent_protocol::{AuthMode, ManifestAuth};
 const TOKEN: &str = "fixture-loopback-token";
 const NOW: u64 = 1_700_000_000_000;
 const ACCOUNTS: &str =
     r#"{"single_user":false,"accounts_enabled":true,"login_url":"/login","needs_setup":false}"#;
 const SINGLE: &str = r#"{"single_user":true,"accounts_enabled":false}"#;
-
 fn info(json: &str) -> ServerInfo {
     ServerInfo::from_json(json.as_bytes()).unwrap()
 }
@@ -45,7 +42,6 @@ fn loopback_modes_mismatch_guards_accounts_and_single_user_connect() {
         resolve_mode(&remote, Some(&hdr), &single),
         AuthenticationMode::Proxy
     );
-
     let tr = ScriptedTransport::new();
     for (body, tok) in [(ACCOUNTS, None), (SINGLE, Some(TOKEN))] {
         tr.json(200, body);
@@ -60,7 +56,6 @@ fn loopback_modes_mismatch_guards_accounts_and_single_user_connect() {
     let opts = AccountLoginOptions::default();
     let bad = block_on(login(&tr, &ep, "alice", &pw, opts, NOW));
     assert_eq!(bad, Err(HostedAuthError::UnsupportedAuthentication));
-
     let store = MemoryStore::default();
     let tr = ScriptedTransport::new();
     let body = format!(r#"{{"token":"{TOKEN}","expires_in":3600,"user":{{"id":"alice"}}}}"#);
@@ -92,7 +87,6 @@ fn loopback_modes_mismatch_guards_accounts_and_single_user_connect() {
         .unwrap();
     block_on(remove_credential(&store, &scope)).unwrap();
     assert_eq!(block_on(load_credential(&store, &scope, NOW)), Ok(None));
-
     let tr = ScriptedTransport::new();
     tr.json(200, SINGLE).json(200, r#"{"user_id":"local"}"#);
     let mut s_conn = HostedConnection::new(ep, None, None).unwrap();

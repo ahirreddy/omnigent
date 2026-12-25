@@ -1,6 +1,10 @@
 //! `UniFFI` surface of the Omnigent client core.
 
 #![allow(
+    missing_docs,
+    reason = "UniFFI surface mirrors omnigent-core contracts"
+)]
+#![allow(
     clippy::multiple_crate_versions,
     reason = "uniffi 0.32 depends on both syn 2 and syn 3; not fixable from this workspace"
 )]
@@ -13,6 +17,10 @@
     reason = "exported to Swift, where `#[must_use]` has no effect"
 )]
 #![allow(
+    clippy::missing_errors_doc,
+    reason = "UniFFI translates Result into Swift throws"
+)]
+#![allow(
     clippy::struct_excessive_bools,
     reason = "records mirror the core's flags one to one"
 )]
@@ -23,7 +31,6 @@
 
 pub mod automations;
 pub mod client;
-pub mod config;
 pub mod configuration;
 pub mod connection;
 pub mod creation;
@@ -38,7 +45,6 @@ pub mod pull_request_detail;
 pub mod remote_browser;
 pub mod server_admin;
 pub mod sessions;
-pub mod sync;
 pub mod terminal;
 pub mod transcript;
 pub mod workspace;
@@ -66,7 +72,6 @@ uniffi::setup_scaffolding!();
 omnigent_core::uniffi_reexport_scaffolding!();
 omnigent_protocol::uniffi_reexport_scaffolding!();
 
-/// The Rust core's crate version.
 #[must_use]
 #[uniffi::export]
 pub fn core_version() -> String {

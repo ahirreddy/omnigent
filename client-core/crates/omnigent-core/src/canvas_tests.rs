@@ -1,10 +1,8 @@
 //! Ported from the web's `canvas/canvasLayout.test.ts`.
 
-use std::collections::BTreeMap;
-
 use super::*;
 use crate::config::session::SessionConfiguration;
-
+use std::collections::BTreeMap;
 fn session(id: &str, updated_at: i64) -> SessionSummary {
     let mut s = SessionSummary::new(id, id, "");
     s.updated_at = updated_at;
@@ -34,7 +32,6 @@ fn grid_placement_reset_eligibility_and_snapping() {
     let saved = BTreeMap::from([("a".into(), at(0, 0)), ("gone".into(), at(640, 0))]);
     let merged = merge_session_positions(&refs[..2], &saved);
     assert_eq!((merged.len(), merged.get("b")), (2, Some(&at(320, 0))));
-
     let mut filed = session("filed", 2);
     filed.project_id = Some("p1".into());
     let mut labelled = session("labelled", 1);
@@ -58,7 +55,6 @@ fn grid_placement_reset_eligibility_and_snapping() {
         Some("me"),
     );
     assert!(board.len() == 3 && board.values().all(|p| *p == at(0, 0)));
-
     let saved = BTreeMap::from([("filed".into(), at(96, 96)), ("main".into(), at(640, 640))]);
     let reset = reset_canvas_positions(
         &[filed, session("main", 1)],
@@ -71,7 +67,6 @@ fn grid_placement_reset_eligibility_and_snapping() {
         (reset.get("main"), reset.get("filed")),
         (Some(&at(0, 0)), Some(&at(96, 96)))
     );
-
     let mut arch = session("a", 1);
     arch.is_archived = true;
     let mut child = session("c", 1);

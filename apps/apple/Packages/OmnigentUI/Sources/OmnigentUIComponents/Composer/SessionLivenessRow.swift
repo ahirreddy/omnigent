@@ -20,26 +20,16 @@ struct ExecutionContextRow {
   private let fallback: SessionLivenessActions
   private let bindings: ComposerMenuBindings?
   private var liveness: SessionLivenessActions { bindings?.current.extras.liveness ?? fallback }
-
   private let isPresented: Bool
 
-  /// Creates the row.
-  /// - Parameters:
-  ///   - context: What to show.
-  ///   - liveness: The session's reconnect and host moves.
-  ///   - bindings: Current host actions for menus that stay open during updates.
-  ///   - labelStyle: The context summary or just the host in a CLI status line.
-  ///   - isPresented: Start with the details open (playground captures).
   init(
     context: ExecutionContext, liveness: SessionLivenessActions = SessionLivenessActions(),
     bindings: ComposerMenuBindings? = nil, labelStyle: LabelStyle = .summary,
     isPresented: Bool = false
   ) {
-    self.labelStyle = labelStyle
-    self.context = context
-    fallback = liveness
-    self.bindings = bindings
-    self.isPresented = isPresented
+    (self.labelStyle, self.context, fallback, self.bindings, self.isPresented) = (
+      labelStyle, context, liveness, bindings, isPresented
+    )
   }
 
   private func hostActions(_ popover: PullRequestPopover, in values: NativeViewContext)
@@ -71,7 +61,6 @@ struct ExecutionContextRow {
   }
 
   private var summary: String { context.summary() }
-
   private var labelText: String? {
     switch labelStyle {
     case .summary: summary
@@ -83,12 +72,14 @@ struct ExecutionContextRow {
     let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
     let warning = context.unavailableReason != nil
     let color: NativeColor = warning ? Theme.warning.resolve(in: values) : .secondaryText
-    let hostSymbol = context.hostKind == .cloud ? "cloud" : "desktopcomputer"
     line.append(
-      contentIcon(warning ? "exclamationmark.triangle.fill" : hostSymbol, size: 14, color: color))
+      contentIcon(
+        warning ? "exclamationmark.triangle.fill" : (context.hostKind == .cloud ? "cloud" : "desktopcomputer"),
+        size: 14, color: color))
     if let labelText {
       line.append(
-        contentLabel(labelText, font: values.font(.caption1), color: color, lines: 1), share: 1)
+        contentLabel(labelText, font: values.font(.caption1), color: color, lines: 1),
+        share: 1, hugs: true)
     }
     if !warning, let online = context.isHostOnline {
       line.append(
@@ -105,8 +96,7 @@ struct ExecutionContextRow {
       }
       let body = ExecutionContextDetails(
         context: context, hostActions: hostActions(popover, in: values)
-      )
-      .makeView(in: values)
+      ).makeView(in: values)
       let height = min(520, body.contentSizeThatFits(width: 340).height)
       popover.present(
         NativeScrollPane(content: body, maximumHeight: height),
@@ -128,13 +118,9 @@ struct ExecutionContextRow {
 }
 
 struct ExecutionHostActions {
-  /// Opens the reconnect sheet.
   var reconnect: (@MainActor () -> Void)?
-  /// Opens Switch Host.
   var switchHost: (@MainActor () -> Void)?
 }
-
-/// A host status dot: filled when online, hollow when not.
 
 struct ExecutionContextDetails {
   let context: ExecutionContext
@@ -151,6 +137,13 @@ struct ExecutionContextDetails {
     }
     let font = values.font(.callout)
     let code = NativeFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular)
+    let hostLine = context.host.map { host in
+      switch context.isHostOnline {
+      case true?: "\(host) \u{00B7} online"
+      case false?: "\(host) \u{00B7} offline"
+      case nil: host
+      }
+    }
     let lines = [
       ("Agent", context.agent), ("Server", context.server), ("Host", hostLine),
       ("Sandbox", context.sandbox), ("Directory", context.directory), ("Branch", context.branch),
@@ -171,30 +164,18 @@ struct ExecutionContextDetails {
       let actions = FlowLayout(spacing: Theme.Spacing.small, views: [])
       if let reconnect = hostActions.reconnect {
         actions.addSubview(
-          ContentAction(
-            "Reconnect Host", symbol: "arrow.clockwise", in: values,
-            action: reconnect
-          ).named("composer-context-reconnect"))
+          ContentAction("Reconnect Host", symbol: "arrow.clockwise", in: values, action: reconnect)
+            .named("composer-context-reconnect"))
       }
       if let switchHost = hostActions.switchHost {
         actions.addSubview(
           ContentAction(
-            "Switch Host…", symbol: "arrow.left.arrow.right", in: values,
-            action: switchHost
+            "Switch Host…", symbol: "arrow.left.arrow.right", in: values, action: switchHost
           ).named("composer-context-switch-host"))
       }
       column.append(actions)
     }
     return column.named("composer-context-details")
-  }
-
-  private var hostLine: String? {
-    guard let host = context.host else { return nil }
-    switch context.isHostOnline {
-    case true?: return "\(host) \u{00B7} online"
-    case false?: return "\(host) \u{00B7} offline"
-    case nil: return host
-    }
   }
 }
 
@@ -207,21 +188,14 @@ struct SessionLivenessRow {
     case symbol(String, ThemeColor)
   }
 
-  /// What leads the line: a spinner while something is on its way, else a symbol.
   private var mark: Mark {
-    if notice.failedLaunch != nil {
-      return .symbol("exclamationmark.triangle.fill", Theme.failure)
-    }
+    if notice.failedLaunch != nil { return .symbol("exclamationmark.triangle.fill", Theme.failure) }
     switch notice.liveness {
     case .starting: return .spinner
     case .launching(let launch) where launch.standing == .progress: return .spinner
     case .launching: return .symbol("exclamationmark.circle", Theme.attention)
     default: return .symbol("moon.zzz", .secondary)
     }
-  }
-
-  private var lineStyle: ThemeColor {
-    notice.failedLaunch == nil ? .secondary : Theme.failure
   }
 
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -242,9 +216,10 @@ struct SessionLivenessRow {
       case .symbol(let name, let style):
         row.append(contentIcon(name, size: 14, color: style.resolve(in: context)))
       }
+      let style: ThemeColor = notice.failedLaunch == nil ? .secondary : Theme.failure
       row.append(
         contentLabel(
-          line, font: context.font(.footnote), color: lineStyle.resolve(in: context), lines: 2))
+          line, font: context.font(.footnote), color: style.resolve(in: context), lines: 2))
     } else if notice.liveness.isUnreachable {
       let title = notice.failedLaunch?.line ?? notice.title
       let button = ContentAction("\(title) — reconnect…", symbol: "wifi.slash", in: context) {
@@ -273,23 +248,19 @@ final class LivenessHost: NativeSlot {
   private var pendingFork: (@MainActor () -> Void)?
 
   func update(_ row: SessionLivenessRow, in context: NativeViewContext) {
-    model = row
-    values = context
+    (model, values) = (row, context)
     values.presentationAnchor = self
     content = row.line(in: context, sheets: sheets)
     attachmentDidChange = { [weak self] attached in
       guard let self else { return }
-      if attached { self.watch() } else { self.observation.cancel() }
+      if attached { watch() } else { observation.cancel() }
     }
     if contentIsAttached { watch() }
   }
 
   private func watch() {
     observation.bind(
-      { [weak self] in self?.sheets.shown },
-      update: { [weak self] next in
-        self?.reconcile(next)
-      })
+      { [weak self] in self?.sheets.shown }, update: { [weak self] in self?.reconcile($0) })
   }
 
   private func reconcile(_ next: SessionLivenessSheet?) {
@@ -310,8 +281,7 @@ final class LivenessHost: NativeSlot {
       ? model.notice.title : (next == .switchHost ? "Switch Host" : "Resume on a Machine")
     showing = next
     active = values.presentSheet(
-      title, size: .init(width: 540, height: 540),
-      showsDone: next == .reconnect,
+      title, size: .init(width: 540, height: 540), showsDone: next == .reconnect,
       onDismiss: { [weak self, sheets] in
         if sheets.shown == next { sheets.shown = nil }
         self?.didDismiss()
@@ -322,22 +292,16 @@ final class LivenessHost: NativeSlot {
             .makeView(in: sheet)
         }
         var reconnect = actions
-        if let fork = actions.fork {
-          reconnect.fork = { [weak self] in self?.pendingFork = fork }
-        }
-        return ReconnectSessionSheet(notice: model.notice, actions: reconnect) { [sheets] target in
-          sheets.shown = target
+        if let fork = actions.fork { reconnect.fork = { [weak self] in self?.pendingFork = fork } }
+        return ReconnectSessionSheet(notice: model.notice, actions: reconnect) { [sheets] in
+          sheets.shown = $0
         }.makeView(in: sheet)
       })
-    if active == nil {
-      showing = nil
-      sheets.shown = nil
-    }
+    if active == nil { (showing, sheets.shown) = (nil, nil) }
   }
 
   private func didDismiss() {
-    active = nil
-    showing = nil
+    (active, showing) = (nil, nil)
     let fork = pendingFork
     pendingFork = nil
     fork?()
@@ -350,37 +314,11 @@ struct ReconnectSessionSheet {
   let actions: SessionLivenessActions
   let show: @MainActor (SessionLivenessSheet?) -> Void
 
-  private func appendHostOptions(to stack: NativeStack, in context: NativeViewContext) {
-    if actions.switchHost != nil {
-      stack.append(
-        context.formSection(views: [
-          ContentAction("Switch Host…", symbol: "arrow.left.arrow.right", in: context) {
-            show(.switchHost)
-          }
-          .named("reconnect-session-switch-host"),
-          context.formDetail(
-            "Can’t bring that machine back? Move the session to another one instead."),
-        ]))
-    } else if actions.resume != nil {
-      stack.append(
-        context.formSection(views: [
-          ContentAction("Resume on a Machine…", symbol: "desktopcomputer", in: context) {
-            show(.resume)
-          }
-          .named("reconnect-session-resume"),
-          context.formDetail(
-            "Pick one of your machines and a directory to continue the conversation there."),
-        ]))
-    }
-  }
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let stack = NativeStack(spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.large))
     stack.append(contentLabel(notice.message, font: context.font(.body)))
     if let reconnect = actions.reconnectThisMachine {
-      stack.append(
-        ReconnectThisMachineSection(reconnect: reconnect, checkAgain: actions.checkAgain)
-          .makeView(in: context))
+      stack.append(reconnectThisMachine(reconnect, in: context))
     }
     if let command = notice.command {
       stack.append(
@@ -389,15 +327,32 @@ struct ReconnectSessionSheet {
           views: [
             contentLabel(
               command,
-              font: .monospacedSystemFont(
-                ofSize: context.font(.body).pointSize,
-                weight: .regular), selectable: true
+              font: .monospacedSystemFont(ofSize: context.font(.body).pointSize, weight: .regular),
+              selectable: true
             ).named("reconnect-session-command"),
             contentCopy(command, label: "Copy Command", showsLabel: true, in: context)
               .named("reconnect-session-copy"),
           ]))
     }
-    appendHostOptions(to: stack, in: context)
+    if actions.switchHost != nil {
+      stack.append(
+        context.formSection(views: [
+          ContentAction("Switch Host…", symbol: "arrow.left.arrow.right", in: context) {
+            show(.switchHost)
+          }.named("reconnect-session-switch-host"),
+          context.formDetail(
+            "Can’t bring that machine back? Move the session to another one instead."),
+        ]))
+    } else if actions.resume != nil {
+      stack.append(
+        context.formSection(views: [
+          ContentAction("Resume on a Machine…", symbol: "desktopcomputer", in: context) {
+            show(.resume)
+          }.named("reconnect-session-resume"),
+          context.formDetail(
+            "Pick one of your machines and a directory to continue the conversation there."),
+        ]))
+    }
     if let checkAgain = actions.checkAgain {
       stack.append(
         ContentAction("Check Again", symbol: "arrow.clockwise", in: context) {
@@ -419,36 +374,28 @@ struct ReconnectSessionSheet {
     }
     return NativeScrollPane(content: stack).named("reconnect-session-sheet")
   }
-}
 
-struct ReconnectThisMachineSection {
-  let reconnect: @MainActor () async -> String?
-  let checkAgain: (@MainActor () -> Void)?
-
-  func makeView(in context: NativeViewContext) -> NativeView {
+  private func reconnectThisMachine(
+    _ reconnect: @escaping @MainActor () async -> String?, in context: NativeViewContext
+  ) -> NativeView {
     let busy = NativeValue.local(false)
     let status = NativeValue<String?>.local(nil)
     return context.formSection(views: [
-      ObservedContent(
-        reading: { busy.value },
-        render: { working in
-          if working { return LoadingCaptionView(title: "Reconnecting this Mac…") }
-          return ContentAction("Reconnect This Mac", symbol: "bolt.horizontal.circle", in: context)
-          {
-            guard !busy.value else { return }
-            busy.value = true
-            Task {
-              status.value = await reconnect()
-              busy.value = false
-              checkAgain?()
-            }
-          }.named("reconnect-session-this-machine")
-        }),
-      ObservedContent(
-        reading: { status.value },
-        render: { value in
-          value.map { context.formDetail($0).named("reconnect-session-this-machine-status") }
-        }),
+      ObservedContent(reading: { busy.value }) { working in
+        if working { return LoadingCaptionView(title: "Reconnecting this Mac…") }
+        return ContentAction("Reconnect This Mac", symbol: "bolt.horizontal.circle", in: context) {
+          guard !busy.value else { return }
+          busy.value = true
+          Task {
+            status.value = await reconnect()
+            busy.value = false
+            actions.checkAgain?()
+          }
+        }.named("reconnect-session-this-machine")
+      },
+      ObservedContent(reading: { status.value }) {
+        $0.map { context.formDetail($0).named("reconnect-session-this-machine-status") }
+      },
       context.formDetail(
         "This session’s host is this Mac. Reconnect it here, or run the command below."),
     ])

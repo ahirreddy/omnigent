@@ -13,16 +13,12 @@ const KIND_BINARY: u8 = 2;
 const KIND_CLOSE: u8 = 3;
 
 pub_enums! {
-    /// One socket frame.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum UnixFrame {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum UnixFrame => "One socket frame." {
         Text(String) => "One JSON text message.",
         Binary(Vec<u8>) => "One media frame, `RB` header included.",
         Close { code: u16 => "The close code.", reason: String => "The reason." } => "The last frame in its direction.",
     }
-    /// Why socket bytes could not be framed.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum UnixFrameError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum UnixFrameError => "Why socket bytes could not be framed." {
         #[error("socket frame of {len} bytes exceeds the 16 MiB limit")] TooLarge { len: usize => "The declared length." } => "The length prefix is over the 16 MiB limit (close with 1009).",
         #[error("socket frame kind {kind} is not 1, 2 or 3")] UnknownKind { kind: u8 => "The kind read." } => "An unknown kind byte.",
         #[error("socket frame text is not UTF-8")] NotUtf8 => "A text frame or close reason that is not UTF-8.",
@@ -137,14 +133,12 @@ impl UnixFrameDecoder {
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::*;
-
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn rejects_oversized_and_forbidden_frames() {
         use UnixFrameError as E;
-
         let over = MAX_FRAME_BYTES + 1;
         assert_eq!(
             UnixFrame::Binary(vec![0; over]).encode(),
@@ -162,7 +156,6 @@ mod tests {
             reason: "x".repeat(124),
         };
         assert!(bad_close.encode().is_err());
-
         for (raw, want) in [
             (&[0, 0, 0, 0, 9][..], E::UnknownKind { kind: 9 }),
             (
@@ -175,7 +168,6 @@ mod tests {
             assert_eq!(UnixFrameDecoder::new().push(raw), Err(want));
         }
     }
-
     proptest! {
         #[test]
         fn any_chunking_yields_the_same_frames(cuts in proptest::collection::vec(0_usize..64, 0..12)) {

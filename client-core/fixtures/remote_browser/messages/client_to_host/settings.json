@@ -1,5 +1,1 @@
-{
-  "type": "settings",
-  "max_fps": 30,
-  "quality": "high"
-}
+{"type":"settings","max_fps":30,"quality":"high"}

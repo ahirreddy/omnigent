@@ -2,12 +2,16 @@ public import Foundation
 public import Observation
 public import OmnigentAuthUI
 public import OmnigentCoreFFI
-import OmnigentServices
+import OmnigentPlatform
+public import OmnigentServices
 public import OmnigentStores
+import Security
 
+#if os(macOS)
+  public import OmnigentDesktop
+#endif
 /// Drives the sign-in UI for one ``ConnectionStore``.
-@Observable
-public final class SignInController {
+@Observable public final class SignInController {
   private var pendingConnection: (id: UUID, server: String)?
   /// The store this controller signs in.
   public let store: ConnectionStore
@@ -51,8 +55,7 @@ public final class SignInController {
   @ObservationIgnored var authenticateInSheet: AuthenticateInSheet = SignInController.systemSheet()
   /// Creates a controller.
   public init(
-    store: ConnectionStore, opener: ExternalURLOpener = .system,
-    defaults: UserDefaults = .standard
+    store: ConnectionStore, opener: ExternalURLOpener = .system, defaults: UserDefaults = .standard
   ) {
     (self.store, self.opener, accounts) = (store, opener, RememberedAccounts(defaults: defaults))
   }
@@ -69,15 +72,12 @@ public final class SignInController {
       connect: { [weak self] in self?.connect($0) },
       submitCredentials: { [weak self] in self?.submit($0) },
       startBrowserSignIn: { [weak self] in self?.startBrowserSignIn($0) },
-      cancel: { [weak self] in self?.cancel() },
-      signOut: { [weak self] in self?.signOut() },
+      cancel: { [weak self] in self?.cancel() }, signOut: { [weak self] in self?.signOut() },
       retry: { [weak self] in self?.retry() },
       forgetServer: { [weak self] url in
-        // A server removed from the app takes this device's saved copy of it along.
         self?.store.forgetSavedServer(url)
         self?.forgetServer(url)
-      },
-      createAccount: { [weak self] in self?.createAccount($0) },
+      }, createAccount: { [weak self] in self?.createAccount($0) },
       showAccountForm: { [weak self] in self?.showAccountForm($0) },
       inviteToken: { inviteTokenFromLink(text: $0) },
       checkServer: { [weak self] in await self?.checkServer($0) ?? .unreachable },
@@ -97,7 +97,6 @@ public final class SignInController {
         baseUrl: baseUrl, serverName: serverName, mode: mode, methods: methods,
         reason: reason ?? flowError)
     case .disconnected: return .failed(serverUrl: lastServerUrl ?? "", error: flowError)
-    // Post-acceptance failures leave core in signingIn; surface the error instead of spinning.
     case .signingIn(let baseUrl, _) where browserTask == nil && method == nil:
       return .failed(serverUrl: baseUrl, error: flowError)
     default: return phase
@@ -114,7 +113,6 @@ public final class SignInController {
   public func connect(_ serverURL: String) {
     var trimmed = serverURL.trimmedText
     inviteLink = nil
-    // A pasted invite link connects to its server and opens Create Account with it.
     if let server = Self.inviteServer(trimmed) { (inviteLink, trimmed) = (trimmed, server) }
     (lastServerUrl, notice, flowError, method) = (trimmed, nil, nil, nil)
     (accountForm, unclaimedServer) = (inviteLink == nil ? .signIn : .register, nil)
@@ -129,9 +127,8 @@ public final class SignInController {
     let attempt = UUID()
     pendingConnection = (attempt, serverURL)
     defer { if pendingConnection?.id == attempt { pendingConnection = nil } }
-    lastServerUrl = serverURL
+    (lastServerUrl, flowError) = (serverURL, nil)
     SidebarLoadSignposts.mark("connect")
-    flowError = nil
     do {
       if let pairedConnect {
         let server = try await pairedConnect(serverURL)
@@ -144,22 +141,18 @@ public final class SignInController {
         serverUrl: serverURL, expectedUserId: accounts.user(for: serverURL))
       guard pendingConnection?.id == attempt else { return }
       resolved(phase)
-      // The result can precede the store's phase. Keep the picker closed until the UI has it.
       await store.eventsSentSoFarApplied()
-    } catch {
-      guard pendingConnection?.id == attempt else { return }
-      let failure = thrownByCore(error)
-      // A newer connect replaced this one; its own outcome is what the user sees.
-      if case .InvalidState = failure, store.phase != .disconnected { return }
-      // The core moves the phase to `failed` with this error; keep it visible if it did not.
-      if case .failed = store.phase { return }
-      // The local handshake can fail before the Mac makes any server request.
-      if pairedConnect != nil, case .Transport(_, let message) = failure {
-        flowError = SignInError(category: .transport, message: message)
-        return
-      }
-      flowError = SignInError(failure)
+    } catch { if pendingConnection?.id == attempt { recordConnectError(error) } }
+  }
+  private func recordConnectError(_ error: any Error) {
+    let failure = thrownByCore(error)
+    if case .InvalidState = failure, store.phase != .disconnected { return }
+    if case .failed = store.phase { return }
+    if pairedConnect != nil, case .Transport(_, let message) = failure {
+      flowError = SignInError(category: .transport, message: message)
+      return
     }
+    flowError = SignInError(failure)
   }
   private func resolved(_ phase: ConnectionPhase) {
     switch phase {
@@ -217,7 +210,6 @@ public final class SignInController {
     let host = store.connectedServer.map { ServerIdentity.hostLabel($0.baseUrl) }
     if let server = store.connectedServer { accounts.forget(server.baseUrl) }
     Task {
-      // Only sign-out's own failure; a refused revoke still signs out.
       if let failure = await store.signOut() {
         flowError = SignInError(failure)
       } else {
@@ -226,8 +218,8 @@ public final class SignInController {
     }
   }
   private func cancel() {
-    pendingConnection = nil
     let wasSigningIn = browserTask != nil
+    pendingConnection = nil
     stopBrowserSignIn()
     (flowError, method) = (nil, nil)
     switch store.phase {
@@ -264,9 +256,8 @@ public final class SignInController {
     guard let core = store.core else { return .unreachable }
     do {
       let discovery = try await core.discoverServer(serverUrl: serverURL)
-      // A 404 manifest still discovers; without a version or auth mode nothing says Omnigent.
-      if discovery.serverVersion == nil && discovery.authMode == nil { return .reachable }
-      return .omnigent(name: discovery.serverName)
+      return discovery.serverVersion == nil && discovery.authMode == nil
+        ? .reachable : .omnigent(name: discovery.serverName)
     } catch {
       switch thrownByCore(error) {
       case .HttpStatus, .Decode: return .reachable
@@ -279,19 +270,8 @@ public final class SignInController {
     localSetup?.didSignIn(to: server.baseUrl)
     onSignedIn(server)
   }
-}
-
-/// This Mac's local server, as "Get started locally" uses it.
-public protocol LocalSetupSource: AnyObject {
-  var state: LocalSetupState { get }
-  func actions(connect: @escaping @MainActor (String) -> Void) -> LocalSetupActions
-  func didSignIn(to baseUrl: String)
-}
-
-extension SignInController {
   enum LoopbackPage {
-    case systemBrowser
-    case sheet
+    case systemBrowser, sheet
     static var platformDefault: Self { AppPlatform.isMac ? .systemBrowser : .sheet }
   }
   static let unmatchedCallbackScheme = "ai.omnigent.loopback-sign-in"
@@ -362,8 +342,8 @@ extension SignInController {
     cancel: @MainActor () -> Void, complete: @MainActor (URL) async -> Void
   ) async {
     do {
-      let url = try Self.signInPage(address, of: owner)
-      await complete(try await authenticateInSheet(url, callback))
+      await complete(
+        try await authenticateInSheet(try Self.signInPage(address, of: owner), callback))
     } catch {
       cancel()
       handleSheetError(error)
@@ -375,9 +355,7 @@ extension SignInController {
       if case .databricksWorkspace(_, let loopback, _, _) = $0 { loopback } else { false }
     }
   }
-  func beginDatabricks(
-    port: UInt16, listener: LoopbackRedirectListener
-  ) -> DatabricksChallenge? {
+  func beginDatabricks(port: UInt16, listener: LoopbackRedirectListener) -> DatabricksChallenge? {
     let before = store.issues.count
     if let challenge = store.beginDatabricksSignIn(loopbackPort: port) { return challenge }
     listener.cancel()
@@ -406,17 +384,15 @@ extension SignInController {
     }
   }
   private func runLoopbackBrowserSignIn(
-    authorizeURL: String, listener: LoopbackRedirectListener,
-    cancel: @MainActor () -> Void, complete: @MainActor (URL) async -> Void
+    authorizeURL: String, listener: LoopbackRedirectListener, cancel: @MainActor () -> Void,
+    complete: @MainActor (URL) async -> Void
   ) async {
     guard await openInBrowser(authorizeURL) else {
       cancel()
       listener.cancel()
       return
     }
-    do {
-      await complete(try await listener.waitForCallback())
-    } catch {
+    do { await complete(try await listener.waitForCallback()) } catch {
       cancel()
       if error != .cancelled { flowError = Self.listenerError(error) }
     }
@@ -425,9 +401,7 @@ extension SignInController {
     _ challenge: DatabricksChallenge, listener: LoopbackRedirectListener
   ) async {
     let page: URL
-    do {
-      page = try Self.signInPage(challenge.authorizeUrl, of: "The workspace")
-    } catch {
+    do { page = try Self.signInPage(challenge.authorizeUrl, of: "The workspace") } catch {
       listener.cancel()
       store.cancelDatabricksSignIn(challenge)
       handleSheetError(error)
@@ -572,3 +546,252 @@ extension SignInController {
     return SignInError(category: .oidc, message: "Could not receive the browser sign-in: \(detail)")
   }
 }
+/// This Mac's local server, as "Get started locally" uses it.
+public protocol LocalSetupSource: AnyObject {
+  var state: LocalSetupState { get }
+  func actions(connect: @escaping @MainActor (String) -> Void) -> LocalSetupActions
+  func didSignIn(to baseUrl: String)
+}
+/// Opens a URL in the user's default browser, outside the app.
+public struct ExternalURLOpener {
+  /// Opens `url`; returns whether the system accepted it.
+  public var open: @MainActor (URL) async -> Bool
+  /// Creates an opener.
+  public init(open: @escaping @MainActor (URL) async -> Bool) { self.open = open }
+  /// Uses the supplied in-app browser for web pages when the preference is enabled.
+  public func preferringInApp(_ enabled: Bool, openPage: @escaping @MainActor (URL) -> Void) -> Self
+  {
+    guard enabled else { return self }
+    return Self { url in
+      guard Self.opensInApp(url) else { return await open(url) }
+      openPage(url)
+      return true
+    }
+  }
+  static func opensInApp(_ url: URL) -> Bool {
+    ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+  }
+  /// The system browser.
+  public static let system = Self { url in
+    do {
+      try await OmnigentPlatform.ExternalURLOpener.open(url)
+      return true
+    } catch { return false }
+  }
+}
+struct RememberedAccounts {
+  static let defaultsKey = "omnigent.accountsUsers"
+  let defaults: UserDefaults
+  func user(for serverURL: String) -> String? { users()[Self.key(serverURL)] }
+  func remember(_ server: ConnectedServer) {
+    guard case .accounts = server.mode else { return }
+    var users = users()
+    users[Self.key(server.baseUrl)] = server.userId
+    defaults.set(users, forKey: Self.defaultsKey)
+  }
+  func forget(_ serverURL: String) {
+    var users = users()
+    users[Self.key(serverURL)] = nil
+    defaults.set(users, forKey: Self.defaultsKey)
+  }
+  private func users() -> [String: String] {
+    defaults.dictionary(forKey: Self.defaultsKey) as? [String: String] ?? [:]
+  }
+  private static func key(_ serverURL: String) -> String {
+    normalizedServerURL(serverURL.trimmedText)
+  }
+}
+nonisolated func normalizedServerURL(_ url: String) -> String {
+  var value = url.lowercased()
+  while value.hasSuffix("/") { value.removeLast() }
+  return value
+}
+nonisolated extension String {
+  var trimmedText: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+extension ServerURLValidator {
+  /// Live URL check using the core's normalizer and this build's HTTP/HTTPS policy.
+  public static let app = Self { raw in
+    #if DEBUG
+      let policy = UrlPolicy.development
+    #else
+      let policy = UrlPolicy.release
+    #endif
+    do { return .success(try normalizeServerUrl(serverUrl: raw, policy: policy)) } catch {
+      return .failure(ServerURLRejection(message: thrownByCore(error).message))
+    }
+  }
+}
+nonisolated func thrownByCore(_ error: any Error) -> CoreError {
+  error as? CoreError ?? .InvalidState(message: String(describing: error))
+}
+extension DatabricksOAuthSettings {
+  /// Info.plist key for the public OAuth client id (as in `web/ios`).
+  public static let clientIDKey = "DatabricksOAuthClientID"
+  /// Info.plist key for the exact HTTPS redirect registered with that client.
+  public static let redirectURLKey = "DatabricksOAuthRedirectURL"
+  /// The Databricks workspace OAuth client this build carries, or `nil` when the bundle has none.
+  public static func bundled(_ bundle: Bundle = .main) -> Self? {
+    guard let clientID = bundle.object(forInfoDictionaryKey: clientIDKey) as? String,
+      let redirect = bundle.object(forInfoDictionaryKey: redirectURLKey) as? String,
+      !clientID.isEmpty, !redirect.isEmpty
+    else { return nil }
+    return Self(clientId: clientID, redirectUrl: redirect)
+  }
+}
+/// Where this build stores credentials.
+public enum KeychainModeSelection {
+  /// The chosen storage, and why when it is not the default.
+  public struct Choice: Sendable, Equatable {
+    /// The Keychain to use when ``credentialDirectory`` is nil.
+    public var mode: KeychainStorageMode
+    /// For a build without a team: keep credentials in files here instead of the Keychain.
+    public var credentialDirectory: URL?
+    /// Set when the build fell back to credential files.
+    public var fallbackReason: String?
+  }
+}
+extension KeychainModeSelection.Choice {
+  fileprivate static let `default` = Self(
+    mode: .dataProtection, credentialDirectory: nil, fallbackReason: nil)
+}
+#if os(macOS)
+  /// "Get started locally" over the app's ``LocalServerManager``.
+  public final class LocalServerSetup: LocalSetupSource {
+    static let logLines = 12
+    private let manager: LocalServerManager
+    private let showLogs: (@MainActor () -> Void)?
+    private(set) var pendingHost: String?
+    /// Creates the setup, or `nil` when this edition cannot run local processes.
+    public init?(manager: LocalServerManager, showLogs: (@MainActor () -> Void)? = nil) {
+      guard manager.capability.isAvailable else { return nil }
+      (self.manager, self.showLogs) = (manager, showLogs)
+      if manager.cli == .notChecked { Task { await manager.refreshCLI() } }
+    }
+    /// The CLI and server as the setup screens show them.
+    public var state: LocalSetupState {
+      var state = Self.state(
+        cli: manager.cli, server: manager.server,
+        log: manager.serverLog.lines.suffix(Self.logLines).map(\.text))
+      state.install = Self.install(manager.cliInstall)
+      return state
+    }
+    nonisolated static func install(_ install: LocalCLIInstallState) -> LocalSetupState.Install {
+      switch install {
+      case .idle: .idle
+      case .installing: .installing
+      case .failed(let reason): .failed(reason)
+      }
+    }
+    /// The setup screens' actions.
+    public func actions(connect: @escaping @MainActor (String) -> Void) -> LocalSetupActions {
+      LocalSetupActions(
+        start: { [weak self] in self?.start(connect: connect) },
+        recheckCLI: { [weak manager] in if let manager { Task { await manager.refreshCLI() } } },
+        hostAfterSignIn: { [weak self] in self?.pendingHost = $0 }, showLogs: showLogs,
+        installCLI: { [weak manager] in if let manager { Task { await manager.installCLI() } } })
+    }
+    /// Hosts for `baseUrl` when the user chose this Mac for it before signing in.
+    public func didSignIn(to baseUrl: String) {
+      guard let url = URL(string: baseUrl) else { return }
+      guard let pending = pendingHost, Self.sameServer(pending, baseUrl) else {
+        Task { await manager.resumeHost(serverURL: url) }
+        return
+      }
+      pendingHost = nil
+      ImportReviewRequests.shared.request(baseUrl)
+      Task { await manager.startHost(serverURL: url) }
+    }
+    private func start(connect: @escaping @MainActor (String) -> Void) {
+      if let endpoint = manager.server.endpoint {
+        connect(endpoint.url.absoluteString)
+        return
+      }
+      let manager = manager
+      Task {
+        await manager.startServer(trigger: .window)
+        if let endpoint = manager.server.endpoint { connect(endpoint.url.absoluteString) }
+      }
+    }
+    nonisolated static func state(cli: LocalCLIState, server: LocalServerStatus, log: [String])
+      -> LocalSetupState
+    {
+      let cliState: LocalSetupState.CLI =
+        switch cli {
+        case .notChecked, .checking: .checking
+        case .found: .found
+        case .missing(let error): .missing(error.message)
+        }
+      let serverState: LocalSetupState.Server =
+        switch server {
+        case .running(let endpoint, _): .running(url: endpoint.url.absoluteString)
+        case .stopped: .stopped
+        case .unavailable, .crashed(_, nil): .failed(server.summary)
+        case .checking, .starting, .stopping, .crashed: .busy(server.summary)
+        case .failed(let error): .failed(error.message)
+        }
+      return LocalSetupState(cli: cliState, server: serverState, log: log)
+    }
+    nonisolated static func sameServer(_ lhs: String, _ rhs: String) -> Bool {
+      func origin(_ url: String) -> String? {
+        guard let components = URLComponents(string: url), let host = components.host else {
+          return nil
+        }
+        return "\(components.scheme ?? "")://\(host.lowercased()):\(components.port ?? -1)"
+      }
+      return origin(lhs).map { $0 == origin(rhs) } ?? false
+    }
+  }
+  extension KeychainModeSelection {
+    /// Picks the storage for this build.
+    public static func current() -> Choice {
+      #if DEBUG
+        let (kind, folder) = ("Debug build", "DebugCredentials")
+      #else
+        guard !hasTeamIdentifier() else { return .default }
+        let (kind, folder) = ("locally signed build", "LocalCredentials")
+      #endif
+      return choice(probed: probeDataProtectionKeychain(), kind: kind, folder: folder)
+    }
+    static func choice(probed status: OSStatus, kind: String, folder: String) -> Choice {
+      guard status == errSecMissingEntitlement else { return .default }
+      let directory = credentialDirectory(folder)
+      return Choice(
+        mode: .dataProtection, credentialDirectory: directory,
+        fallbackReason:
+          "This \(kind) is not entitled to the data-protection keychain (OSStatus \(status)); "
+          + "credentials are kept in files only you can read, in \(directory.path), so they "
+          + "survive rebuilds. Team-signed builds use the keychain.")
+    }
+    static func credentialDirectory(_ folder: String) -> URL {
+      URL.applicationSupportDirectory.appending(
+        path: Bundle.main.bundleIdentifier ?? "ai.omnigent", directoryHint: .isDirectory
+      ).appending(path: folder, directoryHint: .isDirectory)
+    }
+    static func hasTeamIdentifier() -> Bool {
+      var code: SecCode?
+      var staticCode: SecStaticCode?
+      var info: CFDictionary?
+      guard unsafe SecCodeCopySelf([], &code) == errSecSuccess, let code,
+        unsafe SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+        unsafe SecCodeCopySigningInformation(
+          staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+        let team = (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String
+      else { return false }
+      return !team.isEmpty
+    }
+    private static func probeDataProtectionKeychain() -> OSStatus {
+      SecItemDelete(
+        [
+          kSecClass as String: kSecClassGenericPassword,
+          kSecAttrService as String: "ai.omnigent.keychain-probe",
+          kSecAttrAccount as String: "probe", kSecUseDataProtectionKeychain as String: true,
+        ] as CFDictionary)
+    }
+  }
+#else
+  extension KeychainModeSelection {
+    /// Picks the storage for this build.
+    public static func current() -> Choice { .default }
+  }
+#endif

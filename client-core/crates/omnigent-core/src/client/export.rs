@@ -20,7 +20,6 @@ pub(super) fn record(kind: &str, value: Value, path: &str) -> Result<String, Ses
 
 impl<T: HttpTransport> ClientCore<T> {
     /// `session_id`'s metadata and full history as JSON Lines (`.jsonl`), as the web exports it.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::MalformedResponse`] for a page that is not the expected shape, and [`SessionError::InvalidPagination`] for a page that would repeat itself.
     pub async fn export_transcript(&self, session_id: &str) -> Result<String, SessionError> {

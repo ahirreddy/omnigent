@@ -1,5 +1,6 @@
 import CoreGraphics
 public import Foundation
+import OmnigentCoreFFI
 public import OmnigentPlatform
 
 #if os(macOS)
@@ -19,8 +20,7 @@ nonisolated public struct ExecutionLogItem: Hashable, Sendable {
 
   /// Creates an execution log item.
   public init(id: String?, compact: String, pretty: String) {
-    self.id = id
-    (self.compact, self.pretty) = (compact, pretty)
+    (self.id, self.compact, self.pretty) = (id, compact, pretty)
   }
 }
 
@@ -32,9 +32,7 @@ nonisolated public struct ExecutionLogPage: Hashable, Sendable {
   public var next: String?
 
   /// Creates a page of execution log items.
-  public init(items: [ExecutionLogItem], next: String?) {
-    (self.items, self.next) = (items, next)
-  }
+  public init(items: [ExecutionLogItem], next: String?) { (self.items, self.next) = (items, next) }
 }
 
 /// Where the execution logs come from: the session and its sub-agents, read a page at a time.
@@ -50,9 +48,7 @@ public struct ExecutionLogSource {
 
     /// Creates a log session descriptor.
     public init(id: String, title: String, isMain: Bool) {
-      self.id = id
-      self.title = title
-      self.isMain = isMain
+      (self.id, self.title, self.isMain) = (id, title, isMain)
     }
   }
 
@@ -72,8 +68,7 @@ public struct ExecutionLogSource {
     isRunning: @escaping @MainActor () -> Bool,
     stream: (@MainActor (String, UInt64?) -> [ExecutionStreamEvent])? = nil
   ) {
-    (self.sessions, self.read, self.isRunning) = (sessions, read, isRunning)
-    self.stream = stream
+    (self.sessions, self.read, self.isRunning, self.stream) = (sessions, read, isRunning, stream)
   }
 }
 
@@ -125,10 +120,8 @@ public struct ExecutionLogsView {
     }
     if source.stream != nil {
       line.append(
-        ContentSegments(
-          "View", labels: ExecutionLogMode.allCases.map(\.title),
-          selection: mode, in: context
-        ).named("execution-logs-mode"))
+        ContentSegments("View", labels: ["Items", "SSE"], selection: mode, in: context).named(
+          "execution-logs-mode"))
     }
     line.append(ContentAction("Done", in: context, action: close))
     column.append(line)
@@ -244,7 +237,6 @@ final class ExecutionLogList: NativeSlot {
   }
   var more: (() -> Void)?
   var hasMore = false
-
   #if os(macOS)
     private static let collapsedHeight: CGFloat = 30
     private func configurePlatformList() {}
@@ -257,9 +249,7 @@ final class ExecutionLogList: NativeSlot {
     (self.stream, self.context) = (stream, context)
     list = NativeListView(style: .plain, scrolls: true, rowHeight: .fixed(Self.collapsedHeight))
     super.init(frame: .zero)
-    list.selectionMode = .none
-    list.highlightStyle = .none
-    list.allowsInnerControlFocus = true
+    (list.selectionMode, list.highlightStyle, list.allowsInnerControlFocus) = (.none, .none, true)
     configurePlatformList()
     list.rowHeight = .measured(estimated: Self.collapsedHeight) { [weak self] number, width in
       self?.height(for: number, width: width) ?? Self.collapsedHeight
@@ -295,8 +285,8 @@ final class ExecutionLogList: NativeSlot {
     let line = NativeStack(.horizontal, spacing: 8, insets: .init(10), alignment: .center)
     line.append(
       contentCaption(
-        "Failed to Load Items\n\(failure)", symbol: "exclamationmark.triangle",
-        in: context, color: Theme.failure.resolve(in: context)), share: 1)
+        "Failed to Load Items\n\(failure)", symbol: "exclamationmark.triangle", in: context,
+        color: Theme.failure.resolve(in: context)), share: 1)
     line.append(ContentAction("Retry", in: context, action: retry))
     message.content = line
     if entries.isEmpty { list.emptyView = nil }
@@ -314,9 +304,7 @@ final class ExecutionLogList: NativeSlot {
     if !opened.isEmpty { opened.formIntersection(rows.map(\.number)) }
     list.emptyView = hasFailure && rows.isEmpty ? nil : storedEmpty
     list.apply(rows: rows.map(\.number))
-    if stream && !rows.isEmpty {
-      Task { [weak self] in self?.list.scrollToBottom() }
-    }
+    if stream && !rows.isEmpty { Task { [weak self] in self?.list.scrollToBottom() } }
   }
   private func height(for number: UInt64, width: CGFloat) -> CGFloat {
     guard opened.contains(number) else { return Self.collapsedHeight }
@@ -377,19 +365,7 @@ nonisolated public struct ExecutionStreamEvent: Hashable, Sendable, Identifiable
 
   /// Creates a stream log event.
   public init(index: UInt64, receivedAt: Date, compact: String, pretty: String) {
-    (self.index, self.receivedAt, self.compact) = (index, receivedAt, compact)
-    self.pretty = pretty
-  }
-}
-
-enum ExecutionLogMode: Hashable, CaseIterable {
-  case items
-  case stream
-  var title: String {
-    switch self {
-    case .items: "Items"
-    case .stream: "SSE"
-    }
+    (self.index, self.receivedAt, self.compact, self.pretty) = (index, receivedAt, compact, pretty)
   }
 }
 
@@ -435,4 +411,124 @@ struct ExecutionStreamLogView {
     formatter.dateFormat = "HH:mm:ss.SSS"
     return formatter
   }()
+}
+
+struct TerminalPane {
+  let status: TerminalStatus
+  var keepsPanes = false
+  let resume: (@MainActor () -> Void)?
+  var showsPanes: Bool { status == .ready || status == .none || keepsPanes }
+  func stateView(in context: NativeViewContext) -> NativeView? {
+    let column = NativeStack(.vertical, spacing: Theme.Spacing.medium, alignment: .center)
+    column.appendSpace()
+    switch status {
+    case .ready, .none: return nil
+    case .startingUp(let stage):
+      column.append(LoadingCaptionView(title: stage.map { "\($0)…" } ?? "Starting up…"))
+      column.append(context.formDetail("The terminal will connect automatically."))
+      column.identify("terminal-starting")
+    case .sandboxOffline, .harnessNotRunning, .resuming:
+      let sandbox = status != .harnessNotRunning
+      for view in [
+        contentIcon("powersleep", size: 32), contentLabel(message, font: context.font(.headline)),
+        context.formDetail(
+          sandbox
+            ? "Resume it to reconnect the terminal."
+            : "Resume the session to reconnect the terminal."),
+      ] { column.append(view) }
+      if let resume {
+        let button = ContentAction(
+          status == .resuming ? "Resuming…" : resumeTitle, in: context, action: resume)
+        button.isEnabled = status != .resuming
+        column.append(button)
+      }
+      column.identify("terminal-offline")
+    }
+    column.appendSpace()
+    return column
+  }
+  func band(in context: NativeViewContext) -> NativeView? {
+    guard showsPanes, status != .ready, status != .none else { return nil }
+    let row = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: 0, vertical: Theme.Spacing.small), alignment: .center)
+    row.appendSpace()
+    if status == .sandboxOffline || status == .harnessNotRunning {
+      row.append(contentCaption(message, symbol: "powersleep", in: context))
+      if let resume { row.append(ContentAction(resumeTitle, in: context, action: resume)) }
+    } else {
+      row.append(LoadingCaptionView(title: status == .resuming ? "Resuming…" : "Starting up…"))
+    }
+    row.appendSpace()
+    return NativeStack(.vertical, views: [row, contentDivider()]).named("terminal-state-band")
+  }
+  private var message: String {
+    status == .harnessNotRunning ? "The harness is not running." : "The sandbox is offline."
+  }
+  private var resumeTitle: String {
+    status == .sandboxOffline ? "Resume sandbox" : "Resume session"
+  }
+}
+
+struct AgentInfoPopover {
+  let info: AgentInfo
+  func makeView(in context: NativeViewContext) -> NativeView {
+    let column = NativeStack(
+      .vertical, spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large),
+      views: [contentLabel(info.name, font: context.font(.headline))])
+    if !info.tools.isEmpty {
+      column.append(context.formHeading("Tools"))
+      column.append(
+        FlowLayout(
+          spacing: Theme.Spacing.extraSmall,
+          views: info.tools.map {
+            contentCaption($0, symbol: "wrench.and.screwdriver", in: context)
+          }))
+    }
+    if !info.policies.isEmpty {
+      column.append(context.formHeading("Policies"))
+      for policy in info.policies {
+        column.append(contentCaption(policy, symbol: "hand.raised", in: context))
+      }
+    }
+    return NativeScrollPane(content: SizedContent(column, width: 300))
+  }
+}
+
+/// Sample session console for the demo workspace.
+public struct TerminalPlaceholderView {
+  private let harness: String?
+
+  /// Creates the placeholder for `harness`.
+  public init(harness: String?) { self.harness = harness }
+
+  /// The mock terminal.
+  public func makeView(in context: NativeViewContext) -> NativeView {
+    let name = HarnessAppearance(harness: harness).label
+    let lines: [(String, NativeColor)] = [
+      ("\u{256D}\u{2500} \(name) \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}", .cyan),
+      ("\u{2502} cwd: /workspace/omnigent", .gray),
+      (
+        "\u{2570}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
+        .cyan
+      ), ("", .white), ("> refactor the token refresh and add tests", .white), ("", .white),
+      ("\u{25CF} Read(client-core/crates/omnigent-core/src/auth/refresh.rs)", .green),
+      ("  \u{23BF} Read 182 lines", .gray),
+      ("\u{25CF} Bash(cargo test -p omnigent-core auth)", .green),
+      ("  \u{23BF} test result: FAILED. 41 passed; 1 failed", .red),
+      ("\u{25CF} Update(auth/refresh.rs)", .green), ("  \u{23BF} +4 -3", .gray), ("", .white),
+      ("\u{2733} Re-running the expiry test\u{2026} (esc to interrupt)", .orange), ("", .white),
+      ("Terminal surface placeholder. The app supplies the real terminal view.", .gray),
+    ]
+    let font = NativeFont.monospaced(size: context.font(.callout).pointSize)
+    let column = NativeStack(
+      .vertical, spacing: Theme.Spacing.tiny, insets: .init(Theme.Spacing.large),
+      views: lines.map {
+        contentLabel($0.0.isEmpty ? " " : $0.0, font: font, color: $0.1, selectable: true)
+      })
+    let body = NativeScrollPane(content: column)
+    body.setSurface(background: NativeColor(hex: 0x141419))
+    body.describeContent("Terminal placeholder for \(name)")
+    return body
+  }
 }

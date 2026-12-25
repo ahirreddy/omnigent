@@ -9,8 +9,7 @@ public import OmnigentPlatform
 #endif
 
 /// Device-local transcript preferences stored in `UserDefaults`.
-@Observable
-public final class TranscriptPreferences {
+@Observable public final class TranscriptPreferences {
   /// `omnigent:transcript-style`: `chat` or `cli`.
   public static let styleKey = "omnigent:transcript-style"
   /// `omnigent:cli-font-size`: points.
@@ -33,9 +32,7 @@ public final class TranscriptPreferences {
     didSet { defaults.set(style.rawValue, forKey: Self.styleKey) }
   }
   /// The CLI font size, in points; ``appearance(style:)`` clamps it to the supported range.
-  public var fontSize: Double {
-    didSet { defaults.set(fontSize, forKey: Self.fontSizeKey) }
-  }
+  public var fontSize: Double { didSet { defaults.set(fontSize, forKey: Self.fontSizeKey) } }
   /// The chat text size, in points; ``appearance(style:)`` clamps it to the supported range.
   public var chatFontSize: Double {
     didSet { defaults.set(chatFontSize, forKey: Self.chatFontSizeKey) }
@@ -124,8 +121,7 @@ public final class TranscriptPreferences {
     let style = override ?? style
     return TranscriptAppearance(
       style: style, contentWidth: contentWidth(for: style, hasHinge: hasHinge),
-      outputRendering: outputRendering(for: style), fontSize: fontSize,
-      chatFontSize: chatFontSize)
+      outputRendering: outputRendering(for: style), fontSize: fontSize, chatFontSize: chatFontSize)
   }
 }
 
@@ -246,9 +242,11 @@ nonisolated public struct TranscriptAppearance: Hashable, Sendable {
     self.style = style
     self.contentWidth = contentWidth ?? .defaultValue(for: style)
     self.outputRendering = outputRendering ?? .defaultValue(for: style)
-    self.fontSize = min(max(fontSize, Self.fontSizes.lowerBound), Self.fontSizes.upperBound)
-    self.chatFontSize = min(
-      max(chatFontSize, Self.chatFontSizes.lowerBound), Self.chatFontSizes.upperBound)
+    self.fontSize = Self.clamp(fontSize, to: Self.fontSizes)
+    self.chatFontSize = Self.clamp(chatFontSize, to: Self.chatFontSizes)
+  }
+  static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
+    min(max(value, range.lowerBound), range.upperBound)
   }
 
   /// CLI style is on.
@@ -256,9 +254,7 @@ nonisolated public struct TranscriptAppearance: Hashable, Sendable {
 }
 
 extension NativeViewContext {
-  private enum AppearanceKey: NativeContextKey {
-    static let defaultValue = TranscriptAppearance()
-  }
+  private enum AppearanceKey: NativeContextKey { static let defaultValue = TranscriptAppearance() }
 
   /// Typography, content width and chat or CLI style selected for this pane.
   public var transcriptAppearance: TranscriptAppearance {
@@ -284,13 +280,11 @@ public final class TranscriptWindowControls: Equatable {
   }
   func adjustTextSize(by delta: Double) {
     if style == .cli {
-      let range = TranscriptAppearance.fontSizes
-      preferences.fontSize = min(
-        max(preferences.fontSize + delta, range.lowerBound), range.upperBound)
+      preferences.fontSize = TranscriptAppearance.clamp(
+        preferences.fontSize + delta, to: TranscriptAppearance.fontSizes)
     } else {
-      let range = TranscriptAppearance.chatFontSizes
-      preferences.chatFontSize = min(
-        max(preferences.chatFontSize + delta, range.lowerBound), range.upperBound)
+      preferences.chatFontSize = TranscriptAppearance.clamp(
+        preferences.chatFontSize + delta, to: TranscriptAppearance.chatFontSizes)
     }
   }
 
@@ -330,8 +324,7 @@ public struct OpenAppearanceSettingsAction: Equatable {
 }
 
 /// Presents a scene's Appearance settings; the host refreshes ``open`` on each update.
-@MainActor
-public final class AppearanceSettingsPresenter {
+@MainActor public final class AppearanceSettingsPresenter {
   /// Shows the settings.
   public var open: (@MainActor () -> Void)?
 
@@ -340,27 +333,43 @@ public final class AppearanceSettingsPresenter {
 }
 
 extension NativeViewContext {
+  private enum OpenAppearanceSettingsOption: NativeContextKey {
+    static let defaultValue: OpenAppearanceSettingsAction? = nil
+  }
+  private enum ThemePreferencesOption: NativeContextKey {
+    static let defaultValue: ThemePreferences? = nil
+  }
+  private enum TranscriptWindowOption: NativeContextKey {
+    static let defaultValue: TranscriptWindowControls? = nil
+  }
+  private enum WindowTranscriptStyleOption: NativeContextKey {
+    static let defaultValue: NativeValue<String>? = nil
+  }
+
   /// Opens Settings › Appearance. Supplied by the window, `nil` hides the menu items.
   public var openAppearanceSettings: OpenAppearanceSettingsAction? {
     get { self[OpenAppearanceSettingsOption.self] }
     set { self[OpenAppearanceSettingsOption.self] = newValue }
   }
 
-  private enum OpenAppearanceSettingsOption: NativeContextKey {
-    static let defaultValue: OpenAppearanceSettingsAction? = nil
-  }
   /// The current device preferences used by the Settings screen.
   public var themePreferences: ThemePreferences? {
     get { self[ThemePreferencesOption.self] }
     set { self[ThemePreferencesOption.self] = newValue }
   }
 
-  private enum ThemePreferencesOption: NativeContextKey {
-    static let defaultValue: ThemePreferences? = nil
+  /// This window's transcript controls, for in-window menus (the session title menu).
+  public var transcriptWindow: TranscriptWindowControls? {
+    get { self[TranscriptWindowOption.self] }
+    set { self[TranscriptWindowOption.self] = newValue }
   }
-}
 
-extension NativeViewContext {
+  /// Persisted by the owning window as part of restoration.
+  public var windowTranscriptStyle: NativeValue<String>? {
+    get { self[WindowTranscriptStyleOption.self] }
+    set { self[WindowTranscriptStyleOption.self] = newValue }
+  }
+
   /// Applies this window's transcript settings and connects its Appearance command.
   public mutating func appearanceSettings(_ preferences: ThemePreferences) {
     transcriptAppearance(from: preferences.transcript)
@@ -369,6 +378,18 @@ extension NativeViewContext {
     presenter.open = appearanceSettingsOpener(for: preferences)
     openAppearanceSettings = OpenAppearanceSettingsAction(presenter: presenter)
   }
+
+  /// Publishes the style and controls for one window without changing the device default.
+  public mutating func transcriptAppearance(from preferences: TranscriptPreferences) {
+    let store = transcriptWindow?.window ?? TranscriptWindowStyleStore()
+    store.storage = windowTranscriptStyle
+    let next = preferences.appearance(
+      style: TranscriptStyle(rawValue: store.style), hasHinge: hasDeviceHinge)
+    transcriptAppearance = next
+    let controls = TranscriptWindowControls(
+      style: next.style, preferences: preferences, window: store, hasHinge: hasDeviceHinge)
+    if controls != transcriptWindow { transcriptWindow = controls }
+  }
 }
 
 struct TranscriptTitleMenu: Equatable {
@@ -376,8 +397,7 @@ struct TranscriptTitleMenu: Equatable {
   let openAppearance: OpenAppearanceSettingsAction?
 }
 
-@MainActor
-func transcriptTitleMenuItems(_ menu: TranscriptTitleMenu) -> [TabMenuEntry] {
+@MainActor func transcriptTitleMenuItems(_ menu: TranscriptTitleMenu) -> [TabMenuEntry] {
   var entries: [TabMenuEntry] = []
   if let window = menu.window {
     let next = window.style.toggled
@@ -392,8 +412,8 @@ func transcriptTitleMenuItems(_ menu: TranscriptTitleMenu) -> [TabMenuEntry] {
     entries.append(
       .action(
         .init(
-          title: "Appearance…", symbol: "paintpalette",
-          identifier: "title-menu-appearance", run: { openAppearance() })))
+          title: "Appearance…", symbol: "paintpalette", identifier: "title-menu-appearance",
+          run: { openAppearance() })))
   }
   return entries
 }
@@ -410,8 +430,8 @@ public struct TranscriptSettingsSection: SettingsContent {
     let column = SettingsColumn(in: context)
     let options = NativeValue.constant(preferences)
     let style = column.choice(
-      "Style", identifier: "settings.transcript-style",
-      selection: options.style, segmented: true, choices: TranscriptStyle.allCases, title: \.title)
+      "Style", identifier: "settings.transcript-style", selection: options.style, segmented: true,
+      choices: TranscriptStyle.allCases, title: \.title)
     let rendering = column.choice(
       "Output rendering", identifier: "settings.output-rendering",
       selection: options.outputRendering, choices: OutputRendering.allCases, title: \.title)
@@ -419,14 +439,14 @@ public struct TranscriptSettingsSection: SettingsContent {
       get: { preferences.contentWidth(for: preferences.style, hasHinge: context.hasDeviceHinge) },
       set: { preferences.contentWidth = $0 })
     let contentWidth = column.choice(
-      "Content width", identifier: "settings.content-width",
-      selection: width, choices: TranscriptContentWidth.allCases, title: \.title)
+      "Content width", identifier: "settings.content-width", selection: width,
+      choices: TranscriptContentWidth.allCases, title: \.title)
     let cli = column.pointSize(
-      "CLI font size", identifier: "settings.cli-font-size",
-      value: options.fontSize, range: TranscriptAppearance.fontSizes)
+      "CLI font size", identifier: "settings.cli-font-size", value: options.fontSize,
+      range: TranscriptAppearance.fontSizes)
     let chat = column.pointSize(
-      "Text size", identifier: "settings.chat-font-size",
-      value: options.chatFontSize, range: TranscriptAppearance.chatFontSizes)
+      "Text size", identifier: "settings.chat-font-size", value: options.chatFontSize,
+      range: TranscriptAppearance.chatFontSizes)
     let size = NativeSlot(frame: .zero)
     let footer = contentLabel("", font: context.font(.caption1), color: .secondaryText)
     let group = settingsGroup(
@@ -467,8 +487,7 @@ extension NativeViewContext {
         spacing: 4,
         views: errors.map {
           contentCaption(
-            $0.description, symbol: "exclamationmark.triangle", in: self,
-            color: .systemOrange)
+            $0.description, symbol: "exclamationmark.triangle", in: self, color: .systemOrange)
         })
     }
   }
@@ -501,48 +520,12 @@ public struct AppearanceSettingsView: SettingsContent {
   }
 }
 
-@MainActor @Observable
-final class TranscriptWindowStyleStore {
+@MainActor @Observable final class TranscriptWindowStyleStore {
   @ObservationIgnored var storage: NativeValue<String>?
   private var localStyle = ""
   var style: String { storage?.value ?? localStyle }
   func setStyle(_ rawValue: String) {
     if let storage { storage.value = rawValue } else { localStyle = rawValue }
-  }
-}
-
-extension NativeViewContext {
-  /// This window's transcript controls, for in-window menus (the session title menu).
-  public var transcriptWindow: TranscriptWindowControls? {
-    get { self[TranscriptWindowOption.self] }
-    set { self[TranscriptWindowOption.self] = newValue }
-  }
-
-  private enum TranscriptWindowOption: NativeContextKey {
-    static let defaultValue: TranscriptWindowControls? = nil
-  }
-  /// Persisted by the owning window as part of restoration.
-  public var windowTranscriptStyle: NativeValue<String>? {
-    get { self[WindowTranscriptStyleOption.self] }
-    set { self[WindowTranscriptStyleOption.self] = newValue }
-  }
-
-  private enum WindowTranscriptStyleOption: NativeContextKey {
-    static let defaultValue: NativeValue<String>? = nil
-  }
-}
-
-extension NativeViewContext {
-  /// Publishes the style and controls for one window without changing the device default.
-  public mutating func transcriptAppearance(from preferences: TranscriptPreferences) {
-    let store = transcriptWindow?.window ?? TranscriptWindowStyleStore()
-    store.storage = windowTranscriptStyle
-    let style = TranscriptStyle(rawValue: store.style)
-    let next = preferences.appearance(style: style, hasHinge: hasDeviceHinge)
-    transcriptAppearance = next
-    let controls = TranscriptWindowControls(
-      style: next.style, preferences: preferences, window: store, hasHinge: hasDeviceHinge)
-    if controls != transcriptWindow { transcriptWindow = controls }
   }
 }
 
@@ -552,16 +535,11 @@ extension NativeViewContext {
     public static let defaultFontSize: Double = 13
   }
 
-  extension TranscriptSettingsSection {
-    static let revealGesture = "hover"
-  }
-
+  extension TranscriptSettingsSection { static let revealGesture = "hover" }
   extension NativeViewContext {
-    fileprivate func appearanceSettingsOpener(
-      for preferences: ThemePreferences
-    ) -> @MainActor () -> Void {
-      { [openSettingsPage] in openSettingsPage?() }
-    }
+    fileprivate func appearanceSettingsOpener(for preferences: ThemePreferences)
+      -> @MainActor () -> Void
+    { { [openSettingsPage] in openSettingsPage?() } }
   }
 
   /// Native View menu groups for the key window's transcript.
@@ -575,26 +553,10 @@ extension NativeViewContext {
     /// Rebuilds the choices from the currently selected window.
     public func append(to menu: NSMenu) {
       guard let window else { return }
-      TranscriptMenuItems(window: window, textSizeShortcuts: textSizeShortcuts).append(to: menu)
-    }
-  }
-
-  private protocol TranscriptMenuChoice: Equatable {
-    var title: String { get }
-  }
-
-  extension TranscriptStyle: TranscriptMenuChoice {}
-  extension OutputRendering: TranscriptMenuChoice {}
-  extension TranscriptContentWidth: TranscriptMenuChoice {}
-
-  struct TranscriptMenuItems {
-    let window: TranscriptWindowControls
-    var textSizeShortcuts = true
-    func append(to menu: NSMenu) {
       let preferences = window.preferences
       addPicker(
-        "Transcript Style", to: menu, options: TranscriptStyle.allCases,
-        selected: window.style, set: window.setStyle)
+        "Transcript Style", to: menu, options: TranscriptStyle.allCases, selected: window.style,
+        set: window.setStyle)
       addPicker(
         "Output Rendering", to: menu, options: OutputRendering.allCases,
         selected: preferences.outputRendering(for: window.style),
@@ -623,30 +585,30 @@ extension NativeViewContext {
       }
       menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = submenu
     }
-    @discardableResult
-    private func add(
-      _ title: String, to menu: NSMenu, key: String = "",
-      action: @escaping @MainActor () -> Void
+    @discardableResult private func add(
+      _ title: String, to menu: NSMenu, key: String = "", action: @escaping @MainActor () -> Void
     ) -> NSMenuItem {
       let item = NSMenuItem.action(title: title, keyEquivalent: key, perform: action)
       menu.addItem(item)
       return item
     }
   }
+
+  private protocol TranscriptMenuChoice: Equatable { var title: String { get } }
+  extension TranscriptStyle: TranscriptMenuChoice {}
+  extension OutputRendering: TranscriptMenuChoice {}
+  extension TranscriptContentWidth: TranscriptMenuChoice {}
 #else
   nonisolated extension TranscriptAppearance {
     /// The default CLI font size, before Dynamic Type.
     public static let defaultFontSize: Double = 15
   }
 
-  extension TranscriptSettingsSection {
-    static let revealGesture = "long press"
-  }
-
+  extension TranscriptSettingsSection { static let revealGesture = "long press" }
   extension NativeViewContext {
-    fileprivate func appearanceSettingsOpener(
-      for preferences: ThemePreferences
-    ) -> @MainActor () -> Void {
+    fileprivate func appearanceSettingsOpener(for preferences: ThemePreferences)
+      -> @MainActor () -> Void
+    {
       var context = self
       context.openAppearanceSettings = nil
       return {

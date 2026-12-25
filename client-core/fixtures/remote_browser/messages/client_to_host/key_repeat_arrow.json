@@ -1,8 +1,1 @@
-{
-  "type": "key",
-  "kind": "rawkeydown",
-  "code": "ArrowLeft",
-  "key": "ArrowLeft",
-  "modifiers": 1,
-  "repeat": true
-}
+{"type":"key","kind":"rawkeydown","code":"ArrowLeft","key":"ArrowLeft","modifiers":1,"repeat":true}

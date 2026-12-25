@@ -1,8 +1,1 @@
-{
-  "type": "future_message",
-  "anything": [
-    1,
-    2,
-    3
-  ]
-}
+{"type":"future_message","anything":[1,2,3]}

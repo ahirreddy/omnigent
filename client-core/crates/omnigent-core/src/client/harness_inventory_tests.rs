@@ -8,10 +8,8 @@ use super::{
     inventory_family, mcp_server_display_name, skill_pages_open,
 };
 use crate::slash::Skill;
-
 const MCP: &str = "/v1/hosts/h1/mcp-servers";
 const PLUGINS: &str = "/v1/hosts/h1/plugins";
-
 fn skill(name: &str) -> Skill {
     Skill {
         name: name.into(),
@@ -96,7 +94,6 @@ fn grouping_plugin_notices_and_inventory_isolation() {
             .unwrap()
             .contains("disabled")
     );
-
     let t = RouteTransport::local();
     t.queue("GET", MCP, [
         (501, r#"{"detail":"update host"}"#),

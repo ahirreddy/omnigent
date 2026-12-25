@@ -22,12 +22,12 @@ nonisolated struct MessageTextBuilder {
   var codeIsPlain = false
   var tailStart = 0
 
-  static let codeHeaderHeight = MessageTextMetrics.controlTarget + 2 * MessageTextMetrics.extraSmall
-  static let codePadding = MessageTextMetrics.large
+  static let codeHeaderHeight = MessageTextMetrics.codeHeaderHeight
+  static let codePadding = MessageTextMetrics.codePadding
   static let codeHeaderControlsWidth =
-    MessageTextMetrics.medium + 4.5 * MessageTextMetrics.controlTarget + 3
-    * MessageTextMetrics.small
-  static let quoteBarWidth: CGFloat = 3
+    MessageTextMetrics.medium + 4.5 * MessageTextMetrics.controlTarget
+    + 3 * MessageTextMetrics.small
+  static let quoteBarWidth = MessageTextMetrics.quoteBarWidth
 
   var ramp: TypeRamp { palette.style.ramp }
   init(palette: MessageTextPalette) { self.palette = palette }
@@ -103,8 +103,7 @@ nonisolated struct MessageTextBuilder {
         Paragraph(
           content: inline(text, size: size, color: palette.secondary),
           lineHeight: ramp.questionQuoteLineHeight, font: palette.font(size: size),
-          indent: context.indent),
-        in: context)
+          indent: context.indent), in: context)
       return
     }
     guard let level else {
@@ -164,22 +163,20 @@ nonisolated struct MessageTextBuilder {
         paragraph.font, lineHeight: paragraph.lineHeight, scale: palette.style.scale)
       : paragraph.lineHeight
     let extra = paragraph.lineHeight - glyphs
-    style.minimumLineHeight = glyphs
-    style.maximumLineHeight = paragraph.fitsMath ? 0 : glyphs
-    style.lineSpacing = extra
-    style.firstLineHeadIndent = paragraph.indent
-    style.headIndent = paragraph.indent
-    style.tailIndent = paragraph.tailIndent
-    style.paragraphSpacingBefore = max(
-      0, pendingGap + paragraph.before + (output.length == 0 ? 0 : previousExtra - extra))
-    previousExtra = extra
-    style.paragraphSpacing = paragraph.after
-    style.lineBreakMode = paragraph.lineBreak
+    (
+      style.minimumLineHeight, style.maximumLineHeight, style.lineSpacing,
+      style.firstLineHeadIndent, style.headIndent, style.tailIndent,
+      style.paragraphSpacingBefore, previousExtra, style.paragraphSpacing, style.lineBreakMode,
+      pendingGap
+    ) = (
+      glyphs, paragraph.fitsMath ? 0 : glyphs, extra, paragraph.indent, paragraph.indent,
+      paragraph.tailIndent,
+      max(0, pendingGap + paragraph.before + (output.length == 0 ? 0 : previousExtra - extra)),
+      extra, paragraph.after, paragraph.lineBreak, 0
+    )
     if !paragraph.keepsDefaultTabs { style.tabStops = paragraph.tabs }
-    pendingGap = 0
     if output.length == 0 {
-      topInset = style.paragraphSpacingBefore
-      style.paragraphSpacingBefore = 0
+      (topInset, style.paragraphSpacingBefore) = (style.paragraphSpacingBefore, 0)
     }
     let content = NSMutableAttributedString()
     let markerLength = takeMarker(into: content, style: style, for: paragraph)
@@ -221,17 +218,14 @@ nonisolated struct MessageTextBuilder {
 
   static func glyphHeight(_ font: PlatformFont, lineHeight: CGFloat, scale: CGFloat) -> CGFloat {
     let scale = max(scale, 1)
-    let baseline = (font.pointSize * scale).rounded() / scale
-    return min(lineHeight, baseline + (-font.descender).rounded())
+    return min(lineHeight, (font.pointSize * scale).rounded() / scale + (-font.descender).rounded())
   }
 
   static func holdsMath(_ content: NSAttributedString) -> Bool {
     var found = false
     unsafe content.enumerateAttribute(
       .messageMath, in: NSRange(location: 0, length: content.length)
-    ) {
-      value, _, _ in if value != nil { found = true }
-    }
+    ) { value, _, _ in if value != nil { found = true } }
     return found
   }
 
@@ -248,9 +242,11 @@ nonisolated struct MessageTextBuilder {
       if let path = run[WorkspacePathAttribute.self] { attributes[.messageFileCitation] = path }
       if setsMath, let tex = run[MathSpanAttribute.self] {
         attributes[.font] = palette.math(size: size)
-        let unicode = String(linked[run.range].characters)
         if let typeset = typesetMath[tex] {
-          result.append(math(typeset, unicode: unicode, color: color, attributes: attributes))
+          result.append(
+            math(
+              typeset, unicode: String(linked[run.range].characters), color: color,
+              attributes: attributes))
           continue
         }
       } else if intent.contains(.code) {
@@ -278,8 +274,9 @@ nonisolated struct MessageTextBuilder {
       return NSAttributedString(string: unicode, attributes: attributes)
     }
     let attachment = NSTextAttachment()
-    attachment.image = MessageTextPlatform.clear(typeset.size)
-    attachment.bounds = CGRect(origin: .zero, size: typeset.size)
+    (attachment.image, attachment.bounds) = (
+      MessageTextPlatform.clear(typeset.size), CGRect(origin: .zero, size: typeset.size)
+    )
     let piece = NSMutableAttributedString(attachment: attachment)
     var attributes = attributes
     attributes[.messageCopy] = MessageCopyText(unicode)
@@ -394,10 +391,10 @@ nonisolated struct MessageTextBuilder {
   mutating func table(_ table: MarkdownTable, in context: Context) {
     lastBlock += 1
     let block = lastBlock
-    chrome[block] = .table(table)
-    let padding = MessageTextMetrics.small
-    let cellInset = MessageTableColumns.cellInset
-    let bodyFont = palette.font(size: ramp.body)
+    (chrome[block], hasWideBlocks) = (.table(table), true)
+    let (padding, cellInset, bodyFont) = (
+      MessageTextMetrics.small, MessageTableColumns.cellInset, palette.font(size: ramp.body)
+    )
     emit(
       Paragraph(
         content: space(bodyFont), lineHeight: MessageTextMetrics.tableControlsHeight + padding,
@@ -405,21 +402,17 @@ nonisolated struct MessageTextBuilder {
         mark: MessageBlockMark(
           block: block,
           role: .tableToolbar(palette.style.tableColors, rightToLeft: palette.style.isRightToLeft),
-          indent: context.indent),
-        spacesUnderGlyphs: false, isPlaceholder: true), in: context)
-    hasWideBlocks = true
+          indent: context.indent), spacesUnderGlyphs: false, isPlaceholder: true), in: context)
     let header = table.header.map {
       inline($0, size: ramp.body, weight: .semibold, color: context.color)
     }
-    let rows = table.rows.map { $0.map { inline($0, size: ramp.body, color: context.color) } }
-    let all = [header] + rows
+    let all = [header] + table.rows.map { $0.map { inline($0, size: ramp.body, color: context.color) } }
     let columns = MessageTableColumns(
       widths: MessageTableColumns.widths(of: all), alignments: table.alignments,
       indent: context.indent + cellInset)
     let tab = NSAttributedString(string: "\t", attributes: [.font: bodyFont])
     for (index, cells) in all.enumerated() {
-      let isHeader = index == 0
-      let isLast = index == all.count - 1
+      let (isHeader, isLast) = (index == 0, index == all.count - 1)
       let content = NSMutableAttributedString()
       for (column, cell) in cells.enumerated() {
         if column > 0 || columns.leadsWithTab { content.append(tab) }
@@ -451,10 +444,7 @@ nonisolated struct MessageTextBuilder {
     _ block: MarkdownBlock, after previous: MarkdownBlock?, isLast: Bool
   ) {
     pendingGap += ramp.spacing(above: block, after: previous)
-    if isLast {
-      tailStart = output.length
-      codeIsPlain = lastBlockIsOpen
-    }
+    if isLast { (tailStart, codeIsPlain) = (output.length, lastBlockIsOpen) }
     append(block, in: Context(color: palette.text))
   }
 
@@ -462,8 +452,7 @@ nonisolated struct MessageTextBuilder {
     _ tail: MarkdownBlock?, after previous: MarkdownBlock?, origin: MessageTextClosedPrefix.Origin
   ) -> MessageTextDocument {
     var draft = self
-    draft.output = NSMutableAttributedString(attributedString: output)
-    draft.lastBlockIsOpen = true
+    (draft.output, draft.lastBlockIsOpen) = (NSMutableAttributedString(attributedString: output), true)
     if let tail { draft.appendTopLevel(tail, after: previous, isLast: true) }
     return draft.finish(origin: origin)
   }
@@ -489,7 +478,7 @@ nonisolated struct MessageTextBuilder {
 nonisolated extension MessageTextPalette {
   var codeHeaderBaseline: CGFloat {
     let scale = max(style.scale, 1)
-    let top = (MessageTextBuilder.codeHeaderHeight - style.ramp.bodyLineHeight) / 2
+    let top = (MessageTextMetrics.codeHeaderHeight - style.ramp.bodyLineHeight) / 2
     return ((top + sectionFont.pointSize) * scale).rounded() / scale
   }
 
@@ -499,8 +488,9 @@ nonisolated extension MessageTextPalette {
     guard !plain, CodeHighlighting.supports(language) else { return colored }
     for span in CodeSpanCache.shared.spans(code, language: language) {
       let range = NSRange(location: span.range.lowerBound, length: span.range.count)
-      guard range.location >= 0, NSMaxRange(range) <= colored.length else { continue }
-      colored.addAttribute(.foregroundColor, value: color(span.token), range: range)
+      if range.location >= 0, NSMaxRange(range) <= colored.length {
+        colored.addAttribute(.foregroundColor, value: color(span.token), range: range)
+      }
     }
     return colored
   }
@@ -521,9 +511,7 @@ nonisolated struct MessageTableColumns {
   private let indent: CGFloat
 
   init(widths: [CGFloat], alignments: [MarkdownAlignment], indent: CGFloat) {
-    self.widths = widths
-    self.alignments = alignments
-    self.indent = indent
+    (self.widths, self.alignments, self.indent) = (widths, alignments, indent)
     var tabs: [NSTextTab] = []
     var start = indent
     for (column, width) in widths.enumerated() {
@@ -536,8 +524,7 @@ nonisolated struct MessageTableColumns {
     }
     leadsWithTab = alignments.first.map { $0 != .leading } ?? false
     if !leadsWithTab, !tabs.isEmpty { tabs.removeFirst() }
-    self.tabs = tabs
-    width = Self.totalWidth(for: widths)
+    (self.tabs, width) = (tabs, Self.totalWidth(for: widths))
   }
 
   func tabs(filling lineWidth: CGFloat) -> [NSTextTab] {
@@ -550,12 +537,10 @@ nonisolated struct MessageTableColumns {
 
   static func fittedWidths(_ widths: [CGFloat], filling available: CGFloat) -> [CGFloat] {
     guard !widths.isEmpty, available > totalWidth(for: widths) else { return widths }
-    var remaining = available - CGFloat(widths.count - 1) * spacing
-    var count = widths.count
+    var (remaining, count) = (available - CGFloat(widths.count - 1) * spacing, widths.count)
     var share = remaining / CGFloat(count)
     for minimum in widths.sorted(by: >) where minimum > share {
-      remaining -= minimum
-      count -= 1
+      (remaining, count) = (remaining - minimum, count - 1)
       share = remaining / CGFloat(count)
     }
     return widths.map { max($0, share) }

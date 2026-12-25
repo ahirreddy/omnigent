@@ -1,11 +1,9 @@
 //! Files held for queued messages.
 
-use url::Url;
-
 use super::DraftError::{DraftLimit, Locked, NotReady, UnknownItem};
 use super::SubmissionOutcome::{Accepted, Rejected};
 use super::*;
-
+use url::Url;
 fn file(name: &str) -> UploadFile {
     UploadFile::new(name, None, b"held bytes".to_vec()).unwrap()
 }
@@ -41,7 +39,6 @@ fn hold_isolation_locking_retries_and_restore_limits() {
     let pending = store.add(file("p.txt"), &key).unwrap();
     assert_eq!(store.hold(&key), Err(NotReady));
     store.remove(&key, pending).unwrap();
-
     let ready = uploaded(&mut store, &key, &["a.txt", "b.png"]);
     let hold = store.hold(&key).unwrap().unwrap();
     assert!(!store.draft(&key).has_attachments() && ids(store.held(&key, hold).unwrap()) == ready);
@@ -51,7 +48,6 @@ fn hold_isolation_locking_retries_and_restore_limits() {
     );
     store.discard(&key, hold).unwrap();
     assert_eq!(store.begin_held_submission(&key, hold), Err(UnknownItem));
-
     uploaded(&mut store, &key, &["a.txt"]);
     let hold = store.hold(&key).unwrap().unwrap();
     let more = uploaded(&mut store, &key, &["b.txt"]);
@@ -66,7 +62,6 @@ fn hold_isolation_locking_retries_and_restore_limits() {
     let retry = store.begin_held_submission(&key, hold).unwrap();
     store.finish_submission(&retry, Accepted).unwrap();
     assert_eq!(ids(store.draft(&key).items()), [staged]);
-
     store.remove(&key, staged).unwrap();
     let restorable = uploaded(&mut store, &key, &["x.txt", "y.txt"]);
     let restore = store.hold(&key).unwrap().unwrap();

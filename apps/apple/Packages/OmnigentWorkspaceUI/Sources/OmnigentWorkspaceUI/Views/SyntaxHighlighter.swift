@@ -14,7 +14,6 @@ nonisolated public enum SyntaxToken: Hashable, Sendable {
   /// A capitalized type identifier or markup heading.
   case type
 }
-
 /// Lightweight lexical highlighter for source code and Markdown.
 nonisolated public struct SyntaxHighlighter: Sendable {
   /// Colored UTF-16 span within a line or document.
@@ -24,7 +23,6 @@ nonisolated public struct SyntaxHighlighter: Sendable {
     /// UTF-16 code-unit range.
     public var range: Range<Int>
   }
-
   private struct Delimiters: Sendable {
     var lineComments: [[UInt16]]
     var blockComments: [(open: [UInt16], close: [UInt16])]
@@ -32,30 +30,25 @@ nonisolated public struct SyntaxHighlighter: Sendable {
     var multilineQuotes: Set<UInt16>
     var tripleQuotes: [[UInt16]]
   }
-
   private static let newline = UInt16(UInt8(ascii: "\n"))
   private let keywords: Set<String>
   private let delimiters: Delimiters
   private let markup: Bool
-
   /// Creates a highlighter for `language`.
   public init(language: SyntaxLanguage) {
     let rules = Self.rules(for: language)
     keywords = rules.keywords
-    delimiters = Delimiters(
-      lineComments: rules.comments.map { Array($0.utf16) },
+    delimiters = Delimiters(lineComments: rules.comments.map { Array($0.utf16) },
       blockComments: rules.blocks.map { (Array($0.utf16), Array($1.utf16)) },
       quotes: Set(rules.quotes.flatMap(\.utf16)),
       multilineQuotes: Set(rules.multiline.flatMap(\.utf16)),
       tripleQuotes: rules.triple.map { Array($0.utf16) })
     markup = language == .markdown
   }
-
   /// Highlights a single `line`.
   public func spans(in line: String) -> [Span] {
     markup ? markupSpans(in: line, offset: 0) : scan(Array(line.utf16))
   }
-
   /// Highlights multi-line `text`.
   public func spans(inText text: String) -> [Span] {
     guard markup else { return scan(Array(text.utf16)) }
@@ -67,7 +60,6 @@ nonisolated public struct SyntaxHighlighter: Sendable {
     }
     return spans
   }
-
   private func scan(_ characters: [UInt16]) -> [Span] {
     var spans: [Span] = []
     var index = 0
@@ -85,37 +77,27 @@ nonisolated public struct SyntaxHighlighter: Sendable {
         if keywords.contains(word) {
           spans.append(Span(token: .keyword, range: index..<end))
         } else if let first = word.unicodeScalars.first,
-          CharacterSet.uppercaseLetters.contains(first)
-        {
+          CharacterSet.uppercaseLetters.contains(first) {
           spans.append(Span(token: .type, range: index..<end))
         }
         index = end
-        continue
-      }
-      if Self.isDigit(unit), index == 0 || !Self.isIdentifierPart(characters[index - 1]) {
+      } else if Self.isDigit(unit), index == 0 || !Self.isIdentifierPart(characters[index - 1]) {
         var end = index + 1
         while end < characters.count,
           Self.isIdentifierPart(characters[end]) || characters[end] == 0x2E
-        {
-          end += 1
-        }
+        { end += 1 }
         spans.append(Span(token: .number, range: index..<end))
         index = end
-        continue
-      }
-      index += 1
+      } else { index += 1 }
     }
     return spans
   }
-
   private func delimited(_ characters: [UInt16], at index: Int) -> (SyntaxToken, Int)? {
     if delimiters.lineComments.contains(where: { Self.matches($0, in: characters, at: index) }) {
       return (.comment, characters[index...].firstIndex(of: Self.newline) ?? characters.count)
     }
     for block in delimiters.blockComments where Self.matches(block.open, in: characters, at: index)
-    {
-      return (.comment, Self.end(of: block.close, in: characters, from: index + block.open.count))
-    }
+    { return (.comment, Self.end(of: block.close, in: characters, from: index + block.open.count)) }
     for triple in delimiters.tripleQuotes where Self.matches(triple, in: characters, at: index) {
       return (.string, Self.end(of: triple, in: characters, from: index + triple.count))
     }
@@ -124,7 +106,6 @@ nonisolated public struct SyntaxHighlighter: Sendable {
     }
     return nil
   }
-
   private func stringEnd(_ characters: [UInt16], from start: Int, quote: UInt16) -> Int {
     var index = start + 1
     let spansLines = delimiters.multilineQuotes.contains(quote)
@@ -139,22 +120,16 @@ nonisolated public struct SyntaxHighlighter: Sendable {
     }
     return min(index, characters.count)
   }
-
   private func markupSpans(in line: String, offset: Int) -> [Span] {
     let range = offset..<(offset + line.utf16.count)
     if line.hasPrefix("#") { return [Span(token: .type, range: range)] }
-    if line.hasPrefix("```") || line.hasPrefix("    ") {
-      return [Span(token: .string, range: range)]
-    }
-    if line.hasPrefix(">") { return [Span(token: .comment, range: range)] }
-    return []
+    if line.hasPrefix("```") || line.hasPrefix("    ") { return [Span(token: .string, range: range)] }
+    return line.hasPrefix(">") ? [Span(token: .comment, range: range)] : []
   }
-
   private static func matches(_ marker: [UInt16], in characters: [UInt16], at index: Int) -> Bool {
     !marker.isEmpty && index + marker.count <= characters.count
       && characters[index..<(index + marker.count)].elementsEqual(marker)
   }
-
   private static func end(of close: [UInt16], in characters: [UInt16], from start: Int) -> Int {
     var index = start
     while index + close.count <= characters.count {
@@ -163,18 +138,14 @@ nonisolated public struct SyntaxHighlighter: Sendable {
     }
     return characters.count
   }
-
   private static func isIdentifierStart(_ unit: UInt16) -> Bool {
     (unit >= 0x41 && unit <= 0x5A) || (unit >= 0x61 && unit <= 0x7A) || unit == 0x5F
       || unit == 0x40 || unit == 0x24
   }
-
   private static func isIdentifierPart(_ unit: UInt16) -> Bool {
     isIdentifierStart(unit) || isDigit(unit)
   }
-
   private static func isDigit(_ unit: UInt16) -> Bool { unit >= 0x30 && unit <= 0x39 }
-
   private struct Rules {
     let keywords: Set<String>
     let comments: [String]
@@ -182,32 +153,24 @@ nonisolated public struct SyntaxHighlighter: Sendable {
     let blocks: [(String, String)]
     let multiline: [String]
     let triple: [String]
-
-    init(
-      _ words: String = "", comments: [String] = [], quotes: Set<Character> = ["\"", "'"],
+    init(_ words: String = "", comments: [String] = [], quotes: Set<Character> = ["\"", "'"],
       blocks: [(String, String)] = [("/*", "*/")], multiline: [String] = [], triple: [String] = []
     ) {
-      keywords = Set(words.split(separator: " ").map(String.init))
-      self.comments = comments
-      self.quotes = quotes
-      self.blocks = blocks
-      self.multiline = multiline
-      self.triple = triple
+      (keywords, self.comments, self.quotes, self.blocks, self.multiline, self.triple) = (
+        Set(words.split(separator: " ").map(String.init)), comments, quotes, blocks, multiline,
+        triple)
     }
   }
-
   private static let cWords =
     "break case const continue default do else enum for if return static struct switch typedef "
     + "void while true false null class public private protected new this import package try catch "
     + "throw finally interface extends implements final abstract int char long double float bool "
     + "unsigned include define"
-
   // swiftlint:disable:next cyclomatic_complexity
   private static func rules(for language: SyntaxLanguage) -> Rules {
     switch language {
     case .swift:
-      Rules(
-        "actor any as async await break case catch class continue default defer do else enum "
+      Rules("actor any as async await break case catch class continue default defer do else enum "
           + "extension false fileprivate for func guard if import in init inout internal is let "
           + "nil nonisolated open private protocol public repeat return self Self some static "
           + "struct super switch throw throws true try typealias var where while",
@@ -221,8 +184,7 @@ nonisolated public struct SyntaxHighlighter: Sendable {
       Rules(
         "and as assert async await break class continue def del elif else except False finally for "
           + "from global if import in is lambda None nonlocal not or pass raise return True try "
-          + "while with yield self",
-        comments: ["#"], blocks: [], triple: ["\"\"\"", "'''"])
+          + "while with yield self", comments: ["#"], blocks: [], triple: ["\"\"\"", "'''"])
     case .javaScript, .typeScript:
       Rules(
         "async await break case catch class const continue default delete do else export extends "
@@ -235,12 +197,10 @@ nonisolated public struct SyntaxHighlighter: Sendable {
           + "map nil package range return select struct switch true type var",
         comments: ["//"], quotes: ["\"", "'", "`"], multiline: ["`"])
     case .ruby:
-      Rules(
-        "begin class def do else elsif end false if module nil require return self true unless "
+      Rules("begin class def do else elsif end false if module nil require return self true unless "
           + "until when while yield", comments: ["#"], blocks: [])
     case .bash, .dockerfile, .makefile, .toml, .yaml:
-      Rules(
-        "if then else elif fi for in do done case esac function return export local true false "
+      Rules("if then else elif fi for in do done case esac function return export local true false "
           + "FROM RUN COPY ENV WORKDIR CMD ENTRYPOINT ARG null",
         comments: ["#"], blocks: [], triple: language == .toml ? ["\"\"\""] : [])
     case .sql:
@@ -253,13 +213,11 @@ nonisolated public struct SyntaxHighlighter: Sendable {
     case .css: Rules("important")
     case .php: Rules(cWords + " function echo use", comments: ["//", "#"])
     case .c, .cpp, .cSharp, .java, .kotlin, .objectiveC, .scala:
-      Rules(
-        cWords + " fun val var object namespace using auto", comments: ["//"],
+      Rules(cWords + " fun val var object namespace using auto", comments: ["//"],
         triple: [.kotlin, .scala, .java].contains(language) ? ["\"\"\""] : [])
     }
   }
 }
-
 nonisolated extension SyntaxLanguage {
   /// Maps a fenced code block info string to a supported `SyntaxLanguage`, if any.
   public init?(fenceName: String) {
@@ -267,7 +225,6 @@ nonisolated extension SyntaxLanguage {
     guard let language = Self(rawValue: name) ?? Self.fenceAliases[name] else { return nil }
     self = language
   }
-
   private static let fenceAliases: [String: Self] = [
     "sh": .bash, "shell": .bash, "zsh": .bash, "console": .bash, "shellsession": .bash, "h": .c,
     "c++": .cpp, "cc": .cpp, "hpp": .cpp, "cxx": .cpp, "cs": .cSharp, "c#": .cSharp, "scss": .css,
@@ -278,6 +235,5 @@ nonisolated extension SyntaxLanguage {
     "objc": .objectiveC, "objective-c": .objectiveC, "py": .python, "python3": .python,
     "rb": .ruby, "rs": .rust, "ts": .typeScript, "tsx": .typeScript, "mts": .typeScript,
     "svg": .xml, "plist": .xml, "yml": .yaml, "psql": .sql, "postgresql": .sql, "mysql": .sql,
-    "sqlite": .sql,
-  ]
+    "sqlite": .sql]
 }

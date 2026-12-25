@@ -16,20 +16,9 @@ use crate::runtime::post;
 pub(crate) type ReadReply = Option<oneshot::Sender<Result<(), CoreError>>>;
 
 pub(crate) enum ReadMsg {
-    MarkSeen {
-        session_id: String,
-        reply: oneshot::Sender<Result<(), CoreError>>,
-    },
-    MarkUnread {
-        session_id: String,
-        reply: oneshot::Sender<Result<(), CoreError>>,
-    },
-    Written {
-        epoch: u64,
-        mark: ReadMark,
-        result: Result<(), SessionError>,
-        reply: ReadReply,
-    },
+    MarkSeen(String, oneshot::Sender<Result<(), CoreError>>),
+    MarkUnread(String, oneshot::Sender<Result<(), CoreError>>),
+    Written(u64, ReadMark, Result<(), SessionError>, ReadReply),
 }
 
 fn answer(reply: ReadReply, result: Result<(), CoreError>) {
@@ -41,21 +30,22 @@ fn answer(reply: ReadReply, result: Result<(), CoreError>) {
 }
 
 impl Engine {
+    fn active_focused(&self) -> Option<String> {
+        self.attention
+            .view
+            .active_session_id
+            .clone()
+            .filter(|_| self.attention.view.focused)
+    }
+
     pub(crate) fn read_message(&mut self, message: ReadMsg) {
         match message {
-            ReadMsg::MarkSeen { session_id, reply } => {
-                self.mark(&session_id, SeenReason::Opened, Some(reply));
-            }
-            ReadMsg::MarkUnread { session_id, reply } => {
-                let mark = self.read.mark_unread(&session_id);
+            ReadMsg::MarkSeen(id, reply) => self.mark(&id, SeenReason::Opened, Some(reply)),
+            ReadMsg::MarkUnread(id, reply) => {
+                let mark = self.read.mark_unread(&id);
                 self.write_mark(mark, Some(reply));
             }
-            ReadMsg::Written {
-                epoch,
-                mark,
-                result,
-                reply,
-            } => {
+            ReadMsg::Written(epoch, mark, result, reply) => {
                 if self.read_epoch == epoch && self.is_connected() {
                     self.read_written(&mark, result, reply);
                 } else {
@@ -67,7 +57,13 @@ impl Engine {
 
     pub(crate) fn set_view(&mut self, view: View) {
         let previous = std::mem::replace(&mut self.attention.view, view);
-        self.read_view_changed(&previous);
+        if let Some(id) = self.active_focused() {
+            if previous.active_session_id.as_deref() != Some(id.as_str()) {
+                self.mark(&id, SeenReason::Opened, None);
+            } else if !previous.focused {
+                self.mark(&id, SeenReason::Viewing, None);
+            }
+        }
         self.observe_attention();
     }
 
@@ -78,10 +74,7 @@ impl Engine {
     pub(crate) fn observe_read_rows(&mut self, sessions: &[SessionSummary], live: bool) {
         for session in sessions {
             if let Some(mark) = self.read.observe_row(session, live) {
-                self.save_mark(MarkEdit::Confirm {
-                    mark,
-                    observed: true,
-                });
+                self.save_mark(MarkEdit::Confirm(mark, true));
             }
         }
         self.mark_viewed(SeenReason::Viewing);
@@ -116,21 +109,8 @@ impl Engine {
         }
     }
 
-    fn read_view_changed(&mut self, previous: &View) {
-        let view = &self.attention.view;
-        let Some(id) = view.active_session_id.clone().filter(|_| view.focused) else {
-            return;
-        };
-        if previous.active_session_id.as_deref() != Some(id.as_str()) {
-            self.mark(&id, SeenReason::Opened, None);
-        } else if !previous.focused {
-            self.mark(&id, SeenReason::Viewing, None);
-        }
-    }
-
     pub(crate) fn mark_viewed(&mut self, reason: SeenReason) {
-        let view = &self.attention.view;
-        if let Some(id) = view.active_session_id.clone().filter(|_| view.focused) {
+        if let Some(id) = self.active_focused() {
             self.mark(&id, reason, None);
         }
     }
@@ -157,29 +137,23 @@ impl Engine {
             answer(reply, Ok(()));
             return;
         }
-        let sessions = std::sync::Arc::clone(&self.sessions);
-        let tx = self.sender();
-        let epoch = self.read_epoch;
-        let account = sessions.connected_server().map(|server| server.scope);
+        let (sessions, tx, epoch) = (
+            std::sync::Arc::clone(&self.sessions),
+            self.sender(),
+            self.read_epoch,
+        );
+        let account = sessions.connected_server().map(|s| s.scope);
         self.host.spawn(async move {
-            let result = if account.is_some()
+            let same = account.is_some()
                 && sessions
                     .connected_server()
-                    .is_some_and(|server| Some(server.scope) == account)
-            {
+                    .is_some_and(|s| Some(s.scope) == account);
+            let result = if same {
                 sessions.put_read_state(&mark).await
             } else {
                 Err(SessionError::NotConnected)
             };
-            post(
-                &tx,
-                Msg::Read(ReadMsg::Written {
-                    epoch,
-                    mark,
-                    result,
-                    reply,
-                }),
-            );
+            post(&tx, Msg::Read(ReadMsg::Written(epoch, mark, result, reply)));
         });
     }
 
@@ -192,10 +166,7 @@ impl Engine {
         match result {
             Ok(()) => {
                 self.read.mark_written(mark);
-                self.save_mark(MarkEdit::Confirm {
-                    mark: mark.clone(),
-                    observed: false,
-                });
+                self.save_mark(MarkEdit::Confirm(mark.clone(), false));
                 answer(reply, Ok(()));
             }
             Err(error) => {
@@ -218,11 +189,11 @@ impl Engine {
             });
             self.publish_badge();
         }
-        let muted_unseen = self.read.muted_unseen_ids();
-        if muted_unseen != self.muted_unseen {
-            self.muted_unseen.clone_from(&muted_unseen);
+        let muted = self.read.muted_unseen_ids();
+        if muted != self.muted_unseen {
+            self.muted_unseen.clone_from(&muted);
             self.emit(CoreEvent::MutedUnseenChanged {
-                session_ids: muted_unseen.into_iter().collect(),
+                session_ids: muted.into_iter().collect(),
             });
         }
     }
@@ -242,14 +213,12 @@ impl ClientCore {
 }
 
 session_methods! {
-    /// Marks `session_id` seen now and clears an explicit unread.
     async fn mark_session_seen(session_id: String) -> () => raw |this|
-        this.send_read_mark(|reply| ReadMsg::MarkSeen { session_id, reply }).await;
-    /// Marks `session_id` unread or read.
+        this.send_read_mark(|r| ReadMsg::MarkSeen(session_id, r)).await;
     async fn set_session_unread(session_id: String, unread: bool) -> () => raw |this| {
         if !unread {
             return this.mark_session_seen(session_id).await;
         }
-        this.send_read_mark(|reply| ReadMsg::MarkUnread { session_id, reply }).await
+        this.send_read_mark(|r| ReadMsg::MarkUnread(session_id, r)).await
     };
 }

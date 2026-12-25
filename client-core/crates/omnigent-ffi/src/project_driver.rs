@@ -23,7 +23,6 @@ const PROJECT_POLL_INTERVAL_MS: u64 = 60_000;
 const PROJECT_NEXT_PAGE_LIMIT: u32 = 100;
 
 export_fns! {
-    /// The id of `project`'s sidebar folder (its id, else `label:<name>`).
     fn project_folder_id(project: ProjectSummary) -> String => folder_id(&project);
 }
 
@@ -35,13 +34,9 @@ fn folder_id(project: &ProjectSummary) -> String {
 }
 
 ffi_records! {
-    /// One folder's pages, as the app is told them.
     [Clone, PartialEq, Eq]
     pub struct ProjectFolderPaging {
-        folder_id: String,
-        is_loaded: bool,
-        has_more_after: bool,
-        is_loading: bool,
+        folder_id: String, is_loaded: bool, has_more_after: bool, is_loading: bool,
     }
 }
 
@@ -90,22 +85,18 @@ impl Folders {
     pub(crate) fn cancel_poll(&mut self) {
         abort_opt(&mut self.poll);
     }
-
     pub(crate) fn rows(&self) -> impl Iterator<Item = &SessionSummary> {
-        self.pages.values().flat_map(|pages| pages.rows.iter())
+        self.pages.values().flat_map(|p| p.rows.iter())
     }
-
     pub(crate) fn saved_rows(&self) -> impl Iterator<Item = &SessionListItem> {
-        self.pages.values().flat_map(|pages| pages.saved.iter())
+        self.pages.values().flat_map(|p| p.saved.iter())
     }
-
     pub(crate) fn remove_sessions(&mut self, removed: &BTreeSet<&str>) {
         for page in self.pages.values_mut() {
-            page.rows.retain(|row| !removed.contains(row.id.as_str()));
-            page.saved.retain(|row| !removed.contains(row.id.as_str()));
+            page.rows.retain(|r| !removed.contains(r.id.as_str()));
+            page.saved.retain(|r| !removed.contains(r.id.as_str()));
         }
     }
-
     pub(crate) fn use_scope(&mut self, scope: Option<&CacheScope>) {
         if self.known_scope.as_ref() != scope {
             self.changed_scope = self.known_scope.is_some();
@@ -113,7 +104,6 @@ impl Folders {
             self.known_scope = scope.cloned();
         }
     }
-
     pub(crate) fn reserve_snapshot(&mut self) -> (u64, Vec<String>) {
         self.projects_read = self.projects_read.wrapping_add(1);
         let ids: Vec<_> = self
@@ -130,15 +120,11 @@ impl Folders {
         self.snapshot_ids = Some(ids.iter().cloned().collect());
         (self.projects_read, ids)
     }
-
     pub(crate) const fn snapshot_pending(&self) -> bool {
         self.snapshot_ids.is_some()
     }
-
     fn snapshot_includes(&self, id: &str) -> bool {
-        self.snapshot_ids
-            .as_ref()
-            .is_some_and(|folders| folders.contains(id))
+        self.snapshot_ids.as_ref().is_some_and(|s| s.contains(id))
     }
 
     pub(crate) fn accept_snapshot_folders(
@@ -175,29 +161,24 @@ impl Folders {
             self.known = saved.to_vec();
         }
     }
-
     pub(crate) fn forget_known(&mut self) {
         self.known.clear();
     }
-
     pub(crate) fn first_reads_answered(&self) -> bool {
         self.projects_answered
-            && self.open.iter().all(|folder| {
-                self.pages
-                    .get(folder)
-                    .is_none_or(|pages| pages.reading.is_none())
-            })
+            && self
+                .open
+                .iter()
+                .all(|f| self.pages.get(f).is_none_or(|p| p.reading.is_none()))
     }
-
     fn project(&self, folder: &str) -> Option<ProjectSummary> {
         self.projects
             .as_ref()
             .unwrap_or(&self.known)
             .iter()
-            .find(|project| folder_id(project) == folder)
+            .find(|p| folder_id(p) == folder)
             .cloned()
     }
-
     fn paging(&self) -> Vec<ProjectFolderPaging> {
         self.pages
             .iter()
@@ -224,8 +205,7 @@ impl Engine {
     }
 
     pub(crate) fn poll_projects(&mut self, read: u64) {
-        let folders = &self.list.folders;
-        if folders.poll.is_some() && folders.projects_read == read {
+        if self.list.folders.poll.is_some() && self.list.folders.projects_read == read {
             self.start_project_read(true);
         }
     }
@@ -242,12 +222,11 @@ impl Engine {
         self.spawn_msg(move |sessions| async move {
             let (projects, mode) =
                 futures::future::join(sessions.projects(), sessions.project_sort_mode()).await;
-            let result = projects.and_then(|projects| mode.map(|mode| (projects, mode)));
-            Msg::List(ListMsg::ProjectsLoaded {
+            Msg::List(ListMsg::ProjectsLoaded(
                 read,
                 periodic,
-                result,
-            })
+                projects.and_then(|p| mode.map(|m| (p, m))),
+            ))
         });
     }
 
@@ -264,7 +243,7 @@ impl Engine {
             self.list.folders.poll = Some(self.host.post_after(
                 PROJECT_POLL_INTERVAL_MS,
                 &self.tx,
-                Msg::List(ListMsg::PollProjects { read }),
+                Msg::List(ListMsg::PollProjects(read)),
             ));
         }
         self.list.folders.projects_answered = true;
@@ -286,20 +265,21 @@ impl Engine {
                     projects: projects.clone(),
                     sort_mode: mode,
                 });
-                let known: BTreeSet<String> = projects.iter().map(folder_id).collect();
+                let known: BTreeSet<_> = projects.iter().map(folder_id).collect();
                 let folders = &mut self.list.folders;
-                folders.pages.retain(|folder, _| known.contains(folder));
+                folders.pages.retain(|f, _| known.contains(f));
                 for (folder, pages) in &mut folders.pages {
-                    let fresh = projects
-                        .iter()
-                        .find(|project| folder_id(project) == *folder);
-                    if let (Some(fresh), Some(read)) = (fresh, pages.project.as_ref())
-                        && fresh.name != read.name
+                    if let (Some(fresh), Some(cur)) = (
+                        projects.iter().find(|p| folder_id(p) == *folder),
+                        pages.project.as_ref(),
+                    ) && fresh.name != cur.name
                     {
-                        pages.project = Some(fresh.clone());
-                        pages.loaded = false;
-                        pages.reading = None;
-                        pages.next_cursor = None;
+                        (
+                            pages.project,
+                            pages.loaded,
+                            pages.reading,
+                            pages.next_cursor,
+                        ) = (Some(fresh.clone()), false, None, None);
                     }
                 }
                 folders.known.clone_from(&projects);
@@ -350,15 +330,13 @@ impl Engine {
     }
 
     pub(crate) fn read_open_folders(&mut self) {
-        let open: Vec<String> = self.list.folders.open.iter().cloned().collect();
+        let open: Vec<_> = self.list.folders.open.iter().cloned().collect();
         for folder in open {
             let pages = self.list.folders.pages.get(&folder);
-            if self.list.folders.snapshot_includes(&folder)
-                || pages.is_some_and(|pages| pages.loaded || pages.reading.is_some())
+            if !self.list.folders.snapshot_includes(&folder)
+                && pages.is_none_or(|p| !p.loaded && p.reading.is_none())
+                && self.list.folders.project(&folder).is_some()
             {
-                continue;
-            }
-            if self.list.folders.project(&folder).is_some() {
                 self.read_folder(&folder, FolderRead::First);
             }
         }
@@ -367,10 +345,8 @@ impl Engine {
     pub(crate) fn refresh_folders(&mut self) {
         let folders = &mut self.list.folders;
         let open = &folders.open;
-        folders
-            .pages
-            .retain(|folder, pages| open.contains(folder) && pages.loaded);
-        let loaded: Vec<String> = folders.pages.keys().cloned().collect();
+        folders.pages.retain(|f, p| open.contains(f) && p.loaded);
+        let loaded: Vec<_> = folders.pages.keys().cloned().collect();
         for folder in loaded {
             self.read_folder(&folder, FolderRead::Again);
         }
@@ -385,7 +361,7 @@ impl Engine {
         let Some(project) = folders
             .pages
             .get(folder)
-            .and_then(|pages| pages.project.clone())
+            .and_then(|p| p.project.clone())
             .or_else(|| folders.project(folder))
         else {
             return;
@@ -405,15 +381,10 @@ impl Engine {
         };
         let folder = folder.to_owned();
         self.spawn_msg(move |sessions| async move {
-            let result = sessions
+            let res = sessions
                 .project_session_page(&project.name, after.as_deref(), limit)
                 .await;
-            Msg::List(ListMsg::FolderLoaded {
-                folder,
-                token,
-                read,
-                result,
-            })
+            Msg::List(ListMsg::FolderLoaded(folder, token, read, res))
         });
     }
 
@@ -428,7 +399,7 @@ impl Engine {
         let Some(pages) = self.list.folders.pages.get_mut(folder) else {
             return;
         };
-        if pages.reading.is_none_or(|(current, _)| current != token) || !connected {
+        if pages.reading.is_none_or(|(cur, _)| cur != token) || !connected {
             return;
         }
         pages.reading = None;
@@ -464,10 +435,9 @@ impl Engine {
 
     pub(crate) fn report_folders(&mut self) {
         let paging = self.list.folders.paging();
-        if paging == self.list.folders.reported {
-            return;
+        if paging != self.list.folders.reported {
+            self.list.folders.reported.clone_from(&paging);
+            self.emit(CoreEvent::ProjectFoldersChanged { folders: paging });
         }
-        self.list.folders.reported.clone_from(&paging);
-        self.emit(CoreEvent::ProjectFoldersChanged { folders: paging });
     }
 }

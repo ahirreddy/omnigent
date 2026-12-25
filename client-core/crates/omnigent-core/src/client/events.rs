@@ -19,70 +19,43 @@ use crate::config::session::HOST_OFFLINE_REASON;
 use crate::decisions::{Decision, DecisionError, DecisionResponse, ResolveError, ResolveRoute};
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
 use crate::ledger::{SubmissionOperation, SubmissionOutcome};
+use crate::macros::{pub_enums, pub_structs};
 
 const HOST_OFFLINE_REPLY: &str = "The host for this session is offline, so the reply wasn\u{2019}t sent. Try again once it reconnects.";
 
-/// The server's acknowledgement of a message.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MessageSubmission {
-    /// The message was persisted or queued.
-    pub queued: bool,
-    /// The persisted item; it arrives again in `session.input.consumed.data.item_id`.
-    pub item_id: Option<String>,
-    /// A native-terminal pending input; cleared by `session.input.consumed.data.cleared_pending_id`.
-    pub pending_id: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct MessageSubmission => "The server's acknowledgement of a message." {
+        pub queued: bool => "The message was persisted or queued.",
+        pub item_id: Option<String> => "The persisted item; it arrives again in `session.input.consumed.data.item_id`.",
+        pub pending_id: Option<String> => "A native-terminal pending input; cleared by `session.input.consumed.data.cleared_pending_id`.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HarnessQueueItem => "A submission still owned by the native harness queue." {
+        pub id: String => "Harness-scoped identity.",
+        pub text: String => "Human-readable message preview.",
+        pub action: Option<String> => "Valid only for the queue and preceding turn observed by the runner.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HarnessQueue => "The live queue and the scope of its Submit now action." {
+        pub scope: String => "All waiting messages, the first after interrupting, or one idle item.",
+        pub items: Vec<HarnessQueueItem> => "The harness's waiting submissions, in order.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct MessageSent => "A sent message and the composer state after it." {
+        pub submission: MessageSubmission => "The acknowledgement.",
+        pub draft: String => "The composer text to show now: cleared when the sent draft was not edited meanwhile.",
+    }
 }
 
-/// A submission still owned by the native harness queue.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct HarnessQueueItem {
-    /// Harness-scoped identity.
-    pub id: String,
-    /// Human-readable message preview.
-    pub text: String,
-    /// Valid only for the queue and preceding turn observed by the runner.
-    pub action: Option<String>,
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ChangedFilesUpdate => "The changed-files section of a session." {
+        Loaded(#[cfg_attr(feature = "uniffi", uniffi(name = "files"))] Vec<ChangedFile>) => "The environment's changes.",
+        Unavailable(#[cfg_attr(feature = "uniffi", uniffi(name = "message"))] String) => "The read failed; shown in place of the list.",
+    }
 }
 
-/// The live queue and the scope of its Submit now action.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct HarnessQueue {
-    /// All waiting messages, the first after interrupting, or one idle item.
-    pub scope: String,
-    /// The harness's waiting submissions, in order.
-    pub items: Vec<HarnessQueueItem>,
-}
-
-/// A sent message and the composer state after it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MessageSent {
-    /// The acknowledgement.
-    pub submission: MessageSubmission,
-    /// The composer text to show now: cleared when the sent draft was not edited meanwhile.
-    pub draft: String,
-}
-
-/// The changed-files section of a session.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum ChangedFilesUpdate {
-    /// The environment's changes.
-    Loaded(#[cfg_attr(feature = "uniffi", uniffi(name = "files"))] Vec<ChangedFile>),
-    /// The read failed; shown in place of the list.
-    Unavailable(#[cfg_attr(feature = "uniffi", uniffi(name = "message"))] String),
-}
-
-/// One changed file.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "ChangedFileSummary"))]
-pub struct ChangedFile {
-    /// Workspace-relative path.
-    pub path: String,
-    /// `modified`, `added`, `deleted`, ...
-    pub status: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "ChangedFileSummary"))] pub struct ChangedFile => "One changed file." {
+        pub path: String => "Workspace-relative path.",
+        pub status: String => "`modified`, `added`, `deleted`, ...",
+    }
 }
 
 enum Acknowledgement {
@@ -158,32 +131,14 @@ fn changed_files(value: &Value) -> Result<Vec<ChangedFile>, String> {
         .collect()
 }
 
-/// What a send posts for the composer text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SendPayload {
-    /// A user `message` with the text and the staged attachments.
-    Message,
-    /// A user `message` whose `preamble` (one marker line per `@`-tagged workspace path, see [`crate::mentions::mention_preamble`]) goes ahead of the text.
-    Mentioning {
-        /// The marker lines.
-        preamble: String,
-    },
-    /// A native harness submission with its explicit timing and optional mention preamble.
-    NativeMessage {
-        /// True for the harness's next-turn queue, false for live steering.
-        queue_after_turn: bool,
-        /// Marker lines for workspace mentions.
-        preamble: String,
-    },
-    /// A skill run on the server (`slash_command`); the text is its typed invocation.
-    Skill {
-        /// The skill name.
-        name: String,
-        /// Everything after the name.
-        arguments: String,
-    },
-    /// The harness's compact control (`compact`); the text is the typed `/compact`.
-    Compact,
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum SendPayload => "What a send posts for the composer text." {
+        Message => "A user `message` with the text and the staged attachments.",
+        Mentioning { preamble: String => "The marker lines." } => "A user `message` whose `preamble` (one marker line per `@`-tagged workspace path, see [`crate::mentions::mention_preamble`]) goes ahead of the text.",
+        NativeMessage { queue_after_turn: bool => "True for the harness's next-turn queue, false for live steering.", preamble: String => "Marker lines for workspace mentions." } => "A native harness submission with its explicit timing and optional mention preamble.",
+        Skill { name: String => "The skill name.", arguments: String => "Everything after the name." } => "A skill run on the server (`slash_command`); the text is its typed invocation.",
+        Compact => "The harness's compact control (`compact`); the text is the typed `/compact`.",
+    }
 }
 
 impl SendPayload {
@@ -348,7 +303,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The composer text the core tracks for `session_id` (empty when none was set).
-    ///
     /// # Errors
     /// [`SessionError::NotConnected`].
     pub fn composer_text(&self, session_id: &str) -> Result<String, SessionError> {
@@ -361,7 +315,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Records the composer text for `session_id`, so a send that completes after the user kept typing does not clear the newer text.
-    ///
     /// # Errors
     /// [`SessionError::NotConnected`].
     pub fn update_composer(&self, session_id: &str, text: &str) -> Result<(), SessionError> {
@@ -373,7 +326,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Stages `file` in `session_id`'s attachment draft.
-    ///
     /// # Errors
     /// [`SessionError::NotConnected`] and [`SessionError::Draft`].
     pub fn add_attachment(
@@ -386,7 +338,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Removes a staged file.
-    ///
     /// # Errors
     /// [`SessionError::NotConnected`] and [`SessionError::Draft`].
     pub fn remove_attachment(
@@ -399,7 +350,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// `session_id`'s attachment draft.
-    ///
     /// # Errors
     /// [`SessionError::NotConnected`].
     pub fn attachment_draft(&self, session_id: &str) -> Result<AttachmentDraft, SessionError> {
@@ -408,7 +358,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Moves `session_id`'s uploaded files out of its composer to go with a queued message; `None` when there are none.
-    ///
     /// # Errors
     /// [`SessionError::NotConnected`]; [`SessionError::Draft`] while a file is not uploaded.
     pub fn hold_attachments(
@@ -424,7 +373,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Puts a queued message's files back in `session_id`'s composer.
-    ///
     /// # Errors
     /// [`SessionError::NotConnected`] and [`SessionError::Draft`] (no such hold, being sent, or no room in the draft).
     pub fn restore_held_attachments(
@@ -437,7 +385,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Forgets a removed queued message's files.
-    ///
     /// # Errors
     /// [`SessionError::NotConnected`] and [`SessionError::Draft`] (no such hold, or being sent).
     pub fn discard_held_attachments(
@@ -450,7 +397,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Uploads one staged file to `session_id` with the multipart `boundary` (random in production).
-    ///
     /// # Errors
     /// [`SessionError::Draft`] when the item cannot be uploaded now, the cached-row errors, [`SessionError::ReadOnly`] for the server's `403`, [`SessionError::SessionNotFound`] for its `404`, [`SessionError::Transport`] when no connection was made (the item is failed, not uncertain), and [`SessionError::Upload`] (a `401` also ends the connection).
     pub async fn upload_attachment(
@@ -463,7 +409,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Uploads one staged file to a session this client just created, before its live stream opens (for the first message).
-    ///
     /// # Errors
     /// As [`Self::upload_attachment`] without `StreamNotReady`.
     pub async fn upload_first_attachment(
@@ -493,7 +438,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Uploads through the supplied transport, with an attempt-scoped progress reporter.
-    ///
     /// # Errors
     /// As [`Self::upload_attachment`].
     pub async fn upload_attachment_using<
@@ -591,7 +535,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Sends `text` and every uploaded attachment staged for `session_id`, through the full send gate (see the [module docs](self)).
-    ///
     /// # Errors
     /// [`SessionError::EmptyMessage`] when there is neither text nor an attachment; [`SessionError::Ledger`] and [`SessionError::Draft`] when a send is in flight, unreviewed or attachments are not uploaded; [`SessionError::Upload`] for attachments of another session; the cached-row errors; [`SessionError::ReadOnly`] for the server's `403` and [`SessionError::SessionNotFound`] for its `404`; [`SessionError::MessageDenied`] for a policy denial; and the write errors, of which only [`SessionError::DeliveryUncertain`] may have delivered.
     pub async fn send_message(
@@ -610,7 +553,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Sends `text` with the `@`-tagged workspace `paths` as marker lines ahead of it, through the same gate as [`Self::send_message`].
-    ///
     /// # Errors
     /// As [`Self::send_message`]; text-less paths are a message of their own.
     pub async fn send_message_mentioning(
@@ -628,7 +570,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Sends a queued message: `text` with the files of `hold` (none when `None`) and the `@`-tagged `paths` ahead of it, through the same gate as [`Self::send_message`].
-    ///
     /// # Errors
     /// As [`Self::send_message`]; [`SessionError::Draft`] for a hold this session does not have.
     pub async fn send_queued_message(
@@ -652,7 +593,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Reads waiting submissions from the live native harness.
-    ///
     /// # Errors
     /// Returns transport, session and decoding errors.
     pub async fn harness_queue(
@@ -708,7 +648,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Advances an already admitted submission without posting its contents again.
-    ///
     /// # Errors
     /// Fails if the referenced queue changed or the host cannot confirm the action.
     pub async fn start_harness_queue(
@@ -728,7 +667,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Reads the live harness's explicit queue and steer capabilities.
-    ///
     /// # Errors
     /// The normal read errors.
     pub async fn native_submission_modes(
@@ -755,7 +693,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Submits a queued composer's contents directly with a harness-native timing choice.
-    ///
     /// # Errors
     /// As for [`Self::send_queued_message`].
     pub async fn submit_native_message(
@@ -777,7 +714,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Sends the composer `text` as `payload` through the same gate as [`Self::send_message`].
-    ///
     /// # Errors
     /// As [`Self::send_message`], plus [`SessionError::Draft`] when attachments are staged for a skill or compact control.
     pub async fn send_command(
@@ -791,7 +727,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Sends `text` to a workflow run's session from a page other than its chat, such as Stop or Continue on a run's row.
-    ///
     /// # Errors
     /// `InvalidIdentifier` before any request; the write errors; [`SessionError::MessageDenied`] for a policy denial.
     pub async fn send_workflow_run_message(
@@ -816,7 +751,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Sends `text` alone to a session that is not open here (the Inbox's reply): the same ledger and cached-row check as [`Self::send_message`], without the live-stream requirement and without the composer's staged attachments.
-    ///
     /// # Errors
     /// As [`Self::send_message`], less [`SessionError::StreamNotReady`].
     pub async fn send_reply(
@@ -1132,7 +1066,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Records that the user reviewed the uncertain send to `session_id`, unblocking the next one.
-    ///
     /// # Errors
     /// [`SessionError::NotConnected`].
     pub fn acknowledge_uncertain_send(&self, session_id: &str) -> Result<bool, SessionError> {
@@ -1153,7 +1086,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Whether a send to `session_id` is in flight or unreviewed.
-    ///
     /// # Errors
     /// [`SessionError::NotConnected`].
     pub fn is_send_blocked(&self, session_id: &str) -> Result<bool, SessionError> {
@@ -1162,7 +1094,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Cancels the session's active turn (`type: "interrupt"`, never the owner-only `stop_session`) with one request.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`]; [`SessionError::ReadOnly`] from the cached row or the server's `403`; [`SessionError::SessionNotFound`] for its `404`; the write errors.
     pub async fn interrupt(&self, session_id: &str) -> Result<(), SessionError> {
@@ -1179,7 +1110,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Answers the pending decision `decision_id` shown in `session_id`, after reading the session once so a stale card is never answered.
-    ///
     /// # Errors
     /// [`SessionError::Decision`] when the card is gone or the answer is not one it offered (no write is made), the read errors, [`SessionError::ReadOnly`] (from the read, the child's cached row or the server's `403`), [`SessionError::SessionNotFound`] and the write errors.
     pub async fn resolve_decision(
@@ -1235,7 +1165,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The decisions `session_id` is waiting on now, read fresh from the server (mirrored child cards included), whether or not the session is open.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, and the read errors.
     pub async fn pending_decisions(&self, session_id: &str) -> Result<Vec<Decision>, SessionError> {
@@ -1357,7 +1286,6 @@ mod changed_files_tests {
                 .unwrap_err()
                 .contains("`data`")
         );
-
         let image = UploadedAttachment {
             server_url: url::Url::parse("http://127.0.0.1:6767").unwrap(),
             user_id: None,

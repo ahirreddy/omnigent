@@ -16,10 +16,7 @@ pub(super) const SECTION_DETAIL_CHARS: usize = 16_384;
 pub(super) const SECTION_ENTRIES: usize = 500;
 
 pub_structs! {
-    /// One block of the session activity surface (status, usage, plan, resources, children...).
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct EventSection {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct EventSection => "One block of the session activity surface (status, usage, plan, resources, children...)." {
         pub id: String => "Stable id, for example `usage` or `child-<id>`.",
         pub title: String => "Heading.",
         pub summary: String => "One line.",

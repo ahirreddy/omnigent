@@ -1,16 +1,14 @@
 //! Omnigent policy, MCP, workflow, and mirrored subagent decision tests.
 
-use std::collections::BTreeMap;
-
-use omnigent_protocol::{FromWire, ServerStreamEvent};
-use serde_json::{Value, json};
-
 use super::tests::{card, chk, form_resp, ok_fix, ok_fix_form, ok_post, req, vals};
 use super::*;
 use crate::auth::endpoint::ServerEndpoint;
 use crate::client::test_support::fixture_json;
 use DecisionKind as Kind;
 use DecisionResponse as Resp;
+use omnigent_protocol::{FromWire, ServerStreamEvent};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 #[test]
 fn policy_ask_mcp_forms_url_and_workflow_questions() {

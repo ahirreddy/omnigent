@@ -6,13 +6,13 @@ import UniformTypeIdentifiers
 
 #if os(macOS)
   import AppKit
+  typealias MarkdownTableMeasurement = MacMarkdownTable.Measurement
 #else
   import UIKit
+  enum MarkdownTableMeasurement {}
 #endif
 
-enum MarkdownTableView {
-  static let rowPadding = MessageTextMetrics.tableRowPadding
-}
+enum MarkdownTableView { static let rowPadding = MessageTextMetrics.tableRowPadding }
 
 struct MarkdownTableBlock {
   let table: MarkdownTable
@@ -36,7 +36,7 @@ final class TableCardView: NativeLayoutView {
   init(_ block: MarkdownTableBlock, context: NativeViewContext) {
     toolbar = MarkdownTableControls(table: block.table, isExpanded: .constant(false)).makeView(
       in: context)
-    grid = Self.grid(block, in: context)
+    grid = Self.makeGrid(block, table: block.table.linking(in: context), in: context, reusing: nil)
     super.init(frame: .zero)
     addSubview(toolbar)
     addSubview(grid)
@@ -46,7 +46,8 @@ final class TableCardView: NativeLayoutView {
   func update(_ block: MarkdownTableBlock, in context: NativeViewContext) {
     toolbar.apply(
       MarkdownTableControls(table: block.table, isExpanded: .constant(false)), in: context)
-    let next = Self.grid(block, in: context, reusing: grid)
+    let next = Self.makeGrid(
+      block, table: block.table.linking(in: context), in: context, reusing: grid)
     if next !== grid {
       grid.removeFromSuperview()
       grid = next
@@ -56,46 +57,66 @@ final class TableCardView: NativeLayoutView {
     invalidateMeasurement()
   }
 
-  private static func grid(
-    _ block: MarkdownTableBlock, in context: NativeViewContext, reusing previous: NativeView? = nil
+  private static func makeGrid(
+    _ block: MarkdownTableBlock, table: MarkdownTable, in context: NativeViewContext,
+    reusing previous: NativeView?
   ) -> NativeView {
-    makePlatformGrid(block, table: block.table.linking(in: context), in: context, reusing: previous)
+    #if os(macOS)
+      let next = MacMarkdownTable(table: table, measurement: block.measurement)
+      if let grid = previous as? BoundControl<MacMarkdownTable> {
+        grid.apply(next, in: context)
+        return grid
+      }
+      return next.makeView(in: context)
+    #else
+      if let compact = MobileMarkdownTable(table, environment: context) {
+        if let grid = previous as? BoundControl<MobileMarkdownTable> {
+          grid.apply(compact, in: context)
+          return grid
+        }
+        return compact.makeView(in: context)
+      }
+      if let rich = previous as? MobileRichTable {
+        rich.update(table: table, context: context)
+        return rich
+      }
+      return MobileRichTable(table: table, context: context, expanded: false)
+    #endif
   }
 
   private func style(in context: NativeViewContext) {
     let colors = MessageTableColors(environment: context)
-    round(
-      self, radius: MessageTextMetrics.tableCardRadius, fill: colors.card, border: colors.border)
-    round(
-      grid, radius: MessageTextMetrics.tableGridRadius, fill: colors.grid, border: colors.border)
-  }
-
-  private func round(_ view: NativeView, radius: CGFloat, fill: NativeColor, border: NativeColor) {
-    view.setSurface(
-      background: fill, border: border, borderWidth: 1, cornerRadius: radius, continuous: false)
-    Self.clipLayerBounds(view)
+    for (view, radius, fill) in [
+      (self as NativeView, MessageTextMetrics.tableCardRadius, colors.card),
+      (grid, MessageTextMetrics.tableGridRadius, colors.grid),
+    ] {
+      view.setSurface(
+        background: fill, border: colors.border, borderWidth: 1, cornerRadius: radius,
+        continuous: false)
+      #if os(macOS)
+        view.layer?.masksToBounds = true
+      #else
+        view.clipsToBounds = true
+      #endif
+    }
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let controls = toolbar.configuration.size
-    let width = limit.width.map { max(0, $0 - 2 * padding) }
-    let size = grid.contentSizeThatFits(width: width)
+    let size = grid.contentSizeThatFits(width: limit.width.map { max(0, $0 - 2 * padding) })
     return CGSize(
       width: limit.width ?? max(size.width, controls.width) + 2 * padding,
       height: size.height + controls.height + 3 * padding)
   }
 
   override func arrange(in rect: CGRect) {
-    let width = max(0, rect.width - 2 * padding)
-    let controls = toolbar.configuration.size
+    let (width, controls) = (max(0, rect.width - 2 * padding), toolbar.configuration.size)
     let barWidth = min(width, controls.width)
     toolbar.place(
-      in: CGRect(
-        x: padding + (isLayoutRightToLeft ? 0 : width - barWidth), y: padding,
-        width: barWidth, height: controls.height))
+      x: padding + (isLayoutRightToLeft ? 0 : width - barWidth), y: padding,
+      width: barWidth, height: controls.height)
     let top = controls.height + 2 * padding
-    grid.place(
-      in: CGRect(x: padding, y: top, width: width, height: max(0, rect.height - top - padding)))
+    grid.place(x: padding, y: top, width: width, height: max(0, rect.height - top - padding))
   }
 }
 
@@ -124,11 +145,9 @@ enum MarkdownTableAction: String {
     case .copyCSV: Pasteboard.copy(MarkdownTableText.csv(table))
     case .copyTSV: Pasteboard.copy(MarkdownTableText.tsv(table))
     case .downloadCSV:
-      save(
-        TextExport(text: MarkdownTableText.csv(table), name: "table.csv", type: .commaSeparatedText)
-      )
+      save(.init(text: MarkdownTableText.csv(table), name: "table.csv", type: .commaSeparatedText))
     case .downloadMarkdown:
-      save(TextExport(text: MarkdownTableText.markdown(table), name: "table.md", type: .plainText))
+      save(.init(text: MarkdownTableText.markdown(table), name: "table.md", type: .plainText))
     }
   }
 }
@@ -187,20 +206,16 @@ enum MarkdownTableControl: String, CaseIterable {
 
   func frame(in bounds: CGRect, rightToLeft: Bool) -> CGRect {
     let size = Theme.Control.target
-    let step = size + Theme.Spacing.extraSmall
-    let offset: CGFloat =
-      switch self {
-      case .copy: 0
-      case .download: step
-      case .expand: 2 * step
-      }
+    let offset = CGFloat(Self.allCases.firstIndex(of: self) ?? 0) * (size + Theme.Spacing.extraSmall)
     return CGRect(
-      x: rightToLeft ? bounds.maxX - offset - size : bounds.minX + offset,
-      y: bounds.minY, width: size, height: size)
+      x: rightToLeft ? bounds.maxX - offset - size : bounds.minX + offset, y: bounds.minY,
+      width: size, height: size)
   }
 }
 
-struct MarkdownTableControls {
+struct MarkdownTableControls: NativeControlConfiguration {
+  typealias Coordinator = Void
+  typealias Control = MessageTableControlsView
   let table: MarkdownTable
   @NativeValue var isExpanded: Bool
 
@@ -209,59 +224,86 @@ struct MarkdownTableControls {
       in: .zero, rightToLeft: false)
     return CGSize(width: rect.maxX, height: rect.height)
   }
+
+  func makeControl(context: Context) -> MessageTableControlsView {
+    #if os(macOS)
+      MessageTableControlsView(environment: nil)
+    #else
+      MessageTableControlsView(
+        table: table, environment: nil, size: context.environment.typeRamp.body,
+        tint: .secondaryLabel)
+    #endif
+  }
+
+  func refresh(_ view: MessageTableControlsView, context: Context) {
+    (view.table, view.direction, view.showsExpand) = (
+      table, context.environment.layoutDirection, !isExpanded
+    )
+    #if os(macOS)
+      view.onExpand = { [weak view, values = context.environment] in
+        if view?.presentNativeTable(in: values) != true { isExpanded = true }
+      }
+    #else
+      view.onExpand = { [weak view, values = context.environment] in
+        if let view, view.window != nil { view.presentTable(in: values) } else { isExpanded = true }
+      }
+      view.updateSymbols(size: context.environment.typeRamp.body, tint: .secondaryLabel)
+    #endif
+  }
+
+  func measure(
+    _ proposal: ControlSizeLimit, control view: MessageTableControlsView, context: Context
+  ) -> CGSize? {
+    #if os(macOS)
+      size
+    #else
+      CGSize(width: min(size.width, proposal.width ?? size.width), height: size.height)
+    #endif
+  }
 }
 
 enum MarkdownTableText {
   static func markdown(_ table: MarkdownTable) -> String {
-    let columns = columnCount(table)
-    let escape = { (cell: String) in
-      cell.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ")
+    let columns = table.allRows.map(\.count).max() ?? 0
+    let row = { (cells: [AttributedString]) in
+      "| "
+        + padded(cells, to: columns).map {
+          $0.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ")
+        }.joined(separator: " | ") + " |"
     }
-    let row = { (cells: [String]) in
-      "| " + padded(cells, to: columns).map(escape).joined(separator: " | ") + " |"
-    }
-    let rule = (0..<columns).map { column in
-      switch table.alignment(at: column) {
+    let rule = (0..<columns).map {
+      switch table.alignment(at: $0) {
       case .leading: "---"
       case .center: ":---:"
       case .trailing: "---:"
       }
     }
-    return
-      ([row(plain(table.header)), "| " + rule.joined(separator: " | ") + " |"]
-      + table.rows.map { row(plain($0)) }).joined(separator: "\n") + "\n"
+    return ([row(table.header), "| " + rule.joined(separator: " | ") + " |"] + table.rows.map(row))
+      .joined(separator: "\n") + "\n"
   }
 
   static func csv(_ table: MarkdownTable) -> String {
     delimited(table, separator: ",") { cell in
-      guard cell.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline }) else { return cell }
-      return "\"" + cell.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+      cell.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline })
+        ? "\"" + cell.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : cell
     }
   }
 
   static func tsv(_ table: MarkdownTable) -> String {
-    delimited(table, separator: "\t") { cell in
-      String(cell.map { $0 == "\t" || $0.isNewline ? " " : $0 })
-    }
+    delimited(table, separator: "\t") { String($0.map { $0 == "\t" || $0.isNewline ? " " : $0 }) }
   }
 
   private static func delimited(
     _ table: MarkdownTable, separator: String, escape: (String) -> String
   ) -> String {
-    let columns = columnCount(table)
+    let columns = table.allRows.map(\.count).max() ?? 0
     return table.allRows
-      .map { padded(plain($0), to: columns).map(escape).joined(separator: separator) }
+      .map { padded($0, to: columns).map(escape).joined(separator: separator) }
       .joined(separator: "\n") + "\n"
   }
 
-  private static func plain(_ cells: [AttributedString]) -> [String] {
-    cells.map { String($0.characters) }
-  }
-  private static func columnCount(_ table: MarkdownTable) -> Int {
-    table.allRows.map(\.count).max() ?? 0
-  }
-  private static func padded(_ cells: [String], to count: Int) -> [String] {
-    cells + Array(repeating: "", count: max(count - cells.count, 0))
+  private static func padded(_ cells: [AttributedString], to count: Int) -> [String] {
+    cells.map { String($0.characters) } + Array(repeating: "", count: max(count - cells.count, 0))
   }
 }
 
@@ -283,94 +325,3 @@ enum CodeFileExtension {
     "dockerfile": "dockerfile", "makefile": "mk", "text": "txt", "plaintext": "txt",
   ]
 }
-
-#if os(macOS)
-  typealias MarkdownTableMeasurement = MacMarkdownTable.Measurement
-
-  extension TableCardView {
-    fileprivate static func makePlatformGrid(
-      _ block: MarkdownTableBlock, table: MarkdownTable, in context: NativeViewContext,
-      reusing previous: NativeView?
-    ) -> NativeView {
-      let next = MacMarkdownTable(table: table, measurement: block.measurement)
-      if let grid = previous as? BoundControl<MacMarkdownTable> {
-        grid.apply(next, in: context)
-        return grid
-      }
-      return next.makeView(in: context)
-    }
-
-    fileprivate static func clipLayerBounds(_ view: NativeView) { view.layer?.masksToBounds = true }
-  }
-
-  extension MarkdownTableControls: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = MessageTableControlsView
-    func makeControl(context: Context) -> MessageTableControlsView {
-      MessageTableControlsView(environment: nil)
-    }
-
-    func refresh(_ view: MessageTableControlsView, context: Context) {
-      view.table = table
-      view.onExpand = { [weak view, values = context.environment] in
-        if view?.presentNativeTable(in: values) != true { isExpanded = true }
-      }
-      view.direction = context.environment.layoutDirection
-      view.showsExpand = !isExpanded
-    }
-
-    func measure(
-      _ proposal: ControlSizeLimit, control nsView: MessageTableControlsView, context: Context
-    ) -> CGSize? { size }
-  }
-#else
-  enum MarkdownTableMeasurement {}
-
-  extension TableCardView {
-    fileprivate static func makePlatformGrid(
-      _ block: MarkdownTableBlock, table: MarkdownTable, in context: NativeViewContext,
-      reusing previous: NativeView?
-    ) -> NativeView {
-      if let compact = MobileMarkdownTable(table, environment: context) {
-        if let grid = previous as? BoundControl<MobileMarkdownTable> {
-          grid.apply(compact, in: context)
-          return grid
-        }
-        return compact.makeView(in: context)
-      }
-      if let rich = previous as? MobileRichTable {
-        rich.update(table: table, context: context)
-        return rich
-      }
-      return MobileRichTable(table: table, context: context, expanded: false)
-    }
-
-    fileprivate static func clipLayerBounds(_ view: NativeView) { view.clipsToBounds = true }
-  }
-
-  extension MarkdownTableControls: NativeControlConfiguration {
-    typealias Coordinator = Void
-    typealias Control = MessageTextTableControls
-    func makeControl(context: Context) -> MessageTextTableControls {
-      MessageTextTableControls(
-        table: table, environment: nil, size: context.environment.typeRamp.body,
-        tint: .secondaryLabel)
-    }
-
-    func refresh(_ view: MessageTextTableControls, context: Context) {
-      view.table = table
-      view.onExpand = { [weak view, values = context.environment] in
-        if let view, view.window != nil { view.presentTable(in: values) } else { isExpanded = true }
-      }
-      view.showsExpand = !isExpanded
-      view.direction = context.environment.layoutDirection
-      view.updateSymbols(size: context.environment.typeRamp.body, tint: .secondaryLabel)
-    }
-
-    func measure(
-      _ proposal: ControlSizeLimit, control uiView: MessageTextTableControls, context: Context
-    ) -> CGSize? {
-      CGSize(width: min(size.width, proposal.width ?? size.width), height: size.height)
-    }
-  }
-#endif

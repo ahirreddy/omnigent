@@ -9,7 +9,6 @@ pub mod session;
 
 #[cfg(test)]
 mod fixture_tests;
-
 pub use attach::{
     AttachConfig, AttachFailure, AttachInput, AttachOutput, AttachState, ClosedReason, DropReason,
     TerminalAttach, is_transport_close,

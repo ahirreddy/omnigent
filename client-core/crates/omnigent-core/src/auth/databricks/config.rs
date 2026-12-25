@@ -161,13 +161,11 @@ fn parse_redirect(raw: &str) -> Option<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     const REDIRECT: &str = "https://login.databricks.com/mobile-redirect";
 
     #[test]
     fn https_and_loopback_configs_validate_client_id_redirects_and_callbacks() {
         use DatabricksError as E;
-
         let u = |s: &str| Url::parse(s).unwrap();
         let cfg = OAuthConfiguration::new("custom-client", REDIRECT).unwrap();
         assert!(!cfg.is_loopback() && cfg.is_usable());
@@ -181,16 +179,13 @@ mod tests {
         )));
         assert!(!cfg.matches_callback(&u("https://other.example.com/mobile-redirect")));
         assert_eq!(cfg.bound_to_port(1234), Err(E::InvalidRedirectUrl));
-
         for bad_id in ["", " ", "client\nvalue", "$(DATABRICKS_OAUTH_CLIENT_ID)"] {
             assert_eq!(
                 OAuthConfiguration::new(bad_id, REDIRECT),
                 Err(E::InvalidClientId)
             );
         }
-        let bad_rs = "http://example.com/callback https://example.com \
-            https://example.com:8443/callback https://example.com/callback?next=foo \
-            http://localhost:8020 http://127.0.0.1";
+        let bad_rs = "http://example.com/callback https://example.com https://example.com:8443/callback https://example.com/callback?next=foo http://localhost:8020 http://127.0.0.1";
         for bad_r in bad_rs.split(' ').chain([""]) {
             assert_eq!(
                 OAuthConfiguration::new("client", bad_r),
@@ -198,7 +193,6 @@ mod tests {
                 "{bad_r}"
             );
         }
-
         let loopback = OAuthConfiguration::new("omnigent", LOOPBACK_REDIRECT).unwrap();
         assert!(loopback.is_loopback() && !loopback.is_usable());
         assert_eq!(loopback.bound_to_port(0), Err(E::InvalidRedirectUrl));

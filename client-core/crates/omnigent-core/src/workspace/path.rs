@@ -7,9 +7,7 @@ use std::fmt;
 pub const MAX_PATH_BYTES: usize = 4096;
 
 pub_enums! {
-    /// Why a path cannot be sent.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum PathError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum PathError => "Why a path cannot be sent." {
         #[error("Use a path inside the workspace, not an absolute path.")] Absolute => "The path starts with `/`.",
         #[error("Choose an absolute host path.")] HostExpected => "An owner-directed browse location was relative.",
         #[error("Paths cannot contain `..`.")] Traversal => "The path has a `..` segment.",
@@ -225,7 +223,6 @@ mod tests {
     #[test]
     fn normalization_security_and_navigation() {
         use PathError as E;
-
         let wp = |s: &str| WorkspacePath::parse(s).unwrap();
         for (raw, exp) in [
             ("./", ""),
@@ -250,7 +247,6 @@ mod tests {
             assert_eq!(WorkspacePath::parse(raw), Err(err), "{raw:?}");
         }
         assert_eq!(WorkspacePath::parse_file("./"), Err(E::Root));
-
         let path = wp("src/util/mod.rs");
         assert_eq!(
             (path.name(), path.extension(), path.depth()),
@@ -262,7 +258,6 @@ mod tests {
         assert_eq!(anc, ["", "src", "src/util"]);
         assert_eq!(wp(".gitignore").extension(), None);
         assert_eq!(wp("a.tar.gz").extension(), Some("gz"));
-
         let (src, sib) = (wp("src"), wp("srcx/a"));
         assert_eq!(src.join("lib.rs").unwrap().as_str(), "src/lib.rs");
         assert_eq!(src.join("../x"), Err(E::Traversal));

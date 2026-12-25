@@ -2,16 +2,12 @@
 //! input coalescing, v1/v1.1 viewport/edit/touch features, reconnect/watchdog, close codes,
 //! and Chrome viewer mode.
 
-use std::fmt::Debug;
-
-use omnigent_protocol::remote_browser::{MouseButton, Quality, modifiers};
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
-
+#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::*;
 use crate::client::test_support::json_str;
 use crate::realtime::test_support::FixedJitter;
 use crate::remote_browser::test_support::{fixture_bytes, fixture_json, message_text};
+use crate::testing::{asserts, chk as mchk, eqs, for_cases};
 use AttachInput as In;
 use AttachMode as Mode;
 use AttachOutput as Out;
@@ -20,9 +16,11 @@ use ConnectionState as State;
 use SocketMessage as SM;
 use TimerKind as TK;
 use TransportError as TE;
-
+use omnigent_protocol::remote_browser::{MouseButton, Quality, modifiers};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::fmt::Debug;
 struct Harness(RemoteBrowserAttach<FixedJitter>, u64);
-
 fn parse<T: DeserializeOwned>(raw: &str) -> T {
     serde_json::from_str(raw).unwrap()
 }
@@ -33,15 +31,16 @@ fn stats_cfg(quality: Option<Quality>) -> SettingsUpdate {
         ..SettingsUpdate::default()
     }
 }
-
 impl Harness {
     fn new(mode: Mode, slice: Option<&str>) -> Self {
         let o = AttachOptions {
             mode,
             slice_key: slice.map(str::to_owned),
         };
-        let m = RemoteBrowserAttach::new(AttachConfig::default(), o, FixedJitter(0));
-        Self(m, 1_000)
+        Self(
+            RemoteBrowserAttach::new(AttachConfig::default(), o, FixedJitter(0)),
+            1_000,
+        )
     }
     fn opened(mode: Mode) -> Self {
         let mut h = Self::new(mode, None);
@@ -61,10 +60,12 @@ impl Harness {
             mode: Mode::Control,
             slice_key: Some("host_a".into()),
         };
-        let m = RemoteBrowserAttach::new_chrome(AttachConfig::default(), o, FixedJitter(0));
-        let mut h = Self(m, 1_000);
+        let mut h = Self(
+            RemoteBrowserAttach::new_chrome(AttachConfig::default(), o, FixedJitter(0)),
+            1_000,
+        );
         h.run(In::Start);
-        assert_eq!(sent(&h.open()), []);
+        assert_eq!(sent(&h.open()).len(), 0);
         st(
             &h.text(json!({"type": "ready", "read_only": read_only}).to_string()),
             "Attached",
@@ -78,8 +79,8 @@ impl Harness {
         self.0.current_attempt().expect("attempt")
     }
     fn open(&mut self) -> Vec<Out> {
-        let a = self.attempt();
-        self.run(In::Opened { attempt: a })
+        let attempt = self.attempt();
+        self.run(In::Opened { attempt })
     }
     fn mob(&mut self) -> Vec<Out> {
         let viewport = Viewport {
@@ -87,18 +88,14 @@ impl Harness {
             h: 664,
             dpr: 3.0,
         };
-        let req = ViewportRequest {
+        self.run(In::SetViewport(Some(ViewportRequest {
             viewport,
             mobile: MobileEmulation::Layout,
-        };
-        self.run(In::SetViewport(Some(req)))
+        })))
     }
     fn recv(&mut self, message: SM) -> Vec<Out> {
-        let a = self.attempt();
-        self.run(In::Message {
-            attempt: a,
-            message,
-        })
+        let attempt = self.attempt();
+        self.run(In::Message { attempt, message })
     }
     fn text(&mut self, body: impl Into<String>) -> Vec<Out> {
         self.recv(SM::Text(body.into()))
@@ -112,12 +109,14 @@ impl Harness {
         ))))
     }
     fn close(&mut self, code: u16, reason: &str) -> Vec<Out> {
-        let a = self.attempt();
-        let end = SocketEnd::Closed {
-            code,
-            reason: reason.into(),
-        };
-        self.run(In::Ended { attempt: a, end })
+        let attempt = self.attempt();
+        self.run(In::Ended {
+            attempt,
+            end: SocketEnd::Closed {
+                code,
+                reason: reason.into(),
+            },
+        })
     }
     fn fire(&mut self, outputs: &[Out], kind: TK) -> Vec<Out> {
         let (token, delay) = timer(outputs, kind).expect("timer");
@@ -125,7 +124,6 @@ impl Harness {
         self.run(In::TimerFired { token })
     }
 }
-
 fn chk(val: &impl Debug, wants: &str) {
     let text = format!("{val:?}");
     for want in wants.split('|') {
@@ -186,57 +184,58 @@ fn mouse(kind: MouseKind, x: f64) -> MouseEvent {
     }
 }
 fn key(is_char: bool) -> In {
-    let raw = if is_char {
+    In::Key(parse(if is_char {
         r#"{"kind":"char","code":"KeyA","key":"a","text":"a","modifiers":0,"repeat":false}"#
     } else {
         r#"{"kind":"rawkeydown","code":"KeyA","key":"a","modifiers":0,"repeat":false}"#
-    };
-    In::Key(parse(raw))
+    }))
 }
 
 #[test]
 fn handshake_frames_and_malformed_recovery() {
     let mut h = Harness::new(Mode::Control, Some("host_1"));
-    assert_eq!(h.run(In::SetVisible { visible: false }), []);
+    assert_eq!(h.run(In::SetVisible { visible: false }).len(), 0);
     let started = h.run(In::Start);
     chk(&started[1], "slice_key: Some(\"host_1\")");
-    let opened = h.open();
-    let w = "ClientHello { protocol: 1|mode: Control|visible: false|\"selection\"";
-    chk(&sent(&opened), w);
+    chk(
+        &sent(&h.open()),
+        "ClientHello { protocol: 1|mode: Control|visible: false|\"selection\"",
+    );
     st(&h.host("hello"), "Attached { mode: Control }");
     for name in ["control_handoff", "viewport", "nav", "cursor", "text_input"] {
         assert!(h.host(name).contains(&Out::TabChanged), "{name}");
     }
     ntc(&h.host("unknown_type"), "UnknownMessage");
     ntc(&h.host("error"), "HostError");
-    let kf = h.run(In::RequestKeyframe {
-        reason: KeyframeReason::Flush,
-    });
-    chk(&sent(&kf), "[KeyframeRequest { reason: Flush }]");
-    let bad_vp = Viewport {
-        w: 10,
-        h: 10,
-        dpr: 1.0,
-    };
-    ntc(&h.run(In::Resize(bad_vp)), "BadViewport");
+    chk(
+        &sent(&h.run(In::RequestKeyframe {
+            reason: KeyframeReason::Flush,
+        })),
+        "[KeyframeRequest { reason: Flush }]",
+    );
+    ntc(
+        &h.run(In::Resize(Viewport {
+            w: 10,
+            h: 10,
+            dpr: 1.0,
+        })),
+        "BadViewport",
+    );
     let idr = h.frame("h264_idr");
     chk(&sent(&idr), "[Ack { seq: 1 }]");
     chk(&idr[1], "stream_id: 7|keyframe: true|format_changed: true");
-    for (name, want) in [
-        ("h264_delta", "keyframe: false"),
-        (
-            "h264_format_change_idr",
-            "stream_id: 8|format_changed: true",
-        ),
-        ("extended_header", "stream_id: 8"),
-        ("jpeg_still", "Still { kind: Still|jpeg: [255, 216"),
-        ("jpeg_thumbnail", "Still { kind: Thumbnail"),
-    ] {
-        chk(&h.frame(name)[1], want);
-    }
+    for_cases! { (name, want) in {
+        ("h264_delta", "keyframe: false");
+        ("h264_format_change_idr", "stream_id: 8|format_changed: true");
+        ("extended_header", "stream_id: 8");
+        ("jpeg_still", "Still { kind: Still|jpeg: [255, 216");
+        ("jpeg_thumbnail", "Still { kind: Thumbnail");
+    } { chk(&h.frame(name)[1], want); }}
     ntc(&h.frame("unknown_kind"), "UnknownMediaKind { kind: 200 }");
-    let gap = sent(&h.frame("invalid_header_len"));
-    chk(&gap, "[Ack { seq: 9 }, KeyframeRequest { reason: Gap }]");
+    chk(
+        &sent(&h.frame("invalid_header_len")),
+        "[Ack { seq: 9 }, KeyframeRequest { reason: Gap }]",
+    );
     ntc(&h.frame("invalid_bad_magic"), "BadMagic");
     ntc(&h.frame("h264_delta"), "AwaitingKeyframe { stream_id: 7 }");
 }
@@ -252,16 +251,18 @@ fn control_coalescing_view_gating_and_v1_1_features() {
         1
     );
     h.1 += 4;
-    let queued = h.run(In::Mouse(mouse(MouseKind::Move, 2.0)));
-    assert_eq!(sent(&queued), []);
+    assert_eq!(
+        sent(&h.run(In::Mouse(mouse(MouseKind::Move, 2.0)))).len(),
+        0
+    );
     h.1 += 2;
     h.run(In::Mouse(mouse(MouseKind::Move, 3.0)));
     let msgs = sent(&h.run(key(false)));
-    assert!(matches!(&msgs[0], Msg::Mouse(e) if (e.x - 3.0).abs() < f64::EPSILON));
-    assert!(matches!(&msgs[1], Msg::Key(_)));
-    let dlg = parse(r#"{"id":"d1","accept":true,"text":"ok"}"#);
+    mchk! { &msgs[0] => Msg::Mouse(e) if (e.x - 3.0).abs() < f64::EPSILON; &msgs[1] => Msg::Key(_); }
     chk(
-        &sent(&h.run(In::DialogReply(dlg))),
+        &sent(&h.run(In::DialogReply(parse(
+            r#"{"id":"d1","accept":true,"text":"ok"}"#,
+        )))),
         "DialogReply|\"d1\"|accept: true",
     );
     ntc(
@@ -274,31 +275,30 @@ fn control_coalescing_view_gating_and_v1_1_features() {
     let mut view = Harness::opened(Mode::View);
     view.host("hello_view_handoff");
     ntc(&view.run(In::TakeControl), "ReadOnly");
-    let hi = In::UpdateSettings(stats_cfg(Some(Quality::High)));
-    assert_eq!(sent(&view.run(hi)), [Msg::Settings(stats_cfg(None))]);
     let mut v11 = Harness::opened(Mode::Control);
     v11.host("hello_v1_1");
-    assert_eq!(sent(&v11.mob()), []);
+    assert_eq!(sent(&v11.mob()).len(), 0);
     v11.run(In::TakeControl);
-    let w_mob = "Resize(|w: 390|h: 664|dpr: 3.0|Some(Control)|Some(Layout)";
-    chk(&sent(&v11.host("control_user_this")), w_mob);
+    chk(
+        &sent(&v11.host("control_user_this")),
+        "Resize(|w: 390|h: 664|dpr: 3.0|Some(Control)|Some(Layout)",
+    );
     let touch: TouchEvent = parse(r#"{"kind":"start","id":1,"x":10,"y":20,"modifiers":0}"#);
-    let copy = EditCommand {
-        op: EditOp::Copy,
-        text: None,
-    };
-    let paste = EditCommand {
-        op: EditOp::Paste,
-        text: None,
-    };
+    let (copy, paste) = (
+        EditCommand {
+            op: EditOp::Copy,
+            text: None,
+        },
+        EditCommand {
+            op: EditOp::Paste,
+            text: None,
+        },
+    );
     chk(
         &sent(&v11.run(In::Edit(copy.clone()))),
         "[Edit(EditCommand { op: Copy",
     );
-    assert_eq!(
-        sent(&v11.run(In::Touch(touch.clone()))),
-        [Msg::Touch(touch.clone())]
-    );
+    let touch_sent = sent(&v11.run(In::Touch(touch.clone())));
     ntc(&v11.run(In::Edit(paste)), "BadPaste { bytes: 0 }");
     chk(&v11.host("clipboard_v1_1"), "Clipboard { op: Copy");
     let mut v1 = Harness::holding();
@@ -307,7 +307,7 @@ fn control_coalescing_view_gating_and_v1_1_features() {
         "Resize(|w: 390|h: 664|dpr: 3.0|scope: None|mobile: None",
     );
     ntc(&v1.run(In::Edit(copy)), "Unsupported");
-    ntc(&v1.run(In::Touch(touch)), "Unsupported");
+    ntc(&v1.run(In::Touch(touch.clone())), "Unsupported");
     let mut hello = fixture_json("messages/host_to_client/hello_v1_1.json");
     hello["features"] = json!(["viewport_scope"]);
     let mut sc = Harness::opened(Mode::Control);
@@ -315,6 +315,10 @@ fn control_coalescing_view_gating_and_v1_1_features() {
     sc.run(In::TakeControl);
     sc.host("control_user_this");
     ntc(&sc.mob(), "Unsupported");
+    eqs! {
+        sent(&view.run(In::UpdateSettings(stats_cfg(Some(Quality::High))))) => [Msg::Settings(stats_cfg(None))];
+        touch_sent => [Msg::Touch(touch)];
+    }
 }
 
 #[test]
@@ -325,9 +329,10 @@ fn reconnect_watchdog_close_codes_and_stop() {
     st(&lost, "Reconnecting|failures: 1");
     h.fire(&lost, TK::Reconnect);
     h.open();
-    let old_c = r#""control":{"holder":null,"owner":"agent"}"#;
-    let new_c = r#""control":{"holder":null,"owner":"user","user_id":"user_1"}"#;
-    let base = message_text("host_to_client/hello").replace(old_c, new_c);
+    let base = message_text("host_to_client/hello").replace(
+        r#""control":{"holder":null,"owner":"agent"}"#,
+        r#""control":{"holder":null,"owner":"user","user_id":"user_1"}"#,
+    );
     chk(
         &sent(&h.text(base)),
         "Control { op: Take }|stats: Some(true)",
@@ -336,19 +341,21 @@ fn reconnect_watchdog_close_codes_and_stop() {
     bud.run(In::Start);
     bud.0.config.max_reconnects = 1;
     let a1 = bud.attempt();
-    let err = TE::Timeout {
-        message: "slow".into(),
-    };
     let r1 = bud.run(In::ConnectFailed {
         attempt: a1,
-        error: err,
+        error: TE::Timeout {
+            message: "slow".into(),
+        },
     });
     bud.fire(&r1, TK::Reconnect);
     let a2 = bud.attempt();
-    let end = SocketEnd::HandshakeRejected { status: 503 };
-    let ex = bud.run(In::Ended { attempt: a2, end });
-    st(&ex, "ReconnectBudgetExhausted|attempts: 1");
-    assert_eq!(state(&bud.run(In::Foreground)), Some(&State::Connecting));
+    st(
+        &bud.run(In::Ended {
+            attempt: a2,
+            end: SocketEnd::HandshakeRejected { status: 503 },
+        }),
+        "ReconnectBudgetExhausted|attempts: 1",
+    );
     let mut rep = Harness::new(Mode::View, Some("host_1"));
     rep.run(In::Start);
     rep.open();
@@ -373,17 +380,16 @@ fn reconnect_watchdog_close_codes_and_stop() {
     let mut stop = Harness::holding();
     let old = stop.attempt();
     let (tok, _) = timer(&stop.close(1006, ""), TK::Reconnect).unwrap();
-    let nav = SM::Text(message_text("host_to_client/nav"));
-    assert_eq!(
-        stop.run(In::Message {
-            attempt: old,
-            message: nav
-        }),
-        []
-    );
+    let stale_msg = stop.run(In::Message {
+        attempt: old,
+        message: SM::Text(message_text("host_to_client/nav")),
+    });
     let stopped = stop.run(In::Stop);
-    assert!(stopped.contains(&Out::CancelTimer { token: tok }));
-    assert_eq!(state(&stopped), Some(&State::Stopped));
+    asserts! { stale_msg.is_empty(); stopped.contains(&Out::CancelTimer { token: tok }); }
+    eqs! {
+        state(&bud.run(In::Foreground)) => Some(&State::Connecting);
+        state(&stopped) => Some(&State::Stopped);
+    }
 }
 
 #[test]
@@ -394,24 +400,23 @@ fn close_codes_contract_and_chrome_viewer() {
         &ended.close(4404, "tab").last(),
         "TabEnded { reason: Some(Crashed) }",
     );
-    for (code, reason, prefix) in [
-        (1000, "", "Closed { reason: ServerClosed { code: 1000"),
-        (
-            1008,
-            "authentication required",
-            "Failed { error: AuthenticationRequired",
-        ),
-        (4403, "", "Failed { error: AccessDenied"),
-        (4426, "", "Failed { error: ProtocolUnsupported"),
-        (4500, "", "Failed { error: ServerError"),
-    ] {
-        let out = Harness::holding().close(code, reason);
-        let reached = format!("{:?}", state(&out).unwrap());
+    for_cases! { (code, reason, prefix) in {
+        (1000, "", "Closed { reason: ServerClosed { code: 1000");
+        (1008, "authentication required", "Failed { error: AuthenticationRequired");
+        (4403, "", "Failed { error: AccessDenied");
+        (4426, "", "Failed { error: ProtocolUnsupported");
+        (4500, "", "Failed { error: ServerError");
+    } {
+        let reached = format!("{:?}", state(&Harness::holding().close(code, reason)).unwrap());
         assert!(reached.starts_with(prefix), "{code}: {reached}");
-    }
+    }}
     let mut mismatch = Harness::opened(Mode::Control);
-    let fut = message_text("host_to_client/hello").replace(r#""protocol":1"#, r#""protocol":2"#);
-    st(&mismatch.text(fut), "ProtocolUnsupported");
+    st(
+        &mismatch.text(
+            message_text("host_to_client/hello").replace(r#""protocol":1"#, r#""protocol":2"#),
+        ),
+        "ProtocolUnsupported",
+    );
     ntc(&Harness::holding().text("{"), "MalformedMessage");
     let mut v = Harness::chrome(false);
     let wd = v.0.watchdog_timer.unwrap();
@@ -424,26 +429,19 @@ fn close_codes_contract_and_chrome_viewer() {
     };
     chk(&v.recv(frame(3)), "ChromeFrame");
     let ack = chrome_sent(&v.recv(frame(2)));
-    assert_eq!(ack, [json_str(r#"{"type":"frame_ack","seq":2}"#)]);
     v.1 += v.0.config.silence_timeout_ms;
-    assert_eq!(v.run(In::TimerFired { token: wd }), []);
+    let wd_out = v.run(In::TimerFired { token: wd });
     let mut down = mouse(MouseKind::Down, 23.5);
     down.modifiers = modifiers::ALT | modifiers::SHIFT | modifiers::LEFT_BUTTON;
     let press = chrome_sent(&v.run(In::Mouse(down))).pop().unwrap();
-    assert_eq!(
-        json!([press["x"], press["buttons"], press["modifiers"]]),
-        json!([23.5, 1, 9])
-    );
-    assert_eq!(
-        chrome_sent(&v.run(key(true)))[0],
-        json_str(r#"{"type":"text","text":"a"}"#)
-    );
     let mut ro = Harness::chrome(true);
-    assert_eq!(chrome_sent(&ro.run(key(false))).len(), 0);
-    let want_r =
-        json_str(r#"{"type":"resize","width":390,"height":664,"device_scale_factor":2.0}"#);
-    assert_eq!(chrome_sent(&ro.mob()), [want_r]);
     let res = Harness::chrome(false).close(4404, "");
     st(&res, "Failed");
-    assert!(!res.iter().any(|o| matches!(o, Out::TabEnded { .. })));
+    asserts! { wd_out.is_empty(); chrome_sent(&ro.run(key(false))).is_empty(); !res.iter().any(|o| matches!(o, Out::TabEnded { .. })); }
+    eqs! {
+        ack => [json_str(r#"{"type":"frame_ack","seq":2}"#)];
+        json!([press["x"], press["buttons"], press["modifiers"]]) => json!([23.5, 1, 9]);
+        chrome_sent(&v.run(key(true)))[0] => json_str(r#"{"type":"text","text":"a"}"#);
+        chrome_sent(&ro.mob()) => [json_str(r#"{"type":"resize","width":390,"height":664,"device_scale_factor":2.0}"#)];
+    }
 }

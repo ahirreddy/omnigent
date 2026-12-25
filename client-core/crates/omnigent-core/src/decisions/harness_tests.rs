@@ -1,17 +1,14 @@
 //! Harness elicitation and permission parity tests (Pi, Devin, Cursor, Antigravity, Copilot,
 //! ACP, `OpenCode`, Kiro, and native/SDK harness matrices).
 
-use std::collections::BTreeMap;
-
-use omnigent_protocol::ElicitationValue;
-
 use super::tests::{card, chk, kinds, no_opt, ok_fix, ok_fix_form, ok_post, req, vals, values};
 use super::*;
 use crate::client::test_support::{fixture_json, json_str};
 use DecisionKind as Kind;
 use DecisionResponse as Resp;
 use FieldKind as FK;
-
+use omnigent_protocol::ElicitationValue;
+use std::collections::BTreeMap;
 fn only_field(d: &Decision) -> &FormField {
     &d.form().unwrap().fields[0]
 }
@@ -32,7 +29,6 @@ fn pi_native_and_sdk_harness_fixtures() {
     let exact = json_str(r#"{"action":"accept","content":{"0":"  Fixes\n"}}"#);
     ok_post(&editor, &Resp::Form(vals(r#"{"0":"  Fixes\n"}"#)), &exact);
     assert!(editor.result_for(&Resp::Form(BTreeMap::new())).is_err());
-
     let (sc, mc) = (FK::SingleChoice, FK::MultipleChoice);
     for (name, want) in [
         ("Devin--AskUserQuestion", [sc, mc]),

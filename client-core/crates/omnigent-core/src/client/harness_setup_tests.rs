@@ -8,7 +8,6 @@ use super::super::test_support::{RouteTransport, connected, core_ok, json_str, p
 use crate::harness_accounts::{LoginStartOutcome, LoginState, StartupRead};
 use crate::harness_setup::CredentialInput;
 use crate::harness_setup::HarnessAvailability::{BinaryMissing, NeedsAuth, Ready};
-
 const HOSTS: &str = r#"{"hosts":[{"host_id":"off","name":"Old","status":"offline","configured_harnesses":null},{"host_id":"h1","name":"Mac","status":"online","configured_harnesses":{"codex-native":"binary-missing"}}]}"#;
 const BASE: &str = "/v1/hosts/h1/harnesses";
 
@@ -36,7 +35,6 @@ fn catalog_install_and_credential_contracts() {
         run(older.harness_setup_catalog()),
         Err(MalformedResponse { .. })
     ));
-
     let r1 = r#"{"configured_harnesses":{"codex-native":true},"version":"0.50.0"}"#;
     api.queue_ok(
         "POST",
@@ -113,7 +111,6 @@ fn login_sign_out_refresh_and_startup_contracts() {
             message: "no login".into()
         })
     );
-
     api.ok(
         &format!("{BASE}/claude/logout"),
         r#"{"configured_harnesses":{"claude-native":"needs-auth"}}"#,

@@ -1,13 +1,10 @@
 //! H.264 Annex-B / AVCC conversion, NAL splitting, `VideoTrack` format gating, and `VideoQueue` tests.
 
-use std::fmt::Debug;
-
-use omnigent_protocol::remote_browser::{MediaHeader, MediaKind};
-use proptest::prelude::*;
-
 use super::*;
 use crate::remote_browser::test_support::{access_units, fixture_bytes, fixture_json, hex};
-
+use omnigent_protocol::remote_browser::{MediaHeader, MediaKind};
+use proptest::prelude::*;
+use std::fmt::Debug;
 fn accept(t: &mut VideoTrack, kf: bool, id: u32, data: &[u8]) -> VideoOutcome {
     let h = MediaHeader {
         kind: MediaKind::H264,
@@ -56,7 +53,6 @@ fn annex_b_splitting_avcc_track_and_queue_gating() {
     assert!(sp.push(&[0xff; 4096]).is_empty() && sp.buffer.len() <= 2);
     assert_eq!(sp.push(&[0, 0, 1, 0x67, 0, 0, 1, 0x68]), [vec![0x67]]);
     assert_eq!(sp.finish(), Some(vec![0x68]));
-
     let mut t = VideoTrack::new();
     chk(&accept(&mut t, false, 1, &big[1]), "request: Some(Gap)");
     chk(
@@ -95,7 +91,6 @@ fn annex_b_splitting_avcc_track_and_queue_gating() {
     q.push(vf(false, false));
     chk(&q.push(vf(true, false)), "Replaced { dropped: 2 }");
 }
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 

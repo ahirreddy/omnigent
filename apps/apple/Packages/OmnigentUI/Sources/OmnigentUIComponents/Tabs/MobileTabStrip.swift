@@ -22,7 +22,7 @@
   }
 
   final class MobileTabStripList: UICollectionView, UICollectionViewDelegateFlowLayout,
-    UIGestureRecognizerDelegate
+    UIGestureRecognizerDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate
   {
     private(set) var group: MobileTabStripGroup?
     private var environment = NativeViewContext()
@@ -42,58 +42,40 @@
 
     init() {
       let layout = StripLayout()
-      layout.scrollDirection = .horizontal
-      layout.minimumLineSpacing = TabMetrics.spacing
-      layout.minimumInteritemSpacing = 0
+      (layout.scrollDirection, layout.minimumLineSpacing, layout.minimumInteritemSpacing) = (
+        .horizontal, TabMetrics.spacing, 0
+      )
       super.init(frame: .zero, collectionViewLayout: layout)
-      backgroundColor = .clear
-      contentInsetAdjustmentBehavior = .never
-      showsHorizontalScrollIndicator = false
-      showsVerticalScrollIndicator = false
-      allowsSelection = false
-      delegate = self
-      dragInteractionEnabled = true
-      dragDelegate = self
-      dropDelegate = self
+      (
+        backgroundColor, contentInsetAdjustmentBehavior, showsHorizontalScrollIndicator,
+        showsVerticalScrollIndicator, allowsSelection, dragInteractionEnabled,
+        delegate, dragDelegate, dropDelegate
+      ) = (.clear, .never, false, false, false, true, self, self, self)
       register(MobileTabStripCell.self, forCellWithReuseIdentifier: "Tab")
       _ = source
       let open = UITapGestureRecognizer(target: self, action: #selector(doubleTap))
-      open.numberOfTapsRequired = 2
-      open.delegate = self
+      (open.numberOfTapsRequired, open.delegate) = (2, self)
       addGestureRecognizer(open)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func update(_ next: MobileTabStripGroup, environment: NativeViewContext) {
       let oldSelection = group?.section.activeID.flatMap { tabs[$0]?.id }
       let tabsChanged = group?.tabs != next.tabs
       let compactChanged = self.environment.usesPhoneTabMenu != environment.usesPhoneTabMenu
-      group = next
-      self.environment = environment
+      (group, self.environment) = (next, environment)
       if isScrollEnabled == next.pinned { isScrollEnabled = !next.pinned }
       if tabsChanged {
-        var byID: [String: TabItemState] = [:]
-        let ids = next.tabs.compactMap { tab -> String? in
-          guard byID[tab.id] == nil else { return nil }
-          byID[tab.id] = tab
-          return tab.id
-        }
-        tabs = byID
-        if ids != ordered {
-          ordered = ids
-          var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
-          snapshot.appendSections([0])
-          snapshot.appendItems(ids)
-          measuredWidth = nil
-          source.apply(snapshot, animatingDifferences: false)
+        let deduped = uniqueTabsByID(next.tabs)
+        tabs = deduped.byID
+        if deduped.ids != ordered {
+          (ordered, measuredWidth) = (deduped.ids, nil)
+          source.apply(singleSectionSnapshot(ordered), animatingDifferences: false)
         }
       }
       let selection = next.section.activeID.flatMap { tabs[$0]?.id }
       if !next.pinned && (selection != oldSelection || compactChanged) {
-        measuredWidth = nil
-        revealSelection = selection != nil
+        (measuredWidth, revealSelection) = (nil, selection != nil)
       }
       updateWidths()
       for path in indexPathsForVisibleItems {
@@ -141,8 +123,9 @@
       _ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
       sizeForItemAt path: IndexPath
     ) -> CGSize {
-      let active = source.itemIdentifier(for: path) == group?.section.activeID
-      return CGSize(width: active ? widths.selected : widths.other, height: TabMetrics.height)
+      CGSize(
+        width: source.itemIdentifier(for: path) == group?.section.activeID
+          ? widths.selected : widths.other, height: TabMetrics.height)
     }
 
     private func configure(_ cell: UICollectionViewCell, id: String) {
@@ -155,9 +138,7 @@
         offersModes: !environment.usesPhoneTabMenu && section.actions.setViewMode != nil,
         environment: environment)
       cell.perform = { [weak self] id, action in
-        guard let self, let tab = tabs[id], let actions = self.group?.section.actions else {
-          return
-        }
+        guard let self, let tab = tabs[id], let actions = self.group?.section.actions else { return }
         switch action {
         case .select: actions.select(id)
         case .close: if tab.isClosable && !tab.isPinned { actions.close(id) }
@@ -180,390 +161,9 @@
     }
 
     @objc private func doubleTap() { group?.section.actions.newTab() }
-
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool
-    {
-      group?.pinned == false && indexPathForItem(at: touch.location(in: self)) == nil
-    }
+    { group?.pinned == false && indexPathForItem(at: touch.location(in: self)) == nil }
 
-    private final class StripLayout: UICollectionViewFlowLayout {
-      override var flipsHorizontallyInOppositeLayoutDirection: Bool { true }
-    }
-  }
-
-  final class MobileTabStripCell: UICollectionViewCell {
-    enum Action {
-      case select, close
-      case mode(SessionViewMode)
-    }
-    private let select = TouchPrimaryActionButton(type: .custom)
-    private let face = TabFaceView(frame: .zero)
-    private var badge: TabPaneBadgeLabel?
-    private var close: TouchPrimaryActionButton?
-    private var modes: TabModeSwitchView?
-    var perform: ((String, Action) -> Void)?
-    var commands: ((String) -> [TabMenuEntry.Item])?
-    private var hovered = false
-    private var display: Display?
-    private var environment = NativeViewContext()
-
-    private struct Display: Equatable {
-      let tab: TabItemState
-      let selected: Bool
-      let shown: Bool
-      let offersModes: Bool
-      let compact: Bool
-      let appearance: TabThemeAppearance
-      let help: String
-    }
-
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      select.isPointerInteractionEnabled = true
-      select.addTarget(self, action: #selector(openTab), for: .primaryActionTriggered)
-      contentView.addSubview(select)
-      contentView.addSubview(face)
-      contentView.onHover { [weak self] inside in self?.setHovered(inside) }
-      select.accessibilityCustomActionsBlock = { [weak self] in
-        guard let self, let id = display?.tab.id else { return [] }
-        return (commands?(id) ?? []).map { entry in
-          UIAccessibilityCustomAction(name: entry.title) { [weak self] _ in
-            guard self?.display?.tab.id == id else { return false }
-            entry.run()
-            return true
-          }
-        }
-      }
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    override func prepareForReuse() {
-      super.prepareForReuse()
-      display = nil
-      hovered = false
-      perform = nil
-      commands = nil
-      accessibilityElements = nil
-    }
-
-    @objc private func openTab() { if let id = display?.tab.id { perform?(id, .select) } }
-    @objc private func closeTab() { if let id = display?.tab.id { perform?(id, .close) } }
-
-    func setHovered(_ inside: Bool) {
-      guard hovered != inside else { return }
-      hovered = inside
-      updateMarks()
-    }
-
-    func isAccessory(at point: CGPoint) -> Bool {
-      (close.map { !$0.isHidden && $0.frame.contains(point) } == true)
-        || modes.map { !$0.isHidden && $0.frame.contains(point) } == true
-    }
-
-    func show(
-      _ tab: TabItemState, selected: Bool, shown: Bool, offersModes: Bool,
-      environment: NativeViewContext
-    ) {
-      self.environment = environment
-      let live = selected ? environment.tabStatusDetails?.detail(of: tab.id) : nil
-      let next = Display(
-        tab: tab, selected: selected, shown: shown, offersModes: offersModes,
-        compact: environment.usesPhoneTabMenu, appearance: TabThemeAppearance(environment),
-        help: TabItemView.help(tab, liveStatus: live))
-      guard display != next else { return }
-      if tab.id != display?.tab.id { hovered = false }
-      display = next
-      select.toolTip = next.help
-      select.configureAccessibility(
-        id: "tab-\(tab.kind.rawValue)-\(tab.id)", label: TabItemView.accessibilityLabel(tab),
-        value: TabItemView.accessibilityValue(tab, isVisibleInOtherPane: shown), role: .button,
-        selected: selected)
-      showModes(!tab.isPinned && offersModes ? tab.viewMode : nil)
-      updateMarks()
-    }
-
-    private func showModes(_ mode: SessionViewMode?) {
-      guard let mode else {
-        modes?.isHidden = true
-        return
-      }
-      let controls = modes ?? MobileTabModeSwitch(frame: .zero)
-      if modes == nil {
-        contentView.addSubview(controls)
-        controls.choose = { [weak self] side in
-          guard let self, let id = display?.tab.id else { return }
-          perform?(id, .mode(side))
-        }
-        modes = controls
-      }
-      controls.isHidden = false
-      controls.show(mode, in: environment)
-    }
-
-    private func showClose(_ shown: Bool, tab: TabItemState) {
-      guard shown else {
-        close?.isHidden = true
-        return
-      }
-      let button =
-        close
-        ?? {
-          let button = TouchPrimaryActionButton(type: .system)
-          button.isPointerInteractionEnabled = true
-          button.setImage(NativeImage.symbol("xmark", pointSize: 10, weight: .bold), for: .normal)
-          button.toolTip = TabCloseButton.help
-          button.tintColor = .secondaryLabel
-          button.addTarget(self, action: #selector(closeTab), for: .primaryActionTriggered)
-          contentView.addSubview(button)
-          close = button
-          return button
-        }()
-      button.isHidden = false
-      button.configureAccessibility(
-        id: TabCloseButton.identifier(tab.id), label: TabCloseButton.label(tab.displayTitle))
-    }
-
-    private func updateMarks() {
-      guard let display else { return }
-      let tab = display.tab
-      let marks = TabFaceMarks(tab: tab, selected: display.selected, hovered: hovered)
-      if let number = tab.paneNumber {
-        let label = badge ?? TabPaneBadgeLabel(fontSize: 11)
-        if badge == nil {
-          contentView.addSubview(label)
-          badge = label
-        }
-        label.show(number)
-      } else {
-        badge?.isHidden = true
-      }
-      face.show(
-        tab, selected: display.selected, shown: display.shown, showsIcon: modes?.isHidden != false,
-        marks: marks, environment: environment)
-      showClose(marks.close && !display.compact, tab: tab)
-      let surface =
-        display.compact ? UIColor.secondarySystemFill : ThemeColor.surface.resolve(in: environment)
-      let radius = display.compact ? TabMetrics.height / 2 : Theme.Radius.small
-      select.setSurface(
-        background: hovered ? ThemeColor.hover.resolve(in: environment) : .clear,
-        cornerRadius: radius, continuous: false)
-      let border = ThemeColor.border.resolve(in: environment)
-      contentView.setSurface(
-        background: display.selected
-          ? surface : (display.shown ? surface.withAlphaComponent(0.5) : .clear),
-        border: display.shown ? border.withAlphaComponent(0.6) : border,
-        borderWidth: display.selected || display.shown ? 0.5 : 0, cornerRadius: radius,
-        continuous: false)
-      var elements: [UIView] = [select]
-      if let modes, !modes.isHidden { elements += modes.accessibilityButtons }
-      if let close, !close.isHidden { elements.append(close) }
-      accessibilityElements = elements
-      setNeedsLayout()
-    }
-
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      guard let display else { return }
-      let pinned = display.tab.isPinned
-      let full = contentView.bounds
-      select.frame = full
-      let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
-      func frame(_ leading: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
-        CGRect(
-          x: rtl ? full.width - leading - width : leading, y: (full.height - height) / 2,
-          width: width, height: height)
-      }
-      let paneWidth: CGFloat =
-        badge.flatMap { $0.isHidden ? nil : max(14, $0.intrinsicContentSize.width + 6) } ?? 0
-      let gap = Theme.Spacing.small - 2
-      let margin = Theme.Spacing.small + 2
-      var leading =
-        pinned
-        ? max(0, (full.width - Theme.Control.icon - paneWidth - (paneWidth == 0 ? 0 : gap)) / 2)
-        : margin
-      if let badge, paneWidth > 0 {
-        badge.frame = frame(leading, paneWidth, 15)
-        leading += paneWidth + gap
-      }
-      if let modes, !modes.isHidden {
-        let width = TabViewModeSwitch.side.width * 2 + 2
-        modes.frame = frame(leading, width, TabViewModeSwitch.side.height + 2)
-        leading += width + gap
-      }
-      var trailing = full.width - margin
-      if let close, !close.isHidden {
-        close.frame = frame(
-          full.width - TabMetrics.touchTarget, TabMetrics.touchTarget, full.height)
-        trailing = min(trailing, full.width - TabMetrics.touchTarget)
-      }
-      face.frame = frame(
-        leading, pinned ? Theme.Control.icon : max(0, trailing - leading), full.height)
-    }
-  }
-
-  final class MobileTabStripControls: NativeLayoutView {
-    private let primary = NativeSlot(frame: .zero)
-    private let pane = NativeSlot(frame: .zero)
-    private let overview = NativeSlot(frame: .zero)
-    private let issue = NativeIcon(symbol: "exclamationmark.triangle")
-    private let more = NativeSlot(frame: .zero)
-    private var primaryKind: Primary?
-    private var rtl = false
-    private enum Primary { case launcher, create, switcher }
-
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      for view in [primary, pane, overview, more] { addSubview(view) }
-      issue.configureAccessibility(id: "tab-issue", isElement: true)
-      addSubview(issue)
-    }
-
-    func show(
-      _ model: TabStripControls, in context: NativeViewContext, open: @escaping () -> Void,
-      arrange: (() -> Void)?
-    ) {
-      rtl = context.isRightToLeft
-      primary.isHidden = model.usesMoreMenu
-      more.isHidden = !model.usesMoreMenu
-      overview.isHidden = model.usesMoreMenu || model.showsTabSwitcher
-      pane.isHidden = model.usesMoreMenu || (arrange ?? model.actions.toggleSplit) == nil
-      issue.isHidden = model.usesMoreMenu || model.state.issue == nil
-      if model.usesMoreMenu {
-        more.content = PhoneSessionMenu(items: model.session).makeView(in: context) {
-          model.workspaceMenu(in: context, open: open, arrange: arrange)
-        }
-      } else {
-        showPrimary(model, in: context)
-        if !pane.isHidden { showPaneButton(model, in: context, arrange: arrange) }
-        if !overview.isHidden {
-          overview.mount(
-            MobileTabOverviewMenu(state: model.state, actions: model.actions, showAll: open),
-            in: context)
-        }
-        issue.configureAccessibility(label: model.state.issue, help: model.state.issue)
-        issue.tintColor = Theme.warning.resolve(in: context)
-      }
-      requestLayout()
-    }
-
-    private func showPrimary(_ model: TabStripControls, in context: NativeViewContext) {
-      if model.showsTabSwitcher {
-        let source = TabSwitcherButton(state: model.state, actions: model.actions)
-        if primaryKind == .switcher, let button = primary.content {
-          source.update(button, in: context)
-        } else {
-          primary.content = source.makeView(in: context)
-        }
-        primaryKind = .switcher
-        let menu = [
-          TabMenuEntry.action(.init(title: "New Tab", symbol: "plus", run: model.actions.newTab))
-        ]
-        (primary.content as? UIButton)?.menu = MobileTabMenu.menu(
-          menu + model.additionalActions(in: context))
-      } else if let entries = model.actions.newTabEntries(
-        store: context.settingsDefaults, locale: context.locale)
-      {
-        primary.mount(MobileNewTabMenu(entries: entries), in: context)
-        primaryKind = .launcher
-      } else {
-        if primaryKind == .create, let button = primary.content as? ContentAction {
-          button.invoke = model.actions.newTab
-          button.isEnabled = context.isEnabled
-        } else {
-          let button = ContentAction(
-            "New tab", symbol: "plus", iconOnly: true, in: context, action: model.actions.newTab)
-          button.explain("New tab (Command-T)")
-          primary.content = button.named("tab-new")
-        }
-        primaryKind = .create
-      }
-    }
-
-    private func showPaneButton(
-      _ model: TabStripControls, in context: NativeViewContext, arrange: (() -> Void)?
-    ) {
-      guard let action = arrange ?? model.actions.toggleSplit else { return }
-      let symbol = arrange == nil ? "rectangle.split.2x1" : "rectangle.3.group"
-      let title = arrange == nil ? model.toggleTitle : "Layout"
-      let button =
-        pane.content as? ContentAction
-        ?? ContentAction(title, symbol: symbol, iconOnly: true, in: context, action: { action() })
-      button.configureAccessibility(
-        id: arrange == nil ? "tab-toggle-split" : "arrange-panes", label: title)
-      button.configuration?.image = UIImage(systemName: symbol)
-      button.toolTip = arrange == nil ? title : "Arrange Panes"
-      button.invoke = { action() }
-      button.isEnabled = context.isEnabled
-      pane.content = button
-    }
-
-    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-      let width = subviews.lazy.filter { !$0.isHidden }.reduce(CGFloat.zero) {
-        $0 + ($1 === issue ? 20 : TabMetrics.touchTarget)
-      }
-      return CGSize(width: width, height: TabMetrics.touchTarget)
-    }
-
-    override func arrange(in rect: CGRect) {
-      var offset: CGFloat = 0
-      for child in subviews where !child.isHidden {
-        let width = child === issue ? 20 : TabMetrics.touchTarget
-        child.place(
-          in: CGRect(
-            x: rtl ? rect.maxX - offset - width : rect.minX + offset, y: rect.minY, width: width,
-            height: rect.height))
-        offset += width
-      }
-    }
-  }
-
-  extension TabStripControls {
-    fileprivate var toggleTitle: String {
-      state.split == nil ? "Show Split View" : "Hide Split View"
-    }
-
-    fileprivate func workspaceMenu(
-      in context: NativeViewContext, open: @escaping () -> Void, arrange: (() -> Void)?
-    ) -> [TabMenuEntry] {
-      var entries: [TabMenuEntry] = [
-        .action(
-          .init(
-            title: "Show All Tabs (\(state.tabs.count))", symbol: "square.on.square",
-            identifier: "tab-switcher", run: { open() }))
-      ]
-      if let arrange {
-        entries.append(
-          .action(
-            .init(
-              title: "Layout", symbol: "rectangle.3.group", identifier: "arrange-panes",
-              run: { arrange() })))
-      } else if let toggle = actions.toggleSplit {
-        entries.append(
-          .action(
-            .init(
-              title: toggleTitle, symbol: "rectangle.split.2x1", identifier: "tab-toggle-split",
-              run: toggle)))
-      }
-      if let issue = state.issue {
-        entries.append(
-          .action(.init(title: issue, symbol: "exclamationmark.triangle", enabled: false, run: {})))
-      }
-      if let selected = state.selected {
-        let menu = TabContextMenu(
-          tab: selected, actions: actions, canCloseToRight: state.unpinned.last?.id != selected.id,
-          isSplit: state.split != nil, numberedPanes: state.numberedPanes)
-        entries.append(
-          .submenu(
-            "Tab Actions", menu.commands(copy: context.copyWithConfirmation),
-            symbol: "rectangle.on.rectangle"))
-      }
-      return entries + additionalActions(in: context)
-    }
-  }
-
-  extension MobileTabStripList: UICollectionViewDragDelegate, UICollectionViewDropDelegate {
     func collectionView(
       _ collectionView: UICollectionView, itemsForBeginning session: any UIDragSession,
       at path: IndexPath
@@ -621,47 +221,365 @@
         MobileTabMenu.menu(self?.entries(for: id) ?? [])
       }
     }
+
+    private final class StripLayout: UICollectionViewFlowLayout {
+      override var flipsHorizontallyInOppositeLayoutDirection: Bool { true }
+    }
   }
 
-  struct MobileNewTabMenu: NativeControlConfiguration {
-    let entries: () -> [TabMenuEntry]
+  final class MobileTabStripCell: UICollectionViewCell {
+    enum Action {
+      case select, close
+      case mode(SessionViewMode)
+    }
+    private let select = TouchPrimaryActionButton(type: .custom)
+    private let face = TabFaceView(frame: .zero)
+    private var badge: TabPaneBadgeLabel?
+    private var close: TouchPrimaryActionButton?
+    private var modes: TabModeSwitchView?
+    var perform: ((String, Action) -> Void)?
+    var commands: ((String) -> [TabMenuEntry.Item])?
+    private var hovered = false
+    private var display: Display?
+    private var environment = NativeViewContext()
 
-    typealias Coordinator = Void
-    typealias Control = Button
-    func makeControl(context: Context) -> Button {
-      let button = Button(type: .system)
-      button.setImage(NativeImage.symbol("plus", pointSize: 13, weight: .medium), for: .normal)
-      button.tintColor = .secondaryLabel
-      button.accessibilityIdentifier = "tab-new"
-      button.showsMenuAsPrimaryAction = true
-      button.isPointerInteractionEnabled = true
-      button.menu = UIMenu(children: [
-        UIDeferredMenuElement.uncached { [weak button] complete in
-          complete(button?.menuElements() ?? [])
+    private struct Display: Equatable {
+      let tab: TabItemState
+      let selected: Bool
+      let shown: Bool
+      let offersModes: Bool
+      let compact: Bool
+      let appearance: TabThemeAppearance
+      let help: String
+    }
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      select.isPointerInteractionEnabled = true
+      select.addTarget(self, action: #selector(openTab), for: .primaryActionTriggered)
+      contentView.addSubview(select)
+      contentView.addSubview(face)
+      contentView.onHover { [weak self] inside in self?.setHovered(inside) }
+      select.accessibilityCustomActionsBlock = { [weak self] in
+        guard let self, let id = display?.tab.id else { return [] }
+        return (commands?(id) ?? []).map { entry in
+          UIAccessibilityCustomAction(name: entry.title) { [weak self] _ in
+            guard self?.display?.tab.id == id else { return false }
+            entry.run()
+            return true
+          }
         }
-      ])
-      return button
-    }
-
-    func measure(_ proposal: ControlSizeLimit, control uiView: Button, context: Context) -> CGSize?
-    {
-      CGSize(width: TabMetrics.touchTarget, height: TabMetrics.touchTarget)
-    }
-
-    func refresh(_ button: Button, context: Context) {
-      button.entries = entries
-      button.isEnabled = context.environment.isEnabled
-      button.accessibilityLabel = String(localized: "New tab", locale: context.environment.locale)
-    }
-
-    final class Button: UIButton {
-      var entries: () -> [TabMenuEntry] = { [] }
-      override func accessibilityActivate() -> Bool {
-        guard isEnabled else { return false }
-        performPrimaryAction()
-        return true
       }
-      func menuElements() -> [UIMenuElement] { MobileTabMenu.elements(entries()) }
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+
+    override func prepareForReuse() {
+      super.prepareForReuse()
+      (display, hovered, accessibilityElements) = (nil, false, nil)
+      perform = nil
+      commands = nil
+    }
+
+    @objc private func openTab() { if let id = display?.tab.id { perform?(id, .select) } }
+    @objc private func closeTab() { if let id = display?.tab.id { perform?(id, .close) } }
+
+    func setHovered(_ inside: Bool) {
+      guard hovered != inside else { return }
+      hovered = inside
+      updateMarks()
+    }
+
+    func isAccessory(at point: CGPoint) -> Bool {
+      [close as UIView?, modes].contains { $0.map { !$0.isHidden && $0.frame.contains(point) } == true }
+    }
+
+    func show(
+      _ tab: TabItemState, selected: Bool, shown: Bool, offersModes: Bool,
+      environment: NativeViewContext
+    ) {
+      self.environment = environment
+      let live = selected ? environment.tabStatusDetails?.detail(of: tab.id) : nil
+      let next = Display(
+        tab: tab, selected: selected, shown: shown, offersModes: offersModes,
+        compact: environment.usesPhoneTabMenu, appearance: TabThemeAppearance(environment),
+        help: TabItemView.help(tab, liveStatus: live))
+      guard display != next else { return }
+      if tab.id != display?.tab.id { hovered = false }
+      (display, select.toolTip) = (next, next.help)
+      select.configureAccessibility(
+        id: "tab-\(tab.kind.rawValue)-\(tab.id)", label: TabItemView.accessibilityLabel(tab),
+        value: TabItemView.accessibilityValue(tab, isVisibleInOtherPane: shown), role: .button,
+        selected: selected)
+      if !tab.isPinned && offersModes, let mode = tab.viewMode {
+        let controls = modes ?? MobileTabModeSwitch(frame: .zero)
+        if modes == nil {
+          contentView.addSubview(controls)
+          controls.choose = { [weak self] side in
+            if let id = self?.display?.tab.id { self?.perform?(id, .mode(side)) }
+          }
+          modes = controls
+        }
+        controls.isHidden = false
+        controls.show(mode, in: environment)
+      } else {
+        modes?.isHidden = true
+      }
+      updateMarks()
+    }
+
+    private func showClose(_ shown: Bool, tab: TabItemState) {
+      guard shown else {
+        close?.isHidden = true
+        return
+      }
+      let button =
+        close
+        ?? {
+          let button = TouchPrimaryActionButton(type: .system)
+          (button.isPointerInteractionEnabled, button.toolTip, button.tintColor) = (
+            true, TabCloseButton.help, .secondaryLabel
+          )
+          button.setImage(NativeImage.symbol("xmark", pointSize: 10, weight: .bold), for: .normal)
+          button.addTarget(self, action: #selector(closeTab), for: .primaryActionTriggered)
+          contentView.addSubview(button)
+          close = button
+          return button
+        }()
+      button.isHidden = false
+      button.configureAccessibility(
+        id: TabCloseButton.identifier(tab.id), label: TabCloseButton.label(tab.displayTitle))
+    }
+
+    private func updateMarks() {
+      guard let display else { return }
+      let tab = display.tab
+      let marks = TabFaceMarks(tab: tab, selected: display.selected, hovered: hovered)
+      TabPaneBadgeLabel.sync(&badge, number: tab.paneNumber, in: contentView, fontSize: 11)
+      face.show(
+        tab, selected: display.selected, shown: display.shown, showsIcon: modes?.isHidden != false,
+        marks: marks, environment: environment)
+      showClose(marks.close && !display.compact, tab: tab)
+      let surface =
+        display.compact ? UIColor.secondarySystemFill : ThemeColor.surface.resolve(in: environment)
+      let radius = display.compact ? TabMetrics.height / 2 : Theme.Radius.small
+      select.setSurface(
+        background: hovered ? ThemeColor.hover.resolve(in: environment) : .clear,
+        cornerRadius: radius, continuous: false)
+      let border = ThemeColor.border.resolve(in: environment)
+      contentView.setSurface(
+        background: display.selected
+          ? surface : (display.shown ? surface.withAlphaComponent(0.5) : .clear),
+        border: display.shown ? border.withAlphaComponent(0.6) : border,
+        borderWidth: display.selected || display.shown ? 0.5 : 0, cornerRadius: radius,
+        continuous: false)
+      accessibilityElements =
+        [select as UIView]
+        + (modes?.isHidden == false ? modes?.accessibilityButtons ?? [] : [])
+        + (close?.isHidden == false ? [close as UIView?] : []).compactMap { $0 }
+      setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      guard let display else { return }
+      let full = contentView.bounds
+      select.frame = full
+      let paneWidth =
+        badge.flatMap { $0.isHidden ? nil : max(14, $0.intrinsicContentSize.width + 6) } ?? 0
+      TabStripItemFrames(
+        in: full, pinned: display.tab.isPinned,
+        rtl: effectiveUserInterfaceLayoutDirection == .rightToLeft, badgeWidth: paneWidth,
+        hasMode: modes?.isHidden == false,
+        closeWidth: close?.isHidden == false ? TabMetrics.touchTarget : 0,
+        closeHeight: full.height, closeMargin: 0, faceHeight: full.height
+      ).apply(badge: badge, mode: modes, close: close, face: face)
+    }
+  }
+
+  private final class MobileLauncherButton: UIButton {
+    override func accessibilityActivate() -> Bool {
+      guard isEnabled, !isHidden, window != nil else { return false }
+      performPrimaryAction()
+      return true
+    }
+  }
+
+  final class MobileTabStripControls: NativeLayoutView {
+    private let primary = NativeSlot(frame: .zero)
+    private let pane = NativeSlot(frame: .zero)
+    private let overview = NativeSlot(frame: .zero)
+    private let issue = NativeIcon(symbol: "exclamationmark.triangle")
+    private let more = NativeSlot(frame: .zero)
+    private var primaryKind: Primary?
+    private var launcherEntries: () -> [TabMenuEntry] = { [] }
+    private var rtl = false
+    private enum Primary { case launcher, create, switcher }
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      for view in [primary, pane, overview, more, issue] as [NativeView] { addSubview(view) }
+      issue.configureAccessibility(id: "tab-issue", isElement: true)
+    }
+
+    func show(
+      _ model: TabStripControls, in context: NativeViewContext, open: @escaping () -> Void,
+      arrange: (() -> Void)?
+    ) {
+      (rtl, primary.isHidden, more.isHidden, overview.isHidden, pane.isHidden, issue.isHidden) = (
+        context.isRightToLeft, model.usesMoreMenu, !model.usesMoreMenu,
+        model.usesMoreMenu || model.showsTabSwitcher,
+        model.usesMoreMenu || (arrange ?? model.actions.toggleSplit) == nil,
+        model.usesMoreMenu || model.state.issue == nil
+      )
+      if model.usesMoreMenu {
+        more.content = PhoneSessionMenu(items: model.session).makeView(in: context) {
+          model.workspaceMenu(in: context, open: open, arrange: arrange)
+        }
+      } else {
+        showPrimary(model, in: context)
+        if !pane.isHidden { showPaneButton(model, in: context, arrange: arrange) }
+        if !overview.isHidden {
+          overview.mount(
+            MobileTabOverviewMenu(state: model.state, actions: model.actions, showAll: open),
+            in: context)
+        }
+        issue.configureAccessibility(label: model.state.issue, help: model.state.issue)
+        issue.tintColor = Theme.warning.resolve(in: context)
+      }
+      requestLayout()
+    }
+
+    private func showPrimary(_ model: TabStripControls, in context: NativeViewContext) {
+      if model.showsTabSwitcher {
+        let source = TabSwitcherButton(state: model.state, actions: model.actions)
+        if primaryKind == .switcher, let button = primary.content {
+          source.update(button, in: context)
+        } else { primary.content = source.makeView(in: context) }
+        primaryKind = .switcher
+        let menu = [
+          TabMenuEntry.action(.init(title: "New Tab", symbol: "plus", run: model.actions.newTab))
+        ]
+        (primary.content as? UIButton)?.menu = MobileTabMenu.menu(
+          menu + model.additionalActions(in: context))
+      } else if let entries = model.actions.newTabEntries(
+        store: context.settingsDefaults, locale: context.locale)
+      {
+        launcherEntries = entries
+        let button: UIButton =
+          (primaryKind == .launcher ? primary.content as? UIButton : nil)
+          ?? {
+            let button = MobileLauncherButton(type: .system)
+            button.setImage(
+              NativeImage.symbol("plus", pointSize: 13, weight: .medium), for: .normal)
+            button.tintColor = .secondaryLabel
+            button.accessibilityIdentifier = "tab-new"
+            button.showsMenuAsPrimaryAction = true
+            button.isPointerInteractionEnabled = true
+            button.menu = UIMenu(children: [
+              UIDeferredMenuElement.uncached { [weak self] complete in
+                complete(MobileTabMenu.elements(self?.launcherEntries() ?? []))
+              }
+            ])
+            return button
+          }()
+        (primary.content, primaryKind, button.isEnabled, button.accessibilityLabel) = (
+          button, .launcher, context.isEnabled, String(localized: "New tab", locale: context.locale)
+        )
+      } else {
+        if primaryKind == .create, let button = primary.content as? ContentAction {
+          button.invoke = model.actions.newTab
+          button.isEnabled = context.isEnabled
+        } else {
+          let button = ContentAction(
+            "New tab", symbol: "plus", iconOnly: true, in: context, action: model.actions.newTab)
+          button.explain("New tab (Command-T)")
+          primary.content = button.named("tab-new")
+        }
+        primaryKind = .create
+      }
+    }
+
+    private func showPaneButton(
+      _ model: TabStripControls, in context: NativeViewContext, arrange: (() -> Void)?
+    ) {
+      guard let action = arrange ?? model.actions.toggleSplit else { return }
+      let (symbol, title) = (
+        arrange == nil ? "rectangle.split.2x1" : "rectangle.3.group",
+        arrange == nil ? model.toggleTitle : "Layout"
+      )
+      let button =
+        pane.content as? ContentAction
+        ?? ContentAction(title, symbol: symbol, iconOnly: true, in: context, action: action)
+      button.configureAccessibility(
+        id: arrange == nil ? "tab-toggle-split" : "arrange-panes", label: title)
+      button.configuration?.image = UIImage(systemName: symbol)
+      (button.toolTip, button.isEnabled, pane.content) = (
+        arrange == nil ? title : "Arrange Panes", context.isEnabled, button
+      )
+      button.invoke = action
+    }
+
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      let width = subviews.lazy.filter { !$0.isHidden }.reduce(CGFloat.zero) {
+        $0 + ($1 === issue ? 20 : TabMetrics.touchTarget)
+      }
+      return CGSize(width: width, height: TabMetrics.touchTarget)
+    }
+
+    override func arrange(in rect: CGRect) {
+      var offset: CGFloat = 0
+      for child in subviews where !child.isHidden {
+        let width = child === issue ? 20 : TabMetrics.touchTarget
+        child.place(
+          in: CGRect(
+            x: rtl ? rect.maxX - offset - width : rect.minX + offset, y: rect.minY, width: width,
+            height: rect.height))
+        offset += width
+      }
+    }
+  }
+
+  extension TabStripControls {
+    fileprivate var toggleTitle: String {
+      state.split == nil ? "Show Split View" : "Hide Split View"
+    }
+
+    fileprivate func workspaceMenu(
+      in context: NativeViewContext, open: @escaping () -> Void, arrange: (() -> Void)?
+    ) -> [TabMenuEntry] {
+      var entries: [TabMenuEntry] = [
+        .action(
+          .init(
+            title: "Show All Tabs (\(state.tabs.count))", symbol: "square.on.square",
+            identifier: "tab-switcher", run: open))
+      ]
+      if let arrange {
+        entries.append(
+          .action(
+            .init(
+              title: "Layout", symbol: "rectangle.3.group", identifier: "arrange-panes",
+              run: arrange)))
+      } else if let toggle = actions.toggleSplit {
+        entries.append(
+          .action(
+            .init(
+              title: toggleTitle, symbol: "rectangle.split.2x1", identifier: "tab-toggle-split",
+              run: toggle)))
+      }
+      if let issue = state.issue {
+        entries.append(
+          .action(.init(title: issue, symbol: "exclamationmark.triangle", enabled: false, run: {})))
+      }
+      if let selected = state.selected {
+        let menu = TabContextMenu(
+          tab: selected, actions: actions, canCloseToRight: state.unpinned.last?.id != selected.id,
+          isSplit: state.split != nil, numberedPanes: state.numberedPanes)
+        entries.append(
+          .submenu(
+            "Tab Actions", menu.commands(copy: context.copyWithConfirmation),
+            symbol: "rectangle.on.rectangle"))
+      }
+      return entries + additionalActions(in: context)
     }
   }
 #endif

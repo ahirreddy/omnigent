@@ -13,9 +13,7 @@ pub const MAX_SEARCH_LIMIT: u32 = 500;
 pub const MAX_QUERY_CHARS: usize = 4096;
 
 pub_structs! {
-    /// A path (file name) search.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct PathSearchQuery {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PathSearchQuery => "A path (file name) search." {
         pub query: String => "Case-insensitive substring of the name or relative path.",
         pub under: WorkspacePath => "The directory to search under; the root searches everything.",
         pub include: Vec<String> => "Globs a result must match, for example `src/**` or `*.{ts,tsx}`.",
@@ -47,9 +45,7 @@ impl PathSearchQuery {
 }
 
 pub_structs! {
-    /// A content (text) search.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct ContentSearchQuery {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ContentSearchQuery => "A content (text) search." {
         pub query: String => "A single-line literal, or a ripgrep regular expression when `regex`.",
         pub case_sensitive: bool => "Letter case must match.",
         pub regex: bool => "Interpret `query` as a regular expression.",
@@ -163,17 +159,11 @@ pub fn split_globs(raw: &str) -> Vec<String> {
 }
 
 pub_structs! {
-    /// A half-open range of offsets.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct TextRange {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TextRange => "A half-open range of offsets." {
         pub start: u64 => "First offset.",
         pub end: u64 => "One past the last offset.",
     }
-    /// One matching line.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct ContentMatch {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ContentMatch => "One matching line." {
         pub path: WorkspacePath => "Environment-root-relative path.",
         pub line: u64 => "1-based line number.",
         pub column: u64 => "1-based column of the match in the full line, in UTF-16 code units.",
@@ -181,16 +171,11 @@ pub_structs! {
         pub match_utf16: TextRange => "The first match within `text`, in UTF-16 code units (Swift `String.utf16`, JavaScript).",
         pub match_utf8: TextRange => "The same range in UTF-8 bytes (Rust `str`, Swift `String.utf8`).",
     }
-    /// Matches in one file.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct ContentSearchFile {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ContentSearchFile => "Matches in one file." {
         pub path: WorkspacePath => "The file.",
         pub matches: Vec<ContentMatch> => "Its matches, by line.",
     }
-    /// A finished content search.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct ContentSearchResult {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ContentSearchResult => "A finished content search." {
         pub matches: Vec<ContentMatch> => "Matches by path, then line and column.",
         pub truncated: bool => "The search stopped early (the limit, the 15 s budget, or read errors): results are partial and \"no matches\" is not definitive.",
         pub warning: Option<String> => "Why results may be incomplete, in the server's words.",
@@ -317,14 +302,12 @@ mod tests {
         );
         assert!(utf16_to_utf8("😀", TextRange { start: 1, end: 2 }).is_err());
         assert!(utf16_to_utf8("abc", TextRange { start: 2, end: 1 }).is_err());
-
         assert_eq!(split_globs("*.{js,ts}, src/**,,"), ["*.{js,ts}", "src/**"]);
         assert_eq!(
             joined_globs(&["  src/** ".into(), String::new(), "*.md".into()]).unwrap(),
             "src/**,*.md"
         );
         assert!(joined_globs(&["a".repeat(4097)]).is_err());
-
         for bad in ["  ", "a\nb"] {
             assert!(ContentSearchQuery::new(bad).validate().is_err());
         }

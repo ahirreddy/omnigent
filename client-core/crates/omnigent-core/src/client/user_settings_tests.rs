@@ -2,7 +2,6 @@
 
 use super::super::test_support::{RouteTransport, connected, json_str, run};
 use super::DEFAULT_TITLE_INSTRUCTIONS_MAX_CHARS as DEFAULT_MAX;
-
 const PATH: &str = "/v1/settings/session-title-instructions";
 
 #[test]
@@ -22,7 +21,6 @@ fn reads_defaults_saves_trimmed_and_clears_with_null() {
     );
     let defaults = run(core.session_title_instructions()).unwrap();
     assert!(defaults.instructions.is_none() && defaults.max_chars == DEFAULT_MAX);
-
     let save = |v| {
         run(core.save_session_title_instructions(v))
             .unwrap()

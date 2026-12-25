@@ -8,9 +8,7 @@ use crate::http::TransportError;
 use crate::macros::pub_enums;
 
 pub_enums! {
-    /// A Databricks sign-in, credential, or workspace-session failure.
-    #[derive(Debug, Clone, PartialEq, Eq, Error)]
-    pub enum DatabricksError {
+    #[derive(Debug, Clone, PartialEq, Eq, Error)] pub enum DatabricksError => "A Databricks sign-in, credential, or workspace-session failure." {
         #[error("Configure a Databricks OAuth client ID for this build.")] InvalidClientId => "The build's OAuth client id is missing, blank, or an unexpanded build setting.",
         #[error("Configure a valid HTTPS OAuth redirect URL for this build.")] InvalidRedirectUrl => "The build's redirect URL is not an unambiguous HTTPS URL with a path.",
         #[error("Databricks OAuth requires an HTTPS workspace URL.")] InvalidWorkspace => "The URL is not an HTTPS Databricks workspace URL (or has a malformed `o=` selector).",
@@ -112,7 +110,6 @@ mod tests {
     fn errors_silence_cancellation_sanitize_host_details_and_map_dns_guidance() {
         use DatabricksError as E;
         use WorkspaceFailure as F;
-
         assert!(E::Cancelled.is_cancelled() && E::Cancelled.user_message().is_none());
         assert_eq!(
             E::from_transport(TransportError::Cancelled).user_message(),
@@ -126,7 +123,6 @@ mod tests {
             message: "secret".into(),
         });
         assert!(!tr.to_string().contains("secret"));
-
         let dns = PlatformError {
             domain: NS_URL_ERROR_DOMAIN.into(),
             code: NS_URL_ERROR_CANNOT_FIND_HOST,

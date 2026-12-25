@@ -1,17 +1,22 @@
+import CoreGraphics
 import Foundation
 import Observation
 import OmnigentCoreFFI
 import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
+import WebKit
 
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
 struct ForkResultRoute {
   let open: @MainActor (String) -> Void
   let report: @MainActor (String) -> Void
 }
-
-@Observable
-final class ForkFlow {
+@Observable final class ForkFlow {
   private(set) var requests = ForkRequests()
   private var owner: String?
   private var reattachedRoute: ForkResultRoute?
@@ -27,25 +32,24 @@ final class ForkFlow {
   var viewState: ForkViewState? {
     guard let context, let store, owner == requests.owner() else { return nil }
     // An unacknowledged uncertain fork blocks another until the sheet is dismissed.
-    let modelsError = store.models.errorMessage.map { "Models unavailable: \($0)" }
+    let models = store.models.value
     var state = ForkAdapter.state(
-      context: context, plan: store.plan(for: context.source),
-      models: store.models.value?.models ?? [],
+      context: context, plan: store.plan(for: context.source), models: models?.models ?? [],
       isForking: directoryCheck != nil || !store.canFork,
       errorMessage: directoryProblem ?? store.errorMessage ?? store.catalog.errorMessage)
-    (state.isLoadingCatalog, state.isCreating) = (store.catalog.isLoading, store.phase == .forking)
-    state.isCheckingDirectory = directoryCheck != nil
-    state.rejectedDirectory = rejectedDirectory
+    (state.isLoadingCatalog, state.isCreating, state.isCheckingDirectory, state.rejectedDirectory) =
+      (store.catalog.isLoading, store.phase == .forking, directoryCheck != nil, rejectedDirectory)
     if let original = store.original {
       state.options.originalApprovalMode = original.configuration?.approvalMode
     }
     state.options.modelSelection = modelSelection
     state.options.isLoadingModels = store.models == .loading
-    state.options.modelNotice = modelsError ?? store.models.value?.notice
-    state.options.modelProblem = store.models.value?.blockedReason
-    state.options.selectedModel = store.models.value?.selectedModel
-    state.options.selectedEffort = store.models.value?.selectedEffort
-    state.options.defaultEfforts = store.models.value?.defaultEfforts ?? []
+    state.options.modelNotice =
+      store.models.errorMessage.map { "Models unavailable: \($0)" } ?? models?.notice
+    state.options.modelProblem = models?.blockedReason
+    state.options.selectedModel = models?.selectedModel
+    state.options.selectedEffort = models?.selectedEffort
+    state.options.defaultEfforts = models?.defaultEfforts ?? []
     applySandboxOptions(to: &state.options, store: store, sourceID: context.source.id)
     return state
   }
@@ -73,8 +77,8 @@ final class ForkFlow {
     }
   }
   func begin(
-    _ context: ForkContext, requests: ForkRequests? = nil,
-    route: ForkResultRoute? = nil, makeStore: () -> ForkStore?
+    _ context: ForkContext, requests: ForkRequests? = nil, route: ForkResultRoute? = nil,
+    makeStore: () -> ForkStore?
   ) async {
     cancel()
     if let requests { self.requests = requests }
@@ -111,8 +115,8 @@ final class ForkFlow {
     _ choices: ForkChoices, open: @escaping @MainActor (String) -> Void,
     report: @escaping @MainActor (String) -> Void
   ) async {
-    guard let context, let store, store.canFork, directoryCheck == nil,
-      let owner, owner == requests.owner()
+    guard let context, let store, store.canFork, directoryCheck == nil, let owner,
+      owner == requests.owner()
     else { return }
     let plan = store.plan(for: context.source)
     var choices = choices
@@ -189,13 +193,12 @@ final class ForkFlow {
   ) -> ForkActions {
     let sheetStore = store
     var actions = ForkActions(
-      forkWith: asyncAction { choices in
-        if self.store === sheetStore { await self.fork(choices, open: open, report: report) }
+      forkWith: asyncAction {
+        if self.store === sheetStore { await self.fork($0, open: open, report: report) }
       },
-      selectionChanged: asyncAction { selection in
-        if self.store === sheetStore { await self.selectionChanged(selection) }
-      },
-      cancel: { if sheetStore == nil || self.store === sheetStore { self.cancel() } })
+      selectionChanged: asyncAction {
+        if self.store === sheetStore { await self.selectionChanged($0) }
+      }, cancel: { if sheetStore == nil || self.store === sheetStore { self.cancel() } })
     sandboxActions(into: &actions)
     actions.disappeared = {
       if self.store === sheetStore, self.directoryCheck != nil || sheetStore?.phase == .forking {
@@ -258,8 +261,7 @@ final class ForkFlow {
     }
     var repositories = sandbox.repositoriesState(catalog, sandboxes: store.sandboxes)
     switch store.sandboxes.forkDefaults[sourceID] {
-    case .loaded(let defaults):
-      repositories.notes = defaults.notes.keyed(by: \.url, value: \.note)
+    case .loaded(let defaults): repositories.notes = defaults.notes.keyed(by: \.url, value: \.note)
     case .failed(let error):
       repositories.githubError = "The original's repositories could not be read: \(error.message)"
     case .idle, .loading, nil: break
@@ -269,12 +271,11 @@ final class ForkFlow {
     options.sandboxProblem = sandbox.problem(catalog, sandboxes: store.sandboxes)
   }
   func sandboxRequest(_ choices: ForkChoices, store: ForkStore) -> ForkSandbox {
-    let catalog = store.catalog.value
     let readOriginal = store.sandboxes.forkDefaults[context?.source.id ?? ""]?.value != nil
     return ForkSandbox(
       provider: choices.sandboxProvider,
       workspaces: readOriginal ? composeSandboxWorkspaces(repos: sandbox.repos) : nil,
-      profile: sandbox.chosenProfile(catalog))
+      profile: sandbox.chosenProfile(store.catalog.value))
   }
   func sandboxActions(into actions: inout ForkActions) {
     guard let store else { return }
@@ -295,17 +296,16 @@ final class ForkFlow {
     }
   }
 }
-
-@Observable
-final class ForkRequests {
+@Observable final class ForkRequests {
   struct Key: Hashable {
     let owner: String
     let source: String
     let cutoff: String?
     let recovery: Bool
     init(_ context: ForkContext, owner: String) {
-      (self.owner, source) = (owner, context.source.id)
-      (cutoff, recovery) = (context.upToResponseID, context.kind == .anotherDirectory)
+      (self.owner, source, cutoff, recovery) = (
+        owner, context.source.id, context.upToResponseID, context.kind == .anotherDirectory
+      )
     }
   }
   final class Pending {
@@ -317,19 +317,13 @@ final class ForkRequests {
       (self.key, self.store, self.form) = (key, store, form)
     }
   }
-  enum NoticeKind {
-    case creating
-    case created
-    case failed
-  }
+  enum NoticeKind { case creating, created, failed }
   struct Notice {
     let kind: NoticeKind
     let request: Pending
     let banner: TransientBanner
     let destination: String?
-    var isUncertain: Bool {
-      if case .uncertain = request.store.phase { true } else { false }
-    }
+    var isUncertain: Bool { if case .uncertain = request.store.phase { true } else { false } }
   }
   let owner: @MainActor () -> String?
   private var pending: [Key: Pending] = [:]
@@ -364,8 +358,8 @@ final class ForkRequests {
     request.form = nil
     notices.append(
       Notice(
-        kind: .creating, request: request,
-        banner: TransientBanner(message: "Creating session…"), destination: nil))
+        kind: .creating, request: request, banner: TransientBanner(message: "Creating session…"),
+        destination: nil))
   }
   func created(_ request: Pending, sessionID: String, route: ForkResultRoute) {
     forget(request)
@@ -414,23 +408,16 @@ final class ForkRequests {
       form.cancel(acknowledgeUncertain: false)
     }
   }
-  private func publish(
-    _ request: Pending, kind: NoticeKind, message: String, destination: String?
-  ) {
+  private func publish(_ request: Pending, kind: NoticeKind, message: String, destination: String?)
+  {
     let notice = Notice(
       kind: kind, request: request,
       banner: TransientBanner(message: message, actionTitle: destination == nil ? nil : "Open"),
       destination: destination)
-    let position = notices.firstIndex { $0.kind == .creating } ?? notices.endIndex
-    notices.insert(notice, at: position)
+    notices.insert(notice, at: notices.firstIndex { $0.kind == .creating } ?? notices.endIndex)
   }
   func dismiss(_ banner: TransientBanner) {
-    guard
-      let item = notices.first(where: {
-        $0.banner.id == banner.id && $0.request.key.owner == owner()
-      })
-    else { return }
-    notices.removeAll { $0.banner.id == item.banner.id }
+    notices.removeAll { $0.banner.id == banner.id && $0.request.key.owner == owner() }
   }
   func open(_ banner: TransientBanner, using show: (String) -> Void) {
     guard let item = notice, item.banner.id == banner.id, let id = item.destination else { return }
@@ -446,11 +433,12 @@ final class ForkRequests {
         guard let notice = self?.notice else { return nil }
         var banner = notice.banner
         banner.persists = notice.kind != .created
-        switch notice.kind {
-        case .creating: banner.symbol = "clock"
-        case .failed: banner.symbol = "exclamationmark.circle"
-        case .created: break
-        }
+        banner.symbol =
+          switch notice.kind {
+          case .creating: "clock"
+          case .failed: "exclamationmark.circle"
+          case .created: banner.symbol
+          }
         return banner
       },
       set: { [weak self] next in
@@ -458,5 +446,358 @@ final class ForkRequests {
       })
   }
 }
-
 extension ForkSheet: PageContent {}
+final class GadgetsPresentation {
+  private let connection: ConnectionStore
+  private let revision = NativeValue.local(0)
+  private var context = NativeViewContext()
+  private var websiteData: WKWebsiteDataStore?
+  private var sheet: NativeSheet?
+  private weak var current: GadgetLibrary?
+  private var enabledAccount: String?
+  init(connection: ConnectionStore) { self.connection = connection }
+  private var account: String? {
+    connection.pages?.offered?.gadgets == true ? connection.accountKey : nil
+  }
+  func update(in context: inout NativeViewContext) {
+    let viewer = account
+    if enabledAccount != viewer { stop() }
+    (enabledAccount, self.context) = (viewer, context)
+    context.openGadgets = viewer.map(opener)
+    if let offered = connection.pages?.offered {
+      current?.configure(
+        shared: offered.gadgetSharedList, fromOpened: offered.gadgetSharedFromOpened)
+    }
+  }
+  func stop() {
+    sheet?.dismiss()
+    (enabledAccount, current, sheet, websiteData) = (nil, nil, nil, nil)
+  }
+  private func opener(_ viewer: String) -> OpenGadgetsAction {
+    OpenGadgetsAction(
+      account: viewer, revision: revision.value,
+      open: { [weak self] in self?.present(viewer, sessionID: $0, gadgetID: nil) },
+      openPin: { [weak self] in self?.present(viewer, sessionID: nil, gadgetID: $0) },
+      refresh: { [weak self] in self?.refresh(viewer) },
+      loadPins: { [weak self] in
+        guard self?.account == viewer, self?.enabledAccount == viewer,
+          let core = self?.connection.core
+        else { throw CancellationError() }
+        return try await Self.pinnedGadgets(core)
+      })
+  }
+  private func refresh(_ viewer: String) {
+    if account == viewer, enabledAccount == viewer { revision.value += 1 }
+  }
+  private func present(_ viewer: String, sessionID: String?, gadgetID: String?) {
+    guard viewer == enabledAccount, viewer == account, sheet == nil,
+      let offered = connection.pages?.offered, let server = connection.connectedServer,
+      let core = connection.core, let url = URL(string: server.baseUrl)
+    else { return }
+    let data = websiteData ?? WKWebsiteDataStore.nonPersistent()
+    websiteData = data
+    sheet = context.presentSheet(
+      "Gadgets", size: .init(width: 860, height: 620),
+      onDismiss: { [weak self] in
+        guard let self, self.websiteData === data else { return }
+        (sheet, current) = (nil, nil)
+        refresh(viewer)
+      },
+      content: { local in
+        let view = GadgetLibrary(
+          core: core, server: url, sessionID: sessionID, websiteData: data, gadgetID: gadgetID,
+          shared: offered.gadgetSharedList, fromOpened: offered.gadgetSharedFromOpened, in: local)
+        self.current = view
+        return view
+      })
+  }
+  private struct RepeatedPage: LocalizedError {
+    var errorDescription: String? {
+      String(localized: "The server returned a repeated page of pinned gadgets.")
+    }
+  }
+  static func pinnedGadgets(_ core: ClientCore) async throws -> [GadgetPin] {
+    var (pins, seen, ids): ([GadgetPin], Set<String>, Set<String>) = ([], [], [])
+    var cursor: String?
+    repeat {
+      let page = try await core.gadgetDirectory(directory: .pinned, after: cursor)
+      try Task.checkCancellation()
+      for entry in page.entries where ids.insert(entry.id).inserted {
+        pins.append(GadgetPin(id: entry.id, name: entry.name))
+      }
+      cursor = page.nextCursor
+      if let cursor, !seen.insert(cursor).inserted { throw RepeatedPage() }
+    } while cursor != nil
+    return pins
+  }
+}
+private final class GadgetLibrary: NativeSlot {
+  private let core: ClientCore
+  private let server: URL
+  private let sessionID: String?
+  private let websiteData: WKWebsiteDataStore
+  private let context: NativeViewContext
+  private let sections = NativeSlot(content: nil)
+  private let directory = NativeSlot(content: nil)
+  private let list = NativeListView<Int, String>(style: .plain)
+  private let footer = NativeSlot(content: nil)
+  private var entriesByID: [String: GadgetEntry] = [:]
+  private var order: [String] = []
+  private var shared = false
+  private var fromOpened = false
+  private var choice: GadgetDirectory
+  private var page: URL?
+  private var loaded = false
+  private var cursor: String?
+  private var seen: Set<String> = []
+  private var error: String?
+  private var load: Task<Void, Never>?
+  init(
+    core: ClientCore, server: URL, sessionID: String?, websiteData: WKWebsiteDataStore,
+    gadgetID: String?, shared: Bool, fromOpened: Bool, in context: NativeViewContext
+  ) {
+    (self.core, self.server, self.sessionID, self.websiteData, self.context) = (
+      core, server, sessionID, websiteData, context
+    )
+    choice = sessionID.map { .session(id: $0) } ?? .owned
+    super.init(frame: .zero)
+    if AppPlatform.isMac {
+      list.selectionMode = .single(allowsEmpty: true)
+    } else {
+      list.showsSeparators = true
+    }
+    list.rowHeight = .measured(estimated: 54) { [weak self] id, _ in
+      guard let row = self?.entriesByID[id] else { return 54 }
+      let subtitle =
+        row.sharedSubtitle == nil
+        ? 0 : NativeFont.preferredFont(forTextStyle: .caption1).lineHeight + 2
+      return ceil(NativeFont.preferredFont(forTextStyle: .body).lineHeight + subtitle) + 16
+    }
+    list.makeRow = { _ in GadgetCell(frame: .zero) }
+    list.configureRow = { [weak self] view, id, _ in
+      if let row = self?.entriesByID[id], let cell = view as? GadgetCell { cell.show(row) }
+    }
+    list.activationPolicy = .singleClick
+    list.onActivate = { [weak self] id, _ in self?.open(id) }
+    list.tableView.identify("gadget-directory")
+    directory.content = makeDirectory()
+    configure(shared: shared, fromOpened: fromOpened)
+    if let gadgetID {
+      navigate(to: server.appending(components: "gadget", gadgetID))
+    } else {
+      content = directory
+    }
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if !attached { stop() } else if page == nil, !loaded { read() }
+    }
+  }
+  func configure(shared: Bool, fromOpened: Bool) {
+    let rebuild = sections.content == nil || self.shared != shared
+    guard rebuild || self.fromOpened != fromOpened else { return }
+    (self.shared, self.fromOpened) = (shared, fromOpened)
+    if !shared && choice == .shared { select(.owned) }
+    if rebuild {
+      var entries: [(String, GadgetDirectory)] = []
+      if let sessionID { entries.append(("This session", .session(id: sessionID))) }
+      entries.append(("Mine", .owned))
+      if shared { entries.append(("Shared with you", .shared)) }
+      let selection = NativeValue.local(entries.firstIndex { $0.1 == choice } ?? 0)
+      sections.content = ContentSegments(
+        "Show", labels: entries.map(\.0),
+        selection: NativeValue(
+          get: { selection.value },
+          set: { [weak self] index in
+            guard entries.indices.contains(index) else { return }
+            selection.value = index
+            self?.select(entries[index].1)
+          }), in: context)
+    }
+    updateFooter()
+  }
+  private func makeDirectory() -> NativeView {
+    let controls = NativeStack(.horizontal, spacing: 8, alignment: .center)
+    controls.append(sections, share: 1)
+    controls.append(
+      ContentAction("Refresh", symbol: "arrow.clockwise", iconOnly: true, in: context) {
+        [weak self] in self?.reset()
+      })
+    var buttons: [NativeView] = [
+      ContentAction("New Gadget…", symbol: "plus", in: context) { [weak self] in
+        if let self { navigate(to: server.appending(components: "gadget", "new")) }
+      },
+      ContentAction("Gadget Library", in: context) { [weak self] in
+        if let self { navigate(to: server.appending(component: "gadget")) }
+      },
+    ]
+    if let sessionID {
+      buttons.append(
+        ContentAction("Open Session Workspace", in: context) { [weak self] in
+          if let self { navigate(to: server.appending(components: "c", sessionID)) }
+        })
+    }
+    let actions = NativeStack(.horizontal, spacing: 12, alignment: .center, views: buttons)
+    let body = NativeStack(spacing: 10, insets: .init(16))
+    body.append(controls)
+    body.append(NativeScrollPane(content: actions, axis: .horizontal))
+    body.append(list, share: 1)
+    body.append(footer)
+    return body
+  }
+  private func select(_ directory: GadgetDirectory) {
+    guard choice != directory else { return }
+    choice = directory
+    reset()
+  }
+  private func reset() {
+    stop()
+    (loaded, error, cursor) = (false, nil, nil)
+    seen.removeAll()
+    order.removeAll()
+    entriesByID.removeAll()
+    list.apply(rows: [])
+    read()
+  }
+  private func open(_ id: String) {
+    if case .session(let session) = choice {
+      navigate(
+        to: server.appending(components: "c", session).appending(queryItems: [
+          URLQueryItem(name: "gadget", value: id)
+        ]))
+    } else {
+      navigate(to: server.appending(components: "gadget", id))
+    }
+  }
+  private func navigate(to url: URL) {
+    stop()
+    page = url
+    let body = NativeStack(spacing: 8)
+    body.append(
+      ContentAction("Back to Gadgets", symbol: "chevron.backward", in: context) { [weak self] in
+        guard let self else { return }
+        (page, content) = (nil, directory)
+        reset()
+      })
+    body.append(GadgetWebView(url: url, websiteData: websiteData, in: context), share: 1)
+    content = body
+  }
+  private var emptyMessage: String {
+    guard choice == .shared else { return "No gadgets in this list." }
+    return fromOpened
+      ? "Nothing yet. Gadgets shared with you show up here after you open their link."
+      : "Nothing yet. Gadgets people share with you or your groups show up here."
+  }
+  private func updateFooter() {
+    if load != nil || !loaded && error == nil {
+      footer.content = LoadingCaptionView(title: "Loading gadgets…")
+    } else if let error {
+      footer.content = gadgetErrorView(error, in: context) { [weak self] in self?.read() }
+    } else if cursor != nil {
+      footer.content = ContentAction("Load More", in: context) { [weak self] in self?.read() }
+    } else if order.isEmpty {
+      footer.content = contentLabel(emptyMessage, font: context.font(.body), color: .secondaryText)
+    } else {
+      footer.content = nil
+    }
+  }
+  private func stop() {
+    load?.cancel()
+    load = nil
+  }
+  private func read() {
+    guard contentIsAttached, load == nil, page == nil else { return }
+    load = Task { [weak self, core, choice, cursor] in
+      defer {
+        if !Task.isCancelled {
+          self?.load = nil
+          self?.updateFooter()
+        }
+      }
+      do {
+        let result = try await core.gadgetDirectory(directory: choice, after: cursor)
+        guard let self, !Task.isCancelled else { return }
+        if let next = result.nextCursor, !seen.insert(next).inserted {
+          error = "The server returned a repeated gadget page. Refresh the list to try again."
+          return
+        }
+        for entry in result.entries where entriesByID[entry.id] == nil {
+          entriesByID[entry.id] = entry
+          order.append(entry.id)
+        }
+        list.apply(rows: order)
+        (self.cursor, loaded, error) = (result.nextCursor, true, nil)
+      } catch { if !Task.isCancelled { self?.error = error.localizedDescription } }
+    }
+    updateFooter()
+  }
+}
+private final class GadgetWebView: NativeSlot, WKNavigationDelegate {
+  private let web: WKWebView
+  private let url: URL
+  private let error = NativeSlot(content: nil)
+  private let context: NativeViewContext
+  init(url: URL, websiteData: WKWebsiteDataStore, in context: NativeViewContext) {
+    (self.url, self.context) = (url, context)
+    let configuration = WKWebViewConfiguration()
+    configuration.websiteDataStore = websiteData
+    web = WKWebView(frame: .zero, configuration: configuration)
+    super.init(frame: .zero)
+    web.navigationDelegate = self
+    let body = NativeStack(views: [error])
+    body.append(web, share: 1)
+    content = body
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if attached { start() } else { web.stopLoading() }
+    }
+  }
+  private func start() {
+    error.content = nil
+    web.load(URLRequest(url: url))
+  }
+  private func show(_ failure: any Error) {
+    guard contentIsAttached, (failure as NSError).code != NSURLErrorCancelled else { return }
+    error.content = gadgetErrorView(
+      failure.localizedDescription, color: .secondaryText, in: context
+    ) { [weak self] in self?.start() }
+  }
+  func webView(
+    _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?,
+    withError error: any Error
+  ) { show(error) }
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: any Error)
+  { show(error) }
+}
+private func gadgetErrorView(
+  _ message: String, color: NativeColor = .primaryText, in context: NativeViewContext,
+  retry: @escaping @MainActor () -> Void
+) -> NativeView {
+  NativeStack(
+    spacing: 6,
+    views: [
+      contentLabel(message, font: context.font(.body), color: color),
+      ContentAction("Retry", in: context, action: retry),
+    ])
+}
+private final class GadgetCell: NativeSlot {
+  private let name = NativeLabel("", font: .preferredFont(forTextStyle: .body), lines: 1)
+  private let detail = NativeLabel(
+    "", font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
+  private let permission = NativeLabel(
+    "Read only", font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
+  private let line = NativeStack(
+    .horizontal, spacing: 10, insets: .init(horizontal: 8, vertical: 4))
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    line.append(NativeStack(spacing: 2, views: [name, detail]), share: 1)
+    line.append(permission)
+    content = line
+    configureAccessibility(role: .button)
+  }
+  func show(_ row: GadgetEntry) {
+    (name.value, detail.value) = (row.name, row.sharedSubtitle ?? "")
+    (detail.isHidden, permission.isHidden) = (row.sharedSubtitle == nil, row.writeData != false)
+    setToolTip(row.name)
+    line.requestLayout()
+  }
+}

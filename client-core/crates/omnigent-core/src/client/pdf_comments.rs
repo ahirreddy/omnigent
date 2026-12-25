@@ -1,5 +1,6 @@
 //! Comments on a PDF's selected text, anchored as the web's `pdfCommentHelpers` anchors them.
 
+use crate::macros::pub_structs;
 use serde_json::{Value, json};
 
 /// Marks a comment anchor as a PDF selection rather than file text.
@@ -8,44 +9,23 @@ pub const PDF_ANCHOR_PREFIX: &str = "__pdf__";
 const PAGE_STRIDE: f64 = 1_000_000.0;
 const FRACTION_STEPS: f64 = 10_000.0;
 
-/// A rectangle on a page: fractions of its width and height, from its top left corner.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "PdfCommentRect"))]
-pub struct PdfRect {
-    /// Left edge.
-    pub x: f64,
-    /// Top edge.
-    pub y: f64,
-    /// Width.
-    pub w: f64,
-    /// Height.
-    pub h: f64,
-}
-
-/// A PDF selection a comment is on.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "PdfCommentAnchor"))]
-pub struct PdfAnchor {
-    /// The 1-based page.
-    pub page: u32,
-    /// The selected lines on that page.
-    pub rects: Vec<PdfRect>,
-    /// The selected text.
-    pub text: String,
-}
-
-/// What a new PDF comment stores: its offsets and anchor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct EncodedPdfAnchor {
-    /// Where it sorts: by page, then from the top, then from the left.
-    pub start_index: u64,
-    /// The start plus the text's length in UTF-16 units, as the web counts it.
-    pub end_index: u64,
-    /// The prefixed anchor.
-    pub anchor_content: String,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PdfCommentRect"))] pub struct PdfRect => "A rectangle on a page: fractions of its width and height, from its top left corner." {
+        pub x: f64 => "Left edge.",
+        pub y: f64 => "Top edge.",
+        pub w: f64 => "Width.",
+        pub h: f64 => "Height.",
+    }
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PdfCommentAnchor"))] pub struct PdfAnchor => "A PDF selection a comment is on." {
+        pub page: u32 => "The 1-based page.",
+        pub rects: Vec<PdfRect> => "The selected lines on that page.",
+        pub text: String => "The selected text.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct EncodedPdfAnchor => "What a new PDF comment stores: its offsets and anchor." {
+        pub start_index: u64 => "Where it sorts: by page, then from the top, then from the left.",
+        pub end_index: u64 => "The start plus the text's length in UTF-16 units, as the web counts it.",
+        pub anchor_content: String => "The prefixed anchor.",
+    }
 }
 
 /// The selection `anchor` stands for; `None` for an anchor on file text or one that doesn't parse.

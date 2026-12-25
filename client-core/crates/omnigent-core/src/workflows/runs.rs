@@ -1,7 +1,7 @@
 //! Where a workflow's runs stand, for their rows (`web/src/lib/workflowRuns.ts` and `web/src/shell/PlanRunButton.tsx`).
 
 use super::{RunProgress, RunSessionStatus, RunStarter, WorkflowRun};
-use crate::macros::pub_enums;
+use crate::macros::{pub_enums, pub_structs};
 use crate::session_journal::tasks::{
     StepProgress, StepState, is_plan_complete, paused_label_at, step_progress,
 };
@@ -59,10 +59,7 @@ pub fn run_step_actions(
 }
 
 pub_enums! {
-    /// How a run's row looks.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum RunStateKind {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum RunStateKind => "How a run's row looks." {
         Waiting => "A step waits for the user.",
         Done => "Every step finished.",
         Running => "The session works on it.",
@@ -71,14 +68,11 @@ pub_enums! {
     }
 }
 
-/// A run's state and its one line ("2 of 5 done").
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct RunState {
-    /// The kind, for its glyph.
-    pub kind: RunStateKind,
-    /// The line.
-    pub label: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RunState => "A run's state and its one line (\"2 of 5 done\")." {
+        pub kind: RunStateKind => "The kind, for its glyph.",
+        pub label: String => "The line.",
+    }
 }
 
 /// Where a run stands, for its row (`describeWorkflowRun`).
@@ -126,10 +120,7 @@ pub fn describe_run(run: &WorkflowRun, session_working: bool) -> RunState {
 }
 
 pub_enums! {
-    /// What a plan's run button shows: stop, continue, or "Stopping…" from Stop until the run stops.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum PlanRunControl {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PlanRunControl => "What a plan's run button shows: stop, continue, or \"Stopping…\" from Stop until the run stops." {
         Play => "Continue the plan: the agent stopped with tasks it could run and none waiting.",
         Stop => "Stop the plan while its session works.",
         Stopping => "Stop was asked; the run is winding down.",

@@ -5,6 +5,7 @@ use super::requests::{invalid_input, malformed_detail, validate_identifier};
 use super::{ClientCore, SessionError};
 use crate::harness_setup::{HarnessAvailability, SetupHost};
 use crate::http::HttpTransport;
+use crate::macros::pub_structs;
 
 /// The harnesses the review covers, with the names it shows: the web's brand harnesses.
 pub const REVIEW_HARNESSES: [(&str, &str); 3] = [
@@ -13,36 +14,21 @@ pub const REVIEW_HARNESSES: [(&str, &str); 3] = [
     ("cursor-native", "Cursor"),
 ];
 
-/// One harness's part of the review.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ImportReviewHarness {
-    /// The harness (`claude-native`).
-    pub harness: String,
-    /// What the review calls it ("Claude Code").
-    pub label: String,
-    /// Where its credential comes from ("Signed in", "Databricks Unity Gateway"); `None` without one.
-    pub credential: Option<String>,
-    /// Its MCP servers' names.
-    pub mcp_servers: Vec<String>,
-    /// Its skills, as the composer names them.
-    pub skills: Vec<String>,
-    /// Its plugins' names.
-    pub plugins: Vec<String>,
-    /// Why some of it couldn't be read.
-    pub notices: Vec<String>,
-}
-
-/// A host's review.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ImportReview {
-    /// The host's name.
-    pub host_name: String,
-    /// The host is online; offline, nothing can be read.
-    pub online: bool,
-    /// The harnesses with a credential or anything to carry over.
-    pub harnesses: Vec<ImportReviewHarness>,
+pub_structs! {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ImportReviewHarness => "One harness's part of the review." {
+        pub harness: String => "The harness (`claude-native`).",
+        pub label: String => "What the review calls it (\"Claude Code\").",
+        pub credential: Option<String> => "Where its credential comes from (\"Signed in\", \"Databricks Unity Gateway\"); `None` without one.",
+        pub mcp_servers: Vec<String> => "Its MCP servers' names.",
+        pub skills: Vec<String> => "Its skills, as the composer names them.",
+        pub plugins: Vec<String> => "Its plugins' names.",
+        pub notices: Vec<String> => "Why some of it couldn't be read.",
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ImportReview => "A host's review." {
+        pub host_name: String => "The host's name.",
+        pub online: bool => "The host is online; offline, nothing can be read.",
+        pub harnesses: Vec<ImportReviewHarness> => "The harnesses with a credential or anything to carry over.",
+    }
 }
 
 fn notice(read: InventoryRead, what: &str) -> Option<String> {
@@ -55,7 +41,6 @@ fn notice(read: InventoryRead, what: &str) -> Option<String> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The review of `host_id`'s harnesses.
-    ///
     /// # Errors
     /// `InvalidIdentifier` before any request; the host list's read errors; [`SessionError::InvalidInput`] for a host the server doesn't list.
     pub async fn import_review(&self, host_id: &str) -> Result<ImportReview, SessionError> {

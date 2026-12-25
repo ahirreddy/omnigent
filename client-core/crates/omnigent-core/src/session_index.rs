@@ -9,25 +9,17 @@ use crate::session_attention::{AttentionTotals, SessionAttention};
 use crate::session_query::{self, SessionFilter};
 
 pub_structs! {
-    /// One session's attention after a change.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct SessionAttentionChange {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionAttentionChange => "One session's attention after a change." {
         pub session_id: String => "The session.",
         pub attention: Option<SessionAttention> => "Its attention now; `None` when the session left the list.",
     }
-    /// What one change to a [`SessionIndex`] altered.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct SessionIndexChange {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionIndexChange => "What one change to a [`SessionIndex`] altered." {
         pub visible: Option<Vec<String>> => "The matching sessions' ids in display order, when the order or the membership changed.",
         pub needs_response: Option<Vec<String>> => "The ids of the sessions that need a response, in display order, when that changed.",
         pub attention: Vec<SessionAttentionChange> => "Each session whose attention changed, by id, with its attention now; `None` for a session that left.",
         pub totals: AttentionTotals => "The totals after the change.",
     }
-    /// The sessions, the ones matching a search and filter in display order, the ones needing a response in display order, and each one's attention.
-    #[derive(Debug, Default)]
-    pub struct SessionIndex {
+    #[derive(Debug, Default)] pub struct SessionIndex => "The sessions, the ones matching a search and filter in display order, the ones needing a response in display order, and each one's attention." {
         sessions: HashMap<String, SessionSummary>,
         unread: HashSet<String>,
         query: String,
@@ -240,14 +232,12 @@ fn place(
 mod tests {
     use super::*;
     use crate::client::sessions::SummaryStatus;
-
     fn next(seed: &mut u64) -> usize {
         *seed = seed
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
         usize::try_from(*seed >> 40).unwrap()
     }
-
     fn varied(id: &str, seed: &mut u64) -> SessionSummary {
         let r = next(seed);
         let mut s = SessionSummary::new(

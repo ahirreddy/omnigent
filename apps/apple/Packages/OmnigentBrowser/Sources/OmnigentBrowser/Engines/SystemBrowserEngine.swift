@@ -7,7 +7,6 @@ internal import os
 #else
   internal import UIKit
 #endif
-
 /// The OS-provided web engine, currently WKWebView.
 public final class SystemBrowserEngine: BrowserEngine {
   /// Always `.system`.
@@ -17,8 +16,7 @@ public final class SystemBrowserEngine: BrowserEngine {
   public init() { Task { await Self.removeQueuedStores() } }
   /// Creates a WebKit tab in `profile` and optionally loads `initialURL`.
   public func makeTab(profile: BrowserProfile, initialURL: URL?) throws(BrowserError)
-    -> any BrowserTab
-  {
+    -> any BrowserTab {
     let tab = SystemBrowserTab(profile: profile, dataStore: dataStore(for: profile))
     if let initialURL { tab.load(initialURL) }
     return tab
@@ -35,7 +33,6 @@ public final class SystemBrowserEngine: BrowserEngine {
     }
   }
 }
-
 final class SystemBrowserTab: NSObject, BrowserTab {
   let engineKind = BrowserEngineKind.system
   let profile: BrowserProfile
@@ -48,9 +45,7 @@ final class SystemBrowserTab: NSObject, BrowserTab {
   var bridgeFrames: [String: WKFrameInfo] = [:]
   var audibleFrames: [String: Bool] = [:]
   private(set) lazy var agentInput: any BrowserAgentInput = SystemAgentInput(tab: self)
-  var popupPolicy = BrowserPopupPolicy.requireUserGesture {
-    didSet { applyPopupPolicy() }
-  }
+  var popupPolicy = BrowserPopupPolicy.requireUserGesture { didSet { applyPopupPolicy() } }
   var urlPolicy: (any BrowserURLPolicy)?
   var platformView: BrowserPlatformView { webView }
   convenience init(profile: BrowserProfile, dataStore: WKWebsiteDataStore) {
@@ -59,12 +54,10 @@ final class SystemBrowserTab: NSObject, BrowserTab {
     Self.configurePlatform(configuration)
     self.init(profile: profile, configuration: configuration)
   }
-  init(
-    profile: BrowserProfile, configuration: WKWebViewConfiguration,
+  init(profile: BrowserProfile, configuration: WKWebViewConfiguration,
     makeWebView: (WKWebViewConfiguration) -> WKWebView = {
       WKWebView(frame: .zero, configuration: $0)
-    }
-  ) {
+    }) {
     self.profile = profile
     SystemPageBridge.shared.install(in: configuration.userContentController)
     webView = makeWebView(configuration)
@@ -85,18 +78,14 @@ final class SystemBrowserTab: NSObject, BrowserTab {
         MainActor.assumeIsolated { self?.syncState() }
       }
     }
-    observations = [
-      watch(\.url, options: [.initial, .new]), watch(\.title), watch(\.isLoading),
-      watch(\.estimatedProgress), watch(\.canGoBack), watch(\.canGoForward), watch(\.pageZoom),
-    ]
+    observations = [watch(\.url, options: [.initial, .new]), watch(\.title), watch(\.isLoading),
+      watch(\.estimatedProgress), watch(\.canGoBack), watch(\.canGoForward), watch(\.pageZoom)]
   }
   private func syncState() {
     (state.url, state.title, state.isLoading, state.estimatedProgress) = (
-      webView.url, webView.title ?? "", webView.isLoading, webView.estimatedProgress
-    )
+      webView.url, webView.title ?? "", webView.isLoading, webView.estimatedProgress)
     (state.canGoBack, state.canGoForward, state.zoomFactor) = (
-      webView.canGoBack, webView.canGoForward, webView.pageZoom
-    )
+      webView.canGoBack, webView.canGoForward, webView.pageZoom)
   }
   func load(_ url: URL) {
     guard !state.isClosed else { return }
@@ -107,17 +96,14 @@ final class SystemBrowserTab: NSObject, BrowserTab {
     state.lastError = nil
     if url.isFileURL {
       webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
-    } else {
-      webView.load(URLRequest(url: url))
-    }
+    } else { webView.load(URLRequest(url: url)) }
   }
   func goBack() { if !state.isClosed { webView.goBack() } }
   func goForward() { if !state.isClosed { webView.goForward() } }
   func reload() { if !state.isClosed { webView.reload() } }
   func stopLoading() { if !state.isClosed { webView.stopLoading() } }
   private static func scriptOutcome(_ value: Any?, error: (any Error)? = nil)
-    -> Result<BrowserScriptValue, BrowserError>
-  {
+    -> Result<BrowserScriptValue, BrowserError> {
     if let error { return .failure(scriptError(error)) }
     return Result { () throws(BrowserError) in try BrowserScriptValue(foundationObject: value) }
   }
@@ -142,15 +128,12 @@ final class SystemBrowserTab: NSObject, BrowserTab {
     let image: BrowserPlatformImage
     do {
       image = try await webView.takeSnapshot(configuration: nil)
-    } catch {
-      throw .snapshotFailed(error.localizedDescription)
-    }
+    } catch { throw .snapshotFailed(error.localizedDescription) }
     guard let data = image.browserPNGData() else { throw .snapshotFailed("PNG encoding failed.") }
     return data
   }
   func find(_ text: String, forward: Bool, caseSensitive: Bool) async throws(BrowserError)
-    -> BrowserFindResult
-  {
+    -> BrowserFindResult {
     guard !state.isClosed else { throw .tabClosed }
     let configuration = WKFindConfiguration()
     configuration.backwards = !forward
@@ -195,7 +178,6 @@ final class SystemBrowserTab: NSObject, BrowserTab {
     webView.configuration.preferences.javaScriptCanOpenWindowsAutomatically = popupPolicy == .allow
   }
 }
-
 extension SystemBrowserTab {
   func reload(ignoringCache: Bool) {
     guard !state.isClosed else { return }
@@ -208,8 +190,7 @@ extension SystemBrowserTab {
         self?.state.report(.findFailed(error.localizedDescription))
       }
     }
-    webView.evaluateJavaScript(
-      "window.getSelection()?.removeAllRanges(); true", in: nil, in: .page,
+    webView.evaluateJavaScript("window.getSelection()?.removeAllRanges(); true", in: nil, in: .page,
       completionHandler: done)
   }
   func setZoomFactor(_ factor: Double) {
@@ -282,8 +263,7 @@ extension SystemBrowserTab {
     case "favicon":
       guard frame.isMainFrame else { return }
       state.faviconURL = (body["url"] as? String).flatMap(URL.init(string:))
-    default:
-      Logger.systemEngine.error("Unknown bridge message \(type, privacy: .public).")
+    default: Logger.systemEngine.error("Unknown bridge message \(type, privacy: .public).")
     }
   }
   func mainFrameCommitted() {
@@ -294,8 +274,7 @@ extension SystemBrowserTab {
   }
   static let isolatedWorld = WKContentWorld.world(name: "omnigent-design-tools")
   var evaluatesInIsolatedWorld: Bool { true }
-  func evaluateIsolatedJavaScript(_ script: String) async throws(BrowserError)
-    -> BrowserScriptValue
+  func evaluateIsolatedJavaScript(_ script: String) async throws(BrowserError) -> BrowserScriptValue
   {
     guard !state.isClosed else { throw .tabClosed }
     let result: Result<BrowserScriptValue, BrowserError> = await withCheckedContinuation {
@@ -310,7 +289,6 @@ extension SystemBrowserTab {
     return try result.get()
   }
 }
-
 final class SystemPageBridge: NSObject, WKScriptMessageHandler {
   static let shared = SystemPageBridge()
   static let world = WKContentWorld.world(name: "omnigent-browser")
@@ -320,16 +298,14 @@ final class SystemPageBridge: NSObject, WKScriptMessageHandler {
   func install(in controller: WKUserContentController) {
     guard !installed.contains(controller) else { return }
     installed.add(controller)
-    controller.addUserScript(
-      WKUserScript(
+    controller.addUserScript(WKUserScript(
         source: Self.source, injectionTime: .atDocumentStart, forMainFrameOnly: false,
         in: Self.world))
     controller.add(self, contentWorld: Self.world, name: Self.handlerName)
   }
   func register(_ tab: SystemBrowserTab) { tabs.setObject(tab, forKey: tab.webView) }
   func userContentController(
-    _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
-  ) {
+    _ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
     guard let webView = message.webView, let tab = tabs.object(forKey: webView) else { return }
     guard let body = message.body as? [String: Any] else {
       Logger.systemEngine.error("Bridge message body is not an object.")
@@ -407,11 +383,9 @@ final class SystemPageBridge: NSObject, WKScriptMessageHandler {
     })();
     """
 }
-
 extension Logger {
   static let systemEngine = Logger(subsystem: "ai.omnigent.browser", category: "webkit")
 }
-
 extension SystemBrowserEngine {
   /// Removes WebKit website data for `profile` (WebKit clears all origins).
   public func removeData(
@@ -419,13 +393,11 @@ extension SystemBrowserEngine {
   ) async throws(BrowserError) {
     var kinds: Set<String> = []
     let caches: Set<String> = [
-      WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache,
-    ]
+      WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache]
     if types.contains(.cookies) { kinds.insert(WKWebsiteDataTypeCookies) }
     if types.contains(.cache) { kinds.formUnion(caches) }
     if types.contains(.siteData) {
-      kinds.formUnion(
-        WKWebsiteDataStore.allWebsiteDataTypes()
+      kinds.formUnion(WKWebsiteDataStore.allWebsiteDataTypes()
           .subtracting(caches).subtracting([WKWebsiteDataTypeCookies]))
     }
     guard !kinds.isEmpty else { return }
@@ -443,8 +415,7 @@ extension SystemBrowserEngine {
   static let pendingRemovalKey = "ai.omnigent.browser.webkit.pendingStoreRemovals"
   static func removeStore(
     _ identifier: UUID, remove: StoreRemoval = WKWebsiteDataStore.remove(forIdentifier:),
-    retryDelay: Duration = .milliseconds(300), defaults: UserDefaults = .standard
-  ) async {
+    retryDelay: Duration = .milliseconds(300), defaults: UserDefaults = .standard) async {
     for attempt in 0..<5 {
       do {
         try await remove(identifier)
@@ -462,10 +433,8 @@ extension SystemBrowserEngine {
     if !pending.contains(identifier.uuidString) { pending.append(identifier.uuidString) }
     defaults.set(pending, forKey: pendingRemovalKey)
   }
-  static func removeQueuedStores(
-    remove: StoreRemoval = WKWebsiteDataStore.remove(forIdentifier:),
-    defaults: UserDefaults = .standard
-  ) async {
+  static func removeQueuedStores(remove: StoreRemoval = WKWebsiteDataStore.remove(forIdentifier:),
+    defaults: UserDefaults = .standard) async {
     let pending = defaults.stringArray(forKey: pendingRemovalKey) ?? []
     guard !pending.isEmpty else { return }
     var remaining: [String] = []
@@ -483,10 +452,8 @@ extension SystemBrowserEngine {
     defaults.set(remaining, forKey: pendingRemovalKey)
   }
 }
-
 #if os(macOS)
   typealias BrowserPlatformImage = NSImage
-
   extension NSImage {
     fileprivate func browserPNGData() -> Data? {
       cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap {
@@ -494,7 +461,6 @@ extension SystemBrowserEngine {
       }
     }
   }
-
   extension SystemBrowserTab {
     static func configurePlatform(_ configuration: WKWebViewConfiguration) {}
     func configurePlatformWebView() {}
@@ -509,11 +475,7 @@ extension SystemBrowserEngine {
   }
 #else
   typealias BrowserPlatformImage = UIImage
-
-  extension UIImage {
-    fileprivate func browserPNGData() -> Data? { pngData() }
-  }
-
+  extension UIImage { fileprivate func browserPNGData() -> Data? { pngData() } }
   extension SystemBrowserTab {
     static func configurePlatform(_ configuration: WKWebViewConfiguration) {
       configuration.allowsInlineMediaPlayback = true

@@ -9,13 +9,19 @@ public import OmnigentPlatform
 #endif
 
 extension NativeViewContext {
+  private enum HostsSessionChromeOption: NativeContextKey { static let defaultValue = false }
+  private enum SessionTitleKey: NativeContextKey {
+    static let defaultValue: (@MainActor (String, String) -> Void)? = nil
+  }
   var hostsSessionChrome: Bool {
     get { self[HostsSessionChromeOption.self] }
     set { self[HostsSessionChromeOption.self] = newValue }
   }
 
-  private enum HostsSessionChromeOption: NativeContextKey {
-    static let defaultValue: Bool = false
+  /// Publishes the selected session’s title and status to the window header.
+  public var sessionTitle: (@MainActor (String, String) -> Void)? {
+    get { self[SessionTitleKey.self] }
+    set { self[SessionTitleKey.self] = newValue }
   }
 }
 
@@ -35,8 +41,8 @@ public struct SessionChrome {
   public init(
     state: ConversationViewState, extras: ConversationExtras, actions: ConversationActions,
     mode: NativeValue<SessionViewMode>, showsInspector: NativeValue<Bool>,
-    inspectorWidth: NativeValue<CGFloat?>? = nil,
-    inspectorTab: NativeValue<InspectorTab>, fork: NativeValue<ForkViewState?>
+    inspectorWidth: NativeValue<CGFloat?>? = nil, inspectorTab: NativeValue<InspectorTab>,
+    fork: NativeValue<ForkViewState?>
   ) {
     (self.state, self.extras) = (state, extras)
     self.actions = actions
@@ -76,9 +82,8 @@ extension SessionChrome {
           .init(
             title: "Switch Host…", symbol: "arrow.left.arrow.right",
             identifier: "header-switch-host"
-          ) { [context] in
-            HostMoveSheet.present(route.kind, actions: route.actions, in: context)
-          }))
+          ) { [context] in HostMoveSheet.present(route.kind, actions: route.actions, in: context) })
+      )
     }
     if let export = extras.exportTranscript {
       menu.append(
@@ -97,21 +102,8 @@ extension SessionChrome {
     if let open = actions.openSession, let parent = state.parentSessionID ?? state.sideChatSourceID
     {
       menu.append(
-        .action(.init(title: "Go to Parent Session", symbol: "chevron.backward") { open(parent) })
-      )
+        .action(.init(title: "Go to Parent Session", symbol: "chevron.backward") { open(parent) }))
     }
-  }
-}
-
-extension NativeViewContext {
-  /// Publishes the selected session’s title and status to the window header.
-  public var sessionTitle: (@MainActor (String, String) -> Void)? {
-    get { self[SessionTitleKey.self] }
-    set { self[SessionTitleKey.self] = newValue }
-  }
-
-  private enum SessionTitleKey: NativeContextKey {
-    static let defaultValue: (@MainActor (String, String) -> Void)? = nil
   }
 }
 
@@ -242,24 +234,19 @@ public final class SessionChromeView: NativeSlot {
     let config = WorkspaceInspectorPresentation(
       state: chrome?.state ?? ConversationViewState(header: .init(id: "", title: "")),
       actions: chrome?.actions ?? ConversationActions(),
-      slots: chrome?.extras.slots ?? WorkspaceSlots(),
-      isPresented: shown, tab: chrome?.inspectorTab ?? noTab, hasSession: chrome != nil,
-      holdsTabSize: ownsSession, preferredWidth: chrome?.inspectorWidth)
-    if let mounted = inspector.content {
-      config.update(mounted, in: context)
-    } else {
-      inspector.content = config.makeView(content: row, in: context)
-    }
+      slots: chrome?.extras.slots ?? WorkspaceSlots(), isPresented: shown,
+      tab: chrome?.inspectorTab ?? noTab, hasSession: chrome != nil, holdsTabSize: ownsSession,
+      preferredWidth: chrome?.inspectorWidth)
+    inspector.apply(
+      update: { config.update($0, in: context) },
+      make: { config.makeView(content: row, in: context) })
     if let dock = dockedOverview, display.overview, let chrome {
       let input = SessionOverviewView(
         state: chrome.state, costs: chrome.extras.agentCosts,
         changes: chrome.extras.overviewChanges, docked: true
       ) { dock.value = false }
-      if let mounted = overview.content {
-        input.update(mounted, in: context)
-      } else {
-        overview.content = input.makeView(in: context)
-      }
+      overview.apply(
+        update: { input.update($0, in: context) }, make: { input.makeView(in: context) })
       overview.isHidden = false
     } else {
       overview.content = nil
@@ -270,11 +257,8 @@ public final class SessionChromeView: NativeSlot {
   }
   private func updateToolbar(_ items: ConversationToolbarItems?) {
     if context.publishConversationToolbar == nil, let items, context.isShownTabPane {
-      if let view = toolbar.content {
-        ConversationToolbar(items: items).update(view, in: context)
-      } else {
-        toolbar.content = ConversationToolbar(items: items).makeView(in: context)
-      }
+      let bar = ConversationToolbar(items: items)
+      toolbar.apply(update: { bar.update($0, in: context) }, make: { bar.makeView(in: context) })
     } else {
       toolbar.content = nil
     }
@@ -290,8 +274,8 @@ extension SessionChromeView {
     }
     if let content = sheetContent, let sheetContext {
       if sharing, let share = chrome?.extras.share {
-        ShareSheet(state: share.state, actions: share.actions, done: sheetContext.dismiss)
-          .update(content, in: sheetContext)
+        ShareSheet(state: share.state, actions: share.actions, done: sheetContext.dismiss).update(
+          content, in: sheetContext)
       } else if let fork, fork.id == forkID, let actions = chrome?.extras.forkActions?() {
         ForkSheet(state: fork, actions: actions).update(content, in: sheetContext)
       }
@@ -302,9 +286,7 @@ extension SessionChromeView {
       forkID = fork.id
       present(
         title: fork.title, size: ForkSheet.preferredSize,
-        onDismiss: {
-          if binding?.value?.id == fork.id { binding?.value = nil }
-        },
+        onDismiss: { if binding?.value?.id == fork.id { binding?.value = nil } },
         body: { sheet in ForkSheet(state: fork, actions: actions).makeView(in: sheet) })
     }
   }
@@ -356,13 +338,16 @@ extension SessionChromeView {
   private enum Prompt { case rename, delete, stop, leave }
   private func prompt(_ prompt: Prompt, _ session: SessionSummary) {
     guard let chrome else { return }
-    SessionMenuDialogs(
-      renaming: .local(prompt == .rename ? session : nil),
-      renameText: .local(session.title),
+    let info =
+      prompt == .delete
+      ? [session.id: SessionRowInfo(branch: chrome.extras.menuContext.branch)] : [:]
+    _ = SessionDialogs(
+      renaming: .local(prompt == .rename ? session : nil), renameText: .local(session.title),
       confirmingDelete: .local(prompt == .delete ? session : nil),
+      confirmingBulkDelete: .constant([]),
       confirmingLeave: .local(prompt == .leave ? session : nil),
-      confirmingStop: .local(prompt == .stop ? session : nil),
-      actions: chrome.extras.sessionActions, branch: chrome.extras.menuContext.branch
+      confirmingStop: .local(prompt == .stop ? session : nil), rowInfo: info,
+      actions: chrome.extras.sessionActions, deletedMany: {}
     ).present(in: context)
   }
   private func offersTerminal(_ chrome: SessionChrome) -> Bool {
@@ -389,12 +374,10 @@ extension SessionChromeView {
       state: chrome.state, extras: chrome.extras, offersTerminal: offersTerminal(chrome),
       tabsInTitlebar: tabsInTitlebar, isRegular: layoutWidth == .regular, hasHinge: hasHinge,
       usesVerticalSessionToolbar: context.usesVerticalSessionToolbar,
-      harnessMenus: chrome.harnessMenus,
-      tabCarriesViewSwitch: tabCarriesViewSwitch, mode: chrome.mode,
-      showsInspector: panelShown ?? chrome.showsInspector, dockedOverview: dockedOverview,
-      showsInfo: .local(false),
-      showShare: { [weak self] in self?.share() },
-      creatorAction: creator,
+      harnessMenus: chrome.harnessMenus, tabCarriesViewSwitch: tabCarriesViewSwitch,
+      mode: chrome.mode, showsInspector: panelShown ?? chrome.showsInspector,
+      dockedOverview: dockedOverview, showsInfo: .local(false),
+      showShare: { [weak self] in self?.share() }, creatorAction: creator,
       titleMenu: { [weak self] in self?.titleMenu(chrome, creator: creator) ?? [] })
   }
   private func titleMenu(_ chrome: SessionChrome, creator: TabMenuEntry.Item?) -> [TabMenuEntry] {
@@ -402,12 +385,19 @@ extension SessionChromeView {
     var menu = [TabMenuEntry]()
     if let creator { menu += [.action(creator), .divider] }
     if offersTerminal(chrome), hasHinge || layoutWidth == .compact || tabCarriesViewSwitch {
-      menu += CompactViewModeItems(mode: chrome.mode).entries + [.divider]
+      let mode = chrome.mode
+      menu +=
+        SessionViewMode.allCases.map { choice in
+          .action(
+            .init(
+              title: choice.title, symbol: choice == mode.value ? "checkmark" : choice.systemImage,
+              identifier: "header-view-mode-\(choice.rawValue)"
+            ) { mode.value = choice })
+        } + [.divider]
     }
     if let summary = state.summary {
       menu += sessionMenu(summary, chrome).entries(
-        locale: context.locale,
-        copy: context.copyWithConfirmation, gadgets: context.openGadgets
+        locale: context.locale, copy: context.copyWithConfirmation, gadgets: context.openGadgets
       ).map(\.toolbarItem)
     } else {
       let copy = context.copyWithConfirmation
@@ -424,15 +414,19 @@ extension SessionChromeView {
     #endif
     chrome.appendSessionActions(to: &menu, in: context) { [weak self] in self?.logs() }
     if hasHinge || layoutWidth == .compact {
-      let panels = CompactPanelItems(
-        labels: InspectorTabLabels(state: state, slots: chrome.extras.slots)
-      ) { chrome.showPanel($0) }
-      menu += [.divider, .submenu("Right Panel", panels.entries, symbol: "sidebar.trailing")]
+      let labels = InspectorTabLabels(state: state, slots: chrome.extras.slots)
+      let entries: [TabMenuEntry] = labels.tabs.map { tab in
+        .action(
+          .init(
+            title: labels.label(for: tab), symbol: tab.systemImage,
+            identifier: "header-panel-\(tab.rawValue)"
+          ) { chrome.showPanel(tab) })
+      }
+      menu += [.divider, .submenu("Right Panel", entries, symbol: "sidebar.trailing")]
     }
     menu += transcriptTitleMenuItems(
       TranscriptTitleMenu(
-        window: context.transcriptWindow,
-        openAppearance: context.openAppearanceSettings))
+        window: context.transcriptWindow, openAppearance: context.openAppearanceSettings))
     return menu
   }
   private func sessionMenu(_ summary: SessionSummary, _ chrome: SessionChrome) -> SessionRowMenu {
@@ -484,7 +478,6 @@ struct SessionOriginBar {
   let origin: CreatingSession
   let open: @MainActor (String) -> Void
   func makeView(in context: NativeViewContext) -> NativeView {
-    let stack = NativeStack(.vertical)
     let line = NativeStack(
       .horizontal, spacing: Theme.Spacing.extraSmall,
       insets: .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.small),
@@ -496,9 +489,8 @@ struct SessionOriginBar {
     button.explain(relation.help)
     button.styleCaptionLink(font: context.font(.caption1))
     line.append(button, share: 1)
+    let stack = NativeStack(.vertical, views: [line, contentDivider()])
     stack.backdrop = ThemeBackdrop(.canvas, in: context)
-    stack.append(line)
-    stack.append(contentDivider())
     return stack
   }
 }
@@ -506,9 +498,9 @@ struct SessionOriginBar {
 nonisolated enum SessionOrigin {
   static func disclosureKey(_ rowID: String) -> String { "origin-\(rowID)" }
   static func preview(_ text: String) -> String {
-    text.split(separator: "\n", omittingEmptySubsequences: false)
-      .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-      .map(String.init) ?? ""
+    text.split(separator: "\n", omittingEmptySubsequences: false).first {
+      !$0.trimmingCharacters(in: .whitespaces).isEmpty
+    }.map(String.init) ?? ""
   }
   static func name(_ title: String?) -> String? {
     guard let title else { return nil }
@@ -625,8 +617,8 @@ struct ChatTasksPreviewBar {
         insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small),
         alignment: .center)
       row.backdrop = ThemeBackdrop(
-        .card(tint: .controlTint.opacity(0.1), stroke: .controlTint.opacity(0.25)),
-        in: context, radius: Theme.Radius.large)
+        .card(tint: .controlTint.opacity(0.1), stroke: .controlTint.opacity(0.25)), in: context,
+        radius: Theme.Radius.large)
       row.append(contentIcon("checklist", color: context.controlAccent))
       row.append(contentLabel("Tasks", font: context.font(.callout, weight: .medium), lines: 1))
       row.append(
@@ -650,8 +642,7 @@ struct ChatTasksPreviewBar {
         ? context.transcriptAppearance.contentWidth.maxWidth : Theme.transcriptWidth
       return ContentColumn(
         button, maximum: width,
-        insets: .init(
-          horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.extraSmall))
+        insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.extraSmall))
     }
   }
   private func description(_ text: String, waiting: Bool, in context: NativeViewContext)

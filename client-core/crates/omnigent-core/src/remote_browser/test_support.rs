@@ -1,7 +1,6 @@
 //! Fixture loading for the remote browser tests (`client-core/fixtures/remote_browser`).
 
 use serde_json::Value;
-
 pub(crate) fn fixture_bytes(path: &str) -> Vec<u8> {
     let full = format!(
         "{}/../../fixtures/remote_browser/{path}",
@@ -9,11 +8,9 @@ pub(crate) fn fixture_bytes(path: &str) -> Vec<u8> {
     );
     std::fs::read(&full).unwrap_or_else(|e| panic!("reading {full}: {e}"))
 }
-
 pub(crate) fn fixture_json(path: &str) -> Value {
     serde_json::from_slice(&fixture_bytes(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
-
 pub(crate) fn access_units(name: &str) -> Vec<Vec<u8>> {
     let data = fixture_bytes(&format!("h264/{name}.annexb"));
     let table = fixture_json(&format!("h264/{name}.frames.json"));
@@ -28,11 +25,9 @@ pub(crate) fn access_units(name: &str) -> Vec<Vec<u8>> {
         })
         .collect()
 }
-
 pub(crate) fn message_text(path: &str) -> String {
     fixture_json(&format!("messages/{path}.json")).to_string()
 }
-
 pub(crate) fn hex(text: &str) -> Vec<u8> {
     text.as_bytes()
         .chunks(2)

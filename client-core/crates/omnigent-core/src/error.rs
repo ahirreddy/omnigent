@@ -12,15 +12,10 @@ use crate::reconcile::{ConfigurationReadError, SyncError};
 use crate::reducer::RowOpError;
 
 pub_enums! {
-    /// Every failure the core reports to its host.
-    #[derive(Debug, Clone, PartialEq, Eq, Error)]
-    pub enum CoreError {
+    #[derive(Debug, Clone, PartialEq, Eq, Error)] pub enum CoreError => "Every failure the core reports to its host." {
         #[error("{message}")] InvalidUrl { message: String => "Why the URL was rejected." } => "The user-entered server URL was rejected before any request.",
         #[error("{0}")] Transport(#[from] TransportError) => "The host transport failed.",
-        #[error("server answered HTTP {status}")] HttpStatus {
-            status: u16 => "HTTP status code.",
-            body: String => "Response body, decoded lossily as UTF-8.",
-        } => "The server answered with an unexpected status.",
+        #[error("server answered HTTP {status}")] HttpStatus { status: u16 => "HTTP status code.", body: String => "Response body, decoded lossily as UTF-8.", } => "The server answered with an unexpected status.",
         #[error("could not decode server response: {message}")] Decode { message: String => "Decoder detail." } => "The response body could not be decoded.",
         #[error("{0}")] Auth(#[from] HostedAuthError) => "Hosted sign-in, identity confirmation or an auth endpoint failed.",
         #[error("{0}")] Oidc(#[from] OidcError) => "Native OIDC sign-in, refresh or sign-out failed.",

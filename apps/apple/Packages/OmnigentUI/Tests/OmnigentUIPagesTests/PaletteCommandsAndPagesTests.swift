@@ -90,31 +90,25 @@ private typealias DecisionCard = OmnigentUIComponents.DecisionCard
   }
 
   @Test func shortcutsAndCommandRelays() throws {
+    typealias Keys = AppShortcuts
     let all: [AppShortcut] = [
-      AppShortcuts.commandPalette, AppShortcuts.findSession, AppShortcuts.keyboardShortcuts,
-      AppShortcuts.goBack, AppShortcuts.goForward, AppShortcuts.previousSession,
-      AppShortcuts.nextSession, AppShortcuts.send, AppShortcuts.sendAlternative,
-      AppShortcuts.stopAgent, AppShortcuts.renameSession, AppShortcuts.toggleUnread,
-      AppShortcuts.addNestedAgent, AppShortcuts.focusComposer, AppShortcuts.jumpToLatest,
-      AppShortcuts.previousMessage, AppShortcuts.nextMessage, AppShortcuts.dictate,
-      AppShortcuts.expandEditor, AppShortcuts.chooseModel, AppShortcuts.cycleModel,
-      AppShortcuts.cycleEffort, AppShortcuts.toggleViewMode, AppShortcuts.splitTerminalRight,
-      AppShortcuts.splitTerminalDown, AppShortcuts.toggleInspector, AppShortcuts.rightPanel,
-      AppShortcuts.toggleSidebar, AppShortcuts.toggleSidebarAlias, AppShortcuts.searchWorkspace,
-      AppShortcuts.newTab, AppShortcuts.closeTab, AppShortcuts.reopenClosedTab,
-      AppShortcuts.nextTab, AppShortcuts.previousTab, AppShortcuts.recentSessions,
-      AppShortcuts.recentSessionsBack, AppShortcuts.showAllTabs, AppShortcuts.showTerminal,
-      AppShortcuts.newShell, AppShortcuts.openBrowser, AppShortcuts.toggleSplit,
-      AppShortcuts.focusLeftPane, AppShortcuts.focusRightPane, AppShortcuts.previousPane,
-      AppShortcuts.nextPane, AppShortcuts.newSession, AppShortcuts.newWindow,
-      AppShortcuts.closeWindow, AppShortcuts.settings, AppShortcuts.reconnect, AppShortcuts.find,
-      AppShortcuts.findNext, AppShortcuts.findPrevious, AppShortcuts.useSelectionForFind,
-      AppShortcuts.undo,
+      Keys.commandPalette, Keys.findSession, Keys.keyboardShortcuts, Keys.goBack, Keys.goForward,
+      Keys.previousSession, Keys.nextSession, Keys.send, Keys.sendAlternative, Keys.stopAgent,
+      Keys.renameSession, Keys.toggleUnread, Keys.addNestedAgent, Keys.focusComposer,
+      Keys.jumpToLatest, Keys.previousMessage, Keys.nextMessage, Keys.dictate, Keys.expandEditor,
+      Keys.chooseModel, Keys.cycleModel, Keys.cycleEffort, Keys.toggleViewMode,
+      Keys.splitTerminalRight, Keys.splitTerminalDown, Keys.toggleInspector, Keys.rightPanel,
+      Keys.toggleSidebar, Keys.toggleSidebarAlias, Keys.searchWorkspace, Keys.newTab, Keys.closeTab,
+      Keys.reopenClosedTab, Keys.nextTab, Keys.previousTab, Keys.recentSessions,
+      Keys.recentSessionsBack, Keys.showAllTabs, Keys.showTerminal, Keys.newShell, Keys.openBrowser,
+      Keys.toggleSplit, Keys.focusLeftPane, Keys.focusRightPane, Keys.previousPane, Keys.nextPane,
+      Keys.newSession, Keys.newWindow, Keys.closeWindow, Keys.settings, Keys.reconnect, Keys.find,
+      Keys.findNext, Keys.findPrevious, Keys.useSelectionForFind, Keys.undo,
     ]
     let texts =
-      (all + (0..<9).map(AppShortcuts.selectTab)
-      + (0..<InspectorTab.allCases.count).map(AppShortcuts.rightPanelTab)
-      + (0..<10).map(AppShortcuts.sidebarSession)).map(AppShortcuts.text)
+      (all + (0..<9).map(Keys.selectTab)
+      + (0..<InspectorTab.allCases.count).map(Keys.rightPanelTab)
+      + (0..<10).map(Keys.sidebarSession)).map(Keys.text)
     func guide(
       _ title: String, cmdRet: Bool = false, mac: Bool = true, nested: Bool = false,
       split: Bool = false
@@ -123,15 +117,15 @@ private typealias DecisionCard = OmnigentUIComponents.DecisionCard
         submitWithCommandReturn: cmdRet, isMac: mac, nestedAgents: nested, terminalSplit: split
       ).flatMap(\.rows).first { $0.title == title }?.keys
     }
-    let (sessionRelay, tabRelay, srvRelay, log) = (
+    let (sessRelay, tabRelay, srvRelay, log) = (
       FocusedActionsRelay<SessionCommandActions>(), FocusedActionsRelay<TabCommandActions>(),
       FocusedActionsRelay<ServerCommandActions>(), ActionLog()
     )
-    _ = sessionRelay.publish(SessionCommandActions(send: log.tap("first")))
-    try #require(sessionRelay.publish(SessionCommandActions(send: log.tap("second")))).send?()
+    _ = sessRelay.publish(.init(send: log.tap("first")))
+    try #require(sessRelay.publish(.init(send: log.tap("second")))).send?()
     var owned = SessionCommandActions(send: {})
     owned.approveOwnsCommandReturn = true
-    _ = sessionRelay.publish(owned)
+    _ = sessRelay.publish(owned)
     func tabActs(_ count: Int, back: Bool = true) -> TabCommandActions {
       var acts = TabCommandActions(
         newTab: {}, closeTab: {}, selectTab: log.tap("select"), count: count)
@@ -142,11 +136,9 @@ private typealias DecisionCard = OmnigentUIComponents.DecisionCard
     let tabPub = try #require(tabRelay.publish(tabActs(2)))
     tabPub.selectTab(3)
     tabPub.goBack?()
-    _ = tabRelay.publish(tabActs(2, back: false))
-    _ = tabRelay.publish(tabActs(3, back: false))
-    _ = srvRelay.publish(ServerCommandActions(reconnect: log.tap("old")))
-    let srvPub = try #require(
-      srvRelay.publish(ServerCommandActions(reconnect: log.tap("reconnect"), signOut: {})))
+    for cnt in [2, 3] { _ = tabRelay.publish(tabActs(cnt, back: false)) }
+    _ = srvRelay.publish(.init(reconnect: log.tap("old")))
+    let srvPub = try #require(srvRelay.publish(.init(reconnect: log.tap("reconnect"), signOut: {})))
     srvPub.reconnect?()
     let toggle = SidebarToggle()
     var toggled = 0
@@ -159,7 +151,7 @@ private typealias DecisionCard = OmnigentUIComponents.DecisionCard
         && guide("Add a nested agent to the current session", nested: true) == "⌥⌘A"
         && guide("Add a nested agent to the current session") == nil
         && guide("Split terminal right", split: true) == "⌥⇧⌘\\"
-        && sessionRelay.publications == 2 && sessionRelay.publish(nil) == nil
+        && sessRelay.publications == 2 && sessRelay.publish(nil) == nil
         && tabRelay.publications == 3 && srvRelay.publications == 2 && srvPub.signOut != nil
         && log.entries == ["second", "select 3", "back", "reconnect"]
         && SidebarToggle.toggled(.all) == .detailOnly && SidebarToggle.toggled(.detailOnly) == .all
@@ -258,47 +250,33 @@ private typealias DecisionCard = OmnigentUIComponents.DecisionCard
       let prefRes = PaletteSearchResults(
         titles: [], messages: [entry("older", "Archived conversation")])
       try await withSlot(palette(), width: 640, height: 520) { screen in
-        try screen.pressReturn()
-        try screen.pressDown()
-        try screen.pressReturn()
-        try screen.type("inbox")
-        try screen.pressReturn()
-        #expect(performed.value == [.session("a"), .session("b"), .inbox])
-        performed.value = []
-        screen.show(palette())
-        try screen.type("Switch server")
-        try screen.pressReturn()
-        #expect(screen.firstTextField?.placeholderString == "Find a server")
-        try screen.pressReturn()
-        #expect(performed.value == [.server("home")])
-        screen.show(
-          palette(search: { query, lim in
-            searches.append("\(query) \(lim)")
-            await gate.wait()
-            return answer
-          }))
-        try screen.type(" al")
-        #expect(try await screen.eventually { try screen.shows("Searching\u{2026}") })
-        gate.open()
-        let foundAlpha = try await screen.eventually { try screen.shows("Remote Alpha") }
-        #expect(foundAlpha && searches == ["al 10"])
-        try screen.clickButton(id: "palette-show-more")
-        #expect(try await screen.eventually { searches == ["al 10", "al 20"] })
-        screen.show(palette(search: { _, _ in failAnswer }))
-        try screen.type("zzq")
-        #expect(try await screen.eventually { try screen.shows("Offline") })
-        failAnswer = PaletteSearchResults(titles: [self.entry("far", "zzq found")])
-        try screen.clickButton(id: "palette-search-retry")
-        #expect(try await screen.eventually { try screen.shows("zzq found") })
-        screen.show(
-          palette(
-            initialQuery: "quiet launch",
-            search: { query, limit in
-              prefilledQueries.append("\(query) \(limit)")
-              return prefRes
-            }))
-        let showedArch = try await screen.eventually { try screen.shows("Archived conversation") }
-        #expect(showedArch && prefilledQueries == ["quiet launch 10"])
+        try await screen.drive(
+          .ret, .down, .ret, .type("inbox"), .ret,
+          .exp(performed.value == [.session("a"), .session("b"), .inbox]),
+          .act { _ in performed.value = [] }, .show(palette()), .type("Switch server"), .ret,
+          .exp(screen.firstTextField?.placeholderString == "Find a server"), .ret,
+          .exp(performed.value == [.server("home")]),
+          .show(
+            palette(search: { query, lim in
+              searches.append("\(query) \(lim)")
+              await gate.wait()
+              return answer
+            })), .type(" al"), .evn { try $0.shows("Searching\u{2026}") },
+          .act { _ in gate.open() }, .evn { try $0.shows("Remote Alpha") },
+          .exp(searches == ["al 10"]), .btnID("palette-show-more"),
+          .evn { _ in searches == ["al 10", "al 20"] },
+          .show(palette(search: { _, _ in failAnswer })), .type("zzq"),
+          .evn { try $0.shows("Offline") },
+          .act { _ in failAnswer = PaletteSearchResults(titles: [self.entry("far", "zzq found")]) },
+          .btnID("palette-search-retry"), .evn { try $0.shows("zzq found") },
+          .show(
+            palette(
+              initialQuery: "quiet launch",
+              search: { query, limit in
+                prefilledQueries.append("\(query) \(limit)")
+                return prefRes
+              })), .evn { try $0.shows("Archived conversation") },
+          .exp(prefilledQueries == ["quiet launch 10"]))
       }
     }
 
@@ -324,51 +302,43 @@ private typealias DecisionCard = OmnigentUIComponents.DecisionCard
       let inboxItem = InboxItem(
         id: "item", kind: .unread, sessionId: "s", sessionTitle: "Roadmap", preview: "Done",
         date: .now)
+      let isShown = EditedValue(true)
       try await withSlot(
         CommandPalette(state: qpState, commands: [], sessionActions: choices) {
           performed.value.append($0)
         }, width: 720, height: 620
       ) { screen in
-        try screen.pressReturn(.command)
-        try screen.expectShows("Actions for “Alpha”")
-        try screen.type("archive")
-        try screen.pressReturn()
-        #expect(performed.value == [.sessionCommand(source: srcID, session: "a", id: "archive")])
-        performed.value = []
-        screen.show(
-          CommandPalette(state: qpState, commands: [], sessionActions: choices) {
-            performed.value.append($0)
-          })
-        try screen.type("archive a session")
-        try screen.pressReturn()
-        try screen.expectShows("Archive which session?", hidden: ["Archived work"])
-        try screen.pressReturn()
-        #expect(performed.value.isEmpty)
-        try screen.pressReturn()
-        #expect(performed.value == [.sessionCommand(source: srcID, session: "a", id: "archive")])
-        screen.show(
-          InboxView(state: InboxViewState(items: [inboxItem]), actions: inboxActions, store: store)
-            .makeView(in: NativeViewContext().setting(\.pagePaletteSources, sources)))
-        try #require(await screen.waitUntil { !sources.visible.isEmpty })
-        let markRead = try #require(
-          sources.entries(for: qpState).first { $0.title == "Mark “Roadmap” as read" })
-        guard case .pageCommand(let pageSrc, let cmdID) = markRead.target else {
-          Issue.record("missing page cmd")
-          return
-        }
-        sources.perform(source: pageSrc, id: cmdID, state: qpState)
-        #expect(pageLog.entries == ["read item"])
-        store.set(false, forKey: ComposerPreferences.submitWithCommandReturnKey)
-        let isShown = EditedValue(true)
-        KeyboardShortcutsSheet(nestedAgents: true, terminalSplit: true, defaults: store).present(
-          in: NativeViewContext(view: screen.host)
-        ) { isShown.value = false }
-        try #require(screen.waitSheet())
-        try screen.expectShows("⇧Return or ⌥Return")
-        store.set(true, forKey: ComposerPreferences.submitWithCommandReturnKey)
-        #expect(try MainLoop.settle(until: { try !screen.shows("⇧Return or ⌥Return") }))
-        try screen.pressEscape()
-        #expect(screen.waitSheet(false) && !isShown.value)
+        try await screen.drive(
+          .cmdRet, .has("Actions for “Alpha”"), .type("archive"), .ret,
+          .exp(performed.value == [.sessionCommand(source: srcID, session: "a", id: "archive")]),
+          .act { _ in performed.value = [] },
+          .show(
+            CommandPalette(state: qpState, commands: [], sessionActions: choices) {
+              performed.value.append($0)
+            }), .type("archive a session"), .ret,
+          .see(["Archive which session?"], hidden: ["Archived work"]), .ret,
+          .exp(performed.value.isEmpty), .ret,
+          .exp(performed.value == [.sessionCommand(source: srcID, session: "a", id: "archive")]),
+          .show(
+            InboxView(
+              state: InboxViewState(items: [inboxItem]), actions: inboxActions, store: store
+            ).makeView(in: NativeViewContext().setting(\.pagePaletteSources, sources))),
+          .act { scr in
+            try #require(await scr.waitUntil { !sources.visible.isEmpty })
+            let markRead = try #require(
+              sources.entries(for: qpState).first { $0.title == "Mark “Roadmap” as read" })
+            guard case .pageCommand(let pageSrc, let cmdID) = markRead.target else {
+              Issue.record("missing page cmd")
+              return
+            }
+            sources.perform(source: pageSrc, id: cmdID, state: qpState)
+            store.set(false, forKey: ComposerPreferences.submitWithCommandReturnKey)
+            KeyboardShortcutsSheet(nestedAgents: true, terminalSplit: true, defaults: store)
+              .present(in: NativeViewContext(view: scr.host)) { isShown.value = false }
+          }, .exp(pageLog.entries == ["read item"]), .sht(), .has("⇧Return or ⌥Return"),
+          .act { _ in store.set(true, forKey: ComposerPreferences.submitWithCommandReturnKey) },
+          .exp(try MainLoop.settle(until: { try !screen.shows("⇧Return or ⌥Return") })), .esc,
+          .sht(false), .exp(!isShown.value))
       }
     }
 
@@ -588,7 +558,7 @@ private typealias DecisionCard = OmnigentUIComponents.DecisionCard
       }
     }
 
-    @Test func palettePresentationAndAliases() throws {
+    @Test func palettePresentationAndAliases() async throws {
       final class AliasHost: NSView {
         let presentation = PalettePresentation()
         var ctx = NativeViewContext()
@@ -637,44 +607,39 @@ private typealias DecisionCard = OmnigentUIComponents.DecisionCard
         events.tap("pane"), events.tap("next tab"), events.tap("previous tab")
       )
       let host = AliasHost(events: events, tabs: aliasTabs, hasSession: true)
-      try withSlot(host, width: 640, height: 560) { screen in
-        host.ctx.openCommandPalette?()
-        #expect(screen.waitSheet())
-        try screen.pressReturn()
-        #expect(
-          MainLoop.settle(until: { events.entries == ["perform session(\"a\")"] })
-            && screen.window.attachedSheet == nil)
-        host.ctx.openCommandPalette?()
-        #expect(screen.waitSheet())
-        try screen.type("Toggle inspector")
-        try screen.pressReturn()
-        #expect(MainLoop.settle(until: { events.entries.last == "toggle inspector" }))
-        host.ctx.paletteCommands?.findSession()
-        #expect(screen.waitSheet())
-        try screen.pressEscape()
-        #expect(screen.waitSheet(false))
-        host.ctx.paletteCommands?.openShortcuts()
-        #expect(try MainLoop.settle(until: { try screen.shows("Keyboard shortcuts") }))
-        try screen.clickLastControl()
-        #expect(screen.waitSheet(false))
-        _ = events.take()
-        for (chars, ignoring, flags) in [
-          ("\u{201C}", "[", [.command, .option]), ("\u{201D}", "{", [.command, .option, .shift]),
-          ("\u{2019}", "}", [.command, .option, .shift]), ("}", "}", [.command, .shift]),
-          ("{", "{", [.command, .shift]),
-        ] as [(String, String, NSEvent.ModifierFlags)] {
-          try pressAlias(screen, chars, ignoring, flags)
-        }
-        #expect(
-          events.take() == [
-            "perform toggleSidebar", "pane leading", "pane trailing", "next tab", "previous tab",
-          ])
-        screen.show(AliasHost(events: events, tabs: TabCommandActions(), hasSession: false))
-        try pressAlias(screen, "\u{201D}", "{", [.command, .option, .shift])
-        try pressAlias(screen, "}", "}", [.command, .shift])
-        #expect(events.entries.isEmpty)
-        try pressAlias(screen, "\u{201C}", "[", [.command, .option])
-        #expect(events.entries == ["perform toggleSidebar"])
+      try await withSlot(host, width: 640, height: 560) { screen in
+        try await screen.drive(
+          .act { _ in host.ctx.openCommandPalette?() }, .sht(), .ret,
+          .exp(
+            MainLoop.settle(until: { events.entries == ["perform session(\"a\")"] })
+              && screen.window.attachedSheet == nil),
+          .act { _ in host.ctx.openCommandPalette?() }, .sht(), .type("Toggle inspector"), .ret,
+          .exp(MainLoop.settle(until: { events.entries.last == "toggle inspector" })),
+          .act { _ in host.ctx.paletteCommands?.findSession() }, .sht(), .esc, .sht(false),
+          .act { _ in host.ctx.paletteCommands?.openShortcuts() },
+          .exp(try MainLoop.settle(until: { try screen.shows("Keyboard shortcuts") })), .lastCtl,
+          .sht(false),
+          .act { scr in
+            _ = events.take()
+            for (chars, ignoring, flags) in [
+              ("\u{201C}", "[", [.command, .option]),
+              ("\u{201D}", "{", [.command, .option, .shift]),
+              ("\u{2019}", "}", [.command, .option, .shift]), ("}", "}", [.command, .shift]),
+              ("{", "{", [.command, .shift]),
+            ] as [(String, String, NSEvent.ModifierFlags)] {
+              try pressAlias(scr, chars, ignoring, flags)
+            }
+          },
+          .exp(
+            events.take() == [
+              "perform toggleSidebar", "pane leading", "pane trailing", "next tab", "previous tab",
+            ]), .show(AliasHost(events: events, tabs: TabCommandActions(), hasSession: false)),
+          .act {
+            try pressAlias($0, "\u{201D}", "{", [.command, .option, .shift])
+            try pressAlias($0, "}", "}", [.command, .shift])
+          }, .exp(events.entries.isEmpty),
+          .act { try pressAlias($0, "\u{201C}", "[", [.command, .option]) },
+          .exp(events.entries == ["perform toggleSidebar"]))
       }
     }
   }
@@ -705,62 +670,61 @@ private typealias DecisionCard = OmnigentUIComponents.DecisionCard
         container.mount(make: { view.makeView(in: ctx) }, update: { view.update($0, in: ctx) })
       }
       try await withWindow(slot, width: 1_440, height: 820, appearance: .aqua) { shown in
-        try shown.expectShows("Fix flaky SSE reconnect test", "2\u{00A0}nested")
-        try shown.clickElement("project-board-card-board_unread")
-        let cardFrame = try shown.withAccessibilityTree {
-          try shown.accessibilityFrame("project-board-card-board_unread")
-        }
-        try shown.hover(cardFrame.center)
-        try shown.clickElement("project-board-peek-board_unread")
-        try shown.choose(
-          "Mark as read", in: try #require(try shown.contextMenu(at: cardFrame.center)))
-        try shown.clickElement("project-board-new-session")
-        try shown.clickElement("project-board-settings")
-        #expect(
-          log.take() == [
-            "open board_unread", "quick board_unread", "unread board_unread false", "composer",
-            "settings proj_docs",
-          ])
-        try #require(await shown.waitUntil { !sources.visible.isEmpty })
-        var paletteState = PaletteViewState(scope: "Server", sessions: [])
-        paletteState.quickPickAvailable = true
         let id = PreviewData.boardState.project.id
-        let entry = try #require(
-          sources.entries(for: paletteState).first { $0.id.hasSuffix("-settings-\(id)") })
-        if case .pageCommand(let pageSrc, let cmdID) = entry.target {
-          sources.perform(source: pageSrc, id: cmdID, state: paletteState)
-        }
-        #expect(log.take() == ["settings \(id)"])
-        (boardState.value.quickViewID, boardState.value.isComposerShown, boardState.value.hasMore) =
-          ("board_unread", true, true)
-        await shown.settleTasks()
-        try shown.expectShows("Chat of board_unread", "Floating composer")
-        for btn in [
-          "project-board-quick-view-open", "project-board-quick-view-close",
-          "project-board-load-more",
-        ] { try shown.clickElement(btn) }
-        #expect(log.take() == ["open board_unread", "quick none", "more"])
-        boardState.value.phase = .failed(message: "Server unreachable")
-        await shown.settleTasks()
-        try shown.clickElement("project-board-retry")
-        #expect(log.entries == ["retry"])
+        try await shown.drive(
+          .has("Fix flaky SSE reconnect test", "2\u{00A0}nested"),
+          .hit("project-board-card-board_unread"),
+          .act { scr in
+            let frame = try scr.withAccessibilityTree {
+              try scr.accessibilityFrame("project-board-card-board_unread")
+            }
+            try scr.hover(frame.center)
+            try scr.clickElement("project-board-peek-board_unread")
+            try scr.choose("Mark as read", in: try #require(try scr.contextMenu(at: frame.center)))
+          }, .hit("project-board-new-session", "project-board-settings"),
+          .exp(
+            log.take() == [
+              "open board_unread", "quick board_unread", "unread board_unread false", "composer",
+              "settings proj_docs",
+            ]),
+          .act { scr in
+            try #require(await scr.waitUntil { !sources.visible.isEmpty })
+            var paletteState = PaletteViewState(scope: "Server", sessions: [])
+            paletteState.quickPickAvailable = true
+            let entry = try #require(
+              sources.entries(for: paletteState).first { $0.id.hasSuffix("-settings-\(id)") })
+            if case .pageCommand(let pageSrc, let cmdID) = entry.target {
+              sources.perform(source: pageSrc, id: cmdID, state: paletteState)
+            }
+          }, .exp(log.take() == ["settings \(id)"]),
+          .act { _ in
+            (
+              boardState.value.quickViewID, boardState.value.isComposerShown,
+              boardState.value.hasMore
+            ) = ("board_unread", true, true)
+          }, .wait, .has("Chat of board_unread", "Floating composer"),
+          .hit(
+            "project-board-quick-view-open", "project-board-quick-view-close",
+            "project-board-load-more"),
+          .exp(log.take() == ["open board_unread", "quick none", "more"]),
+          .act { _ in boardState.value.phase = .failed(message: "Server unreachable") }, .wait,
+          .hit("project-board-retry"), .exp(log.entries == ["retry"]))
       }
     }
 
-    @Test func workflowsFlows() throws {
+    @Test func workflowsFlows() async throws {
       let log = ActionLog()
-      var (wfActions, detailActions) = (WorkflowsActions(), WorkflowDetailActions())
-      (wfActions.search, wfActions.open, wfActions.run, wfActions.clone) = (
+      var (wfActs, detActs) = (WorkflowsActions(), WorkflowDetailActions())
+      (wfActs.search, wfActs.open, wfActs.run, wfActs.clone) = (
         { log.record("search [\($0)]") }, log.tap("open"), log.tap("run"), log.tap("clone")
       )
-      (detailActions.run, detailActions.clone, detailActions.editPlan, detailActions.savePlan) = (
+      (detActs.run, detActs.clone, detActs.editPlan, detActs.savePlan) = (
         log.tap("run"), log.tap("clone"), log.tap("edit plan"), log.tap("save plan")
       )
-      (
-        detailActions.chooseProposedDescription, detailActions.openSession,
-        detailActions.loadMoreRuns
-      ) = (log.tap("proposed"), log.tap("session"), log.tap("more runs"))
-      detailActions.runControl = { log.record("control \($0) \($1)") }
+      (detActs.chooseProposedDescription, detActs.openSession, detActs.loadMoreRuns) = (
+        log.tap("proposed"), log.tap("session"), log.tap("more runs")
+      )
+      detActs.runControl = { log.record("control \($0) \($1)") }
       let sent = EditedValue<[RunWorkflowRequest]>([])
       let source = WorkflowRunSource(
         choices: { _ in
@@ -769,66 +733,58 @@ private typealias DecisionCard = OmnigentUIComponents.DecisionCard
           choices.hasAny = true
           return choices
         }, run: { sent.value.append($0) })
-      try withSlot(
-        WorkflowsView(state: PreviewData.workflows, actions: wfActions).makeView(), width: 1_000,
+      var prop = PreviewData.workflowDetail
+      (prop.proposedDescription, prop.hasUnsavedPlan, prop.canRun) = (
+        "Rerun it twice.", true, false
+      )
+      var sharedWF = PreviewData.workflowDetail
+      sharedWF.sharedBy = "Ada Lovelace"
+      var draftWF = WorkflowDetailState(id: "wf", name: "Release notes", description: "Draft.")
+      draftWF.isDraft = true
+      func det(_ state: WorkflowDetailState) -> NSView {
+        WorkflowDetailView(state: state, actions: detActs, planner: nil).makeView(in: .init())
+      }
+      try await withSlot(
+        WorkflowsView(state: PreviewData.workflows, actions: wfActs).makeView(), width: 1_000,
         height: 1_600
       ) { screen in
-        try screen.clickElement("workflow-wf_review")
-        try screen.replaceText(in: try screen.firstSearch(), with: "tr")
-        try screen.choose("Run", inPopUp: try screen.firstPopUp())
-        try screen.choose("Clone", inPopUp: try #require(screen.popUps.dropFirst().first))
-        let lastTitles = try screen.titles(inPopUp: try #require(screen.popUps.last))
-          .filter { !$0.isEmpty }
-        let wfHits = log.take()
-        #expect(
-          lastTitles == ["Run", "Clone"] && wfHits.contains("open wf_review")
-            && wfHits.contains("run wf_triage") && wfHits.contains("clone wf_release")
-            && WorkflowDeletePrompt.ready(
-              id: "wf", name: "Triage", automations: ["Nightly", "Weekly"]
-            ).automationsTitle == "This workflow is used by 2 automations")
-        screen.show(RunWorkflowSheet(source: source, close: {}).makeView())
-        try screen.clickElement("run-workflow-pick-wf_triage")
-        try screen.clickElement("run-workflow-run")
-        #expect(
-          sent.value == [
-            RunWorkflowRequest(
-              description: "", reviewPlanFirst: false, savedWorkflowID: "wf_triage")
-          ])
-        @MainActor func showDetail(_ state: WorkflowDetailState) {
-          screen.show(
-            WorkflowDetailView(state: state, actions: detailActions, planner: nil).makeView(
-              in: .init()))
-        }
-        showDetail(PreviewData.workflowDetail)
-        for id in [
-          "workflow-detail-run", "workflow-detail-clone", "workflow-run-stop-run_1",
-          "workflow-runs-more", "workflow-run-open-run_3",
-        ] { try screen.clickElement(id) }
-        #expect(
-          log.take() == ["run", "clone", "control run_1 stop", "more runs", "session s_done"])
-        var prop = PreviewData.workflowDetail
-        (prop.proposedDescription, prop.hasUnsavedPlan, prop.canRun) = (
-          "Rerun it twice.", true, false
-        )
-        showDetail(prop)
-        for id in [
-          "workflow-detail-use-proposed-description", "workflow-save-plan", "workflow-detail-run",
-        ] { try screen.clickElement(id) }
-        #expect(log.take() == ["proposed true", "save plan"])
-        var sharedWF = PreviewData.workflowDetail
-        sharedWF.sharedBy = "Ada Lovelace"
-        showDetail(sharedWF)
-        try screen.clickElement("workflow-detail-edit")
-        #expect(log.entries.isEmpty)
-        var draftWF = WorkflowDetailState(id: "wf", name: "Release notes", description: "Draft.")
-        draftWF.isDraft = true
-        showDetail(draftWF)
-        try screen.clickElement("workflow-create-plan")
-        #expect(log.entries == ["edit plan"])
+        try await screen.drive(
+          .hit("workflow-wf_review"),
+          .act {
+            try $0.replaceText(in: try $0.firstSearch(), with: "tr")
+            try $0.choose("Run", inPopUp: try $0.firstPopUp())
+            try $0.choose("Clone", inPopUp: try #require($0.popUps.dropFirst().first))
+          },
+          .exp(
+            try screen.titles(inPopUp: try #require(screen.popUps.last)).filter { !$0.isEmpty }
+              == ["Run", "Clone"]
+              && ["open wf_review", "run wf_triage", "clone wf_release"].allSatisfy(
+                log.take().contains)
+              && WorkflowDeletePrompt.ready(
+                id: "wf", name: "Triage", automations: ["Nightly", "Weekly"]
+              ).automationsTitle == "This workflow is used by 2 automations"),
+          .show(RunWorkflowSheet(source: source, close: {}).makeView()),
+          .hit("run-workflow-pick-wf_triage", "run-workflow-run"),
+          .exp(
+            sent.value == [
+              .init(description: "", reviewPlanFirst: false, savedWorkflowID: "wf_triage")
+            ]
+          ), .show(det(PreviewData.workflowDetail)),
+          .hit(
+            "workflow-detail-run", "workflow-detail-clone", "workflow-run-stop-run_1",
+            "workflow-runs-more", "workflow-run-open-run_3"),
+          .exp(
+            log.take() == ["run", "clone", "control run_1 stop", "more runs", "session s_done"]),
+          .show(det(prop)),
+          .hit(
+            "workflow-detail-use-proposed-description", "workflow-save-plan", "workflow-detail-run"),
+          .exp(log.take() == ["proposed true", "save plan"]), .show(det(sharedWF)),
+          .hit("workflow-detail-edit"), .exp(log.take().isEmpty), .show(det(draftWF)),
+          .hit("workflow-create-plan"), .exp(log.take() == ["edit plan"]))
       }
     }
 
-    @Test func usageFlows() throws {
+    @Test func usageFlows() async throws {
       func row(_ id: String, cost: Double, age: TimeInterval = 60) -> UsageSessionRow {
         UsageSessionRow(
           id: id, title: "Session \(id)", model: "Opus", harness: "Claude", updatedAt: .now - age,
@@ -846,75 +802,67 @@ private typealias DecisionCard = OmnigentUIComponents.DecisionCard
         sessions: [
           row("a", cost: 9, age: 500), row("b", cost: 1, age: 900), row("c", cost: 5, age: 60),
         ])
-      let slot = ViewSlot(NSView())
-      try withWindow(slot, width: 900, height: 1_100) { screen in
-        let usageCtx = NativeViewContext(view: slot).setting(\.locale, Locale(identifier: "en_US"))
-        @MainActor func showUsage(_ state: UsageViewState) {
-          slot.show(UsageView(state: state, actions: acts).makeView(in: usageCtx), on: screen)
+      let (phoneLog, order) = (
+        ActionLog(), EditedValue([KeyPathComparator(\UsageSessionRow.updatedAt, order: .reverse)])
+      )
+      try await withSlot(width: 900, height: 1_100) { screen in
+        let usageCtx = NativeViewContext(view: screen.host).setting(
+          \.locale, Locale(identifier: "en_US"))
+        @MainActor func usage(_ state: UsageViewState) -> UIStep {
+          .show(UsageView(state: state, actions: acts).makeView(in: usageCtx))
         }
-        showUsage(initial)
-        let seg = try screen.first(NSSegmentedControl.self)
-        for idx in [0, 4] { try screen.click(segment: idx, of: seg) }
-        #expect(log.take() == ["range week", "range custom"])
-        let pickers = screen.views(NSDatePicker.self).sorted {
-          $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX
-        }
-        try #require(pickers.count == 2)
-        try screen.step(pickers[0], element: 2, upward: true)
-        #expect(dates.value[0] <= dates.value[1])
-        let (table, header) = (try #require(screen.list), try #require(screen.list?.headerView))
-        @MainActor func openTop() throws {
-          let rect = table.frameOfCell(atColumn: 0, row: 0)
-          try screen.click(table.convert(CGPoint(x: rect.minX + 20, y: rect.midY), to: screen.host))
-        }
-        let costRect = header.headerRect(ofColumn: 4)
-        try openTop()
-        for _ in 0..<2 {
-          try screen.click(header.convert(costRect.center, to: screen.host))
-          try openTop()
-        }
-        let opens = log.take()
-        #expect(opens.first == "open c" && Set(opens.dropFirst()) == ["open a", "open b"])
-        showUsage(UsageViewState(loadError: "Server down"))
-        try screen.clickLastControl()
-        #expect(log.take() == ["retry"])
-        showUsage(
-          UsageViewState(
-            totalText: "$1.00",
-            daily: [
-              .init(day: "2026-11-01", costUsd: .nan), .init(day: "2026-11-02", costUsd: .infinity),
-            ], sessions: [row("x", cost: .nan)]))
-        try screen.expectShows("Daily cost")
-        showUsage(UsageViewState(isLoading: true))
-        try screen.expectShows(hidden: ["Total cost"])
-        showUsage(UsageViewState())
-        try screen.expectShows("0 sessions", "No sessions in this range")
-        let (phoneLog, order) = (
-          ActionLog(), EditedValue([KeyPathComparator(\UsageSessionRow.updatedAt, order: .reverse)])
-        )
-        screen.window.setContentSize(NSSize(width: 400, height: 300))
-        slot.show(
-          UsageDailyChart(
-            daily: [
-              .init(day: "2026-11-01", costUsd: 3.5), .init(day: "2026-11-02", costUsd: 7.25),
-            ], formatCost: { "cost \($0)" }
-          ).makeView(in: .init()), on: screen)
-        try screen.hover(CGPoint(x: 240, y: 150))
-        try screen.expectShows("cost 7.25")
-        for canOpen in [true, false] {
-          slot.show(
+        try await screen.drive(
+          usage(initial), .seg(0), .seg(4), .exp(log.take() == ["range week", "range custom"]),
+          .act { scr in
+            let pickers = scr.views(NSDatePicker.self).sorted {
+              $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX
+            }
+            try #require(pickers.count == 2)
+            try scr.step(pickers[0], element: 2, upward: true)
+            let (table, header) = (try #require(scr.list), try #require(scr.list?.headerView))
+            @MainActor func openTop() throws {
+              let rect = table.frameOfCell(atColumn: 0, row: 0)
+              try scr.click(table.convert(CGPoint(x: rect.minX + 20, y: rect.midY), to: scr.host))
+            }
+            let costRect = header.headerRect(ofColumn: 4)
+            try openTop()
+            for _ in 0..<2 {
+              try scr.click(header.convert(costRect.center, to: scr.host))
+              try openTop()
+            }
+            let opens = log.take()
+            #expect(
+              dates.value[0] <= dates.value[1] && opens.first == "open c"
+                && Set(opens.dropFirst()) == ["open a", "open b"])
+          }, usage(UsageViewState(loadError: "Server down")), .lastCtl,
+          .exp(log.take() == ["retry"]),
+          usage(
+            UsageViewState(
+              totalText: "$1.00",
+              daily: [
+                .init(day: "2026-11-01", costUsd: .nan),
+                .init(day: "2026-11-02", costUsd: .infinity),
+              ], sessions: [row("x", cost: .nan)])), .has("Daily cost"),
+          usage(UsageViewState(isLoading: true)), .not("Total cost"), usage(UsageViewState()),
+          .has("0 sessions", "No sessions in this range"),
+          .act { $0.window.setContentSize(NSSize(width: 400, height: 300)) },
+          .show(
+            UsageDailyChart(
+              daily: [
+                .init(day: "2026-11-01", costUsd: 3.5), .init(day: "2026-11-02", costUsd: 7.25),
+              ], formatCost: { "cost \($0)" }
+            ).makeView(in: .init())), .act { try $0.hover(CGPoint(x: 240, y: 150)) },
+          .has("cost 7.25"),
+          .show(
             UsageSessionList(
-              sessions: canOpen ? [row("a", cost: 1), row("b", cost: 9)] : [row("a", cost: 1)],
-              sortOrder: order.binding, openSession: canOpen ? phoneLog.tap("open") : nil
-            ).makeView(), on: screen)
-          if canOpen {
-            try screen.choose("Cost", inPopUp: try screen.firstPopUp())
-            try screen.clickControl(at: 2)
-            #expect(UsageSessionSort(order.value) == .cost && phoneLog.entries == ["open b"])
-          } else {
-            #expect(screen.controlFrames.count == 1)
-          }
-        }
+              sessions: [row("a", cost: 1), row("b", cost: 9)], sortOrder: order.binding,
+              openSession: phoneLog.tap("open")
+            ).makeView()), .pick("Cost"), .ctl(2),
+          .exp(UsageSessionSort(order.value) == .cost && phoneLog.entries == ["open b"]),
+          .show(
+            UsageSessionList(
+              sessions: [row("a", cost: 1)], sortOrder: order.binding, openSession: nil
+            ).makeView()), .exp(screen.controlFrames.count == 1))
       }
     }
   }

@@ -4,51 +4,40 @@ import OmnigentPlatform
 
 /// Keys the on-screen accessory row and commands send through Ghostty's key encoder.
 public enum TerminalKey: String, CaseIterable, Sendable, Identifiable {
-  case escape, tab, enter, backspace, delete
-  case arrowUp, arrowDown, arrowLeft, arrowRight
-  case home, end, pageUp, pageDown
+  case escape
+  case tab
+  case enter
+  case backspace
+  case delete
+  case arrowUp
+  case arrowDown
+  case arrowLeft
+  case arrowRight
+  case home
+  case end
+  case pageUp
+  case pageDown
   case character
-
   /// The stable identity.
   public var id: String { rawValue }
-
-  var macKeyCode: UInt32 {
-    switch self {
-    case .escape: 0x35
-    case .tab: 0x30
-    case .enter: 0x24
-    case .backspace: 0x33
-    case .delete: 0x75
-    case .arrowUp: 0x7E
-    case .arrowDown: 0x7D
-    case .arrowLeft: 0x7B
-    case .arrowRight: 0x7C
-    case .home: 0x73
-    case .end: 0x77
-    case .pageUp: 0x74
-    case .pageDown: 0x79
-    case .character: 0
-    }
-  }
-
-  var unshiftedCodepoint: UInt32 {
-    switch self {
-    case .escape: 0x1B
-    case .tab: 0x09
-    case .enter: 0x0D
-    case .backspace: 0x7F
-    default: 0
-    }
-  }
+  private static let keyCodes: [Self: UInt32] = [
+    .escape: 0x35, .tab: 0x30, .enter: 0x24, .backspace: 0x33, .delete: 0x75, .arrowUp: 0x7E,
+    .arrowDown: 0x7D, .arrowLeft: 0x7B, .arrowRight: 0x7C, .home: 0x73, .end: 0x77,
+    .pageUp: 0x74, .pageDown: 0x79,
+  ]
+  private static let codepoints: [Self: UInt32] = [
+    .escape: 0x1B, .tab: 0x09, .enter: 0x0D, .backspace: 0x7F,
+  ]
+  var macKeyCode: UInt32 { Self.keyCodes[self] ?? 0 }
+  var unshiftedCodepoint: UInt32 { Self.codepoints[self] ?? 0 }
 }
 
 /// Modifier keys.
 public struct TerminalModifiers: OptionSet, Hashable, Sendable {
   /// The raw bits.
   public let rawValue: UInt32
-  /// See the protocol requirement.
+  /// Creates modifier flags from raw bits.
   public init(rawValue: UInt32) { self.rawValue = rawValue }
-
   /// Shift.
   public static let shift = Self(rawValue: 1 << 0)
   /// Control.
@@ -57,10 +46,7 @@ public struct TerminalModifiers: OptionSet, Hashable, Sendable {
   public static let option = Self(rawValue: 1 << 2)
   /// Command / Super.
   public static let command = Self(rawValue: 1 << 3)
-
-  var ghostty: ghostty_input_mods_e {
-    ghostty_input_mods_e(rawValue: rawValue)
-  }
+  var ghostty: ghostty_input_mods_e { ghostty_input_mods_e(rawValue: rawValue) }
 }
 
 enum TerminalPasteboard {
@@ -70,7 +56,6 @@ enum TerminalPasteboard {
 
 enum TerminalLinks {
   static let allowedSchemes: Set<String> = ["http", "https", "mailto"]
-
   @discardableResult
   static func open(_ text: String, using openURL: @MainActor (URL) -> Bool = openSystemURL) -> Bool
   {
@@ -79,10 +64,7 @@ enum TerminalLinks {
     else { return false }
     return openURL(url)
   }
-
-  static func openSystemURL(_ url: URL) -> Bool {
-    ExternalURLOpener.openImmediately(url)
-  }
+  static func openSystemURL(_ url: URL) -> Bool { ExternalURLOpener.openImmediately(url) }
 }
 
 func lossyUTF8(_ bytes: some Sequence<UInt8>) -> String {
@@ -90,160 +72,67 @@ func lossyUTF8(_ bytes: some Sequence<UInt8>) -> String {
   String(decoding: Array(bytes), as: UTF8.self)
 }
 
-// MARK: - HID keycodes
-
-// HID keyboard usage (UIKeyboardHIDUsage) to macOS virtual keycode, the native keycode
-// libghostty expects on both macOS and iOS.
-//
-// Generated from Ghostty's `src/input/keycodes.zig` (MIT License, Copyright (c) 2024 Mitchell
-// Hashimoto, Ghostty contributors), which is based on Chromium's `dom_code_data.inc`
-// (BSD-3-Clause, Copyright 2013 The Chromium Authors). See THIRD_PARTY_NOTICES.md.
-enum HIDKeyCodes {
-  static let macKeyCode: [Int: UInt32] = [
-    0x0004: 0x00,  // KeyA
-    0x0005: 0x0B,  // KeyB
-    0x0006: 0x08,  // KeyC
-    0x0007: 0x02,  // KeyD
-    0x0008: 0x0E,  // KeyE
-    0x0009: 0x03,  // KeyF
-    0x000A: 0x05,  // KeyG
-    0x000B: 0x04,  // KeyH
-    0x000C: 0x22,  // KeyI
-    0x000D: 0x26,  // KeyJ
-    0x000E: 0x28,  // KeyK
-    0x000F: 0x25,  // KeyL
-    0x0010: 0x2E,  // KeyM
-    0x0011: 0x2D,  // KeyN
-    0x0012: 0x1F,  // KeyO
-    0x0013: 0x23,  // KeyP
-    0x0014: 0x0C,  // KeyQ
-    0x0015: 0x0F,  // KeyR
-    0x0016: 0x01,  // KeyS
-    0x0017: 0x11,  // KeyT
-    0x0018: 0x20,  // KeyU
-    0x0019: 0x09,  // KeyV
-    0x001A: 0x0D,  // KeyW
-    0x001B: 0x07,  // KeyX
-    0x001C: 0x10,  // KeyY
-    0x001D: 0x06,  // KeyZ
-    0x001E: 0x12,  // Digit1
-    0x001F: 0x13,  // Digit2
-    0x0020: 0x14,  // Digit3
-    0x0021: 0x15,  // Digit4
-    0x0022: 0x17,  // Digit5
-    0x0023: 0x16,  // Digit6
-    0x0024: 0x1A,  // Digit7
-    0x0025: 0x1C,  // Digit8
-    0x0026: 0x19,  // Digit9
-    0x0027: 0x1D,  // Digit0
-    0x0028: 0x24,  // Enter
-    0x0029: 0x35,  // Escape
-    0x002A: 0x33,  // Backspace
-    0x002B: 0x30,  // Tab
-    0x002C: 0x31,  // Space
-    0x002D: 0x1B,  // Minus
-    0x002E: 0x18,  // Equal
-    0x002F: 0x21,  // BracketLeft
-    0x0030: 0x1E,  // BracketRight
-    0x0031: 0x2A,  // Backslash
-    0x0033: 0x29,  // Semicolon
-    0x0034: 0x27,  // Quote
-    0x0035: 0x32,  // Backquote
-    0x0036: 0x2B,  // Comma
-    0x0037: 0x2F,  // Period
-    0x0038: 0x2C,  // Slash
-    0x0039: 0x39,  // CapsLock
-    0x003A: 0x7A,  // F1
-    0x003B: 0x78,  // F2
-    0x003C: 0x63,  // F3
-    0x003D: 0x76,  // F4
-    0x003E: 0x60,  // F5
-    0x003F: 0x61,  // F6
-    0x0040: 0x62,  // F7
-    0x0041: 0x64,  // F8
-    0x0042: 0x65,  // F9
-    0x0043: 0x6D,  // F10
-    0x0044: 0x67,  // F11
-    0x0045: 0x6F,  // F12
-    0x0049: 0x72,  // Insert
-    0x004A: 0x73,  // Home
-    0x004B: 0x74,  // PageUp
-    0x004C: 0x75,  // Delete
-    0x004D: 0x77,  // End
-    0x004E: 0x79,  // PageDown
-    0x004F: 0x7C,  // ArrowRight
-    0x0050: 0x7B,  // ArrowLeft
-    0x0051: 0x7D,  // ArrowDown
-    0x0052: 0x7E,  // ArrowUp
-    0x0053: 0x47,  // NumLock
-    0x0054: 0x4B,  // NumpadDivide
-    0x0055: 0x43,  // NumpadMultiply
-    0x0056: 0x4E,  // NumpadSubtract
-    0x0057: 0x45,  // NumpadAdd
-    0x0058: 0x4C,  // NumpadEnter
-    0x0059: 0x53,  // Numpad1
-    0x005A: 0x54,  // Numpad2
-    0x005B: 0x55,  // Numpad3
-    0x005C: 0x56,  // Numpad4
-    0x005D: 0x57,  // Numpad5
-    0x005E: 0x58,  // Numpad6
-    0x005F: 0x59,  // Numpad7
-    0x0060: 0x5B,  // Numpad8
-    0x0061: 0x5C,  // Numpad9
-    0x0062: 0x52,  // Numpad0
-    0x0063: 0x41,  // NumpadDecimal
-    0x0064: 0x0A,  // IntlBackslash
-    0x0065: 0x6E,  // ContextMenu
-    0x0067: 0x51,  // NumpadEqual
-    0x0068: 0x69,  // F13
-    0x0069: 0x6B,  // F14
-    0x006A: 0x71,  // F15
-    0x006B: 0x6A,  // F16
-    0x006C: 0x40,  // F17
-    0x006D: 0x4F,  // F18
-    0x006E: 0x50,  // F19
-    0x006F: 0x5A,  // F20
-    0x007F: 0x4A,  // AudioVolumeMute
-    0x0080: 0x48,  // AudioVolumeUp
-    0x0081: 0x49,  // AudioVolumeDown
-    0x0085: 0x5F,  // NumpadComma
-    0x0087: 0x5E,  // IntlRo
-    0x0089: 0x5D,  // IntlYen
-    0x0090: 0x68,  // Lang1
-    0x0091: 0x66,  // Lang2
-    0x00E0: 0x3B,  // ControlLeft
-    0x00E1: 0x38,  // ShiftLeft
-    0x00E2: 0x3A,  // AltLeft
-    0x00E3: 0x37,  // MetaLeft
-    0x00E4: 0x3E,  // ControlRight
-    0x00E5: 0x3C,  // ShiftRight
-    0x00E6: 0x3D,  // AltRight
-    0x00E7: 0x36,  // MetaRight
-  ]
+func packGhosttyMods<Flags: OptionSet>(
+  _ flags: Flags, _ pairs: [(Flags.Element, ghostty_input_mods_e)]
+) -> UInt32 {
+  var mods = GHOSTTY_MODS_NONE.rawValue
+  for (flag, bit) in pairs where flags.contains(flag) { mods |= bit.rawValue }
+  return mods
 }
 
-// MARK: - Touch momentum
+func makeGhosttyKey(
+  action: ghostty_input_action_e = GHOSTTY_ACTION_PRESS, keycode: UInt32,
+  mods: ghostty_input_mods_e, consumed: ghostty_input_mods_e = GHOSTTY_MODS_NONE,
+  codepoint: UInt32 = 0
+) -> ghostty_input_key_s {
+  var key = unsafe ghostty_input_key_s()
+  unsafe key.action = action
+  unsafe key.keycode = keycode
+  unsafe key.mods = mods
+  unsafe key.consumed_mods = consumed
+  unsafe key.unshifted_codepoint = codepoint
+  unsafe key.composing = false
+  unsafe key.text = nil
+  return unsafe key
+}
+
+// HID usage to macOS virtual keycode for libghostty. Derived from Ghostty keycodes.zig (MIT)
+// and Chromium dom_code_data.inc (BSD-3-Clause). See THIRD_PARTY_NOTICES.md.
+enum HIDKeyCodes {
+  static let macKeyCode: [Int: UInt32] = [
+    0x04: 0x00, 0x05: 0x0B, 0x06: 0x08, 0x07: 0x02, 0x08: 0x0E, 0x09: 0x03, 0x0A: 0x05, 0x0B: 0x04,
+    0x0C: 0x22, 0x0D: 0x26, 0x0E: 0x28, 0x0F: 0x25, 0x10: 0x2E, 0x11: 0x2D, 0x12: 0x1F, 0x13: 0x23,
+    0x14: 0x0C, 0x15: 0x0F, 0x16: 0x01, 0x17: 0x11, 0x18: 0x20, 0x19: 0x09, 0x1A: 0x0D, 0x1B: 0x07,
+    0x1C: 0x10, 0x1D: 0x06, 0x1E: 0x12, 0x1F: 0x13, 0x20: 0x14, 0x21: 0x15, 0x22: 0x17, 0x23: 0x16,
+    0x24: 0x1A, 0x25: 0x1C, 0x26: 0x19, 0x27: 0x1D, 0x28: 0x24, 0x29: 0x35, 0x2A: 0x33, 0x2B: 0x30,
+    0x2C: 0x31, 0x2D: 0x1B, 0x2E: 0x18, 0x2F: 0x21, 0x30: 0x1E, 0x31: 0x2A, 0x33: 0x29, 0x34: 0x27,
+    0x35: 0x32, 0x36: 0x2B, 0x37: 0x2F, 0x38: 0x2C, 0x39: 0x39, 0x3A: 0x7A, 0x3B: 0x78, 0x3C: 0x63,
+    0x3D: 0x76, 0x3E: 0x60, 0x3F: 0x61, 0x40: 0x62, 0x41: 0x64, 0x42: 0x65, 0x43: 0x6D, 0x44: 0x67,
+    0x45: 0x6F, 0x49: 0x72, 0x4A: 0x73, 0x4B: 0x74, 0x4C: 0x75, 0x4D: 0x77, 0x4E: 0x79, 0x4F: 0x7C,
+    0x50: 0x7B, 0x51: 0x7D, 0x52: 0x7E, 0x53: 0x47, 0x54: 0x4B, 0x55: 0x43, 0x56: 0x4E, 0x57: 0x45,
+    0x58: 0x4C, 0x59: 0x53, 0x5A: 0x54, 0x5B: 0x55, 0x5C: 0x56, 0x5D: 0x57, 0x5E: 0x58, 0x5F: 0x59,
+    0x60: 0x5B, 0x61: 0x5C, 0x62: 0x52, 0x63: 0x41, 0x64: 0x0A, 0x65: 0x6E, 0x67: 0x51, 0x68: 0x69,
+    0x69: 0x6B, 0x6A: 0x71, 0x6B: 0x6A, 0x6C: 0x40, 0x6D: 0x4F, 0x6E: 0x50, 0x6F: 0x5A, 0x7F: 0x4A,
+    0x80: 0x48, 0x81: 0x49, 0x85: 0x5F, 0x87: 0x5E, 0x89: 0x5D, 0x90: 0x68, 0x91: 0x66, 0xE0: 0x3B,
+    0xE1: 0x38, 0xE2: 0x3A, 0xE3: 0x37, 0xE4: 0x3E, 0xE5: 0x3C, 0xE6: 0x3D, 0xE7: 0x36,
+  ]
+}
 
 struct TerminalMomentum {
   private var velocity: CGFloat
   private var previousTarget: TimeInterval?
-
   init(velocity: CGFloat) {
     self.velocity = velocity.isFinite && abs(velocity) > 60 ? velocity : 0
   }
-
   var isFinished: Bool { velocity == 0 }
-
   mutating func step(timestamp: TimeInterval, target: TimeInterval) -> CGFloat {
     let elapsed = target - (previousTarget ?? timestamp)
     guard elapsed.isFinite, elapsed <= 0.1 else {
-      // Do not replay a fling when the app resumes after being suspended.
-      velocity = 0
+      velocity = 0  // Do not replay a fling after app suspension.
       return 0
     }
     guard elapsed > 0, !isFinished else { return 0 }
     previousTarget = target
-    // The sum of the 60 Hz steps, including fractional steps at other refresh rates.
     let retention: CGFloat = 0.94
     let speed = abs(velocity)
     let remaining = max(20, speed * pow(retention, elapsed * 60))

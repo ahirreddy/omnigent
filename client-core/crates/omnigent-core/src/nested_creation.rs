@@ -79,18 +79,14 @@ pub fn destination_refusal(
             Some("Add nested agent is limited to the current host by server policy.".to_owned())
         }
         (SiblingDestinations::CurrentHostOrNewSandbox, NestedDestination::Host(_)) => Some(
-            "Add nested agent is limited to the current host or a new managed sandbox by server \
-             policy."
+            "Add nested agent is limited to the current host or a new managed sandbox by server policy."
                 .to_owned(),
         ),
     }
 }
 
 pub_structs! {
-    /// What the Add nested agent composer offers.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct NestedHostChoices {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct NestedHostChoices => "What the Add nested agent composer offers." {
         pub host_ids: Vec<String> => "The hosts it may start on, in the catalog's order.",
         pub offers_new_sandbox: bool => "\"New sandbox\" rows are offered.",
         pub offers_connect_host: bool => "\"Connect a host\" is offered.",
@@ -134,10 +130,7 @@ impl NestedHostChoices {
 }
 
 pub_structs! {
-    /// The sibling fields of one nested create.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct NestedRequest {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct NestedRequest => "The sibling fields of one nested create." {
         pub source_id: String => "The session the new one starts beside.",
         pub source_host_id: Option<String> => "The source's host, whose sandbox may be reused and which the policy always allows.",
         pub client_token: String => "A fresh token for [`CLIENT_CREATE_TOKEN_LABEL`].",

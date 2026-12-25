@@ -9,16 +9,13 @@ nonisolated public struct BrowserDesignPick: Hashable, Sendable {
   /// The click, as a fraction of the viewport each way.
   public var point: CGPoint
 }
-
 struct BrowserDesignPageAccess {
   var hitTest: (CGPoint) async throws(BrowserError) -> BrowserDesignHit?
   var snapshot: () async throws(BrowserError) -> CGImage
   var viewport: () async throws(BrowserError) -> BrowserDesignViewport
 }
-
 /// One browser tab's design tools: which tool is open, its drafts, and its notices.
-@Observable
-public final class BrowserDesignTools {
+@Observable public final class BrowserDesignTools {
   /// Sending's notice once the request is handed to the app.
   public static let sendingNotice = "Sending to agent\u{2026}"
   /// Annotate's notice when its request goes without the element's screenshot.
@@ -96,8 +93,7 @@ public final class BrowserDesignTools {
   private func reset() {
     opening += 1
     (tool, isPreparing, hover, picked, request, marks, drawing, note) = (
-      nil, false, nil, nil, "", [], nil, ""
-    )
+      nil, false, nil, nil, "", [], nil, "")
     (hoverPoint, viewport, provisionalViewport, viewportFailed) = (nil, nil, nil, false)
   }
   /// Shows `message` over the page.
@@ -208,8 +204,7 @@ public final class BrowserDesignTools {
     if tool == .draw, !isPreparing, mark.isDrawn { marks.append(mark) }
   }
   /// Adds a text mark at `point` (the page's CSS pixels); blank words add nothing.
-  @discardableResult
-  public func addText(_ text: String, at point: CGPoint) -> Bool {
+  @discardableResult public func addText(_ text: String, at point: CGPoint) -> Bool {
     let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard tool == .draw, !isPreparing, !words.isEmpty else { return false }
     marks.append(
@@ -283,8 +278,7 @@ public final class BrowserDesignTools {
       let drawn = marks(under: viewport)
       let png = try BrowserDesignCapture.drawingPNG(
         snapshot: snapshot, marks: drawn, viewport: viewport)
-      try send(
-        BrowserDesignRequest(
+      try send(BrowserDesignRequest(
           content: .drawing(note: note, marks: drawn.count), pageURL: pageURL(), screenshotPNG: png)
       )
     } catch {

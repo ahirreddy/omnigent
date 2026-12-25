@@ -1,5 +1,3 @@
-use serde_json::Value;
-
 use super::test_support::summary_of;
 use super::*;
 use crate::client::pull_requests::PullRequestStatus;
@@ -7,11 +5,10 @@ use crate::client::session_search::SearchScope;
 use crate::client::test_support::{
     RouteTransport, connected, core_ok, fixture_lines, json_str, path_of, query_value, run,
 };
-
+use serde_json::Value;
 const FAMILY_PAGES: &str =
     "sessions/SessionFamilies--ExpandedPagesAppendMembersAfterTheirBoundary.jsonl";
 const UPDATE_ROWS: &str = "sessions/SessionFamilies--UpdatesRowsReportFamilyOrNull.jsonl";
-
 fn ids(sessions: &[SessionSummary]) -> String {
     sessions
         .iter()
@@ -67,7 +64,6 @@ fn expanded_pages_and_family_metadata_updates() {
     );
     run(bar.search_sessions("plan", SearchScope::Title, 10)).unwrap();
     assert_eq!(query_value(&last_req(), "expand_families"), None);
-
     let apply = |row| core.apply_session_rows(vec![row]).unwrap().pop().unwrap();
     assert!(apply(update_row(0)).is_nested_member() && apply(update_row(1)).family.is_none());
     let raw = r#"{"id":"peer","family":{"id":"lead","representative_id":"lead","pinned":true,"pinned_at":"9"}}"#;

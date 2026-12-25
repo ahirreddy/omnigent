@@ -5,7 +5,6 @@ internal import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 private enum BrowserSettingsMenus {
   static func engines(
     _ offered: [BrowserEngineKind], select: @escaping @MainActor (BrowserEngineKind) -> Void
@@ -14,19 +13,15 @@ private enum BrowserSettingsMenus {
       NativeMenuItem(title: kind.displayName, identifier: kind.rawValue) { select(kind) }
     }
   }
-  static func searchEngines(
-    locale: Locale = .current, select: @escaping @MainActor (String) -> Void
+  static func searchEngines(locale: Locale = .current, select: @escaping @MainActor (String) -> Void
   ) -> [NativeMenuItem] {
     BrowserSearchEngine.builtIn.map { engine in
       NativeMenuItem(title: engine.name, identifier: engine.id) { select(engine.id) }
-    } + [
-      NativeMenuItem(title: String(localized: "Custom", locale: locale), identifier: "custom") {
+    } + [NativeMenuItem(title: String(localized: "Custom", locale: locale), identifier: "custom") {
         select("custom")
-      }
-    ]
+      }]
   }
 }
-
 final class DownloadSettingsControls: NativeLayoutView {
   private let folder = NativeLabel.browser(style: .callout)
   private let askLabel = NativeLabel.browser(
@@ -62,10 +57,9 @@ final class DownloadSettingsControls: NativeLayoutView {
     change?.isEnabled = context.isEnabled
     folder.align(rtl ? .right : .left)
     askLabel.align(rtl ? .right : .left)
-    folder.value = String(
-      localized: "Save to \(settings.directory.lastPathComponent)", locale: context.locale)
-    ask.isEnabled = context.isEnabled
-    ask.isOn = settings.askBeforeDownload
+    (folder.value, ask.isEnabled, ask.isOn) = (
+      String(localized: "Save to \(settings.directory.lastPathComponent)", locale: context.locale),
+      context.isEnabled, settings.askBeforeDownload)
     invalidateMeasurement()
   }
   func height(at width: CGFloat) -> CGFloat { stack.contentSizeThatFits(width: width).height }
@@ -73,7 +67,6 @@ final class DownloadSettingsControls: NativeLayoutView {
     stack.contentSizeThatFits(width: limit.width, height: limit.height)
   }
 }
-
 #if os(macOS)
   extension DownloadSettingsControls {
     fileprivate func configureFolderPicker(in row: NativeStack) {
@@ -82,24 +75,21 @@ final class DownloadSettingsControls: NativeLayoutView {
       change.onPress = { [weak self] in
         guard let settings = self?.settings else { return }
         let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.directoryURL = settings.directory
+        (panel.canChooseDirectories, panel.canChooseFiles, panel.directoryURL) = (
+          true, false, settings.directory)
         if panel.runModal() == .OK, let url = panel.url { settings.directory = url }
       }
       row.append(change)
     }
   }
-
   class MacSettingsHighlightView: NativeLayoutView {
     let stack: NativeStack
     private var highlightColor: NSColor?
-    private var highlightRadius: CGFloat
+    private let highlightRadius: CGFloat
     var highlightTarget: NSView? { nil }
     var settingsRow: AppKitSettingsRow? { nil }
     init(spacing: CGFloat, cornerRadius: CGFloat) {
-      stack = NativeStack(.vertical, spacing: spacing)
-      highlightRadius = cornerRadius
+      (stack, highlightRadius) = (NativeStack(.vertical, spacing: spacing), cornerRadius)
       super.init(frame: .zero)
       addSubview(stack)
     }
@@ -123,7 +113,6 @@ final class DownloadSettingsControls: NativeLayoutView {
         .fill()
     }
   }
-
   final class MacBrowsingForm: MacSettingsHighlightView {
     static let engineID = "settings.browser.searchEngine"
     private let profile = MacBrowserProfileRow()
@@ -144,23 +133,20 @@ final class DownloadSettingsControls: NativeLayoutView {
     override var highlightTarget: NSView? { engine }
     override var settingsRow: AppKitSettingsRow? { reveal }
     init() {
-      engine = BrowsingControlRow(control: popup)
-      bookmarks = BrowsingControlRow(control: bookmarksSwitch)
-      agents = BrowsingControlRow(control: agentsSwitch)
-      advanced = BrowsingControlRow(control: advancedSwitch)
+      (engine, bookmarks, agents, advanced) = (
+        BrowsingControlRow(control: popup), BrowsingControlRow(control: bookmarksSwitch),
+        BrowsingControlRow(control: agentsSwitch), BrowsingControlRow(control: advancedSwitch))
       super.init(spacing: 10, cornerRadius: 5)
       popup.cell?.setAccessibilityIdentifier(Self.engineID)
       templateField.textField.cell?.setAccessibilityIdentifier("settings.browser.searchTemplate")
       templateField.changed = { [weak self] in self?.settings?.customSearchTemplate = $0 }
-      templateField.isHidden = true
-      templateWarning.isHidden = true
+      (templateField.isHidden, templateWarning.isHidden) = (true, true)
       bookmarksSwitch.onChange = { [weak self] in self?.settings?.showsBookmarksBar = $0 }
       agentsSwitch.onChange = { [weak self] in self?.settings?.agentDevTools = $0 }
       advancedSwitch.onChange = { [weak self] in self?.settings?.advancedAgentTools = $0 }
       stack.setViews([
         engine, templateField, templateWarning, NativeRule(), bookmarks, NativeRule(), agents,
-        NativeRule(), advanced, NativeRule(), profile,
-      ])
+        NativeRule(), advanced, NativeRule(), profile])
     }
     func configure(_ browser: BrowserEnvironment, context environment: NativeViewContext) {
       let settings = browser.settings
@@ -169,15 +155,13 @@ final class DownloadSettingsControls: NativeLayoutView {
       applyLayoutDirection(environment.layoutDirection)
       if labelsLocale != environment.locale { setLabels(locale: environment.locale) }
       let custom = settings.searchEngineID == "custom"
-      templateField.isHidden = !custom
-      templateWarning.isHidden =
-        !custom || BrowserSearchEngine.isValidTemplate(settings.customSearchTemplate)
-      templateField.value = settings.customSearchTemplate
-      templateField.isEnabled = environment.isEnabled
+      (templateField.isHidden, templateWarning.isHidden, templateField.value,
+        templateField.isEnabled) = (
+        !custom, !custom || BrowserSearchEngine.isValidTemplate(settings.customSearchTemplate),
+        settings.customSearchTemplate, environment.isEnabled)
       if popup.selectedID != settings.searchEngineID { popup.selectedID = settings.searchEngineID }
-      bookmarksSwitch.isOn = settings.showsBookmarksBar
-      agentsSwitch.isOn = settings.agentDevTools
-      advancedSwitch.isOn = settings.advancedAgentTools
+      (bookmarksSwitch.isOn, agentsSwitch.isOn, advancedSwitch.isOn) = (
+        settings.showsBookmarksBar, settings.agentDevTools, settings.advancedAgentTools)
       for control in [popup, bookmarksSwitch, agentsSwitch, advancedSwitch] as [NSControl] {
         control.isEnabled = environment.isEnabled
       }
@@ -186,28 +170,26 @@ final class DownloadSettingsControls: NativeLayoutView {
     }
     private func setLabels(locale: Locale) {
       labelsLocale = locale
-      let title = String(localized: "Search engine", locale: locale)
+      let (title, prompt, help) = (String(localized: "Search engine", locale: locale),
+        String(localized: "Search URL with %s", locale: locale),
+        String(localized: BrowserSettingsSections.advancedHelp, locale: locale))
       engine.label(title)
       popup.cell?.setAccessibilityLabel(title)
       popup.items = BrowserSettingsMenus.searchEngines(locale: locale) { [weak self] in
         self?.settings?.searchEngineID = $0
       }
-      let prompt = String(localized: "Search URL with %s", locale: locale)
       templateField.placeholder = prompt
       templateField.textField.configureAccessibility(label: prompt)
       templateWarning.value = String(
         localized: BrowserSettingsSections.invalidTemplate, locale: locale)
       bookmarks.label(String(localized: "Show bookmarks bar", locale: locale))
-      agents.label(
-        String(localized: "Let agents use this browser", locale: locale),
+      agents.label(String(localized: "Let agents use this browser", locale: locale),
         detail: String(localized: BrowserSettingsSections.agentDetail, locale: locale))
       advanced.label(String(localized: "Advanced browser tools for agents", locale: locale))
-      let help = String(localized: BrowserSettingsSections.advancedHelp, locale: locale)
       advancedSwitch.setToolTip(help)
       advancedSwitch.configureAccessibility(help: help)
     }
   }
-
   class BrowsingControlRow: NativeLayoutView {
     let control: NSControl
     private let textLabel = NativeLabel("", lines: 0)
@@ -221,12 +203,10 @@ final class DownloadSettingsControls: NativeLayoutView {
       addSubview(row)
     }
     func label(
-      _ title: String, detail: String = "", font: NSFont = .preferredFont(forTextStyle: .body)
-    ) {
+      _ title: String, detail: String = "", font: NSFont = .preferredFont(forTextStyle: .body)) {
       let content = NSMutableAttributedString(attributedString: .styled(title, font: font))
       if !detail.isEmpty {
-        content.append(
-          .styled(
+        content.append(.styled(
             "\n" + detail, font: .preferredFont(forTextStyle: .subheadline), color: .secondaryLabel)
         )
         control.configureAccessibility(help: detail)
@@ -242,8 +222,7 @@ final class DownloadSettingsControls: NativeLayoutView {
     }
     override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
       let width = limit.width ?? row.contentSizeThatFits().width
-      return CGSize(
-        width: width,
+      return CGSize(width: width,
         height: max(control is NSSwitch ? 17 : 24, row.contentSizeThatFits(width: width).height))
     }
     override func mouseUp(with event: NSEvent) {
@@ -252,7 +231,6 @@ final class DownloadSettingsControls: NativeLayoutView {
       }
     }
   }
-
   final class MacBrowserEngineControl: MacSettingsHighlightView {
     private let popup = NativeChoicePicker(id: "settings.browserEngine")
     private let row: BrowsingControlRow
@@ -266,14 +244,11 @@ final class DownloadSettingsControls: NativeLayoutView {
     init() {
       row = BrowsingControlRow(control: popup)
       super.init(spacing: 8, cornerRadius: 6)
-      warning.textColor = .systemRed
-      warning.isHidden = true
+      (warning.textColor, warning.isHidden) = (.systemRed, true)
       stack.setViews([row, warning])
     }
-    func apply(
-      _ preferences: BrowserPreferences, provider: any BrowserEngineProvider,
-      in context: NativeViewContext
-    ) {
+    func apply(_ preferences: BrowserPreferences, provider: any BrowserEngineProvider,
+      in context: NativeViewContext) {
       self.preferences = preferences
       let title = String(localized: "Browser engine", locale: context.locale)
       if title != localizedLabel {
@@ -287,19 +262,14 @@ final class DownloadSettingsControls: NativeLayoutView {
           self?.preferences?.engine = $0
         }
       }
-      popup.selectedID = preferences.engine.rawValue
-      popup.isEnabled = context.isEnabled
+      (popup.selectedID, popup.isEnabled) = (preferences.engine.rawValue, context.isEnabled)
       row.place(rtl: context.isRightToLeft)
       if case .unavailable(let error) = provider.availability(of: preferences.engine) {
-        warning.value = error.localizedDescription
-        warning.isHidden = false
-      } else {
-        warning.isHidden = true
-      }
+        (warning.value, warning.isHidden) = (error.localizedDescription, false)
+      } else { warning.isHidden = true }
       applyHighlight(in: context)
     }
   }
-
   final class MacBrowserProfileRow: NativeLayoutView {
     private let label = NativeLabel.browser()
     private let chip = BrowserProfileChip(profile: nil)
@@ -335,7 +305,6 @@ final class DownloadSettingsControls: NativeLayoutView {
   extension DownloadSettingsControls {
     fileprivate func configureFolderPicker(in row: NativeStack) {}
   }
-
   /// Native iPhone and iPad settings for the engines and profiles available in this edition.
   public final class BrowserSettingsController: UITableViewController {
     private let browser: BrowserEnvironment
@@ -360,43 +329,34 @@ final class DownloadSettingsControls: NativeLayoutView {
       super.init(style: .insetGrouped)
       title = "Browser"
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
     public override func viewDidLoad() {
       super.viewDidLoad()
       tableView.keyboardDismissMode = .onDrag
       for (cell, picker) in [(engine, enginePicker), (search, searchPicker)] {
-        cell.selectionStyle = .none
-        cell.accessoryView = picker
+        (cell.selectionStyle, cell.accessoryView) = (.none, picker)
       }
       setSwitch(
         bookmarks, title: "Show bookmarks bar", setting: \.showsBookmarksBar, id: "bookmarksBar")
-      setSwitch(
-        agents, title: "Let agents use this browser", setting: \.agentDevTools,
+      setSwitch(agents, title: "Let agents use this browser", setting: \.agentDevTools,
         id: "agentDevTools", detail: String(localized: BrowserSettingsSections.agentDetail))
-      setSwitch(
-        advanced, title: "Advanced browser tools for agents", setting: \.advancedAgentTools,
+      setSwitch(advanced, title: "Advanced browser tools for agents", setting: \.advancedAgentTools,
         id: "advancedAgentTools", detail: String(localized: BrowserSettingsSections.advancedHelp))
       template.frame.size = CGSize(width: 166, height: 38)
       template.changed = { [weak browser] in browser?.settings.customSearchTemplate = $0 }
-      custom.accessoryView = template
-      profiles.accessoryType = .disclosureIndicator
+      (custom.accessoryView, profiles.accessoryType) = (template, .disclosureIndicator)
       observation.observe { [weak self] in self?.updateSettings() }
     }
     private func configure(
       _ cell: UITableViewCell, title: String, detail: String? = nil, isError: Bool = false,
-      image: UIImage? = nil
-    ) {
+      image: UIImage? = nil) {
       var config = cell.defaultContentConfiguration()
-      config.text = title
-      config.secondaryText = detail
+      (config.text, config.secondaryText, config.image) = (title, detail, image)
       if isError { config.secondaryTextProperties.color = .systemRed }
-      config.image = image
       cell.contentConfiguration = config
     }
     private func updateSettings() {
-      let preferences = browser.preferences
-      let settings = browser.settings
+      let (preferences, settings) = (browser.preferences, browser.settings)
       let unavailable: String? =
         if case .unavailable(let error) = browser.provider.availability(of: preferences.engine) {
           error.localizedDescription
@@ -414,38 +374,30 @@ final class DownloadSettingsControls: NativeLayoutView {
       let editing = settings.searchEngineID == "custom"
       if editing {
         template.value = settings.customSearchTemplate
-        configure(
-          custom, title: "Search URL",
+        configure(custom, title: "Search URL",
           detail: BrowserSearchEngine.isValidTemplate(template.value)
             ? nil : String(localized: BrowserSettingsSections.invalidTemplate))
       }
       (bookmarks.accessoryView as? NativeToggle)?.isOn = settings.showsBookmarksBar
       (agents.accessoryView as? NativeToggle)?.isOn = settings.agentDevTools
       (advanced.accessoryView as? NativeToggle)?.isOn = settings.advancedAgentTools
-      configure(
-        profiles, title: "Manage Profiles…", detail: browser.profiles.defaultProfile.name,
+      configure(profiles, title: "Manage Profiles…", detail: browser.profiles.defaultProfile.name,
         image: BrowserProfileAvatar.image(for: browser.profiles.defaultProfile, size: 24))
       let next = [
-        [engine], [search] + (editing ? [custom] : []) + [bookmarks, agents, advanced, profiles],
-      ]
+        [engine], [search] + (editing ? [custom] : []) + [bookmarks, agents, advanced, profiles]]
       if sections != next {
         sections = next
         tableView.reloadData()
-      } else {
-        tableView.performBatchUpdates(nil)
-      }
+      } else { tableView.performBatchUpdates(nil) }
     }
-    private func setSwitch(
-      _ cell: UITableViewCell, title: String,
-      setting: ReferenceWritableKeyPath<BrowserSettings, Bool>, id: String, detail: String? = nil
-    ) {
+    private func setSwitch(_ cell: UITableViewCell, title: String,
+      setting: ReferenceWritableKeyPath<BrowserSettings, Bool>, id: String, detail: String? = nil) {
       configure(cell, title: title, detail: detail)
-      cell.selectionStyle = .none
       let toggle = NativeToggle(label: title, id: "settings.browser.\(id)") { [weak browser] in
         browser?.settings[keyPath: setting] = $0
       }
       toggle.configureAccessibility(help: detail)
-      cell.accessoryView = toggle
+      (cell.selectionStyle, cell.accessoryView) = (.none, toggle)
     }
     public override func numberOfSections(in tableView: UITableView) -> Int { sections.count }
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int)

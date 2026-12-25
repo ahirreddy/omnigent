@@ -23,10 +23,7 @@ pub const LIVE_PREFIX: &str = "live:";
 pub const EVENT_PREFIX: &str = "event:";
 
 pub_enums! {
-    /// Who a row belongs to.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum RowRole {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum RowRole => "Who a row belongs to." {
         User => "The person using the app.",
         Assistant => "The agent's reply text.",
         Tool => "Tool, lifecycle and other activity rows.",
@@ -46,10 +43,7 @@ impl RowRole {
 }
 
 pub_enums! {
-    /// What an activity row shows.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum ActivityKind {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ActivityKind => "What an activity row shows." {
         ToolCall => "A function call.",
         ToolResult => "A function call result, streamed or committed.",
         NativeTool => "A provider-native tool call (web search, code interpreter, MCP, ...).",
@@ -101,10 +95,7 @@ impl ActivityKind {
 }
 
 pub_structs! {
-    /// One titled block of detail text inside an activity or a session section.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct DetailSection {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct DetailSection => "One titled block of detail text inside an activity or a session section." {
         pub id: String => "Stable id within its parent.",
         pub title: String => "Heading.",
         pub text: String => "Sanitised, bounded text.",
@@ -126,10 +117,7 @@ impl DetailSection {
 }
 
 pub_enums! {
-    /// What an attachment holds.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum AttachmentKind {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AttachmentKind => "What an attachment holds." {
         Image => "An image.",
         File => "Any other file.",
         Audio => "Audio.",
@@ -145,10 +133,7 @@ enum_table! {
 }
 
 pub_structs! {
-    /// A display-only attachment descriptor. Views must not fetch `reference` automatically.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct Attachment {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct Attachment => "A display-only attachment descriptor. Views must not fetch `reference` automatically." {
         pub id: String => "Stable id within the row.",
         pub kind: AttachmentKind => "What it holds.",
         pub title: String => "File name or a generic label.",
@@ -156,9 +141,7 @@ pub_structs! {
         pub mime_type: Option<String> => "Media type, when sent.",
         pub is_embedded: bool => "The bytes were inline and have been dropped.",
     }
-    /// The typed presentation of a non-text row.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct Activity {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct Activity => "The typed presentation of a non-text row." {
         pub kind: ActivityKind => "What the row shows.",
         pub title: String => "Headline, for example `Using fixture-model` or `Terminal output`.",
         pub summary: String => "One bounded line or paragraph.",
@@ -202,9 +185,7 @@ impl Activity {
 }
 
 pub_structs! {
-    /// One transcript or activity row, keyed by a stable id.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    pub struct Row {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct Row => "One transcript or activity row, keyed by a stable id." {
         pub id: String => "Stable id (see above).",
         pub role: RowRole => "Who the row belongs to.",
         pub text: String => "The plain text of the row.",
@@ -277,10 +258,7 @@ impl Row {
 }
 
 pub_enums! {
-    /// The session's turn status as the conversation view shows it.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum TurnStatus {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TurnStatus => "The session's turn status as the conversation view shows it." {
         #[default] Idle => "Nothing is running.",
         Running => "A turn or background work is in progress.",
         NeedsResponse => "A decision is pending.",
@@ -300,10 +278,7 @@ impl TurnStatus {
 }
 
 pub_enums! {
-    /// A configuration value that distinguishes "not reported" from an explicit harness default.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum ReportedValue {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ReportedValue => "A configuration value that distinguishes \"not reported\" from an explicit harness default." {
         #[default] NotReported => "The server has not said.",
         HarnessDefault => "The server reported `null`: the harness default applies.",
         Value { value: String => "The value as sent." } => "The server reported a value (unknown values are kept verbatim).",
@@ -351,9 +326,7 @@ impl ReportedValue {
 }
 
 pub_structs! {
-    /// The session's harness, model and execution settings, as last reported.
-    #[derive(Debug, Clone, PartialEq, Eq, Default)]
-    pub struct SessionSettings {
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct SessionSettings => "The session's harness, model and execution settings, as last reported." {
         pub agent_id: Option<String> => "The agent.",
         pub harness: Option<String> => "The harness, for example `codex-native`.",
         pub wrapper: Option<String> => "The `omnigent.wrapper` label.",
@@ -388,15 +361,11 @@ impl SessionSettings {
 }
 
 pub_structs! {
-    /// Workspace permission from the session detail, independent of its presence in the sidebar.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct WorkspaceFileAccess {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct WorkspaceFileAccess => "Workspace permission from the session detail, independent of its presence in the sidebar." {
         pub editor: bool => "The viewer can edit, or the server runs in single-user mode.",
         pub shared: bool => "The session explicitly shares files with read-only viewers.",
     }
-    /// Session metadata shown with the conversation.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct SessionHeader {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SessionHeader => "Session metadata shown with the conversation." {
         pub goal_observation: Option<omnigent_protocol::goal::SessionGoalObservation> => "Latest goal observed in a list row, snapshot or live event.",
         pub id: String => "The session id.",
         pub title: String => "Title.",
@@ -452,9 +421,7 @@ impl SessionHeader {
 }
 
 pub_structs! {
-    /// A decision request (elicitation) attached to the conversation. A pending one is never hidden.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct Decision {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct Decision => "A decision request (elicitation) attached to the conversation. A pending one is never hidden." {
         pub id: String => "The elicitation id.",
         pub target_session_id: String => "The session to resolve on (a child's id for a mirrored card).",
         pub request: ElicitationRequest => "The request as sent.",
@@ -476,9 +443,7 @@ impl Decision {
 }
 
 pub_enums! {
-    /// The state of one environment's changed-files list.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum ChangedFiles {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ChangedFiles => "The state of one environment's changed-files list." {
         Loading => "Invalidated; the host is refetching it.",
         Loaded { entries: Vec<ChangedFile> => "`(path, status)` pairs in server order." } => "Loaded entries.",
         Failed { message: String => "A readable message." } => "The fetch failed.",
@@ -486,22 +451,16 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// One changed file.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct ChangedFile {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ChangedFile => "One changed file." {
         pub path: String => "The path.",
         pub status: String => "The status, for example `modified`.",
     }
-    /// A `/btw` side question and its answer, shown over the composer until dismissed and never in the transcript.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct QuickAnswer {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct QuickAnswer => "A `/btw` side question and its answer, shown over the composer until dismissed and never in the transcript." {
         pub question: String => "The question.",
         pub answer: String => "The answer.",
         pub truncated: bool => "The terminal cut the answer short.",
     }
-    /// Typed, sparse session metadata reported outside the transcript.
-    #[derive(Debug, Clone, PartialEq, Default)]
-    pub struct SessionEventState {
+    #[derive(Debug, Clone, PartialEq, Default)] pub struct SessionEventState => "Typed, sparse session metadata reported outside the transcript." {
         pub status: Option<String> => "The last lifecycle status label, for example `running`, `waiting`, `completed`.",
         pub background_task_count: Option<u64> => "Running background shells.",
         pub background_tasks: Option<Vec<BackgroundTaskInfo>> => "What each running background shell is, reported with the count.",
@@ -608,9 +567,7 @@ pub(super) fn update_record<T>(
 }
 
 pub_structs! {
-    /// The whole presentable state of one conversation.
-    #[derive(Debug, Clone, PartialEq)]
-    pub struct ConversationSnapshot {
+    #[derive(Debug, Clone, PartialEq)] pub struct ConversationSnapshot => "The whole presentable state of one conversation." {
         pub revision: u64 => "Increases with every published change.",
         pub header: SessionHeader => "Session metadata.",
         pub rows: Vec<Row> => "Rows in chronological order. Ids are unique.",

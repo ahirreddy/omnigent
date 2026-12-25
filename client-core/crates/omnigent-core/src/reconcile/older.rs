@@ -18,39 +18,26 @@ use super::{
     ConversationSync, Link, SyncError, SyncUpdate, answered_cards, header_from_snapshot,
     history_snapshot, project_history_rows,
 };
+use crate::macros::pub_structs;
 use crate::message_cache::{MAX_SAVED_ITEMS, SavedConversation};
 use crate::reducer::{ProjectionError, Row};
 
-/// Whether older history exists and whether a page of it is loading.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct HistoryPaging {
-    /// Older items exist above the loaded ones.
-    pub has_older: bool,
-    /// A page of older items is being read.
-    pub is_loading: bool,
-}
-
-/// The history a sync holds, for the device's saved copy ([`crate::message_cache`]).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct HistoryItems {
-    /// Items above the newest page, oldest first.
-    pub older: Vec<ConversationItem>,
-    /// The newest page as last read, oldest first.
-    pub newest: Vec<ConversationItem>,
-    /// The cursor for the page above `older`; `None` when history is complete or not read.
-    pub cursor: Option<String>,
-}
-
-/// A read of older history the host must perform: `GET /v1/sessions/{id}/items` with
-/// `after = cursor`, then [`ConversationSync::finish_older_history`] with this request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OlderHistoryRequest {
-    /// The session.
-    pub session_id: String,
-    /// The `after` cursor of the read.
-    pub cursor: String,
-    generation: u64,
-    ticket: u64,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] pub struct HistoryPaging => "Whether older history exists and whether a page of it is loading." {
+        pub has_older: bool => "Older items exist above the loaded ones.",
+        pub is_loading: bool => "A page of older items is being read.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct HistoryItems => "The history a sync holds, for the device's saved copy ([`crate::message_cache`])." {
+        pub older: Vec<ConversationItem> => "Items above the newest page, oldest first.",
+        pub newest: Vec<ConversationItem> => "The newest page as last read, oldest first.",
+        pub cursor: Option<String> => "The cursor for the page above `older`; `None` when history is complete or not read.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct OlderHistoryRequest => "A read of older history the host must perform: `GET /v1/sessions/{id}/items` with\n`after = cursor`, then [`ConversationSync::finish_older_history`] with this request." {
+        pub session_id: String => "The session.",
+        pub cursor: String => "The `after` cursor of the read.",
+        generation: u64,
+        ticket: u64,
+    }
 }
 
 /// The history known above the newest page.
@@ -276,7 +263,6 @@ impl ConversationSync {
     /// A saved copy shows no turn as running, since nothing is known to run while it shows. It
     /// changes nothing once rows are shown, or for another session; the next hydration replaces
     /// it with the server's state, keeping the saved older pages while they still join up.
-    ///
     /// # Errors
     ///
     /// The saved copy cannot be shown; nothing changes.
@@ -365,7 +351,6 @@ impl ConversationSync {
     /// The read for `request` finished with `items` (oldest first) and the cursor for the next
     /// page. The rows are prepended above the transcript; rows already shown stay as they are.
     /// A stale request (stopped, or a rehydration restarted paging) changes nothing.
-    ///
     /// # Errors
     ///
     /// An item cannot be shown. Paging stops loading and the sync is otherwise unchanged.

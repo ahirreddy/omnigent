@@ -3,8 +3,7 @@ public import Observation
 public import OmnigentCoreFFI
 
 /// Manages edits, autosave, and conflict resolution for a single workspace text file.
-@Observable
-public final class FileEditor {
+@Observable public final class FileEditor {
   /// Save status displayed in the editor toolbar.
   nonisolated public enum Status: Hashable, Sendable {
     /// No unsaved edits.
@@ -18,13 +17,11 @@ public final class FileEditor {
     /// Save failed with error message.
     case failed(String)
   }
-
   /// External modification detected while local edits were unsaved.
   nonisolated public struct Conflict: Hashable, Sendable {
     /// Latest server text, or `nil` when deleted or non-text.
     public var latest: String?
   }
-
   /// Workspace-relative file path.
   public let path: String
   let initialByteCount: Int
@@ -57,7 +54,6 @@ public final class FileEditor {
   /// Autosave debounce delay, or `nil` for manual save only.
   @ObservationIgnored public var autosaveDelay: Duration? = .milliseconds(1_500)
   @ObservationIgnored var savedNoticeDuration: Duration = .seconds(2)
-
   @ObservationIgnored private var storedText: String
   @ObservationIgnored private var typedText: (() -> String)?
   private let crlf: Bool
@@ -67,31 +63,21 @@ public final class FileEditor {
   @ObservationIgnored private var pendingSave: Task<Void, Never>?
   @ObservationIgnored private var clearSaved: Task<Void, Never>?
   @ObservationIgnored private var isSaving = false
-
   /// Creates an editor initialized from server `text` and `lineEnding`.
-  public init(
-    path: String, text: String, lineEnding: LineEnding,
-    write: @escaping (String, String?) async throws(WorkspaceFailure) -> FileSaveResult
-  ) {
-    self.path = path
-    initialByteCount = text.utf8.count
-    crlf = lineEnding == .crlf
-    serverText = text
+  public init(path: String, text: String, lineEnding: LineEnding,
+    write: @escaping (String, String?) async throws(WorkspaceFailure) -> FileSaveResult) {
+    (self.path, initialByteCount, crlf, serverText, self.write) = (
+      path, text.utf8.count, lineEnding == .crlf, text, write)
     let editable = crlf ? text.replacingOccurrences(of: "\r\n", with: "\n") : text
-    storedText = editable
-    base = editable
-    self.write = write
+    (storedText, base) = (editable, editable)
   }
-
   /// Whether the underlying file uses CRLF line endings.
   public var usesCRLF: Bool { crlf }
-
   /// Marks the editor dirty and schedules autosave without eagerly copying text.
   public func textEdited(_ current: @escaping () -> String) {
     typedText = current
     edited(dirty: true)
   }
-
   /// Persists edits to the server, optionally overwriting conflicts when `force` is true.
   public func save(force: Bool = false) async {
     pendingSave?.cancel()
@@ -109,39 +95,27 @@ public final class FileEditor {
     do {
       switch try await write(raw, force ? nil : serverText) {
       case .saved:
-        serverText = raw
-        base = content
-        conflict = nil
+        (serverText, base, conflict) = (raw, content, nil)
         updateDirty()
         setStatus(isDirty ? .unsaved : .saved)
       case .conflict(let latest):
         raiseConflict(latest)
         setStatus(.unsaved)
       }
-    } catch {
-      setStatus(.failed(error.message))
-    }
+    } catch { setStatus(.failed(error.message)) }
     isSaving = false
-    if status == .saved {
-      showSavedBriefly()
-    } else if status == .unsaved, conflict == nil {
+    if status == .saved { showSavedBriefly() } else if status == .unsaved, conflict == nil {
       scheduleSave()
     }
   }
-
   /// Adopts the latest server text and clears any conflict.
   public func loadLatest() {
     pendingSave?.cancel()
-    if let raw = conflictServerText {
-      serverText = raw
-      base = editable(raw)
-    }
-    conflict = nil
-    conflictServerText = nil
+    if let raw = conflictServerText { (serverText, base) = (raw, editable(raw)) }
+    (conflict, conflictServerText) = (nil, nil)
     replaceText(base)
     setStatus(.clean)
   }
-
   /// Reverts local edits to the last saved text, or loads latest on conflict.
   public func revert() {
     guard conflict == nil else {
@@ -152,7 +126,6 @@ public final class FileEditor {
     replaceText(base)
     setStatus(.clean)
   }
-
   /// Reconciles refreshed server text against local state.
   public func serverChanged(_ raw: String) {
     guard raw != serverText else { return }
@@ -160,41 +133,32 @@ public final class FileEditor {
       pendingSave?.cancel()
       raiseConflict(raw)
     } else {
-      serverText = raw
-      base = editable(raw)
+      (serverText, base) = (raw, editable(raw))
       replaceText(base)
     }
   }
-
   private func replaceText(_ new: String) {
     text = new
     textRevision += 1
     updateDirty()
   }
-
   private func raiseConflict(_ raw: String?) {
-    conflictServerText = raw
-    conflict = Conflict(latest: raw.map(editable))
+    (conflictServerText, conflict) = (raw, Conflict(latest: raw.map(editable)))
   }
-
   private func editable(_ raw: String) -> String {
     crlf ? raw.replacingOccurrences(of: "\r\n", with: "\n") : raw
   }
-
   private func updateDirty() {
     let dirty = text != base
     if dirty != isDirty { isDirty = dirty }
   }
-
   private func setStatus(_ new: Status) { if new != status { status = new } }
-
   private func edited(dirty: Bool) {
     if dirty != isDirty { isDirty = dirty }
     guard !isSaving else { return }
     setStatus(isDirty ? .unsaved : .clean)
     if isDirty, conflict == nil { scheduleSave() }
   }
-
   private func scheduleSave() {
     pendingSave?.cancel()
     guard let autosaveDelay else { return }
@@ -203,7 +167,6 @@ public final class FileEditor {
       await self?.save()
     }
   }
-
   private func showSavedBriefly() {
     clearSaved?.cancel()
     clearSaved = Task { [weak self, savedNoticeDuration] in
@@ -212,35 +175,28 @@ public final class FileEditor {
     }
   }
 }
-
 /// Tracks unsaved file edits across live workspace browsers for app-quit prompts.
 public enum UnsavedFileEdits {
   private final class WeakModel {
     weak var model: WorkspaceBrowserModel?
     init(_ model: WorkspaceBrowserModel) { self.model = model }
   }
-
   private static var models: [WeakModel] = []
   private static var live: [WorkspaceBrowserModel] { models.compactMap(\.model) }
-
   static func register(_ model: WorkspaceBrowserModel) {
     models.removeAll { $0.model == nil }
     models.append(WeakModel(model))
   }
-
   /// Paths with unsaved edits across all live workspace browsers.
   public static var paths: [String] { live.flatMap(\.unsavedPaths) }
-
   /// Saves all unsaved edits and returns any paths still unsaved.
   public static func saveAll() async -> [String] {
     var unsaved: [String] = []
     for model in live { unsaved += await model.saveAll() }
     return unsaved
   }
-
   /// Discards all unsaved edits across live browsers.
   public static func discardAll() { for model in live { model.discardAll() } }
-
   /// Prompt title summarizing `paths`.
   public static func title(for paths: [String]) -> String {
     if paths.count == 1, let path = paths.first {
@@ -248,7 +204,6 @@ public enum UnsavedFileEdits {
     }
     return "Save changes to \(paths.count) files?"
   }
-
   /// Standard unsaved-changes confirmation message.
   public static let message = "Your changes will be lost if you don't save them."
 }

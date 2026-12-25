@@ -1,9 +1,7 @@
 //! List-row edits: optimistic display, intent-lane ordering, link-loss replay, refusals,
 //! deletes, pin moves, and mute reindex holds.
 
-use std::pin::pin;
-use std::sync::Arc;
-
+#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::super::SessionError::{
     DeliveryUncertain, NotConnected, Offline, ReadOnly, SessionNotFound, Transport,
 };
@@ -21,10 +19,11 @@ use crate::intents::IntentTimerKind::{Hold, ReindexHold, Unclear};
 use crate::intents::{IntentTimer, SessionPatch, WritePolicy};
 use crate::realtime::{ConnectionState, LinkError};
 use crate::sessions::SessionSummary;
-
+use crate::testing::{asserts, chk, eqs};
+use std::pin::pin;
+use std::sync::Arc;
 const PATH: &str = "/v1/sessions/conv_a";
 const PATCH: &str = "PATCH /v1/sessions/conv_a";
-
 fn wire(id: &str, title: &str, pin_at: Option<&str>, archived: bool) -> String {
     let lbl = pin_at.map_or_else(
         || "{}".into(),
@@ -64,12 +63,15 @@ fn with_row() -> (ClientCore<RouteTransport>, Arc<Recorder>) {
     (core, rec)
 }
 fn label(s: &SessionSummary) -> String {
-    let p = s
-        .pin_stamp
-        .as_ref()
-        .map_or_else(String::new, |v| format!(" pin={v}"));
-    let a = if s.is_archived { " archived" } else { "" };
-    format!("{}:{}{p}{a}", s.id, s.title)
+    format!(
+        "{}:{}{}{}",
+        s.id,
+        s.title,
+        s.pin_stamp
+            .as_ref()
+            .map_or_else(String::new, |v| format!(" pin={v}")),
+        if s.is_archived { " archived" } else { "" }
+    )
 }
 fn told(rec: &Recorder) -> String {
     rec.take()
@@ -111,37 +113,39 @@ fn optimistic_edit_holds_expires_and_reverts() {
     );
     let gate = core.transport().gate("PATCH", PATH);
     let planned = core.plan_edits(vec![("conv_a".into(), rename("  Draft  "))]);
-    assert_eq!(told(&rec), "conv_a:Draft");
+    let t1 = told(&rec);
     drop(planned);
-    assert_eq!(told(&rec), "conv_a:Old");
-
+    let t2 = told(&rec);
     let mut edit = pin!(core.edit_session("conv_a", rename("New")));
-    assert!(still_pending(edit.as_mut()) && told(&rec) == "conv_a:New");
+    let (p1, t3) = (still_pending(edit.as_mut()), told(&rec));
     gate.open();
-    assert_eq!(run(edit).unwrap().title, "New");
+    let title = run(edit).unwrap().title;
     let hold = timer(&rec);
-    assert!(hold.kind == Hold && told(&rec) == "Hold timer | conv_a:New");
+    let t4 = told(&rec);
     cache_row(&core, &wire("conv_a", "Old", Some("7"), false));
-    assert_eq!(told(&rec), "conv_a:New pin=7");
+    let t5 = told(&rec);
     core.intent_timer_elapsed(hold);
-    assert!(told(&rec) == "conv_a:Old pin=7" && clean(&core));
-
+    let (t6, cl1) = (told(&rec), clean(&core));
     rec.take();
     core.transport().on("PATCH", PATH, 403, "{}");
-    assert!(run(core.edit_session("conv_a", rename("X"))) == Err(ReadOnly) && clean(&core));
+    let (r403, cl2) = (run(core.edit_session("conv_a", rename("X"))), clean(&core));
     let _gate = core.transport().gate("PATCH", PATH);
     {
         let mut dropped = pin!(core.edit_session("conv_a", rename("New")));
         assert!(still_pending(dropped.as_mut()));
     }
-    assert!(clean(&core));
+    asserts! { p1; cl1; cl2; clean(&core); }
+    eqs! {
+        (t1.as_str(), t2.as_str(), t3.as_str(), title.as_str()) => ("conv_a:Draft", "conv_a:Old", "conv_a:New", "New");
+        (hold.kind, t4.as_str(), t5.as_str(), t6.as_str(), r403) => (Hold, "Hold timer | conv_a:New", "conv_a:New pin=7", "conv_a:Old pin=7", Err(ReadOnly));
+    }
 }
 
 #[test]
 fn link_loss_replay_non_replayable_and_lane_serialization() {
-    let (core, rec) = with_row();
     let live = ConnectionState::Live;
-    core.transport().enqueue(
+    let (c1, r1) = with_row();
+    c1.transport().enqueue(
         "PATCH",
         PATH,
         vec![
@@ -149,138 +153,121 @@ fn link_loss_replay_non_replayable_and_lane_serialization() {
             Reply::json(200, row("conv_a", "New")),
         ],
     );
-    core.updates_link_changed(&live);
-    let mut edit = pin!(core.edit_session("conv_a", rename("New")));
-    assert!(still_pending(edit.as_mut()) && timer(&rec).kind == Unclear);
-    core.updates_link_changed(&live);
-    assert!(run(edit).unwrap().title == "New" && lines_after_connect(&core) == [PATCH; 2]);
-
-    let (core, rec) = with_row();
-    core.transport()
+    c1.updates_link_changed(&live);
+    let mut edit = pin!(c1.edit_session("conv_a", rename("New")));
+    assert!(still_pending(edit.as_mut()) && timer(&r1).kind == Unclear);
+    c1.updates_link_changed(&live);
+    let t_new = run(edit).unwrap().title;
+    let (c2, r2) = with_row();
+    c2.transport()
         .enqueue("PATCH", PATH, vec![Reply::Fail(offline())]);
-    core.updates_link_changed(&live);
-    let mut stuck = pin!(core.edit_session("conv_a", rename("New")));
+    c2.updates_link_changed(&live);
+    let mut stuck = pin!(c2.edit_session("conv_a", rename("New")));
     assert!(still_pending(stuck.as_mut()));
-    core.intent_timer_elapsed(timer(&rec));
-    assert!(run(stuck) == Err(Transport(offline())) && clean(&core));
-
-    let step = core.begin(
-        &mut lock(&core.state),
+    c2.intent_timer_elapsed(timer(&r2));
+    let (r_stuck, cl2) = (run(stuck), clean(&c2));
+    let Ok(Step::Send(mut lane)) = c2.begin(
+        &mut lock(&c2.state),
         "conv_a",
         SessionPatch::Title("Once".into()),
         WritePolicy::AtMostOnce,
-    );
-    let Ok(Step::Send(mut lane)) = step else {
+    ) else {
         panic!()
     };
-    let lost = |_| async {
+    let once_res = run(lane.send(|_| async {
         Err::<(), _>(FailedWrite {
             error: Offline,
             link_lost: true,
         })
-    };
-    assert!(matches!(run(lane.send(lost)), Err(Offline)));
-
-    let (core, _) = with_row();
-    let api = core.transport();
+    }));
+    let (c3, _) = with_row();
+    let api = c3.transport();
     api.queue_ok(
         "PATCH",
         PATH,
         [row("conv_a", "One"), row("conv_a", "Three")],
     );
     let gate = api.gate("PATCH", PATH);
-    let mut f1 = pin!(core.edit_session("conv_a", rename("One")));
-    let mut f2 = pin!(core.edit_session("conv_a", rename("Two")));
-    let mut f3 = pin!(core.edit_session("conv_a", rename("Three")));
-    assert!(still_pending(f1.as_mut()) && still_pending(f2.as_mut()) && still_pending(f3.as_mut()));
-    assert_eq!(run(f2).unwrap().title, "Three");
-    let mut arch = pin!(core.edit_session("conv_a", archive(true)));
-    assert!(still_pending(arch.as_mut()));
-    assert!(
-        !run(core.edit_session("conv_a", archive(false)))
-            .unwrap()
-            .is_archived
+    let (mut f1, mut f2, mut f3) = (
+        pin!(c3.edit_session("conv_a", rename("One"))),
+        pin!(c3.edit_session("conv_a", rename("Two"))),
+        pin!(c3.edit_session("conv_a", rename("Three"))),
     );
-    assert!(!run(arch).unwrap().is_archived);
+    asserts! { still_pending(f1.as_mut()); still_pending(f2.as_mut()); still_pending(f3.as_mut()); }
+    let t_f2 = run(f2).unwrap().title;
+    let mut arch = pin!(c3.edit_session("conv_a", archive(true)));
+    assert!(still_pending(arch.as_mut()));
+    let (a_off, a_done) = (
+        run(c3.edit_session("conv_a", archive(false)))
+            .unwrap()
+            .is_archived,
+        run(arch).unwrap().is_archived,
+    );
     gate.open();
     run(f1).unwrap();
-    assert_eq!(run(f3).unwrap().title, "Three");
-    assert_eq!(
-        api.write_bodies(),
-        [
-            json_str(r#"{"title":"One"}"#),
-            json_str(r#"{"title":"Three"}"#)
-        ]
-    );
+    asserts! { cl2; !a_off; !a_done; }
+    chk! { once_res => Err(Offline); }
+    eqs! {
+        (t_new.as_str(), lines_after_connect(&c1), r_stuck) => ("New", vec![PATCH.to_owned(), PATCH.to_owned()], Err(Transport(offline())));
+        (t_f2.as_str(), run(f3).unwrap().title.as_str(), api.write_bodies()) => ("Three", "Three", vec![json_str(r#"{"title":"One"}"#), json_str(r#"{"title":"Three"}"#)]);
+    }
 }
 
 #[test]
 fn link_down_disconnect_removal_delete_pin_move_and_mute_hold() {
-    let (core, _) = with_row();
-    let down = ConnectionState::Reconnecting {
+    let (c1, _) = with_row();
+    c1.updates_link_changed(&ConnectionState::Reconnecting {
         reason: LinkError::EndOfStream,
         failures: 1,
         delay_ms: 0,
-    };
-    core.updates_link_changed(&down);
-    assert_eq!(
-        run(core.edit_session("conv_a", rename("New"))),
-        Err(Offline)
+    });
+    let off_err = run(c1.edit_session("conv_a", rename("New")));
+    c1.updates_link_changed(&ConnectionState::Live);
+    run(c1.connect(ServerEndpoint::new(LOCAL).unwrap(), None, None)).unwrap();
+    cache_row(&c1, &row("conv_a", "Old"));
+    let gate = c1.transport().gate("PATCH", PATH);
+    let (mut in_flight, mut queued) = (
+        pin!(c1.edit_session("conv_a", rename("New"))),
+        pin!(c1.edit_session("conv_a", pin_at(5))),
     );
-    core.updates_link_changed(&ConnectionState::Live);
-    run(core.connect(ServerEndpoint::new(LOCAL).unwrap(), None, None)).unwrap();
-    cache_row(&core, &row("conv_a", "Old"));
-    let gate = core.transport().gate("PATCH", PATH);
-    let mut in_flight = pin!(core.edit_session("conv_a", rename("New")));
-    let mut queued = pin!(core.edit_session("conv_a", pin_at(5)));
-    assert!(still_pending(in_flight.as_mut()) && still_pending(queued.as_mut()));
-    core.disconnect();
+    asserts! { still_pending(in_flight.as_mut()); still_pending(queued.as_mut()); }
+    c1.disconnect();
     gate.open();
-    assert!(
-        matches!(run(in_flight), Err(DeliveryUncertain { .. })) && run(queued) == Err(NotConnected)
-    );
-
-    let (core, _) = with_row();
-    let gate = core.transport().gate("PATCH", PATH);
-    let mut edit = pin!(core.edit_session("conv_a", rename("New")));
+    let (r_inf, r_q) = (run(in_flight), run(queued));
+    let (c2, _) = with_row();
+    let g2 = c2.transport().gate("PATCH", PATH);
+    let mut edit = pin!(c2.edit_session("conv_a", rename("New")));
     assert!(still_pending(edit.as_mut()));
-    core.remove_sessions(&["conv_a".into()]);
-    gate.open();
-    assert!(matches!(run(edit), Err(SessionNotFound { .. })));
-
-    let (core, rec) = with_row();
-    core.transport().enqueue(
+    c2.remove_sessions(&["conv_a".into()]);
+    g2.open();
+    let (c3, r3) = with_row();
+    c3.transport().enqueue(
         "DELETE",
         PATH,
         vec![Reply::Fail(offline()), Reply::json(404, "{}")],
     );
-    core.updates_link_changed(&ConnectionState::Live);
-    let mut del = pin!(core.delete_session("conv_a"));
-    assert!(still_pending(del.as_mut()) && told(&rec) == "removed conv_a | Unclear timer");
-    core.updates_link_changed(&ConnectionState::Live);
+    c3.updates_link_changed(&ConnectionState::Live);
+    let mut del = pin!(c3.delete_session("conv_a"));
+    assert!(still_pending(del.as_mut()) && told(&r3) == "removed conv_a | Unclear timer");
+    c3.updates_link_changed(&ConnectionState::Live);
     run(del).unwrap();
-    assert_eq!(core.cached_summary("conv_a"), None);
-
-    let core = connected(RouteTransport::local());
-    let m_on = r#"{"id":"conv_a","title":"Old","status":"idle","created_at":1,"permission_level":1,"labels":{"omnigent.muted":"1"}}"#;
-    let m_off = r#"{"id":"conv_a","title":"Old","status":"idle","created_at":1,"permission_level":1,"labels":{}}"#;
-    core.transport().on_ok("PATCH", PATH, m_on);
-    cache_row(&core, m_off);
-    let rec = record(&core);
-    assert!(
-        run(core.edit_session("conv_a", SessionChange::Muted(true)))
-            .unwrap()
-            .is_muted
+    let cm = connected(RouteTransport::local());
+    let (m_on, m_off) = (
+        r#"{"id":"conv_a","title":"Old","status":"idle","created_at":1,"permission_level":1,"labels":{"omnigent.muted":"1"}}"#,
+        r#"{"id":"conv_a","title":"Old","status":"idle","created_at":1,"permission_level":1,"labels":{}}"#,
     );
-    let hold = timer(&rec);
-    assert_eq!(hold.kind, ReindexHold);
-    rec.take();
-    cache_row(&core, m_off);
-    assert!(core.shown_summaries(&["conv_a".into()])[0].is_muted);
-    core.intent_timer_elapsed(hold);
-    assert!(
-        rec.take()
-            .iter()
-            .any(|e| matches!(e, ClientEvent::InventoryInvalidated))
-    );
+    cm.transport().on_ok("PATCH", PATH, m_on);
+    cache_row(&cm, m_off);
+    let rm = record(&cm);
+    let muted1 = run(cm.edit_session("conv_a", SessionChange::Muted(true)))
+        .unwrap()
+        .is_muted;
+    let hold = timer(&rm);
+    rm.take();
+    cache_row(&cm, m_off);
+    let muted2 = cm.shown_summaries(&["conv_a".into()])[0].is_muted;
+    cm.intent_timer_elapsed(hold);
+    asserts! { muted1; muted2; rm.take().iter().any(|e| matches!(e, ClientEvent::InventoryInvalidated)); }
+    chk! { r_inf => Err(DeliveryUncertain { .. }); run(edit) => Err(SessionNotFound { .. }); }
+    eqs! { (off_err, r_q, c3.cached_summary("conv_a"), hold.kind) => (Err(Offline), Err(NotConnected), None, ReindexHold); }
 }

@@ -7,10 +7,8 @@ public import OmnigentPlatform
 #else
   internal import UIKit
 #endif
-
 /// Owns the tab for one browser surface and handles engine selection and failure.
-@Observable
-public final class BrowserController {
+@Observable public final class BrowserController {
   /// What the browser surface should display.
   public enum Content {
     case idle
@@ -35,24 +33,18 @@ public final class BrowserController {
   /// Called with the tab an engine switch or retry is about to close.
   @ObservationIgnored public var willReplaceTab: ((any BrowserTab) -> Void)?
   /// Creates a controller. Call `activate()` to create the first tab.
-  public init(
-    profile: BrowserProfile, preferences: BrowserPreferences,
+  public init(profile: BrowserProfile, preferences: BrowserPreferences,
     provider: any BrowserEngineProvider, initialURL: URL?,
-    presenter: BrowserPromptPresenter = .shared, pinnedEngine: BrowserEngineKind? = nil
-  ) {
+    presenter: BrowserPromptPresenter = .shared, pinnedEngine: BrowserEngineKind? = nil) {
     (self.profile, self.preferences, self.provider, self.presenter) = (
-      profile, preferences, provider, presenter
-    )
+      profile, preferences, provider, presenter)
     (self.pinnedEngine, requestedURL) = (pinnedEngine, initialURL)
   }
   /// Wraps a tab that already exists, such as a popup a page opened.
-  public init(
-    adopting tab: any BrowserTab, preferences: BrowserPreferences,
-    provider: any BrowserEngineProvider, presenter: BrowserPromptPresenter = .shared
-  ) {
+  public init(adopting tab: any BrowserTab, preferences: BrowserPreferences,
+    provider: any BrowserEngineProvider, presenter: BrowserPromptPresenter = .shared) {
     (profile, self.preferences, self.provider, self.presenter) = (
-      tab.profile, preferences, provider, presenter
-    )
+      tab.profile, preferences, provider, presenter)
     requestedURL = tab.state.url
     tab.delegate = presenter
     content = .tab(tab)
@@ -65,9 +57,7 @@ public final class BrowserController {
       let newTab = try provider.engine(for: opener.engineKind).makeTab(
         profile: profile, initialURL: url)
       newTab.popupPolicy = opener.popupPolicy
-      presenter.tab(
-        opener,
-        didOpen: BrowserPopup(
+      presenter.tab(opener, didOpen: BrowserPopup(
           tab: newTab, opener: opener, targetURL: url, disposition: .foregroundTab,
           requestedSize: nil))
     } catch { opener.state.report(error) }
@@ -143,7 +133,6 @@ public final class BrowserController {
     } catch { content = .engineUnavailable(requested: kind, error: error) }
   }
 }
-
 /// A standalone engine surface with optional controls.
 public final class BrowserView: NativeLayoutView {
   private let page: BrowserPageView
@@ -164,9 +153,7 @@ public final class BrowserView: NativeLayoutView {
         } update: { _ in
           controller.activate()
         }
-      } else {
-        engine.cancel()
-      }
+      } else { engine.cancel() }
     }
   }
   public override func arrange(in rect: CGRect) {
@@ -177,7 +164,6 @@ public final class BrowserView: NativeLayoutView {
       x: body.minX, y: body.minY + height, width: body.width, height: max(0, body.height - height))
   }
 }
-
 final class BrowserPageView: NativeLayoutView {
   private let controller: BrowserController
   private let contentObservation = NativeObservation()
@@ -215,23 +201,19 @@ final class BrowserPageView: NativeLayoutView {
   private func refresh(for tab: any BrowserTab) {
     let presenter = controller.presenter
     let certificate = presenter.interstitial(for: tab).map { prompt in
-      BrowserMessagePanel.certificate(
-        prompt, allowsProceeding: presenter.allowsCertificateOverrides
+      BrowserMessagePanel.certificate(prompt, allowsProceeding: presenter.allowsCertificateOverrides
       ) { presenter.resolveInterstitial(for: tab, proceed: $0) }
     }
     let blocked = tab.state.lastBlockedPopup.map { popup in
       BrowserBanner(blocked: popup) { [controller] in
         controller.openBlockedPopup(popup)
-      } dismiss: {
-        tab.state.dismissBlockedPopup()
-      }
+      } dismiss: { tab.state.dismissBlockedPopup() }
     }
     let error = tab.state.lastError.flatMap { $0.isCancellation ? nil : BrowserBanner(error: $0) }
     setOverlays(certificate: certificate, blocked: blocked, error: error)
   }
   private func setOverlays(
-    certificate: BrowserMessagePanel?, blocked: BrowserBanner?, error: BrowserBanner?
-  ) {
+    certificate: BrowserMessagePanel?, blocked: BrowserBanner?, error: BrowserBanner?) {
     for old in [interstitial, blockedBanner, errorBanner] as [NativeView?] {
       old?.removeFromSuperview()
     }
@@ -254,7 +236,6 @@ final class BrowserPageView: NativeLayoutView {
     }
   }
 }
-
 final class BrowserPageContainer: NativeLayoutView {
   private struct Weak { weak var container: BrowserPageContainer? }
   private static var containers: [ObjectIdentifier: [Weak]] = [:]
@@ -288,12 +269,10 @@ final class BrowserPageContainer: NativeLayoutView {
     requestLayout()
   }
 }
-
 package enum BrowserExternalApplication {
   nonisolated static let browserSchemes: Set<String> = [
     "http", "https", "file", "ftp", "data", "blob", "about", "javascript", "view-source",
-    "filesystem", "ws", "wss", "chrome", "chrome-extension", "devtools",
-  ]
+    "filesystem", "ws", "wss", "chrome", "chrome-extension", "devtools"]
   nonisolated package static func isExternal(_ url: URL) -> Bool {
     guard let scheme = url.scheme?.lowercased(), !scheme.isEmpty else { return false }
     return !browserSchemes.contains(scheme)
@@ -302,8 +281,7 @@ package enum BrowserExternalApplication {
     "This page wants to open a \(scheme): link in \(appName ?? "another app")."
   }
   package static func request(
-    _ url: URL, origin: URL?, from tab: any BrowserTab, delegate: (any BrowserTabDelegate)?
-  ) {
+    _ url: URL, origin: URL?, from tab: any BrowserTab, delegate: (any BrowserTabDelegate)?) {
     let scheme = url.scheme?.lowercased() ?? ""
     guard isExternal(url) else {
       tab.state.report(
@@ -317,24 +295,20 @@ package enum BrowserExternalApplication {
       return
     }
     guard let delegate else {
-      tab.state.report(
-        .featureUnsupported(
+      tab.state.report(.featureUnsupported(
           feature: "Opening \(scheme): links (no tab delegate)", engine: tab.engineKind))
       return
     }
     let holder = PromptHolder()
     let prompt = BrowserDialogPrompt(
       kind: .confirm, origin: origin, message: message(appName: resolved.name, scheme: scheme),
-      defaultText: ""
-    ) { [weak tab] accepted, _ in
+      defaultText: "") { [weak tab] accepted, _ in
       guard let tab else { return }
       if let base = holder.prompt { tab.state.remove(base) }
       guard accepted else { return }
       Task { [weak tab] in
         do { try await ExternalURLOpener.open(url) } catch {
-          tab?.state.report(
-            .engineError(
-              tab?.engineKind ?? .system,
+          tab?.state.report(.engineError(tab?.engineKind ?? .system,
               message: "Could not open \(url.scheme ?? "the"): link: \(error.localizedDescription)")
           )
         }

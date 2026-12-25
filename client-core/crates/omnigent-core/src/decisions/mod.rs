@@ -36,24 +36,14 @@ const PRE_TOOL_USE_PHASE: &str = "pre_tool_use";
 const FEEDBACK_POLICIES: [&str; 2] = ["claude_native_permission", "devin_native_permission"];
 
 pub_enums! {
-    /// What a card asks for.
-    #[derive(Debug, Clone, PartialEq)]
-    pub enum DecisionKind {
+    #[derive(Debug, Clone, PartialEq)] pub enum DecisionKind => "What a card asks for." {
         Approval => "Approve or decline, plus whatever [`PermissionOptions`] the request advertises.",
-        Choice {
-            answer_key: String => "The `content` key.",
-            options: Vec<String> => "The offered answers, in schema order.",
-        } => "One answer from `options`, posted under `answer_key` (a single-field enum schema).",
+        Choice { answer_key: String => "The `content` key.", options: Vec<String> => "The offered answers, in schema order.", } => "One answer from `options`, posted under `answer_key` (a single-field enum schema).",
         Form(DecisionForm) => "A typed multi-field form or an `AskUserQuestion` form.",
         ExternalPage { url: String => "The page." } => "URL mode: the user completes the request on a page, then answers Done (accept) or Decline.",
-        Unsupported {
-            reason: UnsupportedReason => "Why.",
-            external_url: Option<String> => "A safe `http(s)` confirmation page the user may open explicitly.",
-        } => "Cannot be answered in the native app.",
+        Unsupported { reason: UnsupportedReason => "Why.", external_url: Option<String> => "A safe `http(s)` confirmation page the user may open explicitly.", } => "Cannot be answered in the native app.",
     }
-    /// Why a card cannot be answered natively.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum UnsupportedReason {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum UnsupportedReason => "Why a card cannot be answered natively." {
         #[error("This form's schema is not a JSON object, so the app cannot show its fields. Continue in the web app.")] NonObjectSchema => "`requestedSchema` is not an object.",
         #[error("The app cannot show this form exactly: {0}. Continue in the web app.")] Schema(FormError) => "The schema cannot become a native form.",
         #[error("The app cannot show this question exactly: {0}. Continue in the web app.")] Question(FormError) => "The `AskUserQuestion` payload cannot become a native form.",
@@ -61,16 +51,10 @@ pub_enums! {
         #[error("This request asks you to open a page but did not say which. Continue in the web app.")] MissingConfirmationUrl => "URL mode without a page address.",
         #[error("This request uses the {mode:?} mode, which the app does not support yet.")] UnknownMode { mode: String => "The mode as sent." } => "A `mode` this client does not know.",
     }
-}
-
-/// Codex and Antigravity persistence scopes (`_meta.persist` on accept).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum PersistMode {
-    /// `session`: for the rest of this session.
-    Session,
-    /// `always`: persistently.
-    Always,
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PersistMode => "Codex and Antigravity persistence scopes (`_meta.persist` on accept)." {
+        Session => "`session`: for the rest of this session.",
+        Always => "`always`: persistently.",
+    }
 }
 
 impl PersistMode {
@@ -92,13 +76,11 @@ impl PersistMode {
     }
 }
 
-/// `params.remember_scope`: Claude's "don't ask again" rule scope.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RememberScope {
-    /// The gated tool.
-    pub tool: String,
-    /// The `WebFetch` domain, when present.
-    pub host: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct RememberScope => "`params.remember_scope`: Claude's \"don't ask again\" rule scope." {
+        pub tool: String => "The gated tool.",
+        pub host: Option<String> => "The `WebFetch` domain, when present.",
+    }
 }
 
 impl RememberScope {
@@ -110,28 +92,19 @@ impl RememberScope {
 }
 
 pub_structs! {
-    /// A Codex command approval (`params.command` and friends).
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct CommandApproval {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CommandApproval => "A Codex command approval (`params.command` and friends)." {
         pub command: String => "The command line.",
         pub cwd: Option<String> => "Working directory.",
         pub reason: Option<String> => "Why the agent wants to run it.",
     }
-    /// Antigravity permission details (`phase == "agy_permission"`).
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct AntigravityPermission {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AntigravityPermission => "Antigravity permission details (`phase == \"agy_permission\"`)." {
         pub action_description: Option<String> => "What Antigravity says it wants to do.",
         pub always_allow_pattern: Option<String> => "The command prefix Antigravity offers to always allow.",
     }
 }
 
 pub_enums! {
-    /// Where a verdict a native terminal must confirm stands (`native_delivery.state`).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum NativeDeliveryState {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum NativeDeliveryState => "Where a verdict a native terminal must confirm stands (`native_delivery.state`)." {
         Ready => "`ready`: waiting for a verdict.",
         Sending => "`sending`: a verdict is on its way to the terminal; the card waits for its receipt.",
         Unconfirmed => "`unconfirmed`: the terminal never confirmed the verdict; only that verdict may be resent.",
@@ -139,9 +112,7 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// `params.native_delivery`: a native terminal (Kiro) applies the verdict and confirms it, so the card stays pending until it does.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct NativeDelivery {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct NativeDelivery => "`params.native_delivery`: a native terminal (Kiro) applies the verdict and confirms it, so the card stays pending until it does." {
         pub state: NativeDeliveryState => "Where delivery stands.",
         pub attempt: String => "The attempt the answer must name.",
         pub action: Option<ElicitationAction> => "The verdict being delivered (sending or unconfirmed only).",
@@ -179,9 +150,7 @@ impl NativeDelivery {
 }
 
 pub_structs! {
-    /// Permission choices a request advertises beyond approve and decline.
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct PermissionOptions {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct PermissionOptions => "Permission choices a request advertises beyond approve and decline." {
         pub allow_all_edits: bool => "`allow_all_edits` (also offered by plan review): accept and switch the session's mode.",
         pub allow_auto_mode: bool => "`allow_auto_mode`: accept and switch the session to auto mode.",
         pub permission_directories: Vec<String> => "`permission_directories`: the exact directory scope offered for the session.",
@@ -319,18 +288,11 @@ fn codex_persist_modes(meta: Option<&Value>) -> Vec<PersistMode> {
     modes
 }
 
-/// The page on which the user completes a browser handoff. It is already open in the session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "uniffi",
-    derive(uniffi::Record),
-    uniffi(name = "BrowserHandoffPage")
-)]
-pub struct BrowserHandoff {
-    /// Whether this page runs on the agent's machine.
-    pub remote: bool,
-    /// The tab's session-scoped backend id.
-    pub tab_id: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "BrowserHandoffPage"))] pub struct BrowserHandoff => "The page on which the user completes a browser handoff. It is already open in the session." {
+        pub remote: bool => "Whether this page runs on the agent's machine.",
+        pub tab_id: String => "The tab's session-scoped backend id.",
+    }
 }
 
 impl BrowserHandoff {
@@ -355,9 +317,7 @@ impl BrowserHandoff {
 }
 
 pub_structs! {
-    /// One decision card.
-    #[derive(Debug, Clone, PartialEq)]
-    pub struct Decision {
+    #[derive(Debug, Clone, PartialEq)] pub struct Decision => "One decision card." {
         pub id: String => "The elicitation id. Resolution requires this exact id.",
         pub carrying_session_id: String => "The session whose stream or snapshot carried the card.",
         pub target_session_id: String => "The session the answer is posted to: `params.target_session_id` for a card mirrored from a child session, else the carrying session.",

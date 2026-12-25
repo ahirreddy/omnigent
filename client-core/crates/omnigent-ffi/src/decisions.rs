@@ -12,68 +12,47 @@ use omnigent_protocol::ElicitationAction;
 pub use omnigent_protocol::ElicitationValue;
 
 use crate::macros::{
-    bidi_struct_from, export_fns, ffi_enums, ffi_records, map_struct, map_vec, struct_from,
+    bidi_struct_from, enum_from, export_fns, ffi_enums, ffi_records, map_struct, map_vec,
+    struct_from, u64_of, usize_of,
 };
 
-fn count(value: usize) -> u64 {
-    u64::try_from(value).unwrap_or(u64::MAX)
-}
-
-fn size(value: u64) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
-}
-
 ffi_records! {
-    /// One form field.
     [Clone, PartialEq]
     pub struct FormField {
         key: String, title: String, detail: String, kind: FieldKind, required: bool,
-        options: Vec<FormOption>, allows_custom: bool, is_secret: bool,
-        #[uniffi(default)] exact_text: bool,
-        minimum: Option<f64>, maximum: Option<f64>,
-        min_length: Option<u64>, max_length: Option<u64>,
-        min_items: Option<u64>, max_items: Option<u64>,
-        #[uniffi(default)] format: Option<TextFormat>,
-        #[uniffi(default)] default_value: Option<ElicitationValue>,
-        #[uniffi(default)] accepts_notes: bool,
+        options: Vec<FormOption>, allows_custom: bool, is_secret: bool, ?exact_text: bool,
+        minimum: Option<f64>, maximum: Option<f64>, min_length: Option<u64>, max_length: Option<u64>,
+        min_items: Option<u64>, max_items: Option<u64>, ?format: Option<TextFormat>,
+        ?default_value: Option<ElicitationValue>, ?accepts_notes: bool,
     }
-    /// One update a request offers to apply with an approval.
     [Clone, PartialEq, Eq]
     pub struct PermissionSuggestion { label: String, persists: bool }
-    /// Native terminal verdict delivery status.
     [Clone, PartialEq, Eq]
     pub struct NativeDelivery {
         state: NativeDeliveryState, attempt: String, verdict: Option<DeliveredVerdict>,
     }
-    /// Extra approval choices advertised by a decision request.
     [Clone, PartialEq, Eq]
     pub struct PermissionOptions {
         allow_all_edits: bool, allow_auto_mode: bool, permission_directories: Vec<String>,
         remember_label: Option<String>, plan: Option<String>, command: Option<CommandApproval>,
         exec_policy_amendment: Option<Vec<String>>, persist_modes: Vec<PersistMode>,
         antigravity: Option<AntigravityPermission>, file_changes: Vec<EditedFile>,
-        #[uniffi(default)] suggestions: Vec<PermissionSuggestion>,
-        #[uniffi(default)] plan_modes: Vec<PermissionMode>,
-        #[uniffi(default)] native_delivery: Option<NativeDelivery>,
+        ?suggestions: Vec<PermissionSuggestion>, ?plan_modes: Vec<PermissionMode>,
+        ?native_delivery: Option<NativeDelivery>,
     }
-    /// A pending or locally answered decision card.
     [Clone, PartialEq]
     pub struct DecisionCard {
         id: String, carrying_session_id: String, target_session_id: String,
         title: String, detail: String, message: Option<String>, tool_input: Option<String>,
-        kind: DecisionKind, permissions: PermissionOptions,
-        phase: Option<String>, policy_name: Option<String>,
-        accepts_feedback: bool, answered: bool,
-        #[uniffi(default)] agent_keeps_working: bool,
-        #[uniffi(default)] browser_handoff: Option<BrowserHandoffPage>,
+        kind: DecisionKind, permissions: PermissionOptions, phase: Option<String>,
+        policy_name: Option<String>, accepts_feedback: bool, answered: bool,
+        ?agent_keeps_working: bool, ?browser_handoff: Option<BrowserHandoffPage>,
     }
-    /// The first validation problem found in a form response.
     [Clone, PartialEq, Eq]
     pub struct FormProblem { field_key: Option<String>, message: String }
 }
 
 ffi_enums! {
-    /// What a decision card asks for.
     [Clone, PartialEq]
     pub enum DecisionKind {
         Approval,
@@ -82,10 +61,8 @@ ffi_enums! {
         ExternalPage { url: String },
         Unsupported { reason: String, external_url: Option<String> },
     }
-    /// The verdict a native terminal is still delivering.
     [Clone, Copy, PartialEq, Eq]
     pub enum DeliveredVerdict { Accept, Decline, Cancel }
-    /// What the user chose for a decision card.
     [Clone, PartialEq]
     pub enum DecisionResponse {
         Approve, Decline, Cancel,
@@ -102,21 +79,10 @@ ffi_enums! {
 }
 
 export_fns! {
-    /// Checks `values` against a form card's `fields`, returning the first problem if invalid.
-    #[allow(
-        clippy::implicit_hasher,
-        reason = "UniFFI maps records to HashMap with the default hasher"
-    )]
-    fn validate_form(
-        fields: Vec<FormField>,
-        values: HashMap<String, ElicitationValue>,
-    ) -> Option<FormProblem> => {
-        let form = core::DecisionForm { fields: map_vec(fields) };
-        let values: BTreeMap<String, ElicitationValue> = values.into_iter().collect();
-        form.problem(&values).map(|problem| FormProblem {
-            field_key: problem.field_key,
-            message: problem.error.to_string(),
-        })
+    #[allow(clippy::implicit_hasher, reason = "UniFFI maps records to HashMap with the default hasher")]
+    fn validate_form(fields: Vec<FormField>, values: HashMap<String, ElicitationValue>) -> Option<FormProblem> => {
+        let (form, values) = (core::DecisionForm { fields: map_vec(fields) }, values.into_iter().collect::<BTreeMap<_, _>>());
+        form.problem(&values).map(|p| FormProblem { field_key: p.field_key, message: p.error.to_string() })
     };
 }
 
@@ -125,41 +91,23 @@ bidi_struct_from!(FormField, core::FormField {
         key, title, detail, kind, required, options, allows_custom, is_secret, exact_text,
         minimum, maximum, format, default_value, accepts_notes,
     ],
-    to_b(field): {
-        min_length: field.min_length.map(size), max_length: field.max_length.map(size),
-        min_items: field.min_items.map(size), max_items: field.max_items.map(size),
+    to_b(f): {
+        min_length: f.min_length.map(usize_of), max_length: f.max_length.map(usize_of),
+        min_items: f.min_items.map(usize_of), max_items: f.max_items.map(usize_of),
     },
-    to_a(field): {
-        min_length: field.min_length.map(count), max_length: field.max_length.map(count),
-        min_items: field.min_items.map(count), max_items: field.max_items.map(count),
+    to_a(f): {
+        min_length: f.min_length.map(u64_of), max_length: f.max_length.map(u64_of),
+        min_items: f.min_items.map(u64_of), max_items: f.max_items.map(u64_of),
     },
 });
 
-impl From<core::DecisionKind> for DecisionKind {
-    fn from(kind: core::DecisionKind) -> Self {
-        match kind {
-            core::DecisionKind::Approval => Self::Approval,
-            core::DecisionKind::Choice {
-                answer_key,
-                options,
-            } => Self::Choice {
-                answer_key,
-                options,
-            },
-            core::DecisionKind::Form(form) => Self::Form {
-                fields: map_vec(form.fields),
-            },
-            core::DecisionKind::ExternalPage { url } => Self::ExternalPage { url },
-            core::DecisionKind::Unsupported {
-                reason,
-                external_url,
-            } => Self::Unsupported {
-                reason: reason.to_string(),
-                external_url,
-            },
-        }
-    }
-}
+enum_from!(core::DecisionKind => DecisionKind {
+    unit: [Approval],
+    S::Choice { answer_key, options } => Self::Choice { answer_key, options },
+    S::Form(form) => Self::Form { fields: map_vec(form.fields) },
+    S::ExternalPage { url } => Self::ExternalPage { url },
+    S::Unsupported { reason, external_url } => Self::Unsupported { reason: reason.to_string(), external_url },
+});
 
 struct_from!(core::PermissionOptions => PermissionOptions {
     same: [
@@ -167,42 +115,31 @@ struct_from!(core::PermissionOptions => PermissionOptions {
         exec_policy_amendment, persist_modes, antigravity, file_changes, plan_modes,
     ],
     opt_into: [native_delivery],
-    set(options): {
-        remember_label: options.remember.as_ref().map(|scope| scope.label().to_owned()),
-        suggestions: options
-            .suggestions
-            .iter()
-            .map(|update| PermissionSuggestion {
-                label: update.label(),
-                persists: update.destination.persists(),
-            })
+    set(o): {
+        remember_label: o.remember.as_ref().map(|s| s.label().to_owned()),
+        suggestions: o.suggestions.iter()
+            .map(|u| PermissionSuggestion { label: u.label(), persists: u.destination.persists() })
             .collect(),
     },
 });
 
-impl From<core::NativeDelivery> for NativeDelivery {
-    fn from(delivery: core::NativeDelivery) -> Self {
-        Self {
-            state: delivery.state,
-            attempt: delivery.attempt,
-            verdict: match delivery.action {
-                Some(ElicitationAction::Accept) => Some(DeliveredVerdict::Accept),
-                Some(ElicitationAction::Decline) => Some(DeliveredVerdict::Decline),
-                Some(ElicitationAction::Cancel) => Some(DeliveredVerdict::Cancel),
-                Some(ElicitationAction::Unknown { .. }) | None => None,
-            },
-        }
-    }
-}
+struct_from!(core::NativeDelivery => NativeDelivery {
+    same: [state, attempt],
+    set(d): {
+        verdict: match d.action {
+            Some(ElicitationAction::Accept) => Some(DeliveredVerdict::Accept),
+            Some(ElicitationAction::Decline) => Some(DeliveredVerdict::Decline),
+            Some(ElicitationAction::Cancel) => Some(DeliveredVerdict::Cancel),
+            Some(ElicitationAction::Unknown { .. }) | None => None,
+        },
+    },
+});
 
 impl DecisionCard {
-    pub(crate) fn from_reducer(
-        decision: &omnigent_core::reducer::Decision,
-        session_id: &str,
-    ) -> Self {
+    pub(crate) fn from_reducer(d: &omnigent_core::reducer::Decision, session_id: &str) -> Self {
         Self::from_core(
-            core::Decision::from_request(&decision.request, session_id),
-            decision.answered,
+            core::Decision::from_request(&d.request, session_id),
+            d.answered,
         )
     }
 
@@ -214,34 +151,20 @@ impl DecisionCard {
                 phase, policy_name, agent_keeps_working, browser_handoff,
             ],
             into: [kind, permissions],
-            set: { accepts_feedback: accepts_feedback, answered: answered },
+            vars: [accepts_feedback, answered],
         })
     }
 }
 
-impl From<DecisionResponse> for core::DecisionResponse {
-    fn from(response: DecisionResponse) -> Self {
-        match response {
-            DecisionResponse::Approve => Self::Approve,
-            DecisionResponse::Decline => Self::Decline,
-            DecisionResponse::Cancel => Self::Cancel,
-            DecisionResponse::Answer { value } => Self::Answer(value),
-            DecisionResponse::Form { values } => Self::Form(values.into_iter().collect()),
-            DecisionResponse::FormWithNotes { values, notes } => Self::FormWithNotes {
-                values: values.into_iter().collect(),
-                notes: notes.into_iter().collect(),
-            },
-            DecisionResponse::ApproveAllEdits => Self::ApproveAllEdits,
-            DecisionResponse::ApproveAutoMode => Self::ApproveAutoMode,
-            DecisionResponse::ApproveDirectories => Self::ApproveDirectories,
-            DecisionResponse::ApproveRemembering => Self::ApproveRemembering,
-            DecisionResponse::ApproveCommandPolicy { policy } => Self::ApproveCommandPolicy(policy),
-            DecisionResponse::ApprovePersist { mode } => Self::ApprovePersist(mode),
-            DecisionResponse::ApproveSuggestions => Self::ApproveSuggestions,
-            DecisionResponse::ApprovePlanMode { mode } => Self::ApprovePlanMode(mode),
-            DecisionResponse::DeclineWithFeedback { feedback } => {
-                Self::DeclineWithFeedback(feedback)
-            }
-        }
-    }
-}
+enum_from!(DecisionResponse => core::DecisionResponse {
+    unit: [Approve, Decline, Cancel, ApproveAllEdits, ApproveAutoMode, ApproveDirectories, ApproveRemembering, ApproveSuggestions],
+    S::Answer { value } => Self::Answer(value),
+    S::Form { values } => Self::Form(values.into_iter().collect()),
+    S::FormWithNotes { values, notes } => Self::FormWithNotes {
+        values: values.into_iter().collect(), notes: notes.into_iter().collect(),
+    },
+    S::ApproveCommandPolicy { policy } => Self::ApproveCommandPolicy(policy),
+    S::ApprovePersist { mode } => Self::ApprovePersist(mode),
+    S::ApprovePlanMode { mode } => Self::ApprovePlanMode(mode),
+    S::DeclineWithFeedback { feedback } => Self::DeclineWithFeedback(feedback),
+});

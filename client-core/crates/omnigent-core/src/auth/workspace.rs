@@ -76,12 +76,10 @@ pub fn is_databricks_response(response: &HttpResponse) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-
     use super::*;
     use crate::auth::testing::{APPS_DOMAIN, ScriptedTransport};
     use crate::http::HttpHeader;
-
+    use futures::executor::block_on;
     #[allow(clippy::unnecessary_wraps, reason = "matches ScriptedTransport::push")]
     fn head(status: u16, headers: &[(&str, &str)]) -> Result<HttpResponse, TransportError> {
         let headers = headers
@@ -110,13 +108,11 @@ mod tests {
         );
         let req = t.take().remove(0);
         assert_eq!((req.method.as_str(), req.headers), ("HEAD", vec![]));
-
         t.push(head(200, &[("server", "nginx")]));
         assert_eq!(
             exp(&t, "https://app.example.com"),
             "https://app.example.com/"
         );
-
         let skipped = ScriptedTransport::new();
         let mounted = "https://workspace.example.com/omnigent";
         assert_eq!(exp(&skipped, mounted), mounted);
@@ -127,7 +123,6 @@ mod tests {
         let fake = "https://databricksapps.com.example.org";
         assert_eq!(exp(&t, fake), format!("{fake}/omnigent"));
         t.take();
-
         t.push(head(302, &[("location", "https://localhost:9999/")]));
         assert_eq!(
             (exp(&t, "https://localhost:8443"), t.take().len()),
@@ -140,7 +135,6 @@ mod tests {
             "https://localhost:8443/omnigent"
         );
         assert_eq!(t.take()[1].url, "https://localhost:8443/elsewhere");
-
         for _ in 0..=MAX_PROBE_REDIRECTS {
             t.push(head(302, &[("location", "/loop")]));
         }

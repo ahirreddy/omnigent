@@ -71,8 +71,6 @@ struct ExpandableHeader {
   let systemImage: String
   var tint: ThemeColor = .secondary
   let title: String
-  var fileAction: ToolFileAction?
-  var titleSuffix: String?
   var titleLead: String?
   var titleLineLimit = 2
   var monospacedTitle = false
@@ -85,72 +83,33 @@ struct ExpandableHeader {
     let row = NativeStack(
       .horizontal, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.small),
       alignment: .center)
-    let icon = contentIcon(systemImage, size: Theme.Control.icon, color: tint.resolve(in: context))
     let trailing = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
     if let accessory { trailing.append(accessory) }
     if isEnabled {
       trailing.append(contentIcon(isExpanded.value ? "chevron.down" : "chevron.right", size: 12))
     }
-    let heading = [titleLead, title, titleSuffix].compactMap { $0 }.joined(separator: " ")
+    let heading = [titleLead, title].compactMap { $0 }.joined(separator: " ")
     let subtitleLabel = subtitle.flatMap { value -> NativeView? in
       guard !value.isEmpty, isExpanded.value || !isEnabled else { return nil }
       return contentLabel(
         value, font: monospacedSubtitle ? Theme.codeFont : context.font(.caption1),
         color: .secondaryText, lines: 1)
     }
-    if let fileAction, isEnabled {
-      let wrapper = NativeStack(.vertical)
-      let name = NativeStack(
-        .horizontal, spacing: Theme.Spacing.small, alignment: .center,
-        views: [
-          icon, contentLabel(fileAction.verb, font: context.font(.callout), color: .secondaryText),
-        ])
-      row.append(pressable(name, title: fileAction.verb, in: context))
-      let file = ContentAction(fileAction.path, in: context, action: { fileAction.open() })
-      file.describeContent("Open file \(fileAction.path)")
-      file.explain(fileAction.path)
-      file.setLineBreakMode(.byTruncatingHead)
-      row.append(file, share: 1)
-      let toggle = pressable(trailing, title: "\(fileAction.verb) \(fileAction.path)", in: context)
-      toggle.button.identify(identifier)
-      row.append(toggle)
-      wrapper.append(row)
-      if let subtitleLabel { wrapper.append(subtitleLabel) }
-      return wrapper
-    }
-    row.append(icon)
-    row.append(headingText(subtitleLabel, in: context), share: 1)
+    row.append(contentIcon(systemImage, size: Theme.Control.icon, color: tint.resolve(in: context)))
+    let titleLabel = contentLabel(
+      heading, font: monospacedTitle ? Theme.codeFont : context.font(.callout),
+      color: .secondaryText, lines: titleLineLimit)
+    row.append(
+      NativeStack(
+        .vertical, spacing: Theme.Spacing.tiny,
+        views: [titleLabel] + (subtitleLabel.map { [$0] } ?? [])), share: 1)
     row.append(trailing)
     guard isEnabled else { return row }
-    let control = pressable(row, title: heading, in: context)
-    control.button.identify(identifier)
+    let control = PressableContent(row, label: heading, in: context) { isExpanded.value.toggle() }
+    control.button.explain("Shows details")
+    control.button.configureAccessibility(
+      id: identifier, value: isExpanded.value ? "Expanded" : "Collapsed")
     return control
-  }
-  private func headingText(_ subtitleLabel: NativeView?, in context: NativeViewContext)
-    -> NativeView
-  {
-    let text = NativeStack(.vertical, spacing: Theme.Spacing.tiny)
-    let titleLine = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
-    titleLine.append(
-      contentLabel(
-        [titleLead, title].compactMap { $0 }.joined(separator: " "),
-        font: monospacedTitle ? Theme.codeFont : context.font(.callout), color: .secondaryText,
-        lines: titleLineLimit), share: 1)
-    if let titleSuffix {
-      titleLine.append(
-        contentLabel(titleSuffix, font: context.font(.caption1), color: .secondaryText, lines: 1))
-    }
-    text.append(titleLine)
-    if let subtitleLabel { text.append(subtitleLabel) }
-    return text
-  }
-  private func pressable(_ content: NativeView, title: String, in context: NativeViewContext)
-    -> PressableContent
-  {
-    let header = PressableContent(content, label: title, in: context) { isExpanded.value.toggle() }
-    header.button.explain("Shows details")
-    header.button.configureAccessibility(value: isExpanded.value ? "Expanded" : "Collapsed")
-    return header
   }
 }
 
@@ -213,16 +172,11 @@ struct DetailSectionsView {
           { context.copyWithConfirmation(section.text, confirmation: "Copied") })
       }
       box.append(header)
-      if section.isCode {
-        if let diff = DiffSummary.parse(section.text) {
-          box.append(DiffView(diff: diff).makeView(in: context))
-        } else {
-          box.append(
-            CodeBlockView(code: section.text, language: nil, maxLines: 30).makeView(in: context))
-        }
-      } else {
-        box.append(contentLabel(section.text, font: context.font(.callout), selectable: true))
-      }
+      box.append(
+        section.isCode
+          ? (DiffSummary.parse(section.text).map { DiffView(diff: $0).makeView(in: context) }
+            ?? CodeBlockView(code: section.text, language: nil, maxLines: 30).makeView(in: context))
+          : contentLabel(section.text, font: context.font(.callout), selectable: true))
       stack.append(box.named("activity-detail-\(rowID)-\(section.id)"))
     }
     if sections.count > maxSections {
@@ -250,13 +204,10 @@ struct ActivityRowView: Equatable {
     case .sidechat: return sideChat(activity, in: context)
     case .answeredDecision:
       return AnsweredDecisionRow(row: row, activity: activity).makeView(in: context)
-    case .systemNotice:
-      return SystemNoticeRowView(row: row, activity: activity).makeView(in: context)
-    case .subagentMarker, .taskMarker:
-      return ActivityMarkerRowView(row: row, activity: activity).makeView(in: context)
+    case .systemNotice: return systemNotice(activity, in: context)
+    case .subagentMarker, .taskMarker: return activityMarker(activity, in: context)
     case .unknown, .compaction, .routing, .command, .resource, .file, .policy, .clientTask,
-      .browser,
-      .toolCall, .toolResult, .nativeTool:
+      .browser, .toolCall, .toolResult, .nativeTool:
       return recorded(activity, in: context)
     }
   }
@@ -287,8 +238,8 @@ struct ActivityRowView: Equatable {
         input.flatMap { $0.isEmpty ? nil : "$ \($0)" }
         ?? (hasOutput ? "Terminal output" : "Terminal (no output)")
       let header = ExpandableHeader(
-        isExpanded: expanded, systemImage: "apple.terminal", tint: .success,
-        title: title, titleLineLimit: 1, monospacedTitle: true, isEnabled: hasOutput,
+        isExpanded: expanded, systemImage: "apple.terminal", tint: .success, title: title,
+        titleLineLimit: 1, monospacedTitle: true, isEnabled: hasOutput,
         identifier: "terminal-toggle-\(row.id)",
         accessory: row.isStreaming ? LiveIndicator.makeView(in: context) : nil)
       card.append(header.makeView(in: context))
@@ -309,16 +260,11 @@ struct ActivityRowView: Equatable {
       return card
     }
     return ContentMenuHost(stack) { _ in
-      var items: [TabMenuEntry] = []
-      if let input {
-        items.append(
-          .action(.init(title: "Copy Command", symbol: "doc.on.doc") { Pasteboard.copy(input) }))
+      [(input, "Copy Command"), (stdout, "Copy Output")].compactMap { text, title in
+        text.map { text in
+          .action(.init(title: title, symbol: "doc.on.doc") { Pasteboard.copy(text) })
+        }
       }
-      if let stdout {
-        items.append(
-          .action(.init(title: "Copy Output", symbol: "doc.on.doc") { Pasteboard.copy(stdout) }))
-      }
-      return items
     }.named("terminal-\(row.id)")
   }
   private func sideChat(_ activity: Activity, in context: NativeViewContext) -> NativeView {
@@ -496,17 +442,20 @@ struct ErrorRowView {
       contentIcon(
         isNeutral ? "info.circle.fill" : "exclamationmark.octagon.fill",
         color: tint.resolve(in: context)))
-    let body = NativeStack(.vertical, spacing: Theme.Spacing.extraSmall)
-    body.append(contentLabel(activity.title, font: context.font(.callout, weight: .semibold)))
-    if let message = Self.message(for: activity) {
-      body.append(contentLabel(message, font: context.font(.callout), selectable: true))
-    }
-    if let cause = activity.detail("cause") {
-      body.append(contentLabel(cause, font: context.font(.callout), color: .secondaryText))
-    }
-    if let remediation = activity.detail("remediation") {
-      body.append(contentLabel(remediation, font: Theme.codeFont, selectable: true))
-    }
+    let body = NativeStack(
+      .vertical, spacing: Theme.Spacing.extraSmall,
+      views: [
+        contentLabel(activity.title, font: context.font(.callout, weight: .semibold)),
+        Self.message(for: activity).map {
+          contentLabel($0, font: context.font(.callout), selectable: true)
+        },
+        activity.detail("cause").map {
+          contentLabel($0, font: context.font(.callout), color: .secondaryText)
+        },
+        activity.detail("remediation").map {
+          contentLabel($0, font: Theme.codeFont, selectable: true)
+        },
+      ].compactMap { $0 })
     line.append(body, share: 1)
     line.append(
       contentCopy(row.text.isEmpty ? activity.summary : row.text, label: "Copy error", in: context))
@@ -582,9 +531,7 @@ private final class SignInPanel: NativeSlot {
     let button = ContentAction(
       request == nil ? "Open Sign-In Link" : "Fetching Link…", symbol: "arrow.up.forward.square",
       in: context
-    ) { [weak self] in
-      self?.fetch()
-    }
+    ) { [weak self] in self?.fetch() }
     button.isEnabled = request == nil && context.isEnabled
     line.addSubview(button.named("error-sign-in-\(model.rowID)"))
     if let code {
@@ -668,8 +615,7 @@ nonisolated enum TranscriptMarker {
     guard activity.kind == .taskMarker, !isPlanLine(activity) else { return nil }
     return activity.detail("task")
   }
-  @MainActor
-  static func tasksAction(_ activity: Activity, rowID: String, links: TaskMarkerLinks?)
+  @MainActor static func tasksAction(_ activity: Activity, rowID: String, links: TaskMarkerLinks?)
     -> CLIAction?
   {
     guard let links else { return nil }
@@ -678,8 +624,8 @@ nonisolated enum TranscriptMarker {
     let task = Self.task(activity)
     guard isPlanLine(activity) || task.map(listed.contains) == true else { return nil }
     return CLIAction(
-      title: "Show in Tasks", systemImage: "checklist",
-      identifier: "task-marker-open-\(rowID)", perform: { links.open(task) })
+      title: "Show in Tasks", systemImage: "checklist", identifier: "task-marker-open-\(rowID)",
+      perform: { links.open(task) })
   }
   static func droppedNote(_ activity: Activity) -> String {
     let list = activity.detail("list") == "The agent's tasks" ? "task list" : "plan"
@@ -688,10 +634,8 @@ nonisolated enum TranscriptMarker {
   }
 }
 
-struct SystemNoticeRowView {
-  let row: Row
-  let activity: Activity
-  func makeView(in context: NativeViewContext) -> NativeView {
+extension ActivityRowView {
+  fileprivate func systemNotice(_ activity: Activity, in context: NativeViewContext) -> NativeView {
     let body = TranscriptMarker.noticeBody(activity)
     let expanded = RowDisclosure(context).binding(TranscriptMarker.noticeKey(row.id))
     return ObservedContent {
@@ -715,14 +659,9 @@ struct SystemNoticeRowView {
       return stack.named("system-notice-\(row.id)")
     }
   }
-}
-
-struct ActivityMarkerRowView {
-  let row: Row
-  let activity: Activity
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let links = context.taskMarkerLinks
-    let actions = context.conversationActions
+  fileprivate func activityMarker(_ activity: Activity, in context: NativeViewContext) -> NativeView
+  {
+    let (links, actions) = (context.taskMarkerLinks, context.conversationActions)
     return ObservedContent {
       let listed = links?.listed() ?? .hidden
       let color = TranscriptMarker.waitsForReader(activity) ? Theme.brandAccent : Theme.secondary

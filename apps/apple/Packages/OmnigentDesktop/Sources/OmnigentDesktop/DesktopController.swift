@@ -27,13 +27,11 @@ public final class DesktopController {
     await LocalServerReadyAlert.confirm($0)
   }
   private let relay: IssueRelay
-
   /// Receives every `DesktopIssue`. Defaults to standard error; bind to the app's logger.
   public var onIssue: DesktopIssueReporter {
-    get { relay.handler }
-    set { relay.handler = newValue }
+    get { relay.call }
+    set { relay.call = newValue }
   }
-
   /// Creates and wires the services.
   public init(
     defaults: UserDefaults = .standard,
@@ -44,26 +42,18 @@ public final class DesktopController {
       developmentCheckout: LocalServerManager.sourceCheckout)
   ) {
     let relay = IssueRelay()
-    let report: DesktopIssueReporter = { relay.handler($0) }
-    let preferences = DesktopPreferences(defaults: defaults)
-    let registry = ServerWindowRegistry(reportIssue: report)
-    let router = DesktopRouter(registry: registry, acknowledger: acknowledger, reportIssue: report)
-    let notifications = DesktopNotificationCenter(reportIssue: report)
-
-    registry.onUnreadTotalChange = { DockAttention.setBadge($0) }
-    notifications.contextProvider = {
-      registry.notificationContext(appIsActive: NSApplication.shared.isActive)
-    }
-    notifications.preferencesProvider = { preferences.notificationPreferences }
-    notifications.soundNameProvider = { preferences.soundName }
-    notifications.onActivate = { router.open($0.route, onServer: $0.serverURL) }
-
-    self.relay = relay
-
-    self.preferences = preferences
-    self.registry = registry
-    self.router = router
-    self.notifications = notifications
+    let report: DesktopIssueReporter = { relay.call($0) }
+    let (prefs, reg) = (
+      DesktopPreferences(defaults: defaults), ServerWindowRegistry(reportIssue: report)
+    )
+    let rtr = DesktopRouter(registry: reg, acknowledger: acknowledger, reportIssue: report)
+    let notes = DesktopNotificationCenter(reportIssue: report)
+    reg.onUnreadTotalChange = { DockAttention.setBadge($0) }
+    notes.contextProvider = { reg.notificationContext(appIsActive: NSApplication.shared.isActive) }
+    (notes.preferencesProvider, notes.soundNameProvider) =
+      ({ prefs.notificationPreferences }, { prefs.soundName })
+    notes.onActivate = { rtr.open($0.route, onServer: $0.serverURL) }
+    (self.relay, preferences, registry, router, notifications) = (relay, prefs, reg, rtr, notes)
     managedPreferences = ManagedPreferences(domains: managedDomains)
     floatingPanelShortcut = FloatingPanelShortcut(defaults: defaults, reportIssue: report)
     localServerPreferences = LocalServerPreferences(defaults: defaults)
@@ -73,52 +63,25 @@ public final class DesktopController {
     localServer.reportIssue = { report(.localServer($0)) }
     localServer.confirmHostMode = { await HostModeConfirmation.confirm(serverURL: $0) }
     localServer.onServerReady = { [weak self] endpoint, trigger in
-      guard trigger == .user else { return }
-      Task { await self?.offerWindow(on: endpoint) }
+      if trigger == .user { Task { await self?.offerWindow(on: endpoint) } }
     }
   }
-
   func offerWindow(on endpoint: LocalServerEndpoint) async {
     let origin: ServerOrigin
     do { origin = try ServerOrigin(url: endpoint.url) } catch {
-      relay.handler(.invalidServerURL(endpoint.url, error))
-      return
+      return relay.call(.invalidServerURL(endpoint.url, error))
     }
     guard !registry.activeOrigins.contains(origin), await confirmOpenLocalServer(endpoint) else {
       return
     }
     router.open(.home, onServer: endpoint.url)
   }
-
   /// Starts a monitor whose `triggers` stream yields on wake, unlock and session switch.
   public func makeReconnectMonitor() -> SystemWakeMonitor { SystemWakeMonitor() }
 }
 
-extension ManagedPreferences {
-  /// Info.plist Boolean.
-  nonisolated public static let ownDomainOnlyInfoKey = "OmnigentManagedPreferencesOwnDomainOnly"
-
-  /// The app's own domain first (so Debug `.lab` builds can be tested locally).
-  nonisolated public static func domains(
-    forBundleIdentifier bundleIdentifier: String?, ownDomainOnly: Bool = false
-  ) -> [String] {
-    let own = [bundleIdentifier].compactMap(\.self)
-    if ownDomainOnly { return own }
-    var domains: [String] = []
-    for domain in own + defaultDomains where !domains.contains(domain) { domains.append(domain) }
-    return domains
-  }
-
-  /// Domains for an app bundle, honoring `ownDomainOnlyInfoKey`.
-  nonisolated public static func domains(for bundle: Bundle) -> [String] {
-    domains(
-      forBundleIdentifier: bundle.bundleIdentifier,
-      ownDomainOnly: bundle.object(forInfoDictionaryKey: ownDomainOnlyInfoKey) as? Bool ?? false)
-  }
-}
-
 private final class IssueRelay {
-  var handler: DesktopIssueReporter = StandardErrorIssueReporter.report
+  var call: DesktopIssueReporter = StandardErrorIssueReporter.report
 }
 
 /// A problem the desktop shell handled without crashing but that the app should log or show.
@@ -152,32 +115,27 @@ public enum StandardErrorIssueReporter {
 open class OmnigentDesktopAppDelegate: NSObject, NSApplicationDelegate {
   /// The shell services.
   public let desktop: DesktopController
-
   /// Creates the delegate with `desktop`.
   public init(desktop: DesktopController) {
     self.desktop = desktop
     super.init()
   }
-
   override public convenience init() { self.init(desktop: DesktopController()) }
-
   /// Installs the notification delegate so a notification that launched the app is delivered.
   open func applicationWillFinishLaunching(_ notification: Notification) {
     do { try desktop.notifications.installAsDelegate() } catch {
       desktop.onIssue(.notificationFailed(error))
     }
   }
-
   /// Lets the local server manager reuse a running server or start one.
   open func applicationDidFinishLaunching(_ notification: Notification) {
-    let localServer = desktop.localServer
-    Task { await localServer.launch() }
+    let srv = desktop.localServer
+    Task { await srv.launch() }
   }
-
   /// Restores an existing workspace on Dock reopen once every window has been minimized.
-  open func applicationShouldHandleReopen(
-    _ sender: NSApplication, hasVisibleWindows flag: Bool
-  ) -> Bool {
+  open func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool)
+    -> Bool
+  {
     let ordered = sender.orderedWindows
     // A minimized workspace can still count as a visible window in the reopen event.
     guard !flag || !ordered.contains(where: \.isVisible),
@@ -186,18 +144,16 @@ open class OmnigentDesktopAppDelegate: NSObject, NSApplicationDelegate {
     workspace.presentWithSheets()
     return false
   }
-
   /// Delays quitting until the server and host the app started have stopped.
   open func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    let localServer = desktop.localServer
-    guard localServer.hasProcessesToStopOnQuit else { return .terminateNow }
+    let srv = desktop.localServer
+    guard srv.hasProcessesToStopOnQuit else { return .terminateNow }
     Task {
-      await localServer.stopOwnedProcesses()
+      await srv.stopOwnedProcesses()
       sender.reply(toApplicationShouldTerminate: true)
     }
     return .terminateLater
   }
-
   /// Routes opened `omnigent://` URLs.
   open func application(_ application: NSApplication, open urls: [URL]) {
     desktop.router.open(urls)
@@ -221,53 +177,46 @@ public final class SystemWakeMonitor {
     public var name: Notification.Name
     /// The trigger to emit.
     public var trigger: ReconnectTrigger
-
     /// Creates a source.
     public init(center: NotificationCenter, name: Notification.Name, trigger: ReconnectTrigger) {
-      self.center = center
-      self.name = name
-      self.trigger = trigger
+      (self.center, self.name, self.trigger) = (center, name, trigger)
     }
-
     /// `NSWorkspace` wake and session notifications and the distributed screen-unlock notification.
     public static var system: [Self] {
       let workspace = NSWorkspace.shared.notificationCenter
       return [
-        Self(center: workspace, name: NSWorkspace.didWakeNotification, trigger: .systemWake),
-        Self(
+        .init(center: workspace, name: NSWorkspace.didWakeNotification, trigger: .systemWake),
+        .init(
           center: workspace, name: NSWorkspace.sessionDidBecomeActiveNotification,
           trigger: .sessionActivated),
-        Self(
+        .init(
           center: DistributedNotificationCenter.default(),
           name: Notification.Name("com.apple.screenIsUnlocked"), trigger: .screenUnlock),
       ]
     }
   }
-
   /// Triggers in arrival order. Single consumer; the newest eight are buffered.
   public let triggers: AsyncStream<ReconnectTrigger>
   private let continuation: AsyncStream<ReconnectTrigger>.Continuation
   private var observers: [(center: NotificationCenter, token: any NSObjectProtocol)] = []
-
   /// Starts observing immediately.
   public init(sources: [Source] = Source.system) {
-    let (stream, continuation) = AsyncStream.makeStream(
+    let (stream, cont) = AsyncStream.makeStream(
       of: ReconnectTrigger.self, bufferingPolicy: .bufferingNewest(8))
-    triggers = stream
-    self.continuation = continuation
-    observers = sources.map { source in
-      let token = source.center.addObserver(forName: source.name, object: nil, queue: nil) { _ in
-        continuation.yield(source.trigger)
-      }
-      return (source.center, token)
+    (triggers, continuation) = (stream, cont)
+    observers = sources.map { src in
+      (
+        src.center,
+        src.center.addObserver(forName: src.name, object: nil, queue: nil) { _ in
+          cont.yield(src.trigger)
+        }
+      )
     }
   }
-
   isolated deinit { stop() }
-
   /// Stops observing and finishes the stream.
   public func stop() {
-    for observer in observers { observer.center.removeObserver(observer.token) }
+    for (center, token) in observers { center.removeObserver(token) }
     observers.removeAll()
     continuation.finish()
   }

@@ -12,12 +12,10 @@
         update: { $0.apply(environment, in: $1) }, height: { $0.height(at: $1) })
     }
   }
-
   @Observable private final class ExtensionFeedback {
     var error: BrowserError?
     var restartCount = 0
   }
-
   final class BrowserExtensionsSettingsView: NativeLayoutView {
     private let empty = NativeLabel.browser(
       "No extensions. Add one unpacked or import it from Google Chrome.", secondary: true, lines: 0)
@@ -37,11 +35,8 @@
     private var environment: BrowserEnvironment?
     init() {
       super.init(frame: .zero)
-      message.textColor = .systemRed
-      message.isHidden = true
-      agents.label(
-        "Let agents use extensions",
-        detail:
+      (message.textColor, message.isHidden) = (.systemRed, true)
+      agents.label("Let agents use extensions", detail:
           "Off: agents driving a tab cannot open an extension's pages or reach its frames and "
           + "scripts. Extensions still run on the pages themselves, and never in agents' private tabs."
       )
@@ -52,23 +47,19 @@
       restartRow.label("Restart the browser to apply your changes.")
       stack.setViews([
         empty, installed, NativeWrapRow(spacing: 8, views: [load, importChrome]), restartRow,
-        agents, message,
-      ])
+        agents, message])
       addSubview(stack)
     }
     func apply(_ browser: BrowserEnvironment, in context: NativeViewContext) {
       if environment !== browser { feedback.error = nil }
-      environment = browser
-      isHidden = browser.extensions == nil
+      (environment, isHidden) = (browser, browser.extensions == nil)
       guard let store = browser.extensions else { return }
       applyLayoutDirection(context.layoutDirection)
       let hasExtensions = !store.extensions.isEmpty
-      empty.isHidden = hasExtensions
-      installed.isHidden = !hasExtensions
+      (empty.isHidden, installed.isHidden) = (hasExtensions, !hasExtensions)
       if hasExtensions {
         installed.apply(
-          items: store.extensions, in: context,
-          showDetails: { [weak self] in self?.details($0) },
+          items: store.extensions, in: context, showDetails: { [weak self] in self?.details($0) },
           remove: { [weak self] in self?.confirmRemoval($0, store) },
           setEnabled: { store.setEnabled($0, $1) })
       }
@@ -86,8 +77,7 @@
       }
       for row in [restartRow, agents] { row.place(rtl: context.isRightToLeft) }
       let issue = feedback.error ?? store.lastError
-      message.value = issue?.localizedDescription ?? ""
-      message.isHidden = issue == nil
+      (message.value, message.isHidden) = (issue?.localizedDescription ?? "", issue == nil)
       invalidateMeasurement()
     }
     func height(at width: CGFloat) -> CGFloat {
@@ -100,10 +90,8 @@
     private func loadUnpacked(_ store: BrowserExtensionStore) {
       guard let window else { return }
       let panel = NSOpenPanel()
-      panel.canChooseDirectories = true
-      panel.canChooseFiles = false
-      panel.message = "Choose an extension's folder, the one with manifest.json."
-      panel.prompt = "Select"
+      (panel.canChooseDirectories, panel.canChooseFiles, panel.prompt, panel.message) = (
+        true, false, "Select", "Choose an extension's folder, the one with manifest.json.")
       panel.beginSheetModal(for: window) { [weak self] result in
         if result == .OK, let url = panel.url { self?.inspect(url, source: .unpacked, store) }
       }
@@ -123,10 +111,8 @@
     }
     private func presentReview(
       manifest: BrowserExtensionManifest, id: String, source: BrowserExtensionSource, folder: URL,
-      confirm: (() -> Void)?
-    ) {
-      let text =
-        switch source {
+      confirm: (() -> Void)?) {
+      let text = switch source {
         case .unpacked: "Loaded unpacked from \(folder.path)"
         case .chrome(let profile): "Imported from Google Chrome (\(profile))"
         }
@@ -135,16 +121,12 @@
       BrowserSheets.present(panel, from: self, width: 440, height: panel.sheetHeight)
     }
     private func inspect(
-      _ folder: URL, source: BrowserExtensionSource, _ store: BrowserExtensionStore
-    ) {
+      _ folder: URL, source: BrowserExtensionSource, _ store: BrowserExtensionStore) {
       run { () throws(BrowserError) in
         let candidate = try store.inspect(folder: folder, source: source)
-        presentReview(
-          manifest: candidate.manifest, id: candidate.id, source: candidate.source,
+        presentReview(manifest: candidate.manifest, id: candidate.id, source: candidate.source,
           folder: candidate.folder
-        ) { [weak self] in
-          self?.run { () throws(BrowserError) in try store.install(candidate) }
-        }
+        ) { [weak self] in self?.run { () throws(BrowserError) in try store.install(candidate) } }
       }
     }
     private func details(_ item: BrowserExtension) {
@@ -154,34 +136,30 @@
         confirm: nil)
     }
     private func confirmRemoval(_ item: BrowserExtension, _ store: BrowserExtensionStore) {
-      let message =
-        switch item.record.source {
+      let detail = switch item.record.source {
         case .chrome: "The browser's copy is deleted. Google Chrome keeps its own."
         case .unpacked: "The folder stays where it is."
         }
       BrowserSheets.confirm(
-        from: self, title: "Remove \(item.name)?", message: message, destructive: "Remove"
+        from: self, title: "Remove \(item.name)?", message: detail, destructive: "Remove"
       ) { [weak self] in self?.run { () throws(BrowserError) in try store.remove(item.id) } }
     }
   }
-
-  enum BrowserExtensionIcon {
-    static func image(at url: URL?) -> NSImage? { url.flatMap { NSImage(contentsOf: $0) } }
+  private func extensionIcon(at url: URL?, fallbackSize: CGFloat = 16) -> NSImage? {
+    url.flatMap { NSImage(contentsOf: $0) }
+      ?? NativeImage.symbol("puzzlepiece.extension", pointSize: fallbackSize)
   }
-
   final class BrowserExtensionReviewView: BrowserSheetPanel {
     private let details = NativeStack(spacing: 12)
     private lazy var scroll = NativeScrollPane(content: details)
     var sheetHeight: CGFloat {
-      min(
-        560,
+      min(560,
         max(300, details.contentSizeThatFits(width: 400).height + heading.height(for: 400) + 110))
     }
     init(manifest: BrowserExtensionManifest, id: String, source: String, confirm: (() -> Void)?) {
-      super.init(
-        title: confirm == nil ? manifest.name : "Add “\(manifest.name)”?",
+      super.init(title: confirm == nil ? manifest.name : "Add “\(manifest.name)”?",
         action: confirm == nil ? "Done" : "Add Extension", cancelable: confirm != nil)
-      addSubview(scroll)
+      setBody(scroll)
       if !manifest.summary.isEmpty {
         details.append(NativeLabel.browser(manifest.summary, secondary: true, lines: 0))
       }
@@ -200,8 +178,7 @@
       }
       let quiet = BrowserExtensionPermissions.quietPermissions(of: manifest)
       if !quiet.isEmpty { caption("It also uses: \(quiet.joined(separator: ", "))") }
-      caption(
-        "Extensions run in every browser profile's tabs, including tabs agents drive, but "
+      caption("Extensions run in every browser profile's tabs, including tabs agents drive, but "
           + "never in agents' private tabs.")
       caption("Version \(manifest.version) · ID \(id)\n\(source)", selectable: true)
       if let confirm {
@@ -217,32 +194,25 @@
       label.isSelectable = selectable
       details.append(label)
     }
-    override func arrange(in rect: CGRect) { scroll.place(in: placeSheet(in: rect)) }
   }
-
   final class ChromeExtensionImportView: BrowserSheetPanel {
     private let problems = NativeLabel.browser("", secondary: true, style: .caption1)
     let list = BrowserRowList(rowHeight: 46)
-    private let bodyStack = NativeStack(.vertical, spacing: 8)
-    init(
-      importer: ChromeExtensionImporter = ChromeExtensionImporter(),
-      choose: @escaping (ChromeInstalledExtension) -> Void
-    ) {
+    init(importer: ChromeExtensionImporter = ChromeExtensionImporter(),
+      choose: @escaping (ChromeInstalledExtension) -> Void) {
       super.init(title: "Import from Google Chrome", action: "Import…", cancelable: true)
       done.identify("settings.extensions.importChosen")
       done.isEnabled = false
-      let empty = NativeLabel.browser(
+      list.setEmpty(
         "No Chrome Extensions\nGoogle Chrome has no extensions installed in any profile.",
-        secondary: true, lines: 0)
-      empty.align(.center)
-      list.emptyView = NativeStack.centered([empty])
+        secondary: true)
       list.selectionTable.identify("settings.extensions.chromeList")
-      bodyStack.append(
-        NativeLabel.browser(
+      let body = NativeStack(.vertical, spacing: 8)
+      body.append(NativeLabel.browser(
           "The extension is copied into Omnigent. Google Chrome's own copy is left alone.",
           secondary: true, lines: 0, style: .callout))
-      bodyStack.append(list, share: 1)
-      addSubviews([bodyStack, problems])
+      body.append(list, share: 1)
+      setBody(body, leading: problems)
       Task { [weak self] in
         let listing = await Task.detached(priority: .userInitiated) {
           importer.installedExtensions()
@@ -251,8 +221,7 @@
       }
     }
     private func show(
-      _ listing: ChromeExtensionListing, choose: @escaping (ChromeInstalledExtension) -> Void
-    ) {
+      _ listing: ChromeExtensionListing, choose: @escaping (ChromeInstalledExtension) -> Void) {
       let items = listing.extensions
       if !listing.problems.isEmpty {
         problems.value = "\(listing.problems.count) could not be read."
@@ -267,11 +236,7 @@
       }
       requestLayout()
     }
-    override func arrange(in rect: CGRect) {
-      bodyStack.place(in: placeSheet(in: rect, leading: problems))
-    }
   }
-
   private final class ChromeExtensionRow: NativeLayoutView {
     private let icon = NativeIcon()
     private let name = NativeLabel.browser()
@@ -284,16 +249,12 @@
       addSubview(row)
     }
     func apply(_ item: ChromeInstalledExtension) {
-      icon.image =
-        BrowserExtensionIcon.image(
-          at: item.manifest.iconPath.map { item.folder.appending(path: $0) })
-        ?? NativeImage.symbol("puzzlepiece.extension", pointSize: 16)
-      name.value = item.manifest.name
-      detail.value = "\(item.manifest.version) · \(item.profile)"
+      icon.image = extensionIcon(at: item.manifest.iconPath.map { item.folder.appending(path: $0) })
+      (name.value, detail.value) = (item.manifest.name, "\(item.manifest.version) · \(item.profile)"
+      )
       row.requestLayout()
     }
   }
-
   final class BrowserExtensionButtons: NativeLayoutView, NSPopoverDelegate {
     private let model: BrowserTabModel
     private let environment: BrowserEnvironment
@@ -309,11 +270,7 @@
       (self.model, self.environment) = (model, environment)
       super.init(frame: .zero)
       addSubview(row)
-      installed.bind {
-        model.toolbarExtensions
-      } update: { [weak self] in
-        self?.render($0)
-      }
+      installed.bind { model.toolbarExtensions } update: { [weak self] in self?.render($0) }
       attachmentDidChange = { [weak self] in self?.attach($0) }
     }
     private func attach(_ mounted: Bool) {
@@ -323,9 +280,7 @@
         return
       }
       let current = model.extensionPopupRequest
-      requests.bind { [model] in
-        model.extensionPopupRequest
-      } update: { [weak self] request in
+      requests.bind { [model] in model.extensionPopupRequest } update: { [weak self] request in
         if let request, request != current { self?.show(request.extensionID) }
       }
     }
@@ -337,7 +292,7 @@
         let button = NativeButton.plain(
           item.manifest?.actionTitle ?? item.name, symbol: "puzzlepiece.extension",
           id: "browser.extension.\(item.id)")
-        if let image = BrowserExtensionIcon.image(at: item.iconURL) {
+        if let image = item.iconURL.flatMap({ NSImage(contentsOf: $0) }) {
           image.size = CGSize(width: 16, height: 16)
           button.image = image
         }
@@ -353,17 +308,13 @@
     }
     private func show(_ id: String) {
       guard isAttachedToWindow, presented != id,
-        let index = items.firstIndex(where: { $0.id == id })
-      else { return }
+        let index = items.firstIndex(where: { $0.id == id }) else { return }
       close()
-      let button = buttons[index]
-      let popup = BrowserExtensionPopup(item: items[index], model: model, environment: environment)
-      let popover = NSPopover()
-      popover.contentViewController = popup
-      popover.behavior = .transient
-      popover.delegate = self
-      self.popover = popover
-      presented = id
+      let (button, popup, popover) = (buttons[index],
+        BrowserExtensionPopup(item: items[index], model: model, environment: environment),
+        NSPopover())
+      (popover.contentViewController, popover.behavior, popover.delegate, self.popover, presented) =
+        (popup, .transient, self, popover, id)
       popup.close = { [weak popover] in popover?.close() }
       popover.show(relativeTo: button.bounds, of: button, preferredEdge: .maxY)
     }
@@ -378,7 +329,6 @@
       CGSize(width: CGFloat(buttons.count) * 26, height: 30)
     }
   }
-
   final class BrowserExtensionPopup: NSViewController {
     private let item: BrowserExtension
     private let model: BrowserTabModel
@@ -387,15 +337,12 @@
     private var tab: (any BrowserTab)?
     private var measurement: Task<Void, Never>?
     var close: (() -> Void)?
-    static let minimum = CGSize(width: 25, height: 25)
-    static let maximum = CGSize(width: 800, height: 600)
     init(item: BrowserExtension, model: BrowserTabModel, environment: BrowserEnvironment) {
       (self.item, self.model, self.environment) = (item, model, environment)
       super.init(nibName: nil, bundle: nil)
       preferredContentSize = CGSize(width: 320, height: 200)
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
     override func loadView() {
       let panel = NativeLayoutView(frame: CGRect(origin: .zero, size: preferredContentSize))
       panel.identify("browser.extensionPopup")
@@ -404,8 +351,7 @@
       do throws(BrowserError) {
         let popup = try environment.provider.engine(for: .chromium)
           .makeTab(profile: model.browserProfile, initialURL: url)
-        popup.delegate = environment.presenter
-        tab = popup
+        (popup.delegate, tab) = (environment.presenter, popup)
         panel.addSubview(BrowserPageContainer(page: popup.platformView))
         observation.observe { [weak self] in
           guard let self else { return }
@@ -437,11 +383,9 @@
           let value = try await popup.evaluateJavaScript(Self.measure)
           guard !Task.isCancelled, case .array(let sides) = value, sides.count == 2,
             case .number(let width) = sides[0], case .number(let height) = sides[1],
-            width.isFinite, height.isFinite
-          else { return }
+            width.isFinite, height.isFinite else { return }
           preferredContentSize = CGSize(
-            width: min(max(width, Self.minimum.width), Self.maximum.width),
-            height: min(max(height, Self.minimum.height), Self.maximum.height))
+            width: min(max(width, 25), 800), height: min(max(height, 25), 600))
         } catch {
           Logger.tabs.error(
             "Sizing \(self.item.name, privacy: .public)'s popup failed: \(error.localizedDescription, privacy: .public)"
@@ -452,8 +396,7 @@
     }
     static let measure = """
       (() => {
-        const root = document.documentElement;
-        const width = root.style.width;
+        const root = document.documentElement, width = root.style.width;
         root.style.width = 'max-content';
         const size = [Math.ceil(root.getBoundingClientRect().width), Math.ceil(root.scrollHeight)];
         root.style.width = width;
@@ -461,7 +404,6 @@
       })()
       """
   }
-
   final class MacExtensionEntry: NativeLayoutView {
     private var item: BrowserExtension?
     var showDetails: ((BrowserExtension) -> Void)?
@@ -484,11 +426,9 @@
         return [
           NativeMenuItem(title: detailsTitle, isEnabled: item.manifest != nil) { [weak self] in
             self?.showDetails?(item)
-          },
-          NativeMenuItem(title: removeTitle, isDestructive: true) { [weak self] in
+          }, NativeMenuItem(title: removeTitle, isDestructive: true) { [weak self] in
             self?.remove?(item)
-          },
-        ]
+          }]
       }
       toggle.onChange = { [weak self] enabled in
         if let item = self?.item { self?.setEnabled?(item.id, enabled) }
@@ -503,18 +443,10 @@
     func apply(_ value: BrowserExtension, in environment: NativeViewContext) {
       let rtl = environment.isRightToLeft
       if item?.iconURL != value.iconURL || item?.manifest?.version != value.manifest?.version
-        || item == nil
-      {
-        icon.image =
-          BrowserExtensionIcon.image(at: value.iconURL)
-          ?? NativeImage.symbol("puzzlepiece.extension", pointSize: 16)
-      }
+        || item == nil { icon.image = extensionIcon(at: value.iconURL) }
       if item?.name != value.name || item?.manifest?.version != value.manifest?.version
         || item?.record.source != value.record.source || item?.problem != value.problem
-        || (labels.alignment == .right) != rtl
-      {
-        configureLabel(value, rtl: rtl)
-      }
+        || (labels.alignment == .right) != rtl { configureLabel(value, rtl: rtl) }
       if item?.id != value.id {
         let prefix = "settings.extensions." + value.id
         identify(prefix)
@@ -530,21 +462,20 @@
         more.configureAccessibility(help: value.name)
         toggle.configureAccessibility(
           label: String(localized: "Enabled", locale: locale), help: value.name)
-        detailsTitle = String(localized: "Details…", locale: locale)
-        removeTitle = String(localized: "Remove…", locale: locale)
+        (detailsTitle, removeTitle) = (String(localized: "Details…", locale: locale),
+          String(localized: "Remove…", locale: locale))
       }
       item = value
       applyLayoutDirection(environment.layoutDirection)
-      toggle.isEnabled = environment.isEnabled && (value.manifest != nil)
-      toggle.isOn = value.record.enabled
-      more.isEnabled = environment.isEnabled
+      (toggle.isEnabled, toggle.isOn, more.isEnabled) = (
+        environment.isEnabled && (value.manifest != nil), value.record.enabled, environment.isEnabled
+      )
     }
     private func configureLabel(_ value: BrowserExtension, rtl: Bool) {
       let caption = NativeFont.preferredFont(forTextStyle: .caption1)
       let text = NSMutableAttributedString(attributedString: .styled(value.name))
       let version = value.manifest.map { "Version \($0.version)" } ?? "Unavailable"
-      let subtitle =
-        switch value.record.source {
+      let subtitle = switch value.record.source {
         case .unpacked: "\(version) · Unpacked"
         case .chrome(let profile): "\(version) · From Google Chrome (\(profile))"
         }
@@ -553,9 +484,8 @@
         text.append(.styled("\n" + problem, font: caption, color: .systemRed))
       }
       let paragraph = NSMutableParagraphStyle()
-      paragraph.alignment = rtl ? .right : .left
-      paragraph.lineBreakMode = .byWordWrapping
-      paragraph.paragraphSpacing = 2
+      (paragraph.alignment, paragraph.lineBreakMode, paragraph.paragraphSpacing) = (
+        rtl ? .right : .left, .byWordWrapping, 2)
       text.addAttribute(
         .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
       labels.attributedText = text
@@ -567,7 +497,6 @@
       return CGSize(width: limit.width ?? measured.width, height: max(24, measured.height))
     }
   }
-
   final class InstalledExtensionsList: NativeLayoutView {
     private var items: [BrowserExtension] = []
     private var locale: Locale?
@@ -579,19 +508,14 @@
       super.init(frame: .zero)
       addSubview(stack)
     }
-    func apply(
-      items next: [BrowserExtension], in environment: NativeViewContext,
+    func apply(items next: [BrowserExtension], in environment: NativeViewContext,
       showDetails: @escaping (BrowserExtension) -> Void,
-      remove: @escaping (BrowserExtension) -> Void,
-      setEnabled: @escaping (String, Bool) -> Void
-    ) {
+      remove: @escaping (BrowserExtension) -> Void, setEnabled: @escaping (String, Bool) -> Void) {
       guard
         items != next || locale != environment.locale || direction != environment.isRightToLeft
-          || enabled != environment.isEnabled
-      else { return }
+          || enabled != environment.isEnabled else { return }
       (items, locale, direction, enabled) = (
-        next, environment.locale, environment.isRightToLeft, environment.isEnabled
-      )
+        next, environment.locale, environment.isRightToLeft, environment.isEnabled)
       var retained: [String: MacExtensionEntry] = [:]
       let ordered = next.map { item -> MacExtensionEntry in
         let row = entries.removeValue(forKey: item.id) ?? MacExtensionEntry()

@@ -5,16 +5,13 @@ use std::collections::BTreeMap;
 use omnigent_protocol::ServerStreamEvent;
 
 use super::resource::TerminalResource;
-use crate::macros::pub_enums;
+use crate::macros::{pub_enums, pub_structs};
 
 /// How long a terminal reads as active after an activity pulse, in ms.
 pub const ACTIVITY_WINDOW_MS: u64 = 1_500;
 
 pub_enums! {
-    /// The badge a terminal row shows.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum TerminalStatus {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TerminalStatus => "The badge a terminal row shows." {
         Active => "Running, with output in the last [`ACTIVITY_WINDOW_MS`].",
         Idle => "Running and quiet.",
         Exited => "The runner reports the tmux session is not running.",
@@ -22,19 +19,15 @@ pub_enums! {
     }
 }
 
-/// One row of the list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TerminalRow {
-    /// The terminal.
-    pub resource: TerminalResource,
-    /// Its badge.
-    pub status: TerminalStatus,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalRow => "One row of the list." {
+        pub resource: TerminalResource => "The terminal.",
+        pub status: TerminalStatus => "Its badge.",
+    }
 }
 
 pub_enums! {
-    /// Why a stream event could not be applied.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum InventoryError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum InventoryError => "Why a stream event could not be applied." {
         #[error("terminal resource in session.resource.created is malformed: {message}")] MalformedResource { message: String => "The decoder's message." } => "A `session.resource.created` event for a terminal whose resource is malformed.",
     }
 }
@@ -209,10 +202,8 @@ impl TerminalInventory {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-
+    use serde_json::json;
     fn terminal(id: &str, running: Option<bool>) -> TerminalResource {
         let mut meta = serde_json::Map::new();
         if let Some(r) = running {
@@ -221,7 +212,6 @@ mod tests {
         let v = json!({"id": id, "type": "terminal", "session_id": "conv_1", "metadata": meta});
         TerminalResource::decode(v).unwrap()
     }
-
     fn ev(raw: &str) -> ServerStreamEvent {
         serde_json::from_str(raw).unwrap()
     }
@@ -237,7 +227,6 @@ mod tests {
         assert_eq!(inv.apply_event(&created, 0), Ok(true));
         assert_eq!(inv.apply_event(&created, 0), Ok(true));
         assert_eq!((inv.terminals().len(), inv.user_shells(0).len()), (2, 1));
-
         let pulse = ev(
             r#"{"type":"session.terminal.activity","session_id":"conv_1","terminal_id":"terminal_zsh_u-1"}"#,
         );
@@ -247,7 +236,6 @@ mod tests {
         assert_eq!(inv.next_activity_expiry(10_000), Some(11_500));
         assert_eq!(inv.status(&shell, 11_500), TerminalStatus::Idle);
         assert_eq!(inv.next_activity_expiry(11_500), None);
-
         let del = ev(
             r#"{"type":"session.resource.deleted","resource_id":"terminal_zsh_u-1","resource_type":"terminal","session_id":"conv_1"}"#,
         );
@@ -256,7 +244,6 @@ mod tests {
             (inv.terminals().len(), inv.apply_event(&del, 0)),
             (1, Ok(false))
         );
-
         let mut filt = TerminalInventory::new("conv_1");
         for raw in [
             r#"{"type":"session.resource.created","resource":{"id":"f1","type":"file"}}"#,
@@ -271,7 +258,6 @@ mod tests {
         let bad =
             ev(r#"{"type":"session.resource.created","resource":{"id":"a/b","type":"terminal"}}"#);
         assert!(filt.apply_event(&bad, 0).is_err());
-
         filt.apply_snapshot(vec![
             terminal("t1", Some(false)),
             terminal("t2", None),

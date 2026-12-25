@@ -1,5 +1,8 @@
+import CoreGraphics
 import Foundation
 import Observation
+import OmnigentPlatform
+import QuartzCore
 
 #if os(macOS)
   import AppKit
@@ -22,9 +25,6 @@ nonisolated enum TranscriptNavigation {
       guard let top else { return nil }
       return rows[rows.index(after: top)...].first(where: isUserMessage)
     }
-  }
-  static func userMessages(_ entries: [SegmentEntry]) -> Set<String> {
-    Set(entries.lazy.filter(\.isUserMessage).map(\.id))
   }
 }
 
@@ -51,10 +51,8 @@ struct TranscriptHistoryPrefetch {
   }
 }
 
-@MainActor
-final class TranscriptReadingPosition {
+@MainActor final class TranscriptReadingPosition {
   var historyPrefetch = TranscriptHistoryPrefetch()
-  var nearHistoryStart = false
   var visible: Set<String> = []
   var prependAnchor: String?
   var awaitsPage = false
@@ -75,9 +73,7 @@ final class TranscriptReadingPosition {
   }
   func pageEnded(sourceTop: String?, hasMore: Bool) -> PageOutcome {
     let added = sourceTop != topBeforePage
-    if !added {
-      (awaitsPage, prependAnchor) = (false, nil)
-    }
+    if !added { (awaitsPage, prependAnchor) = (false, nil) }
     guard seeksTop else { return .settled }
     if added, hasMore { return .readNext }
     arrivesAtTop = true
@@ -88,9 +84,7 @@ final class TranscriptReadingPosition {
   }
 }
 
-@MainActor
-@Observable
-final class ScrollTopTracker {
+@MainActor @Observable final class ScrollTopTracker {
   @ObservationIgnored private var lastOffset: CGFloat = 0
   @ObservationIgnored private var isScrolling = false
   @ObservationIgnored private var lastRevealAt = ContinuousClock.now
@@ -139,8 +133,7 @@ final class ScrollTopTracker {
     hideTask = nil
     scrolledUp = false
   }
-  @discardableResult
-  private func updateIsAtTop() -> Bool {
+  @discardableResult private func updateIsAtTop() -> Bool {
     let atTop = ScrollTopReveal.isAtTop(lastOffset, wasAtTop: isAtTop)
     if atTop != isAtTop { isAtTop = atTop }
     return atTop
@@ -166,13 +159,11 @@ nonisolated struct TranscriptFollow: Equatable {
   private(set) var isNearBottom = true
   private var owesCatchUp = false
   private var awaitsFrameLanding = false
-  @MainActor
-  static func waitForFrameLanding() async throws {
+  @MainActor static func waitForFrameLanding() async throws {
     for _ in 0..<10 { try await Task.sleep(for: Theme.Timing.pause(.milliseconds(50))) }
   }
   var showsJumpToLatest: Bool { !follows && !(awaitsFrameLanding && isNearBottom) }
   var jumpTitle: String { pill.title }
-
   struct Pill: Equatable {
     var isShown = false
     var hasUnseenOutput = false
@@ -211,9 +202,7 @@ nonisolated struct TranscriptFollow: Equatable {
   }
   func layoutGrew() -> Bool { follows && !isUserScrolling }
   mutating func jumpToLatest() { follow() }
-  mutating func readEarlier() {
-    (follows, owesCatchUp, awaitsFrameLanding) = (false, false, false)
-  }
+  mutating func readEarlier() { (follows, owesCatchUp, awaitsFrameLanding) = (false, false, false) }
   mutating func frameLatest() {
     readEarlier()
     awaitsFrameLanding = true
@@ -230,10 +219,8 @@ nonisolated struct TranscriptFollow: Equatable {
 }
 
 #if os(macOS)
-  @MainActor
-  final class TranscriptQuoteHistory {
+  @MainActor final class TranscriptQuoteHistory {
     typealias Piece = TranscriptDragSelection.Piece
-
     struct End {
       let pieces: [Piece]
       let index: Int
@@ -243,14 +230,12 @@ nonisolated struct TranscriptFollow: Equatable {
       let shown: TranscriptTableShown
       let part: Int
     }
-
     private struct Target {
       let index: Int
       let down: Bool
       let shown: TranscriptTableShown
       let part: Int
     }
-
     private struct Position {
       let row: String
       let version: Int
@@ -322,8 +307,7 @@ nonisolated struct TranscriptFollow: Equatable {
         position = Self.position(end.shown, part: end.part, in: editor, offset: offset)
       } else if let text = end.piece.displayedText {
         position = Position(
-          row: end.shown.id, version: end.shown.version, part: end.part,
-          prefix: text, suffix: text)
+          row: end.shown.id, version: end.shown.version, part: end.part, prefix: text, suffix: text)
       } else {
         return nil
       }
@@ -344,8 +328,7 @@ nonisolated struct TranscriptFollow: Equatable {
           if !fragment.isEmpty { fragments.append(fragment) }
         }
       }
-      guard !fragments.isEmpty else { return nil }
-      return fragments.joined(separator: "\n")
+      return fragments.isEmpty ? nil : fragments.joined(separator: "\n")
     }
     func visibleEnd(at point: CGPoint) -> End? {
       guard let controller, controller.sessionID == session,
@@ -380,16 +363,13 @@ nonisolated struct TranscriptFollow: Equatable {
       }
       guard let closest else { return nil }
       return End(
-        pieces: pieces, index: closest.index, point: point,
-        down: closest.down, shown: closest.shown, part: closest.part)
+        pieces: pieces, index: closest.index, point: point, down: closest.down,
+        shown: closest.shown, part: closest.part)
     }
   }
 #else
-
-  @MainActor
-  final class TranscriptQuotePicker: UIViewController, UITextViewDelegate {
+  @MainActor final class TranscriptQuotePicker: UIViewController, UITextViewDelegate {
     static let actionTitle = "Select Across Messages\u{2026}"
-
     struct Message {
       let id: String
       let text: String
@@ -410,16 +390,15 @@ nonisolated struct TranscriptFollow: Equatable {
       initialRange = selection.map { NSIntersectionRange($0, whole) } ?? whole
       super.init(nibName: nil, bundle: nil)
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    @available(*, unavailable) required init?(coder: NSCoder) {
+      fatalError("init(coder:) is not supported")
+    }
     override func viewDidLoad() {
       super.viewDidLoad()
       title = "Select Across Messages"
       navigationItem.rightBarButtonItem = UIBarButtonItem(
         systemItem: .done,
-        primaryAction: UIAction { [weak self] _ in
-          self?.dismiss(animated: true)
-        })
+        primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
       view.backgroundColor = .systemBackground
       textView.translatesAutoresizingMaskIntoConstraints = false
       textView.isEditable = false
@@ -438,14 +417,14 @@ nonisolated struct TranscriptFollow: Equatable {
         textView.bottomAnchor.constraint(equalTo: area.bottomAnchor),
       ])
       toolbarItems = [earlierButton, .flexibleSpace(), laterButton]
-      let previous = neighbor?(start.id, true)
-      let next = neighbor?(start.id, false)
+      let (previous, next) = (neighbor?(start.id, true), neighbor?(start.id, false))
       let prefix = previous.map { $0.text + "\n\n" } ?? ""
       textView.text = prefix + start.text + (next.map { "\n\n" + $0.text } ?? "")
       textView.selectedRange = NSRange(
         location: prefix.utf16.count + initialRange.location, length: initialRange.length)
-      earlier = neighbor?(previous?.id ?? start.id, true)
-      later = neighbor?(next?.id ?? start.id, false)
+      (earlier, later) = (
+        neighbor?(previous?.id ?? start.id, true), neighbor?(next?.id ?? start.id, false)
+      )
       updateButtons()
     }
     override func viewDidAppear(_ animated: Bool) {
@@ -500,6 +479,407 @@ nonisolated struct TranscriptFollow: Equatable {
       ].compactMap { $0 }
       return UIMenu(
         children: Array(suggestedActions.prefix(1)) + own + suggestedActions.dropFirst())
+    }
+  }
+#endif
+#if os(macOS)
+  struct MacTranscriptNavigation {
+    let rail: TurnRail
+    let model: TranscriptTablePill
+    let feed: TranscriptScrollFeed
+    let keys: TranscriptTableKeys
+    let step: (TranscriptNavigation.Direction) -> Void
+    let hasMoreHistory: Bool
+    let isLoading: Bool
+    let first: () -> Void
+    let latest: () -> Void
+    let tracker: ScrollTopTracker
+    func apply(_ view: Buttons, in environment: NativeViewContext) {
+      view.turns.mount(rail, in: view, environment: environment)
+      (feed.offsetChanged, feed.scrollPhaseChanged) = (tracker.scrolled, tracker.phaseChanged)
+      (view.hover, view.first, view.latest) = (tracker.hover, first, latest)
+      view.step = keys.hasUserMessages && environment.isEnabled ? step : nil
+      view.show(
+        top: tracker.isShown(hasMoreHistory: hasMoreHistory), loading: isLoading, pill: model.pill,
+        environment: environment)
+    }
+    final class Buttons: TranscriptFlippedView {
+      let turns = TurnRailSurface(frame: .zero)
+      var hover: ((Bool) -> Void)?
+      var step: ((TranscriptNavigation.Direction) -> Void)?
+      var first: (() -> Void)?
+      var latest: (() -> Void)?
+      private var band: NSTrackingArea?
+      private var topButton: NSButton?
+      private var latestButton: NSButton?
+      private var progress: NativeSpinner?
+      private var displayed: TranscriptFollow.Pill?
+      private var language: Locale?
+      private var tint: NSColor?
+      private var showsTop = false
+      override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let step, !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty,
+          event.modifierFlags.intersection([.command, .option, .control, .shift]) == [
+            .command, .option,
+          ]
+        {
+          switch event.specialKey {
+          case .upArrow:
+            step(.previous)
+            return true
+          case .downArrow:
+            step(.next)
+            return true
+          default: break
+          }
+        }
+        return super.performKeyEquivalent(with: event)
+      }
+      override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        let rect = NSRect(
+          x: 0, y: 0, width: bounds.width, height: min(bounds.height, ScrollTopReveal.band))
+        guard band?.rect != rect else { return }
+        if let band { removeTrackingArea(band) }
+        let area = NSTrackingArea(
+          rect: rect, options: [.mouseEnteredAndExited, .activeInActiveApp], owner: self)
+        addTrackingArea(area)
+        band = area
+      }
+      override func mouseEntered(with event: NSEvent) { hover?(true) }
+      override func mouseExited(with event: NSEvent) { hover?(false) }
+      func show(
+        top: Bool, loading: Bool, pill: TranscriptFollow.Pill, environment: NativeViewContext
+      ) {
+        showFirst(top, loading: loading, environment: environment)
+        showLatest(pill, environment: environment)
+        (language, displayed) = (environment.locale, pill)
+      }
+      private func showFirst(_ top: Bool, loading: Bool, environment: NativeViewContext) {
+        let locale = environment.locale
+        if topButton == nil, top || (step != nil && !environment.isTabContentHidden) {
+          let button = makeButton(
+            "transcript-jump-top", symbol: "arrow.up", action: #selector(goFirst))
+          (button.imagePosition, button.alphaValue) = (.imageOnly, 0)
+          button.symbolConfiguration = .init(pointSize: NSFont.systemFontSize, weight: .semibold)
+          button.cell?.setAccessibilityElement(top)
+          topButton = button
+        }
+        guard let button = topButton else { return }
+        if language != locale || button.toolTip == nil {
+          let title = String(localized: "Jump to the first message", locale: locale)
+          button.setToolTip(title)
+          button.configureAccessibility(label: title)
+        }
+        showProgress(loading && top, on: button)
+        guard top != showsTop else { return }
+        (showsTop, button.isEnabled) = (top, top)
+        button.cell?.setAccessibilityElement(top)
+        if top { button.isHidden = false }
+        button.fadeOpacity(
+          to: top ? 1 : 0, duration: 0.15, animated: !environment.accessibilityReduceMotion
+        ) { [weak self, weak button] in if self?.showsTop == false { button?.isHidden = true } }
+      }
+      private func showProgress(_ spins: Bool, on button: NSButton) {
+        if spins, progress == nil {
+          let spinner = NativeSpinner(size: .small, spinning: false)
+          spinner.isHidden = true
+          spinner.configureAccessibility(isElement: false)
+          spinner.setFrameSize(spinner.intrinsicContentSize)
+          button.addSubview(spinner)
+          progress = spinner
+        }
+        progress?.isHidden = !spins
+        progress?.isSpinning = spins
+        button.imagePosition = spins ? .noImage : .imageOnly
+      }
+      private func showLatest(_ pill: TranscriptFollow.Pill, environment: NativeViewContext) {
+        let locale = environment.locale
+        if pill.isShown, latestButton == nil {
+          latestButton = makeButton(
+            "jump-to-latest", symbol: "arrow.down", action: #selector(goLatest))
+        }
+        let color = Theme.running.resolve(in: environment)
+        guard let button = latestButton, displayed != pill || language != locale || color != tint
+        else { return }
+        button.configureAccessibility(
+          label: String(localized: "Jump to latest message", locale: locale),
+          value: pill.hasUnseenOutput ? String(localized: "New output", locale: locale) : "")
+        let title = NSMutableAttributedString()
+        if pill.hasUnseenOutput {
+          title.append(NSAttributedString(string: "● ", attributes: [.foregroundColor: color]))
+        }
+        title.append(NSAttributedString(string: pill.title))
+        (button.attributedTitle, button.isHidden, tint) = (title, !pill.isShown, color)
+        requestLayout()
+      }
+      private func makeButton(_ id: String, symbol: String, action: Selector) -> NSButton {
+        let button = NSButton(title: "", target: self, action: action)
+        (button.bezelStyle, button.image, button.imagePosition, button.isHidden) = (
+          .glass, NativeImage.symbol(symbol), .imageLeading, true
+        )
+        button.font = .systemFont(
+          ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .medium)
+        button.configureAccessibility(id: id)
+        button.cell?.setAccessibilityIdentifier(id)
+        addSubview(button)
+        requestLayout()
+        return button
+      }
+      override func layout() {
+        super.layout()
+        turns.frame = bounds
+        if let topButton {
+          topButton.frame = NSRect(
+            x: (bounds.width - 28) / 2, y: Theme.Spacing.small, width: 28, height: 28)
+          progress?.setFrameOrigin(
+            NSPoint(
+              x: (28 - (progress?.frame.width ?? 0)) / 2,
+              y: (28 - (progress?.frame.height ?? 0)) / 2))
+        }
+        if let latestButton {
+          let width = min(bounds.width, latestButton.intrinsicContentSize.width)
+          let height = Theme.Control.target
+          latestButton.frame = NSRect(
+            x: (bounds.width - width) / 2, y: bounds.height - Theme.Spacing.medium - height,
+            width: width, height: height)
+        }
+      }
+      override func hitTest(_ point: NSPoint) -> NSView? {
+        let point = convert(point, from: unsafe superview)
+        if showsTop, let topButton, topButton.frame.contains(point) { return topButton }
+        if let latestButton, !latestButton.isHidden, latestButton.frame.contains(point) {
+          return latestButton
+        }
+        return turns.hitTest(point)
+      }
+      @objc private func goFirst() { first?() }
+      @objc private func goLatest() { latest?() }
+    }
+  }
+
+  struct TranscriptAccessibleHistory<Element> {
+    private var order: [String] = []
+    private var byID: [String: Element] = [:]
+    private var proxies: [Element?] = []
+    private var labels: [String: (version: Int, text: String?)] = [:]
+    mutating func children(ids: [String], mounted: [Int: [Element]], makeProxy: (String) -> Element)
+      -> [Element]
+    {
+      if ids != order {
+        var retained: [String: Element] = [:]
+        retained.reserveCapacity(ids.count)
+        proxies = ids.map { id in
+          guard id != TranscriptTableRow.headerID, id != TranscriptTableRow.footerID else {
+            return nil
+          }
+          let child = byID[id] ?? makeProxy(id)
+          retained[id] = child
+          return child
+        }
+        (byID, order) = (retained, ids)
+      }
+      var children: [Element] = []
+      children.reserveCapacity(ids.count)
+      for index in proxies.indices {
+        if let controls = mounted[index] {
+          children.append(contentsOf: controls)
+        } else if let child = proxies[index] {
+          children.append(child)
+        }
+      }
+      return children
+    }
+    mutating func label(for id: String, version: Int, read: () -> String?) -> String? {
+      if let previous = labels[id], previous.version == version { return previous.text }
+      let text = read()
+      labels[id] = (version, text)
+      return text
+    }
+    mutating func removed(_ id: String) { labels[id] = nil }
+  }
+#else
+  struct MobileTranscriptNavigation {
+    let rail: TurnRail
+    let tracker: ScrollTopTracker
+    let hasMoreHistory: Bool
+    let isLoading: Bool
+    let first: () -> Void
+    let pill: TranscriptTablePill
+    let keys: TranscriptTableKeys
+    let previous: () -> Void
+    let next: () -> Void
+    let latest: () -> Void
+    func apply(_ view: Buttons, in environment: NativeViewContext) {
+      view.turns.mount(rail, in: view, environment: environment)
+      (view.firstAction, view.previousAction, view.nextAction, view.latestAction) = (
+        first, previous, next, latest
+      )
+      view.show(
+        top: tracker.isShown(hasMoreHistory: hasMoreHistory), loading: isLoading, pill: pill.pill,
+        steps: keys.hasUserMessages, environment: environment)
+    }
+    final class Buttons: UIView {
+      let turns = TurnRailSurface(frame: .zero)
+      var firstAction: () -> Void = {}
+      var previousAction: () -> Void = {}
+      var nextAction: () -> Void = {}
+      var latestAction: () -> Void = {}
+      private let oldest = UIButton(type: .system)
+      private let stepper = UIView()
+      private let earlier = UIButton(type: .system)
+      private let later = UIButton(type: .system)
+      private let newest = UIButton(type: .system)
+      private let unread = UIView()
+      private var displayed: TranscriptFollow.Pill?
+      private var titleFont: UIFont?
+      override init(frame: CGRect) {
+        super.init(frame: frame)
+        configureSemanticGroup()
+        shouldGroupAccessibilityChildren = true
+        stepper.configureSemanticGroup()
+        stepper.shouldGroupAccessibilityChildren = true
+        stepper.identify("transcript-message-stepper")
+        for (button, symbol) in [
+          (oldest, "arrow.up"), (earlier, "chevron.up"), (later, "chevron.down"),
+          (newest, "arrow.down"),
+        ] { configure(button, symbol: symbol) }
+        oldest.identify("transcript-jump-top")
+        (oldest.layer.opacity, oldest.isHidden) = (0, true)
+        oldest.setInteractionEnabled(false)
+        oldest.setPrimaryAction { [weak self] in self?.firstAction() }
+        addSubviews([oldest, stepper])
+        stepper.addSubviews([earlier, later])
+        stepper.setAccessibleElements([earlier, later])
+        insert(newest, below: stepper)
+        newest.identify("jump-to-latest")
+        earlier.setPrimaryAction { [weak self] in self?.previousAction() }
+        later.setPrimaryAction { [weak self] in self?.nextAction() }
+        newest.setPrimaryAction { [weak self] in self?.latestAction() }
+        unread.setInteractionEnabled(false)
+        unread.configureAccessibility(isElement: false)
+        unread.setSurface(cornerRadius: 3, continuous: false)
+        newest.addSubview(unread)
+      }
+      required init?(coder: NSCoder) { nil }
+      private func configure(_ button: UIButton, symbol: String) {
+        var config = UIButton.Configuration.glass()
+        (config.cornerStyle, config.image, config.imagePadding, config.contentInsets) = (
+          .capsule, NativeImage.symbol(symbol), Theme.Spacing.small, .zero
+        )
+        config.baseForegroundColor = .label
+        config.preferredSymbolConfigurationForImage = .init(textStyle: .body, scale: .medium)
+        button.configuration = config
+      }
+      func show(
+        top: Bool, loading: Bool, pill: TranscriptFollow.Pill, steps: Bool,
+        environment: NativeViewContext
+      ) {
+        let locale = environment.locale
+        oldest.configureAccessibility(
+          label: String(localized: "Jump to the first message", locale: locale))
+        if oldest.configuration?.showsActivityIndicator != (top && loading) {
+          oldest.configuration?.showsActivityIndicator = top && loading
+        }
+        earlier.configureAccessibility(
+          label: String(localized: "Previous user message", locale: locale))
+        later.configureAccessibility(label: String(localized: "Next user message", locale: locale))
+        newest.configureAccessibility(
+          label: String(localized: "Jump to latest message", locale: locale),
+          value: pill.hasUnseenOutput ? String(localized: "New output", locale: locale) : "")
+        unread.backgroundColor = Theme.running.resolve(in: environment)
+        if oldest.isUserInteractionEnabled != top || stepper.isHidden == steps
+          || displayed?.isShown != pill.isShown
+        {
+          stepper.isHidden = !steps
+          if oldest.isUserInteractionEnabled != top {
+            showTop(top, animated: Theme.Motion.isEnabled && !environment.accessibilityReduceMotion)
+          }
+          setAccessibleElements(
+            (top ? [oldest] : []) + (steps ? [earlier, later] : []) + (pill.isShown ? [newest] : [])
+          )
+        }
+        showLatest(pill, environment: environment)
+      }
+      private func showLatest(_ pill: TranscriptFollow.Pill, environment: NativeViewContext) {
+        let traits = UITraitCollection(
+          preferredContentSizeCategory: environment.dynamicTypeSize.category)
+        let font = UIFont.systemFont(
+          ofSize: UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize,
+          weight: environment.legibilityWeight == .bold ? .semibold : .medium)
+        guard displayed != pill || titleFont != font else { return }
+        (titleFont, displayed, newest.isHidden, unread.isHidden) = (
+          font, pill, !pill.isShown, !pill.hasUnseenOutput
+        )
+        var configuration = newest.configuration
+        configuration?.preferredSymbolConfigurationForImage = .init(
+          textStyle: .callout, scale: .small)
+        configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+          var attributes = $0
+          attributes.font = font
+          return attributes
+        }
+        configuration?.title = pill.title
+        configuration?.contentInsets = .init(
+          top: Theme.Spacing.small, leading: Theme.Spacing.medium + (pill.hasUnseenOutput ? 10 : 0),
+          bottom: Theme.Spacing.small, trailing: Theme.Spacing.medium)
+        newest.configuration = configuration
+        setNeedsLayout()
+      }
+      private func showTop(_ visible: Bool, animated: Bool) {
+        let layer = oldest.layer
+        let start = oldest.isHidden ? 0 : layer.presentation()?.opacity ?? layer.opacity
+        let end: Float = visible ? 1 : 0
+        oldest.isUserInteractionEnabled = visible
+        layer.removeAnimation(forKey: "jumpToTop")
+        if visible { oldest.isHidden = false }
+        layer.opacity = end
+        guard animated, UIView.areAnimationsEnabled, start != end else {
+          if !visible { oldest.isHidden = true }
+          return
+        }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        (fade.fromValue, fade.toValue, fade.duration, fade.timingFunction) = (
+          start, end, Theme.Motion.feedback, CAMediaTimingFunction(name: .easeInEaseOut)
+        )
+        CATransaction.begin()
+        if !visible {
+          CATransaction.setCompletionBlock { [weak oldest] in
+            MainActor.assumeIsolated {
+              if let oldest, !oldest.isUserInteractionEnabled { oldest.isHidden = true }
+            }
+          }
+        }
+        layer.add(fade, forKey: "jumpToTop")
+        CATransaction.commit()
+      }
+      override func layoutSubviews() {
+        super.layoutSubviews()
+        turns.frame = bounds
+        let (width, inset, target) = (
+          Theme.Control.target + 14, Theme.Spacing.medium, Theme.Control.target
+        )
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        oldest.frame = CGRect(
+          x: (bounds.width - target) / 2, y: Theme.Spacing.small, width: target, height: target)
+        let trailing = rtl ? inset : bounds.width - inset - width
+        stepper.frame = CGRect(
+          x: trailing, y: bounds.height - inset - 2 * width - Theme.Spacing.small, width: width,
+          height: 2 * width + Theme.Spacing.small)
+        earlier.frame = CGRect(origin: .zero, size: CGSize(width: width, height: width))
+        later.frame = earlier.frame.offsetBy(dx: 0, dy: width + Theme.Spacing.small)
+        let fit = newest.sizeThatFits(bounds.size)
+        let size = CGSize(width: min(bounds.width, fit.width), height: max(target, fit.height))
+        newest.frame = CGRect(
+          x: (bounds.width - size.width) / 2, y: bounds.height - inset - size.height,
+          width: size.width, height: size.height)
+        unread.frame = CGRect(
+          x: rtl ? size.width - inset - 6 : inset, y: (size.height - 6) / 2, width: 6, height: 6)
+      }
+      override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self || hit === stepper ? nil : hit
+      }
     }
   }
 #endif

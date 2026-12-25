@@ -1,9 +1,8 @@
 //! Per-session bounded stream log retention.
 
-use serde_json::json;
-
 use super::{MAX_BYTES, MAX_EVENTS};
 use crate::client::test_support::{RouteTransport, connected, json_str};
+use serde_json::json;
 
 #[test]
 fn stream_log_orders_filters_clears_and_evicts() {
@@ -23,7 +22,6 @@ fn stream_log_orders_filters_clears_and_evicts() {
     c.clear_stream_log("conv_a");
     assert_eq!(c.stream_log("conv_a", None), []);
     assert_eq!(c.stream_log("conv_b", None).len(), 1);
-
     let c = connected(RouteTransport::local());
     for index in 0..MAX_EVENTS + 3 {
         c.record_stream_log("conv_a", &json!({"n": index}), 0);

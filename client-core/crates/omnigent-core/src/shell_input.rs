@@ -76,17 +76,12 @@ pub fn native_shell_offset(text: &str, harness: &str) -> Option<usize> {
 }
 
 pub_structs! {
-    /// What a draft's send carries besides its text.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-    #[allow(clippy::struct_excessive_bools, reason = "independent parts of one send, each refusing a shell command")]
-    pub struct ShellSendContext {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] #[allow(clippy::struct_excessive_bools, reason = "independent parts of one send, each refusing a shell command")] pub struct ShellSendContext => "What a draft's send carries besides its text." {
         pub mentions: bool => "Workspace paths tagged with `@`.",
         pub quotes: bool => "Reply quotes.",
         pub review_comments: bool => "Local review comments.",
     }
-    /// A draft the session would run as a shell command.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct ShellInput {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ShellInput => "A draft the session would run as a shell command." {
         pub offset: usize => "The byte offset of its `!`.",
         pub refusal: Option<&'static str> => "Why sending it is refused; `None` when it can go out.",
     }

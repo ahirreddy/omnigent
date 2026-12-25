@@ -31,38 +31,7 @@ const DEMO_PROJECT_NAME: &str = "Mobile release";
 /// The sample reply the demo streams for a message.
 pub const DEMO_REPLY_TEXT: &str = "Got it. This is a sample reply from the offline demo. Your message stayed in this conversation. You can try another message or create a new session.";
 /// The reply to a message that asks for detail: long and slow enough to queue follow-ups, with files, while it streams.
-pub const DEMO_DETAILED_REPLY_TEXT: &str = "Here is the detailed version. The offline demo streams this answer one word at a time so there \
-is time to try what a running turn allows: type a follow-up and queue it for after this turn, \
-attach a file or an image to it, steer the agent with Send now, or stop the reply. Queued \
-messages wait in the strip above the composer, keep their files and paths, and send in order as \
-soon as the turn ends. You can edit a queued message before it goes, move it back into the \
-composer, or remove it, and the queue keeps the rest in the order you added them. The open \
-questions in the sample sessions fall into three groups. The first is the approval flow: \
-whether a reviewer must approve every change or only those that touch shared settings, and who \
-can approve when the usual reviewer is away. The second is the rollout: whether the new layout \
-ships to everyone at once or to a small group first, and what the team watches before widening \
-it. The third is the cleanup: which old screens can go once the new ones are in place, and how \
-long the old links keep working for people who saved them. Each question has a draft answer in \
-the design notes, but none is settled yet, so the next step is to pick an owner for each one \
-and agree on a date to decide. Until then the work can continue on the parts that do not depend \
-on the answers, such as the layout of the review screen and the wording of the notices people \
-see when something changes. For the approval flow, the draft suggests that changes to shared \
-settings always need a second reviewer, while changes that stay inside one project need only \
-the owner. When the usual reviewer is away, anyone listed as a backup for that project can \
-approve, and the session notes who did. The open part is whether a backup can approve their own \
-change, which the draft leaves to each team for now. For the rollout, the draft starts with the \
-people who asked for the new layout, then widens to each team in turn over two weeks. The team \
-watches how often people switch back to the old layout, how long reviews take, and how many \
-questions come in about where things moved. If any of those get worse, the rollout pauses until \
-the cause is understood and fixed. For the cleanup, the draft keeps the old screens for one \
-release after everyone has moved, then removes them. Saved links to old screens open the \
-matching new screen, with a short notice that explains the move, for at least six months. The \
-open part is what to do with reports that only exist on the old screens, which may need to be \
-rebuilt or retired. If you want, I can turn these into a short checklist with an owner and a \
-date for each item, or draft the message that asks each owner to confirm. Either way, the \
-decisions are small enough to make in one meeting if the owners read the notes beforehand. \
-Nothing here reaches a real agent or host, and every session stays on this device until you \
-connect to a server.";
+pub const DEMO_DETAILED_REPLY_TEXT: &str = "Here is the detailed version. The offline demo streams this answer one word at a time so there is time to try what a running turn allows: type a follow-up and queue it for after this turn, attach a file or an image to it, steer the agent with Send now, or stop the reply. Queued messages wait in the strip above the composer, keep their files and paths, and send in order as soon as the turn ends. You can edit a queued message before it goes, move it back into the composer, or remove it, and the queue keeps the rest in the order you added them. The open questions in the sample sessions fall into three groups. The first is the approval flow: whether a reviewer must approve every change or only those that touch shared settings, and who can approve when the usual reviewer is away. The second is the rollout: whether the new layout ships to everyone at once or to a small group first, and what the team watches before widening it. The third is the cleanup: which old screens can go once the new ones are in place, and how long the old links keep working for people who saved them. Each question has a draft answer in the design notes, but none is settled yet, so the next step is to pick an owner for each one and agree on a date to decide. Until then the work can continue on the parts that do not depend on the answers, such as the layout of the review screen and the wording of the notices people see when something changes. For the approval flow, the draft suggests that changes to shared settings always need a second reviewer, while changes that stay inside one project need only the owner. When the usual reviewer is away, anyone listed as a backup for that project can approve, and the session notes who did. The open part is whether a backup can approve their own change, which the draft leaves to each team for now. For the rollout, the draft starts with the people who asked for the new layout, then widens to each team in turn over two weeks. The team watches how often people switch back to the old layout, how long reviews take, and how many questions come in about where things moved. If any of those get worse, the rollout pauses until the cause is understood and fixed. For the cleanup, the draft keeps the old screens for one release after everyone has moved, then removes them. Saved links to old screens open the matching new screen, with a short notice that explains the move, for at least six months. The open part is what to do with reports that only exist on the old screens, which may need to be rebuilt or retired. If you want, I can turn these into a short checklist with an owner and a date for each item, or draft the message that asks each owner to confirm. Either way, the decisions are small enough to make in one meeting if the owners read the notes beforehand. Nothing here reaches a real agent or host, and every session stays on this device until you connect to a server.";
 const DETAILED_REPLY_TICKS_PER_WORD: usize = 3;
 /// The text appended to a reply the user stopped.
 pub const REPLY_STOPPED: &str = "Reply stopped.";
@@ -185,26 +154,35 @@ fn confirm_model(snapshot: &mut Map<String, Value>, model: Value) {
     snapshot.insert("reported_model".into(), model);
 }
 
+const fn touch(session: &mut WorkspaceSession, now: i64) {
+    session.snapshot.updated_at = Field::Present(now);
+    session.revision = session.revision.saturating_add(1);
+}
+
 fn configure_snapshot(object: &mut Map<String, Value>) {
     let configuration = demo_configuration();
-    object.insert("agent_id".into(), json!(configuration.agent_id));
-    object.insert("harness".into(), json!(configuration.harness));
-    object.insert("model_override".into(), json!(configuration.model_override));
     confirm_model(object, json!(configuration.base_model));
-    object.insert("reasoning_effort".into(), Value::Null);
-    object.insert("host_id".into(), json!(configuration.host_id));
-    object.insert("host_online".into(), json!(true));
-    object.insert("runner_online".into(), json!(true));
-    object.insert(
-        "model_options".into(),
-        Value::Array(
-            configuration
-                .models
-                .iter()
-                .map(ModelChoice::to_value)
-                .collect(),
+    for (key, value) in [
+        ("agent_id", json!(configuration.agent_id)),
+        ("harness", json!(configuration.harness)),
+        ("model_override", json!(configuration.model_override)),
+        ("reasoning_effort", Value::Null),
+        ("host_id", json!(configuration.host_id)),
+        ("host_online", json!(true)),
+        ("runner_online", json!(true)),
+        (
+            "model_options",
+            Value::Array(
+                configuration
+                    .models
+                    .iter()
+                    .map(ModelChoice::to_value)
+                    .collect(),
+            ),
         ),
-    );
+    ] {
+        object.insert(key.into(), value);
+    }
     let labels = object
         .entry("labels")
         .or_insert_with(|| Value::Object(Map::new()));
@@ -509,8 +487,7 @@ impl DemoTransport {
                 session.snapshot.status = SessionStatus::Idle;
                 false
             };
-            session.revision = session.revision.saturating_add(1);
-            session.snapshot.updated_at = Field::Present(*now);
+            touch(session, *now);
             changed.push(session_id.clone());
             streaming
         });
@@ -1067,11 +1044,9 @@ impl DemoState {
         }))
         .map_err(|_| Reject(500, "Could not start the reply"))?;
         let session = self.find_mut(id)?;
-        session.snapshot.items.push(user);
-        session.snapshot.items.push(reply);
+        session.snapshot.items.extend([user, reply]);
         session.snapshot.status = SessionStatus::Running;
-        session.snapshot.updated_at = Field::Present(now);
-        session.revision = session.revision.saturating_add(1);
+        touch(session, now);
         let (reply_text, ticks_per_word) = if text.to_lowercase().contains("in detail") {
             (DEMO_DETAILED_REPLY_TEXT, DETAILED_REPLY_TICKS_PER_WORD)
         } else {
@@ -1106,8 +1081,7 @@ impl DemoState {
             item.status = Some(ItemStatus::Incomplete);
         }
         session.snapshot.status = SessionStatus::Idle;
-        session.snapshot.updated_at = Field::Present(now);
-        session.revision = session.revision.saturating_add(1);
+        touch(session, now);
         Ok(())
     }
 
@@ -1155,8 +1129,7 @@ impl DemoState {
             .snapshot
             .pending_elicitations
             .retain(|request| request.elicitation_id != decision_id);
-        session.snapshot.updated_at = Field::Present(now);
-        session.revision = session.revision.saturating_add(1);
+        touch(session, now);
         Ok((202, json!({"queued": false})))
     }
 

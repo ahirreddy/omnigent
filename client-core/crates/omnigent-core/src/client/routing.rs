@@ -277,10 +277,9 @@ fn body_str<'a>(body: Option<&'a Value>, key: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-
+    use crate::testing::{asserts, eqs, for_cases};
+    use serde_json::json;
     fn labels(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
             .iter()
@@ -291,59 +290,44 @@ mod tests {
     #[test]
     fn host_ancestors_skills_and_managed_host() {
         use Reported as R;
-
         let mut rt = ReplicaRouting::default();
-        let side = labels(&[(SIDE_CHAT_SOURCE_LABEL, "conv_child")]);
-        let req_h = labels(&[(REQUESTED_HOST_LABEL, "host_new")]);
+        let (side, req_h) = (
+            labels(&[(SIDE_CHAT_SOURCE_LABEL, "conv_child")]),
+            labels(&[(REQUESTED_HOST_LABEL, "host_new")]),
+        );
         rt.record("conv_a", R::Value("host_a"), R::Unsaid, None);
         rt.record("conv_child", R::Cleared, R::Value("conv_a"), None);
         rt.record("conv_side", R::Unsaid, R::Unsaid, Some(&side));
         rt.record("conv_new", R::Cleared, R::Unsaid, Some(&req_h));
-        for (sid, h) in [
-            ("conv_a", Some("host_a")),
-            ("conv_child", Some("host_a")),
-            ("conv_side", Some("host_a")),
-            ("conv_new", Some("host_new")),
-            ("conv_unknown", None),
-        ] {
+        for_cases! { (sid, h) in {
+            ("conv_a", Some("host_a")); ("conv_child", Some("host_a"));
+            ("conv_side", Some("host_a")); ("conv_new", Some("host_new")); ("conv_unknown", None);
+        } {
             let ad = rt.address("GET", &format!("/v1/sessions/{sid}/items"), &[], None);
             assert_eq!((ad.host.as_deref(), ad.keyed), (h, h.is_some()), "{sid}");
-        }
-        let u = rt.address("GET", "/v1/sessions/conv_unknown/items", &[], None);
-        assert_eq!(u.unresolved_session.as_deref(), Some("conv_unknown"));
-        assert_eq!(
-            rt.address("GET", "/v1/sessions/conv_unknown", &[], None)
-                .unresolved_session,
-            None
-        );
+        }}
         rt.record("conv_x", R::Cleared, R::Value("conv_y"), None);
         rt.record("conv_y", R::Cleared, R::Value("conv_x"), None);
-        assert_eq!(rt.session_host("conv_x"), None);
         rt.mark_hostless("conv_gc");
-        assert!(!rt.needs_lookup("conv_gc"));
+        let gc_before = rt.needs_lookup("conv_gc");
         rt.record_parent("conv_gc", "conv_unknown");
-        assert!(rt.needs_lookup("conv_gc"));
         rt.record_ancestor("conv_deep", "conv_a");
-        assert_eq!(rt.session_host("conv_deep"), Some("host_a"));
-
         let q = [("host_id", "host_b".into()), ("session_id", String::new())];
-        assert_eq!(
-            rt.address("GET", "/v1/skills", &q, None).host.as_deref(),
-            Some("host_b")
-        );
         let body = json!({"sandbox_provider": "modal", "host_id": "host_new"});
         let mh = "/v1/sessions/conv_a/managed-host";
-        assert_eq!(
-            rt.address("POST", mh, &[], Some(&body)).host.as_deref(),
-            Some("host_new")
-        );
-        assert_eq!(rt.address("POST", mh, &[], Some(&json!({}))).host, None);
+        asserts! { !gc_before; rt.needs_lookup("conv_gc"); }
+        eqs! {
+            rt.address("GET", "/v1/sessions/conv_unknown/items", &[], None).unresolved_session.as_deref() => Some("conv_unknown");
+            rt.address("GET", "/v1/sessions/conv_unknown", &[], None).unresolved_session => None;
+            (rt.session_host("conv_x"), rt.session_host("conv_deep")) => (None, Some("host_a"));
+            rt.address("GET", "/v1/skills", &q, None).host.as_deref() => Some("host_b");
+            (rt.address("POST", mh, &[], Some(&body)).host.as_deref(), rt.address("POST", mh, &[], Some(&json!({}))).host) => (Some("host_new"), None);
+        }
     }
 
     #[test]
     fn modal_routing_and_wrong_replica() {
         use Reported as R;
-
         let mut m = ReplicaRouting::default();
         for (s, h) in [
             ("conv_1", "host_b"),
@@ -352,51 +336,29 @@ mod tests {
         ] {
             m.record(s, R::Value(h), R::Unsaid, None);
         }
-        assert_eq!(m.address("GET", "/v1/sessions", &[], None).host, None);
+        let before = m.address("GET", "/v1/sessions", &[], None).host;
         m.resolve_modal();
-        m.record("conv_4", R::Value("host_c"), R::Unsaid, None);
-        m.record("conv_5", R::Value("host_c"), R::Unsaid, None);
-        m.resolve_modal();
-        assert_eq!(m.modal(), Some("host_b"));
-        let q3 = [("session_id", "conv_3".into())];
-        let mgd = json!({"host_type": "managed", "host_id": "host_m"});
-        let hq = json!({"host_id": "host_q"});
-        let empty = json!({});
-        let cases = [
-            ("GET", "/v1/sessions", &[][..], None, Some("host_b")),
-            (
-                "GET",
-                "/v1/hosts/host_z/runners",
-                &[][..],
-                None,
-                Some("host_z"),
-            ),
-            ("POST", "/v1/sessions", &[][..], Some(&hq), Some("host_q")),
-            ("POST", "/v1/sessions", &[][..], Some(&empty), None),
-            (
-                "POST",
-                "/v1/sessions/conv_1/fork",
-                &[][..],
-                Some(&mgd),
-                Some("host_m"),
-            ),
-            (
-                "POST",
-                "/v1/sessions/conv_1/fork",
-                &[][..],
-                None,
-                Some("host_b"),
-            ),
-            ("GET", "/v1/skills", &q3[..], None, Some("host_c")),
-        ];
-        for (meth, p, q, b, want) in cases {
-            assert_eq!(m.address(meth, p, q, b).host.as_deref(), want, "{meth} {p}");
+        for s in ["conv_4", "conv_5"] {
+            m.record(s, R::Value("host_c"), R::Unsaid, None);
         }
+        m.resolve_modal();
+        let (q3, mgd, hq, empty) = (
+            [("session_id", "conv_3".into())],
+            json!({"host_type": "managed", "host_id": "host_m"}),
+            json!({"host_id": "host_q"}),
+            json!({}),
+        );
+        for_cases! { (meth, p, q, b, want) in {
+            ("GET", "/v1/sessions", &[][..], None, Some("host_b"));
+            ("GET", "/v1/hosts/host_z/runners", &[][..], None, Some("host_z"));
+            ("POST", "/v1/sessions", &[][..], Some(&hq), Some("host_q"));
+            ("POST", "/v1/sessions", &[][..], Some(&empty), None);
+            ("POST", "/v1/sessions/conv_1/fork", &[][..], Some(&mgd), Some("host_m"));
+            ("POST", "/v1/sessions/conv_1/fork", &[][..], None, Some("host_b"));
+            ("GET", "/v1/skills", &q3[..], None, Some("host_c"));
+        } { assert_eq!(m.address(meth, p, q, b).host.as_deref(), want, "{meth} {p}"); }}
         let wr = br#"{"error":{"code":"wrong_replica","message":"elsewhere"}}"#;
-        assert!(is_wrong_replica(400, wr) && !is_wrong_replica(409, wr));
-        assert!(!is_wrong_replica(
-            400,
-            br#"{"error":{"code":"runner_unavailable"}}"#
-        ));
+        eqs! { (before, m.modal()) => (None, Some("host_b")); }
+        asserts! { is_wrong_replica(400, wr); !is_wrong_replica(409, wr); !is_wrong_replica(400, br#"{"error":{"code":"runner_unavailable"}}"#); }
     }
 }

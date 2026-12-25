@@ -14,12 +14,34 @@ struct TranscriptTableTextMessage {
     case user
     case answer
   }
+  enum Entry {
+    case accessory(TranscriptTableAccessory)
+    case piece(MessageTextPiece)
+    case empty
+  }
+  enum PromptFold {
+    case collapsed
+    case expanded
+  }
+  struct Run {
+    var id: Int
+    var gapAbove: CGFloat
+    var blocks: [MarkdownBlock]
+    var inlineMath: [String]
+  }
   let role: Role
   let row: Row
   let decoration: MessageDecoration
   let markdown: String
   let split: MessageTextSplit
   let entries: [Entry]
+  var promptFold: PromptFold?
+  var originFold: PromptFold?
+  var belowBubble: TranscriptTableAccessory?
+  var avatar: String?
+  var speaker: String? {
+    role == .user ? (decoration.showsAvatar ? "\(row.author ?? "Someone") said" : "You said") : nil
+  }
   var tableForLookahead: (piece: Int, table: MarkdownTable)? {
     guard role == .answer, markdown.utf8.count <= 8 * 1024 else { return nil }
     let cellLimit = 48
@@ -32,44 +54,25 @@ struct TranscriptTableTextMessage {
     }
     return nil
   }
-
-  enum Entry {
-    case accessory(TranscriptTableAccessory)
-    case piece(MessageTextPiece)
-    case empty
-  }
-
-  enum PromptFold {
-    case collapsed
-    case expanded
-  }
-  var promptFold: PromptFold?
-  var originFold: PromptFold?
-  var belowBubble: TranscriptTableAccessory?
-  var avatar: String?
-  var speaker: String? {
-    guard role == .user else { return nil }
-    return decoration.showsAvatar ? "\(row.author ?? "Someone") said" : "You said"
-  }
   func textWidth(_ metrics: TranscriptTableTextMetrics, layoutWidth: LayoutWidth) -> CGFloat {
-    switch role {
-    case .answer: metrics.columnWidth
-    case .user: metrics.promptWidth(layoutWidth, besideAvatar: avatar != nil)
-    }
+    role == .answer
+      ? metrics.columnWidth : metrics.promptWidth(layoutWidth, besideAvatar: avatar != nil)
   }
-  private static func promptStatus(_ message: Row) -> TranscriptTableAccessory? {
-    if let outcome = message.startupDelivery { return .startupDelivery(outcome) }
-    return message.interrupted ? .interrupted : nil
+  private static func promptStatus(_ message: Row, decoration: MessageDecoration)
+    -> TranscriptTableAccessory?
+  {
+    message.startupDelivery.map(TranscriptTableAccessory.startupDelivery)
+      ?? (message.interrupted ? .interrupted : nil)
+      ?? (message.awaitingAgentSince == nil
+        ? decoration.promptState.map(TranscriptTableAccessory.promptState) : nil)
   }
   static func make(
     _ row: TranscriptTableRow, ramp: TypeRamp, expandsPrompt: Bool = false,
-    expandsOrigin: Bool = false, commands: [SlashCommand] = [],
-    attachmentOnlyAnswers: Bool = false, awaitingPrompts: Bool = false
+    expandsOrigin: Bool = false, commands: [SlashCommand] = [], attachmentOnlyAnswers: Bool = false,
+    awaitingPrompts: Bool = false
   ) -> Self? {
-    guard case .segment(let entry) = row.content,
-      case .item(.message(let message)) = entry.segment
-    else { return nil }
-    guard !message.isStreaming,
+    guard case .segment(let entry) = row.content, case .item(.message(let message)) = entry.segment,
+      !message.isStreaming,
       message.awaitingAgentSince == nil
         || (awaitingPrompts && message.role == .user && message.originSessionId == nil)
     else { return nil }
@@ -99,14 +102,12 @@ struct TranscriptTableTextMessage {
         split: MessageTextSplits.shared.split(body.markdown, ramp: ramp),
         entries: attachments + body.entries + unsupported, promptFold: body.fold)
       made = made.fromSession(message.originSessionId, expands: expandsOrigin, ramp: ramp)
-      made.belowBubble = promptStatus(message)
+      made.belowBubble = promptStatus(message, decoration: decoration)
       if decoration.showsAvatar { made.avatar = message.author }
     case .tool: return nil
     }
-    guard made.entries.contains(where: { if case .empty = $0 { false } else { true } }) else {
-      return nil
-    }
-    return made
+    return made.entries.contains(where: { if case .empty = $0 { false } else { true } })
+      ? made : nil
   }
 
   private struct PromptBody {
@@ -140,8 +141,7 @@ struct TranscriptTableTextMessage {
       markdown = PromptCommand.marked(markdown, commands: commands)
     }
     markdown = references?.resolve(markdown)?.markdown ?? markdown
-    let mentions: [Entry] =
-      prompt.mentions.isEmpty ? [] : [.accessory(.mentions(prompt.mentions))]
+    let mentions: [Entry] = prompt.mentions.isEmpty ? [] : [.accessory(.mentions(prompt.mentions))]
     var body = mentions + pieces(of: markdown, ramp: ramp) + subject + toggle
     if body.isEmpty, !message.text.isEmpty { body = [.empty] }
     return PromptBody(markdown: markdown, entries: body, fold: fold)
@@ -154,23 +154,20 @@ struct TranscriptTableTextMessage {
         entries: [.accessory(.origin(sessionID: origin))] + entries, promptFold: promptFold,
         originFold: .expanded)
     }
-    let preview = SessionOrigin.preview(row.text)
     return Self(
       role: role, row: row, decoration: decoration, markdown: "",
       split: MessageTextSplits.shared.split("", ramp: ramp),
-      entries: [.accessory(.collapsedOrigin(sessionID: origin, preview: preview))],
-      originFold: .collapsed)
+      entries: [
+        .accessory(.collapsedOrigin(sessionID: origin, preview: SessionOrigin.preview(row.text)))
+      ], originFold: .collapsed)
   }
   private static func pieces(of markdown: String, ramp: TypeRamp) -> [Entry] {
-    guard !markdown.isEmpty else { return [] }
-    return MessageTextSplits.shared.split(markdown, ramp: ramp).pieces.map(Entry.piece)
+    markdown.isEmpty
+      ? [] : MessageTextSplits.shared.split(markdown, ramp: ramp).pieces.map(Entry.piece)
   }
   var accessories: [TranscriptTableAccessory] {
-    let stacked = entries.compactMap { entry -> TranscriptTableAccessory? in
-      if case .accessory(let accessory) = entry { return accessory }
-      return nil
-    }
-    return stacked + (belowBubble.map { [$0] } ?? [])
+    entries.compactMap { if case .accessory(let accessory) = $0 { accessory } else { nil } }
+      + (belowBubble.map { [$0] } ?? [])
   }
   var gaps: [CGFloat] {
     var gaps: [CGFloat] = []
@@ -187,13 +184,6 @@ struct TranscriptTableTextMessage {
     }
     return gaps
   }
-
-  struct Run {
-    var id: Int
-    var gapAbove: CGFloat
-    var blocks: [MarkdownBlock]
-    var inlineMath: [String]
-  }
   var runs: [Run] {
     split.pieces.compactMap { piece in
       guard case .text(let blocks) = piece.content else { return nil }
@@ -204,6 +194,7 @@ struct TranscriptTableTextMessage {
 }
 
 struct TranscriptTableTextMetrics: Equatable {
+  static let avatarLane: CGFloat = 24 + Theme.Spacing.small
   var columnX: CGFloat
   var columnWidth: CGFloat
   let hasHinge: Bool
@@ -228,7 +219,6 @@ struct TranscriptTableTextMetrics: Equatable {
     (layoutWidth == .compact ? Theme.Spacing.extraLarge : Theme.Spacing.section)
       + Theme.Spacing.small
   }
-  static let avatarLane: CGFloat = 24 + Theme.Spacing.small
   func promptWidth(_ layoutWidth: LayoutWidth, besideAvatar: Bool = false) -> CGFloat {
     let lane = besideAvatar ? Self.avatarLane : 0
     let bubble = min(
@@ -249,10 +239,8 @@ extension MarkdownBlock {
   }
 }
 
-@MainActor
-final class TranscriptTableStreamingText {
-  @MainActor
-  private final class Stream {
+@MainActor final class TranscriptTableStreamingText {
+  @MainActor private final class Stream {
     let memo = MarkdownRenderMemo()
     var source: String?
     var serial = -1
@@ -275,9 +263,8 @@ final class TranscriptTableStreamingText {
   func message(for row: TranscriptTableRow, ramp: TypeRamp, serial: Int)
     -> TranscriptTableTextMessage?
   {
-    guard case .segment(let entry) = row.content,
-      case .item(.message(let message)) = entry.segment, message.role == .assistant,
-      message.isStreaming, !message.interrupted,
+    guard case .segment(let entry) = row.content, case .item(.message(let message)) = entry.segment,
+      message.role == .assistant, message.isStreaming, !message.interrupted,
       message.awaitingAgentSince == nil, message.activity == nil, message.attachments.isEmpty
     else { return nil }
     let decoration = entry.decorations[message.id] ?? MessageDecoration()
@@ -306,36 +293,30 @@ final class TranscriptTableStreamingText {
       } else if next.pieces.count < oldCount, !stream.closed.isEmpty {
         stream.closed = stream.closed.filter { $0.key < next.pieces.count - 1 }
       }
-      stream.source = text
-      stream.serial = serial
-      stream.document = nil
+      (stream.source, stream.serial, stream.document) = (text, serial, nil)
     }
     guard let split = stream.split else { return nil }
     return TranscriptTableTextMessage(
       role: .answer, row: message, decoration: decoration, markdown: text, split: split,
-      entries: split.pieces.map(TranscriptTableTextMessage.Entry.piece) + [
-        .accessory(.responding)
-      ])
+      entries: split.pieces.map(TranscriptTableTextMessage.Entry.piece) + [.accessory(.responding)])
   }
   private static func supports(_ piece: MessageTextPiece) -> Bool {
     switch piece.content {
-    case .text: return piece.inlineMath.isEmpty
-    #if os(macOS)
+    case .text: return piece.inlineMath.isEmpty #if os(macOS)
       case .block(.table(let table)): return MacMarkdownTable.supports(table)
     #endif
     case .block: return false
     }
   }
-
   #if os(iOS)
     func document(for message: TranscriptTableTextMessage, palette: MessageTextPalette)
       -> MessageTextDocument?
     {
-      guard let run = message.runs.first else { return nil }
-      return document(for: run.blocks, piece: run.id, in: message, palette: palette)
+      message.runs.first.map {
+        document(for: $0.blocks, piece: $0.id, in: message, palette: palette)
+      }
     }
   #endif
-
   func document(
     for blocks: [MarkdownBlock], piece: Int, in message: TranscriptTableTextMessage,
     palette: MessageTextPalette
@@ -370,15 +351,14 @@ final class TranscriptSecondaryProse: NSObject {
     environment: TranscriptTableEnvironment, usesSecondaryColor: Bool = true,
     palette: @escaping () -> MessageTextPalette?
   ) {
-    (self.usesSecondaryColor, self.environment) = (usesSecondaryColor, environment)
-    currentPalette = palette
+    (self.usesSecondaryColor, self.environment, currentPalette) = (
+      usesSecondaryColor, environment, palette
+    )
   }
   convenience init(style: TranscriptNativeTextStyle) {
     self.init(environment: style.environment) {
-      guard style.isEnabled, style.environment.values?.markdownOutputRendering == .rich else {
-        return nil
-      }
-      return style.palette
+      style.isEnabled && style.environment.values?.markdownOutputRendering == .rich
+        ? style.palette : nil
     }
   }
   static func supports(_ blocks: [MarkdownBlock]) -> Bool {
@@ -396,8 +376,7 @@ final class TranscriptSecondaryProse: NSObject {
     (view, document, builder, source) = (nil, nil, nil, nil)
   }
   func show(
-    _ text: String?, streaming: Bool, in parent: NativeView, at origin: CGPoint,
-    width: CGFloat
+    _ text: String?, streaming: Bool, in parent: NativeView, at origin: CGPoint, width: CGFloat
   ) -> CGFloat? {
     guard let text, width > 0, let palette = currentPalette() else {
       close()
@@ -441,7 +420,6 @@ final class TranscriptSecondaryProse: NSObject {
 
 #if os(macOS)
   private typealias SecondaryProseView = MessageTextContentView
-
   extension TranscriptSecondaryProse {
     fileprivate func presentDocument(
       _ next: MessageTextDocument, palette _: MessageTextPalette, streaming: Bool, appends: Bool,
@@ -449,10 +427,7 @@ final class TranscriptSecondaryProse: NSObject {
     ) -> CGFloat {
       let field = view ?? MessageTextContentView(document: next, isStreaming: streaming)
       if view == nil {
-        field.openURL = { [weak environment] url in
-          guard let values = environment?.values else { return }
-          TranscriptTableTextCell.openURL(in: values)(url)
-        }
+        field.openURL = { [weak environment] in environment?.openLink($0) }
         parent.addSubview(field)
         view = field
       }
@@ -464,7 +439,6 @@ final class TranscriptSecondaryProse: NSObject {
   }
 #else
   private typealias SecondaryProseView = MessageTextSelectionView
-
   extension TranscriptSecondaryProse: UITextViewDelegate {
     fileprivate func presentDocument(
       _ next: MessageTextDocument, palette: MessageTextPalette, streaming _: Bool, appends: Bool,
@@ -486,8 +460,7 @@ final class TranscriptSecondaryProse: NSObject {
       return height
     }
     func textView(
-      _ textView: UITextView, primaryActionFor textItem: UITextItem,
-      defaultAction: UIAction
+      _ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction
     ) -> UIAction? {
       guard case .link(let url) = textItem.content else { return defaultAction }
       return UIAction { [weak self] _ in self?.environment.openLink(url) }
@@ -508,29 +481,24 @@ nonisolated struct TranscriptTableCLIText: Sendable {
   var decoration = MessageDecoration()
   var work: CLIWork?
   var group: String?
-  @MainActor
-  static func make(
+  @MainActor static func make(
     _ row: TranscriptTableRow, rendering: OutputRendering, palette: CLIPalette,
     expansions: CLIWorkExpansions
   ) -> Self? {
     guard rendering != .rich, case .block(let entry) = row.content else { return nil }
     switch entry.block {
-    case .footer(_, let text):
-      guard !text.isEmpty else { return nil }
-      return Self(kind: .footer, spec: .footer(text))
+    case .footer(_, let text): return text.isEmpty ? nil : Self(kind: .footer, spec: .footer(text))
     case .segment(.item(.message(let message))):
       return settledMessage(
         message, decoration: entry.decorations[message.id] ?? MessageDecoration(),
         rendering: rendering)
     case .segment(.worked(let id, _, let items, let isLive)):
-      guard !isLive else { return nil }
-      return work(items, group: id, palette: palette, expansions: expansions)
+      return isLive ? nil : work(items, group: id, palette: palette, expansions: expansions)
     case .segment(.item(let item)):
       return work([item], group: nil, palette: palette, expansions: expansions)
     }
   }
-  @MainActor
-  static func settledMessage(
+  @MainActor static func settledMessage(
     _ message: Row, decoration: MessageDecoration, rendering: OutputRendering
   ) -> Self? {
     guard decoration.promptReferences?.resolve(message.text) == nil, !message.isStreaming,
@@ -543,14 +511,12 @@ nonisolated struct TranscriptTableCLIText: Sendable {
       kind: message.role == .user ? .prompt : .answer, spec: spec, message: message,
       decoration: decoration)
   }
-  @MainActor
-  private static func work(
-    _ items: [TranscriptItem], group: String?, palette: CLIPalette,
-    expansions: CLIWorkExpansions
+  @MainActor private static func work(
+    _ items: [TranscriptItem], group: String?, palette: CLIPalette, expansions: CLIWorkExpansions
   ) -> Self? {
-    guard let work = CLIWork.make(items, group: group, palette: palette, expansions: expansions)
-    else { return nil }
-    return Self(kind: .work, spec: .work(work.spec), work: work, group: group)
+    CLIWork.make(items, group: group, palette: palette, expansions: expansions).map {
+      Self(kind: .work, spec: .work($0.spec), work: $0, group: group)
+    }
   }
   private static func spec(of message: Row, rendering: OutputRendering, linked: LinkedChatText?)
     -> CLITextSpec?
@@ -577,10 +543,8 @@ nonisolated enum CLIWorkTarget: Sendable {
 nonisolated struct CLIWork: Sendable {
   var spec: CLIWorkSpec
   var targets: [String: CLIWorkTarget]
-  @MainActor
-  static func make(
-    _ items: [TranscriptItem], group: String?, palette: CLIPalette,
-    expansions: CLIWorkExpansions
+  @MainActor static func make(
+    _ items: [TranscriptItem], group: String?, palette: CLIPalette, expansions: CLIWorkExpansions
   ) -> Self? {
     if let group, expansions.isCollapsed(group) {
       let summary = CLIWorkCell(id: group, line: CLIWorkGroup.summary(of: items), marker: nil)
@@ -649,14 +613,10 @@ nonisolated struct CLIWork: Sendable {
     header.append("Explored", bold: true)
     var cell = CLIWorkCell(id: "explored:\(steps.first?.id ?? "")", line: header, marker: nil)
     for (index, line) in CLIExploredLine.lines(for: steps).enumerated() {
-      let trees: [CLIWorkTree] =
+      let trees =
         expansions.isOpen(line.id)
-        ? line.steps.map { step in
-          let action = "\(line.id)/\(step.id)"
-          return CLIWorkTree(
-            text: step.output ?? "(no output)", color: palette.dim, limit: 40,
-            showsAll: expansions.isOpen(action), action: action, indent: 2)
-        } : []
+        ? line.outputTrees(
+          palette: palette, isOpen: expansions.isOpen, action: { "\(line.id)/\($0)" }) : []
       cell.details.append(
         .branch(line.text(palette), isFirst: index == 0, id: line.id, trees: trees))
       targets[line.id] = .steps(line.steps)
@@ -667,37 +627,11 @@ nonisolated struct CLIWork: Sendable {
     _ step: CLIToolStep, palette: CLIPalette, expansions: CLIWorkExpansions
   ) {
     let files = step.files
-    let isOpen = expansions.isOpen(step.id)
     var cell = CLIWorkCell(
       id: step.id, line: step.line(files, palette: palette), marker: step.marker(palette),
       glyph: step.glyph)
-    if case .command(let script) = step.call, !step.isEdit {
-      let lines = Array(CLIShell.lines(script).dropFirst())
-      if !lines.isEmpty {
-        cell.details.append(
-          .commandLines(
-            lines, limit: CLIToolLine.commandLines, showsAll: isOpen, action: step.id))
-      }
-    }
-    if case .plan(let note, let steps) = step.call {
-      cell.details.append(.plan(note: note, steps: steps))
-    } else if !files.isEmpty, !step.entry.isFailure {
-      cell.details.append(
-        .diff(
-          files, limit: isOpen ? CLIDiffFiles.maxRows : CLIDiffFiles.previewRows,
-          action: step.id))
-    } else if let output = step.output {
-      cell.details.append(
-        .tree(
-          CLIWorkTree(
-            text: output, color: palette.dim, limit: CLIToolLine.previewLines, showsAll: isOpen,
-            action: step.id)))
-    } else {
-      cell.details.append(
-        .tree(
-          CLIWorkTree(
-            text: "(no output)", color: palette.dim, limit: 1, showsAll: true, action: step.id)))
-    }
+    cell.details = step.workDetails(
+      files: files, palette: palette, isOpen: expansions.isOpen(step.id), includeEmptyOutput: true)
     spec.cells.append(cell)
     targets[step.id] = .steps([step])
   }

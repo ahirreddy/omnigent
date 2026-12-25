@@ -15,6 +15,7 @@ use crate::creation::{
     MAX_TITLE_CHARS,
 };
 use crate::http::HttpTransport;
+use crate::macros::{pub_enums, pub_structs};
 use crate::sandbox::SandboxModelStatus;
 
 const NATIVE_REBUILD_HARNESSES: [&str; 5] = [
@@ -36,113 +37,61 @@ const FAMILY_HARNESSES: [&str; 6] = [
     "claude-native",
 ];
 
-/// Where to start a fork: a directory on a host.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ForkStart {
-    /// The host.
-    pub host_id: String,
-    /// Absolute directory on the host.
-    pub workspace: String,
-    /// A new git worktree branch to start in; `None` starts in the directory itself.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub branch: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ForkStart => "Where to start a fork: a directory on a host." {
+        pub host_id: String => "The host.",
+        pub workspace: String => "Absolute directory on the host.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub branch: Option<String> => "A new git worktree branch to start in; `None` starts in the directory itself.",
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ForkSandbox => "A fork onto a new sandbox the server provisions (`host_type: \"managed\"`)." {
+        pub provider: Option<String> => "The sandbox provider; `None` takes the server's default.",
+        pub workspaces: Option<Vec<String>> => "`<url>[#<branch>]` repositories to clone; `None` inherits the source's.",
+        pub profile: Option<(String, String)> => "The profile to launch with, by id and revision.",
+        pub host_id: Option<String> => "A fresh 32-hex id for the sandbox host, for servers that ask clients to name it.",
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ForkRequest => "What to fork." {
+        pub source_id: String => "The session to copy.",
+        pub up_to_response_id: Option<String> => "Copy history up to and including this response; `None` copies all of it.",
+        pub agent_id: Option<String> => "Agent to bind the fork to; `None` (or the source's own agent) keeps the source's.",
+        pub title: Option<String> => "Title; blank lets the server derive `Fork of <title>`.",
+        pub start: Option<ForkStart> => "Start the fork on a host; `None` leaves it unbound.",
+        pub sandbox: Option<ForkSandbox> => "Fork onto a new sandbox instead of a host; never with `start`.",
+        pub model: Option<String> => "The fork's model (`model_override`); `None` keeps the source's.",
+        pub reasoning_effort: Option<String> => "The fork's reasoning effort; `None` keeps the source's.",
+        pub terminal_launch_args: Option<Vec<String>> => "The launch flags for an approval mode (from `launch_approval_args`); `None` keeps the harness default.",
+        pub codex_bypass: bool => "Launch Codex with approvals and its sandbox bypassed (`codex_bypass_sandbox`).",
+    }
 }
 
-/// A fork onto a new sandbox the server provisions (`host_type: "managed"`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ForkSandbox {
-    /// The sandbox provider; `None` takes the server's default.
-    pub provider: Option<String>,
-    /// `<url>[#<branch>]` repositories to clone; `None` inherits the source's.
-    pub workspaces: Option<Vec<String>>,
-    /// The profile to launch with, by id and revision.
-    pub profile: Option<(String, String)>,
-    /// A fresh 32-hex id for the sandbox host, for servers that ask clients to name it.
-    pub host_id: Option<String>,
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq)] pub enum RunnerLaunch => "How starting the fork went." {
+        NotRequested => "No start was asked for; the fork is unbound.",
+        Launched { runner_id: String => "The runner the host is starting." } => "The host accepted the launch.",
+        Failed(SessionError) => "The launch failed or its outcome is unknown.",
+    }
 }
 
-/// What to fork.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ForkRequest {
-    /// The session to copy.
-    pub source_id: String,
-    /// Copy history up to and including this response; `None` copies all of it.
-    pub up_to_response_id: Option<String>,
-    /// Agent to bind the fork to; `None` (or the source's own agent) keeps the source's.
-    pub agent_id: Option<String>,
-    /// Title; blank lets the server derive `Fork of <title>`.
-    pub title: Option<String>,
-    /// Start the fork on a host; `None` leaves it unbound.
-    pub start: Option<ForkStart>,
-    /// Fork onto a new sandbox instead of a host; never with `start`.
-    pub sandbox: Option<ForkSandbox>,
-    /// The fork's model (`model_override`); `None` keeps the source's.
-    pub model: Option<String>,
-    /// The fork's reasoning effort; `None` keeps the source's.
-    pub reasoning_effort: Option<String>,
-    /// The launch flags for an approval mode (from `launch_approval_args`); `None` keeps the harness default.
-    pub terminal_launch_args: Option<Vec<String>>,
-    /// Launch Codex with approvals and its sandbox bypassed (`codex_bypass_sandbox`).
-    pub codex_bypass: bool,
-}
-
-/// How starting the fork went.
-#[derive(Debug, Clone, PartialEq)]
-pub enum RunnerLaunch {
-    /// No start was asked for; the fork is unbound.
-    NotRequested,
-    /// The host accepted the launch.
-    Launched {
-        /// The runner the host is starting.
-        runner_id: String,
-    },
-    /// The launch failed or its outcome is unknown.
-    Failed(SessionError),
-}
-
-/// A created fork and its launch.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ForkedSession {
-    /// The fork's acknowledgement.
-    pub receipt: CreationReceipt,
-    /// The runner launch's outcome.
-    pub launch: RunnerLaunch,
-}
-
-/// A host the fork sheet offers to start the copy on.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ForkHost {
-    /// Host id.
-    pub host_id: String,
-    /// Display name.
-    pub name: String,
-    /// Why the copy cannot start there, or `None` when it can.
-    pub unavailable_reason: Option<String>,
-}
-
-/// The fork sheet's choices for one source session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForkPlan {
-    /// The source's agent first (`<name> (same as original)`), then the switch targets.
-    pub agents: Vec<CreationAgent>,
-    /// The preselected agent: the source's.
-    pub agent_id: String,
-    /// The preselected directory: the source's workspace when it is a path, else empty.
-    pub directory: String,
-    /// The host "Clone & start" launches on.
-    pub host_id: Option<String>,
-    /// Why "Clone & start" is unavailable, or `None` when it is available.
-    pub start_unavailable_reason: Option<String>,
-    /// The hosts the copy can start on, including its own reusable online sandbox.
-    pub hosts: Vec<ForkHost>,
-    /// The server can fork onto a new managed sandbox.
-    pub offers_sandbox: bool,
-    /// Sessions with a workspace need a destination even when that workspace is a label.
-    pub is_coding: bool,
-    /// Reuse a managed provider by default when it is still offered.
-    pub source_sandbox_provider: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq)] pub struct ForkedSession => "A created fork and its launch." {
+        pub receipt: CreationReceipt => "The fork's acknowledgement.",
+        pub launch: RunnerLaunch => "The runner launch's outcome.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ForkHost => "A host the fork sheet offers to start the copy on." {
+        pub host_id: String => "Host id.",
+        pub name: String => "Display name.",
+        pub unavailable_reason: Option<String> => "Why the copy cannot start there, or `None` when it can.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ForkPlan => "The fork sheet's choices for one source session." {
+        pub agents: Vec<CreationAgent> => "The source's agent first (`<name> (same as original)`), then the switch targets.",
+        pub agent_id: String => "The preselected agent: the source's.",
+        pub directory: String => "The preselected directory: the source's workspace when it is a path, else empty.",
+        pub host_id: Option<String> => "The host \"Clone & start\" launches on.",
+        pub start_unavailable_reason: Option<String> => "Why \"Clone & start\" is unavailable, or `None` when it is available.",
+        pub hosts: Vec<ForkHost> => "The hosts the copy can start on, including its own reusable online sandbox.",
+        pub offers_sandbox: bool => "The server can fork onto a new managed sandbox.",
+        pub is_coding: bool => "Sessions with a workspace need a destination even when that workspace is a label.",
+        pub source_sandbox_provider: Option<String> => "Reuse a managed provider by default when it is still offered.",
+    }
 }
 
 /// Whether forking into `harness` keeps the source's history.
@@ -313,21 +262,15 @@ fn host_unavailable_reason(host: Option<&CreationHost>, source_sandbox: bool) ->
     None
 }
 
-/// The destination's visible choices and any original values they still support.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct ForkModelCatalog {
-    /// Visible model rows for this agent and destination.
-    pub models: Vec<ModelChoice>,
-    /// Displayed selection only.
-    pub selected_model: Option<String>,
-    /// Supported original effort for the initially displayed model.
-    pub selected_effort: Option<String>,
-    /// Efforts offered without choosing an explicit model.
-    pub default_efforts: Vec<String>,
-    /// An advisory listing or inheritance message.
-    pub notice: Option<String>,
-    /// A provider's definitive refusal, distinct from an unavailable listing.
-    pub blocked_reason: Option<String>,
+pub_structs! {
+    #[derive(Debug, Default, PartialEq, Eq)] pub struct ForkModelCatalog => "The destination's visible choices and any original values they still support." {
+        pub models: Vec<ModelChoice> => "Visible model rows for this agent and destination.",
+        pub selected_model: Option<String> => "Displayed selection only.",
+        pub selected_effort: Option<String> => "Supported original effort for the initially displayed model.",
+        pub default_efforts: Vec<String> => "Efforts offered without choosing an explicit model.",
+        pub notice: Option<String> => "An advisory listing or inheritance message.",
+        pub blocked_reason: Option<String> => "A provider's definitive refusal, distinct from an unavailable listing.",
+    }
 }
 
 impl ForkModelCatalog {
@@ -384,7 +327,6 @@ impl ForkModelCatalog {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// A fork may keep a private or cloned agent absent from the new-session catalog.
-    ///
     /// # Errors
     /// Invalid identifiers and model listing errors.
     pub async fn fork_models(
@@ -548,7 +490,6 @@ fn validate_request(request: &ForkRequest) -> Result<(), SessionError> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Forks `request.source_id`, then starts the fork when `request.start` is set.
-    ///
     /// # Errors
     /// Before any write: [`SessionError::InvalidIdentifier`], [`SessionError::InvalidTitle`], and [`CreationError::Unavailable`] for a start path that is not absolute or a host that is unknown, offline or another session's sandbox (with the source and host read errors).
     pub async fn fork_session(&self, request: &ForkRequest) -> Result<ForkedSession, SessionError> {
@@ -556,7 +497,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Publishes the copy before the host starts its runner, which may take minutes.
-    ///
     /// # Errors
     /// As for [`Self::fork_session`].
     pub async fn fork_session_reporting<F: Future<Output = ()>>(

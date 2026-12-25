@@ -47,11 +47,7 @@ public import OmnigentPlatform
     }
     searchedQuery = text
   }
-  func close() {
-    isPresented = false
-    matches = []
-    selected = nil
-  }
+  func close() { (isPresented, matches, selected) = (false, [], nil) }
   nonisolated static func matchingRows(_ rows: [Row], query: String) -> [String] {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !needle.isEmpty else { return [] }
@@ -73,14 +69,32 @@ public import OmnigentPlatform
 }
 
 extension NativeViewContext {
+  private enum TranscriptFindOption: NativeContextKey {
+    static let defaultValue: TranscriptFind? = nil
+  }
+  private enum TranscriptFocusOption: NativeContextKey {
+    static let defaultValue: TranscriptFocus? = nil
+  }
+  private enum CommandReturnOwnerOption: NativeContextKey {
+    static let defaultValue: CommandReturnOwner? = nil
+  }
+
   /// The transcript or composer currently handling Edit > Find.
   public var transcriptFind: TranscriptFind? {
     get { self[TranscriptFindOption.self] }
     set { self[TranscriptFindOption.self] = newValue }
   }
 
-  private enum TranscriptFindOption: NativeContextKey {
-    static let defaultValue: TranscriptFind? = nil
+  /// The window's message focus; `nil` where links can't point at messages.
+  public var transcriptFocus: TranscriptFocus? {
+    get { self[TranscriptFocusOption.self] }
+    set { self[TranscriptFocusOption.self] = newValue }
+  }
+
+  /// Set by ``ConversationScreen``; `nil` leaves Send and Approve each with their own shortcut.
+  public var commandReturnOwner: CommandReturnOwner? {
+    get { self[CommandReturnOwnerOption.self] }
+    set { self[CommandReturnOwnerOption.self] = newValue }
   }
 }
 
@@ -108,7 +122,6 @@ private final class FindRegion: NativeSlot {
   private var lastPageStart: String?
   private var navigation: Int
   private var focusToken: Int?
-
   private struct Request: Equatable {
     var sessionID: String
     var query: String
@@ -131,10 +144,9 @@ private final class FindRegion: NativeSlot {
     let line = NativeStack(
       .horizontal, spacing: 6, insets: .init(horizontal: 10, vertical: 5), alignment: .center)
     line.append(field, share: 1)
-    line.append(result)
-    line.append(previous)
-    line.append(nextMatch)
-    line.append(ContentAction("Done", in: context) { find.close() })
+    for view in [result, previous, nextMatch, ContentAction("Done", in: context) { find.close() }]
+      as [NativeView]
+    { line.append(view) }
     content = line
     attachmentDidChange = { [weak self] mounted in
       guard let self else { return }
@@ -225,9 +237,7 @@ private final class FindRegion: NativeSlot {
       return
     }
     search = Task { [weak self] in
-      if changed {
-        do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-      }
+      if changed { do { try await Task.sleep(for: .milliseconds(80)) } catch { return } }
       let worker = Task.detached(priority: .userInitiated) {
         TranscriptFind.matchingRows(rows, query: updated.query)
       }
@@ -252,9 +262,7 @@ private final class FindRegion: NativeSlot {
 }
 
 /// Messages to scroll to and highlight, by session: the web's `?message=<id>` links.
-@MainActor
-@Observable
-public final class TranscriptFocus {
+@MainActor @Observable public final class TranscriptFocus {
   private var messageIDs: [String: String] = [:]
   /// The row a link just scrolled to, flashed for a moment as the web does.
   public private(set) var flashedRowID: String?
@@ -265,9 +273,7 @@ public final class TranscriptFocus {
   public init() {}
 
   /// Schedules `messageID` to be revealed when `sessionID`'s transcript is shown.
-  public func focus(_ messageID: String, in sessionID: String) {
-    messageIDs[sessionID] = messageID
-  }
+  public func focus(_ messageID: String, in sessionID: String) { messageIDs[sessionID] = messageID }
 
   /// Returns the waiting message id for `sessionID`, if any.
   public func messageID(in sessionID: String) -> String? { messageIDs[sessionID] }
@@ -308,18 +314,6 @@ public final class TranscriptFocus {
   }
 }
 
-extension NativeViewContext {
-  /// The window's message focus; `nil` where links can't point at messages.
-  public var transcriptFocus: TranscriptFocus? {
-    get { self[TranscriptFocusOption.self] }
-    set { self[TranscriptFocusOption.self] = newValue }
-  }
-
-  private enum TranscriptFocusOption: NativeContextKey {
-    static let defaultValue: TranscriptFocus? = nil
-  }
-}
-
 @MainActor final class TranscriptMessageFocus {
   private var state: ConversationViewState
   private var pages: Bool
@@ -334,11 +328,9 @@ extension NativeViewContext {
   private var pageRequest: PageRequest?
   private let settle: Duration
   init(
-    state: ConversationViewState, pages: Bool,
-    locate: @escaping (String) -> String?,
-    readRows: @escaping () -> (rows: [Row], revision: UInt64),
-    loadOlder: @escaping () -> Void, show: @escaping (String) -> Void,
-    settle: Duration = .milliseconds(150)
+    state: ConversationViewState, pages: Bool, locate: @escaping (String) -> String?,
+    readRows: @escaping () -> (rows: [Row], revision: UInt64), loadOlder: @escaping () -> Void,
+    show: @escaping (String) -> Void, settle: Duration = .milliseconds(150)
   ) {
     (self.state, self.pages, self.locate, self.readRows) = (state, pages, locate, readRows)
     (self.loadOlder, self.show, self.settle) = (loadOlder, show, settle)
@@ -346,12 +338,9 @@ extension NativeViewContext {
   isolated deinit { pending?.cancel() }
   func update(_ latest: TranscriptMessageFocus, focus: TranscriptFocus?) {
     let old = state
-    state = latest.state
-    pages = latest.pages
-    locate = latest.locate
-    readRows = latest.readRows
-    loadOlder = latest.loadOlder
-    show = latest.show
+    (state, pages, locate, readRows, loadOlder, show) = (
+      latest.state, latest.pages, latest.locate, latest.readRows, latest.loadOlder, latest.show
+    )
     let request = focus?.messageID(in: sessionID)
     if old.header.id != sessionID || linked != request || self.focus !== focus {
       self.focus = focus
@@ -374,9 +363,7 @@ extension NativeViewContext {
     }
   }
 
-  private struct PageRequest: Equatable {
-    var topRowID: String?
-  }
+  private struct PageRequest: Equatable { var topRowID: String? }
   private var sessionID: String { state.header.id }
   private var messageID: String? { focus?.messageID(in: sessionID) }
   private func attempt() {
@@ -406,11 +393,7 @@ extension NativeViewContext {
       return
     }
     pageRequest = nil
-    if let focus, readRows().rows.first?.id == request.topRowID {
-      finish(focus)
-    } else {
-      attempt()
-    }
+    if let focus, readRows().rows.first?.id == request.topRowID { finish(focus) } else { attempt() }
   }
   private func finish(_ focus: TranscriptFocus) {
     pageRequest = nil
@@ -533,64 +516,19 @@ struct StatusBanner {
   }
 }
 
-struct SupersededBanner {
-  let section: EventSection
-  let target: String
-  func makeView(in context: NativeViewContext) -> NativeView {
-    var banner = StatusBanner(
-      kind: .notice, title: section.title, detail: section.summary, identifier: "session-superseded"
-    )
-    if let open = context.conversationActions.openSession {
-      banner.actions.append(
-        ContentAction("Open", in: context) { open(target) }.named("session-open-successor"))
-    }
-    return banner.makeView(in: context)
-  }
-}
-
 nonisolated struct TranscriptFailures: Equatable {
   var turnFailure: String?
   var sessionError: String?
   init(_ state: ConversationViewState) {
     let shownInRows = Set(
-      state.rows.suffix(20).compactMap { row in
-        row.activity?.isFailure == true ? row.activity?.summary : nil
+      state.rows.suffix(20).compactMap {
+        $0.activity?.isFailure == true ? $0.activity?.summary : nil
       })
     let failure = state.header.failureMessage
     turnFailure = failure.flatMap { shownInRows.contains($0) ? nil : $0 }
     sessionError = state.errorMessage.flatMap {
       $0 == failure || shownInRows.contains($0) ? nil : $0
     }
-  }
-}
-
-struct FailureBanner {
-  let message: String
-  let resume: (@MainActor () -> Void)?
-  private static let title = "The last turn failed"
-  func makeView(in context: NativeViewContext) -> NativeView {
-    var banner = StatusBanner(
-      kind: .failure, title: Self.title, detail: message, copyText: message,
-      identifier: "turn-failure")
-    if let resume {
-      banner.actions.append(
-        ContentAction("Resume session", in: context, action: resume).named("turn-failure-resume"))
-    }
-    return banner.makeView(in: context)
-  }
-}
-
-struct StartupLine {
-  let section: EventSection
-  func makeView(in context: NativeViewContext) -> NativeView {
-    if section.details.first?.text == "failed" {
-      let error = section.details.first { $0.id == "error" }?.text ?? ""
-      return StatusBanner(
-        kind: .failure, title: section.summary, detail: error, copyText: error,
-        identifier: "sandbox-failed"
-      ).makeView(in: context)
-    }
-    return LoadingCaptionView(title: section.summary).named("startup-line")
   }
 }
 
@@ -631,29 +569,12 @@ nonisolated public enum CommandReturnOwner: Hashable, Sendable {
   }
 }
 
-extension NativeViewContext {
-  /// Set by ``ConversationScreen``; `nil` leaves Send and Approve each with their own shortcut.
-  public var commandReturnOwner: CommandReturnOwner? {
-    get { self[CommandReturnOwnerOption.self] }
-    set { self[CommandReturnOwnerOption.self] = newValue }
-  }
-
-  private enum CommandReturnOwnerOption: NativeContextKey {
-    static let defaultValue: CommandReturnOwner? = nil
-  }
-}
-
-@MainActor
-@Observable
-final class DraftPresence {
+@MainActor @Observable final class DraftPresence {
   private(set) var hasText = false
-  func report(_ hasText: Bool) {
-    if hasText != self.hasText { self.hasText = hasText }
-  }
+  func report(_ hasText: Bool) { if hasText != self.hasText { self.hasText = hasText } }
 }
 
-@MainActor
-struct CommandReturnArbitration {
+@MainActor struct CommandReturnArbitration {
   let presence: DraftPresence
   let sendIsOpen: Bool
   let hasAttachedContent: Bool

@@ -10,6 +10,7 @@ use super::requests::{bad_request, malformed, validate_identifier};
 use super::{ClientCore, SessionError};
 use crate::automation_triggers::is_trigger_prompt;
 use crate::http::HttpTransport;
+use crate::macros::{enum_table, pub_enums, pub_structs, str_table};
 use crate::schedule::{describe_schedule_in, parse_iso8601};
 use crate::session_families::{SiblingDestinations, sibling_sessions_enabled};
 
@@ -45,123 +46,64 @@ impl UiFeatureDefaults {
     }
 }
 
-/// The top-level pages `GET /v1/info` advertises.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "one flag per independent /v1/info feature"
-)]
-pub struct ServerPages {
-    /// Defaults for the flags the native UI lets this device override.
-    pub ui_feature_defaults: UiFeatureDefaults,
-    /// `automations_enabled`: the Automations page.
-    pub automations: bool,
-    /// `scheduled_task_session_modes`: an automation can continue one session across runs.
-    pub automation_session_modes: bool,
-    /// The `usage_page` feature: the Usage page.
-    pub usage: bool,
-    /// `archive_worktree_cleanup`: archiving can also remove a session's git worktree.
-    pub archive_worktree_cleanup: bool,
-    /// Sessions can be shared: `single_user` is not `true` and `sharing_mode` is not `off`.
-    pub sharing: bool,
-    /// A multi-user server whose admin turned sharing off (`sharing_mode` `off`): Share stays visible but disabled, with the reason.
-    pub sharing_disabled: bool,
-    /// The server offers Gadgets.
-    pub gadgets: bool,
-    /// The viewer can receive shared gadgets, including shares managed outside this server.
-    pub gadget_shared_list: bool,
-    /// The shared directory contains previously opened links instead of enumerable grants.
-    pub gadget_shared_from_opened: bool,
-    /// The `canvas` feature: the Canvas page.
-    pub canvas: bool,
-    /// The `automations_v2` feature: custom schedules, run-count endings and run history.
-    pub automations_v2: bool,
-    /// `scheduled_task_projects`: an automation can file its sessions into a project.
-    pub automation_projects: bool,
-    /// `managed_sandboxes_enabled`: an automation can run in a new sandbox each time.
-    pub managed_sandboxes: bool,
-    /// Jira, Slack and GitHub trigger templates: session modes plus the `session_orchestration` feature, since a trigger's session starts the others.
-    pub automation_triggers: bool,
-    /// `sibling_sessions`: the caller can add nested agents to a session family.
-    pub sibling_sessions: bool,
-    /// `session_nest_moves`: an owned session moves into another nest or out of its own.
-    pub session_nest_moves: bool,
-    /// `sibling_session_destinations`: where a nested agent may start.
-    pub sibling_destinations: SiblingDestinations,
-    /// `inbox_items_available`: agents post items to the caller's Inbox.
-    pub inbox_items: bool,
-    /// The server marks a batch of unread suggestions in one operation.
-    pub inbox_mark_all_read: bool,
-    /// `scheduled_task_inbox`: the Inbox lists automation failures that made no session.
-    pub automation_inbox: bool,
-    /// `proactive_agent_available`: Omni Advisor can post suggestions to the caller's Inbox.
-    pub advisor: bool,
-    /// `public_sharing_enabled`: a session can be opened to anyone with the link.
-    pub public_sharing: bool,
-    /// `sharing_mode` is `read_only` or `restricted_read_only`: grants are Read only.
-    pub sharing_read_only: bool,
-    /// `sharing_mode` is `restricted_read_only`: home and root folders are not shared either.
-    pub sharing_restricted: bool,
-    /// `public_sharing_max_level` is `edit`: a public link may let anyone with it edit.
-    pub public_edit: bool,
-    /// The `project_repository_creation` feature: New project can start from a repository.
-    pub project_repository_creation: bool,
-    /// The `project_kanban` feature: a project opens its sessions board.
-    pub project_kanban: bool,
-    /// The `session_overview` feature: a cost chip opens the session's overview, and agents show their costs.
-    pub session_overview: bool,
-    /// The `import_review` feature: desktop onboarding reviews what a new host carries over.
-    pub import_review: bool,
-    /// The `floating_composer` feature: the Mac's system-wide shortcut opens a floating New Agent panel.
-    pub floating_composer: bool,
-    /// The `splittable_terminal_view_ui` feature: a session's Terminal view splits into shell panes.
-    pub splittable_terminal_view: bool,
-    /// `scheduled_task_subhour`: hosts and continued sessions run schedules under an hour.
-    pub automation_subhour: bool,
-    /// The server supports fresh sandbox sessions at intervals shorter than an hour.
-    pub automation_subhour_new_sandbox: bool,
-    /// `scheduled_task_trigger_headers`: runs drop a trigger prompt's header before dispatch.
-    pub automation_trigger_headers: bool,
-    /// `automation_trigger_poll_minutes`: how often a trigger checks its service (10 when the server doesn't say).
-    pub automation_trigger_poll_minutes: u32,
-    /// `session_message_max_chars`: the longest message the server delivers; 0 on older servers, which deliver 8,000 characters.
-    pub session_message_max_chars: u32,
-    /// `scheduled_task_mcp_services` and an MCP registry: runs can start with MCP services.
-    pub automation_mcp_services: bool,
-    /// `scheduled_task_source_sessions`: an automation can start each run from a session copy.
-    pub automation_source_sessions: bool,
-    /// `scheduled_task_sharing` on a multi-user server: automations can be shared.
-    pub automation_sharing: bool,
-    /// `scheduled_task_shared_with_me` on a multi-user server: the Shared with me list.
-    pub automation_shared_with_me: bool,
-    /// `scheduled_task_clone`: an automation can be copied under a new id.
-    pub automation_clone: bool,
-    /// `scheduled_task_default_timezone`: agent-created automations take the zone the apps record for the caller.
-    pub automation_default_timezone: bool,
-    /// `scheduled_task_run_pull_requests`: the PRs each run created or worked on.
-    pub automation_run_pull_requests: bool,
-    /// `scheduled_task_harness_settings`: every native harness takes a permission mode.
-    pub automation_harness_settings: bool,
-    /// `scheduled_task_approval_skipping_modes`: modes that skip approval are accepted.
-    pub automation_approval_skipping_modes: bool,
-    /// `session_create_permission_modes`: a trigger's workers can take a permission mode.
-    pub session_create_permission_modes: bool,
-    /// The `workflows` feature and `workflows`: saved workflows, their pages and Run a workflow.
-    pub workflows: bool,
-    /// `workflow_sharing` on a multi-user server with workflows: a workflow can be shared, and the Workflows page lists those shared with the caller.
-    pub workflow_sharing: bool,
-    /// `session_create_workflow_id` with workflows on: a trigger's workers can start as runs of the saved workflow their instructions run.
-    pub session_create_workflow_id: bool,
-    /// Schedules accept a saved workflow and its run details as structured fields.
-    pub scheduled_task_workflow_id: bool,
-    /// `session_mute`: the server keeps each viewer's mute to themselves, so Mute is offered.
-    pub session_mute: bool,
-    /// The server reports which projects the viewer muted.
-    pub project_mute: bool,
-    /// Desktop grids of independent sessions are offered.
-    pub session_grids: bool,
-    /// The sidebar offers device-local named views and filters.
-    pub sidebar_saved_views: bool,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[allow(clippy::struct_excessive_bools, reason = "one flag per independent /v1/info feature")] pub struct ServerPages => "The top-level pages `GET /v1/info` advertises." {
+        pub ui_feature_defaults: UiFeatureDefaults => "Defaults for the flags the native UI lets this device override.",
+        pub automations: bool => "`automations_enabled`: the Automations page.",
+        pub automation_session_modes: bool => "`scheduled_task_session_modes`: an automation can continue one session across runs.",
+        pub usage: bool => "The `usage_page` feature: the Usage page.",
+        pub archive_worktree_cleanup: bool => "`archive_worktree_cleanup`: archiving can also remove a session's git worktree.",
+        pub sharing: bool => "Sessions can be shared: `single_user` is not `true` and `sharing_mode` is not `off`.",
+        pub sharing_disabled: bool => "A multi-user server whose admin turned sharing off (`sharing_mode` `off`): Share stays visible but disabled, with the reason.",
+        pub gadgets: bool => "The server offers Gadgets.",
+        pub gadget_shared_list: bool => "The viewer can receive shared gadgets, including shares managed outside this server.",
+        pub gadget_shared_from_opened: bool => "The shared directory contains previously opened links instead of enumerable grants.",
+        pub canvas: bool => "The `canvas` feature: the Canvas page.",
+        pub automations_v2: bool => "The `automations_v2` feature: custom schedules, run-count endings and run history.",
+        pub automation_projects: bool => "`scheduled_task_projects`: an automation can file its sessions into a project.",
+        pub managed_sandboxes: bool => "`managed_sandboxes_enabled`: an automation can run in a new sandbox each time.",
+        pub automation_triggers: bool => "Jira, Slack and GitHub trigger templates: session modes plus the `session_orchestration` feature, since a trigger's session starts the others.",
+        pub sibling_sessions: bool => "`sibling_sessions`: the caller can add nested agents to a session family.",
+        pub session_nest_moves: bool => "`session_nest_moves`: an owned session moves into another nest or out of its own.",
+        pub sibling_destinations: SiblingDestinations => "`sibling_session_destinations`: where a nested agent may start.",
+        pub inbox_items: bool => "`inbox_items_available`: agents post items to the caller's Inbox.",
+        pub inbox_mark_all_read: bool => "The server marks a batch of unread suggestions in one operation.",
+        pub automation_inbox: bool => "`scheduled_task_inbox`: the Inbox lists automation failures that made no session.",
+        pub advisor: bool => "`proactive_agent_available`: Omni Advisor can post suggestions to the caller's Inbox.",
+        pub public_sharing: bool => "`public_sharing_enabled`: a session can be opened to anyone with the link.",
+        pub sharing_read_only: bool => "`sharing_mode` is `read_only` or `restricted_read_only`: grants are Read only.",
+        pub sharing_restricted: bool => "`sharing_mode` is `restricted_read_only`: home and root folders are not shared either.",
+        pub public_edit: bool => "`public_sharing_max_level` is `edit`: a public link may let anyone with it edit.",
+        pub project_repository_creation: bool => "The `project_repository_creation` feature: New project can start from a repository.",
+        pub project_kanban: bool => "The `project_kanban` feature: a project opens its sessions board.",
+        pub session_overview: bool => "The `session_overview` feature: a cost chip opens the session's overview, and agents show their costs.",
+        pub import_review: bool => "The `import_review` feature: desktop onboarding reviews what a new host carries over.",
+        pub floating_composer: bool => "The `floating_composer` feature: the Mac's system-wide shortcut opens a floating New Agent panel.",
+        pub splittable_terminal_view: bool => "The `splittable_terminal_view_ui` feature: a session's Terminal view splits into shell panes.",
+        pub automation_subhour: bool => "`scheduled_task_subhour`: hosts and continued sessions run schedules under an hour.",
+        pub automation_subhour_new_sandbox: bool => "The server supports fresh sandbox sessions at intervals shorter than an hour.",
+        pub automation_trigger_headers: bool => "`scheduled_task_trigger_headers`: runs drop a trigger prompt's header before dispatch.",
+        pub automation_trigger_poll_minutes: u32 => "`automation_trigger_poll_minutes`: how often a trigger checks its service (10 when the server doesn't say).",
+        pub session_message_max_chars: u32 => "`session_message_max_chars`: the longest message the server delivers; 0 on older servers, which deliver 8,000 characters.",
+        pub automation_mcp_services: bool => "`scheduled_task_mcp_services` and an MCP registry: runs can start with MCP services.",
+        pub automation_source_sessions: bool => "`scheduled_task_source_sessions`: an automation can start each run from a session copy.",
+        pub automation_sharing: bool => "`scheduled_task_sharing` on a multi-user server: automations can be shared.",
+        pub automation_shared_with_me: bool => "`scheduled_task_shared_with_me` on a multi-user server: the Shared with me list.",
+        pub automation_clone: bool => "`scheduled_task_clone`: an automation can be copied under a new id.",
+        pub automation_default_timezone: bool => "`scheduled_task_default_timezone`: agent-created automations take the zone the apps record for the caller.",
+        pub automation_run_pull_requests: bool => "`scheduled_task_run_pull_requests`: the PRs each run created or worked on.",
+        pub automation_harness_settings: bool => "`scheduled_task_harness_settings`: every native harness takes a permission mode.",
+        pub automation_approval_skipping_modes: bool => "`scheduled_task_approval_skipping_modes`: modes that skip approval are accepted.",
+        pub session_create_permission_modes: bool => "`session_create_permission_modes`: a trigger's workers can take a permission mode.",
+        pub workflows: bool => "The `workflows` feature and `workflows`: saved workflows, their pages and Run a workflow.",
+        pub workflow_sharing: bool => "`workflow_sharing` on a multi-user server with workflows: a workflow can be shared, and the Workflows page lists those shared with the caller.",
+        pub session_create_workflow_id: bool => "`session_create_workflow_id` with workflows on: a trigger's workers can start as runs of the saved workflow their instructions run.",
+        pub scheduled_task_workflow_id: bool => "Schedules accept a saved workflow and its run details as structured fields.",
+        pub session_mute: bool => "`session_mute`: the server keeps each viewer's mute to themselves, so Mute is offered.",
+        pub project_mute: bool => "The server reports which projects the viewer muted.",
+        pub session_grids: bool => "Desktop grids of independent sessions are offered.",
+        pub sidebar_saved_views: bool => "The sidebar offers device-local named views and filters.",
+    }
 }
 
 pub(super) fn has_connection(info: &Map<String, Value>, name: &str) -> Result<bool, String> {
@@ -171,7 +113,6 @@ pub(super) fn has_connection(info: &Map<String, Value>, name: &str) -> Result<bo
 
 impl ServerPages {
     /// Decodes the page fields of a `/v1/info` body.
-    ///
     /// # Errors
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
@@ -253,111 +194,49 @@ impl ServerPages {
     }
 }
 
-/// Whether an automation fires.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum AutomationState {
-    /// It fires on schedule.
-    Active,
-    /// It does not fire.
-    Paused,
-    /// A state this client does not know; shown as it is.
-    Unknown {
-        /// The server's value.
-        value: String,
-    },
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AutomationState => "Whether an automation fires." {
+        Active => "It fires on schedule.",
+        Paused => "It does not fire.",
+        Unknown { value: String => "The server's value." } => "A state this client does not know; shown as it is.",
+    }
 }
 
-/// One automation.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent facts of the server's record, mirrored one to one"
-)]
-pub struct Automation {
-    /// Id.
-    pub id: String,
-    /// Name.
-    pub name: String,
-    /// The prompt each run sends.
-    pub prompt: String,
-    /// The workflow each scheduled run starts, when reported by the server.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub workflow_id: Option<String>,
-    /// Additional instructions for that workflow run.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub workflow_details: Option<String>,
-    /// The RFC 5545 rule.
-    pub rrule: String,
-    /// The rule as text ("Weekdays at 8:00 AM").
-    pub schedule_text: String,
-    /// The agent each run uses.
-    pub agent_id: String,
-    /// The IANA zone the rule is evaluated in.
-    pub timezone: String,
-    /// Whether every run continues one session (`continue`) rather than starting one.
-    pub continues_session: bool,
-    /// Active or paused.
-    pub state: AutomationState,
-    /// The next fire, Unix seconds, as the server's scheduler computed it; `None` when paused.
-    pub next_run_at: Option<i64>,
-    /// The last fire, Unix seconds.
-    pub last_run_at: Option<i64>,
-    /// The latest run's status (`succeeded`, `failed`, `running`...).
-    pub last_run_status: Option<String>,
-    /// The latest run's session.
-    pub last_run_session_id: Option<String>,
-    /// Last edit, Unix seconds.
-    pub updated_at: i64,
-    /// The model each run uses instead of the agent's.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub model_override: Option<String>,
-    /// The reasoning effort each run uses instead of the agent's.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub reasoning_effort: Option<String>,
-    /// The permission mode each run launches in instead of the agent's (Claude Code).
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub permission_mode: Option<String>,
-    /// The session a continuing automation sends to; `None` until its first run.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub session_id: Option<String>,
-    /// The pinned host; `None` runs on the host used most recently.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub host_id: Option<String>,
-    /// The pinned folder on that host; `None` is the host's home.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub workspace: Option<String>,
-    /// The ref each run's random worktree branches from (`HEAD`); `None` runs in the folder.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub base_branch: Option<String>,
-    /// Each run starts in a new managed sandbox (`execution_target` `managed_sandbox`).
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub runs_in_sandbox: bool,
-    /// The project every run's session is filed into.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub project_id: Option<String>,
-    /// It continues one session whose prompt a trigger template rendered: it runs when new items match, so it shows no schedule, next run or Run now.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub is_trigger: bool,
-    /// The MCP services every run's session starts with.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub mcp_services: Vec<String>,
-    /// The cost limit per run in USD, as decimal text (`2.5`); `None` is no limit.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub max_cost_usd: Option<String>,
-    /// The session copy every run starts from.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub source_session_id: Option<String>,
-    /// Someone else shared it with the caller, who may only read it.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub shared_with_me: bool,
-    /// Whose it is, for a shared one: the owner's name, else their id.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub owner_name: String,
-    /// The server can keep grants for it; `false` for a legacy one (`shareable`, absent on older servers, which can share every automation).
-    #[cfg_attr(feature = "uniffi", uniffi(default = true))]
-    pub shareable: bool,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[allow(clippy::struct_excessive_bools, reason = "independent facts of the server's record, mirrored one to one")] pub struct Automation => "One automation." {
+        pub id: String => "Id.",
+        pub name: String => "Name.",
+        pub prompt: String => "The prompt each run sends.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub workflow_id: Option<String> => "The workflow each scheduled run starts, when reported by the server.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub workflow_details: Option<String> => "Additional instructions for that workflow run.",
+        pub rrule: String => "The RFC 5545 rule.",
+        pub schedule_text: String => "The rule as text (\"Weekdays at 8:00 AM\").",
+        pub agent_id: String => "The agent each run uses.",
+        pub timezone: String => "The IANA zone the rule is evaluated in.",
+        pub continues_session: bool => "Whether every run continues one session (`continue`) rather than starting one.",
+        pub state: AutomationState => "Active or paused.",
+        pub next_run_at: Option<i64> => "The next fire, Unix seconds, as the server's scheduler computed it; `None` when paused.",
+        pub last_run_at: Option<i64> => "The last fire, Unix seconds.",
+        pub last_run_status: Option<String> => "The latest run's status (`succeeded`, `failed`, `running`...).",
+        pub last_run_session_id: Option<String> => "The latest run's session.",
+        pub updated_at: i64 => "Last edit, Unix seconds.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub model_override: Option<String> => "The model each run uses instead of the agent's.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub reasoning_effort: Option<String> => "The reasoning effort each run uses instead of the agent's.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub permission_mode: Option<String> => "The permission mode each run launches in instead of the agent's (Claude Code).",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub session_id: Option<String> => "The session a continuing automation sends to; `None` until its first run.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub host_id: Option<String> => "The pinned host; `None` runs on the host used most recently.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub workspace: Option<String> => "The pinned folder on that host; `None` is the host's home.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub base_branch: Option<String> => "The ref each run's random worktree branches from (`HEAD`); `None` runs in the folder.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub runs_in_sandbox: bool => "Each run starts in a new managed sandbox (`execution_target` `managed_sandbox`).",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub project_id: Option<String> => "The project every run's session is filed into.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub is_trigger: bool => "It continues one session whose prompt a trigger template rendered: it runs when new items match, so it shows no schedule, next run or Run now.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub mcp_services: Vec<String> => "The MCP services every run's session starts with.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub max_cost_usd: Option<String> => "The cost limit per run in USD, as decimal text (`2.5`); `None` is no limit.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub source_session_id: Option<String> => "The session copy every run starts from.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub shared_with_me: bool => "Someone else shared it with the caller, who may only read it.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub owner_name: String => "Whose it is, for a shared one: the owner's name, else their id.",
+        #[cfg_attr(feature = "uniffi", uniffi(default = true))] pub shareable: bool => "The server can keep grants for it; `false` for a legacy one (`shareable`, absent on older servers, which can share every automation).",
+    }
 }
 
 impl Automation {
@@ -368,108 +247,46 @@ impl Automation {
     }
 }
 
-/// What the editor saves.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent editor switches, as the web's dialog"
-)]
-pub struct AutomationDraft {
-    /// Name.
-    pub name: String,
-    /// Prompt.
-    pub prompt: String,
-    /// A structured association change on a supporting server.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub workflow: Option<AutomationWorkflowChange>,
-    /// The RFC 5545 rule.
-    pub rrule: String,
-    /// The agent.
-    pub agent_id: String,
-    /// IANA zone, e.g.
-    pub timezone: String,
-    /// Continue one session across runs; `None` on servers without session modes.
-    pub continues_session: Option<bool>,
-    /// The pinned host; required on create unless [`Self::runs_in_sandbox`].
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub host_id: Option<String>,
-    /// The pinned folder on the host; `None` or blank is the host's home.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub workspace: Option<String>,
-    /// Start in a random worktree branched from this ref (`HEAD`); `None` runs in the folder.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub base_branch: Option<String>,
-    /// Run each time in a new managed sandbox instead of on a host.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub runs_in_sandbox: bool,
-    /// The project to file sessions into; `None` for none.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub project_id: Option<String>,
-    /// Whether the agent takes the model, effort and permission overrides (Claude Code).
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub sends_overrides: bool,
-    /// The model; `None` is the agent's.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub model_override: Option<String>,
-    /// The reasoning effort; `None` is the agent's.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub reasoning_effort: Option<String>,
-    /// The permission mode; `None` is the agent's.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub permission_mode: Option<String>,
-    /// A continuing automation's next run starts a new session.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub start_new_session: bool,
-    /// The MCP services every run starts with; `None` leaves them as they are.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub mcp_services: Option<Vec<String>>,
-    /// The cost limit per run in USD as typed; blank is no limit.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub max_cost_usd: String,
-    /// Create the automation from this session: each run starts from a copy of it.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub source_session_id: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[allow(clippy::struct_excessive_bools, reason = "independent editor switches, as the web's dialog")] pub struct AutomationDraft => "What the editor saves." {
+        pub name: String => "Name.",
+        pub prompt: String => "Prompt.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub workflow: Option<AutomationWorkflowChange> => "A structured association change on a supporting server.",
+        pub rrule: String => "The RFC 5545 rule.",
+        pub agent_id: String => "The agent.",
+        pub timezone: String => "IANA zone, e.g.",
+        pub continues_session: Option<bool> => "Continue one session across runs; `None` on servers without session modes.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub host_id: Option<String> => "The pinned host; required on create unless [`Self::runs_in_sandbox`].",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub workspace: Option<String> => "The pinned folder on the host; `None` or blank is the host's home.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub base_branch: Option<String> => "Start in a random worktree branched from this ref (`HEAD`); `None` runs in the folder.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub runs_in_sandbox: bool => "Run each time in a new managed sandbox instead of on a host.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub project_id: Option<String> => "The project to file sessions into; `None` for none.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub sends_overrides: bool => "Whether the agent takes the model, effort and permission overrides (Claude Code).",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub model_override: Option<String> => "The model; `None` is the agent's.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub reasoning_effort: Option<String> => "The reasoning effort; `None` is the agent's.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub permission_mode: Option<String> => "The permission mode; `None` is the agent's.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub start_new_session: bool => "A continuing automation's next run starts a new session.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub mcp_services: Option<Vec<String>> => "The MCP services every run starts with; `None` leaves them as they are.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub max_cost_usd: String => "The cost limit per run in USD as typed; blank is no limit.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub source_session_id: Option<String> => "Create the automation from this session: each run starts from a copy of it.",
+    }
 }
 
-/// How a scheduled task changes the saved workflow each run starts.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum AutomationWorkflowChange {
-    /// Run the saved workflow with these additional instructions.
-    Run {
-        /// The saved workflow id.
-        id: String,
-        /// Additional instructions, empty when the workflow runs as saved.
-        details: String,
-    },
-    /// Stop running the stored workflow and use the draft's prompt.
-    Clear,
-}
-
-/// What one run of an automation did.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum AutomationRunStatus {
-    /// Waiting to fire.
-    Scheduled,
-    /// Its host or sandbox is starting.
-    Starting,
-    /// The agent is working.
-    Running,
-    /// It finished.
-    Succeeded,
-    /// It failed.
-    Failed,
-    /// It did not fire.
-    Skipped,
-    /// The agent stopped reporting before it finished.
-    Incomplete,
-    /// A status this client does not know; shown as it is.
-    Unknown {
-        /// The server's value.
-        value: String,
-    },
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AutomationWorkflowChange => "How a scheduled task changes the saved workflow each run starts." {
+        Run { id: String => "The saved workflow id.", details: String => "Additional instructions, empty when the workflow runs as saved." } => "Run the saved workflow with these additional instructions.",
+        Clear => "Stop running the stored workflow and use the draft's prompt.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AutomationRunStatus => "What one run of an automation did." {
+        Scheduled => "Waiting to fire.",
+        Starting => "Its host or sandbox is starting.",
+        Running => "The agent is working.",
+        Succeeded => "It finished.",
+        Failed => "It failed.",
+        Skipped => "It did not fire.",
+        Incomplete => "The agent stopped reporting before it finished.",
+        Unknown { value: String => "The server's value." } => "A status this client does not know; shown as it is.",
+    }
 }
 
 impl AutomationRunStatus {
@@ -500,111 +317,66 @@ impl AutomationRunStatus {
     }
 }
 
-/// One run in an automation's history.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct AutomationRun {
-    /// Id.
-    pub id: String,
-    /// What it did.
-    pub status: AutomationRunStatus,
-    /// When it fired, else when it was due, Unix seconds.
-    pub started_at: i64,
-    /// How long it ran (`1m 42s`), once it finished.
-    pub duration: Option<String>,
-    /// The session it started or continued.
-    pub session_id: Option<String>,
-    /// Where it stopped (`Host`), when it did not succeed and the code names a stage.
-    pub failure_stage: Option<String>,
-    /// Why it did not succeed.
-    pub failure_reason: Option<String>,
-    /// Its session has news the caller has not seen.
-    pub unread: bool,
-    /// "Session cost $1.23": the session's current recorded total.
-    pub session_cost: Option<String>,
-    /// Its session waits on an approval or a question.
-    pub needs_approval: bool,
-    /// The server's description of the failure, e.g.
-    pub error_detail: Option<String>,
-    /// It succeeded but its session is still working.
-    pub session_running: bool,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AutomationRun => "One run in an automation's history." {
+        pub id: String => "Id.",
+        pub status: AutomationRunStatus => "What it did.",
+        pub started_at: i64 => "When it fired, else when it was due, Unix seconds.",
+        pub duration: Option<String> => "How long it ran (`1m 42s`), once it finished.",
+        pub session_id: Option<String> => "The session it started or continued.",
+        pub failure_stage: Option<String> => "Where it stopped (`Host`), when it did not succeed and the code names a stage.",
+        pub failure_reason: Option<String> => "Why it did not succeed.",
+        pub unread: bool => "Its session has news the caller has not seen.",
+        pub session_cost: Option<String> => "\"Session cost $1.23\": the session's current recorded total.",
+        pub needs_approval: bool => "Its session waits on an approval or a question.",
+        pub error_detail: Option<String> => "The server's description of the failure, e.g.",
+        pub session_running: bool => "It succeeded but its session is still working.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SharedAutomationsPage => "The automations other users shared with the caller, one page at a time." {
+        pub automations: Vec<Automation> => "The page, each read-only.",
+        pub next_cursor: Option<String> => "The next page's cursor; a short page can still have one.",
+    }
 }
 
-/// The automations other users shared with the caller, one page at a time.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct SharedAutomationsPage {
-    /// The page, each read-only.
-    pub automations: Vec<Automation>,
-    /// The next page's cursor; a short page can still have one.
-    pub next_cursor: Option<String>,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum RunPullRequestStatus => "A PR's state as its host last fetched it." {
+        Open => "Open.",
+        Draft => "An open draft.",
+        Merged => "Merged.",
+        Closed => "Closed without merging.",
+        Unknown => "Not fetched yet.",
+    }
 }
 
-/// A PR's state as its host last fetched it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum RunPullRequestStatus {
-    /// Open.
-    Open,
-    /// An open draft.
-    Draft,
-    /// Merged.
-    Merged,
-    /// Closed without merging.
-    Closed,
-    /// Not fetched yet.
-    Unknown,
-}
-
-impl RunPullRequestStatus {
+enum_table! {
+    impl RunPullRequestStatus;
+    const ALL: [Self; 5];
     /// The summary's word: `open`, `draft`, `merged`, `closed`, `unknown`.
-    #[must_use]
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Draft => "draft",
-            Self::Merged => "merged",
-            Self::Closed => "closed",
-            Self::Unknown => "unknown",
-        }
-    }
-
+    #[must_use] pub const fn word;
     /// The list's label: "Open", "Closed without merging".
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Open => "Open",
-            Self::Draft => "Draft",
-            Self::Merged => "Merged",
-            Self::Closed => "Closed without merging",
-            Self::Unknown => "Status unknown",
-        }
+    #[must_use] pub const fn label;
+    {
+        Open => ("open", "Open"),
+        Draft => ("draft", "Draft"),
+        Merged => ("merged", "Merged"),
+        Closed => ("closed", "Closed without merging"),
+        Unknown => ("unknown", "Status unknown"),
     }
 }
 
-/// One PR a run created or worked on.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RunPullRequest {
-    /// Its page.
-    pub url: String,
-    /// `owner/repo`.
-    pub repository: String,
-    /// `#212`, with the provider's prefix.
-    pub number: String,
-    /// Title, when known.
-    pub title: Option<String>,
-    /// Its state.
-    pub status: RunPullRequestStatus,
-    /// The run opened it, rather than worked on it.
-    pub created_by_run: bool,
-}
-
-/// The PRs one run created or worked on.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RunPullRequests {
-    /// The run.
-    pub run_id: String,
-    /// Its PRs.
-    pub pull_requests: Vec<RunPullRequest>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct RunPullRequest => "One PR a run created or worked on." {
+        pub url: String => "Its page.",
+        pub repository: String => "`owner/repo`.",
+        pub number: String => "`#212`, with the provider's prefix.",
+        pub title: Option<String> => "Title, when known.",
+        pub status: RunPullRequestStatus => "Its state.",
+        pub created_by_run: bool => "The run opened it, rather than worked on it.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct RunPullRequests => "The PRs one run created or worked on." {
+        pub run_id: String => "The run.",
+        pub pull_requests: Vec<RunPullRequest> => "Its PRs.",
+    }
 }
 
 /// One line for a run's PRs: `PR #212 merged`, or `PRs: 2 merged, 1 closed`.
@@ -617,22 +389,16 @@ pub fn run_pull_requests_summary(pull_requests: &[RunPullRequest]) -> String {
             format!("PR {} {}", only.number, only.status.word())
         };
     }
-    let parts: Vec<String> = [
-        RunPullRequestStatus::Open,
-        RunPullRequestStatus::Draft,
-        RunPullRequestStatus::Merged,
-        RunPullRequestStatus::Closed,
-        RunPullRequestStatus::Unknown,
-    ]
-    .into_iter()
-    .filter_map(|status| {
-        let count = pull_requests
-            .iter()
-            .filter(|pr| pr.status == status)
-            .count();
-        (count > 0).then(|| format!("{count} {}", status.word()))
-    })
-    .collect();
+    let parts: Vec<String> = RunPullRequestStatus::ALL
+        .into_iter()
+        .filter_map(|status| {
+            let count = pull_requests
+                .iter()
+                .filter(|pr| pr.status == status)
+                .count();
+            (count > 0).then(|| format!("{count} {}", status.word()))
+        })
+        .collect();
     format!("PRs: {}", parts.join(", "))
 }
 
@@ -702,7 +468,6 @@ pub fn format_cost_usd(cost: f64) -> String {
 }
 
 /// The cost limit typed into the editor: `Ok(None)` when blank, or the problem.
-///
 /// # Errors
 /// The web's message for text that isn't a number greater than zero.
 pub fn parse_cost_limit(text: &str) -> Result<Option<f64>, String> {
@@ -717,27 +482,16 @@ pub fn parse_cost_limit(text: &str) -> Result<Option<f64>, String> {
         .ok_or_else(|| "Enter a cost limit greater than zero, or leave it blank.".to_owned())
 }
 
-/// The automations page filter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum AutomationFilter {
-    /// Every automation.
-    All,
-    /// Active ones.
-    Active,
-    /// Paused ones.
-    Paused,
-}
-
-/// The automations page order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum AutomationSort {
-    /// Active first with the soonest next run on top, then paused by name.
-    #[default]
-    NextRun,
-    /// Every automation by name, whatever its state.
-    Name,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AutomationFilter => "The automations page filter." {
+        All => "Every automation.",
+        Active => "Active ones.",
+        Paused => "Paused ones.",
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AutomationSort => "The automations page order." {
+        #[default] NextRun => "Active first with the soonest next run on top, then paused by name.",
+        Name => "Every automation by name, whatever its state.",
+    }
 }
 
 /// `automations` matching `filter` and `search` (name, case-insensitive), in `sort` order.
@@ -1134,36 +888,15 @@ pub fn describe_run_failure(
     status: &AutomationRunStatus,
 ) -> (Option<&'static str>, &'static str) {
     const FIX: &str = "No host or workspace is set. Edit the automation to fix it.";
-    let known = match error_code.unwrap_or_default() {
+    str_table! { error_code.unwrap_or_default();
         "owner_deleted" => ("Owner", "The owner's account was removed."),
-        "owner_identity_unavailable" => (
-            "Owner",
-            "Couldn't act as the owner. A recurring automation tries again at its next run.",
-        ),
-        "permission_harness_unresolved" => (
-            "Permissions",
-            "Couldn't load the agent's permission settings. Restore access to the agent and retry.",
-        ),
-        "permission_mode_unsupported" => (
-            "Permissions",
-            "The saved permission isn't supported by this agent. Edit the automation to change or clear it.",
-        ),
-        "reauthorization_required" => (
-            "Owner",
-            "The owner's authorization for this automation is no longer valid.",
-        ),
-        "invalid_input" => (
-            "Settings",
-            "The agent, model or workspace is invalid. Edit the automation to fix it.",
-        ),
-        "not_found" => (
-            "Settings",
-            "The agent or workspace no longer exists. Edit the automation to fix it.",
-        ),
-        "forbidden" => (
-            "Settings",
-            "You no longer have access to the agent or workspace.",
-        ),
+        "owner_identity_unavailable" => ("Owner", "Couldn't act as the owner. A recurring automation tries again at its next run."),
+        "permission_harness_unresolved" => ("Permissions", "Couldn't load the agent's permission settings. Restore access to the agent and retry."),
+        "permission_mode_unsupported" => ("Permissions", "The saved permission isn't supported by this agent. Edit the automation to change or clear it."),
+        "reauthorization_required" => ("Owner", "The owner's authorization for this automation is no longer valid."),
+        "invalid_input" => ("Settings", "The agent, model or workspace is invalid. Edit the automation to fix it."),
+        "not_found" => ("Settings", "The agent or workspace no longer exists. Edit the automation to fix it."),
+        "forbidden" => ("Settings", "You no longer have access to the agent or workspace."),
         "missing_host_id" | "missing_workspace" | "missing_execution_input" => ("Settings", FIX),
         "unsupported_target" => ("Settings", "This target can't run automatically."),
         "no_online_host" => ("Host", "None of your hosts was online."),
@@ -1172,10 +905,7 @@ pub fn describe_run_failure(
         "host_not_owned" => ("Host", "The host isn't yours."),
         "host_authority_revoked" => ("Host", "The host was registered by another account."),
         "host_registry_unavailable" => ("Host", "The server couldn't look up hosts."),
-        "existing_sandbox_not_allowed" => (
-            "Host",
-            "Automations can't use an existing sandbox. Choose a new sandbox for each run.",
-        ),
+        "existing_sandbox_not_allowed" => ("Host", "Automations can't use an existing sandbox. Choose a new sandbox for each run."),
         "default_workspace_unresolved" => ("Host", "Couldn't find the host's home directory."),
         "managed_sandbox_unavailable" => ("Sandbox", "This server has no sandboxes."),
         "session_create_failed" => ("Session", "Couldn't create the session."),
@@ -1185,30 +915,19 @@ pub fn describe_run_failure(
         "runner_start_failed" => ("Runner", "The agent didn't start."),
         "launch_failed" => ("Launch", "The agent session failed to launch."),
         "startup_expired" => ("Startup", "The run stopped before the agent started."),
-        "incomplete" => (
-            "Running",
-            "The agent stopped reporting before the run finished.",
-        ),
-        _ => {
-            let reason = if *status == AutomationRunStatus::Skipped {
-                "Run skipped."
-            } else {
-                "Run failed."
-            };
-            return (None, reason);
-        }
-    };
-    (Some(known.0), known.1)
+        "incomplete" => ("Running", "The agent stopped reporting before the run finished."),
+    }
+    .map_or_else(
+        || (None, if *status == AutomationRunStatus::Skipped { "Run skipped." } else { "Run failed." }),
+        |(stage, reason)| (Some(stage), reason),
+    )
 }
 
-/// One person or group an automation or a saved workflow is shared with, at read access.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct AutomationGrant {
-    /// The grantee's id or email.
-    pub user_id: String,
-    /// Their name, as the server gives it.
-    pub display_name: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AutomationGrant => "One person or group an automation or a saved workflow is shared with, at read access." {
+        pub user_id: String => "The grantee's id or email.",
+        pub display_name: String => "Their name, as the server gives it.",
+    }
 }
 
 const LEVEL_READ: u8 = 1;
@@ -1269,7 +988,6 @@ fn run_pull_requests_from(value: &Value) -> Result<RunPullRequests, String> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Which top-level pages the server offers (`GET /v1/info`).
-    ///
     /// # Errors
     /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn server_pages(&self) -> Result<ServerPages, SessionError> {
@@ -1279,7 +997,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// [`Self::server_pages`] with the operator's branding from the same `/v1/info` read.
-    ///
     /// # Errors
     /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn server_pages_and_branding(
@@ -1309,7 +1026,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The caller's automations (`GET /v1/scheduled-tasks`), in the server's order.
-    ///
     /// # Errors
     /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn automations(&self) -> Result<Vec<Automation>, SessionError> {
@@ -1323,7 +1039,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates an automation (`POST /v1/scheduled-tasks`).
-    ///
     /// # Errors
     /// `Rejected` for a draft without a name, prompt, agent or host (unless it runs in a sandbox), or with a folder but no host (no request is made), or one the server refuses (a bad rule, an unknown agent); the write errors.
     pub async fn create_automation(
@@ -1336,7 +1051,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Saves the edits of `saved` (`PATCH /v1/scheduled-tasks/{id}`), sending only what changed.
-    ///
     /// # Errors
     /// As [`Self::create_automation`] (an unpinned automation may stay unpinned), plus `InvalidIdentifier`.
     pub async fn update_automation(
@@ -1349,7 +1063,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// An automation's runs, newest first (`GET /v1/scheduled-tasks/{id}/runs`).
-    ///
     /// # Errors
     /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`].
     pub async fn automation_runs(&self, id: &str) -> Result<Vec<AutomationRun>, SessionError> {
@@ -1359,7 +1072,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Pauses or resumes an automation.
-    ///
     /// # Errors
     /// `InvalidIdentifier`; the write errors.
     pub async fn set_automation_paused(
@@ -1379,7 +1091,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Starts a run now (`POST /v1/scheduled-tasks/{id}/run`); the session appears in the list.
-    ///
     /// # Errors
     /// `InvalidIdentifier`; `Rejected` (409) while a run is starting; the write errors.
     pub async fn run_automation(&self, id: &str) -> Result<(), SessionError> {
@@ -1387,7 +1098,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Starts a run now and returns its id (`run_id`), which the history then highlights; `None` from servers that don't say.
-    ///
     /// # Errors
     /// As [`Self::run_automation`].
     pub async fn start_automation_run(&self, id: &str) -> Result<Option<String>, SessionError> {
@@ -1407,7 +1117,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Deletes an automation; sessions it started stay.
-    ///
     /// # Errors
     /// `InvalidIdentifier`; the write errors.
     pub async fn delete_automation(&self, id: &str) -> Result<(), SessionError> {
@@ -1417,7 +1126,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Copies `automation` under a new id, named "<name> (copy)", with its settings and schedule and none of its runs (`POST /v1/scheduled-tasks/{id}/clone`, where `automation_clone`).
-    ///
     /// # Errors
     /// `InvalidIdentifier`; `Rejected` when the caller doesn't own it or it is a reminder; the write errors; [`SessionError::MalformedResponse`].
     pub async fn clone_automation(
@@ -1433,7 +1141,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Records `timezone` (IANA) as the zone the caller's agent-created automations run in (`PUT /v1/scheduled-tasks/default-timezone`, where `automation_default_timezone`).
-    ///
     /// # Errors
     /// `Rejected` for an empty zone (no request is made) or a zone the server refuses; the write errors (501 where the store keeps no preference).
     pub async fn report_automation_timezone(&self, timezone: &str) -> Result<(), SessionError> {
@@ -1447,7 +1154,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Deletes the automation that runs from a session about to be deleted (the web's `useDeleteSourceAutomations`); one already gone counts as deleted.
-    ///
     /// # Errors
     /// `InvalidIdentifier`; the write errors other than 404, which keep the session.
     pub async fn delete_source_automation(&self, id: &str) -> Result<(), SessionError> {
@@ -1458,7 +1164,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// One page of the automations other users shared with the caller (`GET /v1/scheduled-tasks/shared`), after `after`'s cursor.
-    ///
     /// # Errors
     /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn shared_automations(
@@ -1495,7 +1200,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The PRs the newest runs of `id` created or worked on (`GET /v1/scheduled-tasks/{id}/run-pull-requests`), two pages of 50 runs at most.
-    ///
     /// # Errors
     /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`].
     pub async fn automation_run_pull_requests(
@@ -1526,7 +1230,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Everyone automation `id` is shared with (`GET /v1/scheduled-tasks/{id}/permissions`), following `next_cursor`; only its owner may list them.
-    ///
     /// # Errors
     /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`] and [`SessionError::InvalidPagination`].
     pub async fn automation_grants(&self, id: &str) -> Result<Vec<AutomationGrant>, SessionError> {
@@ -1560,7 +1263,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Shares automation `id` with `user_id` at read access, as the web's dialog does; its runs' sessions follow.
-    ///
     /// # Errors
     /// `InvalidIdentifier` before any request, and the write errors: `Rejected` with the server's reason (the owner, the public, a sharing policy), `Forbidden`.
     pub async fn grant_automation_access(
@@ -1587,7 +1289,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Stops sharing automation `id` with `user_id`.
-    ///
     /// # Errors
     /// `InvalidIdentifier` before any request, and the write errors.
     pub async fn revoke_automation_access(
@@ -1616,7 +1317,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The hosts that deliver long session messages (`long_session_messages_supported` in `GET /v1/hosts`), so a trigger polling there gets the full budget.
-    ///
     /// # Errors
     /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn long_message_hosts(&self) -> Result<Vec<String>, SessionError> {

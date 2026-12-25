@@ -1,4 +1,1 @@
-{
-  "type": "keyframe_request",
-  "reason": "decoder_error"
-}
+{"type":"keyframe_request","reason":"decoder_error"}

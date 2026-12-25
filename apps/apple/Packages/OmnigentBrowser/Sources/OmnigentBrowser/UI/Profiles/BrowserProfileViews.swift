@@ -6,7 +6,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 extension BrowserProfileColor {
   /// The adaptive system color for the profile.
   @MainActor public var platformColor: NativeColor {
@@ -25,14 +24,11 @@ extension BrowserProfileColor {
   /// Display name.
   public var displayName: String { rawValue.capitalized }
 }
-
 extension BrowserProfileAvatar {
   /// The same profile portrait for toolbars, menus and the profile editor.
   @MainActor public static func image(for profile: BrowserUserProfile?, size: CGFloat = 18)
-    -> NativeImage
-  {
-    let side = max(1, size)
-    let tint = profile?.color.platformColor ?? .systemGray
+    -> NativeImage {
+    let (side, tint) = (max(1, size), profile?.color.platformColor ?? .systemGray)
     return NativeImage.render(
       size: CGSize(width: side, height: side), description: profile?.name ?? "Deleted profile"
     ) { context, bounds in
@@ -40,10 +36,8 @@ extension BrowserProfileAvatar {
       context.clip()
       tint.setFill()
       context.fill(bounds)
-      let colors = [
-        CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.22),
-        CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0),
-      ]
+      let colors = [CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.22),
+        CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0)]
       if let gradient = CGGradient(colorsSpace: nil, colors: colors as CFArray, locations: nil) {
         context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: 0, y: side), options: [])
       }
@@ -51,32 +45,26 @@ extension BrowserProfileAvatar {
     }
   }
   @MainActor private static func drawMark(_ profile: BrowserUserProfile?, in bounds: CGRect) {
-    let text: String
-    let font: NativeFont
+    let (text, font): (String, NativeFont)
     switch profile?.avatar ?? .symbol("person.fill") {
     case .symbol(let name):
       guard
         let symbol = NativeImage.symbol(
-          name, pointSize: bounds.width * 0.5, weight: .semibold, tint: .white)
-      else { return }
-      symbol.draw(
-        in: CGRect(
+          name, pointSize: bounds.width * 0.5, weight: .semibold, tint: .white) else { return }
+      symbol.draw(in: CGRect(
           x: bounds.midX - symbol.size.width / 2, y: bounds.midY - symbol.size.height / 2,
           width: symbol.size.width, height: symbol.size.height))
       return
     case .initials:
       (text, font) = (
-        profile?.initials ?? "?", .systemFont(ofSize: bounds.width * 0.42, weight: .semibold)
-      )
-    case .emoji(let emoji):
-      (text, font) = (emoji, .systemFont(ofSize: bounds.width * 0.6))
+        profile?.initials ?? "?", .systemFont(ofSize: bounds.width * 0.42, weight: .semibold))
+    case .emoji(let emoji): (text, font) = (emoji, .systemFont(ofSize: bounds.width * 0.6))
     }
     let label = NSAttributedString.styled(text, font: font, color: .white)
     let size = label.size()
     label.draw(at: CGPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2))
   }
 }
-
 final class BrowserProfileChip: NativeLayoutView {
   private let avatar = NativeIcon()
   private let name = NativeLabel.browser(style: .callout)
@@ -95,9 +83,8 @@ final class BrowserProfileChip: NativeLayoutView {
   }
   func setProfile(_ profile: BrowserUserProfile?) {
     guard profile != current || avatar.image == nil else { return }
-    current = profile
-    avatar.image = BrowserProfileAvatar.image(for: profile, size: 16)
-    name.value = profile?.name ?? "Deleted"
+    (current, avatar.image, name.value) = (
+      profile, BrowserProfileAvatar.image(for: profile, size: 16), profile?.name ?? "Deleted")
     configureAccessibility(label: "Profile \(profile?.name ?? "deleted")")
     invalidateMeasurement()
   }
@@ -105,13 +92,11 @@ final class BrowserProfileChip: NativeLayoutView {
     CGSize(width: showsName ? 32 + ceil(name.intrinsicContentSize.width) : 22, height: 22)
   }
   override func arrange(in rect: CGRect) {
-    setSurface(
-      background: (current?.color.platformColor ?? .systemGray).withAlphaComponent(0.16),
+    setSurface(background: (current?.color.platformColor ?? .systemGray).withAlphaComponent(0.16),
       cornerRadius: rect.height / 2)
     row.place(in: rect)
   }
 }
-
 final class BrowserProfileMenu: NativeLayoutView {
   private let model: BrowserTabModel
   private let environment: BrowserEnvironment
@@ -120,17 +105,13 @@ final class BrowserProfileMenu: NativeLayoutView {
   private let button = NativeButton.plain("", id: "browser.profileChip")
   private let observation = NativeObservation()
   private let popover = NativePopover()
-  init(
-    model: BrowserTabModel, environment: BrowserEnvironment,
-    sheet: @escaping (BrowserTabSheet) -> Void
-  ) {
+  init(model: BrowserTabModel, environment: BrowserEnvironment,
+    sheet: @escaping (BrowserTabSheet) -> Void) {
     (self.model, self.environment, self.sheet) = (model, environment, sheet)
     super.init(frame: .zero)
     addSubviews([chip, button])
     button.onPress = { [weak self] in self?.show() }
-    observation.bind {
-      model.profile
-    } update: { [weak self] profile in
+    observation.bind { model.profile } update: { [weak self] profile in
       guard let self else { return }
       chip.setProfile(profile)
       let label = "Profile: \(profile?.name ?? "deleted")"
@@ -150,23 +131,16 @@ final class BrowserProfileMenu: NativeLayoutView {
     button.place(in: rect)
   }
   private func show() {
-    if popover.isPresented {
-      popover.close()
-      return
-    }
     let menu = BrowserProfileMenuContent(environment: environment) { [weak self] selected in
       guard let self else { return }
       popover.close()
       if let selected {
         environment.openTab(url: nil, profileID: selected, opener: model)
-      } else {
-        sheet(.profiles)
-      }
+      } else { sheet(.profiles) }
     }
-    popover.present(menu, size: menu.contentSizeThatFits(), from: button)
+    popover.toggle({ menu }, size: menu.contentSizeThatFits(), from: button)
   }
 }
-
 final class BrowserProfileMenuContent: NativeLayoutView {
   private let observation = NativeObservation()
   private let list = BrowserRowList(rowHeight: 42)
@@ -182,10 +156,10 @@ final class BrowserProfileMenuContent: NativeLayoutView {
     observation.observe { [weak self] in
       guard let self else { return }
       let store = environment.profiles
-      let current = store.defaultProfileID
       count = store.profiles.count
       list.show(store.profiles, make: { NativeButton.plain("") }) { button, profile in
-        button.setTitle(current == profile.id ? "\(profile.name) (default)" : profile.name)
+        button.setTitle(
+          store.defaultProfileID == profile.id ? "\(profile.name) (default)" : profile.name)
         button.identify("browser.profileMenu.\(profile.name)")
         button.styleLeadingMenuRow(image: BrowserProfileAvatar.image(for: profile, size: 18))
         button.onPress = { pick(profile.id) }
@@ -198,25 +172,24 @@ final class BrowserProfileMenuContent: NativeLayoutView {
   }
   override func arrange(in rect: CGRect) { stack.place(in: safeContentRect(in: rect)) }
 }
-
 final class BrowserProfileManagerView: BrowserSheetPanel {
   private let store: BrowserProfileStore
   private let observation = NativeObservation()
   private let list = BrowserRowList(rowHeight: 56)
-  private let add = NativeButton.bordered("Add Profile", id: "browser.profiles.add")
-  private let bodyStack = NativeStack(.vertical, spacing: 12)
   private var error: BrowserError?
   init(environment: BrowserEnvironment) {
     store = environment.profiles
     super.init(title: "Profiles")
     identify("browser.profiles")
-    bodyStack.append(
-      NativeLabel.browser(
+    let add = NativeButton.bordered("Add Profile", id: "browser.profiles.add") { [weak self] in
+      self?.create()
+    }
+    let body = NativeStack(.vertical, spacing: 12)
+    body.append(NativeLabel.browser(
         "Each profile keeps its own cookies, history, bookmarks and site settings.",
         secondary: true, lines: 0))
-    bodyStack.append(list, share: 1)
-    addSubviews([bodyStack, add])
-    add.onPress = { [weak self] in self?.create() }
+    body.append(list, share: 1)
+    setBody(body, leading: add)
     observation.observe { [weak self] in self?.refresh() }
   }
   private func refresh() {
@@ -244,9 +217,7 @@ final class BrowserProfileManagerView: BrowserSheetPanel {
     run { () throws(BrowserError) in
       if store.profile(id: edited.id) == nil {
         try store.create(name: edited.name, color: edited.color, avatar: edited.avatar)
-      } else {
-        try store.update(edited)
-      }
+      } else { try store.update(edited) }
     }
   }
   private func run(_ change: () throws(BrowserError) -> Void) {
@@ -257,11 +228,9 @@ final class BrowserProfileManagerView: BrowserSheetPanel {
     showIssue((error ?? store.lastError)?.localizedDescription)
   }
   private func remove(_ profile: BrowserUserProfile) {
-    BrowserSheets.confirm(
-      from: self, title: "Delete \(profile.name)?",
+    BrowserSheets.confirm(from: self, title: "Delete \(profile.name)?",
       message: "Its tabs close, and its cookies, history, bookmarks and site settings are removed.",
-      destructive: "Delete Profile and Its Data"
-    ) { [weak self] in
+      destructive: "Delete Profile and Its Data") { [weak self] in
       Task {
         guard let self else { return }
         do throws(BrowserError) {
@@ -272,9 +241,7 @@ final class BrowserProfileManagerView: BrowserSheetPanel {
       }
     }
   }
-  override func arrange(in rect: CGRect) { bodyStack.place(in: placeSheet(in: rect, leading: add)) }
 }
-
 private final class ProfileRow: NativeLayoutView {
   let makeDefault = NativeButton.plain("Make Default")
   let edit = NativeButton.plain("Edit", symbol: "pencil")
@@ -295,18 +262,15 @@ private final class ProfileRow: NativeLayoutView {
     addSubview(row)
   }
   func apply(_ profile: BrowserUserProfile, isDefault: Bool, canRemove: Bool) {
-    name.value = profile.name
-    avatar.image = BrowserProfileAvatar.image(for: profile, size: 28)
-    subtitle.isHidden = !isDefault
-    makeDefault.isHidden = isDefault
-    remove.isEnabled = canRemove
+    (name.value, avatar.image, subtitle.isHidden, makeDefault.isHidden, remove.isEnabled) = (
+      profile.name, BrowserProfileAvatar.image(for: profile, size: 28), !isDefault, isDefault,
+      canRemove)
     edit.identify("browser.profiles.edit.\(profile.name)")
     remove.identify("browser.profiles.delete.\(profile.name)")
     makeDefault.identify("browser.profiles.default.\(profile.name)")
     requestLayout()
   }
 }
-
 final class BrowserProfileEditor: BrowserSheetPanel {
   private var profile: BrowserUserProfile
   private let save: (BrowserUserProfile) -> Void
@@ -317,22 +281,17 @@ final class BrowserProfileEditor: BrowserSheetPanel {
   private let emoji = NativeTextField("Or an emoji", id: "browser.profileEditor.emoji")
   private var colors: [NativeButton] = []
   private var avatars: [NativeButton] = []
-  private let form = NativeStack(.vertical, spacing: 10)
-  private lazy var scroll = NativeScrollPane(content: form)
   init(profile: BrowserUserProfile, isNew: Bool, save: @escaping (BrowserUserProfile) -> Void) {
     (self.profile, self.save) = (profile, save)
     super.init(title: "", action: isNew ? "Add" : "Save", cancelable: true)
     heading.isHidden = true
     done.identify("browser.profileEditor.save")
     done.onPress = { [weak self] in self?.commit() }
-    scroll.dismissKeyboardOnDrag()
-    name.value = profile.name
-    name.submitted = done.onPress
+    (name.value, name.submitted, emoji.submitted) = (profile.name, done.onPress, done.onPress)
     name.changed = { [weak self] title in
       self?.profile.name = title
       self?.updatePreview()
     }
-    emoji.submitted = done.onPress
     emoji.changed = { [weak self] in
       if let first = $0.first { self?.selectAvatar(.emoji(String(first))) }
     }
@@ -357,13 +316,14 @@ final class BrowserProfileEditor: BrowserSheetPanel {
     let emojiRow = NativeStack(.horizontal)
     emojiRow.append(emoji, fixed: 134)
     emojiRow.appendSpace()
-    form.setViews([
-      header, NativeLabel.browser("Color", style: .headline),
+    let form = NativeStack(.vertical, spacing: 10)
+    form.setViews([header, NativeLabel.browser("Color", style: .headline),
       NativeWrapRow(spacing: 8, views: colors),
       NativeLabel.browser("Avatar", style: .headline), NativeWrapRow(spacing: 6, views: avatars),
-      emojiRow,
-    ])
-    addSubview(scroll)
+      emojiRow])
+    let scroll = NativeScrollPane(content: form)
+    scroll.dismissKeyboardOnDrag()
+    setBody(scroll)
     updatePreview()
   }
   private func selectAvatar(_ avatar: BrowserProfileAvatar) {
@@ -379,8 +339,7 @@ final class BrowserProfileEditor: BrowserSheetPanel {
       style(button, color: color.platformColor, selected: profile.color == color, swatch: true)
     }
     for (avatar, button) in zip(choices, avatars) {
-      style(
-        button, color: profile.color.platformColor, selected: profile.avatar == avatar,
+      style(button, color: profile.color.platformColor, selected: profile.avatar == avatar,
         swatch: false)
     }
   }
@@ -395,5 +354,4 @@ final class BrowserProfileEditor: BrowserSheetPanel {
     save(profile)
     dismissSheet()
   }
-  override func arrange(in rect: CGRect) { scroll.place(in: placeSheet(in: rect)) }
 }

@@ -4,9 +4,7 @@ use crate::content::{ContentPart, TextPartKind};
 use crate::wire_enum::{pub_enums, pub_structs};
 
 pub_enums! {
-    /// What a `[System: …]` notice reports (`SystemMessageKind`).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub enum SystemMessageKind {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum SystemMessageKind => "What a `[System: …]` notice reports (`SystemMessageKind`)." {
         TaskCompleted => "A task completed.",
         TaskFailed => "A task failed.",
         TaskCancelled => "A task was cancelled.",
@@ -38,9 +36,7 @@ impl SystemMessageKind {
 }
 
 pub_structs! {
-    /// A parsed `[System: …]` notice (`ParsedSystemMessage`).
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct SystemMessage {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SystemMessage => "A parsed `[System: …]` notice (`ParsedSystemMessage`)." {
         pub kind: SystemMessageKind => "What it reports.",
         pub label: String => "A readable label without opaque ids, for example `Sub-agent t1 completed`.",
         pub body: String => "Everything after the header line; empty for headers without a body.",

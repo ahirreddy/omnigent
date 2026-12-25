@@ -172,21 +172,18 @@ import OmnigentWorkspaceUI
       draftChanged?(hasDraft)
     }
     draftStored?(savedDraft)
-    guard !applyingCoreText else { return }
-    recordingError { try core.updateComposer(sessionId: sessionID, text: message) }
+    if !applyingCoreText {
+      recordingError { try core.updateComposer(sessionId: sessionID, text: message) }
+    }
   }
   /// Reads the skills the session's host offers, for the `/` menu.
   public func loadSkills() async {
     do {
       let catalog = try await core.sessionSkills(sessionId: sessionID)
-      if skills != catalog.skills { skills = catalog.skills }
-      let problem = String.skillsWarning(catalog.warnings)
-      if skillsProblem != problem { skillsProblem = problem }
+      setIfChanged(on: self, \.skills, to: catalog.skills)
+      setIfChanged(on: self, \.skillsProblem, to: String.skillsWarning(catalog.warnings))
     } catch { skillsProblem = String.skillsUnavailable(error) }
-    do {
-      let options = try await core.slashOptions()
-      if slashOptions != options { slashOptions = options }
-    } catch {
+    do { setIfChanged(on: self, \.slashOptions, to: try await core.slashOptions()) } catch {
       if skillsProblem == nil {
         skillsProblem = "Some commands are unavailable: \(coreError(error).message)"
       }
@@ -273,26 +270,22 @@ import OmnigentWorkspaceUI
       return nil
     }
   }
-  @discardableResult func recordingAsyncError<Value>(
-    _ body: () async throws -> Value
-  ) async -> Value? {
+  @discardableResult func recordingAsyncError<Value>(_ body: () async throws -> Value) async
+    -> Value?
+  {
     do { return try await body() } catch {
       lastError = coreError(error)
       return nil
     }
   }
 }
-
 /// What the caller still has to do after ``ComposerStore/send()``.
 public enum ComposerSendOutcome: Sendable, Equatable {
-  case handled
-  case newSession
+  case handled, newSession
   case sideChat(question: String)
-  case goal
-  case rewind
+  case goal, rewind
   case openSession(String)
 }
-
 struct ConversationFacts: Equatable {
   var tokensUsed: UInt64?
   var contextWindow: UInt64?
@@ -301,7 +294,6 @@ struct ConversationFacts: Equatable {
   var hostOnline: Bool
   var permissionLevel: Int64?
 }
-
 extension ComposerStore {
   /// Stages a large paste and starts its upload. A refusal keeps the ordinary text paste active.
   public func stagePastedText(filename: String, data: Data) -> Bool {
@@ -309,9 +301,9 @@ extension ComposerStore {
       != nil
   }
   /// Returns the staged ID immediately so the editor can bind a reference before upload finishes.
-  public func stagePastedFile(
-    filename: String, mediaType: String?, data: Data, isTextPaste: Bool
-  ) -> UInt64? {
+  public func stagePastedFile(filename: String, mediaType: String?, data: Data, isTextPaste: Bool)
+    -> UInt64?
+  {
     guard
       let id = addAttachment(
         filename: filename, mediaType: mediaType, data: data, reportsFailure: !isTextPaste)
@@ -423,8 +415,7 @@ extension ComposerStore {
   private func clearContext() async -> String? {
     guard !refusesDuringSend() else { return nil }
     let command = text
-    text = ""
-    commandNotice = nil
+    (text, commandNotice) = ("", nil)
     do { return try await core.clearContext(sessionId: sessionID) } catch {
       if text.isEmpty { text = command }
       lastError = coreError(error)
@@ -442,9 +433,10 @@ extension ComposerStore {
     mentionHistory.remove(path, from: self, using: undoManager)
   }
   private func mentionTextChanged() {
-    guard let search = searchMentions else { return }
-    updateMentionSearch(
-      query: Self.mentionQuery(in: text), errorPrefix: "Workspace search failed", search: search)
+    if let search = searchMentions {
+      updateMentionSearch(
+        query: Self.mentionQuery(in: text), errorPrefix: "Workspace search failed", search: search)
+    }
   }
   /// The `@` menu's rows for `query`, as on the web.
   public static func mentionRows(
@@ -493,8 +485,7 @@ extension ComposerStore {
     isRestoring = true
     (quotes, text) = (draft.replyQuotes, draft.text)
     mentionHistory.reset()
-    mentions = draft.mentions
-    isRestoring = false
+    (mentions, isRestoring) = (draft.mentions, false)
     draftDidChange()
   }
   func clearDraft() {
@@ -574,12 +565,9 @@ extension ComposerStore {
   /// Closes the answer `key` names and tells the terminal.
   public func dismissQuickAnswer(_ key: String) {
     dismissedQuickAnswer = key
-    let core = core
-    let sessionID = sessionID
-    Task { try? await core.dismissQuickAnswer(sessionId: sessionID) }
+    Task { [core, sessionID] in try? await core.dismissQuickAnswer(sessionId: sessionID) }
   }
 }
-
 /// A workspace file or folder for the `@` menu.
 public struct MentionEntry: Hashable, Sendable {
   /// Workspace-relative path, without a trailing `/`.
@@ -597,7 +585,6 @@ public struct MentionEntry: Hashable, Sendable {
   }
   var row: String { isDirectory ? path + "/" : path }
 }
-
 @MainActor protocol DraftMentionEditing: AnyObject {
   var mentions: [String] { get set }
   var mentionCandidates: [String] { get set }
@@ -605,7 +592,6 @@ public struct MentionEntry: Hashable, Sendable {
   var mentionQuery: String? { get set }
   var mentionTask: Task<Void, Never>? { get set }
 }
-
 extension DraftMentionEditing {
   func addUniqueMention(_ path: String) {
     if !path.isEmpty, !mentions.contains(path) { mentions.append(path) }
@@ -631,13 +617,11 @@ extension DraftMentionEditing {
         if mentionProblem != nil { mentionProblem = nil }
       } catch {
         guard mentionQuery == query else { return }
-        mentionCandidates = []
-        mentionProblem = "\(errorPrefix): \(coreError(error).message)"
+        (mentionCandidates, mentionProblem) = ([], "\(errorPrefix): \(coreError(error).message)")
       }
     }
   }
 }
-
 @MainActor final class DraftMentionHistory {
   private let managers = NSHashTable<UndoManager>.weakObjects()
   func remove(_ path: String, from draft: any DraftMentionEditing, using manager: UndoManager?) {
@@ -667,6 +651,5 @@ extension DraftMentionEditing {
     managers.removeAllObjects()
   }
 }
-
 extension ComposerStore: DraftMentionEditing {}
 extension LaunchCompletionsStore: DraftMentionEditing {}

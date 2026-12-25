@@ -2,12 +2,15 @@ import Foundation
 import ObjectiveC
 import OmnigentAppUI
 import OmnigentDesktop
+import UserNotifications
+import os
 
 enum TestHost {
   static func isHosting(environment: [String: String], hasXCTest: Bool) -> Bool {
-    ["XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier"].contains {
-      environment[$0] != nil
-    } && hasXCTest
+    hasXCTest
+      && ["XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier"].contains {
+        environment[$0] != nil
+      }
   }
   enum IsolationError: Error, Equatable, CustomStringConvertible {
     case defaultsUnavailable(suite: String)
@@ -27,12 +30,11 @@ enum TestHost {
     }
   }
   struct Isolation {
-    let defaults: UserDefaults
-    let root: URL
+    let (defaults, root): (UserDefaults, URL)
     var browserDirectory: URL { root.appending(path: "Browser", directoryHint: .isDirectory) }
-    init(
-      suite: String, root: URL, bundleIdentifier: String? = Bundle.main.bundleIdentifier
-    ) throws(IsolationError) {
+    init(suite: String, root: URL, bundleIdentifier: String? = Bundle.main.bundleIdentifier)
+      throws(IsolationError)
+    {
       guard suite != bundleIdentifier, let defaults = UserDefaults(suiteName: suite) else {
         throw .defaultsUnavailable(suite: suite)
       }
@@ -65,13 +67,13 @@ enum TestHost {
       localServerCapability: LocalServerCapability = .unavailable(
         .disabled("This process hosts unit tests."))
     ) -> DesktopController {
-      var dependencies = LocalServerManager.Dependencies.live(
+      var deps = LocalServerManager.Dependencies.live(
         records: LocalServerRecordStore(
           directory: root.appending(path: "LocalServer", directoryHint: .isDirectory)))
-      (dependencies.environment, dependencies.homeDirectory) = ([:], root)
+      (deps.environment, deps.homeDirectory) = ([:], root)
       let desktop = DesktopController(
         defaults: defaults, managedDomains: managedDomains,
-        localServerCapability: localServerCapability, localServerDependencies: dependencies)
+        localServerCapability: localServerCapability, localServerDependencies: deps)
       desktop.localServerPreferences.showsMenuBarExtra = false
       desktop.notifications.preferencesProvider = {
         NotificationPreferences(turnEnded: false, elicitations: false, runnerOffline: false)
@@ -98,17 +100,52 @@ enum TestHost {
     // swiftlint:enable async_without_await
   }
   struct LaunchWork {
-    let startLocalServer: () -> Void
-    let startChaos: () -> Void
-    let startUpdater: () -> Void
+    let (startLocalServer, startChaos, startUpdater): (() -> Void, () -> Void, () -> Void)
     func run(isTestHost: Bool, isDemo: Bool) {
       guard !isTestHost else { return }
       if !isDemo { startLocalServer() }
       startChaos()
       startUpdater()
     }
-    static func takeNotificationTaps(isTestHost: Bool, install: () -> Void) {
-      if !isTestHost { install() }
+  }
+}
+
+// Silences UNUserNotificationCenter in the test host so unit tests do not affect the user's app.
+enum TestHostNotifications {
+  private typealias Center = UNUserNotificationCenter
+  private typealias ErrDone = (@convention(block) (NSError?) -> Void)?
+  private static let suppressed = OSAllocatedUnfairLock(initialState: 0)
+  static var suppressedCount: Int { suppressed.withLock { $0 } }
+  static func install() throws(TestHost.IsolationError) {
+    let add: @convention(c) (Center, Selector, UNNotificationRequest, ErrDone) -> Void = {
+      _, _, _, done in
+      Self.suppressed.withLock { $0 += 1 }
+      done?(nil)
     }
+    let auth:
+      @convention(c) (Center, Selector, UInt, (@convention(block) (Bool, NSError?) -> Void)?) ->
+        Void = { _, _, _, done in done?(false, nil) }
+    let badge: @convention(c) (Center, Selector, Int, ErrDone) -> Void = { _, _, _, done in
+      done?(nil)
+    }
+    let dropObj: @convention(c) (Center, Selector, AnyObject?) -> Void = { _, _, _ in }
+    let drop: @convention(c) (Center, Selector) -> Void = { _, _ in }
+    try replace("addNotificationRequest:withCompletionHandler:", with: add)
+    try replace("requestAuthorizationWithOptions:completionHandler:", with: auth)
+    try replace("setBadgeCount:withCompletionHandler:", with: badge)
+    for name in [
+      "setDelegate:", "setNotificationCategories:", "removeDeliveredNotificationsWithIdentifiers:",
+      "removePendingNotificationRequestsWithIdentifiers:",
+    ] { try replace(name, with: dropObj) }
+    for name in ["removeAllDeliveredNotifications", "removeAllPendingNotificationRequests"] {
+      try replace(name, with: drop)
+    }
+  }
+  static func replace<Function>(_ name: String, with function: Function)
+    throws(TestHost.IsolationError)
+  {
+    guard let method = unsafe class_getInstanceMethod(Center.self, NSSelectorFromString(name))
+    else { throw .notificationsNotReplaced(method: name) }
+    unsafe method_setImplementation(method, unsafeBitCast(function, to: IMP.self))
   }
 }

@@ -101,7 +101,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Every terminal of `session_id`, oldest first (the agent's own terminal leads).
-    ///
     /// # Errors
     /// [`TerminalError`]; [`TerminalError::MalformedResponse`] for a cursor that does not advance.
     pub async fn list_terminals(
@@ -131,7 +130,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Launches (or, for a known session key, returns) a terminal of `session_id`.
-    ///
     /// # Errors
     /// [`TerminalError`].
     pub async fn create_terminal(
@@ -145,7 +143,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Reads a terminal's jobs from its session runner.
-    ///
     /// # Errors
     /// Returns the terminal error from a failed read.
     pub async fn terminal_shell_activity(
@@ -160,7 +157,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Closes a terminal of `session_id`.
-    ///
     /// # Errors
     /// [`TerminalError`].
     pub async fn delete_terminal(
@@ -175,7 +171,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The attach WebSocket upgrade for `terminal_id`, with the connection's current bearer and org header (a rotated bearer is used from the next attempt on).
-    ///
     /// # Errors
     /// [`TerminalError::NotConnected`], [`TerminalError::InvalidIdentifier`].
     pub fn terminal_attach_request(
@@ -193,14 +188,12 @@ impl<T: HttpTransport> ClientCore<T> {
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-
     use super::*;
     use crate::client::test_support::{
         MOUNT, RouteTransport, connected_hosted, header, still_pending,
     };
     use crate::terminal::attach_options;
-
+    use futures::executor::block_on;
     const TERMINALS: &str = "/api/2.0/omnigent/v1/sessions/conv_a/resources/terminals";
 
     #[test]
@@ -252,7 +245,6 @@ mod tests {
             Ok(DeleteOutcome::AlreadyGone)
         );
         assert!(block_on(core.list_terminals("../x")).is_err());
-
         let pg = |last: &str| {
             format!(r#"{{"object":"list","data":[],"has_more":true,"last_id":"{last}"}}"#)
         };
@@ -295,7 +287,6 @@ mod tests {
             block_on(c1.list_terminals("conv_a")),
             Err(TerminalError::NotConnected)
         );
-
         let t2 = RouteTransport::with_prefix(MOUNT, false);
         t2.ok(TERMINALS, r#"{"data":[],"has_more":false}"#);
         let gate = t2.gate("GET", TERMINALS);

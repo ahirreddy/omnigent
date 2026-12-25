@@ -7,10 +7,8 @@ import OmnigentPlatform
 import os
 
 typealias PendingChromeFrame = (received: ContinuousClock.Instant, frame: ChromeBrowserFrame)
-
 /// One remote tab's live state over the core's driver.
-@Observable
-public final class RemoteBrowserStore {
+@Observable public final class RemoteBrowserStore {
   /// The session the tab belongs to.
   public let sessionID: String
   /// The host's tab id.
@@ -28,9 +26,7 @@ public final class RemoteBrowserStore {
   public var viewportMode: RemoteViewportMode {
     didSet {
       guard viewportMode != oldValue else { return }
-      do {
-        try RemoteViewportModeDefaults.save(viewportMode)
-      } catch {
+      do { try RemoteViewportModeDefaults.save(viewportMode) } catch {
         Self.log.error("Could not save the viewport mode: \(error)")
       }
       applyViewport()
@@ -49,12 +45,10 @@ public final class RemoteBrowserStore {
   var zoomResets = 0
   /// The colour along the page's top edge when it is uniform, sampled from the video.
   public internal(set) var edgeColor: RemoteEdgeColor?
-
   /// Receives video; the view's renderer while it is on screen.
   @ObservationIgnored public weak var renderer: RemoteVideoRenderer? {
     didSet { rendererChanged(from: oldValue) }
   }
-
   var pendingStreamChange: RemoteStreamChange?
   @ObservationIgnored var streamChangeExpiry: Task<Void, Never>?
   @ObservationIgnored var streamInspectors = 0
@@ -69,66 +63,59 @@ public final class RemoteBrowserStore {
   @ObservationIgnored private var pendingViewport: Task<Void, Never>?
   @ObservationIgnored private var noticeExpiry: Task<Void, Never>?
   @ObservationIgnored var edgeSample: Task<Void, Never>?
-
+  private static let log = Logger(subsystem: "ai.omnigent.remote-browser", category: "store")
   /// Creates a store, not yet attached.
   public init(sessionID: String, tabID: String, lastURL: String = "", profile: String = "default") {
-    self.sessionID = sessionID
-    self.tabID = tabID
-    self.lastURL = lastURL
+    (self.sessionID, self.tabID, self.lastURL) = (sessionID, tabID, lastURL)
     snapshot = .initial(url: lastURL, profile: profile)
     viewportMode =
       RemoteBrowserTabs.isChromeTab(tabID) ? .fitWindow : RemoteViewportModeDefaults.load()
   }
-
   /// The navigation state; until the host reports a URL, the last known one.
   public var navigation: RemoteBrowserNav {
-    var nav =
-      snapshot.nav
-      ?? RemoteBrowserNav(
+    var nav = snapshot.nav ?? RemoteBrowserNav(
         url: "", title: "", loading: false, progress: 1, canGoBack: false, canGoForward: false,
         faviconUrl: nil)
     if nav.url.isEmpty { nav.url = lastURL }
     return nav
   }
-
   /// The profile.
   public var profile: String { snapshot.profile ?? "default" }
-
   /// Whether the remote tab is gone.
   public var isEnded: Bool { snapshot.isEnded }
-
   /// Whether this client may send input: attached for control and holding it.
   public var canSendInput: Bool {
-    guard case .attached(.control) = snapshot.connection else { return false }
-    return snapshot.control?.holder == .this
+    if case .attached(.control) = snapshot.connection { snapshot.control?.holder == .this } else {
+      false
+    }
   }
-
+  /// The protocol v1.1 features the host offers (all off until it says).
+  public var capabilities: RemoteBrowserCapabilities { snapshot.capabilities }
+  /// Whether the remote viewport is this device's rather than the agent's.
+  public var showsOwnViewport: Bool { snapshot.viewportScope == .control }
+  /// Whether the edit commands are available: in control of a host that has them.
+  public var canEdit: Bool { canSendInput && capabilities.edit }
   var navigationDisabled: Bool { isEnded || (isChrome && !canSendInput) }
   var loadAction: NavOp { navigation.loading && !isChrome ? .stop : .reload }
-
+  var fixtureDriver: FixtureRemoteBrowserDriver? { driver as? FixtureRemoteBrowserDriver }
+  var liveStreamSettings: RemoteBrowserSettings? {
+    if case .attached = snapshot.connection, driver != nil { snapshot.settings } else { nil }
+  }
   /// Attaches through `connector` and starts streaming.
   public func attach(
-    using connector: any RemoteBrowserConnecting, mode: RemoteBrowserMode, hostID: String?
-  ) {
+    using connector: any RemoteBrowserConnecting, mode: RemoteBrowserMode, hostID: String?) {
     guard driver == nil else { return }
     let (stream, continuation) = AsyncStream<RemoteBrowserEvent>.makeStream()
     let listener = RemoteBrowserEventRelay(
       continuation: continuation, frames: isChrome ? startDecoding() : nil)
     let driver = connector.attach(
-      sessionID: sessionID, tabID: tabID, mode: mode, hostID: hostID,
-      listener: listener)
-    wasAttached = false
-    self.driver = driver
-    events = Task { [weak self] in
-      for await event in stream {
-        self?.apply(event)
-      }
-    }
+      sessionID: sessionID, tabID: tabID, mode: mode, hostID: hostID, listener: listener)
+    (wasAttached, self.driver) = (false, driver)
+    events = Task { [weak self] in for await event in stream { self?.apply(event) } }
     applyViewport()
     driver.start()
     if streamInspectors > 0 { requestStreamStats(true) }
   }
-
   private func startDecoding() -> AsyncStream<PendingChromeFrame>.Continuation {
     let (frames, continuation) = AsyncStream<PendingChromeFrame>.makeStream(
       bufferingPolicy: .bufferingNewest(1))
@@ -158,213 +145,83 @@ public final class RemoteBrowserStore {
     }
     return continuation
   }
-
   private func clearChromePicture() {
-    visibleSince = nil
-    composition = nil
-    picture = nil
+    (visibleSince, composition, picture) = (nil, nil, nil)
     renderer?.showPicture(nil, false)
   }
-
   func chromeTab(_ action: ChromeBrowserAction) {
-    guard isChrome, canSendInput else { return }
-    driver?.chromeTab(action: action)
+    if isChrome && canSendInput { driver?.chromeTab(action: action) }
   }
-
-  /// The protocol v1.1 features the host offers (all off until it says).
-  public var capabilities: RemoteBrowserCapabilities { snapshot.capabilities }
-
-  /// Whether the remote viewport is this device's rather than the agent's.
-  public var showsOwnViewport: Bool { snapshot.viewportScope == .control }
-
   /// Updates the remote view's size and debounces resizes for modes that follow the view.
   public func viewChanged(size: CGSize, scale: Double) {
     guard size != viewSize || scale != screenScale else { return }
-    viewSize = size
-    screenScale = scale
+    (viewSize, screenScale) = (size, scale)
     guard viewportMode.followsView else { return }
     pendingViewport?.cancel()
     pendingViewport = Task { [weak self] in
-      do {
-        try await Task.sleep(for: .milliseconds(150))
-      } catch {
-        return  // A newer size replaced this one.
-      }
+      guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
       self?.applyViewport()
     }
   }
-
   private func applyViewport() {
     guard let driver else { return }
-    // A mode that follows the view waits for its first layout.
     if viewportMode.followsView, viewSize.width <= 0 || viewSize.height <= 0 { return }
-    let request: RemoteViewportRequest?
-    if isChrome {
-      request = remoteViewportMobile(
+    let request = isChrome ? remoteViewportMobile(
         viewWidth: viewSize.width, viewHeight: viewSize.height, screenScale: screenScale
       ).map { RemoteViewportRequest(viewport: $0, mobile: .off) }
-    } else {
-      request = viewportMode.request(viewSize: viewSize, screenScale: screenScale)
-    }
+      : viewportMode.request(viewSize: viewSize, screenScale: screenScale)
     report { try driver.setViewport(request: request) }
   }
-
   /// Toggles "Request Mobile Website" in Mobile Size and reloads with the updated user agent.
   public func requestMobileWebsite(_ site: Bool) {
     guard case .mobile(let current) = viewportMode, current != site else { return }
     viewportMode = .mobile(site: site)
     navigate(.reload)
   }
-
   /// Stops streaming for good.
   public func detach() {
     clearStreamChange()
     driver?.stop()
-    driver = nil
     events?.cancel()
-    events = nil
     decoding?.cancel()
-    decoding = nil
+    (driver, events, decoding) = (nil, nil, nil)
     if isChrome { clearChromePicture() }
   }
-
   /// Shows or hides the tab: hidden tabs get no video and keep navigation state.
   public func setVisible(_ visible: Bool) {
     if isChrome && visible != (visibleSince != nil) {
-      if visible {
-        visibleSince = .now
-      } else {
-        clearChromePicture()
-      }
+      if visible { visibleSince = .now } else { clearChromePicture() }
     }
     driver?.setVisible(visible: visible)
     if visible && !isChrome { driver?.requestKeyframe(reason: .flush) }
   }
-
   /// The app or window became visible: a waiting reconnect dials now.
-  public func foreground() {
-    driver?.foreground()
-  }
-
+  public func foreground() { driver?.foreground() }
   func retryConnection() { driver?.start() }
-
   /// Asks for a JPEG still or thumbnail of the page.
-  public func requestStill(_ kind: StillKind) {
-    driver?.requestStill(kind: kind)
-  }
-
-  func report(_ call: () throws -> Void) {
-    do {
-      try call()
-    } catch {
-      show(remoteErrorMessage(error))
-    }
-  }
-
-  func show(_ message: String) {
-    Self.log.notice("\(message, privacy: .public)")
-    notice = message
-    noticeExpiry?.cancel()
-    noticeExpiry = Task { [weak self] in
-      do {
-        try await Task.sleep(for: .seconds(5))
-      } catch {
-        return  // A newer notice replaced it.
-      }
-      self?.notice = nil
-    }
-  }
-
-}
-
-extension RemoteBrowserStore {
-  // MARK: Events
-
-  private func apply(_ event: RemoteBrowserEvent) {
-    switch event {
-    case .state(let snapshot): apply(snapshot)
-    case .video(let frame):
-      renderer?.enqueue(frame)
-      scheduleEdgeSample()
-    case .still(let still):
-      self.still = still
-    case .closed(let reason):
-      closedReason = reason
-    case .notice(let notice):
-      if notice.userFacing {
-        clearStreamChange()
-        show(notice.message)
-      } else {
-        Self.log.debug("remote browser: \(notice.message, privacy: .public)")
-      }
-    case .clipboard(_, let text):
-      pasteboard.write(text)
-    }
-  }
-
-  private func apply(_ snapshot: RemoteBrowserSnapshot) {
-    if case .attached = snapshot.connection { wasAttached = true }
-    if isChrome && self.snapshot.chrome?.selected != snapshot.chrome?.selected {
-      composition = nil
-    }
-    self.snapshot = snapshot
-    if !canSendInput { composition = nil }
-    if let change = pendingStreamChange, !canSendInput || change.matches(snapshot.settings) {
-      clearStreamChange()
-    }
-    if let url = snapshot.nav?.url, !url.isEmpty { lastURL = url }
-  }
-
-  private func rendererChanged(from old: RemoteVideoRenderer?) {
-    guard let renderer, renderer !== old else { return }
-    if isChrome {
-      if let picture { renderer.showPicture(picture.image, true) }
-      return
-    }
-    renderer.requestKeyframe = { [weak self] reason in
-      self?.driver?.requestKeyframe(reason: reason)
-    }
-    driver?.requestKeyframe(reason: .flush)
-  }
-
-  private static let log = Logger(subsystem: "ai.omnigent.remote-browser", category: "store")
-
-  // MARK: Chrome
-
+  public func requestStill(_ kind: StillKind) { driver?.requestStill(kind: kind) }
   /// Zooms the page back out to fit (iOS local zoom).
-  public func resetZoom() {
-    zoomResets += 1
-  }
-
-  private func scheduleEdgeSample() {
-    #if os(iOS)
-      guard edgeSample == nil else { return }
-      edgeSample = Task { [weak self] in
-        do {
-          try await Task.sleep(for: .milliseconds(300))
-        } catch {
-          return  // Cancelled.
-        }
-        guard let self else { return }
-        self.edgeSample = nil
-        let sampled = self.renderer?.sampleTopEdge()
-        switch (sampled, self.edgeColor) {
-        case (nil, nil): break
-        case (let new?, let old?) where new.isClose(to: old): break
-        default: self.edgeColor = sampled
-        }
-      }
-    #endif
-  }
-
-  // MARK: Edit
-
+  public func resetZoom() { zoomResets += 1 }
   /// Copies the page's selection to the local pasteboard (the text arrives asynchronously).
   public func copy() { edit(.copy) }
-
   /// Cuts the page's selection to the local pasteboard.
   public func cut() { edit(.cut) }
-
+  /// Selects everything in the focused field or the page.
+  public func selectAll() { edit(.selectAll) }
+  /// Sends an edit command when this client holds control.
+  public func edit(_ command: RemoteEditOp, text: String? = nil) {
+    sendControlled { try $0.edit(op: command, text: text) }
+  }
+  /// Sends a pointer event when this client holds control.
+  public func send(_ input: MouseInput) { sendControlled { try $0.mouse(input: input) } }
+  /// Sends a key event when this client holds control.
+  public func send(_ input: KeyInput) { sendControlled { try $0.key(input: input) } }
+  /// Sends a touch point when this client holds control.
+  public func send(_ input: TouchInput) { sendControlled { try $0.touch(input: input) } }
+  /// Takes control from the agent.
+  public func takeControl() { driver?.takeControl() }
+  /// Hands control back to the agent.
+  public func releaseControl() { driver?.releaseControl() }
   /// Pastes the local pasteboard's text into the page.
   public func paste() {
     guard let text = pasteboard.read(), !text.isEmpty else {
@@ -373,42 +230,12 @@ extension RemoteBrowserStore {
     }
     if isChrome {
       send(ImeInput(op: .commit, text: text, selection: nil, replacement: nil))
-    } else {
-      edit(.paste, text: text)
-    }
+    } else { edit(.paste, text: text) }
   }
-
-  /// Selects everything in the focused field or the page.
-  public func selectAll() { edit(.selectAll) }
-
-  /// Sends an edit command when this client holds control.
-  public func edit(_ command: RemoteEditOp, text: String? = nil) {
-    sendControlled { try $0.edit(op: command, text: text) }
-  }
-
-  var fixtureDriver: FixtureRemoteBrowserDriver? { driver as? FixtureRemoteBrowserDriver }
-
-  /// Whether the edit commands are available: in control of a host that has them.
-  public var canEdit: Bool { canSendInput && capabilities.edit }
-
-  // MARK: Input
-
-  private func sendControlled(_ call: (any RemoteBrowserDriverProtocol) throws -> Void) {
-    guard canSendInput, let driver else { return }
-    report { try call(driver) }
-  }
-
-  /// Sends a pointer event when this client holds control.
-  public func send(_ input: MouseInput) { sendControlled { try $0.mouse(input: input) } }
-
-  /// Sends a key event when this client holds control.
-  public func send(_ input: KeyInput) { sendControlled { try $0.key(input: input) } }
-
   /// Sends an input-method operation when this client holds control.
   public func send(_ input: ImeInput) {
     guard canSendInput, let driver else { return }
     if isChrome {
-      // The runner accepts committed text only. Native IMEs can finish without insertText.
       switch input.op {
       case .setComposition:
         composition = input.text
@@ -421,49 +248,118 @@ extension RemoteBrowserStore {
       case .cancel:
         composition = nil
         return
-      case .commit:
-        composition = nil
+      case .commit: composition = nil
       }
     }
     report { try driver.ime(input: input) }
   }
-
-  /// Sends a touch point when this client holds control.
-  public func send(_ input: TouchInput) { sendControlled { try $0.touch(input: input) } }
-
   /// Loads a URL or search query from the address field; returns whether anything was loaded.
-  @discardableResult
-  public func submitAddress(_ text: String) -> Bool {
-    if isChrome && !canSendInput { return false }
-    guard let input = BrowserOmnibox.interpret(text, searchEngine: searchEngine), let driver
+  @discardableResult public func submitAddress(_ text: String) -> Bool {
+    guard !(isChrome && !canSendInput),
+      let input = BrowserOmnibox.interpret(text, searchEngine: searchEngine), let driver
     else { return false }
     report { try driver.nav(op: .navigate, url: input.url.absoluteString) }
     return true
   }
-
   /// Back, forward, reload or stop.
   public func navigate(_ command: NavOp) {
-    guard let driver else { return }
-    report { try driver.nav(op: command, url: nil) }
+    if let driver { report { try driver.nav(op: command, url: nil) } }
   }
-
-  /// Takes control from the agent.
-  public func takeControl() {
-    driver?.takeControl()
+  func report(_ call: () throws -> Void) {
+    do { try call() } catch { show(remoteErrorMessage(error)) }
   }
-
-  /// Hands control back to the agent.
-  public func releaseControl() {
-    driver?.releaseControl()
+  func show(_ message: String) {
+    Self.log.notice("\(message, privacy: .public)")
+    notice = message
+    noticeExpiry?.cancel()
+    noticeExpiry = Task { [weak self] in
+      guard (try? await Task.sleep(for: .seconds(5))) != nil else { return }
+      self?.notice = nil
+    }
+  }
+  private func sendControlled(_ call: (any RemoteBrowserDriverProtocol) throws -> Void) {
+    if canSendInput, let driver { report { try call(driver) } }
+  }
+  private func apply(_ event: RemoteBrowserEvent) {
+    switch event {
+    case .state(let next):
+      if case .attached = next.connection { wasAttached = true }
+      if isChrome && snapshot.chrome?.selected != next.chrome?.selected { composition = nil }
+      snapshot = next
+      if !canSendInput { composition = nil }
+      if let change = pendingStreamChange, !canSendInput || change.matches(next.settings) {
+        clearStreamChange()
+      }
+      if let url = next.nav?.url, !url.isEmpty { lastURL = url }
+    case .video(let frame):
+      renderer?.enqueue(frame)
+      scheduleEdgeSample()
+    case .still(let still): self.still = still
+    case .closed(let reason): closedReason = reason
+    case .notice(let notice):
+      if notice.userFacing {
+        clearStreamChange()
+        show(notice.message)
+      } else { Self.log.debug("remote browser: \(notice.message, privacy: .public)") }
+    case .clipboard(_, let text): pasteboard.write(text)
+    }
+  }
+  private func rendererChanged(from old: RemoteVideoRenderer?) {
+    guard let renderer, renderer !== old else { return }
+    if isChrome {
+      if let picture { renderer.showPicture(picture.image, true) }
+      return
+    }
+    renderer.requestKeyframe = { [weak self] in self?.driver?.requestKeyframe(reason: $0) }
+    driver?.requestKeyframe(reason: .flush)
+  }
+  private func scheduleEdgeSample() {
+    #if os(iOS)
+      guard edgeSample == nil else { return }
+      edgeSample = Task { [weak self] in
+        guard (try? await Task.sleep(for: .milliseconds(300))) != nil, let self else { return }
+        edgeSample = nil
+        let sampled = renderer?.sampleTopEdge()
+        switch (sampled, edgeColor) {
+        case (nil, nil): break
+        case (let new?, let old?) where new.isClose(to: old): break
+        default: edgeColor = sampled
+        }
+      }
+    #endif
+  }
+  func changeStream(_ change: RemoteStreamChange) {
+    guard canSendInput, pendingStreamChange == nil, let settings = liveStreamSettings,
+      !change.matches(settings), let update = change.update(for: snapshot), let driver
+    else { return }
+    pendingStreamChange = change
+    driver.updateSettings(update: update)
+    streamChangeExpiry = Task { [weak self] in
+      guard (try? await Task.sleep(for: .seconds(5))) != nil else { return }
+      self?.clearStreamChange()
+      self?.show("The host did not confirm the video setting. Try again.")
+    }
+  }
+  private func clearStreamChange() {
+    streamChangeExpiry?.cancel()
+    streamChangeExpiry = nil
+    if pendingStreamChange != nil { pendingStreamChange = nil }
+  }
+  func inspectStream(_ visible: Bool) {
+    let previous = streamInspectors
+    streamInspectors = max(0, previous + (visible ? 1 : -1))
+    if (previous == 0) != (streamInspectors == 0) { requestStreamStats(streamInspectors > 0) }
+  }
+  private func requestStreamStats(_ enabled: Bool) {
+    driver?.updateSettings(update: RemoteBrowserSettingsUpdate(
+        maxFps: nil, quality: nil, scale: nil, codec: nil, stats: enabled))
   }
 }
-
 enum RemoteStreamChange: Equatable {
   case frameRate(UInt32)
   case quality(StreamQuality)
   case scale(Double)
   case codec(StreamCodec)
-
   func matches(_ settings: RemoteBrowserSettings?) -> Bool {
     guard let settings else { return false }
     switch self {
@@ -473,7 +369,6 @@ enum RemoteStreamChange: Equatable {
     case .codec(let codec): return codec == settings.codec
     }
   }
-
   func update(for snapshot: RemoteBrowserSnapshot) -> RemoteBrowserSettingsUpdate? {
     var update = RemoteBrowserSettingsUpdate(
       maxFps: nil, quality: nil, scale: nil, codec: nil, stats: nil)
@@ -481,8 +376,7 @@ enum RemoteStreamChange: Equatable {
     case .frameRate(let fps):
       guard (1...60).contains(fps) else { return nil }
       update.maxFps = fps
-    case .quality(let quality):
-      update.quality = quality
+    case .quality(let quality): update.quality = quality
     case .scale(let scale):
       guard (0.25...1).contains(scale), snapshot.settings?.codec != .jpeg else { return nil }
       update.scale = scale
@@ -493,58 +387,11 @@ enum RemoteStreamChange: Equatable {
     return update
   }
 }
-
 extension RemoteBrowserSnapshot {
   var offeredCodecs: [StreamCodec] {
-    var choices: [StreamCodec] = [.auto]
-    if codecs.contains("h264") { choices.append(.h264) }
-    if codecs.contains("jpeg") { choices.append(.jpeg) }
-    return choices
+    [.auto] + (codecs.contains("h264") ? [.h264] : []) + (codecs.contains("jpeg") ? [.jpeg] : [])
   }
 }
-
-extension RemoteBrowserStore {
-  var liveStreamSettings: RemoteBrowserSettings? {
-    guard case .attached = snapshot.connection, driver != nil else { return nil }
-    return snapshot.settings
-  }
-
-  func changeStream(_ change: RemoteStreamChange) {
-    guard canSendInput, pendingStreamChange == nil, let settings = liveStreamSettings,
-      !change.matches(settings), let update = change.update(for: snapshot), let driver
-    else { return }
-    pendingStreamChange = change
-    driver.updateSettings(update: update)
-    streamChangeExpiry = Task { [weak self] in
-      do {
-        try await Task.sleep(for: .seconds(5))
-      } catch {
-        return
-      }
-      self?.clearStreamChange()
-      self?.show("The host did not confirm the video setting. Try again.")
-    }
-  }
-
-  private func clearStreamChange() {
-    streamChangeExpiry?.cancel()
-    streamChangeExpiry = nil
-    if pendingStreamChange != nil { pendingStreamChange = nil }
-  }
-
-  func inspectStream(_ visible: Bool) {
-    let previous = streamInspectors
-    streamInspectors = max(0, previous + (visible ? 1 : -1))
-    if (previous == 0) != (streamInspectors == 0) { requestStreamStats(streamInspectors > 0) }
-  }
-
-  private func requestStreamStats(_ enabled: Bool) {
-    driver?.updateSettings(
-      update: RemoteBrowserSettingsUpdate(
-        maxFps: nil, quality: nil, scale: nil, codec: nil, stats: enabled))
-  }
-}
-
 nonisolated enum RemoteBrowserEvent: Sendable {
   case state(RemoteBrowserSnapshot)
   case video(VideoFrame)
@@ -553,24 +400,16 @@ nonisolated enum RemoteBrowserEvent: Sendable {
   case notice(RemoteBrowserNotice)
   case clipboard(RemoteEditOp, String)
 }
-
 nonisolated final class RemoteBrowserEventRelay: RemoteBrowserListener {
   private let continuation: AsyncStream<RemoteBrowserEvent>.Continuation
   private let frames: AsyncStream<PendingChromeFrame>.Continuation?
-
-  init(
-    continuation: AsyncStream<RemoteBrowserEvent>.Continuation,
+  init(continuation: AsyncStream<RemoteBrowserEvent>.Continuation,
     frames: AsyncStream<PendingChromeFrame>.Continuation?
-  ) {
-    self.continuation = continuation
-    self.frames = frames
-  }
-
+  ) { (self.continuation, self.frames) = (continuation, frames) }
   deinit {
     continuation.finish()
     frames?.finish()
   }
-
   func onChromeFrame(frame: ChromeBrowserFrame) { frames?.yield((.now, frame)) }
   func onState(snapshot: RemoteBrowserSnapshot) { continuation.yield(.state(snapshot)) }
   func onVideo(frame: VideoFrame) { continuation.yield(.video(frame)) }
@@ -581,44 +420,29 @@ nonisolated final class RemoteBrowserEventRelay: RemoteBrowserListener {
     continuation.yield(.clipboard(operation, text))
   }
 }
-
 /// What a remote browser tab saves so it can show its last page before it reattaches.
 nonisolated public struct RemoteBrowserTabRecord: Codable, Hashable, Sendable {
   /// The last URL.
   public var url: String
   /// The profile.
   public var profile: String
-
   /// Creates a tab restore record.
-  public init(url: String, profile: String) {
-    self.url = url
-    self.profile = profile
-  }
-
+  public init(url: String, profile: String) { (self.url, self.profile) = (url, profile) }
   /// Encodes the record as JSON for a tab's opaque restore state.
-  public func encoded() throws -> Data {
-    try JSONEncoder().encode(self)
-  }
-
+  public func encoded() throws -> Data { try JSONEncoder().encode(self) }
   /// Decodes a tab's restore state from JSON produced by ``encoded()``.
-  public init(decoding data: Data) throws {
-    self = try JSONDecoder().decode(Self.self, from: data)
-  }
+  public init(decoding data: Data) throws { self = try JSONDecoder().decode(Self.self, from: data) }
 }
-
 /// A connection's remote browser tabs.
-@Observable
-public final class RemoteBrowserTabs {
+@Observable public final class RemoteBrowserTabs {
   /// A stable local tab key outside the host's namespace of per-page identifiers.
   public nonisolated static let chromeTabID = "session:chrome"
   /// Private SSH viewers must never reconnect through a server browser endpoint.
   public nonisolated static let sandboxTabID = "session:sandbox-chrome"
-
   /// Session-scoped Chrome viewers share the same tab controls.
   public nonisolated static func isChromeTab(_ id: String) -> Bool {
     id == chromeTabID || id == sandboxTabID
   }
-
   /// The server's remote browsers.
   public let connector: any RemoteBrowserConnecting
   /// Profiles per session, once read.
@@ -632,52 +456,39 @@ public final class RemoteBrowserTabs {
     get { backend != nil }
     set { backend = newValue ? backend ?? .hostedTab : nil }
   }
-  // Observed, so tab titles update once a restored tab's store exists.
   private var stores: [String: RemoteBrowserStore] = [:]
-
   /// Creates the registry.
   public init(connector: any RemoteBrowserConnecting, offered: Bool = true) {
-    self.connector = connector
-    backend = offered ? .hostedTab : nil
+    (self.connector, backend) = (connector, offered ? .hostedTab : nil)
   }
-
   /// The live store for a tab, created on first use; attach it with ``attach(_:mode:hostID:)``.
   public func store(sessionID: String, tabID: String, record: RemoteBrowserTabRecord?)
-    -> RemoteBrowserStore
-  {
-    let key = Self.key(sessionID, tabID)
+    -> RemoteBrowserStore {
+    let key = "\(sessionID)/\(tabID)"
     if let store = stores[key] { return store }
-    let store = RemoteBrowserStore(
-      sessionID: sessionID, tabID: tabID, lastURL: record?.url ?? "",
+    let store = RemoteBrowserStore(sessionID: sessionID, tabID: tabID, lastURL: record?.url ?? "",
       profile: record?.profile ?? "default")
     stores[key] = store
     return store
   }
-
   /// Attaches a store through this registry's connector (once).
   public func attach(_ store: RemoteBrowserStore, mode: RemoteBrowserMode, hostID: String?) {
     store.attach(using: connector, mode: mode, hostID: hostID)
   }
-
   /// The live store for a tab, if it was attached.
   public func existingStore(sessionID: String, tabID: String) -> RemoteBrowserStore? {
-    stores[Self.key(sessionID, tabID)]
+    stores["\(sessionID)/\(tabID)"]
   }
-
   /// Reads a session's profiles into ``profiles``.
   public func loadProfiles(sessionID: String) async {
     guard backend != .chrome else { return }
-    do {
-      profiles[sessionID] = try await connector.profiles(sessionID: sessionID)
-    } catch {
+    do { profiles[sessionID] = try await connector.profiles(sessionID: sessionID) } catch {
       lastError = remoteErrorMessage(error)
     }
   }
-
   /// Creates a remote tab, or returns `nil` with ``lastError`` set.
   public func open(sessionID: String, url: String?, profile: String?) async
-    -> (tab: RemoteBrowserTab, record: RemoteBrowserTabRecord)?
-  {
+    -> (tab: RemoteBrowserTab, record: RemoteBrowserTabRecord)? {
     do {
       let tab = try await connector.createTab(sessionID: sessionID, url: url, profile: profile)
       lastError = nil
@@ -687,49 +498,38 @@ public final class RemoteBrowserTabs {
       return nil
     }
   }
-
   /// Detaches a tab's store and closes the remote tab, unless it already ended.
   public func close(sessionID: String, tabID: String) async throws {
-    let store = stores.removeValue(forKey: Self.key(sessionID, tabID))
+    let store = stores.removeValue(forKey: "\(sessionID)/\(tabID)")
     store?.detach()
-    guard !Self.isChromeTab(tabID), store?.isEnded != true else { return }
-    try await connector.closeTab(sessionID: sessionID, tabID: tabID)
+    if !Self.isChromeTab(tabID), store?.isEnded != true {
+      try await connector.closeTab(sessionID: sessionID, tabID: tabID)
+    }
   }
-
   /// Detaches a tab's store but keeps the remote tab (the local tab moved to another window).
   public func detach(sessionID: String, tabID: String) {
-    stores.removeValue(forKey: Self.key(sessionID, tabID))?.detach()
+    stores.removeValue(forKey: "\(sessionID)/\(tabID)")?.detach()
   }
-
   /// Detaches every store (the window closed); remote tabs stay open.
   public func detachAll() {
     for store in stores.values { store.detach() }
     stores.removeAll()
   }
-
-  private static func key(_ sessionID: String, _ tabID: String) -> String {
-    "\(sessionID)/\(tabID)"
-  }
 }
-
 private func remoteErrorMessage(_ error: any Error) -> String {
   (error as? CoreError)?.remoteBrowserMessage ?? String(describing: error)
 }
-
 /// The local pasteboard the remote page copies to and pastes from.
 public protocol RemotePasteboard: AnyObject {
   func write(_ text: String)
   func read() -> String?
 }
-
 /// The system's general pasteboard.
 public final class SystemPasteboard: RemotePasteboard {
   /// Creates the wrapper.
   public init() {}
-
   /// Replaces the general pasteboard's contents.
   public func write(_ text: String) { Pasteboard.copy(text) }
-
   /// The general pasteboard's text.
   public func read() -> String? { Pasteboard.string }
 }

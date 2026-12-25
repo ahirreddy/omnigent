@@ -7,55 +7,39 @@
 /// Platform font weight used by shared typography and SF Symbol helpers.
 public typealias NativeFontWeight = NativeFont.Weight
 
-// MARK: - NativeColor Semantic Tokens
-
 extension NativeColor {
-  /// Primary text foreground color.
-  public static var primaryLabel: NativeColor {
-    #if os(macOS)
-      .labelColor
-    #else
-      .label
-    #endif
-  }
-
+  /// Subtle quaternary fill for hover and badge backdrops.
+  public static var quaternaryFill: NativeColor { .quaternarySystemFill }
   #if os(macOS)
+    /// Primary text foreground color.
+    public static var primaryLabel: NativeColor { .labelColor }
     /// Secondary text foreground color.
     public static var secondaryLabel: NativeColor { .secondaryLabelColor }
     /// Tertiary text foreground color.
     public static var tertiaryLabel: NativeColor { .tertiaryLabelColor }
     /// Hairline divider and rule color.
     public static var separator: NativeColor { .separatorColor }
+    /// Elevated control or card surface fill color.
+    public static var surfaceFill: NativeColor { .controlBackgroundColor }
+    /// Primary window or canvas background color.
+    public static var windowBackground: NativeColor { .windowBackgroundColor }
+    /// Grouped settings row surface fill color.
+    public static var groupedSurfaceFill: NativeColor { .controlBackgroundColor }
+    /// System accent tint color.
+    public static var controlAccent: NativeColor { .controlAccentColor }
+  #else
+    /// Primary text foreground color.
+    public static var primaryLabel: NativeColor { .label }
+    /// Elevated control or card surface fill color.
+    public static var surfaceFill: NativeColor { .secondarySystemBackground }
+    /// Primary window or canvas background color.
+    public static var windowBackground: NativeColor { .systemBackground }
+    /// Grouped settings row surface fill color.
+    public static var groupedSurfaceFill: NativeColor { .secondarySystemGroupedBackground }
+    /// System accent tint color.
+    public static var controlAccent: NativeColor { .tintColor }
   #endif
-
-  /// Elevated control or card surface fill color.
-  public static var surfaceFill: NativeColor {
-    #if os(macOS)
-      .controlBackgroundColor
-    #else
-      .secondarySystemBackground
-    #endif
-  }
-
-  /// Primary window or canvas background color.
-  public static var windowBackground: NativeColor {
-    #if os(macOS)
-      .windowBackgroundColor
-    #else
-      .systemBackground
-    #endif
-  }
-
-  /// Grouped settings row surface fill color.
-  public static var groupedSurfaceFill: NativeColor {
-    #if os(macOS)
-      .controlBackgroundColor
-    #else
-      .secondarySystemGroupedBackground
-    #endif
-  }
-
-  /// Creates a color in the sRGB color space across AppKit and UIKit.
+  /// Creates an sRGB color across AppKit and UIKit.
   public static func sRGB(
     red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat = 1
   ) -> NativeColor {
@@ -65,32 +49,23 @@ extension NativeColor {
       UIColor(red: red, green: green, blue: blue, alpha: alpha)
     #endif
   }
-
-  /// Subtle quaternary fill for hover and badge backdrops.
-  public static var quaternaryFill: NativeColor { .quaternarySystemFill }
-
-  /// System accent tint color.
-  public static var controlAccent: NativeColor {
-    #if os(macOS)
-      .controlAccentColor
-    #else
-      .tintColor
-    #endif
-  }
 }
 
-// MARK: - NativeImage Symbols
-
 extension NativeImage {
-  /// Loads an SF Symbol configured at `pointSize`, `weight`, and optional monochrome `tint`.
+  static func plainSymbol(_ name: String?) -> NativeImage? {
+    #if os(macOS)
+      name.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
+    #else
+      name.flatMap(UIImage.init(systemName:))
+    #endif
+  }
+  /// Loads an SF Symbol configured with `pointSize`, `weight`, and optional `tint`.
   public static func symbol(
     _ name: String, pointSize: CGFloat, weight: NativeFontWeight = .regular,
     tint: NativeColor? = nil
   ) -> NativeImage? {
     #if os(macOS)
-      guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {
-        return nil
-      }
+      guard let base = plainSymbol(name) else { return nil }
       var config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
       if let tint { config = config.applying(.init(paletteColors: [tint])) }
       return base.withSymbolConfiguration(config) ?? base
@@ -121,27 +96,22 @@ extension NativeImage {
   }
 #endif
 
-// MARK: - NativeFont Helpers
-
 extension NativeFont {
   /// System monospaced font at `size` and `weight`.
   public static func monospaced(size: CGFloat, weight: NativeFontWeight = .regular) -> NativeFont {
     monospacedSystemFont(ofSize: size, weight: weight)
   }
-
-  /// System proportional font with tabular monospaced digits at `size` and `weight`.
+  /// System proportional font with tabular monospaced digits.
   public static func monospacedDigit(
     size: CGFloat, weight: NativeFontWeight = .regular
   ) -> NativeFont {
     monospacedDigitSystemFont(ofSize: size, weight: weight)
   }
-
   #if os(macOS)
-    /// Single-line height derived from the font's ascender, descender, and leading metrics.
+    /// Single-line height derived from ascender, descender, and leading metrics.
     public var lineHeight: CGFloat { ceil(ascender - descender + leading) }
   #endif
-
-  /// Returns a bold variant of this font, preserving its family and point size when possible.
+  /// Bold variant preserving family and point size when available.
   public func boldVariant() -> NativeFont {
     #if os(macOS)
       let descriptor = fontDescriptor.withSymbolicTraits(fontDescriptor.symbolicTraits.union(.bold))

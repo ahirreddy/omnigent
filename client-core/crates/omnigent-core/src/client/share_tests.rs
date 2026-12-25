@@ -1,7 +1,6 @@
 //! Session permissions pagination and workspace sharing toggle.
 
 use super::super::test_support::{RouteTransport, connected, json_str, run};
-
 const SESSION: &str = "fedcba9876543210fedcba9876543210";
 
 #[test]

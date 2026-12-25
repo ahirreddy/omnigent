@@ -14,10 +14,7 @@ use crate::config::session::{ModelChoice, canonical_harness, harness_label, is_s
 use crate::macros::{pub_enums, pub_structs};
 
 pub_enums! {
-    /// What a host reports for one harness in `configured_harnesses`.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum HarnessReadiness {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum HarnessReadiness => "What a host reports for one harness in `configured_harnesses`." {
         Ready => "`true`.",
         NotReady => "`false`.",
         NeedsAuthentication => "`\"needs-auth\"`: the harness needs a sign-in on the host.",
@@ -68,13 +65,10 @@ impl HarnessReadiness {
 }
 
 /// What a harness the host reports as `"needs-auth"` blocks with (the web's "Authentication required"), unless it is an in-process SDK harness.
-pub const AUTHENTICATION_REQUIRED: &str = "Authentication required. Sign in or add credentials on \
-     the selected host before using this harness.";
+pub const AUTHENTICATION_REQUIRED: &str = "Authentication required. Sign in or add credentials on the selected host before using this harness.";
 
 /// The warning an in-process SDK harness reported as `"needs-auth"` carries instead (the web's "Authentication may be required"): the agent may supply credentials the host cannot see.
-pub const AUTHENTICATION_MAY_BE_REQUIRED: &str = "Authentication may be required. The selected \
-     host reports no credentials for this harness. Launching may fail unless the agent supplies \
-     its own.";
+pub const AUTHENTICATION_MAY_BE_REQUIRED: &str = "Authentication may be required. The selected host reports no credentials for this harness. Launching may fail unless the agent supplies its own.";
 
 pub(crate) fn needs_authentication_reason(harness: Option<&str>) -> Option<String> {
     (!is_sdk_harness(harness)).then(|| AUTHENTICATION_REQUIRED.to_owned())
@@ -94,9 +88,7 @@ pub(crate) fn configured_harnesses(
 }
 
 pub_structs! {
-    /// One `GET /v1/hosts` row.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct CreationHost {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct CreationHost => "One `GET /v1/hosts` row." {
         pub host_id: String => "Host id.",
         pub name: String => "Display name.",
         pub status: String => "`online`, `offline`, ...",
@@ -139,9 +131,7 @@ impl CreationHost {
 }
 
 pub_structs! {
-    /// One `GET /v1/agents` row.
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct CreationAgent {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct CreationAgent => "One `GET /v1/agents` row." {
         pub id: String => "Durable agent id.",
         pub name: String => "Display name.",
         pub harness: Option<String> => "Harness as sent (aliases included).",
@@ -153,10 +143,7 @@ pub_structs! {
 }
 
 pub_enums! {
-    /// Where the new-session picker lists an agent, as the web groups it.
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum AgentPickerSection {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AgentPickerSection => "Where the new-session picker lists an agent, as the web groups it." {
         Harness => "A native coding CLI or an ACP harness (\"Harnesses\"), never one of the caller's own agents.",
         Agent => "A built-in composed agent such as Polly (\"Agents\").",
         #[default] Custom => "A user-registered or uploaded agent (\"Agents\", under \"Other…\").",
@@ -286,17 +273,11 @@ impl CreationAgent {
 }
 
 pub_structs! {
-    /// A directory offered as a session workspace.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct CreationWorkspace {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CreationWorkspace => "A directory offered as a session workspace." {
         pub path: String => "Absolute path.",
         pub name: String => "Display name.",
     }
-    /// What the user chose in the new-session form.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct CreationSelection {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CreationSelection => "What the user chose in the new-session form." {
         pub host_id: String => "Host id.",
         pub agent_id: String => "Agent id.",
         pub workspace: String => "Workspace path, as typed.",
@@ -345,26 +326,18 @@ pub fn launch_mcp_problem(
 }
 
 pub_structs! {
-    /// The `git` block of a new external-host session.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct CreationGit {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CreationGit => "The `git` block of a new external-host session." {
         pub branch_name: String => "The branch: a new worktree's, or an existing worktree's.",
         #[cfg_attr(feature = "uniffi", uniffi(default))] pub base_branch: Option<String> => "What a new worktree branches from; `None` for the repository default.",
         #[cfg_attr(feature = "uniffi", uniffi(default))] pub existing_worktree: bool => "Start in an existing worktree (records its branch) instead of creating one.",
     }
-    /// A new sandbox the server provisions for a session (`host_type: "managed"`).
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct SandboxTarget {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SandboxTarget => "A new sandbox the server provisions for a session (`host_type: \"managed\"`)." {
         pub provider: Option<String> => "The provider; `None` takes the server's default.",
         pub profile: Option<(String, String)> => "The profile to launch with, by id and the revision the user chose.",
         pub workspaces: Vec<String> => "`<url>[#<branch>]` repositories to clone; empty for an empty sandbox.",
         pub host_id: Option<String> => "A fresh 32-hex id for the sandbox host, sent when the server asks clients to name it (`request_managed_sandbox_host_id`).",
     }
-    /// One git worktree of a repository on a host (`GET /v1/hosts/{id}/worktrees`).
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct HostWorktree {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HostWorktree => "One git worktree of a repository on a host (`GET /v1/hosts/{id}/worktrees`)." {
         pub path: String => "Absolute path.",
         pub branch: Option<String> => "Checked-out branch; `None` when detached.",
         pub is_main: bool => "The repository's main worktree.",
@@ -386,18 +359,12 @@ impl HostWorktree {
 }
 
 pub_structs! {
-    /// A file or folder on a host, for the new-session `@` menu.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct HostEntry {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HostEntry => "A file or folder on a host, for the new-session `@` menu." {
         pub path: String => "Absolute path.",
         pub name: String => "Display name.",
         pub is_directory: bool => "A folder rather than a file.",
     }
-    /// A directory on a host and the directories in it, for the folder browser.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct HostDirectoryListing {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HostDirectoryListing => "A directory on a host and the directories in it, for the folder browser." {
         pub path: Option<String> => "The listed directory; `None` when the host's home was listed and it held nothing.",
         pub parent: Option<String> => "Its parent; `None` at `/`.",
         pub directories: Vec<CreationWorkspace> => "Directories in it, by name.",
@@ -417,23 +384,15 @@ pub fn parent_directory(path: &str) -> Option<String> {
 }
 
 pub_enums! {
-    /// Why a session cannot be created, or what happened to a creation request.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    pub enum CreationError {
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum CreationError => "Why a session cannot be created, or what happened to a creation request." {
         #[error("{0}")] Unavailable(String) => "The selection cannot be created; nothing was sent.",
-        #[error("{message}")] Rejected {
-            status: u16 => "HTTP status.",
-            message: String => "The server's explanation, or a generic one.",
-        } => "The server rejected the request (400, 415 or 422) and created nothing.",
+        #[error("{message}")] Rejected { status: u16 => "HTTP status.", message: String => "The server's explanation, or a generic one.", } => "The server rejected the request (400, 415 or 422) and created nothing.",
         #[error("The server may have created this session, but confirmation was lost. Close this form and refresh Sessions before starting another. Your first message has not been sent.")] Uncertain => "The server may have created the session, but confirmation was lost. Never retried.",
     }
 }
 
 pub_structs! {
-    /// What `GET /v1/info` says the server offers for session creation.
-    #[allow(clippy::struct_excessive_bools, reason = "independent server capability flags, mirrored one to one from /v1/info")]
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct CreationCapabilities {
+    #[allow(clippy::struct_excessive_bools, reason = "independent server capability flags, mirrored one to one from /v1/info")] #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct CreationCapabilities => "What `GET /v1/info` says the server offers for session creation." {
         pub agent_install: bool => "`agent_install`: the caller's own agents are listed with `GET /v1/agents?scope=user`.",
         pub managed_sandboxes: bool => "`managed_sandboxes_enabled`: sessions can start on a new sandbox the server provisions.",
         pub sandbox_providers: Vec<String> => "`sandbox_providers`: the configured sandbox providers, the default first.",
@@ -613,13 +572,11 @@ impl CreationCapabilities {
     }
 }
 
-/// Which sandboxes a session on a host can move into (Switch Host's sandbox rows).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SandboxMoves {
-    /// `move_to_managed_sandbox`: the server moves sessions into new sandboxes.
-    pub enabled: bool,
-    /// Providers whose `sandbox_provider_capabilities` report `accepts_session_move`.
-    pub providers: Vec<String>,
+pub_structs! {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SandboxMoves => "Which sandboxes a session on a host can move into (Switch Host's sandbox rows)." {
+        pub enabled: bool => "`move_to_managed_sandbox`: the server moves sessions into new sandboxes.",
+        pub providers: Vec<String> => "Providers whose `sandbox_provider_capabilities` report `accepts_session_move`.",
+    }
 }
 
 impl SandboxMoves {
@@ -695,9 +652,7 @@ const CODEX_NATIVE: &str = "codex-native";
 const CODEX_COLLABORATION_MODE_LABEL: &str = "omnigent.codex_native.collaboration_mode";
 
 pub_structs! {
-    /// The hosts and agents a session can be created with.
-    #[derive(Debug, Clone, Default, PartialEq, Eq)]
-    pub struct CreationCatalog {
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct CreationCatalog => "The hosts and agents a session can be created with." {
         pub hosts: Vec<CreationHost> => "Hosts, de-duplicated by id.",
         pub agents: Vec<CreationAgent> => "Agents, de-duplicated by id: the server's catalog, then the caller's own.",
         pub capabilities: CreationCapabilities => "What the server offers.",
@@ -944,13 +899,11 @@ impl CreationCatalog {
     }
 }
 
-/// What a successful `POST /v1/sessions` returned.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CreationReceipt {
-    /// The created session. A usable id is the acknowledgement, whatever else the body holds.
-    pub session_id: String,
-    /// The created session's summary, when the body is a snapshot this client can read.
-    pub summary: Option<SessionSummary>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct CreationReceipt => "What a successful `POST /v1/sessions` returned." {
+        pub session_id: String => "The created session. A usable id is the acknowledgement, whatever else the body holds.",
+        pub summary: Option<SessionSummary> => "The created session's summary, when the body is a snapshot this client can read.",
+    }
 }
 
 fn put_str(map: &mut Map<String, Value>, key: &str, value: impl Into<String>) {
@@ -1137,10 +1090,9 @@ pub(crate) fn creation_rejection(body: &[u8], status: u16) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-
+    use crate::testing::{eqs, for_cases};
+    use serde_json::json;
     fn sel() -> CreationSelection {
         CreationSelection {
             host_id: "host_a".into(),
@@ -1149,7 +1101,6 @@ mod tests {
             ..CreationSelection::default()
         }
     }
-
     fn host(status: &str, h: Option<&[(&str, HarnessReadiness)]>) -> CreationHost {
         CreationHost {
             host_id: "host_a".into(),
@@ -1159,7 +1110,6 @@ mod tests {
             configured_harnesses: h.map(|e| e.iter().map(|(k, r)| ((*k).to_owned(), *r)).collect()),
         }
     }
-
     fn agent(id: &str, harness: Option<&str>) -> CreationAgent {
         CreationAgent {
             id: id.into(),
@@ -1168,7 +1118,6 @@ mod tests {
             ..CreationAgent::default()
         }
     }
-
     fn catalog() -> CreationCatalog {
         CreationCatalog {
             hosts: vec![host(
@@ -1183,59 +1132,45 @@ mod tests {
     #[test]
     fn capabilities_curation_mcp_and_launch_bodies() {
         let parse = |v: Value| CreationCapabilities::from_value(&v).unwrap();
-        let cur = parse(json!({
-            "smart_routing_enabled": true,
-            "sandbox_provider": "cloud",
-            "sandbox_provider_automation_notices": {"cloud": " Keep on. "},
-            "picker": {"restrict_to_agent_names": [" codex ", "claude"], "default_agent_name": "claude"}
-        }));
-        assert_eq!(cur.automation_notice.as_deref(), Some("Keep on."));
-        assert!(!cur.smart_routing && cur.default_agent_name.as_deref() == Some("claude"));
-
+        let cur = parse(
+            json!({"smart_routing_enabled": true, "sandbox_provider": "cloud", "sandbox_provider_automation_notices": {"cloud": " Keep on. "}, "picker": {"restrict_to_agent_names": [" codex ", "claude"], "default_agent_name": "claude"}}),
+        );
         let mut cat = catalog();
         cat.capabilities = parse(
             json!({"features": {"codex_plan_at_launch": true}, "smart_routing_enabled": true}),
         );
-        assert!(cat.starts_in_plan_mode("ag_codex") && cat.offers_smart_routing("ag_codex"));
-
+        assert!(
+            !cur.smart_routing
+                && cat.starts_in_plan_mode("ag_codex")
+                && cat.offers_smart_routing("ag_codex")
+        );
         let codex = agent("ag_codex", Some("codex-native"));
         let mut routed = sel();
-        routed.smart_routing = true;
-        routed.plan_mode = true;
-        routed.mcp_registry_services = vec!["docs".into()];
+        (
+            routed.smart_routing,
+            routed.plan_mode,
+            routed.mcp_registry_services,
+        ) = (true, true, vec!["docs".into()]);
         let body = creation_body(&routed, "", &codex, Some("Fix"));
-        assert_eq!(body["cost_control_mode_override"], "on");
-        assert_eq!(body["smart_routing_message"], "Fix");
-        assert_eq!(body["labels"][CODEX_COLLABORATION_MODE_LABEL], "plan");
-        assert_eq!(body["mcp_registry_services"], json!(["docs"]));
         assert!(body.get("model_override").is_none());
-
         let ids = |xs: &[&str]| xs.iter().copied().map(str::to_owned).collect::<Vec<_>>();
-        assert_eq!(
-            launch_mcp_services(&ids(&["w", "gone", "d", "w"]), &ids(&["d", "w"])),
-            ids(&["w", "d"])
-        );
         assert!(launch_mcp_problem(&ids(&["d"]), true, false).is_some());
+        eqs! {
+            (cur.automation_notice.as_deref(), cur.default_agent_name.as_deref()) => (Some("Keep on."), Some("claude"));
+            (body["cost_control_mode_override"].as_str(), body["smart_routing_message"].as_str(), body["labels"][CODEX_COLLABORATION_MODE_LABEL].as_str()) => (Some("on"), Some("Fix"), Some("plan"));
+            body["mcp_registry_services"] => json!(["docs"]);
+            launch_mcp_services(&ids(&["w", "gone", "d", "w"]), &ids(&["d", "w"])) => ids(&["w", "d"]);
+        }
     }
 
     #[test]
     fn readiness_validation_rejection_and_picker_sections() {
         use AgentPickerSection::{Agent as A, Custom as C, Harness as H};
         use HarnessReadiness as R;
-
-        for (w, want) in [
-            (json!(true), R::Ready),
-            (json!("needs-auth"), R::NeedsAuthentication),
-            (json!("cli-unresponsive"), R::CliUnresponsive),
-            (json!("future"), R::Unknown),
-        ] {
-            assert_eq!(R::from_value(&w), want);
-        }
-        assert_eq!(
-            R::NeedsAuthentication.picker_notice("claude-sdk"),
-            Some(("May need sign-in", false))
-        );
-
+        for_cases! { (w, want) in {
+            (json!(true), R::Ready); (json!("needs-auth"), R::NeedsAuthentication);
+            (json!("cli-unresponsive"), R::CliUnresponsive); (json!("future"), R::Unknown);
+        } { assert_eq!(R::from_value(&w), want); }}
         let sdk = CreationCatalog {
             hosts: vec![host(
                 "online",
@@ -1244,12 +1179,6 @@ mod tests {
             agents: vec![agent("ag_codex", Some("claude-sdk"))],
             ..CreationCatalog::default()
         };
-        assert_eq!(sdk.validate(&sel(), &[]), Ok(()));
-        assert_eq!(
-            sdk.readiness_warning("ag_codex", "host_a").as_deref(),
-            Some(AUTHENTICATION_MAY_BE_REQUIRED)
-        );
-
         let base = catalog();
         for bad_path in ["", "relative", "/work\0project"] {
             let mut s = sel();
@@ -1264,26 +1193,21 @@ mod tests {
             ..ModelChoice::default()
         }];
         assert!(base.validate(&pick, &[]).is_err() && base.validate(&pick, &vis).is_ok());
-
-        for (body, status, want) in [
-            (&br#"{"error":{"message":"missing"}}"#[..], 400, "missing"),
-            (br#"{"detail":[{"msg":"a"},{"msg":"b"}]}"#, 422, "a; b"),
-            (
-                b"<html>",
-                415,
-                "The server rejected session creation (HTTP 415). Review your choices.",
-            ),
-        ] {
-            assert_eq!(creation_rejection(body, status), want);
+        eqs! {
+            R::NeedsAuthentication.picker_notice("claude-sdk") => Some(("May need sign-in", false));
+            (sdk.validate(&sel(), &[]), sdk.readiness_warning("ag_codex", "host_a").as_deref()) => (Ok(()), Some(AUTHENTICATION_MAY_BE_REQUIRED));
+            creation_rejection(br#"{"error":{"message":"missing"}}"#, 400) => "missing";
+            creation_rejection(br#"{"detail":[{"msg":"a"},{"msg":"b"}]}"#, 422) => "a; b";
+            creation_rejection(b"<html>", 415) => "The server rejected session creation (HTTP 415). Review your choices.";
         }
-        for (name, h, bi, mine, sec) in [
-            ("claude-native-ui", "claude-native", Some(true), false, H),
-            ("polly", "claude-sdk", Some(true), false, A),
-            ("reviewer", "claude-native", Some(false), true, C),
-        ] {
+        for_cases! { (name, h, bi, mine, sec) in {
+            ("claude-native-ui", "claude-native", Some(true), false, H);
+            ("polly", "claude-sdk", Some(true), false, A);
+            ("reviewer", "claude-native", Some(false), true, C);
+        } {
             let mut a = agent("a", Some(h));
             (a.name, a.builtin, a.mine) = (name.into(), bi, mine);
             assert_eq!(a.picker_section(), sec);
-        }
+        }}
     }
 }

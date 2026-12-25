@@ -9,60 +9,37 @@ use super::requests::bad_request;
 use super::server_admin::DefaultPolicy;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
+use crate::macros::{pub_enums, pub_structs};
 
-/// How a parameter is edited and coerced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum PolicyParamKind {
-    /// Free text, sent as typed (`string` and unknown schema types).
-    Text,
-    /// A whole number.
-    Integer,
-    /// Any number.
-    Number,
-    /// `true` or `false`.
-    Boolean,
-    /// One of [`PolicyParam::options`].
-    Choice,
-    /// A comma-separated list.
-    List,
-    /// Any of [`PolicyParam::options`], comma-separated.
-    MultiChoice,
-    /// A JSON object.
-    Object,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PolicyParamKind => "How a parameter is edited and coerced." {
+        Text => "Free text, sent as typed (`string` and unknown schema types).",
+        Integer => "A whole number.",
+        Number => "Any number.",
+        Boolean => "`true` or `false`.",
+        Choice => "One of [`PolicyParam::options`].",
+        List => "A comma-separated list.",
+        MultiChoice => "Any of [`PolicyParam::options`], comma-separated.",
+        Object => "A JSON object.",
+    }
 }
 
-/// One parameter of a factory policy.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct PolicyParam {
-    /// The parameter name.
-    pub key: String,
-    /// How it is edited.
-    pub kind: PolicyParamKind,
-    /// The schema's description.
-    pub description: Option<String>,
-    /// The schema default as form text (`true`, `a, b`, `{"x": 1}`); empty when none.
-    pub default_value: String,
-    /// The allowed values of a choice.
-    pub options: Vec<String>,
-    /// The schema lists it as required.
-    pub required: bool,
-}
-
-/// A built-in policy handler (`GET /v1/policy-registry`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct PolicyRegistryEntry {
-    /// The handler path, which identifies it.
-    pub handler: String,
-    /// Display name.
-    pub name: String,
-    /// What it does.
-    pub description: String,
-    /// A factory takes parameters (`factory_params`); a callable takes none.
-    pub is_factory: bool,
-    /// The parameters, by name.
-    pub params: Vec<PolicyParam>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PolicyParam => "One parameter of a factory policy." {
+        pub key: String => "The parameter name.",
+        pub kind: PolicyParamKind => "How it is edited.",
+        pub description: Option<String> => "The schema's description.",
+        pub default_value: String => "The schema default as form text (`true`, `a, b`, `{\"x\": 1}`); empty when none.",
+        pub options: Vec<String> => "The allowed values of a choice.",
+        pub required: bool => "The schema lists it as required.",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct PolicyRegistryEntry => "A built-in policy handler (`GET /v1/policy-registry`)." {
+        pub handler: String => "The handler path, which identifies it.",
+        pub name: String => "Display name.",
+        pub description: String => "What it does.",
+        pub is_factory: bool => "A factory takes parameters (`factory_params`); a callable takes none.",
+        pub params: Vec<PolicyParam> => "The parameters, by name.",
+    }
 }
 
 /// The name the add form suggests for `entry`: its display name in `snake_case`, as the web.
@@ -153,7 +130,6 @@ fn entry_from(value: &Value) -> Result<PolicyRegistryEntry, String> {
 }
 
 /// The form's `values` as `factory_params`, by each parameter's kind.
-///
 /// # Errors
 /// The first value that is not of its kind, as a sentence for the form.
 pub fn coerce_policy_params(
@@ -210,7 +186,6 @@ pub fn coerce_policy_params(
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The built-in policy handlers (`GET /v1/policy-registry`), in server order.
-    ///
     /// # Errors
     /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn policy_registry(&self) -> Result<Vec<PolicyRegistryEntry>, SessionError> {
@@ -219,7 +194,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Adds `entry` as a server-wide default policy named `name` (`POST /v1/policies`), with the form's parameter `values` coerced by [`coerce_policy_params`].
-    ///
     /// # Errors
     /// `Rejected` (400) before any request for an empty name or a value of the wrong kind; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn add_default_policy(
@@ -250,7 +224,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Mints a single-use invite link for a new password account (`POST /auth/invite`, admins on accounts servers), on the connected server's address as the web rebases it.
-    ///
     /// # Errors
     /// `NotConnected`; `Forbidden` for a non-admin; the write errors; `DeliveryUncertain` when the acknowledgement has no token.
     pub async fn invite_member(&self, is_admin: bool) -> Result<MemberInvite, SessionError> {
@@ -268,20 +241,15 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 }
 
-/// A minted invite (`POST /auth/invite`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct MemberInvite {
-    /// The register link to send, on the connected server's address.
-    pub url: String,
-    /// Expiry, Unix seconds.
-    pub expires_at: Option<i64>,
-    /// The account it creates is an administrator.
-    pub is_admin: bool,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct MemberInvite => "A minted invite (`POST /auth/invite`)." {
+        pub url: String => "The register link to send, on the connected server's address.",
+        pub expires_at: Option<i64> => "Expiry, Unix seconds.",
+        pub is_admin: bool => "The account it creates is an administrator.",
+    }
 }
 
 /// Decodes an invite reply, building the register link on `base_url`.
-///
 /// # Errors
 /// A description of the first field with the wrong shape.
 pub fn invite_from(value: &Value, base_url: &str) -> Result<MemberInvite, String> {

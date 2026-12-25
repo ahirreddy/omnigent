@@ -19,25 +19,17 @@ wire_enum! {
 }
 
 pub_enums! {
-    /// What an attachment block holds.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum AttachmentKind {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)] #[serde(rename_all = "snake_case")] pub enum AttachmentKind => "What an attachment block holds." {
         Image => "An image.",
         File => "Any other file.",
         Audio => "Audio.",
         Video => "Video.",
     }
-    /// One content block of a message.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum ContentPart {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ContentPart => "One content block of a message." {
         Text { kind: TextPartKind => "The block type.", text: String => "The text." } => "Visible text, including refusals.",
         Attachment(AttachmentPart) => "An image, file, audio or video reference.",
         Private { part_type: String => "The block type, for example `thinking`." } => "Private reasoning or hidden context. Only the block type is kept; it is never displayed.",
-        Unknown {
-            part_type: String => "The block type.",
-            detail: String => "The block's sanitised, bounded display text (see [`display::safe_display_text`]).",
-        } => "A block type this client does not know.",
+        Unknown { part_type: String => "The block type.", detail: String => "The block's sanitised, bounded display text (see [`display::safe_display_text`]).", } => "A block type this client does not know.",
     }
 }
 
@@ -274,10 +266,8 @@ pub(crate) const fn json_kind(value: &Value) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-
+    use serde_json::json;
     fn part(value: Value) -> ContentPart {
         ContentPart::from_value(value).unwrap()
     }

@@ -1,22 +1,17 @@
 //! Automation `run-steps` decoding, controls, and `latestStatusText` rules.
 
-use serde_json::{Value, json};
-
 use super::*;
 use crate::workflows::runs::{PlanRunControl, run_control, run_step_actions};
-
+use serde_json::{Value, json};
 const PLAN: &str = "0123456789abcdef0123456789abcdef";
 const SESSION: &str = "fedcba9876543210fedcba9876543210";
-
 fn val(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap()
 }
-
 fn entry(pos: i64, step: &str, content: &str) -> JournalEntry {
     let raw = json!({"id": format!("s{pos}"), "position": pos, "created_at": 100 + pos, "step": step, "kind": "status", "content": val(content)});
     JournalEntry::from_value(&raw).unwrap()
 }
-
 fn run_steps(is_current: bool, plan_id: Option<&str>) -> AutomationRunSteps {
     let raw = json!({"run_id": "run-1", "plan_id": plan_id, "plan_graph_revision": "graph-1", "is_current": is_current, "workflow_id": PLAN, "plan_name": "Fix the build", "steps": [{"id": "build", "name": "Build", "goal": null, "depends_on": []}, {"id": "test", "name": "Test", "goal": null, "depends_on": ["build"]}], "statuses": [{"id": "s4", "position": 4, "created_at": 104, "step": "build", "kind": "status", "content": {"status": "done", "text": "Built"}}]});
     AutomationRunSteps::from_value(&raw).unwrap()
@@ -45,7 +40,6 @@ fn run_steps_decoding_controls_and_latest_status_text() {
     assert_eq!(run_step_actions(&idle, false, false, true).len(), 2);
     let old = run_steps(false, Some(PLAN)).as_workflow_run(SESSION, 50, false);
     assert!(run_control(&old, false, false, true).is_none());
-
     let ordered = [
         entry(4, "explore", r#"{"status":"done","text":"Found it"}"#),
         entry(9, "fix", r#"{"status":"failed","text":"CI is down"}"#),

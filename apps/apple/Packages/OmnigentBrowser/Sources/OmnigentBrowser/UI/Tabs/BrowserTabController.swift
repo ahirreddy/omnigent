@@ -6,7 +6,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// A tab's engine surface, navigation, library and page controls.
 public final class BrowserTabController: NativeViewController {
   /// The model retained by the enclosing workspace.
@@ -25,17 +24,12 @@ public final class BrowserTabController: NativeViewController {
   /// Disable local shortcuts when the host provides the Browser menu.
   public init(
     model: BrowserTabModel, environment: BrowserEnvironment, keyboardShortcuts: Bool = true,
-    showSessions: (@MainActor () -> Void)? = nil, tabsButton: BrowserPlatformView? = nil
-  ) {
-    self.model = model
-    self.environment = environment
-    self.keyboardShortcuts = keyboardShortcuts
-    self.showSessions = showSessions
-    self.tabsButton = tabsButton
+    showSessions: (@MainActor () -> Void)? = nil, tabsButton: BrowserPlatformView? = nil) {
+    (self.model, self.environment, self.keyboardShortcuts, self.showSessions, self.tabsButton) = (
+      model, environment, keyboardShortcuts, showSessions, tabsButton)
     super.init(nibName: nil, bundle: nil)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
   public override func loadView() {
     let surface = BrowserTabSurface(
       model: model, environment: environment, showSessions: showSessions, tabsButton: tabsButton,
@@ -49,62 +43,41 @@ public final class BrowserTabController: NativeViewController {
     guard keyboardShortcuts, commandsActive,
       let command = BrowserKeyCommand.shortcuts.first(where: {
         $0.key == key && $0.modifiers == modifiers
-      })
-    else { return false }
+      }) else { return false }
     command.perform(self)
     return true
   }
   private func open(_ url: URL, newTab: Bool) {
     if newTab {
       environment.openTab(url: url, profileID: model.profileID, opener: model)
-    } else {
-      model.load(url)
-    }
+    } else { model.load(url) }
   }
   /// Opens a sheet for this tab's profile in its own window.
   public func presentSheet(_ sheet: BrowserTabSheet) {
-    let (content, size): (NativeView, CGSize) =
-      switch sheet {
-      case .importTabs:
-        (
-          BrowserTabImportView(environment: environment, opener: model),
-          CGSize(width: 510, height: 440)
-        )
+    let (content, width, height): (NativeView, CGFloat, CGFloat) = switch sheet {
+      case .importTabs: (BrowserTabImportView(environment: environment, opener: model), 510, 440)
       case .history:
-        (
-          BrowserHistoryPanel(store: environment.history(for: model.profileID), open: open) {
+        (BrowserHistoryPanel(store: environment.history(for: model.profileID), open: open) {
             [weak self] in self?.presentSheet(.clearData)
-          }, CGSize(width: 620, height: 510)
-        )
+          }, 620, 510)
       case .bookmarks:
-        (
-          BrowserBookmarksManagerView(
-            store: environment.bookmarks(for: model.profileID), open: open),
-          CGSize(width: 560, height: 470)
-        )
+        (BrowserBookmarksManagerView(
+            store: environment.bookmarks(for: model.profileID), open: open), 560, 470)
       case .clearData:
-        (
-          BrowserClearDataView(environment: environment, profileID: model.profileID),
-          CGSize(width: 480, height: 420)
-        )
-      case .profiles:
-        (BrowserProfileManagerView(environment: environment), CGSize(width: 510, height: 460))
+        (BrowserClearDataView(environment: environment, profileID: model.profileID), 480, 420)
+      case .profiles: (BrowserProfileManagerView(environment: environment), 510, 460)
       case .siteSettings:
-        (
-          BrowserSiteSettingsView(
-            store: environment.presenter.permissionStore, profile: model.browserProfile),
-          CGSize(width: 510, height: 430)
-        )
+        (BrowserSiteSettingsView(
+            store: environment.presenter.permissionStore, profile: model.browserProfile), 510, 430)
       case .downloads:
-        (
-          BrowserDownloadsSheet(presenter: environment.presenter, profile: model.browserProfile),
-          CGSize(width: 420, height: 360)
-        )
+        (BrowserSheetPanel(title: "Downloads", body: BrowserDownloadsView(
+              center: environment.presenter.downloadCenter,
+              settings: environment.presenter.downloadSettings,
+              profileIdentifier: model.browserProfile.identifier)), 420, 360)
       }
-    BrowserSheets.present(content, from: view, width: size.width, height: size.height)
+    BrowserSheets.present(content, from: view, width: width, height: height)
   }
 }
-
 /// Sheets a browser tab shows.
 public enum BrowserTabSheet: String, Identifiable, Sendable {
   case history
@@ -117,19 +90,6 @@ public enum BrowserTabSheet: String, Identifiable, Sendable {
   /// Identity.
   public var id: String { rawValue }
 }
-
-private final class BrowserDownloadsSheet: BrowserSheetPanel {
-  private let downloads: BrowserDownloadsView
-  init(presenter: BrowserPromptPresenter, profile: BrowserProfile) {
-    downloads = BrowserDownloadsView(
-      center: presenter.downloadCenter, settings: presenter.downloadSettings,
-      profileIdentifier: profile.identifier)
-    super.init(title: "Downloads")
-    addSubview(downloads)
-  }
-  override func arrange(in rect: CGRect) { downloads.place(in: placeSheet(in: rect)) }
-}
-
 final class BrowserTabSurface: NativeLayoutView {
   fileprivate let toolbar: NativeView
   private let omnibox: BrowserOmniboxField
@@ -141,21 +101,16 @@ final class BrowserTabSurface: NativeLayoutView {
   fileprivate let platform = TabSurfacePlatformState()
   private let engine = NativeObservation()
   private let chrome = NativeObservation()
-  init(
-    model: BrowserTabModel, environment: BrowserEnvironment,
+  init(model: BrowserTabModel, environment: BrowserEnvironment,
     showSessions: (@MainActor () -> Void)?, tabsButton: BrowserPlatformView?,
-    sheet: @escaping (BrowserTabSheet) -> Void, open: @escaping (URL, Bool) -> Void
-  ) {
+    sheet: @escaping (BrowserTabSheet) -> Void, open: @escaping (URL, Bool) -> Void) {
     let top = Self.makePlatformToolbar(
       model: model, environment: environment, showSessions: showSessions, tabsButton: tabsButton,
       sheet: sheet)
-    toolbar = top.view
-    omnibox = top.omnibox
     let store = environment.bookmarks(for: model.profileID)
-    bookmarks = BrowserBookmarksBar(store: store, open: open, report: { model.lastError = $0 })
-    agent = BrowserAgentStrip(model: model)
-    find = BrowserFindBar(model: model)
-    page = BrowserPageArea(model: model)
+    (toolbar, omnibox, bookmarks, agent, find, page) = (top.view, top.omnibox,
+      BrowserBookmarksBar(store: store, open: open, report: { model.lastError = $0 }),
+      BrowserAgentStrip(model: model), BrowserFindBar(model: model), BrowserPageArea(model: model))
     super.init(frame: .zero)
     identify("browser.tab")
     addSubviews([toolbar, bookmarks, divider, agent, find, page])
@@ -171,23 +126,15 @@ final class BrowserTabSurface: NativeLayoutView {
     attachmentDidChange = { [weak self] mounted in
       guard let self else { return }
       if mounted {
-        engine.bind {
-          environment.preferences.engine
-        } update: { _ in
-          model.activate()
-        }
-      } else {
-        engine.cancel()
-      }
+        engine.bind { environment.preferences.engine } update: { _ in model.activate() }
+      } else { engine.cancel() }
     }
   }
   func setCommandsActive(_ active: Bool) {
-    omnibox.commandsActive = active
-    find.commandsActive = active
+    (omnibox.commandsActive, find.commandsActive) = (active, active)
   }
   override func arrange(in rect: CGRect) {
     let body = arrangePlatformChrome(in: keyboardAdjustedBounds(in: rect))
-    let findHeight: CGFloat = browserValue(mac: 38, touch: 54)
     var offset = body.minY
     func row(_ child: NativeView, _ height: CGFloat) {
       child.place(x: body.minX, y: offset, width: body.width, height: height)
@@ -195,17 +142,14 @@ final class BrowserTabSurface: NativeLayoutView {
     }
     row(toolbar, browserValue(mac: 40, touch: 56))
     offset = placePlatformAccessory(in: body, at: offset)
-    if !bookmarks.isHidden {
-      row(bookmarks, bookmarks.contentSizeThatFits(width: body.width).height)
-    }
+    if !bookmarks.isHidden { row(bookmarks, bookmarks.contentSizeThatFits(width: body.width).height) }
     row(divider, 1)
     row(agent, agent.contentSizeThatFits(width: body.width).height)
-    if !find.isHidden { row(find, findHeight) }
+    if !find.isHidden { row(find, browserValue(mac: 38, touch: 54)) }
     row(page, max(0, body.maxY - offset))
     omnibox.positionSuggestions()
   }
 }
-
 private final class BrowserPageArea: NativeLayoutView {
   private let page: BrowserPageView
   private let design: BrowserDesignOverlay
@@ -214,18 +158,11 @@ private final class BrowserPageArea: NativeLayoutView {
   private let errors = NativeObservation()
   private let activity = NativeObservation()
   init(model: BrowserTabModel) {
-    page = BrowserPageView(controller: model.controller)
-    design = BrowserDesignOverlay(model: model)
+    (page, design) = (BrowserPageView(controller: model.controller), BrowserDesignOverlay(model: model))
     super.init(frame: .zero)
     addSubviews([page, design, border])
-    activity.bind {
-      model.agentControl
-    } update: { [weak self] in
-      self?.border.isHidden = $0 != .active
-    }
-    errors.bind {
-      model.lastError
-    } update: { [weak self] error in
+    activity.bind { model.agentControl } update: { [weak self] in self?.border.isHidden = $0 != .active }
+    errors.bind { model.lastError } update: { [weak self] error in
       guard let self else { return }
       banner?.removeFromSuperview()
       banner = error.map { BrowserBanner(error: $0, dismiss: model.dismissError) }
@@ -237,57 +174,38 @@ private final class BrowserPageArea: NativeLayoutView {
     for view in [page, design, border] as [NativeView] { view.place(in: rect) }
     if let banner {
       let size = banner.contentSizeThatFits(width: max(0, rect.width - 32))
-      banner.place(
-        x: floor(rect.midX - size.width / 2), y: max(0, rect.maxY - 16 - size.height),
+      banner.place(x: floor(rect.midX - size.width / 2), y: max(0, rect.maxY - 16 - size.height),
         width: size.width, height: size.height)
     }
   }
 }
-
 struct BrowserKeyCommand {
   let title: String
   let key: String
   let modifiers: BrowserModifiers
   let perform: (BrowserTabController) -> Void
-  init(
-    _ title: String, _ key: String, _ modifiers: BrowserModifiers = .command,
+  init(_ title: String, _ key: String, _ modifiers: BrowserModifiers = .command,
     perform: @escaping (BrowserTabController) -> Void
-  ) {
-    (self.title, self.key, self.modifiers, self.perform) = (title, key, modifiers, perform)
-  }
-  static let navigation: [Self] = [
-    Self("Open Location", "l") { $0.model.focusOmnibox() },
+  ) { (self.title, self.key, self.modifiers, self.perform) = (title, key, modifiers, perform) }
+  static let navigation: [Self] = [Self("Open Location", "l") { $0.model.focusOmnibox() },
     Self("Reload Page", "r") { $0.model.reload() },
-    Self("Reload Ignoring Cache", "r", [.command, .shift]) { $0.model.reloadIgnoringCache() },
-  ]
-  static let find: [Self] = [
-    Self("Find…", "f") { $0.model.findSeedingSelection() },
+    Self("Reload Ignoring Cache", "r", [.command, .shift]) { $0.model.reloadIgnoringCache() }]
+  static let find: [Self] = [Self("Find…", "f") { $0.model.findSeedingSelection() },
     Self("Find Next", "g") { tab in Task { await tab.model.findNext(forward: true) } },
     Self("Find Previous", "g", [.command, .shift]) { tab in
       Task { await tab.model.findNext(forward: false) }
-    },
-  ]
-  static let zoom: [Self] = [
-    Self("Zoom In", "+") { $0.model.zoomIn() },
-    Self("Zoom Out", "-") { $0.model.zoomOut() },
-    Self("Actual Size", "0") { $0.model.resetZoom() },
-  ]
-  static let library: [Self] = [
-    Self("Bookmark This Page", "d") { $0.model.toggleBookmark() },
-    Self("Show History", "y") { $0.presentSheet(.history) },
-  ]
-  static let page: [Self] = [
-    Self("Print…", "p") { $0.model.printPage() },
+    }]
+  static let zoom: [Self] = [Self("Zoom In", "+") { $0.model.zoomIn() },
+    Self("Zoom Out", "-") { $0.model.zoomOut() }, Self("Actual Size", "0") { $0.model.resetZoom() }]
+  static let library: [Self] = [Self("Bookmark This Page", "d") { $0.model.toggleBookmark() },
+    Self("Show History", "y") { $0.presentSheet(.history) }]
+  static let page: [Self] = [Self("Print…", "p") { $0.model.printPage() },
     Self("View Source", "u", .alternate) { $0.model.viewSource() },
-    Self("Developer Tools", "i", .alternate) { $0.model.showDevTools() },
-  ]
-  static let shortcuts: [Self] =
-    navigation + find + zoom + library + page + [
+    Self("Developer Tools", "i", .alternate) { $0.model.showDevTools() }]
+  static let shortcuts: [Self] = navigation + find + zoom + library + page + [
       Self("Zoom In", "=") { $0.model.zoomIn() },
-      Self("Reset Text Size", "0", .control) { $0.model.resetZoom() },
-    ]
+      Self("Reset Text Size", "0", .control) { $0.model.resetZoom() }]
 }
-
 /// Preferences shared by the app's browser panes.
 public enum BrowserSettingsSections {
   static let invalidTemplate: String.LocalizationValue =
@@ -303,24 +221,20 @@ public enum BrowserSettingsSections {
     )
   }
 }
-
 #if os(macOS)
   typealias BrowserModifiers = NSEvent.ModifierFlags
   extension BrowserModifiers { static let alternate: Self = [.command, .option] }
-
   extension BrowserTabController {
     fileprivate func installMacShortcuts(on surface: BrowserTabSurface) {
       guard keyboardShortcuts else { return }
       surface.platform.shortcut = { [weak self] in self?.dispatch(key: $0, modifiers: $1) ?? false }
     }
   }
-
   private final class TabSurfacePlatformState {
     var shortcut: ((String, BrowserModifiers) -> Bool)?
     let progress = BrowserProgressBar(frame: .zero)
     let loading = NativeObservation()
   }
-
   extension BrowserTabSurface {
     fileprivate static func makePlatformToolbar(
       model: BrowserTabModel, environment: BrowserEnvironment,
@@ -330,10 +244,8 @@ public enum BrowserSettingsSections {
       let bar = BrowserTabToolbar(model: model, environment: environment, sheet: sheet)
       return (bar, bar.omnibox)
     }
-    fileprivate func installPlatformChrome(
-      model: BrowserTabModel, environment: BrowserEnvironment,
-      sheet: @escaping (BrowserTabSheet) -> Void
-    ) {
+    fileprivate func installPlatformChrome(model: BrowserTabModel, environment: BrowserEnvironment,
+      sheet: @escaping (BrowserTabSheet) -> Void) {
       platform.progress.identify("browser.progress")
       addSubview(platform.progress)
       platform.loading.observe { [weak self] in
@@ -356,7 +268,6 @@ public enum BrowserSettingsSections {
       return super.performKeyEquivalent(with: event)
     }
   }
-
   /// The active browser tab's native menu. Other windows keep their own key equivalents.
   public nonisolated final class BrowserTabMenu: NSMenu, NSMenuDelegate {
     private let activeTab: @MainActor () -> BrowserTabController?
@@ -368,16 +279,12 @@ public enum BrowserSettingsSections {
     @MainActor public init(
       includesFindAndZoom: Bool = true, activeTab: @escaping @MainActor () -> BrowserTabController?
     ) {
-      self.includesFindAndZoom = includesFindAndZoom
-      self.activeTab = activeTab
+      (self.includesFindAndZoom, self.activeTab) = (includesFindAndZoom, activeTab)
       super.init(title: "Browser")
-      delegate = self
-      autoenablesItems = false
+      (delegate, autoenablesItems) = (self, false)
       prepareForShortcut = { [weak self] in
         guard let self, let tab else { return false }
-        if tab !== renderedTab || extensionIDs != tab.model.extensionCommands.map(\.id) {
-          rebuild()
-        }
+        if tab !== renderedTab || extensionIDs != tab.model.extensionCommands.map(\.id) { rebuild() }
         return true
       }
       rebuild()
@@ -418,13 +325,11 @@ public enum BrowserSettingsSections {
     }
     @MainActor private func addEntry(
       _ title: String, key: String = "", modifiers: NSEvent.ModifierFlags = [],
-      selected: Bool = false, action: @escaping (BrowserTabController) -> Void
-    ) {
+      selected: Bool = false, action: @escaping (BrowserTabController) -> Void) {
       let item = NSMenuItem.action(title: title, keyEquivalent: key) { [weak self] in
         if let tab = self?.tab { action(tab) }
       }
-      item.keyEquivalentModifierMask = modifiers
-      item.state = selected ? .on : .off
+      (item.keyEquivalentModifierMask, item.state) = (modifiers, selected ? .on : .off)
       addItem(item)
     }
     @MainActor private func add(_ commands: [BrowserKeyCommand]) {
@@ -445,24 +350,20 @@ public enum BrowserSettingsSections {
       extensionIDs = entries.map(\.id)
       if !entries.isEmpty { addItem(.separator()) }
       for entry in entries {
-        let command = entry.command
+        let (command, shortcut) = (entry.command, entry.command.shortcut)
         let title = command.opensPopup ? "Open" : command.summary
-        let shortcut = command.shortcut
-        addEntry(
-          "\(entry.item.name): \(title.isEmpty ? command.name : title)",
+        addEntry("\(entry.item.name): \(title.isEmpty ? command.name : title)",
           key: shortcut.flatMap(BrowserExtensionCommandItems.key) ?? "",
           modifiers: shortcut.map(BrowserExtensionCommandItems.modifiers) ?? []
         ) { $0.model.runExtensionCommand(command, of: entry.item) }
       }
     }
   }
-
   enum BrowserExtensionCommandItems {
     static let namedKeys: [String: String] = [
       "up": "\u{f700}", "down": "\u{f701}", "left": "\u{f702}", "right": "\u{f703}",
       "home": "\u{f729}", "end": "\u{f72b}", "pageup": "\u{f72c}", "pagedown": "\u{f72d}",
-      "delete": "\u{f728}", "space": " ", "comma": ",", "period": ".",
-    ]
+      "delete": "\u{f728}", "space": " ", "comma": ",", "period": "."]
     static func key(_ shortcut: BrowserExtensionShortcut) -> String? {
       namedKeys[shortcut.key] ?? (shortcut.key.count == 1 ? shortcut.key : nil)
     }
@@ -475,12 +376,10 @@ public enum BrowserSettingsSections {
       return modifiers
     }
   }
-
   extension BrowserSettingsSections {
     /// Engine choice and any unavailability reason.
     public static func engine(preferences: BrowserPreferences, provider: any BrowserEngineProvider)
-      -> NativeSettingsContent
-    {
+      -> NativeSettingsContent {
       NativeSettingsContent(
         reuseID: "settings.browserEngine", makeView: { MacBrowserEngineControl() },
         update: { $0.apply(preferences, provider: provider, in: $1) }, height: { $0.height(at: $1) }
@@ -488,8 +387,7 @@ public enum BrowserSettingsSections {
     }
     /// Search, bookmarks, agent access and profile management.
     public static func browsing(environment: BrowserEnvironment) -> NativeSettingsContent {
-      NativeSettingsContent(
-        reuseID: MacBrowsingForm.engineID, makeView: { MacBrowsingForm() },
+      NativeSettingsContent(reuseID: MacBrowsingForm.engineID, makeView: { MacBrowsingForm() },
         update: { $0.configure(environment, context: $1) }, height: { $0.height(at: $1) })
     }
     /// Download folder and confirmation switch.
@@ -502,7 +400,6 @@ public enum BrowserSettingsSections {
 #else
   typealias BrowserModifiers = UIKeyModifierFlags
   extension BrowserModifiers { static let alternate: Self = [.command, .alternate] }
-
   extension BrowserTabController {
     fileprivate func installMacShortcuts(on surface: BrowserTabSurface) {}
     /// The phone toolbar contains both app controls in compact width.
@@ -522,9 +419,7 @@ public enum BrowserSettingsSections {
       if let key = sender.input { _ = dispatch(key: key, modifiers: sender.modifierFlags) }
     }
   }
-
   private final class TabSurfacePlatformState { var bottom: BrowserTouchBottomBar? }
-
   extension BrowserTabSurface {
     fileprivate static func makePlatformToolbar(
       model: BrowserTabModel, environment: BrowserEnvironment,
@@ -536,10 +431,8 @@ public enum BrowserSettingsSections {
         sheet: sheet)
       return (bar, bar.omnibox)
     }
-    fileprivate func installPlatformChrome(
-      model: BrowserTabModel, environment: BrowserEnvironment,
-      sheet: @escaping (BrowserTabSheet) -> Void
-    ) {
+    fileprivate func installPlatformChrome(model: BrowserTabModel, environment: BrowserEnvironment,
+      sheet: @escaping (BrowserTabSheet) -> Void) {
       applyTouchBackground(.system)
       let bar = BrowserTouchBottomBar(model: model, environment: environment, sheet: sheet)
       platform.bottom = bar

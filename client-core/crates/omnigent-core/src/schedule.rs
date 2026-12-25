@@ -5,10 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 pub_enums! {
-    /// A day of the week, Monday first as RFC 5545 counts them.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum Weekday {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum Weekday => "A day of the week, Monday first as RFC 5545 counts them." {
         Monday => "Monday.",
         Tuesday => "Tuesday.",
         Wednesday => "Wednesday.",
@@ -39,20 +36,14 @@ enum_table! {
 }
 
 pub_enums! {
-    /// The schedule picker's choice.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum SchedulePreset {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SchedulePreset => "The schedule picker's choice." {
         Hourly => "Every hour at a minute.",
         Daily => "Every day at a time.",
         Weekdays => "Monday to Friday at a time.",
         Weekly => "Chosen weekdays at a time.",
         Custom => "Any frequency with an interval.",
     }
-    /// A custom schedule's unit.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum ScheduleFrequency {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ScheduleFrequency => "A custom schedule's unit." {
         Minutely => "Minutes: the web's Interval schedules and trigger polling.",
         Hourly => "Hours.",
         Daily => "Days.",
@@ -78,10 +69,7 @@ impl ScheduleFrequency {
 }
 
 pub_enums! {
-    /// When a schedule stops firing.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-    pub enum ScheduleEnd {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ScheduleEnd => "When a schedule stops firing." {
         #[default] Never => "It never ends.",
         Count(#[cfg_attr(feature = "uniffi", uniffi(name = "count"))] u32) => "After this many runs, 2 or more (`COUNT`).",
         Until(#[cfg_attr(feature = "uniffi", uniffi(name = "at"))] i64) => "At this instant, Unix seconds (`UNTIL`, written in UTC).",
@@ -89,10 +77,7 @@ pub_enums! {
 }
 
 pub_structs! {
-    /// What the schedule editor holds. [`build_rrule`] and [`parse_rrule`] convert it.
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-    pub struct ScheduleModel {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ScheduleModel => "What the schedule editor holds. [`build_rrule`] and [`parse_rrule`] convert it." {
         pub preset: SchedulePreset => "The picker's choice.",
         pub hour: u8 => "Hour of day, 0-23 (unused hourly).",
         pub minute: u8 => "Minute, 0-59.",
@@ -196,9 +181,7 @@ pub const MIN_SUBHOUR_MINUTE_INTERVAL: u16 = 10;
 pub const MIN_HOURLY_MINUTE_INTERVAL: u16 = 60;
 
 pub_structs! {
-    /// What decides how short a minute schedule may be (the web's `minimumScheduleInterval`).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-    pub struct ScheduleLimits {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] pub struct ScheduleLimits => "What decides how short a minute schedule may be (the web's `minimumScheduleInterval`)." {
         pub subhour_supported: bool => "The server runs schedules under an hour (`scheduled_task_subhour`).",
         pub opens_new_sandbox: bool => "Every run starts its own managed sandbox.",
         pub new_sandbox_subhour_supported: bool => "The subhour capability also covers runs in a new sandbox.",
@@ -338,9 +321,7 @@ const RULE_FREQUENCIES: [&str; 7] = [
     "SECONDLY", "MINUTELY", "HOURLY", "DAILY", "WEEKLY", "MONTHLY", "YEARLY",
 ];
 
-const RULE_FIELDS: &str = "\
-    FREQ INTERVAL WKST BYSECOND BYMINUTE BYHOUR BYDAY BYMONTHDAY BYYEARDAY BYWEEKNO BYMONTH \
-    BYSETPOS BYEASTER";
+const RULE_FIELDS: &str = "FREQ INTERVAL WKST BYSECOND BYMINUTE BYHOUR BYDAY BYMONTHDAY BYYEARDAY BYWEEKNO BYMONTH BYSETPOS BYEASTER";
 
 /// What is wrong with the shape of RRULE editor text, in the web's words, or `None`.
 #[must_use]

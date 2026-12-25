@@ -124,7 +124,10 @@ fn offline_refresh_renewal_sign_out_race_and_slice_routing() {
     assert!(lock(&h.store.items).is_empty());
 
     let (mut sh, sch) = signing_in();
-    sh.http.route("/api/2.0/omnigent/v1/sessions", json(200, r#"{"object":"list","data":[{"id":"conv_a","status":"idle","title":"A","created_at":1,"updated_at":1,"permission_level":4,"host_id":"host_a"}],"has_more":false}"#));
+    sh.http.ok(
+        "/api/2.0/omnigent/v1/sessions",
+        r#"{"object":"list","data":[{"id":"conv_a","status":"idle","title":"A","created_at":1,"updated_at":1,"permission_level":4,"host_id":"host_a"}],"has_more":false}"#,
+    );
     complete(&mut sh, &sch).unwrap();
     sh.sockets.last().1.ended(SocketEnd::Failed {
         failure: offline_failure(),

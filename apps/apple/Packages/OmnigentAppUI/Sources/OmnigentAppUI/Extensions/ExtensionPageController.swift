@@ -5,27 +5,25 @@ import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 
-@MainActor
-protocol ExtensionHostServices: AnyObject {
+@MainActor protocol ExtensionHostServices: AnyObject {
   func perform(_ method: String, params: String?) async throws -> String
 }
-
-@MainActor
-protocol ExtensionFramePort: AnyObject {
+@MainActor protocol ExtensionFramePort: AnyObject {
   func start(_ message: String) async -> Bool
   func send(_ message: String)
   func close()
 }
-
 extension ExtensionFrameChannel: ExtensionFramePort {}
-
 struct ExtensionBundleSource {
   var read: @MainActor (_ extensionID: String, _ url: String) async throws -> ExtensionAsset
   var refresh: @MainActor () async -> [Extension]
 }
-
-@MainActor
-@Observable
+struct ExtensionNavigationRoutes {
+  var show: @MainActor (SidebarDestination) -> Void
+  var newSession: @MainActor (ProjectSummary?) -> Void
+  var openExternal: @MainActor (URL) -> Void
+}
+@MainActor @Observable
 final class ExtensionPageController {
   private(set) var state: ExtensionPageState
   let channel: ExtensionFrameChannel
@@ -73,8 +71,7 @@ final class ExtensionPageController {
   }
   func start() {
     closeRuntime()
-    handshakeDone = false
-    state = ExtensionPageState(title: page.title, phase: .loading)
+    (handshakeDone, state) = (false, ExtensionPageState(title: page.title, phase: .loading))
     loading?.cancel()
     loading = Task { [weak self] in await self?.mount() }
   }
@@ -105,8 +102,9 @@ final class ExtensionPageController {
     let identity = ExtensionIdentity(
       extensionId: extensionItem.id, pageId: page.id, view: page.view, nonce: makeNonce(),
       apiVersion: 1)
-    self.identity = identity
-    granted = Set(extensionGrantedMethods(permissions: extensionItem.permissions))
+    (self.identity, granted) = (
+      identity, Set(extensionGrantedMethods(permissions: extensionItem.permissions))
+    )
     let document = extensionDocument(
       script: source.script, styles: source.styles, identity: identity)
     state = ExtensionPageState(
@@ -114,8 +112,9 @@ final class ExtensionPageController {
       hostPage: extensionHostPage(document: document, title: page.title, nonce: identity.nonce),
       mountID: identity.nonce)
     activation = Task { [weak self, timeout] in
-      guard (try? await Task.sleep(for: timeout)) != nil else { return }
-      self?.fail("Extension activation timed out")
+      if (try? await Task.sleep(for: timeout)) != nil {
+        self?.fail("Extension activation timed out")
+      }
     }
   }
   private func frameLoaded() {
@@ -136,8 +135,7 @@ final class ExtensionPageController {
     case .ready:
       guard state.phase == .activating else { return }
       activation?.cancel()
-      activation = nil
-      state.phase = .ready
+      (activation, state.phase) = (nil, .ready)
       sendTheme()
     case .incompatible(let sdkApiVersion):
       let sdk =
@@ -157,8 +155,7 @@ final class ExtensionPageController {
     _ requestID: String, code: String, message: String, identity: ExtensionIdentity
   ) {
     port.send(
-      extensionErrorMessage(
-        identity: identity, requestId: requestID, code: code, message: message))
+      extensionErrorMessage(identity: identity, requestId: requestID, code: code, message: message))
   }
   private func handle(
     _ requestID: String, method: String, params: String?, identity: ExtensionIdentity
@@ -182,8 +179,9 @@ final class ExtensionPageController {
       self?.finish(requestID, method: method, outcome: outcome, identity: identity)
     }
     let timer = Task { [weak self, timeout] in
-      guard (try? await Task.sleep(for: timeout)) != nil else { return }
-      self?.timedOut(requestID, identity: identity)
+      if (try? await Task.sleep(for: timeout)) != nil {
+        self?.timedOut(requestID, identity: identity)
+      }
     }
     pending[requestID] = (work, timer)
   }
@@ -284,7 +282,6 @@ final class ExtensionPageController {
     }
   }
 }
-
 struct ExtensionPageAdapter: PageAdapter {
   let connection: ConnectionStore
   let extensionID: String
@@ -303,11 +300,10 @@ struct ExtensionPageAdapter: PageAdapter {
           actions: ExtensionPageActions(
             retry: { controller.retry() }, themeChanged: { controller.themeChanged(dark: $0) })))
     } else {
-      let phase: ExtensionPageState.Phase =
-        connection.extensions?.isLoading == true ? .loading : .notFound
       page.show(
         ExtensionPageView(
-          state: ExtensionPageState(title: "", phase: phase),
+          state: ExtensionPageState(
+            title: "", phase: connection.extensions?.isLoading == true ? .loading : .notFound),
           channel: ExtensionFrameChannel(), actions: .inert))
     }
   }
@@ -349,26 +345,23 @@ struct ExtensionPageAdapter: PageAdapter {
         read: { extensionID, url in
           guard let core else { throw LiveExtensionHostServices.unavailable("Extension bundle") }
           return try await core.extensionAsset(extensionId: extensionID, url: url)
-        },
-        refresh: { await extensions?.reload() ?? [] }),
-      services: services)
+        }, refresh: { await extensions?.reload() ?? [] }), services: services)
     services.isDark = { [weak controller] in controller?.isDark ?? false }
     return controller
   }
 }
-
-@MainActor
-final class ExtensionUserStorage {
+@MainActor final class ExtensionUserStorage {
   static let maxBytes = 256 * 1024
   static let maxKeys = 128
   private let defaults: UserDefaults
   private let key: String
   init(server: String, userID: String, extensionID: String, defaults: UserDefaults = .standard) {
     self.defaults = defaults
-    let parts = [server, userID, extensionID].map {
-      $0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? $0
-    }
-    key = "omnigent.extension-storage.v1/" + parts.joined(separator: "/")
+    key =
+      "omnigent.extension-storage.v1/"
+      + [server, userID, extensionID].map {
+        $0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? $0
+      }.joined(separator: "/")
   }
   private var values: [String: String] {
     defaults.dictionary(forKey: key) as? [String: String] ?? [:]
@@ -385,5 +378,212 @@ final class ExtensionUserStorage {
   func delete(_ key: String) {
     var stored = values
     if stored.removeValue(forKey: key) != nil { defaults.set(stored, forKey: self.key) }
+  }
+}
+@MainActor final class LiveExtensionHostServices: ExtensionHostServices {
+  let extensionItem: Extension
+  let connection: ConnectionStore
+  private let routes: ExtensionNavigationRoutes
+  private let storage: ExtensionUserStorage?
+  var isDark: @MainActor () -> Bool = { false }
+  var externalURLs: Set<String> = []
+  let sessionReads = ExtensionCallSpacing(interval: .milliseconds(100))
+  let pullRequestReads = ExtensionCallSpacing(interval: .milliseconds(100))
+  private let storageWrites = ExtensionCallSpacing(interval: .milliseconds(25))
+  init(
+    extensionItem: Extension, connection: ConnectionStore, routes: ExtensionNavigationRoutes,
+    storage: ExtensionUserStorage?
+  ) {
+    (self.extensionItem, self.connection, self.routes, self.storage) = (
+      extensionItem, connection, routes, storage
+    )
+  }
+  func perform(_ method: String, params: String?) async throws -> String {
+    switch method {
+    case "theme.getCurrent", "theme.subscribe": extensionThemeResult(dark: isDark())
+    case "sessions.getCached": try cachedSessions(params)
+    case "sessions.listPage": try await sessionPage(params)
+    case "sessions.pullRequest": try await pullRequest(params)
+    case "projects.list":
+      extensionProjectsResult(projects: try await projects().map(Self.projectRow))
+    case "projects.create": try await createProject(params)
+    default:
+      try await method.hasPrefix("storage.")
+        ? storageCall(method, params: params) : navigate(method, params: params)
+    }
+  }
+  private func navigate(_ method: String, params: String?) async throws -> String {
+    switch method {
+    case "navigation.openPage":
+      routes.show(
+        .extensionPage(
+          extensionID: extensionItem.id,
+          route: try extensionPageRoute(paramsJson: params, pages: extensionItem.pages)))
+    case "navigation.openSession": routes.show(.session(try extensionSessionId(paramsJson: params)))
+    case "navigation.openNewSession":
+      if let projectID = try extensionNewSessionProject(paramsJson: params) {
+        guard let project = try await projects().first(where: { $0.id == projectID }) else {
+          throw Self.fault("InvalidParams", "Project not found")
+        }
+        routes.newSession(project)
+      } else {
+        routes.newSession(nil)
+      }
+    case "navigation.openExternal":
+      let url = try extensionExternalUrl(paramsJson: params)
+      guard externalURLs.contains(url), let target = URL(string: url) else {
+        throw Self.fault("PermissionDenied", "URL was not provided by the host")
+      }
+      routes.openExternal(target)
+    default: throw Self.fault("MethodNotFound", "Host method is not available")
+    }
+    return "null"
+  }
+  private func storageCall(_ method: String, params: String?) async throws -> String {
+    switch method {
+    case "storage.user.get":
+      return try userStorage().get(try extensionStorageKey(paramsJson: params)) ?? "null"
+    case "storage.user.set":
+      let (write, storage) = (try extensionStorageWrite(paramsJson: params), try userStorage())
+      try await storageWrites.run { try storage.set(write) }
+    case "storage.user.delete":
+      let (key, storage) = (try extensionStorageKey(paramsJson: params), try userStorage())
+      try await storageWrites.run { storage.delete(key) }
+    default: throw Self.fault("MethodNotFound", "Host method is not available")
+    }
+    return "null"
+  }
+  private static func fault(_ code: String, _ message: String) -> ExtensionHostFault {
+    .Failed(code: code, message: message)
+  }
+  private func userStorage() throws -> ExtensionUserStorage {
+    guard let storage else {
+      throw Self.fault(
+        "Unavailable", "Extension storage requires resolved user and server identities")
+    }
+    return storage
+  }
+  private func projects() async throws -> [ProjectSummary] {
+    if !connection.sessionList.projects.isEmpty { return connection.sessionList.projects }
+    guard let core = connection.core else { throw Self.unavailable("Project list") }
+    do { return try await core.projects() } catch {
+      throw Self.fault("HostError", "Project list request failed")
+    }
+  }
+  private func createProject(_ params: String?) async throws -> String {
+    let name = try extensionProjectName(paramsJson: params)
+    guard let core = connection.core else { throw Self.unavailable("Project creation") }
+    let project: ProjectSummary
+    do { project = try await core.createProject(name: name) } catch {
+      throw Self.fault(
+        "HostError",
+        "Project could not be created: \(String(ConnectionStore.describe(error).prefix(200)))")
+    }
+    let list = connection.sessionList
+    Task { await list.loadProjects() }
+    return try extensionProjectResult(project: Self.projectRow(project))
+  }
+  private static func projectRow(_ project: ProjectSummary) -> ExtensionProjectRow {
+    ExtensionProjectRow(id: project.id, name: project.name, icon: project.icon)
+  }
+  static func unavailable(_ what: String) -> ExtensionHostFault {
+    fault("Unavailable", "\(what) is unavailable")
+  }
+  func cachedSessions(_ params: String?) throws -> String {
+    let (request, list) = (
+      try extensionSessionPageRequest(paramsJson: params), connection.sessionList
+    )
+    guard request.after == nil, list.isLoaded else { return "null" }
+    let rows = list.sessionsByID.values.filter { !$0.isArchived }.sorted {
+      ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id)
+    }.map { Self.row($0, unread: list.unreadIDs.contains($0.id)) }
+    return extensionCachedSessionsResult(rows: rows, limit: request.limit)
+  }
+  func sessionPage(_ params: String?) async throws -> String {
+    let request = try extensionSessionPageRequest(paramsJson: params)
+    guard let core = connection.core else { throw Self.unavailable("Session list") }
+    let list = connection.sessionList
+    return try await sessionReads.run {
+      var page = try await core.extensionSessionRows(request: request)
+      page.rows = page.rows.map { row in
+        var row = row
+        row.unread = list.unreadIDs.contains(row.id)
+        return row
+      }
+      return try extensionSessionPageResult(page: page)
+    }
+  }
+  func pullRequest(_ params: String?) async throws -> String {
+    let sessionID = try extensionSessionId(paramsJson: params)
+    guard let core = connection.core else { throw Self.unavailable("Pull request") }
+    guard
+      let found = try await pullRequestReads.run({
+        try await Self.readPullRequest(core, sessionID: sessionID)
+      })
+    else { return "null" }
+    let result = extensionPullRequestResult(
+      number: found.number, title: found.title, state: found.state, url: found.url)
+    if result != "null" { externalURLs.insert(found.url) }
+    return result
+  }
+  private static func readPullRequest(_ core: ClientCore, sessionID: String) async throws -> (
+    number: UInt64, title: String, state: String, url: String
+  )? {
+    do {
+      let info = try await core.pullRequestInfo(sessionId: sessionID, prUrl: nil)
+      guard case .ready = info.availability, let detail = info.pullRequest else { return nil }
+      return (detail.number, detail.title, wireState(detail.status), detail.url)
+    } catch let error as CoreError where error.isHostOffline {
+      let stored = try await core.sessionPullRequests(sessionId: sessionID)
+      guard let first = stored.pullRequests.first else {
+        if stored.synced { return nil }
+        throw error
+      }
+      guard first.status != .unknown else { throw error }
+      return (first.number, first.title ?? "", wireState(first.status), first.url)
+    }
+  }
+  private static func wireState(_ status: PullRequestStatus) -> String {
+    switch status {
+    case .open, .draft: "OPEN"
+    case .merged: "MERGED"
+    case .closed: "CLOSED"
+    case .unknown: "UNKNOWN"
+    }
+  }
+  static func row(_ session: OmnigentCoreFFI.SessionSummary, unread: Bool) -> ExtensionSessionRow {
+    let status =
+      switch session.status {
+      case .needsResponse: "waiting"
+      case .running: "running"
+      case .idle: session.failureMessage == nil ? "idle" : "failed"
+      }
+    return ExtensionSessionRow(
+      id: session.id, title: session.title, titleProvisional: false, status: status, unread: unread,
+      workspace: session.workspace.isEmpty ? nil : session.workspace, gitBranch: nil,
+      projectId: session.projectId, createdAt: Double(session.createdAt),
+      updatedAt: Double(session.updatedAt))
+  }
+}
+@MainActor final class ExtensionCallSpacing {
+  private let interval: Duration
+  private var tail: Task<Void, Never>?
+  private var lastEnded: ContinuousClock.Instant?
+  init(interval: Duration) { self.interval = interval }
+  func run<Value>(_ operation: @MainActor () async throws -> Value) async throws -> Value {
+    let previous = tail
+    let (done, finish) = AsyncStream<Void>.makeStream()
+    tail = Task { for await _ in done {} }
+    defer {
+      lastEnded = .now
+      finish.finish()
+    }
+    await previous?.value
+    if let lastEnded {
+      let wait = interval - (ContinuousClock.now - lastEnded)
+      if wait > .zero { try await Task.sleep(for: wait) }
+    }
+    try Task.checkCancellation()
+    return try await operation()
   }
 }

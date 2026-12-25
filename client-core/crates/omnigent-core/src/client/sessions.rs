@@ -17,128 +17,67 @@ use crate::config::session::{ModelChoice, SessionConfiguration};
 use crate::creation::MAX_TITLE_CHARS;
 use crate::http::HttpTransport;
 use crate::intents::SessionPatch;
+use crate::macros::{pub_enums, pub_structs};
 use crate::reconcile::UNTITLED_SESSION;
 use crate::sandbox_state::SandboxLaunch;
 
-/// The status a session list shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "SessionListStatus"))]
-pub enum SummaryStatus {
-    /// Idle (including failed; see [`SessionSummary::failure_message`]).
-    Idle,
-    /// A turn or background work is in progress.
-    Running,
-    /// A decision is pending, here or at a prompt in the agent's terminal.
-    NeedsResponse,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "SessionListStatus"))] pub enum SummaryStatus => "The status a session list shows." {
+        Idle => "Idle (including failed; see [`SessionSummary::failure_message`]).",
+        Running => "A turn or background work is in progress.",
+        NeedsResponse => "A decision is pending, here or at a prompt in the agent's terminal.",
+    }
 }
 
-/// One session as the list shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent facts a list row shows; mirrored one to one as an FFI record"
-)]
-pub struct SessionSummary {
-    /// Latest confirmed goal for this session, including an explicit clear.
-    pub goal_observation: Option<SessionGoalObservation>,
-    /// Session id.
-    pub id: String,
-    /// Title, or "Untitled session".
-    pub title: String,
-    /// The secondary line: search snippet, pending hint or status.
-    pub preview: String,
-    /// List status.
-    pub status: SummaryStatus,
-    /// Pending decisions the server reports: the list row's `pending_elicitations_count`, or the snapshot's pending requests (which include sub-agent requests it carries).
-    pub pending_requests: u32,
-    /// The part of the pending count that belongs to other sessions.
-    pub pending_mirrors: BTreeMap<String, u32>,
-    /// Work outlives its ended turn (`background_work_running`): a background shell, or a goal between turns.
-    pub background_work_running: bool,
-    /// What its agent is parked on in its terminal (`blocked_on`), e.g.
-    pub blocked_on: Option<String>,
-    /// Below edit permission (or unknown permission).
-    pub is_read_only: bool,
-    /// Last activity, Unix seconds.
-    pub updated_at: i64,
-    /// Workspace path or label.
-    pub workspace: String,
-    /// Agent display name.
-    pub agent_name: String,
-    /// Pinned (`omnigent.pinned` label set).
-    pub is_pinned: bool,
-    /// The `omnigent.pinned` label: the Pinned section's sort key (epoch milliseconds, or a value between two neighbours after a drag), `None` when unpinned.
-    pub pin_stamp: Option<String>,
-    /// The caller muted it (`omnigent.muted`): no unread, badge or notifications for them; its pending decisions still show.
-    pub is_muted: bool,
-    /// Archived.
-    pub is_archived: bool,
-    /// Its harness TUI is the primary view (`omnigent.ui = terminal`): a Chat/Terminal switcher.
-    pub terminal_first: bool,
-    /// The caller's permission level, when known.
-    pub permission_level: Option<i64>,
-    /// For a failed session: the last task error, or a generic message.
-    pub failure_message: Option<String>,
-    /// How the session runs.
-    pub configuration: Option<SessionConfiguration>,
-    /// Monotonic stamp of the metadata read this summary came from; higher is newer.
-    pub configuration_revision: Option<u64>,
-    /// The caller's read state as the server last reported it (`viewer_last_seen`, `viewer_unread` on list and update rows); `None` until a row reports it.
-    pub viewer_read: Option<ViewerRead>,
-    /// Created, Unix seconds.
-    pub created_at: i64,
-    /// The owner's user id; `None` when unreported (single-user servers own everything).
-    pub owner: Option<String>,
-    /// The first-class project it is filed in (`project_id`).
-    pub project_id: Option<String>,
-    /// The legacy label project it is filed in (`omni_project` label).
-    pub project_label: Option<String>,
-    /// File review comments on it (`comments_count`), for the Inbox's comment side.
-    pub comments_count: u64,
-    /// The session that started this independent worker (`omnigent.created_by_session_id`).
-    pub created_by_session_id: Option<String>,
-    /// The token of the nested create that made it (`omnigent.client_create_token`), so the create's provisional row knows it before the create answers.
-    pub client_create_token: Option<String>,
-    /// The automation that starts each run from a copy of this session (`omnigent.scheduled_task_source`).
-    pub automation_source_id: Option<String>,
-    /// The session family it belongs to; `None` for a standalone session or a shared one.
-    pub family: Option<SessionFamily>,
-    /// The first PR the server stores for it (`pull_request`), for its row's tooltip.
-    pub pull_request: Option<RowPullRequest>,
-    /// The server has finished importing pull requests for this session.
-    pub pull_requests_synced: bool,
-    /// An automation's run made it, or a run's session tree launched it (the `omnigent.scheduled_task_origin` with `_initial_run` labels, or `_launch`).
-    pub is_automation_run: bool,
-    /// When it was archived, Unix seconds, from the server's `omnigent.archived_at` label; `None` when unlabelled (archived before the label existed, or never archived).
-    pub archived_at: Option<i64>,
-}
-
-/// The PR a session's list row names, as the server last stored it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct RowPullRequest {
-    /// Its number.
-    pub number: u64,
-    /// Where it stood when its host last fetched it; `Unknown` before that.
-    pub status: super::pull_requests::PullRequestStatus,
-    /// When its host last fetched it, Unix seconds.
-    pub checked_at: Option<i64>,
-    /// Its page.
-    #[cfg_attr(feature = "uniffi", uniffi(default = ""))]
-    pub url: String,
-    /// The base repository named by the provider.
-    #[cfg_attr(feature = "uniffi", uniffi(default = ""))]
-    pub repository: String,
-    /// Its title, when the server has one.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub title: Option<String>,
-    /// What its provider writes before the number: `#`, or GitLab's `!`.
-    #[cfg_attr(feature = "uniffi", uniffi(default = "#"))]
-    pub number_prefix: String,
-    /// What its provider calls it ("pull request", "merge request"), when it says.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub request_name: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[allow(clippy::struct_excessive_bools, reason = "independent facts a list row shows; mirrored one to one as an FFI record")] pub struct SessionSummary => "One session as the list shows it." {
+        pub goal_observation: Option<SessionGoalObservation> => "Latest confirmed goal for this session, including an explicit clear.",
+        pub id: String => "Session id.",
+        pub title: String => "Title, or \"Untitled session\".",
+        pub preview: String => "The secondary line: search snippet, pending hint or status.",
+        pub status: SummaryStatus => "List status.",
+        pub pending_requests: u32 => "Pending decisions the server reports: the list row's `pending_elicitations_count`, or the snapshot's pending requests (which include sub-agent requests it carries).",
+        pub pending_mirrors: BTreeMap<String, u32> => "The part of the pending count that belongs to other sessions.",
+        pub background_work_running: bool => "Work outlives its ended turn (`background_work_running`): a background shell, or a goal between turns.",
+        pub blocked_on: Option<String> => "What its agent is parked on in its terminal (`blocked_on`), e.g.",
+        pub is_read_only: bool => "Below edit permission (or unknown permission).",
+        pub updated_at: i64 => "Last activity, Unix seconds.",
+        pub workspace: String => "Workspace path or label.",
+        pub agent_name: String => "Agent display name.",
+        pub is_pinned: bool => "Pinned (`omnigent.pinned` label set).",
+        pub pin_stamp: Option<String> => "The `omnigent.pinned` label: the Pinned section's sort key (epoch milliseconds, or a value between two neighbours after a drag), `None` when unpinned.",
+        pub is_muted: bool => "The caller muted it (`omnigent.muted`): no unread, badge or notifications for them; its pending decisions still show.",
+        pub is_archived: bool => "Archived.",
+        pub terminal_first: bool => "Its harness TUI is the primary view (`omnigent.ui = terminal`): a Chat/Terminal switcher.",
+        pub permission_level: Option<i64> => "The caller's permission level, when known.",
+        pub failure_message: Option<String> => "For a failed session: the last task error, or a generic message.",
+        pub configuration: Option<SessionConfiguration> => "How the session runs.",
+        pub configuration_revision: Option<u64> => "Monotonic stamp of the metadata read this summary came from; higher is newer.",
+        pub viewer_read: Option<ViewerRead> => "The caller's read state as the server last reported it (`viewer_last_seen`, `viewer_unread` on list and update rows); `None` until a row reports it.",
+        pub created_at: i64 => "Created, Unix seconds.",
+        pub owner: Option<String> => "The owner's user id; `None` when unreported (single-user servers own everything).",
+        pub project_id: Option<String> => "The first-class project it is filed in (`project_id`).",
+        pub project_label: Option<String> => "The legacy label project it is filed in (`omni_project` label).",
+        pub comments_count: u64 => "File review comments on it (`comments_count`), for the Inbox's comment side.",
+        pub created_by_session_id: Option<String> => "The session that started this independent worker (`omnigent.created_by_session_id`).",
+        pub client_create_token: Option<String> => "The token of the nested create that made it (`omnigent.client_create_token`), so the create's provisional row knows it before the create answers.",
+        pub automation_source_id: Option<String> => "The automation that starts each run from a copy of this session (`omnigent.scheduled_task_source`).",
+        pub family: Option<SessionFamily> => "The session family it belongs to; `None` for a standalone session or a shared one.",
+        pub pull_request: Option<RowPullRequest> => "The first PR the server stores for it (`pull_request`), for its row's tooltip.",
+        pub pull_requests_synced: bool => "The server has finished importing pull requests for this session.",
+        pub is_automation_run: bool => "An automation's run made it, or a run's session tree launched it (the `omnigent.scheduled_task_origin` with `_initial_run` labels, or `_launch`).",
+        pub archived_at: Option<i64> => "When it was archived, Unix seconds, from the server's `omnigent.archived_at` label; `None` when unlabelled (archived before the label existed, or never archived).",
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RowPullRequest => "The PR a session's list row names, as the server last stored it." {
+        pub number: u64 => "Its number.",
+        pub status: super::pull_requests::PullRequestStatus => "Where it stood when its host last fetched it; `Unknown` before that.",
+        pub checked_at: Option<i64> => "When its host last fetched it, Unix seconds.",
+        #[cfg_attr(feature = "uniffi", uniffi(default = ""))] pub url: String => "Its page.",
+        #[cfg_attr(feature = "uniffi", uniffi(default = ""))] pub repository: String => "The base repository named by the provider.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub title: Option<String> => "Its title, when the server has one.",
+        #[cfg_attr(feature = "uniffi", uniffi(default = "#"))] pub number_prefix: String => "What its provider writes before the number: `#`, or GitLab's `!`.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub request_name: Option<String> => "What its provider calls it (\"pull request\", \"merge request\"), when it says.",
+    }
 }
 
 impl RowPullRequest {
@@ -196,13 +135,11 @@ fn is_automation_run(labels: &BTreeMap<String, String>) -> bool {
         || set(AUTOMATION_LAUNCH_LABEL)
 }
 
-/// The caller's read state for one session, as the server reports it (`PUT /v1/sessions/{id}/read-state` writes it).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ViewerRead {
-    /// When the caller last saw the session, Unix seconds; `None` when never.
-    pub last_seen: Option<i64>,
-    /// The caller explicitly marked it unread.
-    pub unread: bool,
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct ViewerRead => "The caller's read state for one session, as the server reports it (`PUT /v1/sessions/{id}/read-state` writes it)." {
+        pub last_seen: Option<i64> => "When the caller last saw the session, Unix seconds; `None` when never.",
+        pub unread: bool => "The caller explicitly marked it unread.",
+    }
 }
 
 impl SessionSummary {
@@ -344,59 +281,32 @@ pub const CREATED_BY_SESSION_LABEL: &str = "omnigent.created_by_session_id";
 /// The label the server puts on an automation's session copy; its value is the automation's id.
 pub const AUTOMATION_SOURCE_LABEL: &str = "omnigent.scheduled_task_source";
 
-/// A change to a session's organisation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionChange {
-    /// Rename; the title is trimmed and must be 1 to 120 characters.
-    Title(String),
-    /// Pin (stamped with `at_ms`, milliseconds since the Unix epoch) or unpin.
-    Pinned {
-        /// Pin or unpin.
-        pinned: bool,
-        /// The host's wall-clock time, used as the pin's ordering stamp.
-        at_ms: u64,
-    },
-    /// Re-pin at an explicit sort key (a drag in the Pinned section); see [`crate::client::pin_order`].
-    PinnedAt(PinStamp),
-    /// Archive or restore.
-    Archived {
-        /// Archive or restore.
-        archived: bool,
-        /// With `archived`, also remove the session's git worktree (servers that report `archive_worktree_cleanup`; the branch is kept).
-        delete_worktree: bool,
-    },
-    /// File into a first-class project, or `None` to remove it from its project.
-    Project(Option<String>),
-    /// Mute or unmute for the caller alone (servers that report `session_mute`).
-    Muted(bool),
+pub_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum SessionChange => "A change to a session's organisation." {
+        Title(String) => "Rename; the title is trimmed and must be 1 to 120 characters.",
+        Pinned { pinned: bool => "Pin or unpin.", at_ms: u64 => "The host's wall-clock time, used as the pin's ordering stamp." } => "Pin (stamped with `at_ms`, milliseconds since the Unix epoch) or unpin.",
+        PinnedAt(PinStamp) => "Re-pin at an explicit sort key (a drag in the Pinned section); see [`crate::client::pin_order`].",
+        Archived { archived: bool => "Archive or restore.", delete_worktree: bool => "With `archived`, also remove the session's git worktree (servers that report `archive_worktree_cleanup`; the branch is kept)." } => "Archive or restore.",
+        Project(Option<String>) => "File into a first-class project, or `None` to remove it from its project.",
+        Muted(bool) => "Mute or unmute for the caller alone (servers that report `session_mute`).",
+    }
 }
 
-/// One page of the session list.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SessionPage {
-    /// Summaries in server order, repeated ids dropped.
-    pub sessions: Vec<SessionSummary>,
-    /// The `after` cursor for the next page.
-    pub next_cursor: Option<String>,
-    /// How many of the server's rows the page selected itself, before the members of their session families it appended: what a read of the same window asks for again.
-    pub selected_rows: usize,
-    /// The server's rows as read, for the device's saved copy of the list.
-    pub rows: Vec<SessionListItem>,
-}
-
-/// Distinct project memberships from one archive page.
-#[derive(Debug, PartialEq, Eq)]
-pub struct ArchivedProjectMemberships {
-    /// Legacy project names reported on archived sessions.
-    pub labels: BTreeSet<String>,
-    /// First-class project IDs reported on archived sessions.
-    pub ids: BTreeSet<String>,
-    /// The next raw page, even when none of its rows belonged to a project.
-    pub next_cursor: Option<String>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq)] pub struct SessionPage => "One page of the session list." {
+        pub sessions: Vec<SessionSummary> => "Summaries in server order, repeated ids dropped.",
+        pub next_cursor: Option<String> => "The `after` cursor for the next page.",
+        pub selected_rows: usize => "How many of the server's rows the page selected itself, before the members of their session families it appended: what a read of the same window asks for again.",
+        pub rows: Vec<SessionListItem> => "The server's rows as read, for the device's saved copy of the list.",
+    }
+    #[derive(Debug, PartialEq, Eq)] pub struct ArchivedProjectMemberships => "Distinct project memberships from one archive page." {
+        pub labels: BTreeSet<String> => "Legacy project names reported on archived sessions.",
+        pub ids: BTreeSet<String> => "First-class project IDs reported on archived sessions.",
+        pub next_cursor: Option<String> => "The next raw page, even when none of its rows belonged to a project.",
+    }
 }
 
 /// The summaries of session list rows saved on this device, as the list shows them with no other read merged in: repeated ids and side chats dropped.
-///
 /// # Errors
 /// [`SessionError::MalformedResponse`] for a row the list cannot show.
 pub fn saved_summaries(rows: &[SessionListItem]) -> Result<Vec<SessionSummary>, SessionError> {
@@ -464,6 +374,25 @@ pub(crate) struct SessionProjection {
     pull_requests_synced: Field<bool>,
 }
 
+macro_rules! project_common {
+    ($src:expr, { $($extra:tt)* }) => {
+        SessionProjection {
+            id: $src.id.clone(), status: $src.status.clone(), created_at: $src.created_at,
+            updated_at: $src.updated_at.clone(), title: $src.title.clone(),
+            agent_name: $src.agent_name.clone(), workspace: $src.workspace.clone(),
+            labels: $src.labels.clone(), archived: $src.archived.clone(),
+            goal_observation: $src.native_goal.clone(), permission_level: $src.permission_level.clone(),
+            agent_id: $src.agent_id.clone(), harness: $src.harness.clone(),
+            reported_reasoning_effort: $src.reported_reasoning_effort.clone(),
+            effort: $src.reasoning_effort.clone(), host_id: $src.host_id.clone(),
+            host_online: $src.host_online.clone(), runner_online: $src.runner_online.clone(),
+            runner_id: $src.runner_id.clone(), parent_id: $src.parent_session_id.clone(),
+            git_branch: $src.git_branch.clone(), project_id: $src.project_id.clone(),
+            $($extra)*
+        }
+    };
+}
+
 impl SessionProjection {
     pub(crate) fn is_side_chat(&self) -> bool {
         self.labels
@@ -493,125 +422,76 @@ impl SessionProjection {
     }
 
     pub(crate) fn from_list_item(row: &SessionListItem) -> Self {
-        Self {
-            id: row.id.clone(),
-            status: row.status.clone(),
-            created_at: row.created_at,
-            updated_at: row.updated_at.clone(),
-            title: row.title.clone(),
-            agent_name: row.agent_name.clone(),
-            workspace: row.workspace.clone(),
-            labels: row.labels.clone(),
-            archived: row.archived.clone(),
+        project_common!(row, {
             pending_count: row.pending_elicitations_count.clone(),
-            pending_mirrors: row
-                .pending_elicitation_mirrors
-                .value()
-                .cloned()
-                .unwrap_or_default(),
+            pending_mirrors: row.pending_elicitation_mirrors.value().cloned().unwrap_or_default(),
             pending_elicitations: None,
             // A list row omits them only when unset, or when its server predates them.
             background_work_running: reported_or_null(&row.background_work_running),
-            goal_observation: row.native_goal.clone(),
             blocked_on: reported_or_null(&row.blocked_on),
             search_snippet: row.search_snippet.clone(),
-            permission_level: row.permission_level.clone(),
             last_task_error_message: None,
-            agent_id: row.agent_id.clone(),
-            harness: row.harness.clone(),
             model_override: Field::Absent,
             inference_configured: Field::Absent,
             base_model: Field::Absent,
             reported_model: Field::Absent,
-            reported_reasoning_effort: row.reported_reasoning_effort.clone(),
-            effort: row.reasoning_effort.clone(),
             model_options: Field::Absent,
-            host_id: row.host_id.clone(),
-            host_online: row.host_online.clone(),
-            runner_online: row.runner_online.clone(),
-            runner_id: row.runner_id.clone(),
             host_resumable: Field::Absent,
             sandbox_status: Field::Absent,
-            parent_id: row.parent_session_id.clone(),
             routing_mode: Field::Absent,
             launch_args: Field::Absent,
-            git_branch: row.git_branch.clone(),
             viewer_last_seen: row.viewer_last_seen.clone(),
             viewer_unread: row.viewer_unread.clone(),
             owner: row.owner.clone(),
-            project_id: row.project_id.clone(),
             comments_count: row.comments_count.clone(),
             // A list row omits `family` only when it has none (update rows send `null`).
             family: reported_or_null(&row.family),
             pull_request: reported_or_null(&row.pull_request),
             pull_requests_synced: row.pull_requests_synced.clone(),
-        }
+        })
     }
 
     pub(crate) fn from_snapshot(
         snapshot: &SessionSnapshot,
         model_options: Field<Vec<ModelChoice>>,
     ) -> Self {
-        Self {
-            id: snapshot.id.clone(),
-            status: snapshot.status.clone(),
-            created_at: snapshot.created_at,
-            updated_at: snapshot.updated_at.clone(),
-            title: snapshot.title.clone(),
-            agent_name: snapshot.agent_name.clone(),
-            workspace: snapshot.workspace.clone(),
-            labels: snapshot.labels.clone(),
-            archived: snapshot.archived.clone(),
-            pending_count: Field::Absent,
-            pending_mirrors: snapshot.pending_elicitations.iter().fold(
-                BTreeMap::new(),
-                |mut counts, request| {
+        let pending_mirrors =
+            snapshot
+                .pending_elicitations
+                .iter()
+                .fold(BTreeMap::new(), |mut counts, request| {
                     let owner = request.target_session(&snapshot.id);
                     if owner != snapshot.id {
                         let count = counts.entry(owner.to_owned()).or_insert(0u32);
                         *count = count.saturating_add(1);
                     }
                     counts
-                },
-            ),
+                });
+        project_common!(snapshot, {
+            pending_count: Field::Absent,
+            pending_mirrors,
             pending_elicitations: Some(snapshot.pending_elicitations.len()),
             background_work_running: Field::Absent,
-            goal_observation: snapshot.native_goal.clone(),
             blocked_on: Field::Absent,
             search_snippet: Field::Absent,
-            permission_level: snapshot.permission_level.clone(),
-            last_task_error_message: snapshot
-                .last_task_error
-                .value()
-                .and_then(|error| error.get("message").cloned()),
-            agent_id: snapshot.agent_id.clone(),
-            harness: snapshot.harness.clone(),
+            last_task_error_message: snapshot.last_task_error.value().and_then(|e| e.get("message").cloned()),
             model_override: snapshot.model_override.clone(),
             inference_configured: snapshot.inference_configured.clone(),
             base_model: snapshot.llm_model.clone(),
             reported_model: snapshot.reported_model.clone(),
-            reported_reasoning_effort: snapshot.reported_reasoning_effort.clone(),
-            effort: snapshot.reasoning_effort.clone(),
             model_options,
-            host_id: snapshot.host_id.clone(),
-            host_online: snapshot.host_online.clone(),
-            runner_online: snapshot.runner_online.clone(),
-            runner_id: snapshot.runner_id.clone(),
             host_resumable: snapshot.host_resumable.clone(),
             sandbox_status: snapshot.sandbox_status.clone(),
-            parent_id: snapshot.parent_session_id.clone(),
             routing_mode: snapshot.cost_control_mode_override.clone(),
             launch_args: snapshot.terminal_launch_args.clone(),
-            git_branch: snapshot.git_branch.clone(),
             viewer_last_seen: Field::Absent,
             viewer_unread: Field::Absent,
             owner: Field::Absent,
-            project_id: snapshot.project_id.clone(),
             comments_count: Field::Absent,
             family: snapshot.family.clone(),
             pull_request: Field::Absent,
             pull_requests_synced: Field::Absent,
-        }
+        })
     }
 
     pub(crate) const fn has_configuration_identity(&self) -> bool {
@@ -1243,14 +1123,11 @@ pub(super) fn edit_request(
     })
 }
 
-/// Which sessions the sidebar's list pages hold.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ListedSessions {
-    /// Unarchived sessions, as the web's sidebar lists them.
-    #[default]
-    Active,
-    /// Archived sessions too, while the sidebar shows them.
-    WithArchived,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)] pub enum ListedSessions => "Which sessions the sidebar's list pages hold." {
+        #[default] Active => "Unarchived sessions, as the web's sidebar lists them.",
+        WithArchived => "Archived sessions too, while the sidebar shows them.",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1290,49 +1167,36 @@ fn list_query(
     scope: ListScope,
 ) -> Result<Vec<(&'static str, String)>, SessionError> {
     let mut query = page_query(after, limit)?;
-    query.push(("sort_by", "updated_at".to_owned()));
+    query.push(("sort_by", "updated_at".into()));
     if matches!(
         scope,
         ListScope::Visible | ListScope::Active | ListScope::Archived | ListScope::Pinned
     ) {
-        query.push((EXPAND_FAMILIES.0, EXPAND_FAMILIES.1.to_owned()));
+        query.push((EXPAND_FAMILIES.0, EXPAND_FAMILIES.1.into()));
     }
-    if scope == ListScope::Active {
-        // The server leaves archived sessions out unless asked, as the web's sidebar reads it.
-        query.push(("visibility", "all".to_owned()));
-        return Ok(query);
-    }
-    if scope == ListScope::Pinned {
-        // The web's Pinned query; archived pins never show.
-        query.push(("visibility", "all".to_owned()));
-        query.push(("pinned", "true".to_owned()));
-        return Ok(query);
-    }
-    if scope == ListScope::Canvas {
-        // The web Canvas's query; rows an older server returns anyway are filtered after.
-        query.push(("order", "desc".to_owned()));
-        query.push(("kind", "default".to_owned()));
-        query.push(("visibility", "mine".to_owned()));
-        query.push(("include_archived", "false".to_owned()));
-        return Ok(query);
-    }
-    // Older servers ignore `visibility=archived`; their rows are filtered after the read.
-    query.push(("include_archived", "true".to_owned()));
-    let visibility = if scope == ListScope::Archived {
-        "archived"
-    } else {
-        "all"
+    let extra: &[(&str, &str)] = match scope {
+        ListScope::Active => &[("visibility", "all")],
+        ListScope::Pinned => &[("visibility", "all"), ("pinned", "true")],
+        ListScope::Canvas => &[
+            ("order", "desc"),
+            ("kind", "default"),
+            ("visibility", "mine"),
+            ("include_archived", "false"),
+        ],
+        ListScope::Visible => &[("include_archived", "true"), ("visibility", "all")],
+        ListScope::Archived => &[("include_archived", "true"), ("visibility", "archived")],
+        ListScope::Inventory => &[
+            ("include_archived", "true"),
+            ("visibility", "all"),
+            ("kind", "any"),
+        ],
     };
-    query.push(("visibility", visibility.to_owned()));
-    if scope == ListScope::Inventory {
-        query.push(("kind", "any".to_owned()));
-    }
+    query.extend(extra.iter().map(|&(k, v)| (k, v.to_owned())));
     Ok(query)
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The first [`DEFAULT_PAGE_LIMIT`] sessions, most recently updated first.
-    ///
     /// # Errors
     /// As [`Self::session_page`].
     pub async fn sessions(&self) -> Result<Vec<SessionSummary>, SessionError> {
@@ -1340,7 +1204,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// One page of `GET /v1/sessions`, archived sessions included.
-    ///
     /// # Errors
     /// [`SessionError::InvalidPageLimit`] and [`SessionError::InvalidPagination`] before any request; the read errors; [`SessionError::MalformedResponse`]; [`SessionError::InvalidPagination`] for a page without a usable next cursor.
     pub async fn session_page(
@@ -1353,7 +1216,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// One page of the sidebar's list, holding the `listed` sessions; otherwise as [`Self::session_page`].
-    ///
     /// # Errors
     /// As [`Self::session_page`].
     pub async fn listed_page(
@@ -1377,7 +1239,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The caller's pinned sessions with their families (`pinned=true`), wherever they fall in the list: the Pinned section, before the pages that hold them load.
-    ///
     /// # Errors
     /// As [`Self::session_page`].
     pub async fn pinned_session_page(&self) -> Result<Option<SessionPage>, SessionError> {
@@ -1393,7 +1254,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// One page of archived sessions (`visibility=archived`), most recently updated first, for Settings > Archived sessions.
-    ///
     /// # Errors
     /// As [`Self::session_page`].
     pub async fn archived_session_page(
@@ -1410,7 +1270,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// One page of archived sessions filed in a caller-owned project.
-    ///
     /// # Errors
     /// As [`Self::archived_session_page`].
     pub async fn archived_project_page(
@@ -1434,7 +1293,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Archived memberships on one page, without retaining historical rows in the sidebar cache.
-    ///
     /// # Errors
     /// As [`Self::archived_session_page`].
     pub async fn archived_project_memberships(
@@ -1480,7 +1338,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Every session, following `has_more` pages of [`INVENTORY_PAGE_LIMIT`] (all kinds, archived included), so a pending decision on a session past the visible page is found.
-    ///
     /// # Errors
     /// As [`Self::session_page`], plus [`SessionError::InvalidPagination`] for a cursor that repeats across pages.
     pub async fn session_inventory(&self) -> Result<Vec<SessionSummary>, SessionError> {
@@ -1498,7 +1355,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The Canvas's sessions: `viewer_id`'s own top-level, unarchived sessions, newest first, following pages of [`CANVAS_PAGE_LIMIT`] up to [`MAX_CANVAS_SESSIONS`].
-    ///
     /// # Errors
     /// As [`Self::session_inventory`].
     pub async fn canvas_sessions(
@@ -1509,7 +1365,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Lists Canvas sessions, reporting the accumulated visible rows between network pages.
-    ///
     /// # Errors
     /// Returns the same errors as [`Self::canvas_sessions`].
     pub async fn canvas_sessions_with_progress(
@@ -1637,7 +1492,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Renames, pins or archives a session with one `PATCH /v1/sessions/{id}`: rename needs edit (2), pin view (1), archive owner (4).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] and [`SessionError::InvalidTitle`] before any write; [`SessionError::ReadOnly`] without the permission, from the cached row or the server's `403`; [`SessionError::InvalidInput`] for a pin or move of a nested family member; [`SessionError::Offline`] while the live link is down; [`SessionError::SessionNotFound`] for its `404`; the write errors.
     pub async fn edit_session(
@@ -1651,7 +1505,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Writes the caller's read state for one session: `PUT /v1/sessions/{id}/read-state`.
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::NotConnected`]; [`SessionError::Unauthorized`] (the connection ends); [`SessionError::Forbidden`] without read access; [`SessionError::Rejected`] for another 4xx (an older server without the route answers 404 or 405); [`SessionError::DeliveryUncertain`] when the outcome is unknown.
     pub async fn put_read_state(
@@ -1665,7 +1518,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The terminal names the session's agent declares (`GET /v1/sessions/{id}/agent`, `terminals`), in declaration order: the only names a terminal can be created with (the server rejects others).
-    ///
     /// # Errors
     /// [`SessionError::InvalidIdentifier`] before any request, [`SessionError::SessionNotFound`] for a 404, the read errors, and [`SessionError::MalformedResponse`] when `terminals` is not a list of non-empty names.
     pub async fn declared_terminal_names(
@@ -1699,7 +1551,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Applies `/v1/sessions/updates` `snapshot` or `changed` rows (see [`crate::realtime::UpdatesFrame`]): each becomes a summary merged over the cached one.
-    ///
     /// # Errors
     /// [`SessionError::MalformedResponse`] for the first row that is not a session row.
     pub fn apply_session_rows(
@@ -1843,10 +1694,8 @@ impl State {
     reason = "test helpers shared with the configuration tests"
 )]
 pub(crate) mod test_support {
-    use serde_json::{Map, Value, json};
-
     use super::*;
-
+    use serde_json::{Map, Value, json};
     pub(crate) fn wire(fields: &Value, include_permission: bool) -> Value {
         let mut base: Map<String, Value> =
             json!({"id": "conv_a", "status": "idle", "created_at": 1})
@@ -1861,7 +1710,6 @@ pub(crate) mod test_support {
         }
         Value::Object(base)
     }
-
     pub(crate) fn summary_of(
         fields: &Value,
         previous: Option<&SessionSummary>,
@@ -1874,81 +1722,58 @@ pub(crate) mod test_support {
             .unwrap()
     }
 }
-
 #[cfg(test)]
 #[path = "sessions_family_tests.rs"]
 mod family_tests;
-
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
-
     use super::super::test_support::{
         Reply, RouteTransport, connected, core as new_core, lines_after_connect, live, query_value,
         record,
     };
     use super::test_support::{summary_of, wire};
     use super::*;
-
+    use crate::testing::{chk, eqs};
+    use futures::executor::block_on;
     fn row(id: &str) -> Value {
         json!({"id": id, "status": "idle", "created_at": 1, "updated_at": 2})
     }
-
     fn ls(v: &Value, prev: Option<&SessionSummary>) -> SessionSummary {
         decode_list_row(wire(v, true))
             .unwrap()
             .summary(prev)
             .unwrap()
     }
-
     fn sum(v: &Value, prev: Option<&SessionSummary>) -> SessionSummary {
         summary_of(v, prev, true)
     }
 
     #[test]
     fn summaries_sparse_merges_and_prompts() {
-        let raw = json!({"id": "c", "status": "idle", "created_at": 5, "updated_at": 20, "title": null, "archived": true, "pending_elicitations_count": 1});
-        let s = decode_list_row(raw).unwrap().summary(None).unwrap();
-        assert_eq!(
-            (s.title.as_str(), s.status),
-            ("Untitled session", SummaryStatus::NeedsResponse)
-        );
+        let s = decode_list_row(json!({"id": "c", "status": "idle", "created_at": 5, "updated_at": 20, "title": null, "archived": true, "pending_elicitations_count": 1})).unwrap().summary(None).unwrap();
         assert!(s.is_read_only && s.is_archived);
-        let bad = json!({"id": "x", "status": "future", "created_at": 1});
-        assert!(decode_list_row(bad).unwrap().summary(None).is_err());
-
+        assert!(
+            decode_list_row(json!({"id": "x", "status": "future", "created_at": 1}))
+                .unwrap()
+                .summary(None)
+                .is_err()
+        );
         let ed = sum(
             &json!({"status": "failed", "permission_level": 2, "last_task_error": {"code": "x", "message": "Sign in"}}),
             None,
         );
         assert!(!ed.is_read_only && ed.can_rename() && !ed.can_archive());
-        assert_eq!(ed.failure_message.as_deref(), Some("Sign in"));
-
         let prev = ls(
             &json!({"comments_count": 4, "permission_level": 3, "labels": {AUTOMATION_SOURCE_LABEL: "daily", CREATED_BY_SESSION_LABEL: "parent"}}),
             None,
         );
         let kept = sum(&json!({}), Some(&prev));
-        assert_eq!(kept.automation_source_id.as_deref(), Some("daily"));
-        assert_eq!(kept.created_by_session_id.as_deref(), Some("parent"));
         let clr = sum(
             &json!({"labels": {AUTOMATION_SOURCE_LABEL: "", CREATED_BY_SESSION_LABEL: ""}}),
             Some(&prev),
         );
-        assert_eq!(
-            (clr.automation_source_id, clr.created_by_session_id),
-            (None, None)
-        );
-        assert_eq!(
-            ls(&json!({"comments_count": null}), Some(&prev)).comments_count,
-            0
-        );
         assert!(summary_of(&json!({"permission_level": null}), Some(&prev), false).is_read_only);
-        let null_opts =
-            decode_snapshot_value(wire(&json!({"model_options": null}), false)).unwrap();
-        assert!(matches!(null_opts.projection.model_options, Field::Null));
         assert!(decode_snapshot_value(wire(&json!({"model_options": 7}), false)).is_err());
-
         let list = ls(
             &json!({"pending_elicitations_count": 2, "pending_elicitation_mirrors": {"worker": 1}, "background_work_running": true}),
             None,
@@ -1957,44 +1782,44 @@ mod tests {
             &json!({"pending_elicitations": [{"elicitation_id": "1", "params": {"target_session_id": "worker"}}, {"elicitation_id": "2", "params": {"target_session_id": "conv_a"}}]}),
             Some(&list),
         );
-        assert_eq!(detail.pending_requests, 2);
-        assert_eq!(detail.pending_mirrors, list.pending_mirrors);
         assert!(detail.background_work_running);
         let legacy = ls(&json!({"pending_elicitations_count": 1}), Some(&list));
         assert!(legacy.pending_mirrors.is_empty() && !legacy.background_work_running);
-
         let parked = ls(
             &json!({"status": "running", "blocked_on": "permission prompt"}),
             None,
         );
-        assert!(parked.is_parked_in_terminal() && parked.preview.contains("permission prompt"));
         let term = ls(
             &json!({"status": "running", "blocked_on": "terminal prompt"}),
             None,
         );
-        assert!(term.preview.contains("May need"));
-        assert!(sum(&json!({"status": "running"}), Some(&parked)).is_parked_in_terminal());
-        assert_eq!(
-            ls(&json!({"status": "running"}), Some(&parked)).blocked_on,
-            None
+        assert!(
+            parked.is_parked_in_terminal()
+                && parked.preview.contains("permission prompt")
+                && term.preview.contains("May need")
         );
+        assert!(sum(&json!({"status": "running"}), Some(&parked)).is_parked_in_terminal());
+        eqs! {
+            (s.title.as_str(), s.status) => ("Untitled session", SummaryStatus::NeedsResponse);
+            ed.failure_message.as_deref() => Some("Sign in");
+            (kept.automation_source_id.as_deref(), kept.created_by_session_id.as_deref()) => (Some("daily"), Some("parent"));
+            (clr.automation_source_id, clr.created_by_session_id) => (None, None);
+            ls(&json!({"comments_count": null}), Some(&prev)).comments_count => 0;
+            (detail.pending_requests, detail.pending_mirrors) => (2, list.pending_mirrors);
+            ls(&json!({"status": "running"}), Some(&parked)).blocked_on => None;
+        }
+        chk! { decode_snapshot_value(wire(&json!({"model_options": null}), false)).unwrap().projection.model_options => Field::Null; }
     }
 
     #[test]
-    fn edits_snapshots_and_stream_events() {
+    fn edits_and_snapshots() {
         use SessionError as E;
-
         let mut older = SessionSummary::new("same", "Old", "");
         older.configuration_revision = Some(4);
         let mut newer = older.clone();
         (newer.title, newer.configuration_revision) = ("New".into(), Some(5));
-        assert_eq!(older.preserving_newer_metadata(Some(&newer)), newer);
-
         let mut v = summary_of(&json!({"labels": {"omnigent.muted": "1"}}), None, false);
         (v.permission_level, v.is_read_only) = (Some(1), true);
-        let req = edit_request("conv_a", SessionChange::Muted(false), Some(&v)).unwrap();
-        assert_eq!(req.patch, SessionPatch::Muted(false));
-
         let t = RouteTransport::local();
         t.on_ok("PATCH", "/v1/sessions/conv_a", r#"{"model_options":7}"#);
         let core = connected(t);
@@ -2002,11 +1827,7 @@ mod tests {
             pinned: true,
             at_ms: 5,
         };
-        assert!(matches!(
-            block_on(core.edit_session("conv_a", pin.clone())),
-            Err(E::DeliveryUncertain { .. })
-        ));
-
+        let bad_pin = block_on(core.edit_session("conv_a", pin.clone()));
         let ro = connected(RouteTransport::local());
         let mut w = row("conv_a");
         w["permission_level"] = json!(0);
@@ -2019,70 +1840,73 @@ mod tests {
             assert_eq!(block_on(ro.edit_session("conv_a", ch)), Err(E::ReadOnly));
         }
         assert_eq!(lines_after_connect(&ro).len(), 0);
-
         let tr = core.transport();
         tr.ok("/v1/sessions/conv_a", "[]");
-        assert!(matches!(
-            block_on(core.fetch_snapshot("conv_a")),
-            Err(E::MalformedResponse { .. })
-        ));
+        let bad_arr = block_on(core.fetch_snapshot("conv_a"));
         tr.ok("/v1/sessions/conv_a", row("conv_b").to_string());
-        assert!(
-            matches!(block_on(core.fetch_snapshot("conv_a")), Err(E::MalformedResponse { detail }) if detail.contains("conv_b"))
-        );
+        let wrong_id = block_on(core.fetch_snapshot("conv_a"));
+        eqs! {
+            older.preserving_newer_metadata(Some(&newer)) => newer;
+            edit_request("conv_a", SessionChange::Muted(false), Some(&v)).unwrap().patch => SessionPatch::Muted(false);
+        }
+        chk! {
+            bad_pin => Err(E::DeliveryUncertain { .. });
+            bad_arr => Err(E::MalformedResponse { .. });
+            wrong_id => Err(E::MalformedResponse { detail }) if detail.contains("conv_b");
+        }
     }
 
     #[test]
-    fn remove_events_canvas_and_pagination_cycles() {
+    fn remove_events_canvas_and_cycles() {
         use SessionError as E;
-
         let live_t = RouteTransport::local();
         live_t.writable_session("[]");
         let live_core = live(live_t);
         let events = record(&live_core);
         live_core.remove_sessions(&["conv_a".into()]);
-        assert_eq!(events.take().len(), 2);
         assert!(!lock(&live_core.state).live_sessions.contains("conv_a"));
-
         let idle = new_core(RouteTransport::local());
         let before = lock(&idle.state).metadata_epoch("conv_a");
         let evt = |id: &str| {
-            let v = json!({"type": "session.model", "model": "m", "conversation_id": id});
-            ServerStreamEvent::from_value(v).unwrap()
+            ServerStreamEvent::from_value(
+                json!({"type": "session.model", "model": "m", "conversation_id": id}),
+            )
+            .unwrap()
         };
         idle.record_stream_event("conv_a", &evt("conv_b"));
         assert_eq!(lock(&idle.state).metadata_epoch("conv_a"), before);
         idle.record_stream_event("conv_a", &evt("conv_a"));
         assert_ne!(lock(&idle.state).metadata_epoch("conv_a"), before);
-
-        let core = connected(RouteTransport::local());
-        let tr = core.transport();
+        let c2 = connected(RouteTransport::local());
+        let tr2 = c2.transport();
         let p1 = r#"{"data":[{"id":"a","status":"idle","created_at":1,"updated_at":9},{"id":"b","status":"idle","created_at":1,"updated_at":8,"owner":"other"},{"id":"c","status":"idle","created_at":1,"updated_at":7,"archived":true}],"has_more":true,"last_id":"c"}"#;
         let p2 = r#"{"data":[{"id":"d","status":"idle","created_at":1,"updated_at":6,"parent_session_id":"a"},{"id":"e","status":"running","created_at":1,"updated_at":5}],"has_more":false}"#;
-        tr.ok("/v1/sessions", p1);
-        tr.respond(None, "/v1/sessions", Some("c"), Reply::json(200, p2));
+        tr2.ok("/v1/sessions", p1);
+        tr2.respond(None, "/v1/sessions", Some("c"), Reply::json(200, p2));
         let mut partial = Vec::new();
-        let rows = block_on(core.canvas_sessions_with_progress(Some("me"), |rows| {
+        let rows = block_on(c2.canvas_sessions_with_progress(Some("me"), |rows| {
             partial.push(rows.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
         }))
         .unwrap();
         let ids: Vec<_> = rows.into_iter().map(|s| s.id).collect();
-        assert_eq!(partial, [vec!["a"]]);
-        assert_eq!(ids, ["a", "e"]);
-        let req = tr
+        let req = tr2
             .taken()
             .into_iter()
             .find(|r| r.url.contains("/v1/sessions?"))
             .unwrap();
-        assert_eq!(query_value(&req, "visibility").as_deref(), Some("mine"));
-
+        eqs! {
+            events.take().len() => 2;
+            partial => [vec!["a"]];
+            ids => ["a", "e"];
+            query_value(&req, "visibility").as_deref() => Some("mine");
+        }
         let pg = |id: &str| json!({"data": [row(id)], "has_more": true, "last_id": id}).to_string();
         for canvas in [true, false] {
-            tr.queue_ok("GET", "/v1/sessions", [pg("a"), pg("b"), pg("a")]);
+            tr2.queue_ok("GET", "/v1/sessions", [pg("a"), pg("b"), pg("a")]);
             let res = if canvas {
-                block_on(core.canvas_sessions(Some("me")))
+                block_on(c2.canvas_sessions(Some("me")))
             } else {
-                block_on(core.session_inventory())
+                block_on(c2.session_inventory())
             };
             assert_eq!(res.unwrap_err(), E::InvalidPagination);
         }
