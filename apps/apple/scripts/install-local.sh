@@ -99,6 +99,10 @@ host="$app/Contents/Helpers/$web_host_name.app"
 staged="$output/Omnigent Native.app"
 rm -rf "$staged"
 ditto "$app" "$staged"
+if [[ -f "$apple_root/build/WebUI/index.html" ]]; then
+  rm -rf "$staged/Contents/Resources/WebUI"
+  ditto "$apple_root/build/WebUI" "$staged/Contents/Resources/WebUI"
+fi
 for key in CFBundleDisplayName CFBundleName; do
   plutil -replace "$key" -string "Omnigent Native" "$staged/Contents/Info.plist"
 done

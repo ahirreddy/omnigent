@@ -114,7 +114,7 @@ fns! {
             "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
             "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions",
             "sec-websocket-protocol", "authorization", "cookie", "origin", "referer",
-            "content-length", "accept-encoding", "x-databricks-org-id"
+            "content-length", "accept-encoding", "x-databricks-org-id", "x-forwarded-email"
         );
     fn paired_slice_key(state: &State, endpoint: &ServerEndpoint, target: &Url) -> Option<String> => {
         if !endpoint.routes_by_host() { return None; }

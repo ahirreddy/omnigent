@@ -322,23 +322,29 @@ public final class LocalWebAppBridge: Sendable {
     let isDirectory = (try? candidate.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory
     var served = candidate
     if isDirectory == nil || isDirectory == true {
-      let last = candidate.lastPathComponent
-      if !last.contains(".") {
+      let ext = candidate.pathExtension.lowercased()
+      let isStaticAsset =
+        request.pathOnly.hasPrefix("/assets/") || Self.staticAssetExtensions.contains(ext)
+      if !isStaticAsset {
         served = root.appendingPathComponent("index.html")
       } else {
         try? await sendSimpleResponse(writer, status: 404, body: "Not found", close: close)
         return
       }
     }
-    guard let data = try? Data(contentsOf: served) else {
+    guard var data = try? Data(contentsOf: served) else {
       try? await sendSimpleResponse(writer, status: 404, body: "Not found", close: close)
       return
+    }
+    if served.lastPathComponent == "index.html", let html = String(data: data, encoding: .utf8) {
+      let rewritten = Self.rewriteBundledIndexHTML(html)
+      data = Data(rewritten.utf8)
     }
     let mime = Self.mimeType(for: served.pathExtension.lowercased())
     let cacheControl =
       served.lastPathComponent == "index.html" ? "no-cache" : "public, max-age=31536000, immutable"
     let connectionHeader = close ? "close" : "keep-alive"
-    var head =
+    let head =
       "HTTP/1.1 200 OK\r\n"
       + "Content-Type: \(mime)\r\n"
       + "Cache-Control: \(cacheControl)\r\n"
@@ -351,8 +357,6 @@ public final class LocalWebAppBridge: Sendable {
       payload.append(data)
       try? await writer.send(payload)
     }
-    head = ""
-    _ = head
   }
 
   private func handleHTTP(_ request: ParsedRequest, writer: ConnectionWriter, close: Bool) async -> Bool {
@@ -364,7 +368,18 @@ public final class LocalWebAppBridge: Sendable {
         headers: request.httpHeaders,
         body: request.body
       )
-      let response = try await transports.http.send(request: authorized)
+      var response = try await transports.http.send(request: authorized)
+      if response.status == 400, Self.isWrongReplica(response.body) {
+        let keylessHeaders = authorized.headers.filter {
+          $0.name.lowercased() != "x-databricks-omnigent-slice-key"
+        }
+        if keylessHeaders.count != authorized.headers.count {
+          let retryRequest = HttpRequest(
+            method: authorized.method, url: authorized.url, headers: keylessHeaders,
+            body: authorized.body)
+          response = try await transports.http.send(request: retryRequest)
+        }
+      }
       let omitBody = request.method == "HEAD" || response.status == 204 || response.status == 304
       let bodyData = omitBody ? Data() : response.body
       var headerLines = "HTTP/1.1 \(response.status) \(Self.reasonPhrase(for: response.status))\r\n"
@@ -739,10 +754,34 @@ public final class LocalWebAppBridge: Sendable {
     "keep-alive", "set-cookie", "strict-transport-security", "content-security-policy",
   ]
 
+  private static let staticAssetExtensions: Set<String> = [
+    "js", "mjs", "css", "map", "svg", "png", "jpg", "jpeg", "gif", "webp", "ico",
+    "woff", "woff2", "ttf", "otf", "wasm", "json", "txt", "xml", "webmanifest",
+  ]
+
+  private static func rewriteBundledIndexHTML(_ html: String) -> String {
+    var rewritten = html.replacingOccurrences(of: "=\"./", with: "=\"/")
+    if let range = rewritten.range(of: "<base[^>]*>", options: .regularExpression) {
+      rewritten.removeSubrange(range)
+    }
+    return rewritten
+  }
+
+  private static func isWrongReplica(_ body: Data) -> Bool {
+    guard !body.isEmpty,
+      let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+    else { return false }
+    if let error = json["error"] as? [String: Any], error["code"] as? String == "wrong_replica" {
+      return true
+    }
+    return json["code"] as? String == "wrong_replica"
+  }
+
   private static func isUpstreamAPIPath(_ path: String) -> Bool {
     path == "/health" || path == "/v1" || path.hasPrefix("/v1/")
       || path == "/api" || path.hasPrefix("/api/")
       || path == "/auth" || path.hasPrefix("/auth/")
+      || path.hasPrefix("/.well-known/")
   }
 
   private static func constantTimeEqual(_ lhs: String, _ rhs: String) -> Bool {
