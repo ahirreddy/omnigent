@@ -4,25 +4,24 @@ use url::Url;
 
 use crate::creation::CreationHost;
 use crate::deeplink::LOOPBACK_HOSTS;
-use crate::macros::pub_enums;
+use crate::macros::{choose, methods, pub_enums};
 
 pub_enums! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SessionEnvironment { LocalMachine, ThisMachine, Remote, Sandbox { label: String } }
 }
 
-/// The new-session label of a sandbox provider: "Modal Sandbox", or "New Sandbox" for none.
-#[must_use]
-pub fn sandbox_label(provider: Option<&str>) -> String {
-    crate::sandbox::sandbox_option_label(provider)
-}
-
-/// Whether `server_url` is on this machine (a loopback host).
-#[must_use]
-pub fn server_is_local(server_url: &str) -> bool {
-    Url::parse(server_url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned))
-        .is_some_and(|host| LOOPBACK_HOSTS.contains(&host.as_str()))
+methods! {
+    #[must_use] pub fn sandbox_label(provider: Option<&str>) -> String => "The new-session label of a sandbox provider: \"Modal Sandbox\", or \"New Sandbox\" for none." { crate::sandbox::sandbox_option_label(provider) }
+    #[must_use] pub fn server_is_local(server_url: &str) -> bool => "Whether `server_url` is on this machine (a loopback host)." {
+        Url::parse(server_url).ok().and_then(|u| u.host_str().map(str::to_owned)).is_some_and(|h| LOOPBACK_HOSTS.contains(&h.as_str()))
+    }
+    #[must_use] pub fn session_environment(host_id: Option<&str>, hosts: &[CreationHost], this_machine: Option<&str>) -> SessionEnvironment => "Where the session on `host_id` runs." {
+        let Some(host_id) = host_id.filter(|id| !id.is_empty()) else { return SessionEnvironment::LocalMachine; };
+        if let Some(provider) = hosts.iter().find(|h| h.host_id == host_id).and_then(|h| h.sandbox_provider.as_deref()) {
+            return SessionEnvironment::Sandbox { label: sandbox_label(Some(provider)) };
+        }
+        choose! { this_machine == Some(host_id) => SessionEnvironment::ThisMachine; SessionEnvironment::Remote }
+    }
 }
 
 /// The host on this device: `known` when the app knows it, else the only online machine of a local server (a guess the web makes too); `None` when unsure.
@@ -37,7 +36,7 @@ pub fn this_machine_host_id<'a>(
     }
     let mut online = hosts
         .iter()
-        .filter(|host| host.status == "online" && host.sandbox_provider.is_none());
+        .filter(|h| h.status == "online" && h.sandbox_provider.is_none());
     match (server_is_local, online.next(), online.next()) {
         (true, Some(only), None) => Some(only.host_id.as_str()),
         _ => None,
@@ -48,9 +47,7 @@ pub fn this_machine_host_id<'a>(
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "host_id_from_cli_config"))]
 pub fn host_id_from_config(config_yaml: &str) -> Option<String> {
-    let mut in_host = false;
-    let mut child_indent = None;
-    let mut raw = None;
+    let (mut in_host, mut child_indent, mut raw) = (false, None, None);
     for line in config_yaml.lines() {
         let content = line.split(" #").next().unwrap_or_default().trim_end();
         if content.trim().is_empty() || content.trim_start().starts_with('#') {
@@ -61,21 +58,19 @@ pub fn host_id_from_config(config_yaml: &str) -> Option<String> {
             continue;
         }
         if indent == 0 {
-            in_host = false;
-            child_indent = None;
-            let Some(rest) = content.strip_prefix("host:") else {
+            (in_host, child_indent) = (false, None);
+            let Some(rest) = content.strip_prefix("host:").map(str::trim) else {
                 continue;
             };
-            let rest = rest.trim();
             if let Some(flow) = rest.strip_prefix('{').and_then(|r| r.strip_suffix('}')) {
                 raw = flow
                     .split(',')
-                    .find_map(|pair| pair.trim().strip_prefix("host_id:").map(str::to_owned));
+                    .find_map(|p| p.trim().strip_prefix("host_id:").map(str::to_owned));
                 break;
             }
             in_host = rest.is_empty();
-        } else if in_host && let Some(value) = content.trim_start().strip_prefix("host_id:") {
-            raw = Some(value.to_owned());
+        } else if in_host && let Some(v) = content.trim_start().strip_prefix("host_id:") {
+            raw = Some(v.to_owned());
             break;
         }
     }
@@ -88,32 +83,10 @@ pub fn host_id_from_config(config_yaml: &str) -> Option<String> {
         .then(|| bare.to_ascii_lowercase())
 }
 
-/// Where the session on `host_id` runs.
-#[must_use]
-pub fn session_environment(
-    host_id: Option<&str>,
-    hosts: &[CreationHost],
-    this_machine: Option<&str>,
-) -> SessionEnvironment {
-    let Some(host_id) = host_id.filter(|id| !id.is_empty()) else {
-        return SessionEnvironment::LocalMachine;
-    };
-    let host = hosts.iter().find(|host| host.host_id == host_id);
-    if let Some(provider) = host.and_then(|host| host.sandbox_provider.as_deref()) {
-        return SessionEnvironment::Sandbox {
-            label: sandbox_label(Some(provider)),
-        };
-    }
-    if this_machine == Some(host_id) {
-        SessionEnvironment::ThisMachine
-    } else {
-        SessionEnvironment::Remote
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::macros::build;
     use crate::testing::{asserts, eqs, for_cases};
 
     #[test]
@@ -129,21 +102,17 @@ mod tests {
             "host:\n  name: my-mac\n".into(); "other:\n  host_id: abc\n".into(); "host:\n  host_id: not-a-uuid\n".into();
             format!("x:\n  host:\n    host_id: {id}\n"); format!("host:\n  name: a\n  extra:\n    host_id: {id}\n");
         } { assert_eq!(host_id_from_config(&bad), None); }}
-        let host = |hid: &str, st: &str, sb: Option<&str>| CreationHost {
-            host_id: hid.into(),
-            name: hid.into(),
-            status: st.into(),
-            sandbox_provider: sb.map(str::to_owned),
-            configured_harnesses: None,
-        };
+        let host = |hid: &str, st: &str, sb: Option<&str>| build! { CreationHost { host_id: hid.into(), name: hid.into(), status: st.into(), sandbox_provider: sb.map(str::to_owned), configured_harnesses: None } };
         let hosts = [
             host("mac", "online", None),
             host("other", "offline", None),
             host("box", "online", Some("modal")),
         ];
         let this = this_machine_host_id(None, true, &hosts);
-        let one = [host("mac", "online", None), host("old", "offline", None)];
-        let two = [host("a", "online", None), host("b", "online", None)];
+        let (one, two) = (
+            [host("mac", "online", None), host("old", "offline", None)],
+            [host("a", "online", None), host("b", "online", None)],
+        );
         let modal = SessionEnvironment::Sandbox {
             label: "Modal Sandbox".into(),
         };
@@ -152,13 +121,9 @@ mod tests {
             (Some("other"), SessionEnvironment::Remote); (Some("unknown"), SessionEnvironment::Remote); (Some("box"), modal);
         } { assert_eq!(session_environment(hid, &hosts, this), want); }}
         eqs! {
-            this => Some("mac");
-            this_machine_host_id(None, false, &one) => None; this_machine_host_id(None, true, &two) => None; this_machine_host_id(Some("b"), false, &two) => Some("b");
+            this => Some("mac"); this_machine_host_id(None, false, &one) => None; this_machine_host_id(None, true, &two) => None; this_machine_host_id(Some("b"), false, &two) => Some("b");
             sandbox_label(Some("e2b")) => "E2B Sandbox"; sandbox_label(Some("acme")) => "Acme Sandbox"; sandbox_label(None) => "New Sandbox";
         }
-        asserts! {
-            server_is_local("http://127.0.0.1:6767"); server_is_local("http://localhost:6767/omni");
-            !server_is_local("https://omni.example.com"); !server_is_local("not a url");
-        }
+        asserts! { server_is_local("http://127.0.0.1:6767"); server_is_local("http://localhost:6767/omni"); !server_is_local("https://omni.example.com"); !server_is_local("not a url"); }
     }
 }

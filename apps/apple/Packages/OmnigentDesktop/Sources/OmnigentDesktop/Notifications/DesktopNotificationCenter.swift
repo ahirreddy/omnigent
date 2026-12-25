@@ -33,7 +33,6 @@ nonisolated protocol NotificationSystemCenter: AnyObject {
   func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool
   func notificationSettings() async -> UNNotificationSettings
   func add(_ request: UNNotificationRequest) async throws
-  func removeDeliveredNotifications(withIdentifiers identifiers: [String])
 }
 extension UNUserNotificationCenter: NotificationSystemCenter {}
 /// `UNUserNotificationCenter` wrapper.
@@ -115,10 +114,6 @@ extension UNUserNotificationCenter: NotificationSystemCenter {}
     }
     if del.requestsAttention { DockAttention.requestAttention() }
     return decision
-  }
-  /// Removes delivered notifications for a conversation, for example once the user opens it.
-  public func removeDelivered(sessionID: String, origin: ServerOrigin) throws(DesktopNotificationError) {
-    try center().removeDeliveredNotifications(withIdentifiers: [NotificationPolicy.identifier(origin: origin, sessionID: sessionID)])
   }
   static func payload(for event: DesktopNotificationEvent) -> [String: any Sendable] {
     var out: [String: any Sendable] = ["version": 1, "serverURL": event.serverURL.absoluteString]

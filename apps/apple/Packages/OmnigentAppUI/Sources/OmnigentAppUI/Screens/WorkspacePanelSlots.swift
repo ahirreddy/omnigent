@@ -56,7 +56,12 @@ struct WorkspacePanelSlots {
       }
     }
     actions.canEdit = canEdit
-    if canEdit, let composer { actions.ask = { WorkspaceReviewAdapter.ask($0, composer) } }
+    if canEdit, let composer {
+      actions.ask = {
+        composer.addMention($0.reference)
+        composer.quote($0.text)
+      }
+    }
     func mountPanel<Screen: WorkspaceScreen>(
       _ slot: ReferenceWritableKeyPath<WorkspacePanelViews, WorkspaceDownloadDestination?>,
       _ content: (WorkspaceActions) -> Screen
@@ -184,7 +189,8 @@ final class WorkspaceDownloadDestination: NativeSlot {
     in context: ViewContext, reusing existing: WorkspaceDownloadDestination?,
     content: (WorkspaceActions) -> Screen
   ) -> WorkspaceDownloadDestination {
-    let host = existing?.source === workspace ? (existing ?? Self(frame: .zero)) : Self(frame: .zero)
+    let host =
+      existing?.source === workspace ? (existing ?? Self(frame: .zero)) : Self(frame: .zero)
     if host.attachmentDidChange == nil {
       host.attachmentDidChange = { [weak host] attached in if attached { host?.show?() } }
     }

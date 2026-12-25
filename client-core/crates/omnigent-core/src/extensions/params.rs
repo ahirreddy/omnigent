@@ -1,214 +1,117 @@
-//! The checks each host method's parameters pass, and the results it answers with, as the web's `services/useExtensionHostServices.ts`, `projects.ts` and `storage.ts` make them.
+//! Host-method parameter validation and result shaping for extensions.
 
 use serde_json::{Map, Value, json};
 
 use super::{ExtensionHostError, ExtensionPage, bounded};
-use crate::macros::pub_structs;
+use crate::macros::{build, choose, fmt, lut, methods, pub_consts, pub_structs};
 
-const MAX_ID_CHARS: usize = 256;
-const MAX_PROJECT_NAME_CHARS: usize = 100;
-const MAX_PROJECT_ICON_CHARS: usize = 16;
-const MAX_PULL_REQUEST_TITLE_CHARS: usize = 256;
-const MAX_STORAGE_KEY_CHARS: usize = 128;
-const MAX_STORAGE_VALUE_BYTES: usize = 32 * 1024;
-
-fn object(params: Option<&Value>) -> Result<&Map<String, Value>, ExtensionHostError> {
-    params
-        .and_then(Value::as_object)
-        .ok_or_else(|| ExtensionHostError::invalid_params("Expected an object"))
-}
-
-fn id_param(
-    params: Option<&Value>,
-    key: &str,
-    problem: &str,
-) -> Result<String, ExtensionHostError> {
-    match object(params)?.get(key) {
-        Some(Value::String(id)) if !id.is_empty() && id.chars().count() <= MAX_ID_CHARS => {
-            Ok(id.clone())
-        }
-        _ => Err(ExtensionHostError::invalid_params(problem)),
-    }
-}
-
-/// `navigation.openPage`: the route of the extension's page `pageId`.
-/// # Errors
-/// `InvalidParams` for a missing page id or a bad parameter; `PermissionDenied` for a page the extension does not own.
-pub fn page_route_param(
-    params: Option<&Value>,
-    pages: &[ExtensionPage],
-) -> Result<String, ExtensionHostError> {
-    let input = object(params)?;
-    let Some(Value::String(page_id)) = input.get("pageId") else {
-        return Err(ExtensionHostError::invalid_params("pageId is required"));
-    };
-    let page = pages
-        .iter()
-        .find(|page| &page.id == page_id)
-        .ok_or_else(|| {
-            ExtensionHostError::new("PermissionDenied", "Page is not owned by extension")
-        })?;
-    match input.get("params") {
-        None => {}
-        Some(Value::Object(values)) => {
-            for (key, value) in values {
-                if !matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_)) {
-                    return Err(ExtensionHostError::invalid_params(format!(
-                        "Page parameter {key} is invalid"
-                    )));
-                }
-            }
-        }
-        Some(_) => return Err(ExtensionHostError::invalid_params("Expected an object")),
-    }
-    Ok(page.route.clone())
-}
-
-/// `navigation.openSession` and `sessions.pullRequest`: the session id.
-/// # Errors
-/// `InvalidParams` for a missing, empty or over-long id.
-pub fn session_id_param(params: Option<&Value>) -> Result<String, ExtensionHostError> {
-    id_param(params, "sessionId", "sessionId is invalid")
-}
-
-/// `navigation.openNewSession`: the project to start in, if any.
-/// # Errors
-/// `InvalidParams` for a project id that is not a non-empty string.
-pub fn new_session_project_param(
-    params: Option<&Value>,
-) -> Result<Option<String>, ExtensionHostError> {
-    if params.is_none() {
-        return Ok(None);
-    }
-    match object(params)?.get("projectId") {
-        None | Some(Value::Null) => Ok(None),
-        Some(_) => id_param(params, "projectId", "projectId is invalid").map(Some),
-    }
-}
-
-/// `navigation.openExternal`: the URL.
-/// # Errors
-/// `PermissionDenied` for anything but a string, as no other value was handed out.
-pub fn external_url_param(params: Option<&Value>) -> Result<String, ExtensionHostError> {
-    match object(params)?.get("url") {
-        Some(Value::String(url)) => Ok(url.clone()),
-        _ => Err(ExtensionHostError::new(
-            "PermissionDenied",
-            "URL was not provided by the host",
-        )),
-    }
-}
-
-/// `projects.create`: the trimmed name.
-/// # Errors
-/// `InvalidParams` for a missing name or one outside 1 to 100 characters once trimmed.
-pub fn project_name_param(params: Option<&Value>) -> Result<String, ExtensionHostError> {
-    let Some(Value::String(name)) = object(params)?.get("name") else {
-        return Err(ExtensionHostError::invalid_params("name is required"));
-    };
-    let trimmed = name.trim();
-    let length = trimmed.chars().count();
-    if !(1..=MAX_PROJECT_NAME_CHARS).contains(&length) {
-        return Err(ExtensionHostError::invalid_params(format!(
-            "name must be 1 to {MAX_PROJECT_NAME_CHARS} characters"
-        )));
-    }
-    Ok(trimmed.to_owned())
-}
-
-/// `storage.user.get` and `storage.user.delete`: the key, 1 to 128 characters of letters, digits, `.`, `_` and `-`, starting with a letter or digit.
-/// # Errors
-/// `InvalidParams` for parameters that are not an object; `InvalidKey` for a bad key.
-pub fn storage_key_param(params: Option<&Value>) -> Result<String, ExtensionHostError> {
-    let input = object(params)?;
-    let invalid = || ExtensionHostError::new("InvalidKey", "Storage key is invalid");
-    let Some(Value::String(key)) = input.get("key") else {
-        return Err(invalid());
-    };
-    let mut characters = key.chars();
-    let first_ok = characters
-        .next()
-        .is_some_and(|first| first.is_ascii_alphanumeric());
-    let rest_ok = characters
-        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-'));
-    if !first_ok || !rest_ok || key.chars().count() > MAX_STORAGE_KEY_CHARS {
-        return Err(invalid());
-    }
-    Ok(key.clone())
+pub_consts! {
+    const MAX_ID_CHARS: usize = 256;
+    const MAX_PROJECT_NAME_CHARS: usize = 100;
+    const MAX_PROJECT_ICON_CHARS: usize = 16;
+    const MAX_PULL_REQUEST_TITLE_CHARS: usize = 256;
+    const MAX_STORAGE_KEY_CHARS: usize = 128;
+    const MAX_STORAGE_VALUE_BYTES: usize = 32 * 1024;
 }
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ExtensionStorageWrite"))] pub struct StorageWrite { pub key: String, pub json: String, pub size: u64 }
 }
 
-/// `storage.user.set`: the key and the value as JSON text.
-/// # Errors
-/// As [`storage_key_param`]; `InvalidValue` without a value; `QuotaExceeded` for a value over 32 KB.
-pub fn storage_write_param(params: Option<&Value>) -> Result<StorageWrite, ExtensionHostError> {
-    let key = storage_key_param(params)?;
-    let value = object(params)?.get("value").ok_or_else(|| {
-        ExtensionHostError::new("InvalidValue", "Storage value must be JSON serializable")
-    })?;
-    let json = value.to_string();
-    if json.len() > MAX_STORAGE_VALUE_BYTES {
-        return Err(ExtensionHostError::new(
-            "QuotaExceeded",
-            "Storage value exceeds 32 KB",
-        ));
+methods! {
+    fn object(params: Option<&Value>) -> Result<&Map<String, Value>, ExtensionHostError> {
+        params.and_then(Value::as_object).ok_or_else(|| ExtensionHostError::invalid_params("Expected an object"))
     }
-    Ok(StorageWrite {
-        size: u64::try_from(json.len()).unwrap_or(u64::MAX),
-        key,
-        json,
-    })
-}
-
-/// A project as an extension sees it: id, name (cut to 100 characters) and icon (cut to 16).
-/// # Errors
-/// `HostError` for a project without a usable id.
-pub fn project_result(
-    id: Option<&str>,
-    name: &str,
-    icon: Option<&str>,
-) -> Result<Value, ExtensionHostError> {
-    let id = id
-        .filter(|id| !id.is_empty() && id.chars().count() <= MAX_ID_CHARS)
-        .ok_or_else(|| ExtensionHostError::host("Project id is malformed"))?;
-    let icon = icon
-        .filter(|icon| !icon.is_empty())
-        .map(|icon| bounded(icon, MAX_PROJECT_ICON_CHARS));
-    Ok(json!({"id": id, "name": bounded(name, MAX_PROJECT_NAME_CHARS), "icon": icon}))
-}
-
-/// `projects.list`: the first-class projects; label-only ones have no id to give.
-#[must_use]
-pub fn cached_projects_result(projects: &[(Option<String>, String, Option<String>)]) -> Value {
-    Value::Array(
-        projects
-            .iter()
-            .filter_map(|(id, name, icon)| {
-                project_result(id.as_deref(), name, icon.as_deref()).ok()
-            })
-            .collect(),
-    )
-}
-
-/// `sessions.pullRequest`: the PR, or `null` for none or one whose page is not `https`.
-#[must_use]
-pub fn pull_request_result(number: u64, title: &str, state: &str, url: &str) -> Value {
-    if !url.starts_with("https://") {
-        return Value::Null;
+    fn id_param(params: Option<&Value>, key: &str, problem: &str) -> Result<String, ExtensionHostError> {
+        lut! { object(params)?.get(key);
+            Some(Value::String(id)) if !id.is_empty() && id.chars().count() <= MAX_ID_CHARS => Ok(id.clone());
+            _ => Err(ExtensionHostError::invalid_params(problem));
+        }
     }
-    json!({
-        "number": number,
-        "title": bounded(title, MAX_PULL_REQUEST_TITLE_CHARS),
-        "state": state,
-        "url": url,
-    })
-}
-
-/// `theme.getCurrent` and `theme.subscribe`, and the `theme.changed` event.
-#[must_use]
-pub fn theme_result(dark: bool) -> Value {
-    json!({"theme": if dark { "dark" } else { "light" }})
+    /// `navigation.openPage`: route of extension's page `pageId`.
+    /// # Errors
+    /// `InvalidParams` or `PermissionDenied`.
+    pub fn page_route_param(params: Option<&Value>, pages: &[ExtensionPage]) -> Result<String, ExtensionHostError> {
+        let input = object(params)?;
+        let Some(Value::String(page_id)) = input.get("pageId") else { return Err(ExtensionHostError::invalid_params("pageId is required")); };
+        let page = pages.iter().find(|p| &p.id == page_id).ok_or_else(|| ExtensionHostError::new("PermissionDenied", "Page is not owned by extension"))?;
+        lut! { input.get("params");
+            None => {};
+            Some(Value::Object(values)) => for (k, v) in values {
+                if !matches!(v, Value::String(_) | Value::Number(_) | Value::Bool(_)) {
+                    return Err(ExtensionHostError::invalid_params(fmt! { "Page parameter {k} is invalid" }));
+                }
+            };
+            Some(_) => return Err(ExtensionHostError::invalid_params("Expected an object"));
+        }
+        Ok(page.route.clone())
+    }
+    /// `navigation.openSession` and `sessions.pullRequest`: session id.
+    /// # Errors
+    /// `InvalidParams`.
+    pub fn session_id_param(params: Option<&Value>) -> Result<String, ExtensionHostError> { id_param(params, "sessionId", "sessionId is invalid") }
+    /// `navigation.openNewSession`: optional project id.
+    /// # Errors
+    /// `InvalidParams`.
+    pub fn new_session_project_param(params: Option<&Value>) -> Result<Option<String>, ExtensionHostError> {
+        if params.is_none() { return Ok(None); }
+        lut! { object(params)?.get("projectId"); None | Some(Value::Null) => Ok(None); Some(_) => id_param(params, "projectId", "projectId is invalid").map(Some); }
+    }
+    /// `navigation.openExternal`: the URL.
+    /// # Errors
+    /// `PermissionDenied` for non-string URLs.
+    pub fn external_url_param(params: Option<&Value>) -> Result<String, ExtensionHostError> {
+        lut! { object(params)?.get("url"); Some(Value::String(u)) => Ok(u.clone()); _ => Err(ExtensionHostError::new("PermissionDenied", "URL was not provided by the host")); }
+    }
+    /// `projects.create`: trimmed project name.
+    /// # Errors
+    /// `InvalidParams`.
+    pub fn project_name_param(params: Option<&Value>) -> Result<String, ExtensionHostError> {
+        let Some(Value::String(name)) = object(params)?.get("name") else { return Err(ExtensionHostError::invalid_params("name is required")); };
+        let trimmed = name.trim();
+        if !(1..=MAX_PROJECT_NAME_CHARS).contains(&trimmed.chars().count()) {
+            return Err(ExtensionHostError::invalid_params(fmt! { "name must be 1 to {MAX_PROJECT_NAME_CHARS} characters" }));
+        }
+        Ok(trimmed.to_owned())
+    }
+    /// `storage.user.get` / `delete`: validated storage key.
+    /// # Errors
+    /// `InvalidParams` or `InvalidKey`.
+    pub fn storage_key_param(params: Option<&Value>) -> Result<String, ExtensionHostError> {
+        let input = object(params)?;
+        let invalid = || ExtensionHostError::new("InvalidKey", "Storage key is invalid");
+        let Some(Value::String(key)) = input.get("key") else { return Err(invalid()); };
+        let mut chars = key.chars();
+        let ok = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            && key.chars().count() <= MAX_STORAGE_KEY_CHARS;
+        choose! { ok => Ok(key.clone()); Err(invalid()) }
+    }
+    /// `storage.user.set`: key and serialized JSON value.
+    /// # Errors
+    /// `InvalidParams`, `InvalidKey`, `InvalidValue`, or `QuotaExceeded`.
+    pub fn storage_write_param(params: Option<&Value>) -> Result<StorageWrite, ExtensionHostError> {
+        let key = storage_key_param(params)?;
+        let value = object(params)?.get("value").ok_or_else(|| ExtensionHostError::new("InvalidValue", "Storage value must be JSON serializable"))?;
+        let json = value.to_string();
+        if json.len() > MAX_STORAGE_VALUE_BYTES { return Err(ExtensionHostError::new("QuotaExceeded", "Storage value exceeds 32 KB")); }
+        Ok(build! { StorageWrite { size: u64::try_from(json.len()).unwrap_or(u64::MAX), key, json } })
+    }
+    /// A project as an extension sees it.
+    /// # Errors
+    /// `HostError` for a missing or invalid id.
+    pub fn project_result(id: Option<&str>, name: &str, icon: Option<&str>) -> Result<Value, ExtensionHostError> {
+        let id = id.filter(|i| !i.is_empty() && i.chars().count() <= MAX_ID_CHARS).ok_or_else(|| ExtensionHostError::host("Project id is malformed"))?;
+        let icon = icon.filter(|i| !i.is_empty()).map(|i| bounded(i, MAX_PROJECT_ICON_CHARS));
+        Ok(json!({"id": id, "name": bounded(name, MAX_PROJECT_NAME_CHARS), "icon": icon}))
+    }
+    #[must_use] pub fn cached_projects_result(projects: &[(Option<String>, String, Option<String>)]) -> Value => "`projects.list`: first-class projects." {
+        Value::Array(projects.iter().filter_map(|(id, n, i)| project_result(id.as_deref(), n, i.as_deref()).ok()).collect())
+    }
+    #[must_use] pub fn pull_request_result(number: u64, title: &str, state: &str, url: &str) -> Value => "`sessions.pullRequest`, or `null` unless `https`." {
+        choose! { url.starts_with("https://") => json!({"number": number, "title": bounded(title, MAX_PULL_REQUEST_TITLE_CHARS), "state": state, "url": url}); Value::Null }
+    }
+    #[must_use] pub fn theme_result(dark: bool) -> Value => "`theme.getCurrent` / `theme.changed` payload." {
+        json!({"theme": choose! { dark => "dark"; "light" }})
+    }
 }

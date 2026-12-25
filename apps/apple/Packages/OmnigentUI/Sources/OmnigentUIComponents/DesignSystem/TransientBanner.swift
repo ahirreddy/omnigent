@@ -23,12 +23,7 @@ nonisolated public enum ConnectionBannerState: Hashable, Sendable {
   /// Banner headline.
   public var title: String { spec.title }
   /// Optional reason detail.
-  public var detail: String? {
-    switch self {
-    case .reconnecting(let detail), .unreachable(let detail): detail
-    case .reconnected: nil
-    }
-  }
+  public var detail: String? { if case .reconnecting(let d) = self { d } else if case .unreachable(let d) = self { d } else { nil } }
   /// VoiceOver announcement posted when the status kind changes.
   public var announcement: String { spec.announcement }
   var kind: Int { spec.kind }
@@ -39,9 +34,7 @@ public struct ConnectionStatusBanner {
   fileprivate let state: ConnectionBannerState
   fileprivate let retry: (@MainActor () -> Void)?
   /// Creates the connection status banner.
-  public init(state: ConnectionBannerState, retry: (@MainActor () -> Void)? = nil) {
-    (self.state, self.retry) = (state, retry)
-  }
+  public init(state: ConnectionBannerState, retry: (@MainActor () -> Void)? = nil) { (self.state, self.retry) = (state, retry) }
   /// Creates the connection status banner view.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let line = ConnectionLine(frame: .zero)
@@ -68,8 +61,7 @@ private final class ConnectionLine: NativeSlot {
     attachmentDidChange = { [weak self] attached in if attached { self?.announce() } }
   }
   func show(_ source: ConnectionStatusBanner, in context: NativeViewContext) {
-    let state = source.state
-    let changedKind = status?.kind != state.kind
+    let (state, changedKind) = (source.state, status?.kind != source.state.kind)
     status = state
     identify(source.identifier)
     label.setContent(state.title)
@@ -85,12 +77,8 @@ private final class ConnectionLine: NativeSlot {
         icon.content = spinner
       }
       tint = .clear
-    case .unreachable:
-      icon.content = contentIcon("wifi.exclamationmark", color: Theme.warning.resolve(in: context))
-      tint = .systemOrange
-    case .reconnected:
-      icon.content = contentIcon("checkmark.circle.fill", color: Theme.success.resolve(in: context))
-      tint = .systemGreen
+    case .unreachable: (icon.content, tint) = (contentIcon("wifi.exclamationmark", color: Theme.warning.resolve(in: context)), .systemOrange)
+    case .reconnected: (icon.content, tint) = (contentIcon("checkmark.circle.fill", color: Theme.success.resolve(in: context)), .systemGreen)
     }
     let bar = (line.backdrop as? ThemeBackdrop) ?? ThemeBackdrop(.bar, in: context)
     bar.configure(.bar, in: context)
@@ -118,37 +106,23 @@ nonisolated public struct TransientBanner: Hashable, Sendable, Identifiable {
 }
 extension NativeView {
   /// Overlays a transient confirmation toast without intercepting input outside it.
-  public func transientBanner(
-    _ banner: NativeValue<TransientBanner?>, in context: NativeViewContext,
-    duration: Duration? = .seconds(4), symbol: String = "checkmark.circle",
-    dismissible: Bool = false, action: (@MainActor (TransientBanner) -> Void)? = nil
-  ) -> NativeView {
+  public func transientBanner(_ banner: NativeValue<TransientBanner?>, in context: NativeViewContext, duration: Duration? = .seconds(4), symbol: String = "checkmark.circle", dismissible: Bool = false, action: (@MainActor (TransientBanner) -> Void)? = nil) -> NativeView {
     TransientBannerPresenter(content: self, banner: banner, context: context, duration: duration, symbol: symbol, dismissible: dismissible, action: action)
   }
 }
 final class TransientBannerPresenter: NativeSlot {
-  private let banner: NativeValue<TransientBanner?>
+  private let (banner, duration, symbol, dismissible): (NativeValue<TransientBanner?>, Duration?, String, Bool)
   private let action: (@MainActor (TransientBanner) -> Void)?
-  private let duration: Duration?
-  private let symbol: String
-  private let dismissible: Bool
   private let observation = NativeObservation()
-  private var (timer, displayed): (Task<Void, Never>?, TransientBanner?) = (nil, nil)
-  private var bar: NativeStack?
+  private var (timer, displayed, bar): (Task<Void, Never>?, TransientBanner?, NativeStack?) = (nil, nil, nil)
   var context: NativeViewContext
-  init(
-    content: NativeView?, banner: NativeValue<TransientBanner?>, context: NativeViewContext,
-    duration: Duration? = .seconds(4), symbol: String = "checkmark.circle",
-    dismissible: Bool = false, action: (@MainActor (TransientBanner) -> Void)? = nil
-  ) {
+  init(content: NativeView?, banner: NativeValue<TransientBanner?>, context: NativeViewContext, duration: Duration? = .seconds(4), symbol: String = "checkmark.circle", dismissible: Bool = false, action: (@MainActor (TransientBanner) -> Void)? = nil) {
     (self.banner, self.action, self.duration, self.symbol, self.dismissible, self.context) = (banner, action, duration, symbol, dismissible, context)
     super.init(frame: .zero)
     self.content = content
     attachmentDidChange = { [weak self] mounted in
       guard let self else { return }
-      if mounted {
-        observation.bind({ banner.value }, update: { [weak self] in self?.display($0) })
-      } else {
+      if mounted { observation.bind({ banner.value }, update: { [weak self] in self?.display($0) }) } else {
         observation.cancel()
         display(nil as TransientBanner?)
       }
@@ -179,11 +153,7 @@ final class TransientBannerPresenter: NativeSlot {
         self?.hide(current)
       }.named("transient-banner-action"))
     }
-    if dismissible {
-      row.append(ContentAction("Dismiss", symbol: "xmark", iconOnly: true, in: context) { [weak self] in
-        self?.hide(current)
-      }.named("transient-banner-dismiss"))
-    }
+    if dismissible { row.append(ContentAction("Dismiss", symbol: "xmark", iconOnly: true, in: context) { [weak self] in self?.hide(current) }.named("transient-banner-dismiss")) }
     row.backdrop = ThemeBackdrop(.glass(), in: context, radius: 24)
     bar = row.named("transient-banner")
     addSubview(row)
@@ -223,9 +193,7 @@ public struct CopyAction: Equatable {
     Pasteboard.copy(text)
     presenter?.confirm?(confirmation)
   }
-  func filePath(_ text: String) {
-    presenter?.confirm?(Pasteboard.write(text) ? "Copied path" : "Couldn't copy the path")
-  }
+  func filePath(_ text: String) { presenter?.confirm?(Pasteboard.write(text) ? "Copied path" : "Couldn't copy the path") }
   /// Equal when backed by the same window presenter.
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.presenter === rhs.presenter }
 }
@@ -236,10 +204,7 @@ extension NativeViewContext {
     return { cited in copy.filePath(links?.copyPath(for: cited) ?? WorkspacePaths.citation(cited).path) }
   }
   /// Copies with a confirmation toast; copies silently outside a confirmation host.
-  public var copyWithConfirmation: CopyAction {
-    get { self[CopyWithConfirmationOption.self] }
-    set { self[CopyWithConfirmationOption.self] = newValue }
-  }
+  public var copyWithConfirmation: CopyAction { get { self[CopyWithConfirmationOption.self] } set { self[CopyWithConfirmationOption.self] = newValue } }
   private enum CopyWithConfirmationOption: NativeContextKey { static let defaultValue = CopyAction(presenter: nil) }
   /// Wraps a root view in a window's copy-confirmation host.
   public func copyConfirmations(_ build: (NativeViewContext) -> NativeView) -> NativeView {
@@ -250,15 +215,13 @@ extension NativeViewContext {
 }
 /// Hosts one copy confirmation overlay per window, preserving its timer across context updates.
 public final class CopyConfirmationHost: NativeLayoutView {
-  private let presenter = CopyConfirmationPresenter()
-  private let banner = NativeValue<TransientBanner?>.local(nil)
+  private let (presenter, banner) = (CopyConfirmationPresenter(), NativeValue<TransientBanner?>.local(nil))
   private let overlay: TransientBannerPresenter
   /// Child context whose copy action routes confirmations to this host.
   public private(set) var context: NativeViewContext
   /// Creates the confirmation host for a window.
   public init(in context: NativeViewContext) {
-    self.context = context
-    overlay = TransientBannerPresenter(content: nil, banner: banner, context: context)
+    (self.context, overlay) = (context, TransientBannerPresenter(content: nil, banner: banner, context: context))
     super.init(frame: .zero)
     presenter.confirm = { [weak self] message in
       guard let self else { return }
@@ -299,37 +262,28 @@ struct ConfirmedCopyButton {
   /// Reports the selected text range, or nil when multiline editing ends.
   public var onSelection: (@MainActor (NSRange?) -> Void)?
   var onActivate: (@MainActor () -> Void)?
-  private var binding: NativeValue<String>
-  private let observation = NativeObservation()
-  private let lines: ClosedRange<Int>
-  private let input: NativeTextField
+  private var (binding, updating, lineHeight): (NativeValue<String>, Bool, CGFloat)
+  private let (observation, lines, input): (NativeObservation, ClosedRange<Int>, NativeTextField)
   fileprivate let placeholder: ContentLabel?
-  fileprivate var updating = false
-  fileprivate var lineHeight: CGFloat
+  fileprivate let editor: NativeTextView?
   #if os(macOS)
     /// Underlying AppKit text field used for single-line and secure input.
     public let field: NSTextField
     fileprivate typealias NativeTextView = NSTextView
-    fileprivate let editor: NativeTextView?
     fileprivate let scroll = NSScrollView()
     var multilineCommand: (@MainActor (NSTextView, Selector) -> Bool)?
   #else
     /// Underlying UIKit text field used for single-line and secure input.
     public let field: UITextField
     fileprivate typealias NativeTextView = UITextView
-    fileprivate let editor: NativeTextView?
   #endif
   /// Creates a bound editor with a line range. Secure input always occupies one line.
   public init(_ prompt: String, text: NativeValue<String>, secure: Bool = false, lines: ClosedRange<Int> = 1...1, in context: NativeViewContext) {
-    (binding, self.lines) = (text, secure ? 1...1 : lines)
-    let font = context.font(.body)
-    lineHeight = font.lineHeight
-    let single = NativeTextField(prompt, label: prompt, isSecure: secure, verbatim: false)
+    let (font, single, range) = (context.font(.body), NativeTextField(prompt, label: prompt, isSecure: secure, verbatim: false), secure ? 1...1 : lines)
     single.clearOnDetach = false
-    (input, field) = (single, single.textField)
-    let multiline = self.lines.upperBound > 1
-    placeholder = multiline ? contentLabel(prompt, font: font, color: .secondaryText, lines: 1) : nil
-    editor = multiline ? Self.makeMultilineEditor() : nil
+    let multiline = range.upperBound > 1
+    (binding, updating, lineHeight, observation, self.lines, input, field) = (text, false, font.lineHeight, NativeObservation(), range, single, single.textField)
+    (placeholder, editor) = (multiline ? contentLabel(prompt, font: font, color: .secondaryText, lines: 1) : nil, multiline ? Self.makeMultilineEditor() : nil)
     super.init(frame: .zero)
     if let editor {
       (editor.font, editor.isEditable, editor.delegate) = (font, context.isEnabled, self)
@@ -338,8 +292,7 @@ struct ConfirmedCopyButton {
       configurePlatformMultiline(editor)
       if let placeholder { addSubview(placeholder) }
     } else {
-      (input.font, input.isEnabled) = (font, context.isEnabled)
-      input.changed = { [weak self] _ in self?.changed() }
+      (input.font, input.isEnabled, input.changed) = (font, context.isEnabled, { [weak self] _ in self?.changed() })
       addSubview(input)
     }
     bind(text)
@@ -347,12 +300,10 @@ struct ConfirmedCopyButton {
   /// Switches the mounted editor to another text binding.
   public func bind(_ text: NativeValue<String>) {
     binding = text
-    observation.bind({ text.value }, update: { [weak self] value in self?.display(value) })
+    observation.bind({ text.value }, update: { [weak self] in self?.display($0) })
   }
   /// Names the editable child even when a scroll view contains it.
-  public func identifyEditor(_ identifier: String) {
-    if let editor { editor.identify(identifier) } else { field.identify(identifier) }
-  }
+  public func identifyEditor(_ identifier: String) { (editor ?? field).identify(identifier) }
   /// Keeps paths, branch names, and syntax intact while typing.
   public func setVerbatim(uppercase: Bool = false) {
     input.verbatim = true
@@ -366,9 +317,7 @@ struct ConfirmedCopyButton {
     invalidateMeasurement()
   }
   /// Enables or disables input in the active editor.
-  public func setEditable(_ enabled: Bool) {
-    if let editor { editor.isEditable = enabled } else { input.isEnabled = enabled }
-  }
+  public func setEditable(_ enabled: Bool) { if let editor { editor.isEditable = enabled } else { input.isEnabled = enabled } }
   /// Focuses the editor and optionally selects a range in its text.
   public func focus(selection: NSRange? = nil) {
     display(binding.value)
@@ -381,10 +330,7 @@ struct ConfirmedCopyButton {
   }
   private func syncSingleLineHooks() {
     guard editor == nil else { return }
-    input.submitted = keyPressed != nil || onSubmit != nil ? { [weak self] in
-      guard let self, self.keyPressed?(.accept) != true else { return }
-      self.onSubmit?()
-    } : nil
+    input.submitted = keyPressed != nil || onSubmit != nil ? { [weak self] in if self?.keyPressed?(.accept) != true { self?.onSubmit?() } } : nil
     input.escaped = keyPressed != nil ? { [weak self] in _ = self?.keyPressed?(.cancel) } : nil
   }
   private var current: String { editor?.plainText ?? input.value }
@@ -397,9 +343,7 @@ struct ConfirmedCopyButton {
     if let editor {
       editor.plainText = value
       invalidateMeasurement()
-    } else {
-      input.value = value
-    }
+    } else { input.value = value }
   }
   fileprivate func changed() {
     guard !updating else { return }
@@ -454,9 +398,7 @@ struct SearchField {
     var focusToken: Int?
     init(_ field: SearchField) { self.field = field }
     func changed(_ text: String) { if field.text != text { field.text = text } }
-    func focusChanged(_ focused: Bool) {
-      if let isFocused = field.isFocused, isFocused.wrappedValue != focused { isFocused.wrappedValue = focused }
-    }
+    func focusChanged(_ focused: Bool) { if let isFocused = field.isFocused, isFocused.wrappedValue != focused { isFocused.wrappedValue = focused } }
   }
 }
 #if os(macOS)
@@ -476,13 +418,10 @@ struct SearchField {
     fileprivate static func makeMultilineEditor() -> NSTextView { MultilineEditor(frame: .zero) }
     fileprivate func applyPlatformVerbatim(uppercase: Bool) {
       field.allowsEditingTextAttributes = false
-      if let editor {
-        (editor.isAutomaticSpellingCorrectionEnabled, editor.isAutomaticTextReplacementEnabled, editor.isContinuousSpellCheckingEnabled) = (false, false, false)
-      }
+      if let editor { (editor.isAutomaticSpellingCorrectionEnabled, editor.isAutomaticTextReplacementEnabled, editor.isContinuousSpellCheckingEnabled) = (false, false, false) }
     }
     fileprivate func measureMultilineHeight(_ editor: NSTextView, width: CGFloat, maximum: CGFloat) -> CGFloat {
-      let measured = editor.attributedString().boundingRect(with: CGSize(width: max(1, width - 20), height: maximum), options: [.usesLineFragmentOrigin, .usesFontLeading]).height
-      return ceil(measured) + 15 + (editor.string.hasSuffix("\n") ? lineHeight : 0)
+      ceil(editor.attributedString().boundingRect(with: CGSize(width: max(1, width - 20), height: maximum), options: [.usesLineFragmentOrigin, .usesFontLeading]).height) + 15 + (editor.string.hasSuffix("\n") ? lineHeight : 0)
     }
     fileprivate func layoutMultiline(_ editor: NSTextView, in rect: CGRect) {
       scroll.place(in: rect)
@@ -513,9 +452,8 @@ struct SearchField {
       case #selector(NSResponder.cancelOperation(_:)): return keyPressed?(.cancel) ?? false
       case #selector(NSResponder.insertNewline(_:)):
         if keyPressed?(.accept) == true { return true }
-        guard let onSubmit else { return false }
-        onSubmit()
-        return true
+        onSubmit?()
+        return onSubmit != nil
       default: return false
       }
     }
@@ -530,9 +468,7 @@ struct SearchField {
       view.identify(identifier)
       return view
     }
-    func refresh(_ view: MacSearchField.Field, context: Context) {
-      update(view, coordinator: context.coordinator, enabled: context.environment.isEnabled, size: context.environment.controlSize)
-    }
+    func refresh(_ view: MacSearchField.Field, context: Context) { update(view, coordinator: context.coordinator, enabled: context.environment.isEnabled, size: context.environment.controlSize) }
     func update(_ view: MacSearchField.Field, coordinator: Coordinator, enabled: Bool, size: NSControl.ControlSize) {
       coordinator.field = self
       if view.stringValue != text, (view.currentEditor() as? NSTextView)?.hasMarkedText() != true { view.stringValue = text }
@@ -551,13 +487,11 @@ struct SearchField {
       guard !textView.hasMarkedText() else { return false }
       switch selector {
       case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)):
-        guard let move = field.moveSelection else { return false }
-        move(selector == #selector(NSResponder.moveDown(_:)))
-        return true
+        field.moveSelection?(selector == #selector(NSResponder.moveDown(_:)))
+        return field.moveSelection != nil
       case #selector(NSResponder.insertNewline(_:)):
-        guard let submit = field.submit else { return false }
-        submit()
-        return true
+        field.submit?()
+        return field.submit != nil
       case #selector(NSResponder.cancelOperation(_:)): return field.escape?() ?? false
       default: return false
       }
@@ -565,7 +499,7 @@ struct SearchField {
   }
   struct MacSearchField: NativeControlConfiguration {
     @NativeValue var text: String
-    let placeholder, identifier: String
+    let (placeholder, identifier): (String, String)
     var focusOnInsertion = false
     var dismiss: (@MainActor () -> Void)?
     let focusToken: Int
@@ -596,8 +530,7 @@ struct SearchField {
     func makeCoordinator() -> SearchField.Coordinator { searchField(for: nil).makeCoordinator() }
     func makeControl(context: Context) -> Field {
       let field = searchField(for: nil).makeTextField(delegate: context.coordinator)
-      field.sendsSearchStringImmediately = true
-      context.coordinator.focusToken = focusOnInsertion ? nil : focusToken
+      (field.sendsSearchStringImmediately, context.coordinator.focusToken) = (true, focusOnInsertion ? nil : focusToken)
       return field
     }
     func refresh(_ field: Field, context: Context) {
@@ -631,14 +564,13 @@ struct SearchField {
       weak var receiver: ContentField?
       override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if let key = presses.first?.key, key.modifierFlags.isEmpty {
-          let action: ContentField.Key? =
-            switch key.keyCode {
-            case .keyboardUpArrow: .moveUp
-            case .keyboardDownArrow: .moveDown
-            case .keyboardEscape: .cancel
-            case .keyboardReturnOrEnter: .accept
-            default: nil
-            }
+          let action: ContentField.Key? = switch key.keyCode {
+          case .keyboardUpArrow: .moveUp
+          case .keyboardDownArrow: .moveDown
+          case .keyboardEscape: .cancel
+          case .keyboardReturnOrEnter: .accept
+          default: nil
+          }
           if let action, receiver?.keyPressed?(action) == true { return }
         }
         super.pressesBegan(presses, with: event)
@@ -648,9 +580,7 @@ struct SearchField {
     fileprivate func applyPlatformVerbatim(uppercase: Bool) {
       let caps: UITextAutocapitalizationType = uppercase ? .allCharacters : .none
       field.autocapitalizationType = caps
-      if let editor {
-        (editor.autocorrectionType, editor.autocapitalizationType, editor.spellCheckingType, editor.smartDashesType, editor.smartQuotesType) = (.no, caps, .no, .no, .no)
-      }
+      if let editor { (editor.autocorrectionType, editor.autocapitalizationType, editor.spellCheckingType, editor.smartDashesType, editor.smartQuotesType) = (.no, caps, .no, .no, .no) }
     }
     fileprivate func measureMultilineHeight(_ editor: UITextView, width: CGFloat, maximum: CGFloat) -> CGFloat {
       ceil(editor.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
@@ -690,19 +620,14 @@ struct SearchField {
       let natural = view.intrinsicContentSize
       return CGSize(width: proposal.width ?? natural.width, height: natural.height)
     }
-    func refresh(_ view: UISearchTextField, context: Context) {
-      update(view, coordinator: context.coordinator, enabled: context.environment.isEnabled)
-    }
+    func refresh(_ view: UISearchTextField, context: Context) { update(view, coordinator: context.coordinator, enabled: context.environment.isEnabled) }
     func update(_ view: UISearchTextField, coordinator: Coordinator, enabled: Bool) {
       coordinator.field = self
       if view.text != text, view.markedTextRange == nil { view.text = text }
       if view.placeholder != prompt { view.placeholder = prompt }
       if view.isEnabled != enabled { view.isEnabled = enabled }
       guard isFocused?.wrappedValue == true, !view.isFirstResponder else { return }
-      Task { @MainActor [weak view] in
-        guard let view, !view.isFirstResponder else { return }
-        view.becomeFirstResponder()
-      }
+      Task { @MainActor [weak view] in if let view, !view.isFirstResponder { view.becomeFirstResponder() } }
     }
   }
   extension SearchField.Coordinator: UITextFieldDelegate {

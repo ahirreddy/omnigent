@@ -66,21 +66,21 @@ func asyncAction<Res>(_ body: @escaping @MainActor () async -> Res) -> VoidActio
   { Task { _ = await body() } }
 }
 func asyncAction<Arg, Res>(_ body: @escaping @MainActor (Arg) async -> Res)
-  -> @MainActor (Arg) -> Void
+  -> @MainActor (Arg) ->
+  Void
 { { arg in Task { _ = await body(arg) } } }
-func asyncAction<First, Second, Res>(_ body: @escaping @MainActor (First, Second) async -> Res)
-  -> @MainActor (First, Second) -> Void
+func asyncAction<A, B, Res>(_ body: @escaping @MainActor (A, B) async -> Res)
+  -> @MainActor (A, B)
+  -> Void
 { { first, second in Task { _ = await body(first, second) } } }
-func asyncAction<First, Second, Third, Res>(
-  _ body: @escaping @MainActor (First, Second, Third) async -> Res
-) -> @MainActor (First, Second, Third) -> Void {
-  { first, second, third in Task { _ = await body(first, second, third) } }
-}
+func asyncAction<A, B, C, Res>(_ body: @escaping @MainActor (A, B, C) async -> Res)
+  -> @MainActor (A, B, C) -> Void
+{ { first, second, third in Task { _ = await body(first, second, third) } } }
 func callbackAction<Arg, Res>(_ body: @escaping @MainActor (Arg) async -> Res)
   -> @MainActor (Arg, @escaping @MainActor (Res) -> Void) -> Void
 { { arg, done in Task { done(await body(arg)) } } }
-func callbackAction<First, Second, Res>(_ body: @escaping @MainActor (First, Second) async -> Res)
-  -> @MainActor (First, Second, @escaping @MainActor (Res) -> Void) -> Void
+func callbackAction<A, B, Res>(_ body: @escaping @MainActor (A, B) async -> Res)
+  -> @MainActor (A, B, @escaping @MainActor (Res) -> Void) -> Void
 { { first, second, done in Task { done(await body(first, second)) } } }
 nonisolated extension Int64 {
   var unixDate: Date { Date(timeIntervalSince1970: TimeInterval(self)) }
@@ -105,8 +105,8 @@ nonisolated extension Sequence {
   func keyed<Key: Hashable>(by key: (Element) -> Key) -> [Key: Element] {
     Dictionary(map { (key($0), $0) }, uniquingKeysWith: { first, _ in first })
   }
-  func keyed<Key: Hashable, Value>(by key: (Element) -> Key, value: (Element) -> Value) -> [Key:
-    Value]
+  func keyed<Key: Hashable, Value>(by key: (Element) -> Key, value: (Element) -> Value)
+    -> [Key: Value]
   { Dictionary(map { (key($0), value($0)) }, uniquingKeysWith: { first, _ in first }) }
 }
 nonisolated extension Sequence where Element == CoreSession {
@@ -279,9 +279,8 @@ final class PageAdapterContent<Model: PageAdapter>: NativeSlot {
   private var (owner, pageID): (AnyHashable, AnyHashable?)
   private var loads: [String: (key: AnyHashable, task: Task<Void, Never>)] = [:]
   private var requested: Set<String> = []
-  private var (observing, attached, bannerInstalled) = (false, false, false)
+  private var (observing, attached) = (false, false)
   private var pageType: ObjectIdentifier?
-  private var retained: [ObjectIdentifier: NativeView] = [:]
   init(_ model: Model, in context: ViewContext) {
     (self.model, self.context, owner, pageID) = (model, context, model.identity, nil)
     super.init(frame: .zero)
@@ -300,9 +299,7 @@ final class PageAdapterContent<Model: PageAdapter>: NativeSlot {
       (model, model.local) = (next, prior)
     } else {
       stop()
-      (model, owner, pageType, bannerInstalled) = (next, next.identity, nil, false)
-      retained.removeAll()
-      (main.content, content) = (nil, main)
+      (model, owner, pageType, main.content, content) = (next, next.identity, nil, nil, main)
     }
     (self.context, self.context.presentationAnchor) = (context, self)
     refresh()
@@ -350,29 +347,16 @@ final class PageAdapterContent<Model: PageAdapter>: NativeSlot {
     }
   }
   func show<Screen: PageContent>(
-    _ screen: Screen, id: AnyHashable? = nil, retain: Bool = false, in override: ViewContext? = nil
+    _ screen: Screen, id: AnyHashable? = nil, in override: ViewContext? = nil
   ) {
     let (values, type) = (override ?? context, ObjectIdentifier(Screen.self))
     if pageType == type, pageID == id, let mounted = main.content {
       screen.update(mounted, in: values)
       return
     }
-    (pageType, pageID) = (type, id)
-    if retain, let saved = retained[type] {
-      screen.update(saved, in: values)
-      main.content = saved
-    } else {
-      let view = screen.makeView(in: values)
-      main.content = view
-      if retain { retained[type] = view }
-    }
+    (pageType, pageID, main.content) = (type, id, screen.makeView(in: values))
   }
   func show(_ view: NativeView) { (pageType, pageID, main.content) = (nil, nil, view) }
-  func banner(_ binding: NativeValue<TransientBanner?>) {
-    guard !bannerInstalled else { return }
-    content = nil
-    (content, bannerInstalled) = (main.transientBanner(binding, in: context), true)
-  }
   func unavailable(
     _ title: String, symbol: String, message: String? = nil, actions: [NativeView] = [],
     identifier: String? = nil

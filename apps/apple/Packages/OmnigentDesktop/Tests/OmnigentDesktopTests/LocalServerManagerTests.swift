@@ -15,69 +15,43 @@ import Testing
 #endif
 
 typealias ProcAct = @Sendable (FakeProcess) -> Void
-struct StubReply: Sendable {
-  let status: Int
-  let body: String
-  let loc: String?
-}
+struct StubReply: Sendable { let status: Int, body: String, loc: String? }
 let fakeCLI = "/fake/bin/omnigent"
-func chk(_ flags: Bool..., sourceLocation: SourceLocation = #_sourceLocation) {
-  for flag in flags { #expect(flag, sourceLocation: sourceLocation) }
+func chk(_ flags: Bool..., sourceLocation: SourceLocation = #_sourceLocation) { for flag in flags { #expect(flag, sourceLocation: sourceLocation) } }
+func req<Val>(_ val: Val?, sourceLocation: SourceLocation = #_sourceLocation) throws -> Val { try #require(val, sourceLocation: sourceLocation) }
+nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclosure () throws -> Out) -> Bool {
+  if case .failure(let err) = Result(catching: act) { err is Err } else { false }
 }
-func req<Val>(_ val: Val?, sourceLocation: SourceLocation = #_sourceLocation) throws -> Val {
-  try #require(val, sourceLocation: sourceLocation)
-}
-nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclosure () throws -> Out)
-  -> Bool
-{ if case .failure(let err) = Result(catching: act) { err is Err } else { false } }
-nonisolated func badAny<Out>(_ act: @autoclosure () throws -> Out) -> Bool {
-  if case .failure = Result(catching: act) { true } else { false }
-}
+nonisolated func badAny<Out>(_ act: @autoclosure () throws -> Out) -> Bool { if case .failure = Result(catching: act) { true } else { false } }
 func url(_ raw: String) throws -> URL { try req(URL(string: raw)) }
 func loopback(_ port: Int) throws -> URL { try req(LocalServerEndpoint.loopbackURL(port: port)) }
-func rep(_ code: Int, _ body: String = "", _ loc: String? = nil) -> StubReply {
-  StubReply(status: code, body: body, loc: loc)
-}
-func announces(_ port: Int) -> ProcAct {
-  { $0.print("Starting omnigent server on 127.0.0.1:\(port)") }
-}
+func rep(_ code: Int, _ body: String = "", _ loc: String? = nil) -> StubReply { StubReply(status: code, body: body, loc: loc) }
+func announces(_ port: Int) -> ProcAct { { $0.print("Starting omnigent server on 127.0.0.1:\(port)") } }
 func writeText(_ text: String, to file: URL) throws {
-  try FileManager.default.createDirectory(
-    at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+  try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
   try Data(text.utf8).write(to: file)
 }
 func freshDefaults(_ prefix: String = "ai.omnigent.desktop.tests") throws -> UserDefaults {
-  let suite = "\(prefix).\(UUID().uuidString)"
-  let defs = try req(UserDefaults(suiteName: suite))
+  let suite = "\(prefix).\(UUID().uuidString)", defs = try req(UserDefaults(suiteName: suite))
   defs.removePersistentDomain(forName: suite)
   return defs
 }
-@MainActor func waitUntil(_ dur: Duration = .seconds(5), _ cond: () -> Bool) async {
-  _ = await MainLoop.waitUntil(timeout: dur, cond)
-}
+@MainActor func waitUntil(_ dur: Duration = .seconds(5), _ cond: () -> Bool) async { _ = await MainLoop.waitUntil(timeout: dur, cond) }
 final class TempDir: Sendable {
   let url = FileManager.default.temporaryDirectory.appending(path: "ot-\(UUID().uuidString)")
-  init() throws {
-    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-  }
+  init() throws { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
   deinit { try? FileManager.default.removeItem(at: url) }
 }
 final class FakeProcess: LocalProcessHandle {
-  let pid: Int32
-  let output: AsyncStream<LocalProcessOutput>
-  let launch: LocalProcessLaunch
-  private let termExits: Bool
-  private let cont: AsyncStream<LocalProcessOutput>.Continuation
-  private let state = Mutex<(exit: LocalProcessExit?, sigs: [LocalProcessSignal])>((nil, []))
+  let pid: Int32, output: AsyncStream<LocalProcessOutput>, launch: LocalProcessLaunch
+  private let termExits: Bool, cont: AsyncStream<LocalProcessOutput>.Continuation, state = Mutex<(exit: LocalProcessExit?, sigs: [LocalProcessSignal])>((nil, []))
   init(pid: Int32, launch: LocalProcessLaunch, termExits: Bool) {
     (self.pid, self.launch, self.termExits) = (pid, launch, termExits)
     (output, cont) = AsyncStream.makeStream(of: LocalProcessOutput.self)
   }
   var signals: [LocalProcessSignal] { state.withLock(\.sigs) }
   var exited: Bool { state.withLock { $0.exit != nil } }
-  func print(_ line: String, stream: LocalProcessOutput.Stream = .standardOutput) {
-    cont.yield(LocalProcessOutput(stream, Data((line + "\n").utf8)))
-  }
+  func print(_ line: String, stream: LocalProcessOutput.Stream = .standardOutput) { cont.yield(LocalProcessOutput(stream, Data((line + "\n").utf8))) }
   func exit(_ code: LocalProcessExit) {
     cont.finish()
     state.withLock { if $0.exit == nil { $0.exit = code } }
@@ -99,10 +73,8 @@ final class FakeProcess: LocalProcessHandle {
 }
 final class FakeRunner: LocalProcessRunning {
   struct State {
-    var (procs, acts) = ([] as [FakeProcess], [] as [ProcAct])
-    var (ext, extSigs) = ([:] as [Int32: LocalProcessIdentity], [] as [(Int32, LocalProcessSignal)])
-    var (busy, noTerm) = (Set<Int>(), false)
-    var (launchErr, portErr) = (nil as LocalServerError?, nil as LocalServerError?)
+    var (procs, acts) = ([] as [FakeProcess], [] as [ProcAct]), (ext, extSigs) = ([:] as [Int32: LocalProcessIdentity], [] as [(Int32, LocalProcessSignal)])
+    var (busy, noTerm) = (Set<Int>(), false), (launchErr, portErr) = (nil as LocalServerError?, nil as LocalServerError?)
   }
   let state = Mutex(State())
   var procs: [FakeProcess] { state.withLock(\.procs) }
@@ -113,8 +85,7 @@ final class FakeRunner: LocalProcessRunning {
   func launch(_ launch: LocalProcessLaunch) throws(LocalServerError) -> any LocalProcessHandle {
     if let err = state.withLock(\.launchErr) { throw err }
     let (proc, act) = state.withLock { cur -> (FakeProcess, ProcAct?) in
-      let proc = FakeProcess(
-        pid: Int32(1_001 + cur.procs.count), launch: launch, termExits: !cur.noTerm)
+      let proc = FakeProcess(pid: Int32(1_001 + cur.procs.count), launch: launch, termExits: !cur.noTerm)
       cur.procs.append(proc)
       return (proc, cur.acts.isEmpty ? nil : cur.acts.removeFirst())
     }
@@ -122,16 +93,10 @@ final class FakeRunner: LocalProcessRunning {
     return proc
   }
   func identity(of pid: Int32) -> LocalProcessIdentity? {
-    state.withLock { cur in
-      cur.ext[pid]
-        ?? (cur.procs.contains { $0.pid == pid && !$0.exited }
-          ? LocalProcessIdentity(pid: pid, startMicroseconds: Int64(pid) * 1_000) : nil)
-    }
+    state.withLock { cur in cur.ext[pid] ?? (cur.procs.contains { $0.pid == pid && !$0.exited } ? LocalProcessIdentity(pid: pid, startMicroseconds: Int64(pid) * 1_000) : nil) }
   }
   func waitForExit(ofUnrelated pid: Int32) async {
-    while state.withLock({ $0.ext[pid] != nil }) {
-      guard (try? await Task.sleep(for: .milliseconds(5))) != nil else { return }
-    }
+    while state.withLock({ $0.ext[pid] != nil }) { guard (try? await Task.sleep(for: .milliseconds(5))) != nil else { return } }
   }
   func send(_ sig: LocalProcessSignal, toGroupOf pid: Int32) throws(LocalServerError) {
     state.withLock { cur in
@@ -146,27 +111,22 @@ final class FakeRunner: LocalProcessRunning {
 }
 final class FakeProbe: LocalServerProbing {
   struct State {
-    var (ans, cnt) = ([:] as [URL: [LocalServerProbeResult]], [:] as [URL: Int])
-    var (signIn, bearers) = (CLISignInProbe.unreachable, [] as [String?])
+    var (ans, cnt) = ([:] as [URL: [LocalServerProbeResult]], [:] as [URL: Int]), (signIn, bearers) = (CLISignInProbe.unreachable, [] as [String?])
   }
   let state = Mutex(State())
-  func answer(_ url: URL, _ list: LocalServerProbeResult...) {
-    state.withLock { $0.ans[url] = list }
-  }
+  func answer(_ url: URL, _ list: LocalServerProbeResult...) { state.withLock { $0.ans[url] = list } }
   func signInProbe(_ serverURL: URL, bearer: String?) async -> CLISignInProbe {
     await Task.yield()
-    return state.withLock { cur in
-      cur.bearers.append(bearer)
-      return cur.signIn
+    return state.withLock {
+      $0.bearers.append(bearer)
+      return $0.signIn
     }
   }
   func probe(_ baseURL: URL) async -> LocalServerProbeResult {
     await Task.yield()
     return state.withLock { cur in
       cur.cnt[baseURL, default: 0] += 1
-      guard let list = cur.ans[baseURL], !list.isEmpty else {
-        return .notReady("connection refused")
-      }
+      guard let list = cur.ans[baseURL], !list.isEmpty else { return .notReady("connection refused") }
       if list.count > 1 { cur.ans[baseURL] = Array(list.dropFirst()) }
       return list[0]
     }
@@ -174,8 +134,7 @@ final class FakeProbe: LocalServerProbing {
 }
 final class FakeClock: LocalServerClock {
   private struct State { var (elapsed, sleeps, holds) = (Duration.zero, [] as [Duration], false) }
-  private let base = ContinuousClock.now
-  private let state = Mutex(State())
+  private let base = ContinuousClock.now, state = Mutex(State())
   var now: ContinuousClock.Instant { base + state.withLock(\.elapsed) }
   var recordedSleeps: [Duration] { state.withLock(\.sleeps) }
   func holdLaterSleeps(_ holds: Bool = true) { state.withLock { $0.holds = holds } }
@@ -192,38 +151,24 @@ final class FakeClock: LocalServerClock {
   }
 }
 @MainActor final class LocalServerHarness {
-  let (run, prb, clk) = (FakeRunner(), FakeProbe(), FakeClock())
-  let dir: TempDir
-  let mgr: LocalServerManager
-  let recs: LocalServerRecordStore
-  let deps: LocalServerManager.Dependencies
+  let (run, prb, clk) = (FakeRunner(), FakeProbe(), FakeClock()), dir: TempDir, mgr: LocalServerManager, recs: LocalServerRecordStore, deps: LocalServerManager.Dependencies
   var dataDir: URL { dir.url.appending(path: "data") }
   var prefs: LocalServerPreferences { mgr.preferences }
   var srv: LocalServerStatus { mgr.server }
   var host: LocalHostStatus { mgr.host }
-  init(
-    cap: LocalServerCapability = .available, bins: Set<String> = [fakeCLI],
-    configure: (LocalServerPreferences) -> Void = { _ in }
-  ) throws {
+  init(cap: LocalServerCapability = .available, bins: Set<String> = [fakeCLI], configure: (LocalServerPreferences) -> Void = { _ in }) throws {
     dir = try TempDir()
     let prefs = LocalServerPreferences(defaults: try freshDefaults("ai.omnigent.desktop.lsm"))
     prefs.dataDirectory = dir.url.appending(path: "data").path
     configure(prefs)
     recs = LocalServerRecordStore(directory: dir.url.appending(path: "records"))
-    let sys = LocalCLIDiscovery.System(
-      homeDirectory: dir.url, isExecutableFile: { bins.contains($0) },
-      loginShellPath: { "/fake/bin:/usr/bin:/bin" })
+    let sys = LocalCLIDiscovery.System(homeDirectory: dir.url, isExecutableFile: { bins.contains($0) }, loginShellPath: { "/fake/bin:/usr/bin:/bin" })
     var timing = LocalServerManager.Timing()
     (timing.serverReadiness, timing.hostConnect) = (.seconds(30), .seconds(30))
-    deps = .init(
-      runner: run, probe: prb, clock: clk, records: recs, cliSystem: sys,
-      environment: ["HOME": dir.url.path, "DYLD_INSERT_LIBRARIES": "/x.dylib", "LANG": "C"],
-      homeDirectory: dir.url, timing: timing)
+    deps = .init(runner: run, probe: prb, clock: clk, records: recs, cliSystem: sys, environment: ["HOME": dir.url.path, "DYLD_INSERT_LIBRARIES": "/x.dylib", "LANG": "C"], homeDirectory: dir.url, timing: timing)
     mgr = LocalServerManager(capability: cap, preferences: prefs, dependencies: deps)
   }
-  @discardableResult func startReady(
-    _ port: Int = 6767, man: LocalServerManifest? = nil, trigger: LocalServerStartTrigger? = .user
-  ) async throws -> URL {
+  @discardableResult func startReady(_ port: Int = 6767, man: LocalServerManifest? = nil, trigger: LocalServerStartTrigger? = .user) async throws -> URL {
     let tgt = try loopback(port)
     _ = (run.script(announces(port)), prb.answer(tgt, .ready(man)))
     if let trigger { await mgr.startServer(trigger: trigger) }
@@ -231,9 +176,7 @@ final class FakeClock: LocalServerClock {
   }
 }
 final class LoopbackStub: Sendable {
-  let listener: NWListener
-  let port: Int
-  let url: URL
+  let listener: NWListener, port: Int, url: URL
   init(_ replies: [String: StubReply]) async throws {
     let params = NWParameters.tcp
     params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
@@ -242,13 +185,10 @@ final class LoopbackStub: Sendable {
     sock.newConnectionHandler = { conn in
       conn.start(queue: .global())
       conn.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { data, _, _, _ in
-        let path =
-          data.flatMap { String(bytes: $0, encoding: .utf8) }?.split(separator: " ").dropFirst()
-          .first.map(String.init) ?? ""
+        let path = data.flatMap { String(bytes: $0, encoding: .utf8) }?.split(separator: " ").dropFirst().first.map(String.init) ?? ""
         let rep = replies[path] ?? StubReply(status: 404, body: "", loc: nil)
         let hdr = rep.loc.map { "Location: \($0)\r\n" } ?? ""
-        let head = "HTTP/1.1 \(rep.status) OK\r\nContent-Length: \(rep.body.utf8.count)\r\n"
-        let raw = Data((head + "Connection: close\r\n\(hdr)\r\n\(rep.body)").utf8)
+        let raw = Data(("HTTP/1.1 \(rep.status) OK\r\nContent-Length: \(rep.body.utf8.count)\r\nConnection: close\r\n\(hdr)\r\n\(rep.body)").utf8)
         conn.send(content: raw, completion: .contentProcessed { _ in conn.cancel() })
       }
     }
@@ -267,14 +207,11 @@ final class LoopbackStub: Sendable {
 }
 #if os(macOS)
   @MainActor final class DesktopFixture {
-    let local: LocalServerHarness
-    let desktop: DesktopController
+    let local: LocalServerHarness, desktop: DesktopController
     var issues: [DesktopIssue] = []
     init(cap: LocalServerCapability = .available) throws {
       local = try LocalServerHarness(cap: cap)
-      desktop = DesktopController(
-        defaults: try freshDefaults("ai.omnigent.desktop.view-tests"), managedDomains: [],
-        localServerCapability: cap, localServerDependencies: local.deps)
+      desktop = DesktopController(defaults: try freshDefaults("ai.omnigent.desktop.view-tests"), managedDomains: [], localServerCapability: cap, localServerDependencies: local.deps)
       desktop.localServerPreferences.dataDirectory = local.dataDir.path
       desktop.onIssue = { [weak self] in self?.issues.append($0) }
     }
@@ -286,300 +223,175 @@ final class LoopbackStub: Sendable {
     static var state: State { lock.withLock { $0 } }
     private static let installation: Void = {
       SystemSideEffects.install()
-      replace(
-        NSSound.self, "play",
-        with: { snd, _ in
-          lock.withLock { $0.sounds.append(MainActor.assumeIsolated { snd.name ?? "" }) }
-          return true
-        } as @convention(c) (NSSound, Selector) -> Bool)
-      replace(
-        NSApplication.self, "replyToApplicationShouldTerminate:",
-        with: { _, _, ans in lock.withLock { $0.terms.append(ans) } }
-          as @convention(c) (NSApplication, Selector, Bool) -> Void)
-      replace(
-        NSApplication.self, "requestUserAttention:",
-        with: { _, _, _ in
-          lock.withLock { $0.attn += 1 }
-          return 0
-        } as @convention(c) (NSApplication, Selector, UInt) -> Int)
+      replace(NSSound.self, "play", with: { snd, _ in lock.withLock { $0.sounds.append(MainActor.assumeIsolated { snd.name ?? "" }) }; return true } as @convention(c) (NSSound, Selector) -> Bool)
+      replace(NSApplication.self, "replyToApplicationShouldTerminate:", with: { _, _, ans in lock.withLock { $0.terms.append(ans) } } as @convention(c) (NSApplication, Selector, Bool) -> Void)
+      replace(NSApplication.self, "requestUserAttention:", with: { _, _, _ in lock.withLock { $0.attn += 1 }; return 0 } as @convention(c) (NSApplication, Selector, UInt) -> Int)
     }()
     static func reset() {
       _ = (installation, SystemSideEffects.reset())
       lock.withLock { $0 = State() }
     }
     private static func replace<Impl>(_ owner: AnyClass, _ name: String, with impl: Impl) {
-      guard let method = unsafe class_getInstanceMethod(owner, NSSelectorFromString(name)) else {
-        preconditionFailure("DesktopSideEffects: \(owner) has no \(name)")
-      }
+      guard let method = unsafe class_getInstanceMethod(owner, NSSelectorFromString(name)) else { preconditionFailure("DesktopSideEffects: \(owner) has no \(name)") }
       unsafe method_setImplementation(method, unsafeBitCast(impl, to: IMP.self))
     }
   }
 #endif
 @Suite struct LocalServerInfraTests {
-  private func discover(
-    cfg: String? = nil, chk: URL? = nil, bins: Set<String> = [], path: String? = "/bin"
-  ) async throws -> LocalCLIResolution {
-    let sys = LocalCLIDiscovery.System(
-      homeDirectory: URL(filePath: "/u"), isExecutableFile: { bins.contains($0) },
-      loginShellPath: { () throws(LocalServerError) in
-        guard let path else { throw .commandFailed(command: "zsh", exit: .exited(1), output: "") }
-        return path
-      })
-    return try await LocalCLIDiscovery(configuredPath: cfg, developmentCheckout: chk, system: sys)
-      .discover()
+  private func discover(cfg: String? = nil, chk: URL? = nil, bins: Set<String> = [], path: String? = "/bin") async throws -> LocalCLIResolution {
+    let sys = LocalCLIDiscovery.System(homeDirectory: URL(filePath: "/u"), isExecutableFile: { bins.contains($0) }, loginShellPath: { () throws(LocalServerError) in
+      guard let path else { throw .commandFailed(command: "zsh", exit: .exited(1), output: "") }
+      return path
+    })
+    return try await LocalCLIDiscovery(configuredPath: cfg, developmentCheckout: chk, system: sys).discover()
   }
   private func shell(_ args: [String], env: [String: String] = [:]) -> LocalProcessLaunch {
-    .init(
-      executable: URL(filePath: "/bin/sh"), arguments: args, environment: env,
-      workingDirectory: URL(filePath: "/"))
+    .init(executable: URL(filePath: "/bin/sh"), arguments: args, environment: env, workingDirectory: URL(filePath: "/"))
   }
   @Test @MainActor func cliDiscoveryAndParsing() async throws {
     for (cfg, chkPath, bins, path, src, warns) in [
-      (
-        "/opt/omni" as String?, nil as URL?, Set(["/opt/omni"]), nil as String?,
-        LocalCLICommand.Source.configured, 1
-      ), (nil, nil, ["/u/.pyenv/shims/omnigent"], "/u/.pyenv/shims:/bin", .loginShellPath, 0),
+      ("/opt/omni" as String?, nil as URL?, Set(["/opt/omni"]), nil as String?, LocalCLICommand.Source.configured, 1),
+      (nil, nil, ["/u/.pyenv/shims/omnigent"], "/u/.pyenv/shims:/bin", .loginShellPath, 0),
       (nil, nil, ["/opt/homebrew/bin/omni"], "/bin", .knownLocation, 0),
-      (
-        nil, URL(filePath: "/src/o"), ["/src/o/.venv/bin/omnigent"], "/bin", .developmentCheckout, 0
-      ),
+      (nil, URL(filePath: "/src/o"), ["/src/o/.venv/bin/omnigent"], "/bin", .developmentCheckout, 0),
     ] {
       let res = try await discover(cfg: cfg, chk: chkPath, bins: bins, path: path)
       chk(res.command.source == src, res.warnings.count == warns)
     }
-    await #expect(throws: LocalServerError.configuredCLIInvalid(path: "/missing")) {
-      try await discover(cfg: "/missing", path: nil)
-    }
+    await #expect(throws: LocalServerError.configuredCLIInvalid(path: "/missing")) { try await discover(cfg: "/missing", path: nil) }
     await #expect(throws: LocalServerError.self) { _ = try await discover(path: "/a") }
-    let (ann, recParse) = (LocalServerManager.announcedPort(in:), CanonicalServerRecord.parse)
-    let (prob, pol) = (URLSessionLocalServerProbe.healthProblem, LocalRestartPolicy())
-    let man = try LocalServerManifest.decode(
-      Data(#"{"manifest_version":2,"server_version":"1.2","auth":{"mode":"none"}}"#.utf8))
+    let (ann, recParse, prob, pol) = (LocalServerManager.announcedPort(in:), CanonicalServerRecord.parse, URLSessionLocalServerProbe.healthProblem, LocalRestartPolicy())
+    let man = try LocalServerManifest.decode(Data(#"{"manifest_version":2,"server_version":"1.2","auth":{"mode":"none"}}"#.utf8))
     let log = LocalProcessLog(capacity: 10)
     log.append(.init(.standardOutput, Data("hel".utf8)))
     let stripped = log.append(.init(.standardOutput, Data("lo \u{1B}[32mg\u{1B}[0m\n".utf8)))
     for idx in 0..<25 { log.appendEvent("l \(idx)") }
-    let tmp = try TempDir()
+    let (tmp, rec) = (try TempDir(), LocalServerRecord(kind: .server, process: .init(pid: 9, startMicroseconds: 10), port: 6767, commandLine: "omnigent server", recordedAt: Date(timeIntervalSince1970: 1_000)))
     let store = LocalServerRecordStore(directory: tmp.url)
-    let rec = LocalServerRecord(
-      kind: .server, process: .init(pid: 9, startMicroseconds: 10), port: 6767,
-      commandLine: "omnigent server", recordedAt: Date(timeIntervalSince1970: 1_000))
     try store.write(rec)
     let attrs = try FileManager.default.attributesOfItem(atPath: store.fileURL(.server).path)
     try writeText("{", to: store.fileURL(.host))
     try chk(
-      LoginShell.parse("hi\n\(LoginShell.marker)/a:/b\(LoginShell.marker)\n") == "/a:/b",
-      ann("Starting omnigent server on 127.0.0.1:6767") == 6767,
-      ann("Starting omnigent server on [::1]:7001") == 7001, recParse("123\n6767\n")?.port == 6767,
-      recParse("123\n0") == nil,
-      man == LocalServerManifest(manifestVersion: 2, serverVersion: "1.2", authMode: "none"),
-      prob(Data(#"{"status":"ok"}"#.utf8)) == nil, prob(Data(#"{"status":"up"}"#.utf8)) != nil,
-      (1...5).compactMap(pol.delay(forAttempt:)) == [1, 2, 4, 8, 16].map(Duration.seconds),
-      pol.delay(forAttempt: 6) == nil, pol.attempt(after: 3, uptime: .seconds(61)) == 1,
-      stripped == ["hello g"], log.lines.count <= 11, log.droppedLineCount > 0,
-      store.read(.server) == rec, (attrs[.posixPermissions] as? Int) == 0o600,
-      bad(LocalServerError.self, try store.read(.host)))
+      LoginShell.parse("hi\n\(LoginShell.marker)/a:/b\(LoginShell.marker)\n") == "/a:/b", ann("Starting omnigent server on 127.0.0.1:6767") == 6767,
+      ann("Starting omnigent server on [::1]:7001") == 7001, recParse("123\n6767\n")?.port == 6767, recParse("123\n0") == nil,
+      man == LocalServerManifest(manifestVersion: 2, serverVersion: "1.2", authMode: "none"), prob(Data(#"{"status":"ok"}"#.utf8)) == nil,
+      prob(Data(#"{"status":"up"}"#.utf8)) != nil, (1...5).compactMap(pol.delay(forAttempt:)) == [1, 2, 4, 8, 16].map(Duration.seconds),
+      pol.delay(forAttempt: 6) == nil, pol.attempt(after: 3, uptime: .seconds(61)) == 1, stripped == ["hello g"], log.lines.count <= 11,
+      log.droppedLineCount > 0, store.read(.server) == rec, (attrs[.posixPermissions] as? Int) == 0o600, bad(LocalServerError.self, try store.read(.host)))
   }
   @Test func posixSpawnAndLoopback() async throws {
-    let run = PosixSpawnProcessRunner()
-    let proc = try run.launch(
-      shell(["-c", "echo out; echo err >&2; echo \"$ONLY\"; exit 3"], env: ["ONLY": "this"]))
+    let run = PosixSpawnProcessRunner(), proc = try run.launch(shell(["-c", "echo out; echo err >&2; echo \"$ONLY\"; exit 3"], env: ["ONLY": "this"]))
     var (out, err) = (Data(), Data())
-    for await chunk in proc.output {
-      if chunk.stream == .standardOutput { out.append(chunk.data) } else { err.append(chunk.data) }
-    }
-    let code = await proc.waitForExit()
-    let slp = try run.launch(shell(["-c", "sleep 30 & wait"]))
+    for await chunk in proc.output { if chunk.stream == .standardOutput { out.append(chunk.data) } else { err.append(chunk.data) } }
+    let (code, slp) = (await proc.waitForExit(), try run.launch(shell(["-c", "sleep 30 & wait"])))
     try slp.send(.terminate)
     let termExit = await slp.waitForExit()
-    let manJSON =
-      #"{"manifest_version":2,"server_version":"1.2","server_name":"Lab","auth":{"mode":"none"}}"#
+    let manJSON = #"{"manifest_version":2,"server_version":"1.2","server_name":"Lab","auth":{"mode":"none"}}"#
     let stub = try await LoopbackStub([
-      "/health": rep(200, #"{"status":"ok"}"#), "/.well-known/omnigent.json": rep(200, manJSON),
-      "/v1/me": rep(200), "/moved/v1/me": rep(302, "", "http://127.0.0.1:1/login"),
-      "/bad/health": rep(302, "", "http://127.0.0.1:1/health"), "/desktop-open/ok": rep(204),
-      "/desktop-open/bad": rep(200), "/desktop-open/redir": rep(302, "", "http://127.0.0.1:1/ok"),
+      "/health": rep(200, #"{"status":"ok"}"#), "/.well-known/omnigent.json": rep(200, manJSON), "/v1/me": rep(200),
+      "/moved/v1/me": rep(302, "", "http://127.0.0.1:1/login"), "/bad/health": rep(302, "", "http://127.0.0.1:1/health"),
+      "/desktop-open/ok": rep(204), "/desktop-open/bad": rep(200), "/desktop-open/redir": rep(302, "", "http://127.0.0.1:1/ok"),
     ])
-    let prb = URLSessionLocalServerProbe()
-    let expMan = LocalServerManifest(
-      manifestVersion: 2, serverVersion: "1.2", serverName: "Lab", authMode: "none")
-    let portBusy = try !run.isLoopbackPortAvailable(stub.port)
+    let (prb, expMan, portBusy) = (URLSessionLocalServerProbe(), LocalServerManifest(manifestVersion: 2, serverVersion: "1.2", serverName: "Lab", authMode: "none"), try !run.isLoopbackPortAvailable(stub.port))
     let (pReady, pBad) = await (prb.probe(stub.url), prb.probe(stub.url.appending(path: "bad")))
-    let (sIn, sNeed) = await (
-      prb.signInProbe(stub.url, bearer: "token"),
-      prb.signInProbe(stub.url.appending(path: "moved"), bearer: nil)
-    )
+    let (sIn, sNeed) = await (prb.signInProbe(stub.url, bearer: "token"), prb.signInProbe(stub.url.appending(path: "moved"), bearer: nil))
     let ack = LoopbackDeepLinkAcknowledger(timeout: 1)
-    for (nonce, ok) in [("ok", true), ("bad", false), ("redir", false)] {
-      #expect(try await ack.acknowledge(.init(port: stub.port, nonce: nonce)) == ok)
-    }
+    for (nonce, ok) in [("ok", true), ("bad", false), ("redir", false)] { #expect(try await ack.acknowledge(.init(port: stub.port, nonce: nonce)) == ok) }
     _ = try await (stub.listener.cancel(), Task.sleep(for: .milliseconds(20)))
     let unreach = await prb.signInProbe(stub.url, bearer: nil) == .unreachable
-    chk(
-      code == .exited(3), String(bytes: out, encoding: .utf8) == "out\nthis\n",
-      String(bytes: err, encoding: .utf8) == "err\n", termExit == .signaled(SIGTERM), portBusy,
-      pReady == .ready(expMan), pBad == .rejected("/health returned HTTP 302"), sIn == .signedIn,
-      sNeed == .signInNeeded, unreach)
-    #expect(throws: LocalServerError.spawnFailed(executable: "/nonexistent/x", errno: ENOENT)) {
-      _ = try run.launch(
-        .init(executable: URL(filePath: "/nonexistent/x"), arguments: [], environment: [:]))
-    }
-    await #expect(throws: DeepLinkAcknowledgmentError.self) {
-      try await ack.acknowledge(.init(port: stub.port, nonce: "ok"))
-    }
+    chk(code == .exited(3), String(bytes: out, encoding: .utf8) == "out\nthis\n", String(bytes: err, encoding: .utf8) == "err\n", termExit == .signaled(SIGTERM), portBusy, pReady == .ready(expMan), pBad == .rejected("/health returned HTTP 302"), sIn == .signedIn, sNeed == .signInNeeded, unreach)
+    #expect(throws: LocalServerError.spawnFailed(executable: "/nonexistent/x", errno: ENOENT)) { _ = try run.launch(.init(executable: URL(filePath: "/nonexistent/x"), arguments: [], environment: [:])) }
+    await #expect(throws: DeepLinkAcknowledgmentError.self) { try await ack.acknowledge(.init(port: stub.port, nonce: "ok")) }
   }
   @Test func remoteHostLauncherAndAliases() async throws {
-    let tmp = try TempDir()
-    let root = tmp.url
-    for (rel, txt) in [
-      (".ssh/m.ssh", ""), (".ssh/m_a.b.ssh", ""), (".ms/h", "main"),
-      (".ms-one/h", "one.example.test"), ("c.toml", "[instance]"),
-    ] { try writeText(txt, to: root.appending(path: rel)) }
-    let bin = root.appending(path: ".omnigent/provider")
-    let shOut =
-      "{\"status\":\"running\",\"ssh_host_name\":\"'\"$CN\"'\",\"instance\":{\"instance_type\":\"med\"}}"
+    let tmp = try TempDir(), root = tmp.url
+    for (rel, txt) in [(".ssh/m.ssh", ""), (".ssh/m_a.b.ssh", ""), (".ms/h", "main"), (".ms-one/h", "one.example.test"), ("c.toml", "[instance]")] { try writeText(txt, to: root.appending(path: rel)) }
+    let bin = root.appending(path: ".omnigent/provider"), shOut = "{\"status\":\"running\",\"ssh_host_name\":\"'\"$CN\"'\",\"instance\":{\"instance_type\":\"med\"}}"
     try writeText("#!/bin/sh\necho '\(shOut)'\n", to: bin)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bin.path)
-    let body =
-      #"{"name":"C","executable":"\#(bin.path)","instanceTypes":["s","l"],"startArguments":["start"],"#
-      + #""sshArguments":["ssh"],"hostCommand":["omni","host"],"loopbackHostCommand":["loc-h"],"#
-      + #""management":{"stopArguments":["stop"],"extendArguments":["ext"],"extensionModes":["ov"],"#
-      + #""inventory":{"statusArguments":["status"],"portHistory":{"relativePath":"ports.json","#
-      + #""defaultKey":"main","namedPrefix":"m_"}}},"instanceNaming":{"environmentVariable":"CN","#
-      + #""directoryPrefix":".ms","hostnameFile":"h","instanceMarkerFile":"r"}}"#
+    let body = #"{"name":"C","executable":"\#(bin.path)","instanceTypes":["s","l"],"startArguments":["start"],"sshArguments":["ssh"],"hostCommand":["omni","host"],"loopbackHostCommand":["loc-h"],"management":{"stopArguments":["stop"],"extendArguments":["ext"],"extensionModes":["ov"],"inventory":{"statusArguments":["status"],"portHistory":{"relativePath":"ports.json","defaultKey":"main","namedPrefix":"m_"}}},"instanceNaming":{"environmentVariable":"CN","directoryPrefix":".ms","hostnameFile":"h","instanceMarkerFile":"r"}}"#
     try writeText(body, to: root.appending(path: ".omnigent/host-launcher.json"))
-    let lch = try req(try RemoteHostLauncher.load(home: root))
-    let srv = try url("https://example.test/team?o=1&name=it's")
-    let rem = try lch.terminalScript(instanceType: "l", server: srv)
-    let loc = try lch.terminalScript(instanceType: "l", server: try url("http://127.0.0.1:6767"))
-    let alias = RemoteHostLauncher.AliasDiscovery(
-      configPath: "c.toml", sshDirectory: ".ssh", prefix: "m")
-    let conf = try await alias.configuredAliases(home: root) { _ in
-      ["m", "m_a.b", "ms_x", "m_bad/p"]
-    }
-    let found = try await alias.sshAliases(home: root)
-    let known = try req(try lch.instanceNaming?.knownInstances(home: root))
-    let restart = try lch.terminalScript(
-      instanceType: "s", server: try url("https://one.example.test"), instanceName: "one",
-      restarting: true)
-    let connect = try lch.terminalScript(
-      instanceType: nil, server: try url("http://localhost:6767"), connectOnly: true)
-    let extend = try lch.extendScript(instanceName: "", mode: "ov")
-    let rep = try await lch.status(instanceName: "b")
-    let dirFwd = try lch.forwardScript(instanceName: "n", local: 1, remote: 65_535, reverse: false)
-    let revFwd = try lch.forwardScript(instanceName: "", local: 8080, remote: 80, reverse: true)
-    let hist = try req(lch.management?.inventory?.portHistory)
-    try writeText(
-      #"{"instances":{"main":{"80":{"local_port":8080}},"m_n":{"22":{"local_port":2222}}}}"#,
-      to: root.appending(path: "ports.json"))
+    let lch = try req(try RemoteHostLauncher.load(home: root)), srv = try url("https://example.test/team?o=1&name=it's")
+    let (rem, loc) = try (lch.terminalScript(instanceType: "l", server: srv), lch.terminalScript(instanceType: "l", server: try url("http://127.0.0.1:6767")))
+    let alias = RemoteHostLauncher.AliasDiscovery(configPath: "c.toml", sshDirectory: ".ssh", prefix: "m")
+    let (conf, found, known) = (try await alias.configuredAliases(home: root) { _ in ["m", "m_a.b", "ms_x", "m_bad/p"] }, try await alias.sshAliases(home: root), try req(try lch.instanceNaming?.knownInstances(home: root)))
+    let (restart, connect, extend, rep) = (
+      try lch.terminalScript(instanceType: "s", server: try url("https://one.example.test"), instanceName: "one", restarting: true),
+      try lch.terminalScript(instanceType: nil, server: try url("http://localhost:6767"), connectOnly: true),
+      try lch.extendScript(instanceName: "", mode: "ov"), try await lch.status(instanceName: "b"))
+    let (dirFwd, revFwd, hist) = (try lch.forwardScript(instanceName: "n", local: 1, remote: 65_535, reverse: false), try lch.forwardScript(instanceName: "", local: 8080, remote: 80, reverse: true), try req(lch.management?.inventory?.portHistory))
+    try writeText(#"{"instances":{"main":{"80":{"local_port":8080}},"m_n":{"22":{"local_port":2222}}}}"#, to: root.appending(path: "ports.json"))
     let mapped = try await hist.mappings(for: "n", home: root).map(\.local)
     chk(
-      badAny(try lch.terminalScript(instanceType: "bad", server: srv)), rem.contains("--no-open"),
-      rem.contains("--background"), loc.contains("127.0.0.1:6767:127.0.0.1:6767"),
-      loc.contains("-O"), loc.contains("forward"), conf == ["m.ssh", "m_a.b.ssh"],
-      Set(found.keys) == Set(conf), Set(known.map(\.name)) == ["", "one"],
-      connect.contains("loc-h"), restart.contains("export CN='one'"), restart.contains("'stop'"),
-      restart.contains("&&"), extend.contains("unset CN"), extend.contains("'ext' 'ov'"),
-      rep.status == "running", rep.sshHostName == "b", rep.instance?.instanceType == "med",
-      dirFwd.contains("'-L' '127.0.0.1:1:127.0.0.1:65535'"),
-      revFwd.contains("'-R' '127.0.0.1:80:127.0.0.1:8080'"),
-      badAny(try lch.extendScript(instanceName: "a/b", mode: "ov")),
-      badAny(try lch.forwardScript(instanceName: "", local: 0, remote: 80, reverse: true)),
-      mapped == [2222])
+      badAny(try lch.terminalScript(instanceType: "bad", server: srv)), rem.contains("--no-open"), rem.contains("--background"),
+      loc.contains("127.0.0.1:6767:127.0.0.1:6767"), loc.contains("-O"), loc.contains("forward"), conf == ["m.ssh", "m_a.b.ssh"],
+      Set(found.keys) == Set(conf), Set(known.map(\.name)) == ["", "one"], connect.contains("loc-h"), restart.contains("export CN='one'"),
+      restart.contains("'stop'"), restart.contains("&&"), extend.contains("unset CN"), extend.contains("'ext' 'ov'"), rep.status == "running",
+      rep.sshHostName == "b", rep.instance?.instanceType == "med", dirFwd.contains("'-L' '127.0.0.1:1:127.0.0.1:65535'"),
+      revFwd.contains("'-R' '127.0.0.1:80:127.0.0.1:8080'"), badAny(try lch.extendScript(instanceName: "a/b", mode: "ov")),
+      badAny(try lch.forwardScript(instanceName: "", local: 0, remote: 80, reverse: true)), mapped == [2222])
   }
   @Test @MainActor func sandboxAndSSHTrust() async throws {
-    let run = FakeRunner()
-    let (host, envID) = ("omnigent-example-123", UUID().uuidString.lowercased())
+    let (run, host, envID) = (FakeRunner(), "omnigent-example-123", UUID().uuidString.lowercased())
     let rtm = SandboxRuntime(executable: URL(filePath: "/usr/local/bin/example"), runner: run)
     func status(_ state: String, id: String? = nil) -> ProcAct {
-      let json =
-        #"{"example":{"name":"\#(host)","state":"\#(state)","execution_profile":"x86","flavor":"std","environment_id":"\#(id ?? envID)"}}"#
+      let json = #"{"example":{"name":"\#(host)","state":"\#(state)","execution_profile":"x86","flavor":"std","environment_id":"\#(id ?? envID)"}}"#
       return { _ = ($0.print(json), $0.exit(.exited(0))) }
     }
     run.script(status("ACTIVE"), status("ACTIVE"), { $0.exit(.exited(0)) })
     let act = try await rtm.status(of: host)
     try await rtm.apply(act)
-    chk(
-      act.action == .keepAwake,
-      run.launches.last?.arguments == ["extend", host, "--for", "24h", "--quiet"])
+    chk(act.action == .keepAwake, run.launches.last?.arguments == ["extend", host, "--for", "24h", "--quiet"])
     run.script(status("STOPPED"), status("STOPPED", id: UUID().uuidString))
     let stale = try await rtm.status(of: host)
     await #expect(throws: SandboxRuntime.Failure.changed) { try await rtm.apply(stale) }
     let (hostID, srv) = (String(repeating: "a", count: 32), try url("https://example.org/service"))
     for badDest in ["-Fconfig", "user@machine arg", "user@machine;echo", "user@@machine"] {
-      #expect(throws: SSHHostConnection.Failure.self) {
-        try SSHHostConnection(destination: badDest, server: srv, installer: nil)
-      }
+      #expect(throws: SSHHostConnection.Failure.self) { try SSHHostConnection(destination: badDest, server: srv, installer: nil) }
     }
     let conn = try SSHHostConnection(destination: "editor@lab", server: srv, installer: nil)
-    let cbURL = try url(
-      "https://example.org/oidc/v1/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A8021%2Fcallback")
-    let base = srv.absoluteString
-    func daemonJSON(_ state: String) -> Data {
-      Data(
-        #"{"daemons":[{"mode":"server","process":"online","host_status":"\#(state)","host_id":"\#(hostID)","target":"\#(base)","server_url":"\#(base)"}]}"#
-          .utf8)
-    }
+    let cbURL = try url("https://example.org/oidc/v1/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A8021%2Fcallback"), base = srv.absoluteString
+    func daemonJSON(_ state: String) -> Data { Data(#"{"daemons":[{"mode":"server","process":"online","host_status":"\#(state)","host_id":"\#(hostID)","target":"\#(base)","server_url":"\#(base)"}]}"#.utf8) }
     let (defs, loc) = (try freshDefaults("trusted-ssh"), try url("http://localhost:6000/test"))
     let store = TrustedSSHHosts(defaults: defs)
     store.record(server: srv, hostID: hostID, destination: "lab")
-    let row = try req(store.records(for: srv).first)
-    let before = store.permits(loc, for: row)
+    let row = try req(store.records(for: srv).first), before = store.permits(loc, for: row)
     store.setTrusted(true, for: row)
-    let restored = TrustedSSHHosts(defaults: defs)
-    let trustedLoc = restored.permits(loc, for: row) && !restored.permits(srv, for: row)
+    let restored = TrustedSSHHosts(defaults: defs), trustedLoc = restored.permits(loc, for: row) && !restored.permits(srv, for: row)
     restored.setTrusted(false, for: row)
     try chk(
-      conn.terminalCommand().contains("editor@lab"),
-      SSHHostConnection.callbackPort(for: cbURL, server: srv) == 8021,
-      bad(
-        SSHHostConnection.Failure.self,
-        try SSHHostConnection.callbackPort(
-          for: try url("https://other.example/sign-in"), server: srv)),
-      SSHHostConnection.confirmedHost(in: daemonJSON("online"), server: srv) == hostID,
-      SSHHostConnection.confirmedHost(in: daemonJSON("offline"), server: srv) == nil, !before,
-      trustedLoc, !restored.permits(loc, for: row))
+      conn.terminalCommand().contains("editor@lab"), SSHHostConnection.callbackPort(for: cbURL, server: srv) == 8021,
+      bad(SSHHostConnection.Failure.self, try SSHHostConnection.callbackPort(for: try url("https://other.example/sign-in"), server: srv)),
+      SSHHostConnection.confirmedHost(in: daemonJSON("online"), server: srv) == hostID, SSHHostConnection.confirmedHost(in: daemonJSON("offline"), server: srv) == nil,
+      !before, trustedLoc, !restored.permits(loc, for: row))
   }
 }
 @Suite @MainActor struct LocalServerManagerTests {
-  private let manifest = LocalServerManifest(manifestVersion: 1, serverVersion: "0.9.0")
-  private let problem = LocalServerError.spawnSetupFailed("no permission")
+  private let manifest = LocalServerManifest(manifestVersion: 1, serverVersion: "0.9.0"), problem = LocalServerError.spawnSetupFailed("no permission")
   private let connected: ProcAct = { $0.print("\u{2713} Connected as 'mac'.") }
-  private func seed(
-    _ har: LocalServerHarness, pid: Int32, port: Int, recStart: Int64 = 1, liveStart: Int64? = nil
-  ) throws {
+  private func seed(_ har: LocalServerHarness, pid: Int32, port: Int, recStart: Int64 = 1, liveStart: Int64? = nil) throws {
     har.run.addExternal(.init(pid: pid, startMicroseconds: liveStart ?? recStart))
-    try har.recs.write(
-      .init(
-        kind: .server, process: .init(pid: pid, startMicroseconds: recStart), port: port,
-        commandLine: "omnigent"))
+    try har.recs.write(.init(kind: .server, process: .init(pid: pid, startMicroseconds: recStart), port: port, commandLine: "omnigent"))
     har.prb.answer(try loopback(port), .ready(manifest))
   }
   @Test func readinessPortsAndStartupFailures() async throws {
     let (ready, srv) = (try LocalServerHarness(), try loopback(6767))
-    ready.run.script(announces(6767))
-    ready.prb.answer(srv, .notReady("refused"), .notReady("HTTP 503"), .ready(manifest))
+    _ = (ready.run.script(announces(6767)), ready.prb.answer(srv, .notReady("refused"), .notReady("HTTP 503"), .ready(manifest)))
     var trig: LocalServerStartTrigger?
     ready.mgr.onServerReady = { trig = $1 }
     await ready.mgr.startServer()
-    let (end, launch) = (try req(ready.srv.endpoint), try req(ready.run.launches.first))
-    let (rec, env) = (try req(try ready.recs.read(.server)), launch.environment)
-    let busy = try LocalServerHarness { $0.port = 7100 }
+    let (end, launch, rec) = (try req(ready.srv.endpoint), try req(ready.run.launches.first), try req(try ready.recs.read(.server)))
+    let (env, busy) = (launch.environment, try LocalServerHarness { $0.port = 7100 })
     busy.run.state.withLock { _ = $0.busy.insert(7100) }
     await busy.mgr.startServer(trigger: .launch)
-    func fail(
-      _ exp: LocalServerStatus, cap: LocalServerCapability = .available,
-      _ setup: (LocalServerHarness) -> Void = { _ in }
-    ) async throws {
+    func fail(_ exp: LocalServerStatus, cap: LocalServerCapability = .available, _ setup: (LocalServerHarness) -> Void = { _ in }) async throws {
       let har = try LocalServerHarness(cap: cap)
       _ = await (setup(har), har.mgr.startServer(trigger: .launch))
       #expect(har.srv == exp)
     }
     try await fail(.unavailable(.appSandbox), cap: .unavailable(.appSandbox))
     try await fail(.failed(.configuredCLIInvalid(path: "/nope"))) { $0.prefs.cliPath = "/nope" }
-    try await fail(.failed(.spawnSetupFailed("port 70000 is out of range"))) {
-      $0.prefs.port = 70_000
-    }
+    try await fail(.failed(.spawnSetupFailed("port 70000 is out of range"))) { $0.prefs.port = 70_000 }
     try await fail(.failed(problem)) {
       $0.prefs.port = 7301
       $0.run.state.withLock { $0.portErr = problem }
@@ -588,36 +400,24 @@ final class LoopbackStub: Sendable {
     _ = (rej.run.script(announces(6767)), rej.prb.answer(srv, .rejected(rejMsg)))
     await rej.mgr.startServer(trigger: .launch)
     let early = try LocalServerHarness()
-    early.run.script(
-      { _ = ($0.print("Traceback: boom", stream: .standardError), $0.exit(.exited(1))) },
-      announces(6767))
+    early.run.script({ _ = ($0.print("Traceback: boom", stream: .standardError), $0.exit(.exited(1))) }, announces(6767))
     await early.mgr.startServer()
-    let exitOK =
-      if case .failed(.exitedBeforeReady(.exited(1), let lines)) = early.srv {
-        lines.contains("Traceback: boom")
-      } else { false }
+    let exitOK = if case .failed(.exitedBeforeReady(.exited(1), let lines)) = early.srv { lines.contains("Traceback: boom") } else { false }
     let earlyRec = try early.recs.read(.server)
     await early.mgr.startServer()
     let timed = LocalServerError.readinessTimedOut(seconds: 30, lastProblem: "connection refused")
     try chk(
-      LocalServerManager.serverFeatures("canvas") == "canvas,harness_install", end.url == srv,
-      end.manifest == manifest, trig == .user, rec.port == 6767,
-      ready.prb.state.withLock { $0.cnt[srv] } == 3, ready.srv.ownership == .owned,
-      rec.process.pid == ready.run.procs.first?.pid,
-      launch.arguments == ["server", "--host", "127.0.0.1", "--no-open"],
-      env["OMNIGENT_DATA_DIR"] == ready.dataDir.path, env["DYLD_INSERT_LIBRARIES"] == nil,
-      env["OMNIGENT_FEATURES"] == "harness_install",
-      busy.srv == .failed(.portUnavailable(port: 7100)), busy.run.launches.isEmpty,
-      busy.mgr.isListening(at: loopback(7100)), !busy.mgr.isListening(at: loopback(7101)),
-      rej.srv == .failed(.notAnOmnigentServer(url: srv, detail: rejMsg)),
-      rej.run.procs.first?.signals == [.interrupt], exitOK, earlyRec == nil,
-      early.srv == .failed(timed), early.run.procs.last?.signals == [.interrupt])
+      LocalServerManager.serverFeatures("canvas") == "canvas,harness_install", end.url == srv, end.manifest == manifest, trig == .user, rec.port == 6767,
+      ready.prb.state.withLock { $0.cnt[srv] } == 3, ready.srv.ownership == .owned, rec.process.pid == ready.run.procs.first?.pid,
+      launch.arguments == ["server", "--host", "127.0.0.1", "--no-open"], env["OMNIGENT_DATA_DIR"] == ready.dataDir.path,
+      env["DYLD_INSERT_LIBRARIES"] == nil, env["OMNIGENT_FEATURES"] == "harness_install", busy.srv == .failed(.portUnavailable(port: 7100)),
+      busy.run.launches.isEmpty, busy.mgr.isListening(at: loopback(7100)), !busy.mgr.isListening(at: loopback(7101)),
+      rej.srv == .failed(.notAnOmnigentServer(url: srv, detail: rejMsg)), rej.run.procs.first?.signals == [.interrupt], exitOK,
+      earlyRec == nil, early.srv == .failed(timed), early.run.procs.last?.signals == [.interrupt])
   }
   @Test func restartAdoptionEscalationAndRecovery() async throws {
-    let cap = try LocalServerHarness()
-    let crash: ProcAct = { $0.exit(.exited(3)) }
-    cap.run.script(announces(6767), announces(6767), crash, crash, crash, crash)
-    cap.prb.answer(try loopback(6767), .ready(manifest))
+    let cap = try LocalServerHarness(), crash: ProcAct = { $0.exit(.exited(3)) }
+    _ = (cap.run.script(announces(6767), announces(6767), crash, crash, crash, crash), cap.prb.answer(try loopback(6767), .ready(manifest)))
     var triggers: [LocalServerStartTrigger] = []
     cap.mgr.onServerReady = { triggers.append($1) }
     await cap.mgr.startServer()
@@ -637,24 +437,17 @@ final class LoopbackStub: Sendable {
     adp.prb.answer(try loopback(7_777), .ready(manifest))
     _ = await (adp.mgr.startServer(), adp.mgr.stopOwnedProcesses())
     let adpOK = adp.srv.ownership == .adopted && !adp.mgr.hasProcessesToStopOnQuit
-    adp.run.script { $0.exit(.exited(0)) }
-    await adp.mgr.stopServer()
+    _ = await (adp.run.script { $0.exit(.exited(0)) }, adp.mgr.stopServer())
     let (kill, rec, stale) = try (LocalServerHarness(), LocalServerHarness(), LocalServerHarness())
     kill.run.state.withLock { $0.noTerm = true }
-    _ = try await (kill.startReady(6767, man: manifest), kill.mgr.stopServer())
-    _ = try await (seed(rec, pid: 5_151, port: 8_888, recStart: 99), rec.mgr.launch())
-    await rec.mgr.stopOwnedProcesses()
-    try seed(stale, pid: 6_161, port: 8_889, recStart: 1, liveStart: 2)
-    await stale.mgr.launch()
+    _ = try await (kill.startReady(6767, man: manifest), kill.mgr.stopServer(), seed(rec, pid: 5_151, port: 8_888, recStart: 99), rec.mgr.launch(), rec.mgr.stopOwnedProcesses())
+    _ = try await (seed(stale, pid: 6_161, port: 8_889, recStart: 1, liveStart: 2), stale.mgr.launch())
     try chk(
       triggers == [.user, .restart(attempt: 1)], sleeps == [1, 2, 4, 8, 16].map(Duration.seconds),
-      cap.srv == .failed(.restartLimitReached(attempts: 5, lastExit: .exited(3))),
-      noR.srv == .crashed(.exited(1), restartAt: nil), adpOK, adp.run.extSigs.isEmpty,
-      adp.srv == .stopped, adp.run.launches.last?.arguments == ["server", "stop"],
-      kill.run.procs.first?.signals == [.interrupt, .kill], kill.srv == .stopped,
-      kill.recs.read(.server) == nil, rec.srv.ownership == .recovered,
-      rec.run.extSigs.map(\.0) == [5_151], stale.recs.read(.server) == nil, stale.srv == .stopped,
-      stale.run.extSigs.isEmpty)
+      cap.srv == .failed(.restartLimitReached(attempts: 5, lastExit: .exited(3))), noR.srv == .crashed(.exited(1), restartAt: nil),
+      adpOK, adp.run.extSigs.isEmpty, adp.srv == .stopped, adp.run.launches.last?.arguments == ["server", "stop"],
+      kill.run.procs.first?.signals == [.interrupt, .kill], kill.srv == .stopped, kill.recs.read(.server) == nil,
+      rec.srv.ownership == .recovered, rec.run.extSigs.map(\.0) == [5_151], stale.recs.read(.server) == nil, stale.srv == .stopped, stale.run.extSigs.isEmpty)
   }
   @Test func commandsAndInstall() async throws {
     let back = try LocalServerHarness()
@@ -662,27 +455,16 @@ final class LoopbackStub: Sendable {
     back.run.procs.first?.exit(.signaled(9))
     await waitUntil { back.clk.recordedSleeps.contains(.seconds(1)) }
     _ = await (back.mgr.stopServer(), back.mgr.waitForScheduledRestarts())
-    let (clk, qRun, tRun) = (FakeClock(), FakeRunner(), FakeRunner())
+    let (clk, qRun, tRun, cmd) = (FakeClock(), FakeRunner(), FakeRunner(), LocalProcessLaunch(executable: URL(filePath: "/bin/sh"), arguments: [], environment: [:]))
     clk.holdLaterSleeps()
-    let cmd = LocalProcessLaunch(
-      executable: URL(filePath: "/bin/sh"), arguments: [], environment: [:])
-    let query = Task {
-      try await LocalCommand.run(
-        cmd, runner: qRun, clock: clk, timeout: .seconds(35), cancelOnDismiss: true)
-    }
+    let query = Task { try await LocalCommand.run(cmd, runner: qRun, clock: clk, timeout: .seconds(35), cancelOnDismiss: true) }
     await waitUntil { !qRun.procs.isEmpty }
     query.cancel()
     let qOut = try await query.value
-    await #expect(throws: LocalServerError.self) {
-      _ = try await LocalCommand.run(cmd, runner: tRun, clock: FakeClock(), timeout: .seconds(1))
-    }
-    chk(
-      back.srv == .stopped, back.run.launches.count == 1, qOut.exit == .signaled(9),
-      qRun.procs.first?.signals == [.kill], tRun.procs.first?.signals == [.kill])
+    await #expect(throws: LocalServerError.self) { _ = try await LocalCommand.run(cmd, runner: tRun, clock: FakeClock(), timeout: .seconds(1)) }
+    chk(back.srv == .stopped, back.run.launches.count == 1, qOut.exit == .signaled(9), qRun.procs.first?.signals == [.kill], tRun.procs.first?.signals == [.kill])
     let uvCmd = "curl -fsSL \(LocalServerManager.installScriptURL) | sh -s -- --non-interactive"
-    for (bins, expArg): (Set<String>, String) in [
-      (Set([fakeCLI, "/fake/bin/uv"]), uvCmd), (Set([fakeCLI]), LocalServerManager.uvInstallCommand),
-    ] {
+    for (bins, expArg): (Set<String>, String) in [(Set([fakeCLI, "/fake/bin/uv"]), uvCmd), (Set([fakeCLI]), LocalServerManager.uvInstallCommand)] {
       let har = try LocalServerHarness(bins: bins)
       har.run.script { $0.exit(.exited(0)) }
       await har.mgr.installCLI()
@@ -690,9 +472,7 @@ final class LoopbackStub: Sendable {
     }
   }
   @Test func hostModeLifecycleAndRecovery() async throws {
-    let (loc, remote, tunnel) = try (
-      loopback(6767), url("https://omnigent.example.com"), loopback(7000)
-    )
+    let (loc, remote, tunnel) = try (loopback(6767), url("https://omnigent.example.com"), loopback(7000))
     let own = try LocalServerHarness()
     try await own.startReady(6767, man: manifest)
     var asked: [URL] = []
@@ -702,18 +482,13 @@ final class LoopbackStub: Sendable {
     }
     _ = await (own.run.script(connected), own.mgr.resumeHost(serverURL: loc))
     let ownOK = own.host == .connected(serverURL: loc, .owned) && asked.isEmpty
-    _ = await (own.mgr.stopHost(), own.mgr.resumeHost(serverURL: loc))
-    _ = await (own.mgr.startHost(serverURL: remote), own.mgr.stopOwnedProcesses())
+    _ = await (own.mgr.stopHost(), own.mgr.resumeHost(serverURL: loc), own.mgr.startHost(serverURL: remote), own.mgr.stopOwnedProcesses())
     let adp = try LocalServerHarness()
     adp.mgr.confirmHostMode = { _ in true }
-    adp.run.script {
-      $0.print("Error: A host daemon is already running for this server (pid 77).")
-      $0.exit(.exited(1))
-    }
+    adp.run.script { _ = ($0.print("Error: A host daemon is already running for this server (pid 77)."), $0.exit(.exited(1))) }
     await adp.mgr.startHost(serverURL: loc)
     let adpOK = adp.host == .connected(serverURL: loc, .adopted)
-    adp.run.script { $0.exit(.exited(0)) }
-    await adp.mgr.stopHost()
+    _ = await (adp.run.script { $0.exit(.exited(0)) }, adp.mgr.stopHost())
     let auth = try LocalServerHarness()
     auth.mgr.confirmHostMode = { _ in true }
     auth.prb.state.withLock { $0.signIn = .signInNeeded }
@@ -721,9 +496,7 @@ final class LoopbackStub: Sendable {
     await auth.mgr.startHost(serverURL: remote)
     let needsAuth = if case .failed(.hostAuthenticationRequired) = auth.host { true } else { false }
     auth.run.state.withLock { $0.launchErr = nil }
-    try writeText(
-      #"{"https://omnigent.example.com":{"token":"tok","expires_at":1}}"#,
-      to: auth.dir.url.appending(path: ".omnigent/auth_tokens.json"))
+    try writeText(#"{"https://omnigent.example.com":{"token":"tok","expires_at":1}}"#, to: auth.dir.url.appending(path: ".omnigent/auth_tokens.json"))
     auth.run.script({ $0.exit(.exited(0)) }, connected)
     let rSlash = try url("https://omnigent.example.com/")
     _ = await (auth.mgr.startHost(serverURL: rSlash), auth.mgr.stopOwnedProcesses())
@@ -736,24 +509,18 @@ final class LoopbackStub: Sendable {
     _ = await (rec.run.script(connected, connected), rec.mgr.startHost(serverURL: tunnel))
     recAsked = 0
     rec.run.procs.last?.exit(.exited(9))
-    await waitUntil(.seconds(2)) {
-      rec.run.launches.count == 2 && rec.host == .connected(serverURL: tunnel, .owned)
-    }
+    await waitUntil(.seconds(2)) { rec.run.launches.count == 2 && rec.host == .connected(serverURL: tunnel, .owned) }
     let left = try LocalServerHarness()
     await left.mgr.startHost()
     let id = LocalProcessIdentity(pid: 7_171, startMicroseconds: 5)
     left.run.addExternal(id)
-    try left.recs.write(
-      .init(kind: .host, process: id, serverURL: tunnel, commandLine: "omnigent host"))
+    try left.recs.write(.init(kind: .host, process: id, serverURL: tunnel, commandLine: "omnigent host"))
     await left.mgr.launch()
     try chk(
-      ownOK, own.prefs.localHostingStopped, own.host == .stopped, asked == [remote], adpOK,
-      !adp.mgr.hasProcessesToStopOnQuit,
-      adp.run.launches.last?.arguments == ["host", "stop", "--server", loc.absoluteString],
-      needsAuth, auth.run.launches.map(\.arguments.first) == ["login", "host"],
-      auth.prb.state.withLock(\.bearers) == [nil, nil],
-      auth.host == .connected(serverURL: rSlash, .owned), recAsked == 0,
-      rec.host == .connected(serverURL: tunnel, .owned), left.host == .failed(.noServerForHost),
-      left.run.extSigs.map(\.0) == [7_171], left.recs.read(.host) == nil)
+      ownOK, own.prefs.localHostingStopped, own.host == .stopped, asked == [remote], adpOK, !adp.mgr.hasProcessesToStopOnQuit,
+      adp.run.launches.last?.arguments == ["host", "stop", "--server", loc.absoluteString], needsAuth,
+      auth.run.launches.map(\.arguments.first) == ["login", "host"], auth.prb.state.withLock(\.bearers) == [nil, nil],
+      auth.host == .connected(serverURL: rSlash, .owned), recAsked == 0, rec.host == .connected(serverURL: tunnel, .owned),
+      left.host == .failed(.noServerForHost), left.run.extSigs.map(\.0) == [7_171], left.recs.read(.host) == nil)
   }
 }

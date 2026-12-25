@@ -10,12 +10,7 @@ import Foundation
   public import UIKit
 #endif
 nonisolated struct SidebarPeek: Equatable {
-  enum Phase: Equatable {
-    case hidden
-    case revealing(Int)
-    case shown
-    case hiding(Int)
-  }
+  enum Phase: Equatable { case hidden, revealing(Int), shown, hiding(Int) }
   struct Timer: Equatable {
     let token: Int
     let delay: Duration
@@ -25,12 +20,7 @@ nonisolated struct SidebarPeek: Equatable {
   private(set) var phase: Phase
   private var lastToken = 0
   init(isShown: Bool = false) { phase = isShown ? .shown : .hidden }
-  var isShown: Bool {
-    switch phase {
-    case .shown, .hiding: true
-    case .hidden, .revealing: false
-    }
-  }
+  var isShown: Bool { if case .shown = phase { true } else if case .hiding = phase { true } else { false } }
   var pendingTimer: Timer? {
     switch phase {
     case .revealing(let token): Timer(token: token, delay: Self.revealDelay)
@@ -63,9 +53,7 @@ nonisolated struct SidebarPeek: Equatable {
 #if os(macOS)
   enum WorkspaceToolbarIcon {
     static let (side, gap, points): (CGFloat, CGFloat, CGFloat) = (28, 4, 14)
-    static func style(_ button: NSButton) {
-      (button.symbolConfiguration, button.contentTintColor) = (.init(pointSize: points, weight: .medium), .labelColor)
-    }
+    static func style(_ button: NSButton) { (button.symbolConfiguration, button.contentTintColor) = (.init(pointSize: points, weight: .medium), .labelColor) }
     static func slot(_ view: NSView) -> NSView {
       guard let button = view as? ContentAction, button.imagePosition == .imageOnly else { return view }
       style(button)
@@ -75,9 +63,7 @@ nonisolated struct SidebarPeek: Equatable {
   final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     typealias ID = NSToolbarItem.Identifier
     private static let (sidebar, separator, tabs, controls, actions) = (ID("workspace.sidebar"), ID("workspace.separator"), ID("workspace.tabs"), ID("workspace.controls"), ID("workspace.actions"))
-    private let bar = NSToolbar(identifier: "workspace.toolbar")
-    private let split: NSSplitView
-    private let space: TitlebarStripSpace
+    private let (bar, split, space): (NSToolbar, NSSplitView, TitlebarStripSpace)
     private let (anchor, strip, controls, actions) = (TitlebarStripAnchorView(), ToolbarSlot(frame: .zero), ToolbarSlot(frame: .zero), ToolbarSlot(frame: .zero))
     private let (sizing, overflow) = (NativeObservation(), NativeObservation())
     private weak var host: NSWindow?
@@ -86,30 +72,24 @@ nonisolated struct SidebarPeek: Equatable {
     private(set) var showsStrip = false
     var toggle: (() -> Void)?
     init(split: NSSplitView, space: TitlebarStripSpace) {
-      (self.split, self.space) = (split, space)
+      (bar, self.split, self.space) = (NSToolbar(identifier: "workspace.toolbar"), split, space)
       super.init()
       (bar.displayMode, bar.delegate, anchor.space) = (.iconOnly, self, space)
       strip.addSubview(anchor)
-      sizing.start {
-        Measurement(width: space.stripWidth(sidebarHidden: space.isSidebarHidden), hidden: space.isSidebarHidden)
-      } deliver: { [weak self] measurement in
+      sizing.start({ Measurement(width: space.stripWidth(sidebarHidden: space.isSidebarHidden), hidden: space.isSidebarHidden) }, deliver: { [weak self] measurement in
         guard let self else { return }
-        (self.strip.fixedWidth, self.anchor.isSidebarHidden) = (measurement.width, measurement.hidden)
-        self.anchor.sizeItem()
-      }
-      overflow.bind { space.stripOffer } update: { [weak self] _ in
-        guard let self, self.showsStrip, self.host != nil, let index = self.bar.items.firstIndex(where: { $0.itemIdentifier == Self.tabs }) else { return }
-        self.bar.removeItem(at: index)
-        self.bar.insertItem(withItemIdentifier: Self.tabs, at: index)
-      }
+        (strip.fixedWidth, anchor.isSidebarHidden) = (measurement.width, measurement.hidden)
+        anchor.sizeItem()
+      })
+      overflow.bind({ space.stripOffer }, update: { [weak self] _ in
+        guard let self, showsStrip, host != nil, let index = bar.items.firstIndex(where: { $0.itemIdentifier == Self.tabs }) else { return }
+        bar.removeItem(at: index)
+        bar.insertItem(withItemIdentifier: Self.tabs, at: index)
+      })
     }
-    private struct Measurement: Equatable {
-      var width: CGFloat
-      var hidden: Bool
-    }
+    private struct Measurement: Equatable { let (width, hidden): (CGFloat, Bool) }
     func prepareForSidebar(span: CGFloat) {
-      guard showsStrip else { return }
-      anchor.narrow(to: TitlebarMetrics.stripWidth(detailWidth: space.detailWidth - span, isSidebarHidden: false, trailingItems: space.trailingItems, controlWidth: space.controlWidth))
+      if showsStrip { anchor.narrow(to: TitlebarMetrics.stripWidth(detailWidth: space.detailWidth - span, isSidebarHidden: false, trailingItems: space.trailingItems, controlWidth: space.controlWidth)) }
     }
     func install(in window: NSWindow) {
       guard host !== window || window.toolbar !== bar else { return }
@@ -145,9 +125,7 @@ nonisolated struct SidebarPeek: Equatable {
         #endif
         let buttons = TabStripControls(state: tabs.state, actions: tabs.actions)
         if let mounted = controls.content, hadTabs, !wasCompact { buttons.update(mounted, in: self.context) } else { controls.content = buttons.makeView(in: self.context) }
-      } else {
-        controls.content = context.sessionlessNewTab?(context)
-      }
+      } else { controls.content = context.sessionlessNewTab?(context) }
       synchronize()
     }
     func conversation(_ items: ConversationToolbarItems?) {
@@ -155,8 +133,7 @@ nonisolated struct SidebarPeek: Equatable {
       synchronize()
     }
     private var identifiers: [ID] {
-      [Self.sidebar, Self.separator] + (showsStrip ? [Self.tabs] : []) + [.flexibleSpace]
-        + (controls.content != nil ? [Self.controls] : []) + (actions.content != nil ? [Self.actions] : [])
+      [Self.sidebar, Self.separator] + (showsStrip ? [Self.tabs] : []) + [.flexibleSpace] + (controls.content != nil ? [Self.controls] : []) + (actions.content != nil ? [Self.actions] : [])
     }
     // Reserve new buttons before AppKit can fold the strip at its previous width.
     private func reserveControls() {
@@ -175,9 +152,7 @@ nonisolated struct SidebarPeek: Equatable {
       applyTitle()
       let desired = identifiers
       for index in bar.items.indices.reversed() where !desired.contains(bar.items[index].itemIdentifier) { bar.removeItem(at: index) }
-      for (index, identifier) in desired.enumerated() where index >= bar.items.count || bar.items[index].itemIdentifier != identifier {
-        bar.insertItem(withItemIdentifier: identifier, at: index)
-      }
+      for (index, identifier) in desired.enumerated() where index >= bar.items.count || bar.items[index].itemIdentifier != identifier { bar.insertItem(withItemIdentifier: identifier, at: index) }
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [ID] { [Self.sidebar, Self.separator, Self.tabs, .flexibleSpace, Self.controls, Self.actions] }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [ID] { identifiers }
@@ -498,13 +473,6 @@ nonisolated struct SidebarPeek: Equatable {
       guard #available(iOS 27.1, *) else { return nil }
       return reservedRegions(kind: .division).first { $0.isActive && $0.frame.height > $0.frame.width }?.frame
     }
-    /// Division margins at the edge of a pane in local coordinates.
-    public func hingeMargins() -> UIEdgeInsets {
-      guard #available(iOS 27.1, *) else { return .zero }
-      return reservedRegions(kind: .division).filter(\.isActive).reduce(into: .zero) { result, region in
-        (result.top, result.left, result.bottom, result.right) = (max(result.top, region.margins.top), max(result.left, region.margins.left), max(result.bottom, region.margins.bottom), max(result.right, region.margins.right))
-      }
-    }
     /// Reports discrete hinge posture changes for this view's display.
     public func trackHingePosture(_ receive: @escaping @MainActor (HingePosture) -> Void) {
       guard #available(iOS 27.1, *) else { return }
@@ -573,7 +541,8 @@ nonisolated struct SidebarPeek: Equatable {
       projectButton.invoke = { [weak self] in self?.projects?() }
       titleLabel.align(.center)
       for button in [toggleButton, projectButton, add] {
-        (button.tintColor, button.configuration?.preferredSymbolConfigurationForImage) = (.label, UIImage.SymbolConfiguration(pointSize: 15))
+        button.tintColor = .label
+        button.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 15)
       }
       addSubviews([surface, controlsViewport])
       (controlsViewport.contentInsetAdjustmentBehavior, controlsViewport.delaysContentTouches, controlsViewport.showsVerticalScrollIndicator) = (.never, false, false)
@@ -597,11 +566,8 @@ nonisolated struct SidebarPeek: Equatable {
       conversation.showConversation(context.usesPhoneTabMenu ? nil : session, in: context)
       conversation.isHidden = conversation.content == nil
       if let session, vertical {
-        inspector.content = PhoneInspectorToggle(isPresented: session.showsInspector).makeView(in: context)
-        harness.content = session.harnessMenus.map { SessionHarnessToolbar(menus: $0, sessionID: session.state.header.id).makeView(in: context) }
-      } else {
-        (inspector.content, harness.content) = (nil, nil)
-      }
+        (inspector.content, harness.content) = (PhoneInspectorToggle(isPresented: session.showsInspector).makeView(in: context), session.harnessMenus.map { SessionHarnessToolbar(menus: $0, sessionID: session.state.header.id).makeView(in: context) })
+      } else { (inspector.content, harness.content) = (nil, nil) }
       (inspector.isHidden, harness.isHidden) = (inspector.content == nil, harness.content == nil)
       requestLayout()
     }

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::client::projects::ProjectSummary;
 use crate::client::sessions::{SessionSummary, SummaryStatus};
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{build, choose, lut, methods, pub_enums, pub_structs};
 
 pub_enums! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum SeenReason { Opened, Viewing }
@@ -30,324 +30,117 @@ pub_structs! {
 }
 
 impl DeviceReadMark {
-    /// A receipt can settle only the exact intent still stored for this session.
-    pub const fn confirm(&mut self, mark: &ReadMark, observed: bool) -> bool {
-        if self.pending.last_seen != mark.last_seen || self.pending.unread != mark.unread {
-            return false;
-        }
-        match (self.pending.delivery, observed) {
-            (Delivery::Observed, _) | (Delivery::Written, false) => false,
-            _ => {
-                self.pending.delivery = if observed {
-                    Delivery::Observed
-                } else {
-                    Delivery::Written
-                };
-                true
+    methods! {
+        pub const fn confirm(&mut self, mark: &ReadMark, observed: bool) -> bool => "Settles only the exact intent still stored for this session." {
+            if self.pending.last_seen != mark.last_seen || self.pending.unread != mark.unread { return false; }
+            lut! { (self.pending.delivery, observed);
+                (Delivery::Observed, _) | (Delivery::Written, false) => false;
+                _ => { self.pending.delivery = choose! { observed => Delivery::Observed; Delivery::Written }; true };
             }
         }
     }
 }
 
 impl Entry {
-    const fn is_muted(&self) -> bool {
-        self.mute.session || self.mute.project
-    }
-
-    fn baseline(&self) -> Option<i64> {
-        [self.server_last_seen, self.local_mark, self.first_sight]
-            .into_iter()
-            .flatten()
-            .max()
-    }
-
-    const fn explicitly_unread(&self) -> bool {
-        match self.pending {
-            Some(pending) => pending.unread,
-            None => self.server_unread,
-        }
-    }
-
-    fn is_unread(&self) -> bool {
-        unseen(
-            self.explicitly_unread(),
-            self.running,
-            self.updated_at,
-            self.baseline(),
-        )
-    }
-
-    fn shows_unread(&self) -> bool {
-        !self.is_muted() && self.is_unread()
+    methods! {
+        const fn is_muted(&self) -> bool { self.mute.session || self.mute.project }
+        fn baseline(&self) -> Option<i64> { [self.server_last_seen, self.local_mark, self.first_sight].into_iter().flatten().max() }
+        const fn explicitly_unread(&self) -> bool { choose! { let Some(p) = self.pending => p.unread; self.server_unread } }
+        fn is_unread(&self) -> bool { unseen(self.explicitly_unread(), self.running, self.updated_at, self.baseline()) }
+        fn shows_unread(&self) -> bool { !self.is_muted() && self.is_unread() }
     }
 }
 
-fn unseen(explicit: bool, running: bool, updated_at: i64, baseline: Option<i64>) -> bool {
-    explicit || (!running && baseline.is_some_and(|seen| updated_at > seen))
-}
-
-/// Whether a search result reports activity unseen by its viewer, before project or session mutes.
-#[must_use]
-pub fn reported_unseen(summary: &SessionSummary) -> bool {
-    summary.viewer_read.is_some_and(|read| {
-        unseen(
-            read.unread,
-            summary.status == SummaryStatus::Running,
-            summary.updated_at,
-            read.last_seen,
-        )
-    })
+methods! {
+    fn unseen(explicit: bool, running: bool, updated_at: i64, baseline: Option<i64>) -> bool {
+        explicit || (!running && baseline.is_some_and(|seen| updated_at > seen))
+    }
+    #[must_use] pub fn reported_unseen(summary: &SessionSummary) -> bool => "Whether a search result reports unseen activity before mutes." {
+        summary.viewer_read.is_some_and(|r| unseen(r.unread, summary.status == SummaryStatus::Running, summary.updated_at, r.last_seen))
+    }
 }
 
 impl ReadState {
-    /// An empty state.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Restores a scoped fallback. Unlisted sessions never publish badges just because they were saved.
-    pub fn restore_marks(&mut self, marks: BTreeMap<String, DeviceReadMark>) {
-        self.restored = marks;
-    }
-
-    fn entry(&mut self, id: &str) -> &mut Entry {
-        let entry = self.sessions.entry(id.to_owned()).or_default();
-        if let Some(saved) = self.restored.remove(id) {
-            entry.local_mark = saved.baseline;
-            entry.pending = Some(saved.pending);
+    methods! {
+        #[must_use] pub fn new() -> Self => "An empty state." { Self::default() }
+        pub fn restore_marks(&mut self, marks: BTreeMap<String, DeviceReadMark>) => "Restores a scoped fallback." { self.restored = marks; }
+        fn entry(&mut self, id: &str) -> &mut Entry {
+            let entry = self.sessions.entry(id.to_owned()).or_default();
+            if let Some(saved) = self.restored.remove(id) { (entry.local_mark, entry.pending) = (saved.baseline, Some(saved.pending)); }
+            entry
         }
-        entry
-    }
-
-    /// The new device mark to save after marking a session read or unread.
-    #[must_use]
-    pub fn device_mark(&self, id: &str) -> Option<DeviceReadMark> {
-        let entry = self.sessions.get(id)?;
-        Some(DeviceReadMark {
-            baseline: entry.local_mark,
-            pending: entry.pending?,
-        })
-    }
-
-    /// Records the latest summary of a session.
-    pub fn observe(&mut self, summary: &SessionSummary) {
-        self.observe_row(summary, true);
-    }
-
-    /// Records a live or cached summary; only live read state can settle a device write.
-    pub fn observe_row(&mut self, summary: &SessionSummary, live: bool) -> Option<ReadMark> {
-        let mut receipt = None;
-        let project_muted = self.mutes_filing(
-            summary.owner.as_deref(),
-            summary.project_id.as_deref(),
-            summary.project_label.as_deref(),
-        );
-        self.server_tracks_reads |= live && summary.viewer_read.is_some();
-        let entry = self.entry(&summary.id);
-        entry.mute.project = project_muted;
-        entry.owner.clone_from(&summary.owner);
-        entry.project_id.clone_from(&summary.project_id);
-        entry.project_label.clone_from(&summary.project_label);
-        entry.updated_at = summary.updated_at;
-        entry.running = summary.status == SummaryStatus::Running;
-        entry.mute.session = summary.is_muted;
-        if let Some(read) = summary.viewer_read {
-            entry.server_last_seen = read.last_seen;
-            entry.server_unread = read.unread;
-            if let Some(pending) = entry.pending {
-                let matches =
-                    read.last_seen == Some(pending.last_seen) && read.unread == pending.unread;
-                if live && (matches || pending.delivery != Delivery::Pending) {
-                    if pending.delivery != Delivery::Observed {
-                        receipt = Some(ReadMark {
-                            session_id: summary.id.clone(),
-                            last_seen: pending.last_seen,
-                            unread: pending.unread,
-                        });
-                    }
-                    entry.pending = None;
-                } else if pending.delivery == Delivery::Observed {
-                    entry.pending = None;
+        #[must_use] pub fn device_mark(&self, id: &str) -> Option<DeviceReadMark> => "Device mark to save after marking read or unread." {
+            let e = self.sessions.get(id)?;
+            Some(build! { DeviceReadMark { baseline: e.local_mark, pending: e.pending? } })
+        }
+        pub fn observe(&mut self, summary: &SessionSummary) => "Records the latest summary of a session." { self.observe_row(summary, true); }
+        pub fn observe_row(&mut self, summary: &SessionSummary, live: bool) -> Option<ReadMark> => "Records a live or cached summary." {
+            let mut receipt = None;
+            let project_muted = self.mutes_filing(summary.owner.as_deref(), summary.project_id.as_deref(), summary.project_label.as_deref());
+            self.server_tracks_reads |= live && summary.viewer_read.is_some();
+            let entry = self.entry(&summary.id);
+            entry.mute.project = project_muted;
+            entry.owner.clone_from(&summary.owner);
+            entry.project_id.clone_from(&summary.project_id);
+            entry.project_label.clone_from(&summary.project_label);
+            (entry.updated_at, entry.running, entry.mute.session) = (summary.updated_at, summary.status == SummaryStatus::Running, summary.is_muted);
+            if let Some(read) = summary.viewer_read {
+                (entry.server_last_seen, entry.server_unread) = (read.last_seen, read.unread);
+                if let Some(p) = entry.pending {
+                    let matches = read.last_seen == Some(p.last_seen) && read.unread == p.unread;
+                    if live && (matches || p.delivery != Delivery::Pending) {
+                        if p.delivery != Delivery::Observed { receipt = Some(build! { ReadMark { session_id: summary.id.clone(), last_seen: p.last_seen, unread: p.unread } }); }
+                        entry.pending = None;
+                    } else if p.delivery == Delivery::Observed { entry.pending = None; }
                 }
             }
+            if entry.baseline().is_none() { entry.first_sight = Some(summary.updated_at); }
+            receipt
         }
-        if entry.baseline().is_none() {
-            entry.first_sight = Some(summary.updated_at);
+        pub fn set_projects(&mut self, projects: &[ProjectSummary], viewer_id: Option<&str>) => "Applies saved project mutes to current and future sessions." {
+            let muted: Vec<_> = projects.iter().filter(|p| p.muted && p.id.is_some()).cloned().collect();
+            if muted == self.muted_projects && viewer_id == self.viewer_id.as_deref() { return; }
+            (self.viewer_id, self.muted_projects) = (viewer_id.map(str::to_owned), muted);
+            for entry in self.sessions.values_mut() {
+                entry.mute.project = self.muted_projects.iter().any(|p| p.contains_filing(entry.owner.as_deref(), entry.project_id.as_deref(), entry.project_label.as_deref(), viewer_id));
+            }
         }
-        receipt
-    }
-
-    /// Applies the viewer's saved project mutes to current and future sessions.
-    pub fn set_projects(&mut self, projects: &[ProjectSummary], viewer_id: Option<&str>) {
-        let muted: Vec<_> = projects
-            .iter()
-            .filter(|project| project.muted && project.id.is_some())
-            .cloned()
-            .collect();
-        if muted == self.muted_projects && viewer_id == self.viewer_id.as_deref() {
-            return;
+        #[must_use] pub fn mutes_filing(&self, owner: Option<&str>, project_id: Option<&str>, label: Option<&str>) -> bool => "Whether a wire row's filing is muted." {
+            self.muted_projects.iter().any(|p| p.contains_filing(owner, project_id, label, self.viewer_id.as_deref()))
         }
-        self.viewer_id = viewer_id.map(str::to_owned);
-        self.muted_projects = muted;
-        for entry in self.sessions.values_mut() {
-            entry.mute.project = self.muted_projects.iter().any(|project| {
-                project.contains_filing(
-                    entry.owner.as_deref(),
-                    entry.project_id.as_deref(),
-                    entry.project_label.as_deref(),
-                    viewer_id,
-                )
-            });
+        pub fn remove(&mut self, ids: &[String]) => "Forgets deleted or inaccessible sessions." { for id in ids { self.sessions.remove(id); self.restored.remove(id); } }
+        pub fn clear(&mut self) => "Forgets everything." { *self = Self::default(); }
+        #[must_use] pub const fn server_tracks_reads(&self) -> bool => "Whether any row reported server read state." { self.server_tracks_reads }
+        #[must_use] pub fn is_unread(&self, session_id: &str) -> bool => "Whether `session_id` has unseen activity and is not muted." { self.sessions.get(session_id).is_some_and(Entry::shows_unread) }
+        #[must_use] pub fn is_muted(&self, session_id: &str) -> bool => "Whether `session_id` is muted." { self.sessions.get(session_id).is_some_and(Entry::is_muted) }
+        fn ids_where(&self, pred: impl Fn(&Entry) -> bool) -> BTreeSet<String> {
+            self.sessions.iter().filter(|(_, e)| pred(e)).map(|(id, _)| id.clone()).collect()
         }
-    }
-
-    /// Whether a wire row's filing is muted before its full summary arrives.
-    #[must_use]
-    pub fn mutes_filing(
-        &self,
-        owner: Option<&str>,
-        project_id: Option<&str>,
-        label: Option<&str>,
-    ) -> bool {
-        self.muted_projects.iter().any(|project| {
-            project.contains_filing(owner, project_id, label, self.viewer_id.as_deref())
-        })
-    }
-
-    /// Forgets sessions that were deleted or lost access.
-    pub fn remove(&mut self, ids: &[String]) {
-        for id in ids {
-            self.sessions.remove(id);
-            self.restored.remove(id);
+        #[must_use] pub fn unread_ids(&self) -> BTreeSet<String> => "Every unread session, muted ones omitted." { self.ids_where(Entry::shows_unread) }
+        #[must_use] pub fn muted_unseen_ids(&self) -> BTreeSet<String> => "Every muted session with unseen activity." { self.ids_where(|e| e.is_muted() && e.is_unread()) }
+        pub fn mark_written(&mut self, mark: &ReadMark) => "Server accepted `mark`." { self.mark_delivery(mark, Delivery::Written); }
+        pub fn mark_device_only(&mut self, mark: &ReadMark) => "Mark against a live legacy server." { self.mark_delivery(mark, Delivery::Local); }
+        fn mark_delivery(&mut self, mark: &ReadMark, delivery: Delivery) {
+            if let Some(p) = self.sessions.get_mut(&mark.session_id).and_then(|e| e.pending.as_mut()).filter(|p| p.last_seen == mark.last_seen && p.unread == mark.unread) {
+                p.delivery = delivery;
+            }
         }
-    }
-
-    /// Forgets everything (sign-out or another server).
-    pub fn clear(&mut self) {
-        *self = Self::default();
-    }
-
-    /// Whether any row reported the server's read state, so marks should be written to it.
-    #[must_use]
-    pub const fn server_tracks_reads(&self) -> bool {
-        self.server_tracks_reads
-    }
-
-    /// Whether `session_id` has activity the caller has not seen (false for an unknown or muted session).
-    #[must_use]
-    pub fn is_unread(&self, session_id: &str) -> bool {
-        self.sessions
-            .get(session_id)
-            .is_some_and(Entry::shows_unread)
-    }
-
-    /// Whether the caller muted `session_id`, as its latest summary says.
-    #[must_use]
-    pub fn is_muted(&self, session_id: &str) -> bool {
-        self.sessions.get(session_id).is_some_and(Entry::is_muted)
-    }
-
-    /// Every unread session, muted ones left out.
-    #[must_use]
-    pub fn unread_ids(&self) -> BTreeSet<String> {
-        self.sessions
-            .iter()
-            .filter(|(_, entry)| entry.shows_unread())
-            .map(|(id, _)| id.clone())
-            .collect()
-    }
-
-    /// Every muted session with activity the caller has not seen: it shows no unread, but can still be marked read.
-    #[must_use]
-    pub fn muted_unseen_ids(&self) -> BTreeSet<String> {
-        self.sessions
-            .iter()
-            .filter(|(_, entry)| entry.is_muted() && entry.is_unread())
-            .map(|(id, _)| id.clone())
-            .collect()
-    }
-
-    /// The server accepted `mark`: the next row it reports for the session is authoritative.
-    pub fn mark_written(&mut self, mark: &ReadMark) {
-        self.mark_delivery(mark, Delivery::Written);
-    }
-
-    /// A mark made against a live legacy server yields to a later authoritative server row.
-    pub fn mark_device_only(&mut self, mark: &ReadMark) {
-        self.mark_delivery(mark, Delivery::Local);
-    }
-
-    fn mark_delivery(&mut self, mark: &ReadMark, delivery: Delivery) {
-        if let Some(pending) = self
-            .sessions
-            .get_mut(&mark.session_id)
-            .and_then(|entry| entry.pending.as_mut())
-            .filter(|pending| pending.last_seen == mark.last_seen && pending.unread == mark.unread)
-        {
-            pending.delivery = delivery;
+        pub fn mark_seen(&mut self, session_id: &str, now_seconds: i64, reason: SeenReason) -> Option<ReadMark> => "Marks `session_id` seen at `now_seconds`." {
+            let entry = self.entry(session_id);
+            if (entry.explicitly_unread() && reason == SeenReason::Viewing) || !entry.is_unread() { return None; }
+            let target = now_seconds.max(entry.updated_at);
+            let last_seen = entry.server_last_seen.map_or(target, |s| s.max(target));
+            entry.local_mark = Some(entry.local_mark.map_or(last_seen, |m| m.max(last_seen)));
+            entry.pending = Some(build! { Pending { last_seen, unread: false, delivery: Delivery::Pending } });
+            Some(build! { ReadMark { session_id: session_id.to_owned(), last_seen, unread: false } })
         }
-    }
-
-    /// Marks `session_id` seen at `now_seconds` and returns the write to send, or `None` when nothing changes: it is not unread, or it is explicitly unread and only being viewed.
-    pub fn mark_seen(
-        &mut self,
-        session_id: &str,
-        now_seconds: i64,
-        reason: SeenReason,
-    ) -> Option<ReadMark> {
-        let entry = self.entry(session_id);
-        let explicit = entry.explicitly_unread();
-        if explicit && reason == SeenReason::Viewing {
-            return None;
+        pub fn mark_unread(&mut self, session_id: &str) -> Option<ReadMark> => "Marks `session_id` unread explicitly." {
+            let entry = self.entry(session_id);
+            if entry.explicitly_unread() || entry.is_muted() { return None; }
+            let last_seen = entry.baseline().unwrap_or(entry.updated_at).min(entry.updated_at.saturating_sub(1));
+            entry.pending = Some(build! { Pending { last_seen, unread: true, delivery: Delivery::Pending } });
+            Some(build! { ReadMark { session_id: session_id.to_owned(), last_seen, unread: true } })
         }
-        // Only unread activity needs a write; a running session is marked when its turn ends.
-        if !entry.is_unread() {
-            return None;
-        }
-        let target = now_seconds.max(entry.updated_at);
-        // Never lower a baseline another device set later.
-        let last_seen = entry
-            .server_last_seen
-            .map_or(target, |seen| seen.max(target));
-        entry.local_mark = Some(
-            entry
-                .local_mark
-                .map_or(last_seen, |mark| mark.max(last_seen)),
-        );
-        entry.pending = Some(Pending {
-            last_seen,
-            unread: false,
-            delivery: Delivery::Pending,
-        });
-        Some(ReadMark {
-            session_id: session_id.to_owned(),
-            last_seen,
-            unread: false,
-        })
-    }
-
-    /// Marks `session_id` unread explicitly (the row menu's "Mark as unread") and returns the write, or `None` when it is already explicitly unread or muted.
-    pub fn mark_unread(&mut self, session_id: &str) -> Option<ReadMark> {
-        let entry = self.entry(session_id);
-        if entry.explicitly_unread() || entry.is_muted() {
-            return None;
-        }
-        // The server needs a baseline; just below the last activity reads as unseen too.
-        let last_seen = entry
-            .baseline()
-            .unwrap_or(entry.updated_at)
-            .min(entry.updated_at.saturating_sub(1));
-        entry.pending = Some(Pending {
-            last_seen,
-            unread: true,
-            delivery: Delivery::Pending,
-        });
-        Some(ReadMark {
-            session_id: session_id.to_owned(),
-            last_seen,
-            unread: true,
-        })
     }
 }
 

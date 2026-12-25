@@ -100,9 +100,7 @@ final class SessionChromeContainer: NativeSlot {
         exportTranscript: { [conversation = chat.conversation] in
           TranscriptExport.read(conversation, into: { kept.export = $0 }, report: report)
         }, isRegularWidth: true, report: report)
-      let useTabbedWorkspace =
-        InterfacePreferences.useTabbedWorkspace(in: context.settingsDefaults)
-        && !session.isDemo && session.connection.isSignedIn && !session.connection.isOffline
+      let useTabbedWorkspace = session.usesTabbedWebWorkspace(in: context.settingsDefaults)
       let supportsSplit = context.layoutWidth != .compact
       var model = SessionChrome(
         state: state, extras: extras,
@@ -143,25 +141,16 @@ final class SessionChromeContainer: NativeSlot {
         values.sessionCommands = published
         context.workspaceCommands?(values)
       }
-      let useTabbedWorkspace =
-        InterfacePreferences.useTabbedWorkspace(in: values.settingsDefaults)
-        && !session.isDemo && session.connection.isSignedIn && !session.connection.isOffline
       let panelBinding: NativeValue<Bool> =
-        if useTabbedWorkspace {
+        if session.usesTabbedWebWorkspace(in: values.settingsDefaults) {
           NativeValue(
-            get: {
-              guard let id = tabs.currentSessionID, let store = tabs.groups[id] else { return false }
-              return store.split != nil || store.layout != nil
-            },
+            get: { tabs.currentSessionID.map(tabs.isWorkspacePaneShown(in:)) ?? false },
             set: { _ in
               if let id = tabs.currentSessionID {
-                tabs.toggleWorkspacePane(
-                  in: id, supportsSplit: values.layoutWidth != .compact)
+                tabs.toggleWorkspacePane(in: id, supportsSplit: values.layoutWidth != .compact)
               }
             })
-        } else {
-          tabs.shownPanel
-        }
+        } else { tabs.shownPanel }
       chrome.update(built?.model, panelShown: panelBinding, in: values)
       if let built {
         dialogs.update(built.chat, kept: built.kept, in: context)
@@ -223,16 +212,12 @@ public struct ApprovalLinkRequest: Identifiable, Hashable, Sendable {
   }
   private func present(_ request: ApprovalLinkRequest?) {
     guard request != shown else { return }
-    if let sheet {
-      sheet.dismiss()
-      return
-    }
+    if let sheet { return sheet.dismiss() }
     guard let request else { return }
     let state = NativeValue<ApprovalLinkState>.local(.loading)
     let source: any SupervisionDecisionSource = session.connection
     func describe(_ error: SupervisionError) -> String {
-      if case .failed(let message) = error { return message }
-      return error.message
+      if case .failed(let message) = error { message } else { error.message }
     }
     func current() async throws(SupervisionError) -> UIDecision? {
       try await source.pendingDecisions(sessionID: request.sessionID).first {

@@ -27,19 +27,16 @@ nonisolated public struct SessionDisplayOptions: Hashable, Sendable, Codable {
   /// Enabled row detail fields.
   public var details: Set<SessionRowDetail>
   /// Creates display options.
-  public init(
-    show: SessionShowScope = .all, groupBy: SessionGrouping = .default,
-    sortBy: SessionSort = .updated, details: Set<SessionRowDetail> = [.updated]
-  ) { (self.show, self.groupBy, self.sortBy, self.details) = (show, groupBy, sortBy, details) }
+  public init(show: SessionShowScope = .all, groupBy: SessionGrouping = .default, sortBy: SessionSort = .updated, details: Set<SessionRowDetail> = [.updated]) {
+    (self.show, self.groupBy, self.sortBy, self.details) = (show, groupBy, sortBy, details)
+  }
 }
 /// Sidebar row metadata not carried directly on ``SessionSummary``.
 nonisolated public struct SessionRowInfo: Hashable, Sendable {
   var harness: String?
   /// Environment display label (host name or sandbox).
   public var environment: String?
-  var repo: String?
-  var branch: String?
-  var createdAt: Int64?
+  var (repo, branch, createdAt): (String?, String?, Int64?)
   public var isShared: Bool
   /// Whether owner identity and owner-level permission are unknown.
   public var ownerIsUnknown = false
@@ -74,12 +71,10 @@ nonisolated public struct SessionRowInfo: Hashable, Sendable {
   /// Creates sidebar row info.
   public init(
     harness: String? = nil, environment: String? = nil, repo: String? = nil, branch: String? = nil,
-    createdAt: Int64? = nil, isShared: Bool = false, hasDraft: Bool = false,
-    isDisconnected: Bool = false
+    createdAt: Int64? = nil, isShared: Bool = false, hasDraft: Bool = false, isDisconnected: Bool = false
   ) {
-    (self.harness, self.environment, self.repo) = (harness, environment, repo)
-    (self.branch, self.createdAt, self.isShared) = (branch, createdAt, isShared)
-    (self.hasDraft, self.isDisconnected) = (hasDraft, isDisconnected)
+    (self.harness, self.environment, self.repo, self.branch) = (harness, environment, repo, branch)
+    (self.createdAt, self.isShared, self.hasDraft, self.isDisconnected) = (createdAt, isShared, hasDraft, isDisconnected)
   }
 }
 /// Complete sidebar view state (navigation, filters, projects, servers, account).
@@ -114,10 +109,7 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
   public var showsUsage = false
   /// Extension navigation entries.
   public var extensionEntries: [SidebarExtensionEntry] = []
-  var display: SessionDisplayOptions
-  var quickFilter: SessionFilter?
-  var servers: [ServerChoice]
-  var currentServerID: String?
+  var (display, quickFilter, servers, currentServerID): (SessionDisplayOptions, SessionFilter?, [ServerChoice], String?)
   /// Transient undo banner, if any.
   public var undo: UndoBanner?
   var pinLimit: Int
@@ -149,26 +141,19 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
   public var projectBoards = false
   /// Creates sidebar view state.
   public init(
-    list: SessionListViewState, rowInfo: [String: SessionRowInfo] = [:],
-    projects: [SessionProject] = [], inboxCount: Int = 0, showsCanvas: Bool = true,
-    display: SessionDisplayOptions = SessionDisplayOptions(), quickFilter: SessionFilter? = nil,
-    servers: [ServerChoice] = [], currentServerID: String? = nil, undo: UndoBanner? = nil,
-    pinLimit: Int = 30
+    list: SessionListViewState, rowInfo: [String: SessionRowInfo] = [:], projects: [SessionProject] = [],
+    inboxCount: Int = 0, showsCanvas: Bool = true, display: SessionDisplayOptions = SessionDisplayOptions(),
+    quickFilter: SessionFilter? = nil, servers: [ServerChoice] = [], currentServerID: String? = nil,
+    undo: UndoBanner? = nil, pinLimit: Int = 30
   ) {
-    (self.list, self.rowInfo, self.projects) = (list, rowInfo, projects)
-    (self.inboxCount, self.showsCanvas, self.display) = (inboxCount, showsCanvas, display)
-    (self.quickFilter, self.servers) = (quickFilter, servers)
-    (self.currentServerID, self.undo, self.pinLimit) = (currentServerID, undo, pinLimit)
+    (self.list, self.rowInfo, self.projects, self.inboxCount, self.showsCanvas) = (list, rowInfo, projects, inboxCount, showsCanvas)
+    (self.display, self.quickFilter, self.servers, self.currentServerID, self.undo, self.pinLimit) = (display, quickFilter, servers, currentServerID, undo, pinLimit)
   }
   var currentServer: ServerChoice? { servers.first { $0.id == currentServerID } }
   var pinnedCount: Int { list.sessions.count { $0.isPinned && !$0.isNestedMember } }
-  func sort(of group: SessionGroup) -> SessionGroupSort {
-    groupSorts.sort(of: group, listSort: display.sortBy)
-  }
+  func sort(of group: SessionGroup) -> SessionGroupSort { groupSorts.sort(of: group, listSort: display.sortBy) }
   func rowContent(_ session: SessionSummary) -> SidebarRowContent {
-    SidebarRowContent(
-      session: session, info: rowInfo[session.id] ?? SessionRowInfo(),
-      isUnread: list.unreadIds.contains(session.id), requests: list.attentionCounts[session.id])
+    SidebarRowContent(session: session, info: rowInfo[session.id] ?? SessionRowInfo(), isUnread: list.unreadIds.contains(session.id), requests: list.attentionCounts[session.id])
   }
   var counts: SidebarCounts { SidebarCounts(inbox: inboxCount, filters: list.filterCounts) }
 }
@@ -191,9 +176,7 @@ public struct SidebarActions {
   public var addServer: (@MainActor () -> Void)?
   /// Open server settings.
   public var openServerSettings: (@MainActor () -> Void)?
-  var undo: (@MainActor (UndoBanner) -> Void)?
-  var dismissUndo: (@MainActor () -> Void)?
-  var viewArchived: (@MainActor () -> Void)?
+  var (undo, dismissUndo, viewArchived): ((@MainActor (UndoBanner) -> Void)?, (@MainActor () -> Void)?, (@MainActor () -> Void)?)
   /// Create a project with name, optional emoji icon, and optional session to file.
   public var createProject: (@MainActor (String, String?, SessionSummary?) -> Void)?
   /// Rename a project and update its optional emoji icon.
@@ -209,8 +192,7 @@ public struct SidebarActions {
   /// Bulk move multiple sessions into or out of a project.
   public var moveMany: (@MainActor ([SessionSummary], SessionProject?) -> Void)?
   /// Validates whether selected sessions can move together as a batch.
-  public var canMoveTogether: @MainActor ([SessionSummary]) -> Bool = SidebarFamilies
-    .canMoveTogether
+  public var canMoveTogether: @MainActor ([SessionSummary]) -> Bool = SidebarFamilies.canMoveTogether
   /// Execute a session drag-and-drop action.
   public var dropSession: (@MainActor (SessionSummary, SidebarDropAction) -> Void)?
   /// Persist a new manual project order.
@@ -242,16 +224,12 @@ public struct SidebarActions {
   /// Creates sidebar actions.
   public init(
     sessions: SessionListActions, setDisplay: (@MainActor (SessionDisplayOptions) -> Void)? = nil,
-    setQuickFilter: (@MainActor (SessionFilter?) -> Void)? = nil,
-    switchServer: (@MainActor (ServerChoice) -> Void)? = nil,
+    setQuickFilter: (@MainActor (SessionFilter?) -> Void)? = nil, switchServer: (@MainActor (ServerChoice) -> Void)? = nil,
     addServer: (@MainActor () -> Void)? = nil, openServerSettings: (@MainActor () -> Void)? = nil,
-    undo: (@MainActor (UndoBanner) -> Void)? = nil, dismissUndo: (@MainActor () -> Void)? = nil,
-    viewArchived: (@MainActor () -> Void)? = nil
+    undo: (@MainActor (UndoBanner) -> Void)? = nil, dismissUndo: (@MainActor () -> Void)? = nil, viewArchived: (@MainActor () -> Void)? = nil
   ) {
-    (self.sessions, self.setDisplay, self.setQuickFilter) = (sessions, setDisplay, setQuickFilter)
-    (self.switchServer, self.addServer) = (switchServer, addServer)
-    (self.openServerSettings, self.undo) = (openServerSettings, undo)
-    (self.dismissUndo, self.viewArchived) = (dismissUndo, viewArchived)
+    (self.sessions, self.setDisplay, self.setQuickFilter, self.switchServer, self.addServer) = (sessions, setDisplay, setQuickFilter, switchServer, addServer)
+    (self.openServerSettings, self.undo, self.dismissUndo, self.viewArchived) = (openServerSettings, undo, dismissUndo, viewArchived)
   }
 }
 /// Server entry available in the multi-server switcher.
@@ -262,14 +240,10 @@ nonisolated public struct ServerChoice: Hashable, Sendable, Identifiable {
   public var name: String
   /// Server URL string.
   public var url: String
-  var isConnected: Bool
-  var isOrganization: Bool
+  var (isConnected, isOrganization): (Bool, Bool)
   /// Creates a server choice.
-  public init(
-    id: String, name: String, url: String, isConnected: Bool = true, isOrganization: Bool = false
-  ) {
-    (self.id, self.name, self.url, self.isConnected) = (id, name, url, isConnected)
-    self.isOrganization = isOrganization
+  public init(id: String, name: String, url: String, isConnected: Bool = true, isOrganization: Bool = false) {
+    (self.id, self.name, self.url, self.isConnected, self.isOrganization) = (id, name, url, isConnected, isOrganization)
   }
 }
 /// Transient undo toast banner for pin, archive, or view deletion.
@@ -286,9 +260,7 @@ nonisolated public struct UndoBanner: Hashable, Sendable, Identifiable {
   public var kind: Kind
   var note: String?
   /// Creates an undo banner.
-  public init(id: String, kind: Kind, note: String? = nil) {
-    (self.id, self.kind, self.note) = (id, kind, note)
-  }
+  public init(id: String, kind: Kind, note: String? = nil) { (self.id, self.kind, self.note) = (id, kind, note) }
   var message: String {
     switch kind {
     case .deletedView(let name): "Deleted view “\(name)”"
@@ -316,13 +288,9 @@ nonisolated public struct SidebarRowContent: Hashable, Sendable {
   var session: SessionSummary
   /// Extra row metadata for this session.
   public var info: SessionRowInfo
-  var isUnread: Bool
-  var requests: Int?
+  var (isUnread, requests): (Bool, Int?)
   /// Creates row content.
-  public init(
-    session: SessionSummary, info: SessionRowInfo = SessionRowInfo(), isUnread: Bool = false,
-    requests: Int? = nil
-  ) {
+  public init(session: SessionSummary, info: SessionRowInfo = SessionRowInfo(), isUnread: Bool = false, requests: Int? = nil) {
     (self.session, self.info, self.isUnread, self.requests) = (session, info, isUnread, requests)
   }
 }
@@ -348,39 +316,28 @@ public struct SidebarLive {
   private final class RowSource {}
   private(set) var rowSource: AnyObject
   /// Live reader for a single session row's content.
-  public var row: @MainActor (String, Bool) -> SidebarRowContent? {
-    didSet { rowSource = RowSource() }
-  }
+  public var row: @MainActor (String, Bool) -> SidebarRowContent? { didSet { rowSource = RowSource() } }
   var counts: @MainActor () -> SidebarCounts
   private var readInboxBadge: (@MainActor () -> String?)?
   private var readFilterCount: (@MainActor (SessionFilter) -> Int?)?
   /// Creates live sidebar readers.
   public init(
-    rowSource: AnyObject? = nil,
-    row: @escaping @MainActor (_ sessionID: String, _ showsDraft: Bool) -> SidebarRowContent?,
+    rowSource: AnyObject? = nil, row: @escaping @MainActor (_ sessionID: String, _ showsDraft: Bool) -> SidebarRowContent?,
     counts: @escaping @MainActor () -> SidebarCounts, inboxBadge: (@MainActor () -> String?)? = nil,
     filterCount: (@MainActor (SessionFilter) -> Int?)? = nil
-  ) {
-    (self.rowSource, self.row, self.counts) = (rowSource ?? RowSource(), row, counts)
-    (readInboxBadge, readFilterCount) = (inboxBadge, filterCount)
-  }
+  ) { (self.rowSource, self.row, self.counts, readInboxBadge, readFilterCount) = (rowSource ?? RowSource(), row, counts, inboxBadge, filterCount) }
   @MainActor func inboxBadge() -> String? { readInboxBadge?() ?? counts().inboxBadge }
-  @MainActor func filterCount(_ filter: SessionFilter) -> Int? {
-    readFilterCount?(filter) ?? counts().filters[filter]
-  }
+  @MainActor func filterCount(_ filter: SessionFilter) -> Int? { readFilterCount?(filter) ?? counts().filters[filter] }
 }
 /// Snapshot of sidebar section titles and row ordering used to detect structural rearrangements.
 nonisolated public struct SidebarArrangement: Equatable, Sendable {
-  private var titles: [String]
-  private var rows: [[String]]
+  private var (titles, rows): ([String], [[String]])
   /// Captures the visible section titles and row ids of `state`.
   public init(_ state: SidebarViewState) {
     let index = SidebarFamilies.Index(state.list.sessions)
     let sections = SidebarSections.sections(state, index: index)
     titles = sections.map(\.title)
-    rows =
-      sections.map { $0.sessions.map(\.id) }
-      + state.projects.map { SidebarSections.sessions(of: $0, in: state, index: index).map(\.id) }
+    rows = sections.map { $0.sessions.map(\.id) } + state.projects.map { SidebarSections.sessions(of: $0, in: state, index: index).map(\.id) }
   }
 }
 /// Pagination state for the main session list and individual project folders.
@@ -388,17 +345,13 @@ nonisolated public struct SidebarPaging: Hashable, Sendable {
   var hasMore: Bool
   /// Total sessions fetched so far.
   public var loadedCount = 0
-  var isLoading: Bool
-  var loadedProjects: Set<String>
-  var projectsWithMore: Set<String>
-  var loadingProjects: Set<String>
+  var (isLoading, loadedProjects, projectsWithMore, loadingProjects): (Bool, Set<String>, Set<String>, Set<String>)
   /// Creates paging state.
   public init(
     hasMore: Bool = false, isLoading: Bool = false, loadedProjects: Set<String> = [],
     projectsWithMore: Set<String> = [], loadingProjects: Set<String> = []
   ) {
-    (self.hasMore, self.isLoading, self.loadedProjects) = (hasMore, isLoading, loadedProjects)
-    (self.projectsWithMore, self.loadingProjects) = (projectsWithMore, loadingProjects)
+    (self.hasMore, self.isLoading, self.loadedProjects, self.projectsWithMore, self.loadingProjects) = (hasMore, isLoading, loadedProjects, projectsWithMore, loadingProjects)
   }
 }
 nonisolated enum ProjectFolderPaging {
@@ -411,24 +364,15 @@ nonisolated enum ProjectFolderPaging {
 }
 nonisolated enum ProjectShowAll {
   static let key = "omnigent:sidebar-show-all-projects"
-  static func shows(
-    _ projectID: String, account: String? = nil, in defaults: UserDefaults = .standard
-  ) -> Bool { ids(account: account, in: defaults).contains(projectID) }
-  static func shown(
-    _ projectID: String, account: String? = nil, in defaults: UserDefaults = .standard
-  ) -> Int { shows(projectID, account: account, in: defaults) ? ProjectFolderPaging.all : 0 }
-  static func set(
-    _ projectID: String, _ isOn: Bool, account: String? = nil, in defaults: UserDefaults = .standard
-  ) {
+  static func shows(_ projectID: String, account: String? = nil, in defaults: UserDefaults = .standard) -> Bool { ids(account: account, in: defaults).contains(projectID) }
+  static func shown(_ projectID: String, account: String? = nil, in defaults: UserDefaults = .standard) -> Int { shows(projectID, account: account, in: defaults) ? ProjectFolderPaging.all : 0 }
+  static func set(_ projectID: String, _ isOn: Bool, account: String? = nil, in defaults: UserDefaults = .standard) {
     var ids = ids(account: account, in: defaults)
     if isOn { ids.insert(projectID) } else { ids.remove(projectID) }
-    defaults.set(
-      ids.sorted().joined(separator: "\n"),
-      forKey: SidebarNavigationOrder.scoped(key, account: account))
+    defaults.set(ids.sorted().joined(separator: "\n"), forKey: SidebarNavigationOrder.scoped(key, account: account))
   }
   private static func ids(account: String?, in defaults: UserDefaults) -> Set<String> {
-    let raw = defaults.string(forKey: SidebarNavigationOrder.scoped(key, account: account)) ?? ""
-    return Set(raw.split(separator: "\n").map(String.init))
+    Set((defaults.string(forKey: SidebarNavigationOrder.scoped(key, account: account)) ?? "").split(separator: "\n").map(String.init))
   }
 }
 /// Session list filter.
@@ -457,36 +401,29 @@ nonisolated public struct SessionSummary: Hashable, Sendable, Identifiable, Core
   /// Automation whose runs start from a copy of this session.
   public var automationSourceID: String? { record.automationSourceId }
   /// Wraps a core summary with default attention (no read state).
-  public init(_ record: OmnigentCoreFFI.SessionSummary) {
-    self.init(record, attention: sessionAttention(session: record, isUnread: false))
-  }
+  public init(_ record: OmnigentCoreFFI.SessionSummary) { self.init(record, attention: sessionAttention(session: record, isUnread: false)) }
   /// Wraps a core summary with shared attention state.
-  public init(_ record: OmnigentCoreFFI.SessionSummary, attention: OmnigentCoreFFI.SessionAttention)
-  { (self.record, self.attention) = (record, attention.state) }
+  public init(_ record: OmnigentCoreFFI.SessionSummary, attention: OmnigentCoreFFI.SessionAttention) { (self.record, self.attention) = (record, attention.state) }
   /// Creates a session summary.
   public init(
-    id: String, title: String, preview: String = "", status: SessionListStatus = .idle,
-    isReadOnly: Bool = false, updatedAt: Int64 = 0, workspace: String = "", agentName: String = "",
-    isPinned: Bool = false, isArchived: Bool = false, permissionLevel: Int64? = nil,
-    failureMessage: String? = nil, canRename: Bool = true, canPin: Bool = true,
-    canArchive: Bool = true, attention: SessionAttentionState? = nil, canStop: Bool = false,
-    isNestedMember: Bool = false, family: SessionFamilyInfo? = nil
+    id: String, title: String, preview: String = "", status: SessionListStatus = .idle, isReadOnly: Bool = false,
+    updatedAt: Int64 = 0, workspace: String = "", agentName: String = "", isPinned: Bool = false, isArchived: Bool = false,
+    permissionLevel: Int64? = nil, failureMessage: String? = nil, canRename: Bool = true, canPin: Bool = true,
+    canArchive: Bool = true, attention: SessionAttentionState? = nil, canStop: Bool = false, isNestedMember: Bool = false,
+    family: SessionFamilyInfo? = nil
   ) {
     record = OmnigentCoreFFI.SessionSummary(
-      id: id, title: title, preview: preview, status: status, isReadOnly: isReadOnly,
-      updatedAt: updatedAt, workspace: workspace, agentName: agentName, isPinned: isPinned,
-      isArchived: isArchived, permissionLevel: permissionLevel, failureMessage: failureMessage,
-      canRename: canRename, canPin: canPin, canArchive: canArchive, canStop: canStop,
-      family: family, isNestedMember: isNestedMember)
+      id: id, title: title, preview: preview, status: status, isReadOnly: isReadOnly, updatedAt: updatedAt,
+      workspace: workspace, agentName: agentName, isPinned: isPinned, isArchived: isArchived,
+      permissionLevel: permissionLevel, failureMessage: failureMessage, canRename: canRename, canPin: canPin,
+      canArchive: canArchive, canStop: canStop, family: family, isNestedMember: isNestedMember)
     self.attention = attention ?? SessionAttentionState(status: status, failure: failureMessage)
   }
   var updatedDate: Date { record.updatedAt.unixDate }
   var nestedUnder: String? { record.isNestedMember ? record.family?.representativeID : nil }
   var orderKey: String { record.family?.id ?? record.id }
 }
-nonisolated extension OmnigentCoreFFI.SessionFilter: @retroactive CaseIterable,
-  @retroactive Identifiable
-{
+nonisolated extension OmnigentCoreFFI.SessionFilter: @retroactive CaseIterable, @retroactive Identifiable {
   /// All session filters.
   public static let allCases: [Self] = [.all, .running, .needsResponse, .archived]
   /// The filter itself.
@@ -504,29 +441,23 @@ nonisolated public enum SessionListPhase: Hashable, Sendable {
 nonisolated public struct SessionListViewState: Hashable, Sendable {
   /// Ordered sessions.
   public var sessions: [SessionSummary]
-  var filter: SessionFilter
-  var unreadIds: Set<String>
-  var attentionCounts: [String: Int]
-  var filterCounts: [SessionFilter: Int]
+  var (filter, unreadIds, attentionCounts, filterCounts): (SessionFilter, Set<String>, [String: Int], [SessionFilter: Int])
   /// Current load phase of the session list.
   public var phase: SessionListPhase
   var now: Date?
   /// Creates session list view state.
   public init(
     sessions: [SessionSummary], filter: SessionFilter = .all, unreadIds: Set<String> = [],
-    attentionCounts: [String: Int] = [:], filterCounts: [SessionFilter: Int] = [:],
-    phase: SessionListPhase = .loaded, now: Date? = nil
+    attentionCounts: [String: Int] = [:], filterCounts: [SessionFilter: Int] = [:], phase: SessionListPhase = .loaded, now: Date? = nil
   ) {
-    (self.attentionCounts, self.filterCounts, self.filter) = (attentionCounts, filterCounts, filter)
-    (self.sessions, self.unreadIds, self.phase, self.now) = (sessions, unreadIds, phase, now)
+    (self.sessions, self.filter, self.unreadIds, self.attentionCounts) = (sessions, filter, unreadIds, attentionCounts)
+    (self.filterCounts, self.phase, self.now) = (filterCounts, phase, now)
   }
 }
 /// Session list actions; `nil` hides or disables the corresponding control.
 public struct SessionListActions {
-  var setPinned: (@MainActor (SessionSummary, Bool) -> Void)?
-  var setArchived: (@MainActor (SessionSummary, Bool) -> Void)?
+  var (setPinned, setArchived, setUnread): ((@MainActor (SessionSummary, Bool) -> Void)?, (@MainActor (SessionSummary, Bool) -> Void)?, (@MainActor (SessionSummary, Bool) -> Void)?)
   var rename: (@MainActor (SessionSummary, String) -> Void)?
-  var setUnread: (@MainActor (SessionSummary, Bool) -> Void)?
   /// Mute or unmute a session for the caller.
   public var setMuted: (@MainActor (SessionSummary, Bool) -> Void)?
   /// Query live unread state for a session id.
@@ -550,8 +481,7 @@ public struct SessionListActions {
   public var canJoinNests = false
   /// Open the Nests picker's server search.
   public var searchNests: (@MainActor (SessionSummary) -> Void)?
-  var stop: (@MainActor (SessionSummary) -> Void)?
-  var delete: (@MainActor (SessionSummary) -> Void)?
+  var (stop, delete): ((@MainActor (SessionSummary) -> Void)?, (@MainActor (SessionSummary) -> Void)?)
   /// Whether deleting a source session also deletes dependent automations.
   public var deletesSourceAutomations = false
   /// Delete a session, optionally removing its worktree branch.
@@ -562,8 +492,7 @@ public struct SessionListActions {
   public var gridTargetsForMenu: (@MainActor () -> [SidebarGrid])?
   /// Split a session beside a visible grid cell.
   public var openInGrid: (@MainActor (String, String, TabPaneEdge) -> Void)?
-  var openInNewWindow: (@MainActor (SessionSummary) -> Void)?
-  var openInSplit: (@MainActor (SessionSummary) -> Void)?
+  var (openInNewWindow, openInSplit): ((@MainActor (SessionSummary) -> Void)?, (@MainActor (SessionSummary) -> Void)?)
   var webURL: (@MainActor (SessionSummary) -> URL?)?
   /// Start a new session.
   public var newSession: (@MainActor () -> Void)?
@@ -574,36 +503,25 @@ public struct SessionListActions {
   var retry: (@MainActor () -> Void)?
   /// Creates session list actions.
   public init(
-    setPinned: (@MainActor (SessionSummary, Bool) -> Void)? = nil,
-    setArchived: (@MainActor (SessionSummary, Bool) -> Void)? = nil,
-    rename: (@MainActor (SessionSummary, String) -> Void)? = nil,
-    setUnread: (@MainActor (SessionSummary, Bool) -> Void)? = nil,
-    share: (@MainActor (SessionSummary) -> Void)? = nil,
-    fork: (@MainActor (SessionSummary) -> Void)? = nil,
-    moveToProject: (@MainActor (SessionSummary, SessionProject?) -> Void)? = nil,
-    stop: (@MainActor (SessionSummary) -> Void)? = nil,
-    delete: (@MainActor (SessionSummary) -> Void)? = nil,
-    leave: (@MainActor (SessionSummary) -> Void)? = nil,
-    openInNewWindow: (@MainActor (SessionSummary) -> Void)? = nil,
-    webURL: (@MainActor (SessionSummary) -> URL?)? = nil,
+    setPinned: (@MainActor (SessionSummary, Bool) -> Void)? = nil, setArchived: (@MainActor (SessionSummary, Bool) -> Void)? = nil,
+    rename: (@MainActor (SessionSummary, String) -> Void)? = nil, setUnread: (@MainActor (SessionSummary, Bool) -> Void)? = nil,
+    share: (@MainActor (SessionSummary) -> Void)? = nil, fork: (@MainActor (SessionSummary) -> Void)? = nil,
+    moveToProject: (@MainActor (SessionSummary, SessionProject?) -> Void)? = nil, stop: (@MainActor (SessionSummary) -> Void)? = nil,
+    delete: (@MainActor (SessionSummary) -> Void)? = nil, leave: (@MainActor (SessionSummary) -> Void)? = nil,
+    openInNewWindow: (@MainActor (SessionSummary) -> Void)? = nil, webURL: (@MainActor (SessionSummary) -> URL?)? = nil,
     newSession: (@MainActor () -> Void)? = nil, retry: (@MainActor () -> Void)? = nil
   ) {
-    (self.openInNewWindow, self.moveToProject, self.share) = (openInNewWindow, moveToProject, share)
-    (self.setPinned, self.setArchived, self.newSession) = (setPinned, setArchived, newSession)
-    (self.setUnread, self.rename, self.delete, self.webURL) = (setUnread, rename, delete, webURL)
-    (self.fork, self.stop, self.leave, self.retry) = (fork, stop, leave, retry)
+    (self.setPinned, self.setArchived, self.rename, self.setUnread, self.share) = (setPinned, setArchived, rename, setUnread, share)
+    (self.fork, self.moveToProject, self.stop, self.delete, self.leave) = (fork, moveToProject, stop, delete, leave)
+    (self.openInNewWindow, self.webURL, self.newSession, self.retry) = (openInNewWindow, webURL, newSession, retry)
   }
 }
 /// Ordering mode for a sidebar group (Pinned or a project).
 nonisolated public enum SessionGroupSort: String, Hashable, Sendable, CaseIterable, Codable {
   case recent, name, created, custom
   var title: String { pick("Recent activity", "Name", "Date created", "Custom") }
-  func ordered(_ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64, custom: [String])
-    -> [SessionSummary]
-  {
-    let place =
-      self == .custom
-      ? Dictionary(zip(custom, custom.indices), uniquingKeysWith: { first, _ in first }) : [:]
+  func ordered(_ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64, custom: [String]) -> [SessionSummary] {
+    let place = self == .custom ? Dictionary(zip(custom, custom.indices), uniquingKeysWith: { first, _ in first }) : [:]
     func precedes(_ lhs: SessionSummary, _ rhs: SessionSummary) -> Bool {
       switch self {
       case .custom: (place[lhs.orderKey] ?? -1) < (place[rhs.orderKey] ?? -1)
@@ -612,10 +530,7 @@ nonisolated public enum SessionGroupSort: String, Hashable, Sendable, CaseIterab
       case .name: lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
       }
     }
-    return sessions.enumerated().sorted {
-      precedes($0.element, $1.element)
-        || (!precedes($1.element, $0.element) && $0.offset < $1.offset)
-    }.map(\.element)
+    return sessions.enumerated().sorted { precedes($0.element, $1.element) || (!precedes($1.element, $0.element) && $0.offset < $1.offset) }.map(\.element)
   }
 }
 /// Sidebar group with independent session sorting.
@@ -629,50 +544,33 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
   var chosen: [String: SessionGroupSort]
   var customOrder: [String: [String]]
   /// Creates group sort preferences.
-  public init(chosen: [String: SessionGroupSort] = [:], customOrder: [String: [String]] = [:]) {
-    (self.chosen, self.customOrder) = (chosen, customOrder)
-  }
+  public init(chosen: [String: SessionGroupSort] = [:], customOrder: [String: [String]] = [:]) { (self.chosen, self.customOrder) = (chosen, customOrder) }
   func sort(of group: SessionGroup, listSort: SessionSort) -> SessionGroupSort {
     chosen[group.key] ?? (group != .pinned ? .recent : listSort == .created ? .created : .custom)
   }
   /// Whether row content updates can reorder any group.
-  public var followsRows: Bool {
-    chosen.contains { key, sort in
-      sort == .name || (sort == .recent && key == SessionGroup.pinned.key)
-    }
-  }
+  public var followsRows: Bool { chosen.contains { key, sort in sort == .name || (sort == .recent && key == SessionGroup.pinned.key) } }
   /// Selects `sort` for `group`, seeding custom order on first switch.
   public mutating func choose(_ sort: SessionGroupSort, for group: SessionGroup, shown: [String]) {
     chosen[group.key] = sort
-    if sort == .custom, group != .pinned, customOrder[group.key]?.isEmpty != false, !shown.isEmpty {
-      customOrder[group.key] = shown
-    }
+    if sort == .custom, group != .pinned, customOrder[group.key]?.isEmpty != false, !shown.isEmpty { customOrder[group.key] = shown }
   }
   /// Switches `group` to custom sort with `shown` merged into any off-screen remembered ids.
   public mutating func reorder(_ group: SessionGroup, shown: [String]) {
     chosen[group.key] = .custom
-    if group != .pinned {
-      customOrder[group.key] = Self.merged(stored: customOrder[group.key] ?? [], shown: shown)
-    }
+    if group != .pinned { customOrder[group.key] = Self.merged(stored: customOrder[group.key] ?? [], shown: shown) }
   }
   static func merged(stored: [String], shown: [String]) -> [String] {
     let onScreen = Set(shown)
     var (leading, following, anchor): ([String], [String: [String]], String?) = ([], [:], nil)
     for id in stored {
-      if onScreen.contains(id) {
-        anchor = id
-      } else if let anchor {
-        following[anchor, default: []].append(id)
-      } else {
-        leading.append(id)
-      }
+      if onScreen.contains(id) { anchor = id } else if let anchor { following[anchor, default: []].append(id) } else { leading.append(id) }
     }
     return leading + shown.flatMap { [$0] + (following[$0] ?? []) }
   }
   mutating func keep(projects: Set<String>) {
     let kept = Set(projects.map { SessionGroup.project($0).key } + [SessionGroup.pinned.key])
-    chosen = chosen.filter { kept.contains($0.key) }
-    customOrder = customOrder.filter { kept.contains($0.key) }
+    (chosen, customOrder) = (chosen.filter { kept.contains($0.key) }, customOrder.filter { kept.contains($0.key) })
   }
   mutating func keep(members: [String: Set<String>]) {
     for (project, sessions) in members {
@@ -688,24 +586,15 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
     if state.projectSort != nil { keep(projects: Set(state.projects.map(\.id))) }
     guard !isSearching, state.quickFilter == nil, state.display.show != .archived else { return }
     let complete = state.projects.filter {
-      customOrder[SessionGroup.project($0.id).key] != nil
-        && state.paging.loadedProjects.contains($0.id)
-        && !state.paging.projectsWithMore.contains($0.id)
+      customOrder[SessionGroup.project($0.id).key] != nil && state.paging.loadedProjects.contains($0.id) && !state.paging.projectsWithMore.contains($0.id)
     }
-    let families = Dictionary(
-      state.list.sessions.compactMap { row in row.family.map { (row.id, $0.id) } },
-      uniquingKeysWith: { first, _ in first })
-    keep(
-      members: complete.keyed(by: \.id).mapValues {
-        Set($0.sessionIds + $0.sessionIds.compactMap { families[$0] })
-      })
+    let families = Dictionary(state.list.sessions.compactMap { row in row.family.map { (row.id, $0.id) } }, uniquingKeysWith: { first, _ in first })
+    keep(members: complete.keyed(by: \.id).mapValues { Set($0.sessionIds + $0.sessionIds.compactMap { families[$0] }) })
   }
 }
 nonisolated extension Array where Element: Identifiable {
   func reordered(moving: Element.ID, onto target: Element.ID) -> [Element] {
-    guard let from = firstIndex(where: { $0.id == moving }),
-      let to = firstIndex(where: { $0.id == target }), from != to
-    else { return [] }
+    guard let from = firstIndex(where: { $0.id == moving }), let to = firstIndex(where: { $0.id == target }), from != to else { return [] }
     var result = self
     result.insert(result.remove(at: from), at: to)
     return result
@@ -716,17 +605,13 @@ nonisolated extension Array where Element: Identifiable {
     return indices.contains(to) ? reordered(moving: id, onto: self[to].id) : []
   }
 }
-nonisolated extension OmnigentCoreFFI.AttentionState: @retroactive CaseIterable,
-  @retroactive Comparable
-{
+nonisolated extension OmnigentCoreFFI.AttentionState: @retroactive CaseIterable, @retroactive Comparable {
   /// All attention states in urgency precedence order.
   public static let allCases: [Self] = [.needsYou, .failed, .working, .unread, .idle]
   /// Identity initializer for callers converting from the core record.
   public init(_ state: Self) { self = state }
   init(status: SessionListStatus, failure: String?) {
-    self =
-      status == .needsResponse
-      ? .needsYou : status == .running ? .working : failure == nil ? .idle : .failed
+    self = status == .needsResponse ? .needsYou : status == .running ? .working : failure == nil ? .idle : .failed
   }
   var rawValue: Int { Self.allCases.firstIndex(of: self) ?? 4 }
   var label: String { pick("Needs you", "Failed", "Running", "Unread", "Idle") }
@@ -737,13 +622,8 @@ nonisolated extension OmnigentCoreFFI.SessionFamily {
   var representativeID: String? { representativeId }
   var isPinned: Bool { pinned }
   /// Creates a family using UI property names.
-  public init(
-    id: String, representativeID: String? = nil, representativeTitle: String? = nil,
-    isPinned: Bool = false, pinnedAt: String? = nil
-  ) {
-    self.init(
-      id: id, representativeId: representativeID, representativeTitle: representativeTitle,
-      pinned: isPinned, pinnedAt: pinnedAt)
+  public init(id: String, representativeID: String? = nil, representativeTitle: String? = nil, isPinned: Bool = false, pinnedAt: String? = nil) {
+    self.init(id: id, representativeId: representativeID, representativeTitle: representativeTitle, pinned: isPinned, pinnedAt: pinnedAt)
   }
 }
 /// A project folder in the sidebar's Projects section.
@@ -762,34 +642,21 @@ nonisolated public struct SessionProject: Hashable, Sendable, Identifiable {
   public var isMuted: Bool
   /// Placeholder folder standing in for shared automation runs.
   public var isPlaceholder = false
-  static func rowLabel(info: SessionRowInfo, projectsByID: [String: Self], enclosing: Self?)
-    -> Self?
-  {
-    if !info.isShared, let enclosing,
-      (info.projectID != nil && enclosing.projectID == info.projectID)
-        || (info.projectLabel != nil && enclosing.name == info.projectLabel)
-    {
-      return nil
-    }
+  static func rowLabel(info: SessionRowInfo, projectsByID: [String: Self], enclosing: Self?) -> Self? {
+    if !info.isShared, let enclosing, (info.projectID != nil && enclosing.projectID == info.projectID) || (info.projectLabel != nil && enclosing.name == info.projectLabel) { return nil }
     if let id = info.projectID, let project = projectsByID[id] { return project }
     return info.projectLabel?.nilIfEmpty.map { Self(id: $0, name: $0, sessionIds: []) }
   }
   /// Creates a sidebar project folder.
-  public init(
-    id: String, name: String, sessionIds: [String], projectID: String? = nil, icon: String? = nil,
-    isMuted: Bool = false
-  ) {
-    (self.id, self.name, self.sessionIds, self.projectID) = (id, name, sessionIds, projectID)
-    (self.icon, self.isMuted) = (icon, isMuted)
+  public init(id: String, name: String, sessionIds: [String], projectID: String? = nil, icon: String? = nil, isMuted: Bool = false) {
+    (self.id, self.name, self.sessionIds, self.projectID, self.icon, self.isMuted) = (id, name, sessionIds, projectID, icon, isMuted)
   }
 }
 /// Stored PR summary shown in a sidebar row tooltip, backed by ``OmnigentCoreFFI/RowPullRequest``.
 nonisolated public struct SessionRowPullRequest: Hashable, Sendable {
   var record: OmnigentCoreFFI.RowPullRequest
   var number: UInt64 { record.number }
-  var status: String? {
-    [.open: "Open", .draft: "Draft", .merged: "Merged", .closed: "Closed"][record.status]
-  }
+  var status: String? { [.open: "Open", .draft: "Draft", .merged: "Merged", .closed: "Closed"][record.status] }
   var checkedAt: Date? { record.checkedAt?.unixDate }
   /// Wraps a core pull request record directly.
   public init(_ record: OmnigentCoreFFI.RowPullRequest) { self.record = record }

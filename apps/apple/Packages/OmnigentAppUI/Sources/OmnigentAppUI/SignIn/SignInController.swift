@@ -27,8 +27,7 @@ import Security
   public internal(set) var method: SignInOption?
   /// Whether the accounts screen signs in or creates an account.
   public internal(set) var accountForm = AccountForm.signIn
-  /// The server being signed in to, when it has no administrator yet.
-  public internal(set) var unclaimedServer: ServerIdentity?
+  private var unclaimedServer: ServerIdentity?
   /// An invite link that opened the app: Create Account opens with it until signed in.
   public internal(set) var inviteLink: String?
   /// This Mac's local server for "Get started locally"; `nil` where it cannot run.
@@ -412,11 +411,7 @@ import Security
       }
       return
     }
-    let before = store.issues.count
-    guard let challenge = store.beginDatabricksSignIn() else {
-      recordIssue(since: before)
-      return
-    }
+    guard let challenge = trackIssue({ store.beginDatabricksSignIn() }) else { return }
     await runSheetSignIn(
       address: challenge.authorizeUrl, owner: "The workspace",
       callback: .https(host: challenge.callbackHost, path: challenge.callbackPath),
@@ -436,10 +431,10 @@ import Security
     }
   }
   func beginDatabricks(port: UInt16, listener: LoopbackRedirectListener) -> DatabricksChallenge? {
-    let before = store.issues.count
-    if let challenge = store.beginDatabricksSignIn(loopbackPort: port) { return challenge }
+    if let challenge = trackIssue({ store.beginDatabricksSignIn(loopbackPort: port) }) {
+      return challenge
+    }
     listener.cancel()
-    recordIssue(since: before)
     return nil
   }
   private func runLoopbackBrowserSignIn(
@@ -485,10 +480,14 @@ import Security
   private func completeDatabricks(_ challenge: DatabricksChallenge, callbackURL: URL) async {
     await finishSignIn { await store.completeDatabricksSignIn(challenge, callbackURL: callbackURL) }
   }
-  private func begin(redirectURI: String) -> OidcChallenge? {
+  private func trackIssue<Value>(_ run: () -> Value?) -> Value? {
     let before = store.issues.count
-    guard let challenge = store.beginBrowserSignIn(redirectURI: redirectURI) else {
-      recordIssue(since: before)
+    if let value = run() { return value }
+    recordIssue(since: before)
+    return nil
+  }
+  private func begin(redirectURI: String) -> OidcChallenge? {
+    guard let challenge = trackIssue({ store.beginBrowserSignIn(redirectURI: redirectURI) }) else {
       return nil
     }
     self.challenge = challenge
@@ -614,14 +613,10 @@ nonisolated func thrownByCore(_ error: any Error) -> CoreError {
   error as? CoreError ?? .InvalidState(message: String(describing: error))
 }
 extension DatabricksOAuthSettings {
-  /// Info.plist key for the public OAuth client id (as in `web/ios`).
-  public static let clientIDKey = "DatabricksOAuthClientID"
-  /// Info.plist key for the exact HTTPS redirect registered with that client.
-  public static let redirectURLKey = "DatabricksOAuthRedirectURL"
   /// The Databricks workspace OAuth client this build carries, or `nil` when the bundle has none.
   public static func bundled(_ bundle: Bundle = .main) -> Self? {
-    guard let clientID = bundle.object(forInfoDictionaryKey: clientIDKey) as? String,
-      let redirect = bundle.object(forInfoDictionaryKey: redirectURLKey) as? String,
+    guard let clientID = bundle.object(forInfoDictionaryKey: "DatabricksOAuthClientID") as? String,
+      let redirect = bundle.object(forInfoDictionaryKey: "DatabricksOAuthRedirectURL") as? String,
       !clientID.isEmpty, !redirect.isEmpty
     else { return nil }
     return Self(clientId: clientID, redirectUrl: redirect)

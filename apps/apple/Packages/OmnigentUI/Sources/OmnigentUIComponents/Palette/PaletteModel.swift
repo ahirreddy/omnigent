@@ -17,51 +17,42 @@ nonisolated public struct PaletteBreadcrumb: Hashable, Sendable {
 }
 enum PaletteCatalog {
   private typealias Keys = AppShortcuts
-  private static func item(_ id: String, _ title: String, _ detail: String, _ sym: String, _ shortcut: AppShortcut?, on: Bool = true, _ keywords: [String], _ target: PaletteTarget) -> PaletteEntry {
-    PaletteEntry(id: id, title: title, detail: detail, symbol: sym, shortcut: shortcut.map(Keys.text) ?? "", isEnabled: on, keywords: keywords, target: target)
-  }
-  private static func item(_ id: String, _ title: String, _ detail: String, _ sym: String, _ shortcut: AppShortcut, on: Bool = true, _ target: PaletteTarget) -> PaletteEntry {
-    item(id, title, detail, sym, shortcut, on: on, [], target)
-  }
-  private static func item(_ id: String, _ title: String, _ detail: String, _ sym: String, on: Bool = true, _ keywords: [String], _ target: PaletteTarget) -> PaletteEntry {
-    item(id, title, detail, sym, nil, on: on, keywords, target)
-  }
-  private static func item(_ id: String, _ title: String, _ detail: String, _ sym: String, on: Bool = true, _ target: PaletteTarget) -> PaletteEntry {
-    item(id, title, detail, sym, nil, on: on, [], target)
+  private static func item(_ id: String, _ title: String, _ detail: String, _ sym: String, _ target: PaletteTarget, key: AppShortcut? = nil, on: Bool = true, _ keywords: [String] = []) -> PaletteEntry {
+    PaletteEntry(id: id, title: title, detail: detail, symbol: sym, shortcut: key.map(Keys.text) ?? "", isEnabled: on, keywords: keywords, target: target)
   }
   static func entries(state: PaletteViewState, commands: SessionCommandActions) -> [PaletteEntry] {
     let (scope, cur) = (state.scope, "Current session")
     return [
-      item("new", "New chat", scope, "square.and.pencil", Keys.newSession, ["new session", "compose", "start"], .newSession),
-      item("inbox", "Go to Inbox", scope, "tray", ["notifications", "comments", "needs you"], .inbox),
+      item("new", "New chat", scope, "square.and.pencil", .newSession, key: Keys.newSession, ["new session", "compose", "start"]),
+      item("inbox", "Go to Inbox", scope, "tray", .inbox, ["notifications", "comments", "needs you"]),
     ] + pages(state) + [
-      item("settings", "Go to Settings", "Preferences and servers", "gearshape", Keys.settings, ["preferences", "configuration", "account"], .settings),
-      item("sidebar", "Toggle conversations sidebar", "Window", "sidebar.left", Keys.toggleSidebarAlias, ["sessions list", "left panel"], .toggleSidebar),
-      item("inspector", "Toggle workspace sidebar", cur, "sidebar.right", Keys.toggleInspector, on: commands.toggleInspector != nil, ["right panel", "files", "changes"], .toggleInspector),
-      item("find", "Find a session by name", scope, "magnifyingglass", Keys.findSession, .findSession),
-      item("next", "Go to next session that needs you", scope, "hand.raised", on: state.hasNextRequest, ["request", "approval"], .nextRequest),
-      item("changes", "Open Changes", cur, "doc.text.magnifyingglass", on: commands.openChanges != nil, ["diff"], .changes),
-      item("composer", "Focus chat input", cur, "text.cursor", Keys.focusComposer, on: commands.focusComposer != nil, ["composer"], .composer),
-      item("terminal", "Toggle Chat / Terminal view", cur, "apple.terminal", Keys.toggleViewMode, on: commands.toggleViewMode != nil, .toggleTerminal),
-      item("search-settings", "Search settings\u{2026}", "Settings and keyboard shortcuts", "magnifyingglass", ["preferences", "find a setting", "shortcut"], .searchSettings),
+      item("settings", "Go to Settings", "Preferences and servers", "gearshape", .settings, key: Keys.settings, ["preferences", "configuration", "account"]),
+      item("sidebar", "Toggle conversations sidebar", "Window", "sidebar.left", .toggleSidebar, key: Keys.toggleSidebarAlias, ["sessions list", "left panel"]),
+      item("inspector", "Toggle workspace sidebar", cur, "sidebar.right", .toggleInspector, key: Keys.toggleInspector, on: commands.toggleInspector != nil, ["right panel", "files", "changes"]),
+      item("find", "Find a session by name", scope, "magnifyingglass", .findSession, key: Keys.findSession),
+      item("next", "Go to next session that needs you", scope, "hand.raised", .nextRequest, on: state.hasNextRequest, ["request", "approval"]),
+      item("changes", "Open Changes", cur, "doc.text.magnifyingglass", .changes, on: commands.openChanges != nil, ["diff"]),
+      item("composer", "Focus chat input", cur, "text.cursor", .composer, key: Keys.focusComposer, on: commands.focusComposer != nil, ["composer"]),
+      item("terminal", "Toggle Chat / Terminal view", cur, "apple.terminal", .toggleTerminal, key: Keys.toggleViewMode, on: commands.toggleViewMode != nil),
+      item("search-settings", "Search settings\u{2026}", "Settings and keyboard shortcuts", "magnifyingglass", .searchSettings, ["preferences", "find a setting", "shortcut"]),
       item("server", "Switch server", "Configured servers", "server.rack", .switchServer),
     ] + quickPickEntries(state, commands) + state.sidebarViewCommands
   }
   private static func quickPickEntries(_ state: PaletteViewState, _ commands: SessionCommandActions) -> [PaletteEntry] {
     guard state.quickPickAvailable else { return [] }
-    let enabled = state.usesFuzzySearch
-    let feature = item(enabled ? "feature-flags" : "enable-quick-pick", enabled ? "Override UI feature flag…" : "Use QuickPick command palette", "This device", "flag", ["flags", "features", "overrides", "palette"], enabled ? .featureOverrides : .enableQuickPick)
-    return enabled ? [feature] + FocusedPaletteCommand.entries(for: commands) : [feature]
+    let on = state.usesFuzzySearch
+    let feature = item(on ? "feature-flags" : "enable-quick-pick", on ? "Override UI feature flag…" : "Use QuickPick command palette", "This device", "flag", on ? .featureOverrides : .enableQuickPick, ["flags", "features", "overrides", "palette"])
+    return on ? [feature] + FocusedPaletteCommand.entries(for: commands) : [feature]
   }
   private static func pages(_ state: PaletteViewState) -> [PaletteEntry] {
     let (scope, review) = (state.scope, "Selected pull request")
     var pages: [PaletteEntry] = []
-    if state.showsAutomations { pages.append(item("automations", "Go to Automations", scope, "clock", ["scheduled", "recurring", "cron"], .automations)) }
+    if state.showsAutomations { pages.append(item("automations", "Go to Automations", scope, "clock", .automations, ["scheduled", "recurring", "cron"])) }
     if state.showsPullRequests { pages.append(item("all-pull-requests", "Show all pull requests", "This session", TabKind.pullRequest.systemImage, .pullRequests)) }
     pages += state.pullRequestCommands
     if state.canFinishReview { pages.append(item("finish-review", "Finish Review…", review, "checkmark.bubble", .finishReview)) }
     if state.canDiscardReview { pages.append(item("discard-review", "Discard Pending Review…", review, "trash", .discardReview)) }
-    if state.showsWorkflows { pages.append(item("workflows", "Go to Workflows", scope, "flowchart", ["plan", "steps", "routine"], .workflows)) }
+    if state.showsWorkflows { pages.append(item("workflows", "Go to Workflows", scope, "flowchart", .workflows, ["plan", "steps", "routine"])) }
     if state.showsUsage { pages.append(item("usage", "Go to Usage", scope, "creditcard", .usage)) }
     return pages
   }
@@ -74,17 +65,13 @@ final class PaletteCursor {
   }
   func move(forward: Bool, in results: [PaletteEntry]) {
     let current = results.firstIndex { $0.id == id && $0.isEnabled }
-    let next = forward
-      ? results[(current.map { $0 + 1 } ?? results.startIndex)...].first(where: \.isEnabled)
-      : results[..<(current ?? results.endIndex)].last(where: \.isEnabled)
+    let next = forward ? results[(current.map { $0 + 1 } ?? results.startIndex)...].first(where: \.isEnabled) : results[..<(current ?? results.endIndex)].last(where: \.isEnabled)
     id = next?.id ?? current.map { results[$0].id }
   }
 }
 /// Linked pull request reference used for exact number and URL lookups in QuickPick.
 nonisolated public struct PalettePullRequest: Hashable, Sendable {
-  let number: UInt64
-  let url: String
-  let identity: String?
+  let (number, url, identity): (UInt64, String, String?)
   /// Creates a pull request reference from its number, URL, and optional repository slug.
   public init(number: UInt64, url: String, repository: String? = nil) {
     (self.number, self.url, identity) = (number, url, repository.flatMap { $0.isEmpty ? nil : "\($0)#\(number)" })
@@ -106,9 +93,7 @@ nonisolated enum PalettePullRequestLookup: Equatable {
     guard let request = entry.pullRequest else { return false }
     switch self {
     case .number(let number): return request.number == number
-    case .link(let link):
-      guard let stored = Self.key(request.url) else { return false }
-      return link == stored || link.hasPrefix(stored + "/")
+    case .link(let link): return Self.key(request.url).map { link == $0 || link.hasPrefix($0 + "/") } == true
     }
   }
   private static func key(_ text: String) -> String? {
@@ -118,11 +103,7 @@ nonisolated enum PalettePullRequestLookup: Equatable {
   }
 }
 struct PaletteResultList {
-  let sections: [PaletteSection]
-  let query: String
-  let quickPick: Bool
-  let selection: String?
-  let status: PaletteSearchStatus?
+  let (sections, query, quickPick, selection, status): ([PaletteSection], String, Bool, String?, PaletteSearchStatus?)
   let highlighted: (PaletteEntry) -> (title: AttributedString, detail: AttributedString)
   let activate: (PaletteEntry) -> Void
 }
@@ -133,8 +114,7 @@ nonisolated enum PaletteScope: String, CaseIterable, Identifiable, Sendable {
   var id: Self { self }
 }
 nonisolated struct PaletteSection: Hashable, Sendable, Identifiable {
-  let title: String
-  let entries: [PaletteEntry]
+  let (title, entries): (String, [PaletteEntry])
   var id: String { title }
 }
 nonisolated enum PaletteResults {
@@ -150,10 +130,7 @@ nonisolated enum PaletteResults {
     case .servers: sections = [PaletteSection(title: "Servers", entries: search(state.servers, query: query, state: state, source: .server, index: index))]
     case .sessions: sections = [PaletteSection(title: "Sessions", entries: sessionMatches(state, query, found, titlesOnly: true, index: index))]
     case .all where !typing:
-      sections = [
-        PaletteSection(title: "Sessions", entries: Array((recent?.titles ?? state.sessions).prefix(idleSessionLimit))),
-        PaletteSection(title: "Actions", entries: commands),
-      ]
+      sections = [PaletteSection(title: "Sessions", entries: Array((recent?.titles ?? state.sessions).prefix(idleSessionLimit))), PaletteSection(title: "Actions", entries: commands)]
     case .all:
       let titles = sessionMatches(state, query, found, index: index)
       var shown = Set(titles.map(\.target))
@@ -172,14 +149,10 @@ nonisolated enum PaletteResults {
     return local + found.titles.filter { shown.insert($0.target).inserted }
   }
   static func search(_ entries: [PaletteEntry], query: String, state: PaletteViewState, source: QuickPickMatch.Source, titlesOnly: Bool = false, index: QuickPickIndex? = nil) -> [PaletteEntry] {
-    state.quickPickAvailable && state.usesFuzzySearch
-      ? QuickPickMatch(query, source: source, index: index).results(entries)
-      : PaletteSearch.results(entries, query: query, titlesOnly: titlesOnly, fuzzy: state.usesFuzzySearch)
+    state.quickPickAvailable && state.usesFuzzySearch ? QuickPickMatch(query, source: source, index: index).results(entries) : PaletteSearch.results(entries, query: query, titlesOnly: titlesOnly, fuzzy: state.usesFuzzySearch)
   }
   static func highlighted(_ entry: PaletteEntry, query: String, state: PaletteViewState, index: QuickPickIndex) -> (title: AttributedString, detail: AttributedString) {
-    guard state.quickPickAvailable && state.usesFuzzySearch else {
-      return (PaletteSearch.highlighted(entry.title, query: query), AttributedString(entry.detail))
-    }
+    guard state.quickPickAvailable && state.usesFuzzySearch else { return (PaletteSearch.highlighted(entry.title, query: query), AttributedString(entry.detail)) }
     let source: QuickPickMatch.Source = switch entry.target {
     case .session: .session
     case .server: .server
@@ -220,10 +193,7 @@ nonisolated enum PaletteSearch {
     return score
   }
 }
-nonisolated struct PaletteSearchRequest: Hashable {
-  let query: String
-  let (limit, attempt): (Int, Int)
-}
+nonisolated struct PaletteSearchRequest: Hashable { let (query, limit, attempt): (String, Int, Int) }
 struct PaletteSearchStatus {
   enum Content: Equatable {
     case searching
@@ -252,24 +222,17 @@ nonisolated struct PaletteSessionVerb: Hashable {
   let (id, label, symbol): (String, String, String)
   var includesArchived: Bool { id == "unarchive" || id == "delete" }
   var question: String { label.replacingOccurrences(of: "a session", with: "which session", options: .caseInsensitive) + "?" }
-  var entry: PaletteEntry {
-    PaletteEntry(id: "pick-\(id)", title: "\(label)…", detail: "Any session", symbol: symbol, keywords: ["other session", "sidebar"], target: .pickSession(id))
-  }
+  var entry: PaletteEntry { PaletteEntry(id: "pick-\(id)", title: "\(label)…", detail: "Any session", symbol: symbol, keywords: ["other session", "sidebar"], target: .pickSession(id)) }
   private static func verb(_ id: String, _ label: String, _ symbol: String) -> Self { Self(id: id, label: label, symbol: symbol) }
   static let all = [
-    verb("add-sibling", "Add a nested agent to a session", "plus.square.on.square"),
-    verb("pin", "Pin a session", "pin"), verb("unpin", "Unpin a session", "pin.slash"),
-    verb("share", "Share a session", "person.badge.plus"),
+    verb("add-sibling", "Add a nested agent to a session", "plus.square.on.square"), verb("pin", "Pin a session", "pin"),
+    verb("unpin", "Unpin a session", "pin.slash"), verb("share", "Share a session", "person.badge.plus"),
     verb("fork", "Fork a session", "arrow.triangle.branch"), verb("rename", "Rename a session", "pencil"),
-    verb("mark-unread", "Mark a session as unread", "envelope.badge"),
-    verb("mark-read", "Mark a session as read", "envelope.open"),
-    verb("create-automation", "Create an automation from a session", "clock.arrow.circlepath"),
-    verb("move-to-project", "Add a session to a project", "folder"),
-    verb("move-to-nest", "Move a session to a nest", "square.on.square"),
-    verb("stop", "Stop a session", "stop.circle"), verb("archive", "Archive a session", "archivebox"),
-    verb("unarchive", "Unarchive a session", "tray.and.arrow.up"),
-    verb("delete", "Delete a session", "trash"),
-    verb("leave", "Leave a session", "rectangle.portrait.and.arrow.right"),
+    verb("mark-unread", "Mark a session as unread", "envelope.badge"), verb("mark-read", "Mark a session as read", "envelope.open"),
+    verb("create-automation", "Create an automation from a session", "clock.arrow.circlepath"), verb("move-to-project", "Add a session to a project", "folder"),
+    verb("move-to-nest", "Move a session to a nest", "square.on.square"), verb("stop", "Stop a session", "stop.circle"),
+    verb("archive", "Archive a session", "archivebox"), verb("unarchive", "Unarchive a session", "tray.and.arrow.up"),
+    verb("delete", "Delete a session", "trash"), verb("leave", "Leave a session", "rectangle.portrait.and.arrow.right"),
   ]
   func matches(_ entry: PaletteEntry) -> Bool {
     guard case .sessionCommand(_, _, let action) = entry.target else { return false }
@@ -281,16 +244,9 @@ nonisolated enum PaletteSessionPage: Hashable {
   case picker(PaletteSessionVerb)
   case actions(id: String, title: String, verb: PaletteSessionVerb?)
 }
-nonisolated struct PaletteReturnPoint {
-  let page: PaletteSessionPage
-  let query: String
-  let selection: String?
-  let matches: PaletteSearchResults
-  let limit: Int
-}
+nonisolated struct PaletteReturnPoint { let (page, query, selection, matches, limit): (PaletteSessionPage, String, String?, PaletteSearchResults, Int) }
 @MainActor struct FocusedPaletteCommand {
-  let (id, title, symbol): (String, String, String)
-  let shortcut: AppShortcut?
+  let (id, title, symbol, shortcut): (String, String, String, AppShortcut?)
   let action: KeyPath<SessionCommandActions, (@MainActor () -> Void)?>
   private init(_ id: String, _ title: String, _ symbol: String, _ shortcut: AppShortcut?, _ action: KeyPath<SessionCommandActions, (@MainActor () -> Void)?>) {
     (self.id, self.title, self.symbol, self.shortcut, self.action) = (id, title, symbol, shortcut, action)
@@ -318,14 +274,12 @@ nonisolated struct PaletteReturnPoint {
     Self("closeTerminalPane", "Close terminal pane…", "xmark.rectangle", nil, \.closeTerminalPane),
   ]
   static func entries(for actions: SessionCommandActions) -> [PaletteEntry] {
-    commands.compactMap { command in
-      guard actions[keyPath: command.action] != nil else { return nil }
-      return PaletteEntry(id: "focused-\(command.id)", title: command.title, detail: "Current session", symbol: command.symbol, shortcut: command.shortcut.map(AppShortcuts.text) ?? "", target: .focusedCommand(command.id))
+    commands.compactMap { cmd in
+      guard actions[keyPath: cmd.action] != nil else { return nil }
+      return PaletteEntry(id: "focused-\(cmd.id)", title: cmd.title, detail: "Current session", symbol: cmd.symbol, shortcut: cmd.shortcut.map(AppShortcuts.text) ?? "", target: .focusedCommand(cmd.id))
     }
   }
-  static func perform(_ id: String, in actions: SessionCommandActions) {
-    commands.first(where: { $0.id == id }).flatMap { actions[keyPath: $0.action] }?()
-  }
+  static func perform(_ id: String, in actions: SessionCommandActions) { commands.first(where: { $0.id == id }).flatMap { actions[keyPath: $0.action] }?() }
 }
 nonisolated struct QuickPickField {
   enum Role { case title, detail, alias }
@@ -334,18 +288,9 @@ nonisolated struct QuickPickField {
     case exact, prefix, wordStart, interior, subsequence
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
   }
-  struct Hit {
-    let kind: Quality
-    let penalty: Double
-    let offsets: [Int]
-  }
-  let characters: [Character]
-  let weight: Int
-  let role: Role
-  let strategy: Strategy
-  init(_ text: String, weight: Int, role: Role = .alias, strategy: Strategy) {
-    (characters, self.weight, self.role, self.strategy) = (Self.fold(text), weight, role, strategy)
-  }
+  struct Hit { let (kind, penalty, offsets): (Quality, Double, [Int]) }
+  let (characters, weight, role, strategy): ([Character], Int, Role, Strategy)
+  init(_ text: String, weight: Int, role: Role = .alias, strategy: Strategy) { (characters, self.weight, self.role, self.strategy) = (Self.fold(text), weight, role, strategy) }
   static func fold(_ value: String) -> [Character] {
     Array(value.folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US_POSIX")).lowercased().replacingOccurrences(of: "ς", with: "σ"))
   }
@@ -429,10 +374,7 @@ nonisolated struct QuickPickField {
   }
 }
 nonisolated final class QuickPickIndex {
-  private struct Key: Hashable {
-    let source: QuickPickMatch.Source
-    let entry: PaletteEntry
-  }
+  private struct Key: Hashable { let (source, entry): (QuickPickMatch.Source, PaletteEntry) }
   private var records = BoundedCache<Key, [QuickPickField]>(limit: 4_096)
   func fields(for entry: PaletteEntry, source: QuickPickMatch.Source, build: (PaletteEntry) -> [QuickPickField]) -> [QuickPickField] {
     records.value(for: Key(source: source, entry: entry)) { build(entry) }
@@ -445,11 +387,7 @@ nonisolated struct QuickPickMatch {
     case exactLabel, labelWord, labelSubstring, otherField, abbreviation
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
   }
-  private struct Result {
-    let rank: Rank
-    let index: Int
-    let entry: PaletteEntry
-  }
+  private struct Result { let (rank, index, entry): (Rank, Int, PaletteEntry) }
   struct Rank: Comparable {
     var tier = Tier.exactLabel
     var phrase = false
@@ -475,10 +413,7 @@ nonisolated struct QuickPickMatch {
       }
     }
   }
-  let tokens: [[Character]]
-  let phrase: [Character]
-  let source: Source
-  let index: QuickPickIndex?
+  let (tokens, phrase, source, index): ([[Character]], [Character], Source, QuickPickIndex?)
   init(_ query: String, source: Source, index: QuickPickIndex? = nil) {
     (self.index, self.source) = (index, source)
     let parsed: [[Character]] = (source == .session ? query : Self.withoutEllipsis(query)).split(whereSeparator: \.isWhitespace).map { word in

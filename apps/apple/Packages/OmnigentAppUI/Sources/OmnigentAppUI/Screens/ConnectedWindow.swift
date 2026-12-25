@@ -688,20 +688,22 @@ private final class PaneHeaderBar: NativeLayoutView {
     badge.value = String(num)
     badge.configureAccessibility(label: String(localized: "Pane \(num)"))
     updatePicker(state, previous: previous)
-    let tabHelp = String(localized: "Choose a tab for pane \(num)")
+    let (tabHelp, moreHelp) = (
+      String(localized: "Choose a tab for pane \(num)"),
+      String(localized: "Actions for pane \(num)")
+    )
+    let hideHelp = String(localized: "Hide pane \(num) and keep its tab open")
+    let closeHelp =
+      state.canClose
+      ? state.closeLabel : String(localized: "Close this pane and keep the session tab open")
     picker.configureAccessibility(
       id: "workspace-pane-tab-\(paneID)", label: String(localized: "Pane \(num), \(state.title)"),
       help: tabHelp)
     picker.setToolTip(tabHelp)
-    let moreHelp = String(localized: "Actions for pane \(num)")
     more.configureAccessibility(id: "workspace-pane-actions-\(paneID)", help: moreHelp)
     more.setToolTip(moreHelp)
-    let hideHelp = String(localized: "Hide pane \(num) and keep its tab open")
     hide.configureAccessibility(id: "workspace-pane-hide-\(paneID)", help: hideHelp)
     hide.setHelp(hideHelp)
-    let closeHelp =
-      state.canClose
-      ? state.closeLabel : String(localized: "Close this pane and keep the session tab open")
     close.configureAccessibility(
       id: "workspace-pane-close-\(paneID)", label: state.closeLabel, help: closeHelp)
     close.setHelp(closeHelp)

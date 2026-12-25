@@ -1,7 +1,7 @@
 import CoreGraphics
 public import Foundation
 import OmnigentAuthUI
-public import OmnigentCoreFFI
+import OmnigentCoreFFI
 public import OmnigentDeepLinks
 import OmnigentPlatform
 public import OmnigentStores
@@ -86,18 +86,23 @@ typealias LinkRoute = OmnigentDeepLinks.DeepLinkRoute
         entry($0, detail: nil, prefix: "session")
       }, servers: managed + recent, hasNextRequest: !connection.sessionList.needsResponse.isEmpty)
     // Gated as the sidebar rows are, on what the server offers.
-    let offered = connection.pages?.offered
-    let quickPick = connection.pages?.featureDefault(.quickPick) != nil
-    out.quickPickAvailable = quickPick
-    out.usesFuzzySearch = !quickPick || connection.pages?.quickPickEnabled == true
+    let (offered, quickPick) = (
+      connection.pages?.offered, connection.pages?.featureDefault(.quickPick) != nil
+    )
+    (out.quickPickAvailable, out.usesFuzzySearch) = (
+      quickPick, !quickPick || connection.pages?.quickPickEnabled == true
+    )
     out.showsPullRequests = windowTabs?.pullRequestLauncher() != nil
     out.pullRequestCommands = selectedPullRequestMenu?.entries ?? []
-    out.canFinishReview = selectedReview?.canFinish == true
-    out.canDiscardReview = selectedReview?.canDiscard == true
-    out.showsAutomations = offered?.automations == true
-    (out.showsWorkflows, out.showsUsage) = (offered?.workflows == true, offered?.usage == true)
-    out.offersNestedAgents = NestedAgentGate.offered(connection)
-    out.offersTerminalSplit = offered?.splittableTerminalView == true
+    (out.canFinishReview, out.canDiscardReview) = (
+      selectedReview?.canFinish == true, selectedReview?.canDiscard == true
+    )
+    (out.showsAutomations, out.showsWorkflows, out.showsUsage) = (
+      offered?.automations == true, offered?.workflows == true, offered?.usage == true
+    )
+    (out.offersNestedAgents, out.offersTerminalSplit) = (
+      NestedAgentGate.offered(connection), offered?.splittableTerminalView == true
+    )
     if savedViewActions != nil {
       out.sidebarViewCommands =
         [
@@ -539,10 +544,8 @@ public enum SceneReturn {
   }
 #endif
 #if os(macOS)
-  /// Hands core notifications (`NotificationsStore`) to the desktop notification center.
-  public enum DesktopAttention {
-    /// The desktop event for a core notification.
-    public static func event(
+  enum DesktopAttention {
+    static func event(
       for notification: AttentionNotification, serverURL: URL, sessionTitle: String?
     ) throws(ServerOriginError) -> DesktopNotificationEvent {
       DesktopNotificationEvent(
@@ -553,8 +556,7 @@ public enum SceneReturn {
         body: notification.body)
     }
     @MainActor static var ledger = SupervisionLedger()
-    /// Posts every pending notification of `notifications`.
-    public static func deliverPending(
+    static func deliverPending(
       _ notifications: NotificationsStore, list: SessionListStore, serverURL: URL,
       desktop: DesktopController, source: (any SupervisionDecisionSource)? = nil
     ) async {
@@ -602,8 +604,7 @@ public enum SceneReturn {
         return actionable
       }
     }
-    /// The notification for a host that went offline.
-    public static func event(hostWentOffline host: HostWentOffline, serverURL: URL)
+    static func event(hostWentOffline host: HostWentOffline, serverURL: URL)
       throws(ServerOriginError) -> DesktopNotificationEvent
     {
       DesktopNotificationEvent(
@@ -809,15 +810,13 @@ public enum SceneReturn {
     private let menuBar: MenuBarSessions
     private let instance: UUID
     private let observation = Watch()
-    private var registered = false
     /// Registers the connection while the window is bound and signed in.
     public init(
       _ connection: ConnectionStore, serverURL: @escaping @MainActor () -> URL?, instance: UUID,
       in menuBar: MenuBarSessions
     ) {
       (self.menuBar, self.instance) = (menuBar, instance)
-      observation.bind(serverURL) { [weak self] server in
-        self?.registered = server != nil
+      observation.bind(serverURL) { server in
         if let server {
           menuBar.register(connection, serverURL: server, instance: instance)
         } else {
@@ -828,10 +827,7 @@ public enum SceneReturn {
     /// Stops listing sessions immediately when the window closes.
     public func stop() {
       observation.cancel()
-      if registered {
-        menuBar.unregister(instance)
-        registered = false
-      }
+      menuBar.unregister(instance)
     }
     isolated deinit { stop() }
   }

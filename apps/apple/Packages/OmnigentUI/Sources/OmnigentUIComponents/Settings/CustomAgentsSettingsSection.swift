@@ -117,8 +117,7 @@ public struct CustomAgentsSettingsActions {
 }
 /// Searchable built-in and personal agent lists, and the caller's agent editor.
 public struct CustomAgentsSettingsSection: SettingsContent {
-  private let state: CustomAgentsSettingsState
-  private let actions: CustomAgentsSettingsActions
+  private let (state, actions): (CustomAgentsSettingsState, CustomAgentsSettingsActions)
   /// Pairs the server's custom agents with the actions available to this user.
   public init(state: CustomAgentsSettingsState, actions: CustomAgentsSettingsActions) { (self.state, self.actions) = (state, actions) }
   /// Builds the agent list and its editing controls.
@@ -141,45 +140,31 @@ public struct CustomAgentsSettingsSection: SettingsContent {
     case editing(CustomAgentConfigForm)
   }
   private struct AgentSettingsDraft {
-    let input: NativeValue<CustomAgentsSettingsSection>
-    let ctx: NativeViewContext
+    let (input, ctx): (NativeValue<CustomAgentsSettingsSection>, NativeViewContext)
     private let search = NativeValue.local("")
     private let pendingRemoval = NativeValue<String?>.local(nil)
     private var state: CustomAgentsSettingsState { input.value.state }
     private var actions: CustomAgentsSettingsActions { input.value.actions }
     var screen: Screen { state.editing.map(Screen.editing) ?? (state.isLoadingConfig ? .loading : .list) }
     func list() -> NativeView {
-      let section = ctx.group([SearchField("Search agents", text: search, identifier: "custom-agent-search").makeView(in: ctx)])
-      return ctx.scrollPage([section, messages(), ObservedContent { agentLists() }])
+      ctx.scrollPage([ctx.group([SearchField("Search agents", text: search, identifier: "custom-agent-search").makeView(in: ctx)]), messages(), ObservedContent { agentLists() }])
     }
     private func agentLists() -> NativeView {
-      let create = ctx.actionButton("Create", symbol: "plus", id: "custom-agent-create", action: actions.create)
-      var rows: [NativeView] = [ctx.bar([create], leading: ctx.formHeading("Yours"))]
+      var rows: [NativeView] = [ctx.bar([ctx.actionButton("Create", symbol: "plus", id: "custom-agent-create", action: actions.create)], leading: ctx.formHeading("Yours"))]
       if state.isLoading && state.myAgents.isEmpty { rows.append(LoadingCaptionView(title: "Loading…")) }
       for agent in filter(state.myAgents) {
         let trailing: [NativeView] = actions.edit.map { edit in [ctx.actionButton("Edit…", id: "custom-agent-edit-\(agent.name)") { edit(agent) }] } ?? []
-        rows.append(ContentMenuHost(settingsRow(label(agent), trailing: trailing, spacing: 10)) { _ in
-          [.item("Delete…", symbol: "trash") { remove(agent.id, name: agent.name) }]
-        })
+        rows.append(ContentMenuHost(settingsRow(label(agent), trailing: trailing, spacing: 10)) { _ in [.item("Delete…", symbol: "trash") { remove(agent.id, name: agent.name) }] })
       }
-      if !state.isLoading && state.myAgents.isEmpty {
-        rows.append(ctx.formDetail("No custom agents yet. Create one to keep it available for new sessions."))
-      }
+      if !state.isLoading && state.myAgents.isEmpty { rows.append(ctx.formDetail("No custom agents yet. Create one to keep it available for new sessions.")) }
       var builtin = filter(state.serverAgents).map(label)
       if !state.isLoading && state.serverAgents.isEmpty { builtin.append(ctx.formDetail("No server agents.")) }
       return vStack(16, [ctx.group(rows), ctx.group("Built-in & Server Agents", builtin)])
     }
     private func label(_ agent: CustomAgentRow) -> NativeView {
       let stack = vStack(2, [ctx.caption(agent.name)])
-      if let description = agent.description, !description.isEmpty {
-        stack.append(contentLabel(description, font: ctx.font(.caption1), color: .secondaryText, lines: 2))
-      }
-      let parts = [
-        agent.harness,
-        agent.created.map { "Created \($0.formatted(date: .abbreviated, time: .omitted))" },
-        agent.edited.map { "Edited \($0.formatted(date: .abbreviated, time: .omitted))" },
-      ].compactMap(\.self)
-      let summary = parts.joined(separator: " \u{00B7} ")
+      if let description = agent.description, !description.isEmpty { stack.append(contentLabel(description, font: ctx.font(.caption1), color: .secondaryText, lines: 2)) }
+      let summary = [agent.harness, agent.created.map { "Created \($0.formatted(date: .abbreviated, time: .omitted))" }, agent.edited.map { "Edited \($0.formatted(date: .abbreviated, time: .omitted))" }].compactMap(\.self).joined(separator: " \u{00B7} ")
       stack.append(ctx.formDetail(summary))
       stack.configureAccessibility(id: "custom-agent-\(agent.name)", label: [agent.name, agent.description, summary].compactMap(\.self).joined(separator: ", "))
       return stack
@@ -210,26 +195,19 @@ public struct CustomAgentsSettingsSection: SettingsContent {
       let harness = ObservedContent({ state.harnesses }, { options in
         var choices = options.map(\.id)
         if !choices.contains(form.value.harness) { choices.append(form.value.harness) }
-        return ctx.choiceRow("Harness", id: "custom-agent-harness", selection: form.harness, choices: choices) { id in
-          options.first { $0.id == id }?.label ?? id
-        }
+        return ctx.choiceRow("Harness", id: "custom-agent-harness", selection: form.harness, choices: choices) { id in options.first { $0.id == id }?.label ?? id }
       })
-      let instructions = ContentField("Instructions", text: form.instructions, lines: 6...20, in: ctx)
-      let delete = ContentAction("Delete Agent…", in: ctx) { remove(form.value.id, name: form.value.name) }
       let save = ctx.submitButton("Save", id: "custom-agent-save", enabled: { !state.isSaving && form.value != state.editing }, action: { actions.save(form.value) })
       return ctx.scrollPage([
-        back, messages(),
-        ctx.group(form.value.name, [ctx.fieldRow("Description", text: form.description), harness, ctx.fieldRow("Model", text: form.model)]),
-        ctx.group("Instructions", [instructions]), agentMCPSection(form: form, in: ctx),
-        ctx.bar([ctx.spinner(.readOnly { state.isSaving }), save], leading: delete),
+        back, messages(), ctx.group(form.value.name, [ctx.fieldRow("Description", text: form.description), harness, ctx.fieldRow("Model", text: form.model)]),
+        ctx.group("Instructions", [ContentField("Instructions", text: form.instructions, lines: 6...20, in: ctx)]), agentMCPSection(form: form, in: ctx),
+        ctx.bar([ctx.spinner(.readOnly { state.isSaving }), save], leading: ContentAction("Delete Agent…", in: ctx) { remove(form.value.id, name: form.value.name) }),
       ], spacing: 14)
     }
   }
 }
 private struct MCPServerSnapshot: Equatable {
-  let stored: [CustomAgentMCPServer]
-  let removed: Set<String>
-  let added: [MCPServerEdit]
+  let (stored, removed, added): ([CustomAgentMCPServer], Set<String>, [MCPServerEdit])
   init(_ form: CustomAgentConfigForm) {
     (stored, removed, added) = (form.mcpServers, form.removedMCPServers, form.mcpEdits.values.filter(\.isNew).sorted { $0.name < $1.name })
   }
@@ -246,12 +224,10 @@ private func agentMCPSection(form: NativeValue<CustomAgentConfigForm>, in ctx: N
     }
   }
   return ObservedContent({ MCPServerSnapshot(form.value) }, { servers in
-    let add = ctx.actionButton("Add", symbol: "plus", id: "custom-agent-add-mcp") { open(MCPServerEdit(isNew: true)) }
-    var rows = [ctx.bar([add], leading: ctx.formHeading("MCP Servers"))]
+    var rows = [ctx.bar([ctx.actionButton("Add", symbol: "plus", id: "custom-agent-add-mcp") { open(MCPServerEdit(isNew: true)) }], leading: ctx.formHeading("MCP Servers"))]
     if servers.stored.isEmpty, servers.added.isEmpty { rows.append(ctx.formDetail("None")) }
     for item in servers.stored {
-      let removed = servers.removed.contains(item.id)
-      let name = NativeLabel(item.id, font: ctx.font(.body))
+      let (removed, name) = (servers.removed.contains(item.id), NativeLabel(item.id, font: ctx.font(.body)))
       if removed {
         name.attributedText = NSAttributedString(string: item.id, attributes: [.strikethroughStyle: NSUnderlineStyle.single.rawValue])
         name.describeContent("\(item.id), removed")
@@ -261,18 +237,12 @@ private func agentMCPSection(form: NativeValue<CustomAgentConfigForm>, in ctx: N
         rows.append(label)
         continue
       }
-      var buttons: [NativeView] = []
-      if !removed, let edit = item.edit {
-        buttons.append(ContentAction("Edit…", in: ctx) { open(form.value.mcpEdits[item.id] ?? edit) })
-      }
-      buttons.append(ContentAction(removed ? "Keep" : "Remove", in: ctx) { form.value.removedMCPServers.toggle(item.id) })
+      let buttons = (!removed ? item.edit.map { edit in [ContentAction("Edit…", in: ctx) { open(form.value.mcpEdits[item.id] ?? edit) }] } ?? [] : [])
+        + [ContentAction(removed ? "Keep" : "Remove", in: ctx) { form.value.removedMCPServers.toggle(item.id) }]
       rows.append(ctx.bar(buttons, leading: label))
     }
     for edit in servers.added {
-      rows.append(ctx.bar([
-        ContentAction("Edit…", in: ctx) { open(edit) },
-        ContentAction("Remove", in: ctx) { form.value.mcpEdits[edit.name] = nil },
-      ], leading: ctx.caption(edit.name, detail: "New")))
+      rows.append(ctx.bar([ContentAction("Edit…", in: ctx) { open(edit) }, ContentAction("Remove", in: ctx) { form.value.mcpEdits[edit.name] = nil }], leading: ctx.caption(edit.name, detail: "New")))
     }
     return ctx.group(rows)
   })
@@ -321,26 +291,20 @@ nonisolated public struct MCPServerEdit: Identifiable, Hashable, Sendable {
   /// Creates an edit.
   public init(
     name: String = "", originalName: String = "", isNew: Bool, transport: String = "http",
-    description: String = "", url: String = "", command: String = "", arguments: String = "",
-    credentials: [MCPCredentialEdit] = []
+    description: String = "", url: String = "", command: String = "", arguments: String = "", credentials: [MCPCredentialEdit] = []
   ) {
     (self.name, self.originalName, self.isNew, self.transport, self.description) = (name, originalName, isNew, transport, description)
     (self.url, self.command, self.arguments, self.credentials) = (url, command, arguments, credentials)
   }
 }
 struct MCPServerEditorSheet: SettingsContent {
-  let server: MCPServerEdit
-  let taken: Set<String>
-  let save: @MainActor (MCPServerEdit) -> Void
-  let cancel: @MainActor () -> Void
+  let (server, taken): (MCPServerEdit, Set<String>)
+  let (save, cancel): (@MainActor (MCPServerEdit) -> Void, @MainActor () -> Void)
   func makeView(in ctx: NativeViewContext) -> NativeView {
     let edit = NativeValue.local(server)
     let error = ObservedContent { Self.problem(in: edit.value, taken: taken).map(ctx.errorView) }
     let done = ctx.submitButton("Done", id: "mcp-server-done", primary: true, enabled: { Self.problem(in: edit.value, taken: taken) == nil }, action: { save(Self.finished(edit.value)) })
-    return ctx.sheetLayout(
-      heading: ctx.formHeading(server.isNew ? "Add MCP Server" : "Edit \(server.name)"),
-      body: vStack(16, [serverSection(edit, in: ctx), credentials(edit, in: ctx), error]),
-      footer: ctx.bar([ctx.cancelButton(action: cancel), done]))
+    return ctx.sheetLayout(heading: ctx.formHeading(server.isNew ? "Add MCP Server" : "Edit \(server.name)"), body: vStack(16, [serverSection(edit, in: ctx), credentials(edit, in: ctx), error]), footer: ctx.bar([ctx.cancelButton(action: cancel), done]))
   }
   private func serverSection(_ edit: NativeValue<MCPServerEdit>, in ctx: NativeViewContext) -> NativeView {
     let values = ctx.setting(\.isEnabled, ctx.isEnabled && server.isNew)
@@ -356,9 +320,7 @@ struct MCPServerEditorSheet: SettingsContent {
   }
   private func credentials(_ edit: NativeValue<MCPServerEdit>, in ctx: NativeViewContext) -> NativeView {
     let title = ObservedContent({ edit.value.transport }, { ctx.formHeading($0 == "http" ? "Headers" : "Environment") })
-    let add = ctx.actionButton("Add", symbol: "plus", id: "mcp-credential-add") {
-      edit.value.credentials.append(MCPCredentialEdit(name: "", action: .replace, existing: false))
-    }
+    let add = ctx.actionButton("Add", symbol: "plus", id: "mcp-credential-add") { edit.value.credentials.append(MCPCredentialEdit(name: "", action: .replace, existing: false)) }
     let fields = ObservedContent({ edit.value.credentials.map(\.id) }, { ids in
       guard !ids.isEmpty else { return nil }
       return ctx.group(ids.map { id in
@@ -371,8 +333,7 @@ struct MCPServerEditorSheet: SettingsContent {
     return vStack(8, [ctx.bar([add], leading: title), fields, ctx.formDetail("Stored values are never shown. Keep them, replace them or remove them.")])
   }
   private func credentialRow(_ credential: NativeValue<MCPCredentialEdit>, in ctx: NativeViewContext, remove: @escaping @MainActor () -> Void) -> NativeView {
-    let existing = credential.value.existing
-    let name = ContentField("Name", text: credential.name, in: ctx)
+    let (existing, name) = (credential.value.existing, ContentField("Name", text: credential.name, in: ctx))
     name.setEditable(ctx.isEnabled && !existing)
     let value = ObservedContent({ credential.value.action }, {
       $0 == .replace || !existing ? ContentField("Value", text: credential.field(\.value), secure: true, in: ctx) : ctx.formDetail($0 == .remove ? "Removed" : "Stored")
@@ -406,10 +367,7 @@ struct MCPServerEditorSheet: SettingsContent {
       let url = URLComponents(string: edit.url.trimmedSpaces)
       guard let scheme = url?.scheme?.lowercased(), ["http", "https"].contains(scheme), url?.host?.isEmpty == false else { return "Use an HTTP or HTTPS URL." }
     } else if edit.command.trimmedSpaces.isEmpty { return "Enter the command." }
-    if edit.credentials.contains(where: { $0.name.trimmedSpaces.isEmpty }) {
-      return "Name each \(edit.transport == "http" ? "header" : "variable")."
-    }
-    return nil
+    return edit.credentials.contains(where: { $0.name.trimmedSpaces.isEmpty }) ? "Name each \(edit.transport == "http" ? "header" : "variable")." : nil
   }
 }
 /// A host the Harnesses section can show.
@@ -477,8 +435,7 @@ public struct HarnessesSettingsActions {
 }
 /// Searchable list of coding harnesses and their readiness on the selected host.
 public struct HarnessesSettingsSection: SettingsContent {
-  private let state: HarnessesSettingsState
-  private let actions: HarnessesSettingsActions
+  private let (state, actions): (HarnessesSettingsState, HarnessesSettingsActions)
   /// Creates the harnesses settings section.
   public init(state: HarnessesSettingsState, actions: HarnessesSettingsActions) { (self.state, self.actions) = (state, actions) }
   /// Creates the searchable list of harnesses.
@@ -487,25 +444,19 @@ public struct HarnessesSettingsSection: SettingsContent {
       let (query, configured) = (NativeValue.local(""), NativeValue.local(false))
       let hosts = ObservedContent({ input.value.state.hosts }, { hosts in
         context.choiceRow("Host", id: "harness-settings-host", selection: NativeValue({ input.value.state.selectedHostID ?? "" }, { input.value.actions.selectHost($0) }), choices: hosts.isEmpty ? [""] : hosts.map(\.id)) { id in
-          guard let host = hosts.first(where: { $0.id == id }) else { return "No hosts" }
-          return host.isOnline ? host.name : "\(host.name) (offline)"
+          hosts.first(where: { $0.id == id }).map { $0.isOnline ? $0.name : "\($0.name) (offline)" } ?? "No hosts"
         }
       })
-      let noHosts = ObservedContent {
-        let src = input.value.state
-        return src.hosts.isEmpty && !src.isLoading ? context.formDetail("Connect a host to see and set up its harnesses.") : nil
-      }
+      let noHosts = ObservedContent { input.value.state.hosts.isEmpty && !input.value.state.isLoading ? context.formDetail("Connect a host to see and set up its harnesses.") : nil }
       let refresh = context.actionButton("Refresh", symbol: "arrow.clockwise", iconOnly: true, help: "Check the host's harnesses again") { input.value.actions.refresh() }
-      let form = settingsForm(in: context) { col in [
+      return context.scrollPage([settingsForm(in: context) { col in [
         context.group([
-          hosts,
-          col.choice("Show", identifier: "harness-settings-filter", selection: configured, segmented: true, choices: [false, true]) { $0 ? "Configured" : "All" },
+          hosts, col.choice("Show", identifier: "harness-settings-filter", selection: configured, segmented: true, choices: [false, true]) { $0 ? "Configured" : "All" },
           context.fieldRow("Search", placeholder: "Search harnesses", text: query, id: "harness-settings-search"),
         ]),
         noHosts, context.bar([refresh], leading: context.formHeading("Harnesses")),
         ObservedContent { input.value.rows(query.value, configuredOnly: configured.value, in: context) },
-      ] }
-      return context.scrollPage([form])
+      ] }])
     }
   }
   /// Refreshes available harnesses without replacing the search field.
@@ -522,11 +473,8 @@ public struct HarnessesSettingsSection: SettingsContent {
   }
   private func harness(_ row: HarnessesSettingsRow, in ctx: NativeViewContext) -> NativeView {
     let title = vStack(2, [ctx.caption(row.name), contentLabel(row.description, font: ctx.font(.caption1), color: .secondaryText, lines: 2)])
-    if let status = row.status {
-      title.append(contentCaption(status, symbol: row.isReady ? "checkmark.circle" : "exclamationmark.triangle", in: ctx, color: row.isReady ? .systemGreen : .systemOrange))
-    }
-    var trailing: [NativeView] = []
-    if row.needsSetup { trailing.append(ctx.actionButton("Set Up…", id: "harness-settings-setup-\(row.id)") { actions.setUp(row) }) }
+    if let status = row.status { title.append(contentCaption(status, symbol: row.isReady ? "checkmark.circle" : "exclamationmark.triangle", in: ctx, color: row.isReady ? .systemGreen : .systemOrange)) }
+    var trailing: [NativeView] = row.needsSetup ? [ctx.actionButton("Set Up…", id: "harness-settings-setup-\(row.id)") { actions.setUp(row) }] : []
     if let open = actions.open, row.status != nil {
       trailing.append(ctx.actionButton("Details", symbol: "chevron.forward", iconOnly: true, id: "harness-settings-open-\(row.id)", help: "Show \(row.name)’s account and startup settings") { open(row) })
     }
@@ -545,14 +493,7 @@ public struct HarnessCatalogState: Equatable, Sendable {
     /// Stable tab identity.
     public var id: Self { self }
     /// Display label before any count.
-    public var title: String {
-      switch self {
-      case .mcpServers: "MCP servers"
-      case .skills: "Skills"
-      case .plugins: "Plugins"
-      case .settings: "Settings"
-      }
-    }
+    public var title: String { pick("MCP servers", "Skills", "Plugins", "Settings") }
   }
   /// An MCP server backed directly by ``InventoryMcpServer``.
   public typealias Server = InventoryMcpServer
@@ -596,14 +537,11 @@ public struct HarnessCatalogState: Equatable, Sendable {
     case .plugins: plugins.count
     case .settings: nil
     }
-    guard let count, !isLoading else { return tab.title }
-    return "\(tab.title) \u{00B7} \(count)"
+    return count.flatMap { isLoading ? nil : "\(tab.title) \u{00B7} \($0)" } ?? tab.title
   }
   /// Returns the Omnigent on/off switch for `server`, incorporating any pending write.
   public func omnigentSwitch(for server: InventoryMcpServer) -> HarnessMcpSwitch? {
-    if let pending = serverSwitches[server.id] { return pending }
-    guard server.switchHarness != nil else { return nil }
-    return HarnessMcpSwitch(isOn: !server.isOff, isLocked: server.switchLocked)
+    serverSwitches[server.id] ?? (server.switchHarness == nil ? nil : HarnessMcpSwitch(isOn: !server.isOff, isLocked: server.switchLocked))
   }
 }
 nonisolated extension InventorySkill {
@@ -675,51 +613,36 @@ public struct HarnessMcpStatus: Equatable, Sendable {
   public init(label: String, tone: Tone, toolCount: String? = nil) { (self.label, self.tone, self.toolCount) = (label, tone, toolCount) }
 }
 func harnessCatalogList(
-  _ catalog: HarnessCatalogState, tab: HarnessCatalogState.Tab,
-  openSkill: (@MainActor (HarnessCatalogState.Skill) -> Void)?,
-  openPlugin: @escaping @MainActor (HarnessCatalogState.Plugin) -> Void,
-  probeServer: (@MainActor (String) -> Void)? = nil,
-  setServerEnabled: (@MainActor (String, Bool) -> Void)? = nil,
-  expanded: NativeValue<Set<String>> = .local([]), in ctx: NativeViewContext
+  _ catalog: HarnessCatalogState, tab: HarnessCatalogState.Tab, openSkill: (@MainActor (HarnessCatalogState.Skill) -> Void)?,
+  openPlugin: @escaping @MainActor (HarnessCatalogState.Plugin) -> Void, probeServer: (@MainActor (String) -> Void)? = nil,
+  setServerEnabled: (@MainActor (String, Bool) -> Void)? = nil, expanded: NativeValue<Set<String>> = .local([]), in ctx: NativeViewContext
 ) -> NativeView {
-  let rows: [NativeView] =
-    switch tab {
-    case .mcpServers:
-      catalog.serversNotice.map { [ctx.formDetail($0)] }
-        ?? catalog.servers.map { harnessCatalogServerRow($0, in: catalog, probeServer: probeServer, setServerEnabled: setServerEnabled, expanded: expanded, ctx: ctx) }
-    case .skills:
-      catalog.skillsNotice.map { [ctx.formDetail($0)] }
-        ?? catalog.skills.map { harnessSkillRow($0, opens: catalog.skillsOpen, open: openSkill, in: ctx) }
-    case .plugins:
-      catalog.pluginsNotice.map { [ctx.formDetail($0)] }
-        ?? catalog.plugins.map { plugin in
-          let detail = [plugin.detail, plugin.description].compactMap(\.self).joined(separator: " · ")
-          return ctx.listLink(plugin.name, symbol: "powerplug", detail: detail, id: "harness-plugin-\(plugin.name)") { openPlugin(plugin) }
-        }
-    case .settings: []
+  let rows: [NativeView] = switch tab {
+  case .mcpServers: catalog.serversNotice.map { [ctx.formDetail($0)] } ?? catalog.servers.map { harnessCatalogServerRow($0, in: catalog, probeServer: probeServer, setServerEnabled: setServerEnabled, expanded: expanded, ctx: ctx) }
+  case .skills: catalog.skillsNotice.map { [ctx.formDetail($0)] } ?? catalog.skills.map { harnessSkillRow($0, opens: catalog.skillsOpen, open: openSkill, in: ctx) }
+  case .plugins:
+    catalog.pluginsNotice.map { [ctx.formDetail($0)] } ?? catalog.plugins.map { plugin in
+      ctx.listLink(plugin.name, symbol: "powerplug", detail: [plugin.detail, plugin.description].compactMap(\.self).joined(separator: " · "), id: "harness-plugin-\(plugin.name)") { openPlugin(plugin) }
     }
+  case .settings: []
+  }
   return ctx.group(rows).named("harness-catalog-\(tab.rawValue)")
 }
 private func harnessCatalogServerRow(
-  _ server: HarnessCatalogState.Server, in catalog: HarnessCatalogState,
-  probeServer: (@MainActor (String) -> Void)?, setServerEnabled: (@MainActor (String, Bool) -> Void)?,
-  expanded: NativeValue<Set<String>>, ctx: NativeViewContext
+  _ server: HarnessCatalogState.Server, in catalog: HarnessCatalogState, probeServer: (@MainActor (String) -> Void)?,
+  setServerEnabled: (@MainActor (String, Bool) -> Void)?, expanded: NativeValue<Set<String>>, ctx: NativeViewContext
 ) -> NativeView {
-  let body: NativeView =
-    if catalog.probesServers, !server.isOff, let probeServer {
-      harnessProbedServerRow(
-        server, probe: catalog.serverProbes[server.id], status: catalog.serverStatuses[server.id], onProbe: probeServer,
-        expanded: NativeValue({ expanded.value.contains(server.id) }, { expanded.value.setMember(server.id, present: $0) }), in: ctx)
-    } else { harnessServerRow(server, in: ctx) }
-  var trailing: [NativeView] = []
-  if let current = catalog.omnigentSwitch(for: server) {
+  let body: NativeView = if catalog.probesServers, !server.isOff, let probeServer {
+    harnessProbedServerRow(server, probe: catalog.serverProbes[server.id], status: catalog.serverStatuses[server.id], onProbe: probeServer, expanded: NativeValue({ expanded.value.contains(server.id) }, { expanded.value.setMember(server.id, present: $0) }), in: ctx)
+  } else { harnessServerRow(server, in: ctx) }
+  let trailing: [NativeView] = catalog.omnigentSwitch(for: server).map { current in
     let control = NativeToggle(isOn: current.isOn, label: "Enable \(server.title)", id: "harness-mcp-switch-\(server.id)")
     control.explain(current.isLocked ? "Managed by your organization" : "Omnigent sessions only")
     control.isEnabled = ctx.isEnabled && !current.isLocked && !current.isSaving && setServerEnabled != nil
     control.onChange = { [weak control] isOn in if control?.isEnabled == true { setServerEnabled?(server.id, isOn) } }
     control.setSmallControlSize()
-    trailing.append(control)
-  }
+    return [control]
+  } ?? []
   return settingsRow(body, trailing: trailing, alignment: .start)
 }
 private func harnessServerRow(_ server: HarnessCatalogState.Server, in ctx: NativeViewContext) -> NativeView {
@@ -730,56 +653,37 @@ private func harnessServerRow(_ server: HarnessCatalogState.Server, in ctx: Nati
 }
 private func harnessSkillRow(_ skill: HarnessCatalogState.Skill, opens: Bool, open: (@MainActor (HarnessCatalogState.Skill) -> Void)?, in ctx: NativeViewContext) -> NativeView {
   let id = "harness-skill-\(skill.name)"
-  if opens, let open { return ctx.listLink(skill.title, symbol: "sparkle", detail: skill.description, id: id) { open(skill) } }
-  return settingsRow(leading: contentIcon("sparkle"), ctx.caption(skill.title, detail: skill.description.nilIfEmpty)).named(id)
+  return opens ? open.map { open in ctx.listLink(skill.title, symbol: "sparkle", detail: skill.description, id: id) { open(skill) } } ?? settingsRow(leading: contentIcon("sparkle"), ctx.caption(skill.title, detail: skill.description.nilIfEmpty)).named(id) : settingsRow(leading: contentIcon("sparkle"), ctx.caption(skill.title, detail: skill.description.nilIfEmpty)).named(id)
 }
-func harnessPluginPage(
-  _ plugin: HarnessCatalogState.Plugin, skillsOpen: Bool, back: @escaping @MainActor () -> Void,
-  openSkill: (@MainActor (HarnessCatalogState.Skill) -> Void)?, showsServers: NativeValue<Bool>, in ctx: NativeViewContext
-) -> NativeView {
+func harnessPluginPage(_ plugin: HarnessCatalogState.Plugin, skillsOpen: Bool, back: @escaping @MainActor () -> Void, openSkill: (@MainActor (HarnessCatalogState.Skill) -> Void)?, showsServers: NativeValue<Bool>, in ctx: NativeViewContext) -> NativeView {
   settingsForm(in: ctx) { col in
     let info = vStack(6, [ctx.formHeading(plugin.name), ctx.formDetail(plugin.detail)])
     if let description = plugin.description { info.append(ctx.caption(description)) }
-    let tabs = col.choice("Plugin view", identifier: "harness-plugin-tabs", selection: showsServers, segmented: true, choices: [false, true]) {
-      $0 ? "MCPs · \(plugin.mcpServers.count)" : "Skills · \(plugin.skills.count)"
-    }
+    let tabs = col.choice("Plugin view", identifier: "harness-plugin-tabs", selection: showsServers, segmented: true, choices: [false, true]) { $0 ? "MCPs · \(plugin.mcpServers.count)" : "Skills · \(plugin.skills.count)" }
     let body = ObservedContent({ showsServers.value }, { servers in
-      var rows: [NativeView] = []
+      let rows: [NativeView]
       if servers {
-        if let notice = plugin.mcpNotice { rows.append(ctx.formDetail(notice)) }
-        if plugin.mcpServers.isEmpty { rows.append(ctx.formDetail("No MCPs found.")) }
-        rows += plugin.mcpServers.map { harnessServerRow($0, in: ctx) }
-      } else if let notice = plugin.skillsNotice { rows = [ctx.formDetail(notice)] }
-      else if plugin.skills.isEmpty { rows = [ctx.formDetail("No skills found.")] }
-      else { rows = plugin.skills.map { harnessSkillRow($0, opens: skillsOpen, open: openSkill, in: ctx) } }
+        rows = (plugin.mcpNotice.map { [ctx.formDetail($0)] } ?? []) + (plugin.mcpServers.isEmpty ? [ctx.formDetail("No MCPs found.")] : plugin.mcpServers.map { harnessServerRow($0, in: ctx) })
+      } else {
+        rows = plugin.skillsNotice.map { [ctx.formDetail($0)] } ?? (plugin.skills.isEmpty ? [ctx.formDetail("No skills found.")] : plugin.skills.map { harnessSkillRow($0, opens: skillsOpen, open: openSkill, in: ctx) })
+      }
       return ctx.group(rows).named("harness-plugin-page")
     })
     return [ctx.backButton("Plugins", id: "harness-plugin-back", action: back), ctx.group([info, tabs]), body]
   }
 }
 func harnessSkillPage(_ page: HarnessSkillPageState, back: @escaping @MainActor () -> Void, in ctx: NativeViewContext) -> NativeView {
-  var headerRows = [ctx.formHeading(page.name)]
-  if let notice = page.notice { headerRows.append(ctx.formDetail(notice)) }
-  else if !page.description.isEmpty { headerRows.append(ctx.caption(page.description)) }
-  var views: [NativeView] = [ctx.backButton(page.backTitle, id: "harness-skill-back", action: back), ctx.group(headerRows)]
+  let extra = page.notice.map { [ctx.formDetail($0)] } ?? (!page.description.isEmpty ? [ctx.caption(page.description)] : [])
+  var views: [NativeView] = [ctx.backButton(page.backTitle, id: "harness-skill-back", action: back), ctx.group([ctx.formHeading(page.name)] + extra)]
   if page.notice == nil {
-    let note = page.truncated ? [ctx.formDetail("Contents truncated (256 KiB limit).")] : []
-    views.append(ctx.group("Contents", note + [MarkdownView(page.content).makeView(in: ctx)]).named("harness-skill-page"))
+    views.append(ctx.group("Contents", (page.truncated ? [ctx.formDetail("Contents truncated (256 KiB limit).")] : []) + [MarkdownView(page.content).makeView(in: ctx)]).named("harness-skill-page"))
   }
   return vStack(14, views)
 }
-private func harnessProbedServerRow(
-  _ server: HarnessCatalogState.Server, probe: HarnessMcpProbe?, status: HarnessMcpStatus?,
-  onProbe: @escaping @MainActor (String) -> Void, expanded: NativeValue<Bool>, in ctx: NativeViewContext
-) -> NativeView {
+private func harnessProbedServerRow(_ server: HarnessCatalogState.Server, probe: HarnessMcpProbe?, status: HarnessMcpStatus?, onProbe: @escaping @MainActor (String) -> Void, expanded: NativeValue<Bool>, in ctx: NativeViewContext) -> NativeView {
   let title = server.title + (status?.toolCount.map { " · \($0)" } ?? "")
-  var trailing: [NativeView] = []
-  if let status {
-    let color: NativeColor = status.tone == .connected ? .systemGreen : status.tone == .attention ? .systemOrange : .systemRed
-    trailing.append(hStack(4, [contentIcon("circle.fill", size: 8, color: color), ctx.formDetail(status.label)]).named("harness-mcp-status"))
-  }
-  trailing.append(ObservedContent({ expanded.value }, { contentIcon($0 ? "chevron.down" : "chevron.forward", size: 12) }))
-  let line = settingsRow(leading: contentIcon("server.rack"), ctx.caption(title, detail: server.detail), trailing: trailing)
+  let statusBadge: [NativeView] = status.map { [hStack(4, [contentIcon("circle.fill", size: 8, color: $0.tone == .connected ? .systemGreen : $0.tone == .attention ? .systemOrange : .systemRed), ctx.formDetail($0.label)]).named("harness-mcp-status")] } ?? []
+  let line = settingsRow(leading: contentIcon("server.rack"), ctx.caption(title, detail: server.detail), trailing: statusBadge + [ObservedContent({ expanded.value }, { contentIcon($0 ? "chevron.down" : "chevron.forward", size: 12) })])
   let toggle = PressableContent(line, label: title, in: ctx) {
     expanded.value.toggle()
     if expanded.value { onProbe(server.id) }
@@ -797,11 +701,7 @@ private func harnessProbedServerRow(
       if truncated { list.append(ctx.formDetail("Showing the first 500 tools.")) }
       let font = NativeFont.monospaced(size: ctx.font(.caption1).pointSize)
       for tool in tools {
-        list.append(tool.description.map { desc in
-          contentDisclosure(tool.name, expanded: .local(false), in: ctx) {
-            contentLabel(desc, font: ctx.font(.caption1), color: .secondaryText, selectable: true)
-          }
-        } ?? contentLabel(tool.name, font: font))
+        list.append(tool.description.map { desc in contentDisclosure(tool.name, expanded: .local(false), in: ctx) { contentLabel(desc, font: ctx.font(.caption1), color: .secondaryText, selectable: true) } } ?? contentLabel(tool.name, font: font))
       }
       return list
     }

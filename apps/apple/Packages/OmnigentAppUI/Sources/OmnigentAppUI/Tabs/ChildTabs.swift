@@ -347,9 +347,7 @@ extension ServerSession {
     let placement = await childPlacement(of: sessionID)
     guard connection.connectedServer?.accountId == account else { return nil }
     let destination = show(sessionID, placement: placement)
-    if case .session(let ownerID) = destination, InterfacePreferences.useTabbedWorkspace(),
-      !isDemo, connection.isSignedIn, !connection.isOffline
-    {
+    if case .session(let ownerID) = destination, usesTabbedWebWorkspace() {
       tabs.openWorkspaceBeside(
         .workspaceFiles(sessionID: sessionID, path: path, line: nil, comment: commentID),
         in: ownerID, supportsSplit: AppPlatform.isMac)
@@ -574,6 +572,15 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
   case remoteBrowser(sessionID: String, tabID: String)
   /// A session's primary chat: one per session in a window, closed only with its session.
   public var isPrimaryChat: Bool { if case .chat = self { true } else { false } }
+  /// A workspace tool tab (Files, Diffs, Pull Requests, Tasks, Agents, or Search).
+  var isWorkspaceTool: Bool {
+    switch self {
+    case .workspaceFiles, .workspaceChanges, .pullRequest, .workspaceTasks, .workspaceAgents,
+      .workspaceSearch:
+      true
+    default: false
+    }
+  }
   /// The session the tab belongs to.
   public var sessionID: String? {
     switch self {

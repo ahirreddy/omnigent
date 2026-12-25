@@ -102,8 +102,8 @@ enum ComposerAdapter {
       hostKind: sandbox == nil ? .machine : .cloud,
       isHostOnline: config?.hostOnline ?? store.header?.settings?.hostOnline,
       server: ExecutionContext.serverDisplayName(
-        name: server?.serverName, baseURL: server?.baseUrl), directory: workspace,
-      branch: config?.gitBranch, sandbox: sandbox,
+        name: server?.serverName, baseURL: server?.baseUrl),
+      directory: workspace, branch: config?.gitBranch, sandbox: sandbox,
       unavailableReason: composer.executionUnavailableReason)
   }
   static func extras(
@@ -111,24 +111,21 @@ enum ComposerAdapter {
     reconnect: VoidAction? = nil, prompts: (@MainActor () -> [String])? = nil
   ) -> ComposerExtraActions {
     let drain = asyncAction { await composer.drainQueue(isRunning: isRunning()) }
-    let recallPrevious: (@MainActor () -> String?)? = prompts.map { prompts in
-      { @MainActor in prompts().last }
-    }
     var out = ComposerExtraActions(
       selectApprovalMode: asyncAction { await composer.selectApprovalMode($0.id) },
-      editQueued: { message, text in
-        if let id = Int(message.id) {
-          composer.editQueued(id, text: text)
+      editQueued: {
+        if let id = Int($0.id) {
+          composer.editQueued(id, text: $1)
           drain()
         }
       }, sendQueuedNow: asyncAction { if let id = Int($0.id) { await composer.sendQueuedNow(id) } },
-      removeQueued: { message in
-        if let id = Int(message.id) {
+      removeQueued: {
+        if let id = Int($0.id) {
           composer.removeQueued(id)
           drain()
         }
       }, moveQueued: { composer.moveQueued(fromOffsets: $0, toOffset: $1) },
-      recallPrevious: recallPrevious,
+      recallPrevious: prompts.map { list in { @MainActor in list().last } },
       queueDraft: {
         composer.queueDraft()
         drain()
@@ -152,27 +149,26 @@ enum ComposerAdapter {
     return out
   }
   static func availability(_ store: ChatStore) -> ComposerAvailability {
-    if store.isClosed { return .unavailable(reason: "This session is no longer available.") }
-    if let settings = store.header?.settings, settings.closed {
-      return .unavailable(
-        reason: settings.isSideChat
+    let reason: String? =
+      if store.isClosed {
+        "This session is no longer available."
+      } else if let settings = store.header?.settings, settings.closed {
+        settings.isSideChat
           ? "This side chat has ended and can't be continued." : "This sub-agent session is closed."
-      )
-    }
-    if store.header?.readOnly == true {
-      return .unavailable(reason: "You can read this session but not send.")
-    }
-    if store.header?.archived == true { return .unavailable(reason: "This session is archived.") }
-    if store.isOffline {
-      return .unavailable(reason: "Offline \u{2014} you can send once the server is back.")
-    }
-    if !store.isHydrated {
-      let reconnecting =
-        if case .reconnecting(_, let failures, _) = store.link, failures > 0 { true } else { false }
-      return .unavailable(
-        reason: reconnecting ? "Reconnecting\u{2026}" : "Waiting for the session to load\u{2026}")
-    }
-    return .available
+      } else if store.header?.readOnly == true {
+        "You can read this session but not send."
+      } else if store.header?.archived == true {
+        "This session is archived."
+      } else if store.isOffline {
+        "Offline \u{2014} you can send once the server is back."
+      } else if !store.isHydrated {
+        if case .reconnecting(_, let attempt, _) = store.link, attempt > 0 {
+          "Reconnecting\u{2026}"
+        } else {
+          "Waiting for the session to load\u{2026}"
+        }
+      } else { nil }
+    return reason.map(ComposerAvailability.unavailable(reason:)) ?? .available
   }
   static func delivery(_ composer: ComposerStore, dismissed: CoreError?) -> DeliveryState {
     if composer.isSending { return .sending }
@@ -182,10 +178,8 @@ enum ComposerAdapter {
         message: error?.message
           ?? "The last message may not have been delivered. Check the transcript, then continue.")
     }
-    if let message = error?.message ?? composer.unsentOffers.last?.failure {
-      return .failed(message: message)
-    }
-    return .idle
+    return (error?.message ?? composer.unsentOffers.last?.failure).map { .failed(message: $0) }
+      ?? .idle
   }
   static func attachment(_ item: OmnigentCoreFFI.DraftAttachment)
     -> OmnigentUIComponents.DraftAttachment
@@ -240,9 +234,9 @@ enum ComposerAdapter {
       : store.header?.status == .needsResponse
         ? "A request is waiting for you. Answer it to change these." : nil
   }
-  static func configuration(_ composer: ComposerStore, settings: OmnigentCoreFFI.SessionSettings?)
-    -> ComposerConfiguration?
-  {
+  static func configuration(
+    _ composer: ComposerStore, settings: OmnigentCoreFFI.SessionSettings?
+  ) -> ComposerConfiguration? {
     guard let loaded = composer.configuration else { return settings.map(configuration) }
     if let settings, !composer.acceptsTerminalSettings(settings) { return configuration(composer) }
     if let settings,
@@ -320,7 +314,7 @@ enum ComposerAdapter {
   static func mcpPanel(_ store: ChatStore, server: ConnectedServer?) -> McpServersPanelState? {
     guard let header = store.header, header.settings?.isSideChat != true else { return nil }
     let mcp = store.composer.mcp
-    guard !store.isOffline else {
+    if store.isOffline {
       return McpServersPanelState(status: "MCP server status is unavailable while offline.")
     }
     guard let panel = mcp.panel else {
@@ -328,20 +322,24 @@ enum ComposerAdapter {
     }
     var registrySignIn = server.flatMap { URL(string: $0.baseUrl) }
     registrySignIn?.append(path: "settings/mcp")
-    let canReconnect = !isReadOnly(store)
+    let (canReconnect, liveLabels) = (
+      !isReadOnly(store),
+      [
+        "connected": "Connected", "failed": "Failed", "needs-auth": "Needs sign-in",
+        "pending": "Connecting\u{2026}", "disabled": "Disabled", "not-loaded": "Not loaded",
+      ]
+    )
     let rows = panel.rows.map { row -> McpServersPanelState.Row in
       let live = row.live
       let symbol: McpServersPanelState.Symbol =
-        live?.status == "failed"
-        ? .failed
-        : live?.status == "pending"
-          ? .connecting
-          : live?.status == "needs-auth" || row.account == .signInRequired
-            ? .needsSignIn
-            : row.account == .unavailable
-              ? .unavailable
-              : (live.map { $0.status == "connected" } ?? (row.account == .connected))
-                ? .connected : .idle
+        switch (live?.status, row.account) {
+        case ("failed", _): .failed
+        case ("pending", _): .connecting
+        case ("needs-auth", _), (_, .signInRequired): .needsSignIn
+        case (_, .unavailable): .unavailable
+        case ("connected", _), (nil, .connected): .connected
+        default: .idle
+        }
       var state = McpServersPanelState.Row(
         id: row.key, name: row.name, detail: row.description, symbol: symbol)
       if let account = row.account {
@@ -353,11 +351,7 @@ enum ComposerAdapter {
         state.accountTone = account == .signInRequired ? .warning : .secondary
       }
       if let live {
-        let label =
-          [
-            "connected": "Connected", "failed": "Failed", "needs-auth": "Needs sign-in",
-            "pending": "Connecting\u{2026}", "disabled": "Disabled", "not-loaded": "Not loaded",
-          ][live.status] ?? live.status
+        let label = liveLabels[live.status] ?? live.status
         state.live =
           "In this session: "
           + (live.status == "failed" ? (live.error.map { "\(label): \($0)" } ?? label) : label)
@@ -382,13 +376,14 @@ enum ComposerAdapter {
       }
       return state
     }
-    let failure = mcp.reconnectFailure.flatMap { error in
-      panel.rows.contains { $0.liveName == error.name }
-        ? nil : "Reconnecting \(error.name) failed: \(error.message)"
+    let failure = mcp.reconnectFailure.flatMap { err in
+      panel.rows.contains { $0.liveName == err.name }
+        ? nil : "Reconnecting \(err.name) failed: \(err.message)"
     }
-    let signInError = mcp.signInFailed ? "The browser could not open the sign-in page." : nil
     return McpServersPanelState(
-      rows: rows, status: panel.status, failure: signInError ?? failure, scopeID: mcp.scopeID)
+      rows: rows, status: panel.status,
+      failure: mcp.signInFailed ? "The browser could not open the sign-in page." : failure,
+      scopeID: mcp.scopeID)
   }
   static func mcpActions(
     _ mcp: McpPanelStore, signIn: @escaping @MainActor (URL) async -> Bool,
@@ -417,9 +412,8 @@ enum ComposerAdapter {
   }
   static func quickAnswer(_ store: ChatStore) -> ComposerQuickAnswer? {
     guard let section = store.sections.first(where: { $0.id == "quick-answer" }) else { return nil }
-    let (question, answer) = (
-      section.detail("question") ?? section.summary, section.detail("answer") ?? ""
-    )
+    let question = section.detail("question") ?? section.summary
+    let answer = section.detail("answer") ?? ""
     guard
       ComposerStore.quickAnswerKey(question: question, answer: answer)
         != store.composer.dismissedQuickAnswer
@@ -429,17 +423,17 @@ enum ComposerAdapter {
   }
   static func dismissQuickAnswer(_ store: ChatStore) -> VoidAction {
     {
-      if let answer = quickAnswer(store) {
+      if let current = quickAnswer(store) {
         store.composer.dismissQuickAnswer(
-          ComposerStore.quickAnswerKey(question: answer.question, answer: answer.answer))
+          ComposerStore.quickAnswerKey(question: current.question, answer: current.answer))
       }
     }
   }
   static func contextTokens(_ sections: [OmnigentCoreFFI.EventSection]) -> ContextTokens? {
     guard let usage = sections.first(where: { $0.id == "usage" }),
       let tokens = usage.detail("context_tokens").flatMap(Double.init),
-      let window = usage.detail("context_window").flatMap(Double.init), tokens.isFinite,
-      window.isFinite, window > 0
+      let window = usage.detail("context_window").flatMap(Double.init),
+      tokens.isFinite, window.isFinite, window > 0
     else { return nil }
     let clamp: (Double) -> Int = {
       let rounded = $0.rounded()
@@ -465,8 +459,8 @@ extension OmnigentCoreFFI.ReportedValue {
 enum ConnectionReason {
   static func text(_ error: CoreError) -> String {
     func sentence(_ raw: String) -> String {
-      let inner = raw.components(separatedBy: ": ").last { !$0.trimmedText.isEmpty } ?? raw
-      let trimmed = inner.trimmedText
+      let trimmed = (raw.components(separatedBy: ": ").last { !$0.trimmedText.isEmpty } ?? raw)
+        .trimmedText
       guard let first = trimmed.first else { return trimmed }
       let cap = first.uppercased() + trimmed.dropFirst()
       return [".", "!", "?", ")"].contains { cap.hasSuffix($0) } ? cap : cap + "."

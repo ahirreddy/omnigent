@@ -33,29 +33,13 @@ public struct TerminalAppearance: Hashable, Sendable {
   /// Pixel-smooth scrolling on primary screen (snaps to rows when off).
   public var smoothScrolling: Bool
   /// Applies the selected preset’s default cursor behavior.
-  public init(
-    fontFamily: String? = nil, fontSize: Double? = nil, colorScheme: TerminalColorScheme = .dark,
-    scrollback: TerminalScrollback = .standard, optionAsAlt: Bool = true,
-    smoothScrolling: Bool = true, preset: TerminalPreset = .iTerm2, customConfig: String = ""
-  ) {
-    self.init(
-      fontFamily: fontFamily, fontSize: fontSize, colorScheme: colorScheme, scrollback: scrollback,
-      optionAsAlt: optionAsAlt, cursorBlink: preset != .ghostty, smoothScrolling: smoothScrolling,
-      preset: preset, customConfig: customConfig)
+  public init(fontFamily: String? = nil, fontSize: Double? = nil, colorScheme: TerminalColorScheme = .dark, scrollback: TerminalScrollback = .standard, optionAsAlt: Bool = true, smoothScrolling: Bool = true, preset: TerminalPreset = .iTerm2, customConfig: String = "") {
+    self.init(fontFamily: fontFamily, fontSize: fontSize, colorScheme: colorScheme, scrollback: scrollback, optionAsAlt: optionAsAlt, cursorBlink: preset != .ghostty, smoothScrolling: smoothScrolling, preset: preset, customConfig: customConfig)
   }
   /// An appearance.
-  public init(
-    fontFamily: String? = nil, fontSize: Double? = nil, colorScheme: TerminalColorScheme = .dark,
-    scrollback: TerminalScrollback = .standard, optionAsAlt: Bool = true, cursorBlink: Bool,
-    smoothScrolling: Bool = true, preset: TerminalPreset = .iTerm2, customConfig: String = ""
-  ) {
-    (self.fontFamily, self.fontSize, self.colorScheme, self.preset, self.customConfig) = (
-      fontFamily ?? (preset == .ghostty ? "Monaco" : nil),
-      fontSize ?? (preset == .ghostty ? 12 : 13), colorScheme, preset, customConfig
-    )
-    (self.scrollback, self.optionAsAlt, self.cursorBlink, self.smoothScrolling) = (
-      scrollback, optionAsAlt, cursorBlink, smoothScrolling
-    )
+  public init(fontFamily: String? = nil, fontSize: Double? = nil, colorScheme: TerminalColorScheme = .dark, scrollback: TerminalScrollback = .standard, optionAsAlt: Bool = true, cursorBlink: Bool, smoothScrolling: Bool = true, preset: TerminalPreset = .iTerm2, customConfig: String = "") {
+    (self.fontFamily, self.fontSize, self.colorScheme, self.preset, self.customConfig) = (fontFamily ?? (preset == .ghostty ? "Monaco" : nil), fontSize ?? (preset == .ghostty ? 12 : 13), colorScheme, preset, customConfig)
+    (self.scrollback, self.optionAsAlt, self.cursorBlink, self.smoothScrolling) = (scrollback, optionAsAlt, cursorBlink, smoothScrolling)
   }
   /// Switch colors without changing typography, except for the complete Ghostty profile.
   public mutating func applyPreset(_ preset: TerminalPreset) {
@@ -65,9 +49,7 @@ public struct TerminalAppearance: Hashable, Sendable {
     (fontFamily, fontSize, cursorBlink) = (profile.fontFamily, profile.fontSize, profile.cursorBlink)
   }
   /// The light or dark mode reported to terminal applications.
-  public var effectiveColorScheme: TerminalColorScheme {
-    preset == .ghostty || preset == .nord ? .dark : colorScheme
-  }
+  public var effectiveColorScheme: TerminalColorScheme { preset == .ghostty || preset == .nord ? .dark : colorScheme }
   /// The preset colors before local Ghostty overrides.
   public var palette: TerminalPalette { preset.palette(for: effectiveColorScheme) }
 }
@@ -89,156 +71,96 @@ public struct TerminalPalette: Hashable, Sendable {
   /// Text highlighted by the selection.
   public let selectionText: String
   let bold: String?
-  init(
-    background: String, foreground: String, cursor: String, selection: String, ansi: [String],
-    cursorText: String? = nil, selectionText: String? = nil, bold: String? = nil
-  ) {
-    (self.background, self.foreground, self.cursor, self.selection, self.ansi) = (
-      background, foreground, cursor, selection, ansi
-    )
-    (self.cursorText, self.selectionText, self.bold) = (
-      cursorText ?? background, selectionText ?? foreground, bold
-    )
+  init(background: String, foreground: String, cursor: String, selection: String, ansi: [String], cursorText: String? = nil, selectionText: String? = nil, bold: String? = nil) {
+    (self.background, self.foreground, self.cursor, self.selection, self.ansi) = (background, foreground, cursor, selection, ansi)
+    (self.cursorText, self.selectionText, self.bold) = (cursorText ?? background, selectionText ?? foreground, bold)
   }
-  fileprivate static func hex(
-    _ lead: String, _ bright: String, _ cur: String? = nil, _ sel: String? = nil,
-    bold: String? = nil
-  ) -> Self {
+  fileprivate static func hex(_ lead: String, _ bright: String, _ cur: String? = nil, _ sel: String? = nil, bold: String? = nil) -> Self {
     let cols = (lead + " " + bright).split(separator: " ").map { "#" + $0 }
-    return Self(
-      background: cols[0], foreground: cols[1], cursor: cols[2], selection: cols[3],
-      ansi: Array(cols[4...]), cursorText: cur.map { "#" + $0 },
-      selectionText: sel.map { "#" + $0 }, bold: bold.map { $0 == "bright" ? $0 : "#" + $0 })
+    return Self(background: cols[0], foreground: cols[1], cursor: cols[2], selection: cols[3], ansi: Array(cols[4...]), cursorText: cur.map { "#" + $0 }, selectionText: sel.map { "#" + $0 }, bold: bold.map { $0 == "bright" ? $0 : "#" + $0 })
   }
   // iTerm2 DefaultBookmark.plist uses the same 16 sRGB colors in both modes.
   private static let iTermNormal = "14191e b43c2a 00c200 c7c400 2744c7 c040be 00c5c7 c7c7c7"
   private static let iTermBright = "686868 dd7975 58e790 ece100 a7abf2 e17ee1 60fdff ffffff"
   /// iTerm2 dark.
-  public static let dark = hex(
-    "15191f dcdcdc ffffff b3d7ff " + iTermNormal, iTermBright, "000000", "000000", bold: "ffffff")
+  public static let dark = hex("15191f dcdcdc ffffff b3d7ff " + iTermNormal, iTermBright, "000000", "000000", bold: "ffffff")
   /// iTerm2 light.
-  public static let light = hex(
-    "fafafa 101010 000000 b3d7ff " + iTermNormal, iTermBright, "ffffff", "000000", bold: "101010")
-  // Modified Solarized palette using Display P3.
-  fileprivate static let ghostty = hex(
-    "002b36 829496 829496 003642 003642 e12f33 859a09 b88a0d 038ad1 d73183 15a198 efe8d5",
-    "002b36 cf4a1d 576e75 647b83 829496 696fc3 92a1a1 fef6e3", bold: "bright")
+  public static let light = hex("fafafa 101010 000000 b3d7ff " + iTermNormal, iTermBright, "ffffff", "000000", bold: "101010")
+  fileprivate static let ghostty = hex("002b36 829496 829496 003642 003642 e12f33 859a09 b88a0d 038ad1 d73183 15a198 efe8d5", "002b36 cf4a1d 576e75 647b83 829496 696fc3 92a1a1 fef6e3", bold: "bright")
 }
 
 /// Builds the Ghostty configuration text for an appearance.
 public enum GhosttyConfigText {
   private static let fileKeys: Set<String> = ["theme", "config-file", "config-default-files"]
-  private static let managedKeys: Set<String> = [
-    "command", "initial-command", "input", "env", "working-directory", "shell-integration",
-    "clipboard-read", "clipboard-write", "clipboard-paste-protection", "confirm-close-surface",
-  ]
+  private static let managedKeys: Set<String> = ["command", "initial-command", "input", "env", "working-directory", "shell-integration", "clipboard-read", "clipboard-write", "clipboard-paste-protection", "confirm-close-surface"]
   /// The configuration for `appearance`.
-  public static func make(_ appearance: TerminalAppearance, systemFontFamily: String?) -> String {
-    base(appearance, systemFontFamily: systemFontFamily) + appearance.customConfig
-  }
+  public static func make(_ appearance: TerminalAppearance, systemFontFamily: String?) -> String { base(appearance, systemFontFamily: systemFontFamily) + appearance.customConfig }
   static func base(_ appearance: TerminalAppearance, systemFontFamily: String?) -> String {
     let palette = appearance.palette
     var lines: [String] = []
-    let userFonts = appearance.customConfig.split(whereSeparator: \.isNewline)
-      .contains { GhosttySetting(String($0))?.key == "font-family" }
-    if !userFonts, let family = appearance.fontFamily ?? systemFontFamily, !family.isEmpty {
-      lines.append("font-family = \(quoted(family))")
-    }
+    let userFonts = appearance.customConfig.split(whereSeparator: \.isNewline).contains { GhosttySetting(String($0))?.key == "font-family" }
+    if !userFonts, let family = appearance.fontFamily ?? systemFontFamily, !family.isEmpty { lines.append("font-family = \(quoted(family))") }
     if appearance.fontSize.isFinite { lines.append("font-size = \(formatted(appearance.fontSize))") }
     lines += [
-      "background = \(palette.background)", "foreground = \(palette.foreground)",
-      "minimum-contrast = \(appearance.preset == .ghostty ? "1" : "4.5")",
-      "cursor-color = \(palette.cursor)", "cursor-text = \(palette.cursorText)",
-      "selection-background = \(palette.selection)",
-      "selection-foreground = \(palette.selectionText)",
+      "background = \(palette.background)", "foreground = \(palette.foreground)", "minimum-contrast = \(appearance.preset == .ghostty ? "1" : "4.5")",
+      "cursor-color = \(palette.cursor)", "cursor-text = \(palette.cursorText)", "selection-background = \(palette.selection)", "selection-foreground = \(palette.selectionText)",
     ]
     if let bold = palette.bold { lines.append("bold-color = \(bold)") }
     lines += palette.ansi.enumerated().map { "palette = \($0)=\($1)" }
-    if appearance.preset == .ghostty || appearance.preset == .nord {
-      lines.append("window-colorspace = display-p3")
-    }
-    lines +=
-      appearance.preset == .ghostty
-      ? [
-        "font-feature = -calt", "font-feature = -clig", "font-feature = -liga",
-        "adjust-cell-height = 1", "adjust-cursor-height = 1", "cursor-style = block",
-        "window-padding-x = 5", "window-padding-y = 7,1", "window-padding-balance = false",
-      ]
+    if appearance.preset == .ghostty || appearance.preset == .nord { lines.append("window-colorspace = display-p3") }
+    lines += appearance.preset == .ghostty
+      ? ["font-feature = -calt", "font-feature = -clig", "font-feature = -liga", "adjust-cell-height = 1", "adjust-cursor-height = 1", "cursor-style = block", "window-padding-x = 5", "window-padding-y = 7,1", "window-padding-balance = false"]
       : ["window-padding-x = 4", "window-padding-y = 4", "window-padding-balance = false"]
-    lines +=
-      [
-        "scrollback-limit = \(appearance.scrollback.rawValue)",
-        "macos-option-as-alt = \(appearance.optionAsAlt)",
-        "cursor-style-blink = \(appearance.cursorBlink)",
-        "mouse-hide-while-typing = true", "copy-on-select = false", "clipboard-read = deny",
-        "clipboard-write = deny", "clipboard-paste-protection = true",
-        "confirm-close-surface = false", "shell-integration = none", "link-url = true",
-      ] + keybindings.map { "keybind = \($0)" }
+    lines += [
+      "scrollback-limit = \(appearance.scrollback.rawValue)", "macos-option-as-alt = \(appearance.optionAsAlt)", "cursor-style-blink = \(appearance.cursorBlink)",
+      "mouse-hide-while-typing = true", "copy-on-select = false", "clipboard-read = deny", "clipboard-write = deny",
+      "clipboard-paste-protection = true", "confirm-close-surface = false", "shell-integration = none", "link-url = true",
+    ] + keybindings.map { "keybind = \($0)" }
     return lines.joined(separator: "\n") + "\n"
   }
   static func validateOverrides(_ text: String) throws(GhosttyError) {
     guard !text.isEmpty else { return }
-    for (index, line) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-      .enumerated()
-    {
+    for (index, line) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
       let loc = "Line \(index + 1)"
-      guard line.utf8.count <= 4094, !line.utf8.contains(0) else {
-        throw .invalidConfiguration(["\(loc) is too long or contains a null character."])
-      }
+      guard line.utf8.count <= 4094, !line.utf8.contains(0) else { throw .invalidConfiguration(["\(loc) is too long or contains a null character."]) }
       guard let key = GhosttySetting(String(line))?.key else { continue }
-      if fileKeys.contains(key) {
-        throw .invalidConfiguration([
-          "\(loc): choose a preset or paste the settings here instead of using \(key)."
-        ])
-      }
-      if managedKeys.contains(key) {
-        throw .invalidConfiguration(["\(loc): Omnigent manages \(key) for session terminals."])
-      }
+      if fileKeys.contains(key) { throw .invalidConfiguration(["\(loc): choose a preset or paste the settings here instead of using \(key)."]) }
+      if managedKeys.contains(key) { throw .invalidConfiguration(["\(loc): Omnigent manages \(key) for session terminals."]) }
     }
   }
   private static let keybindings = [
-    "clear", "performable:super+c=copy_to_clipboard:mixed", "super+v=paste_from_clipboard",
-    "super+a=select_all", "super+f=start_search", "super+e=search_selection",
-    "performable:super+g=navigate_search:next",
-    "performable:super+shift+g=navigate_search:previous", "performable:escape=end_search",
-    "super+equal=increase_font_size:1", "super+shift+equal=increase_font_size:1",
-    "super+minus=decrease_font_size:1", "super+digit_0=reset_font_size",
-    "ctrl+digit_0=reset_font_size", "super+home=scroll_to_top", "super+end=scroll_to_bottom",
-    "super+page_up=scroll_page_up", "super+page_down=scroll_page_down",
+    "clear", "performable:super+c=copy_to_clipboard:mixed", "super+v=paste_from_clipboard", "super+a=select_all", "super+f=start_search", "super+e=search_selection",
+    "performable:super+g=navigate_search:next", "performable:super+shift+g=navigate_search:previous", "performable:escape=end_search",
+    "super+equal=increase_font_size:1", "super+shift+equal=increase_font_size:1", "super+minus=decrease_font_size:1", "super+digit_0=reset_font_size", "ctrl+digit_0=reset_font_size",
+    "super+home=scroll_to_top", "super+end=scroll_to_bottom", "super+page_up=scroll_page_up", "super+page_down=scroll_page_down",
     "super+arrow_left=text:\\x01", "super+arrow_right=text:\\x05", "super+backspace=text:\\x15",
-    "performable:shift+arrow_left=adjust_selection:left",
-    "performable:shift+arrow_right=adjust_selection:right",
-    "performable:shift+arrow_up=adjust_selection:up",
-    "performable:shift+arrow_down=adjust_selection:down",
-    "performable:shift+page_up=adjust_selection:page_up",
-    "performable:shift+page_down=adjust_selection:page_down",
-    "performable:shift+home=adjust_selection:home", "performable:shift+end=adjust_selection:end",
+    "performable:shift+arrow_left=adjust_selection:left", "performable:shift+arrow_right=adjust_selection:right", "performable:shift+arrow_up=adjust_selection:up", "performable:shift+arrow_down=adjust_selection:down",
+    "performable:shift+page_up=adjust_selection:page_up", "performable:shift+page_down=adjust_selection:page_down", "performable:shift+home=adjust_selection:home", "performable:shift+end=adjust_selection:end",
   ]
   private static func quoted(_ value: String) -> String {
     let refused = CharacterSet.controlCharacters.union(.newlines).union(["\""])
     return "\"\(String(String.UnicodeScalarView(value.unicodeScalars.filter { !refused.contains($0) })))\""
   }
-  private static func formatted(_ value: Double) -> String {
-    Int(exactly: value).map(String.init) ?? String((value * 10).rounded() / 10)
-  }
+  private static func formatted(_ value: Double) -> String { Int(exactly: value).map(String.init) ?? String((value * 10).rounded() / 10) }
 }
 
 /// A color editable in Settings. Ghostty also accepts extended ANSI slots in the text editor.
 public enum TerminalColorSlot: Hashable, Sendable, CaseIterable {
-  case foreground, background, cursor, cursorText, selection, selectionText
-  case ansi(Int)
+  case foreground, background, cursor, cursorText, selection, selectionText, ansi(Int)
   /// Color wells in display order.
-  public static let allCases: [Self] =
-    [.foreground, .background, .cursor, .cursorText, .selection, .selectionText]
-    + (0..<16).map { .ansi($0) }
-  private var meta: (label: String, setting: String, color: KeyPath<TerminalPalette, String>)? {
+  public static let allCases: [Self] = [.foreground, .background, .cursor, .cursorText, .selection, .selectionText] + (0..<16).map { .ansi($0) }
+  private struct SlotMeta {
+    let label, setting: String
+    let color: KeyPath<TerminalPalette, String>
+  }
+  private var meta: SlotMeta? {
     switch self {
-    case .foreground: ("Foreground", "foreground", \.foreground)
-    case .background: ("Background", "background", \.background)
-    case .cursor: ("Cursor", "cursor-color", \.cursor)
-    case .cursorText: ("Cursor text", "cursor-text", \.cursorText)
-    case .selection: ("Selection", "selection-background", \.selection)
-    case .selectionText: ("Selected text", "selection-foreground", \.selectionText)
+    case .foreground: SlotMeta(label: "Foreground", setting: "foreground", color: \.foreground)
+    case .background: SlotMeta(label: "Background", setting: "background", color: \.background)
+    case .cursor: SlotMeta(label: "Cursor", setting: "cursor-color", color: \.cursor)
+    case .cursorText: SlotMeta(label: "Cursor text", setting: "cursor-text", color: \.cursorText)
+    case .selection: SlotMeta(label: "Selection", setting: "selection-background", color: \.selection)
+    case .selectionText: SlotMeta(label: "Selected text", setting: "selection-foreground", color: \.selectionText)
     case .ansi: nil
     }
   }
@@ -253,9 +175,7 @@ public enum TerminalColorSlot: Hashable, Sendable, CaseIterable {
   fileprivate var setting: String { meta?.setting ?? "palette" }
   fileprivate func color(in palette: TerminalPalette) -> String {
     if let meta { return palette[keyPath: meta.color] }
-    guard case .ansi(let idx) = self, palette.ansi.indices.contains(idx) else {
-      return palette.foreground
-    }
+    guard case .ansi(let idx) = self, palette.ansi.indices.contains(idx) else { return palette.foreground }
     return palette.ansi[idx]
   }
   fileprivate func value(on line: String) -> String? {
@@ -269,24 +189,19 @@ public enum TerminalColorSlot: Hashable, Sendable, CaseIterable {
 struct GhosttySetting {
   let key, value: String
   init?(_ line: String) {
-    let trimmed = line.drop(while: { $0 == "\u{feff}" })
-      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = line.drop(while: { $0 == "\u{feff}" }).trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return nil }
     let pair = trimmed.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
     key = pair[0].trimmingCharacters(in: .whitespaces)
     let raw = pair.count == 2 ? pair[1].trimmingCharacters(in: .whitespaces) : ""
-    value =
-      raw.count >= 2 && raw.first == "\"" && raw.last == "\""
-      ? String(raw.dropFirst().dropLast()) : raw
+    value = raw.count >= 2 && raw.first == "\"" && raw.last == "\"" ? String(raw.dropFirst().dropLast()) : raw
   }
 }
 
 extension TerminalAppearance {
   /// Returns a hex override or the preset's color for this well.
   public func colorHex(_ slot: TerminalColorSlot) -> String {
-    let found = customConfig.split(whereSeparator: \.isNewline).reversed().lazy
-      .compactMap { slot.value(on: String($0)) }.first
-    return found.flatMap(Self.hex) ?? slot.color(in: palette)
+    customConfig.split(whereSeparator: \.isNewline).reversed().lazy.compactMap { slot.value(on: String($0)) }.first.flatMap(Self.hex) ?? slot.color(in: palette)
   }
   /// Changes just this well in the local Ghostty configuration. Pass nil to restore the preset.
   public mutating func setColorHex(_ value: String?, for slot: TerminalColorSlot) {
@@ -296,12 +211,9 @@ extension TerminalAppearance {
     if case .ansi(let index) = slot {
       guard palette.ansi.indices.contains(index) else { return }
       prefix = "palette = \(index)="
-    } else {
-      prefix = "\(slot.setting) = "
-    }
+    } else { prefix = "\(slot.setting) = " }
     let newline = customConfig.contains("\r\n") ? "\r\n" : "\n"
-    var lines = customConfig.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-      .map(String.init)
+    var lines = customConfig.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
     let trailing = lines.last?.isEmpty == true
     if trailing { lines.removeLast() }
     lines.removeAll { slot.value(on: $0) != nil }
@@ -311,18 +223,14 @@ extension TerminalAppearance {
   }
   private static func hex(_ text: String) -> String? {
     let digits = text.hasPrefix("#") ? text.dropFirst() : text[...]
-    return digits.utf8.count == 6 && digits.allSatisfy { $0.isASCII && $0.isHexDigit }
-      ? "#" + digits.lowercased() : nil
+    return digits.utf8.count == 6 && digits.allSatisfy { $0.isASCII && $0.isHexDigit } ? "#" + digits.lowercased() : nil
   }
 }
 
 /// Color schemes for the embedded terminal. Only the Ghostty profile changes the typeface.
 public enum TerminalPreset: String, Hashable, Sendable, CaseIterable {
   case iTerm2, omnigent, nord, nordClassic, ghostty, dracula, github, catppuccin, gruvbox, solarized
-  private static let customLabels: [Self: String] = [
-    .iTerm2: "iTerm2", .nordClassic: "Nord Classic", .ghostty: "Ghostty · Monaco 12",
-    .github: "GitHub",
-  ]
+  private static let customLabels: [Self: String] = [.iTerm2: "iTerm2", .nordClassic: "Nord Classic", .ghostty: "Ghostty · Monaco 12", .github: "GitHub"]
   /// Display name in Settings.
   public var label: String { Self.customLabels[self] ?? rawValue.capitalized }
   private static let paletteRows = """
@@ -359,11 +267,8 @@ public enum TerminalPreset: String, Hashable, Sendable, CaseIterable {
     let rows = paletteRows.split(separator: "\n")
     return stride(from: 0, to: rows.count, by: 2).reduce(into: [:]) { out, idx in
       let (head, tail) = (rows[idx].split(separator: " "), rows[idx + 1].split(separator: " "))
-      let cur = tail.first { $0.hasPrefix("c=") }.map { String($0.dropFirst(2)) }
-      let sel = tail.first { $0.hasPrefix("s=") }.map { String($0.dropFirst(2)) }
-      out["\(head[0])-\(tail[0])"] = .hex(
-        head.dropFirst().joined(separator: " "),
-        tail.dropFirst().prefix(8).joined(separator: " "), cur, sel)
+      let cur = tail.first { $0.hasPrefix("c=") }.map { String($0.dropFirst(2)) }, sel = tail.first { $0.hasPrefix("s=") }.map { String($0.dropFirst(2)) }
+      out["\(head[0])-\(tail[0])"] = .hex(head.dropFirst().joined(separator: " "), tail.dropFirst().prefix(8).joined(separator: " "), cur, sel)
     }
   }()
   func palette(for scheme: TerminalColorScheme) -> TerminalPalette {

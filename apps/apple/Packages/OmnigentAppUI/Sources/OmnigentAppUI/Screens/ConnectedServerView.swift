@@ -41,22 +41,20 @@ public struct ConnectedServerView {
     let (selection, session, connection, opener, context) = (
       selectionBinding, session, connection, opener, context
     )
+    func project(named name: String) -> ProjectSummary? {
+      connection.sessionList.projects.first { $0.name == name }
+    }
     return EmbeddedWebRoutes(
       openDestination: { selection.value = $0 },
-      syncDestination: { target in
-        if selection.value != target { selection.value = target }
-      },
-      syncProjectByName: { projectName in
-        guard let match = connection.sessionList.projects.first(where: { $0.name == projectName })
-        else { return }
+      syncDestination: { if selection.value != $0 { selection.value = $0 } },
+      syncProjectByName: { name in
+        guard let match = project(named: name) else { return }
         let target = NavTarget.project(projectFolderId(project: match))
         if selection.value != target { selection.value = target }
       },
-      openLinkedSession: asyncAction { sessionID in
-        selection.value = await session.showLinkedSession(sessionID)
-      },
-      openLinkedFile: asyncAction { filePath, commentID, sessionID in
-        if let dest = await session.showLinkedFile(filePath, commentID: commentID, in: sessionID) {
+      openLinkedSession: asyncAction { selection.value = await session.showLinkedSession($0) },
+      openLinkedFile: asyncAction { path, commentID, sessionID in
+        if let dest = await session.showLinkedFile(path, commentID: commentID, in: sessionID) {
           selection.value = dest
         }
       },
@@ -68,16 +66,10 @@ public struct ConnectedServerView {
         let base = AppPlatform.isMac ? connection.connectedServer?.baseUrl : nil
         context.openSettingsAt?(DeepLinkDestinations.settings(section: section, server: base))
       },
-      openApproval: { route in
-        session.approvalLink = ApprovalLinkRequest(route)
-      },
-      openExternalURL: asyncAction { url in
-        _ = await opener.open(url)
-      },
-      openNewSession: { projectName in
-        if let projectName,
-          let match = connection.sessionList.projects.first(where: { $0.name == projectName })
-        {
+      openApproval: { session.approvalLink = ApprovalLinkRequest($0) },
+      openExternalURL: asyncAction { _ = await opener.open($0) },
+      openNewSession: { name in
+        if let match = name.flatMap(project(named:)) {
           connection.creation()?.pendingProject = match
         }
         selection.value = .newSession
@@ -90,16 +82,11 @@ public struct ConnectedServerView {
               sessionID: req.sessionID, path: req.path, line: req.line, comment: req.comment)
           case "changes":
             .workspaceChanges(sessionID: req.sessionID, path: req.path, line: req.line)
-          case "pulls":
-            .pullRequest(sessionID: req.sessionID, url: nil)
-          case "pull":
-            .pullRequest(sessionID: req.sessionID, url: req.url, commit: req.commit)
-          case "tasks":
-            .workspaceTasks(sessionID: req.sessionID)
-          case "agents":
-            .workspaceAgents(sessionID: req.sessionID)
-          case "search":
-            .workspaceSearch(sessionID: req.sessionID, query: req.query)
+          case "pulls": .pullRequest(sessionID: req.sessionID, url: nil)
+          case "pull": .pullRequest(sessionID: req.sessionID, url: req.url, commit: req.commit)
+          case "tasks": .workspaceTasks(sessionID: req.sessionID)
+          case "agents": .workspaceAgents(sessionID: req.sessionID)
+          case "search": .workspaceSearch(sessionID: req.sessionID, query: req.query)
           default: nil
           }
         guard let content else { return }
@@ -115,50 +102,33 @@ public struct ConnectedServerView {
           }
         }
         session.tabs.show(.session(req.sessionID))
-      }
-    )
+      })
   }
   private func workspaceWebPage(
-    tab: AppTab,
-    sessionID: String,
-    title: String,
-    kind: String,
-    queryItems: [URLQueryItem] = []
+    tab: AppTab, sessionID: String, title: String, kind: String, query: [(String, String?)] = []
   ) -> EmbeddedWebPage {
-    var comps = URLComponents()
-    comps.path = "/embed/workspace/\(Self.encodedPathSegment(sessionID))/\(kind)"
-    if !queryItems.isEmpty { comps.queryItems = queryItems }
-    let fullPath = comps.string ?? comps.path
+    let prefix = "/embed/workspace/\(Self.encodedPathSegment(sessionID))"
     var routes = embeddedWebRoutes
-    let tabID = tab.id
-    let tabs = session.tabs
-    routes.syncTabTitle = { newTitle in
-      tabs.groups[sessionID]?.record(tabID, title: newTitle)
-    }
+    let (tabID, tabs) = (tab.id, session.tabs)
+    routes.syncTabTitle = { tabs.groups[sessionID]?.record(tabID, title: $0) }
     return EmbeddedWebPage(
-      host: session.webPages,
-      title: title,
-      path: fullPath,
-      routePrefix: "/embed/workspace/\(Self.encodedPathSegment(sessionID))",
-      slotKey: "tab:\(tab.id)",
-      forceNavigation: false,
-      routes: routes
-    )
+      host: session.webPages, title: title, path: Self.webPath("\(prefix)/\(kind)", query: query),
+      routePrefix: prefix, slotKey: "tab:\(tab.id)", forceNavigation: false, routes: routes)
   }
   private func webPage(
-    _ title: String,
-    _ path: String,
-    routePrefix: String? = nil,
-    forceNavigation: Bool = false
+    _ title: String, _ path: String, routePrefix: String? = nil, forceNavigation: Bool = false
   ) -> EmbeddedWebPage {
     EmbeddedWebPage(
-      host: session.webPages,
-      title: title,
-      path: path,
-      routePrefix: routePrefix,
-      forceNavigation: forceNavigation,
-      routes: embeddedWebRoutes
-    )
+      host: session.webPages, title: title, path: path, routePrefix: routePrefix,
+      forceNavigation: forceNavigation, routes: embeddedWebRoutes)
+  }
+  private static func webPath(_ path: String, query: [(String, String?)] = []) -> String {
+    let items = query.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) }
+    }
+    guard !items.isEmpty else { return path }
+    var comps = URLComponents()
+    (comps.path, comps.queryItems) = (path, items)
+    return comps.string ?? path
   }
   private static func encodedPathSegment(_ raw: String) -> String {
     var allowed = CharacterSet.urlPathAllowed
@@ -274,47 +244,35 @@ public struct ConnectedServerView {
           nestedDrafts: session.nestedComposerDrafts)
       }
       return NewSessionContainer(connection: connection, open: open)
-    case .inbox:
-      return webPage("Inbox", "/inbox")
+    case .inbox: return webPage("Inbox", "/inbox")
     case .canvas:
       let request = connection.pages?.requestedCanvasLink
       if request != nil { connection.pages?.requestedCanvasLink = nil }
-      var comps = URLComponents()
-      comps.path =
-        request?.sessionID.map { "/canvas/c/\(Self.encodedPathSegment($0))" } ?? "/canvas"
-      if let board = request?.board {
-        comps.queryItems = [URLQueryItem(name: "canvas", value: board)]
-      }
+      let base = request?.sessionID.map { "/canvas/c/\(Self.encodedPathSegment($0))" } ?? "/canvas"
       return webPage(
-        "Canvas", comps.string ?? "/canvas", routePrefix: "/canvas",
+        "Canvas", Self.webPath(base, query: [("canvas", request?.board)]), routePrefix: "/canvas",
         forceNavigation: request != nil)
     case .automations:
-      let requestedID = connection.pages?.requestedAutomationID
-      let requestedShare = connection.pages?.requestedAutomationShare ?? false
-      let requestedName = connection.pages?.requestedNewAutomationName
-      connection.pages?.requestedAutomationID = nil
-      connection.pages?.requestedAutomationShare = false
-      connection.pages?.requestedNewAutomationName = nil
-      let path: String
-      let force: Bool
-      if let requestedID {
-        let base = "/tasks/\(Self.encodedPathSegment(requestedID))"
-        path = requestedShare ? "\(base)?share=1" : base
-        force = true
-      } else if let requestedName {
-        var comps = URLComponents()
-        comps.path = "/tasks"
-        comps.queryItems = [
-          URLQueryItem(name: "new", value: "1"),
-          URLQueryItem(name: "name", value: requestedName),
-        ]
-        path = comps.string ?? "/tasks?new=1"
-        force = true
-      } else {
-        path = "/tasks"
-        force = false
+      let pages = connection.pages
+      let (requestedID, requestedShare, requestedName) = (
+        pages?.requestedAutomationID, pages?.requestedAutomationShare ?? false,
+        pages?.requestedNewAutomationName
+      )
+      if let pages = connection.pages {
+        (pages.requestedAutomationID, pages.requestedAutomationShare) = (nil, false)
+        pages.requestedNewAutomationName = nil
       }
-      return webPage("Automations", path, routePrefix: "/tasks", forceNavigation: force)
+      let path: String =
+        if let requestedID {
+          Self.webPath(
+            "/tasks/\(Self.encodedPathSegment(requestedID))",
+            query: [("share", requestedShare ? "1" : nil)])
+        } else if let requestedName {
+          Self.webPath("/tasks", query: [("new", "1"), ("name", requestedName)])
+        } else { "/tasks" }
+      return webPage(
+        "Automations", path, routePrefix: "/tasks",
+        forceNavigation: requestedID != nil || requestedName != nil)
     case .workflows:
       let requestedID = connection.workflows?.requestedWorkflowID
       if requestedID != nil { connection.workflows?.requestedWorkflowID = nil }
@@ -330,8 +288,7 @@ public struct ConnectedServerView {
           if let project { connection.creation()?.pendingProject = project }
           selectionBinding.value = .newSession
         })
-    case .usage:
-      return webPage("Usage", "/usage")
+    case .usage: return webPage("Usage", "/usage")
     case .project(let id):
       let boardsOn =
         context.settingsDefaults.object(forKey: InterfacePreferences.projectBoardKey) as? Bool
@@ -423,9 +380,7 @@ public struct ConnectedServerView {
     let page = store == nil ? tabs.page.map { AppTab(id: "page", content: AppTabContent($0)) } : nil
     let kept: [AppTab] =
       if context.layoutWidth == .compact { (tabs.selected ?? page).map { [$0] } ?? [] } else {
-        tabs.keptAlive().filter { tab in
-          tabs.quickViewSessionID.map { tab.content.conversationID != $0 } ?? true
-        } + (page.map { [$0] } ?? [])
+        tabs.keptAlive() + (page.map { [$0] } ?? [])
       }
     let shownID = store?.selectedID ?? page?.id ?? ""
     func pane(_ tab: AppTab) -> WorkspacePane {
@@ -507,16 +462,10 @@ public struct ConnectedServerView {
                 host: tabContext.browser, sessionID: sessionID,
                 showChat: { session.tabs.showChat(sessionID) })
             case .pullRequest(let sessionID, let url, let commit):
-              if InterfacePreferences.useTabbedWorkspace(in: values.settingsDefaults),
-                !session.isDemo, connection.isSignedIn, !connection.isOffline
-              {
+              if session.usesTabbedWebWorkspace(in: values.settingsDefaults) {
                 workspaceWebPage(
                   tab: tab, sessionID: sessionID, title: "Pull Requests",
-                  kind: url == nil ? "pulls" : "pull",
-                  queryItems: [
-                    url.map { URLQueryItem(name: "url", value: $0) },
-                    commit.map { URLQueryItem(name: "commit", value: $0) },
-                  ].compactMap(\.self))
+                  kind: url == nil ? "pulls" : "pull", query: [("url", url), ("commit", commit)])
               } else {
                 PullRequestTabPage(
                   session: session, sessionID: sessionID, url: url, commit: commit,
@@ -527,21 +476,15 @@ public struct ConnectedServerView {
             case .workspaceFiles(let sessionID, let path, let line, let comment):
               workspaceWebPage(
                 tab: tab, sessionID: sessionID,
-                title: path.map { ($0 as NSString).lastPathComponent } ?? "Files",
-                kind: "files",
-                queryItems: [
-                  path.map { URLQueryItem(name: "path", value: $0) },
-                  line.map { URLQueryItem(name: "line", value: String($0)) },
-                  comment.map { URLQueryItem(name: "comment", value: $0) },
-                  path != nil ? URLQueryItem(name: "fileTab", value: "1") : nil,
-                ].compactMap(\.self))
+                title: path.map { ($0 as NSString).lastPathComponent } ?? "Files", kind: "files",
+                query: [
+                  ("path", path), ("line", line.map(String.init)), ("comment", comment),
+                  ("fileTab", path != nil ? "1" : nil),
+                ])
             case .workspaceChanges(let sessionID, let path, let line):
               workspaceWebPage(
                 tab: tab, sessionID: sessionID, title: "Diffs", kind: "changes",
-                queryItems: [
-                  path.map { URLQueryItem(name: "path", value: $0) },
-                  line.map { URLQueryItem(name: "line", value: String($0)) },
-                ].compactMap(\.self))
+                query: [("path", path), ("line", line.map(String.init))])
             case .workspaceTasks(let sessionID):
               workspaceWebPage(tab: tab, sessionID: sessionID, title: "Tasks", kind: "tasks")
             case .workspaceAgents(let sessionID):
@@ -549,7 +492,7 @@ public struct ConnectedServerView {
             case .workspaceSearch(let sessionID, let query):
               workspaceWebPage(
                 tab: tab, sessionID: sessionID, title: "Search", kind: "search",
-                queryItems: [query.map { URLQueryItem(name: "q", value: $0) }].compactMap(\.self))
+                query: [("q", query)])
             case .remoteBrowser(let sessionID, let tabID):
               RemoteBrowserTabContainer(
                 session: session, tab: tab, sessionID: sessionID, tabID: tabID,

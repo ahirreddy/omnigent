@@ -12,8 +12,7 @@ nonisolated public struct ConversationViewState: Hashable, Sendable {
   public var rows: [Row]
   /// Pending or locally answered decision cards.
   public var decisions: [DecisionCard]
-  var decisionPhases: [String: DecisionPhase]
-  var sections: [EventSection]
+  var (decisionPhases, sections): ([String: DecisionPhase], [EventSection])
   /// Whether older history pages exist.
   public var hasMoreHistory: Bool
   /// Whether an older history page is loading.
@@ -64,31 +63,21 @@ nonisolated public struct ConversationViewState: Hashable, Sendable {
   /// Creates conversation view state.
   public init(
     revision: UInt64 = 0, header: SessionHeader, rows: [Row] = [], decisions: [DecisionCard] = [],
-    decisionPhases: [String: DecisionPhase] = [:], sections: [EventSection] = [],
-    hasMoreHistory: Bool = false, isLoadingHistory: Bool = false, errorMessage: String? = nil,
-    connectionStatus: String? = nil, terminal: TerminalStatus = .none,
-    timestamps: [String: Date] = [:], turnDurations: [String: TimeInterval] = [:],
-    summary: SessionSummary? = nil, projectName: String? = nil, isShared: Bool = false,
-    viewerName: String? = nil, pullRequests: [PullRequestSummary] = [], agentInfo: AgentInfo? = nil,
-    shareUnavailableReason: String? = nil, turnStartedAt: Date? = nil
+    decisionPhases: [String: DecisionPhase] = [:], sections: [EventSection] = [], hasMoreHistory: Bool = false,
+    isLoadingHistory: Bool = false, errorMessage: String? = nil, connectionStatus: String? = nil,
+    terminal: TerminalStatus = .none, timestamps: [String: Date] = [:], turnDurations: [String: TimeInterval] = [:],
+    summary: SessionSummary? = nil, projectName: String? = nil, isShared: Bool = false, viewerName: String? = nil,
+    pullRequests: [PullRequestSummary] = [], agentInfo: AgentInfo? = nil, shareUnavailableReason: String? = nil, turnStartedAt: Date? = nil
   ) {
-    (self.shareUnavailableReason, self.decisionPhases) = (shareUnavailableReason, decisionPhases)
-    (self.isLoadingHistory, self.connectionStatus) = (isLoadingHistory, connectionStatus)
-    (self.hasMoreHistory, self.turnDurations, self.header) = (hasMoreHistory, turnDurations, header)
-    (self.turnStartedAt, self.errorMessage, self.revision) = (turnStartedAt, errorMessage, revision)
-    (self.pullRequests, self.projectName, self.timestamps) = (pullRequests, projectName, timestamps)
-    (self.viewerName, self.decisions, self.agentInfo) = (viewerName, decisions, agentInfo)
-    (self.sections, self.isShared, self.terminal, self.rows) = (sections, isShared, terminal, rows)
-    self.summary = summary
+    (self.revision, self.header, self.rows, self.decisions, self.decisionPhases) = (revision, header, rows, decisions, decisionPhases)
+    (self.sections, self.hasMoreHistory, self.isLoadingHistory, self.errorMessage, self.connectionStatus) = (sections, hasMoreHistory, isLoadingHistory, errorMessage, connectionStatus)
+    (self.terminal, self.timestamps, self.turnDurations, self.summary, self.projectName) = (terminal, timestamps, turnDurations, summary, projectName)
+    (self.isShared, self.viewerName, self.pullRequests, self.agentInfo, self.shareUnavailableReason, self.turnStartedAt) = (isShared, viewerName, pullRequests, agentInfo, shareUnavailableReason, turnStartedAt)
   }
   /// Whether terminal mode is available.
   public var terminalAvailable: Bool { terminal != .none }
-  func phase(of card: DecisionCard) -> DecisionPhase {
-    decisionPhases[card.id] ?? (card.answered ? .answered(summary: "Response sent") : .pending)
-  }
-  public var pendingDecisions: [DecisionCard] {
-    decisions.filter { !$0.answered && !phase(of: $0).isAnswered }
-  }
+  func phase(of card: DecisionCard) -> DecisionPhase { decisionPhases[card.id] ?? (card.answered ? .answered(summary: "Response sent") : .pending) }
+  public var pendingDecisions: [DecisionCard] { decisions.filter { !$0.answered && !phase(of: $0).isAnswered } }
   var blockingDecisions: [DecisionCard] { pendingDecisions.filter { !$0.agentKeepsWorking } }
   var transcriptRows: [Row] { rows.filter { !$0.isActivityOnly } }
   var lifecycleRows: [Row] { rows.filter(\.isActivityOnly) }
@@ -106,18 +95,11 @@ nonisolated public struct PullRequestSummary: Hashable, Sendable, Identifiable {
     case conflicts, failing, ready, running, open, draft, merged, closed, unknown
     /// Urgency sort priority (`0` needs user first).
     public var priority: Int { pick(0, 1, 2, 3, 4, 5, 7, 8, 6) }
-    var title: String {
-      pick(
-        "Merge conflicts", "Checks failing", "Ready to merge", "Checks running", "Open", "Draft",
-        "Merged", "Closed", "Not checked yet")
-    }
+    var title: String { pick("Merge conflicts", "Checks failing", "Ready to merge", "Checks running", "Open", "Draft", "Merged", "Closed", "Not checked yet") }
   }
   /// Stable identifier.
   public var id: String
-  var number: Int
-  var title: String
-  var repo: String
-  var url: String
+  var (number, title, repo, url): (Int, String, String, String)
   /// Status badge case.
   public var status: Status
   var detail: String?
@@ -125,12 +107,8 @@ nonisolated public struct PullRequestSummary: Hashable, Sendable, Identifiable {
   public var numberPrefix = "#"
   var numberLabel: String { "\(numberPrefix)\(number)" }
   /// Creates a pull request summary.
-  public init(
-    id: String, number: Int, title: String, repo: String, url: String, status: Status,
-    detail: String? = nil
-  ) {
-    (self.id, self.number, self.title, self.repo, self.url) = (id, number, title, repo, url)
-    (self.status, self.detail) = (status, detail)
+  public init(id: String, number: Int, title: String, repo: String, url: String, status: Status, detail: String? = nil) {
+    (self.id, self.number, self.title, self.repo, self.url, self.status, self.detail) = (id, number, title, repo, url, status, detail)
   }
 }
 /// Configuration value distinguishing not-reported from explicit harness default.
@@ -141,20 +119,17 @@ public struct ConversationActions {
   public var loadOlder: (@MainActor () -> Void)?
   /// Open another session by id.
   public var openSession: (@MainActor (String) -> Void)?
-  var openAttachment: (@MainActor (Attachment) -> Void)?
-  var openURL: (@MainActor (URL) -> Void)?
+  var (openAttachment, openURL): ((@MainActor (Attachment) -> Void)?, (@MainActor (URL) -> Void)?)
   var respond: (@MainActor (DecisionCard, DecisionResponse) -> Void)?
   var validateForm: (@MainActor (DecisionCard, [String: ElicitationValue]) -> DecisionFormProblem?)?
-  var dismissError: (@MainActor () -> Void)?
-  var retry: (@MainActor () -> Void)?
+  var (dismissError, retry): ((@MainActor () -> Void)?, (@MainActor () -> Void)?)
   /// Fork the session after a settled assistant row.
   public var forkFrom: (@MainActor (Row) -> Void)?
   /// Reason forking is disabled, if any.
   public var forkUnavailableReason: String?
   /// Deep link URL for a message row.
   public var messageURL: (@MainActor (Row) -> URL?)?
-  var resume: (@MainActor () -> Void)?
-  var share: (@MainActor () -> Void)?
+  var (resume, share): ((@MainActor () -> Void)?, (@MainActor () -> Void)?)
   /// Open a side-chat row in its own tab.
   public var openSideChat: (@MainActor (Row) -> Void)?
   /// Retry a failed turn from its error row.
@@ -181,18 +156,15 @@ public struct ConversationActions {
   /// Creates conversation actions.
   public init(
     loadOlder: (@MainActor () -> Void)? = nil, openSession: (@MainActor (String) -> Void)? = nil,
-    openAttachment: (@MainActor (Attachment) -> Void)? = nil,
-    openURL: (@MainActor (URL) -> Void)? = nil,
+    openAttachment: (@MainActor (Attachment) -> Void)? = nil, openURL: (@MainActor (URL) -> Void)? = nil,
     respond: (@MainActor (DecisionCard, DecisionResponse) -> Void)? = nil,
-    validateForm: (@MainActor (DecisionCard, [String: ElicitationValue]) -> DecisionFormProblem?)? =
-      nil, dismissError: (@MainActor () -> Void)? = nil, retry: (@MainActor () -> Void)? = nil,
+    validateForm: (@MainActor (DecisionCard, [String: ElicitationValue]) -> DecisionFormProblem?)? = nil,
+    dismissError: (@MainActor () -> Void)? = nil, retry: (@MainActor () -> Void)? = nil,
     forkFrom: (@MainActor (Row) -> Void)? = nil, messageURL: (@MainActor (Row) -> URL?)? = nil,
     resume: (@MainActor () -> Void)? = nil, share: (@MainActor () -> Void)? = nil
   ) {
-    (self.loadOlder, self.openSession, self.share) = (loadOlder, openSession, share)
-    (self.openAttachment, self.openURL, self.respond) = (openAttachment, openURL, respond)
-    (self.validateForm, self.dismissError, self.retry) = (validateForm, dismissError, retry)
-    (self.forkFrom, self.messageURL, self.resume) = (forkFrom, messageURL, resume)
+    (self.loadOlder, self.openSession, self.openAttachment, self.openURL, self.respond, self.validateForm) = (loadOlder, openSession, openAttachment, openURL, respond, validateForm)
+    (self.dismissError, self.retry, self.forkFrom, self.messageURL, self.resume, self.share) = (dismissError, retry, forkFrom, messageURL, resume, share)
   }
 }
 // swiftlint:disable discouraged_optional_boolean
@@ -206,13 +178,9 @@ nonisolated extension OmnigentCoreFFI.ReportedValue {
   public init(_ value: Self) { self = value }
   var reportedValue: String? { if case .value(let value) = self { value } else { nil } }
 }
-nonisolated extension OmnigentCoreFFI.ModelOption: @retroactive Identifiable {
-  var label: String { displayName ?? model ?? id }
-}
+nonisolated extension OmnigentCoreFFI.ModelOption: @retroactive Identifiable { var label: String { displayName ?? model ?? id } }
 nonisolated extension Array where Element == OmnigentCoreFFI.ModelOption {
-  func option(reported model: String?) -> Element? {
-    reportedOption(model, ids: map(\.id), models: map(\.model))
-  }
+  func option(reported model: String?) -> Element? { reportedOption(model, ids: map(\.id), models: map(\.model)) }
 }
 /// Native model-picker row backed by ``OmnigentCoreFFI/ModelOption`` plus an optional catalog id.
 @dynamicMemberLookup
@@ -228,26 +196,19 @@ nonisolated public struct ModelOption: Hashable, Sendable, Identifiable, CoreRec
   public init(_ core: OmnigentCoreFFI.ModelOption) { self.core = core }
   /// Creates a model option.
   public init(
-    id: String, model: String? = nil, displayName: String? = nil,
-    defaultReasoningEffort: String? = nil, supportedReasoningEfforts: [String] = [],
-    isDefault: Bool = false, hidden: Bool = false
+    id: String, model: String? = nil, displayName: String? = nil, defaultReasoningEffort: String? = nil,
+    supportedReasoningEfforts: [String] = [], isDefault: Bool = false, hidden: Bool = false
   ) {
-    core = OmnigentCoreFFI.ModelOption(
-      id: id, model: model, displayName: displayName,
-      defaultReasoningEffort: defaultReasoningEffort,
-      supportedReasoningEfforts: supportedReasoningEfforts, isDefault: isDefault, hidden: hidden)
+    core = OmnigentCoreFFI.ModelOption(id: id, model: model, displayName: displayName, defaultReasoningEffort: defaultReasoningEffort, supportedReasoningEfforts: supportedReasoningEfforts, isDefault: isDefault, hidden: hidden)
   }
 }
 nonisolated extension Array where Element == OmnigentUIComponents.ModelOption {
   /// Resolves a harness-reported model string against picker rows.
-  public func option(reported model: String?) -> Element? {
-    reportedOption(model, ids: map { $0.catalogID ?? $0.id }, models: map(\.model))
-  }
+  public func option(reported model: String?) -> Element? { reportedOption(model, ids: map { $0.catalogID ?? $0.id }, models: map(\.model)) }
 }
 nonisolated extension Array {
   fileprivate func reportedOption(_ model: String?, ids: [String], models: [String?]) -> Element? {
-    guard let model, !isEmpty,
-      let index = reportedModelOptionIndex(report: model, ids: ids, models: models),
+    guard let model, !isEmpty, let index = reportedModelOptionIndex(report: model, ids: ids, models: models),
       let position = Int(exactly: index), indices.contains(position)
     else { return nil }
     return self[position]
@@ -255,47 +216,35 @@ nonisolated extension Array {
 }
 nonisolated extension OmnigentCoreFFI.SessionSettings {
   init(
-    agentId: String? = nil, harness: String? = nil, wrapper: String? = nil,
-    modelOverride: ReportedValue = .notReported, baseModel: String? = nil,
-    reasoningEffort: ReportedValue = .notReported,
-    modelOptions: [OmnigentUIComponents.ModelOption] = [], hostId: String? = nil,
-    hostOnline: Bool? = nil, runnerOnline: Bool? = nil, runnerBound: Bool? = nil,
+    agentId: String? = nil, harness: String? = nil, wrapper: String? = nil, modelOverride: ReportedValue = .notReported,
+    baseModel: String? = nil, reasoningEffort: ReportedValue = .notReported, modelOptions: [OmnigentUIComponents.ModelOption] = [],
+    hostId: String? = nil, hostOnline: Bool? = nil, runnerOnline: Bool? = nil, runnerBound: Bool? = nil,
     parentId: String? = nil, sideChatSourceId: String? = nil, routingMode: String? = nil
   ) {
     self.init(
-      agentId: agentId, harness: harness, wrapper: wrapper, modelOverride: modelOverride,
-      baseModel: baseModel, reasoningEffort: reasoningEffort, reportedReasoningEffort: nil,
-      modelOptions: modelOptions.map(\.core), hostId: hostId, hostOnline: hostOnline,
-      runnerOnline: runnerOnline, runnerBound: runnerBound, hostResumable: nil, parentId: parentId,
-      sideChatSourceId: sideChatSourceId, routingMode: routingMode, sideChatAllowed: nil,
-      sandboxProfile: nil, isSideChat: false, closed: false)
+      agentId: agentId, harness: harness, wrapper: wrapper, modelOverride: modelOverride, baseModel: baseModel,
+      reasoningEffort: reasoningEffort, reportedReasoningEffort: nil, modelOptions: modelOptions.map(\.core),
+      hostId: hostId, hostOnline: hostOnline, runnerOnline: runnerOnline, runnerBound: runnerBound,
+      hostResumable: nil, parentId: parentId, sideChatSourceId: sideChatSourceId, routingMode: routingMode,
+      sideChatAllowed: nil, sandboxProfile: nil, isSideChat: false, closed: false)
   }
   var modelLabel: String {
-    if usesHarnessModelReport(harness: harness, wrapper: wrapper) {
-      return modelOptions.option(reported: baseModel)?.label ?? baseModel ?? "Model not reported"
-    }
-    if let value = modelOverride.reportedValue {
-      return modelOptions.first { $0.id == value || $0.model == value }?.label ?? value
-    }
+    if usesHarnessModelReport(harness: harness, wrapper: wrapper) { return modelOptions.option(reported: baseModel)?.label ?? baseModel ?? "Model not reported" }
+    if let value = modelOverride.reportedValue { return modelOptions.first { $0.id == value || $0.model == value }?.label ?? value }
     return baseModel ?? "Default model"
   }
 }
 nonisolated extension OmnigentCoreFFI.SessionHeader: @retroactive Identifiable {
   /// Creates an unarchived header with UI defaults.
-  public init(
-    id: String, title: String, status: TurnStatus = .idle, readOnly: Bool = false,
-    permissionLevel: Int64? = nil, failureMessage: String? = nil, settings: SessionSettings? = nil
-  ) {
+  public init(id: String, title: String, status: TurnStatus = .idle, readOnly: Bool = false, permissionLevel: Int64? = nil, failureMessage: String? = nil, settings: SessionSettings? = nil) {
     self.init(
-      goalObservation: nil, id: id, title: title, status: status, readOnly: readOnly,
-      archived: false, workspaceFilesAllowed: nil, permissionLevel: permissionLevel,
-      failureMessage: failureMessage, settings: settings, isPlaceholder: false, sandboxLaunch: nil)
+      goalObservation: nil, id: id, title: title, status: status, readOnly: readOnly, archived: false,
+      workspaceFilesAllowed: nil, permissionLevel: permissionLevel, failureMessage: failureMessage,
+      settings: settings, isPlaceholder: false, sandboxLaunch: nil)
   }
 }
 nonisolated extension OmnigentCoreFFI.EventSection: @retroactive Identifiable {
-  init(id: String, title: String, summary: String, details: [DetailSection] = []) {
-    self.init(id: id, title: title, summary: summary, details: details, sessionId: nil)
-  }
+  init(id: String, title: String, summary: String, details: [DetailSection] = []) { self.init(id: id, title: title, summary: summary, details: details, sessionId: nil) }
 }
 // swiftlint:enable discouraged_optional_boolean
 nonisolated extension CreationHost: @retroactive Identifiable {
@@ -307,9 +256,7 @@ nonisolated extension CreationWorkspace: @retroactive Identifiable {
   /// Workspace path.
   public var id: String { path }
 }
-nonisolated extension CreationSelection {
-  init() { self.init(hostId: "", agentId: "", workspace: "", model: nil) }
-}
+nonisolated extension CreationSelection { init() { self.init(hostId: "", agentId: "", workspace: "", model: nil) } }
 nonisolated enum LoadPhase<Value: Hashable & Sendable>: Hashable, Sendable {
   case idle, loading
   case loaded(Value)
@@ -333,8 +280,7 @@ struct NewSessionActions {
   var unavailableReason: @MainActor (CreationSelection) -> String?
   var selectionChanged: (@MainActor (CreationSelection) -> Void)?
   var create: @MainActor (CreationSelection, String, String) -> Void
-  var reload: (@MainActor () -> Void)?
-  var acknowledgeUncertain: (@MainActor () -> Void)?
+  var (reload, acknowledgeUncertain): ((@MainActor () -> Void)?, (@MainActor () -> Void)?)
   var cancel: @MainActor () -> Void
 }
 /// Progress of an unfinished sandbox launch.
@@ -347,14 +293,10 @@ nonisolated extension SandboxLaunch {
   /// Human-readable stage label.
   public var label: String { sandboxLaunchLabel(stage: stage) }
   /// Launch standing derived from ``stage``.
-  public var standing: Standing {
-    stage == .failed ? .failed : stage == .actionRequired ? .waiting : .progress
-  }
+  public var standing: Standing { stage == .failed ? .failed : stage == .actionRequired ? .waiting : .progress }
   var note: String? { stage == .failed ? error : stage == .actionRequired ? details : nil }
   /// Stage label with ellipsis while progressing, or note when waiting/failed.
-  public var line: String {
-    standing == .progress ? "\(label)\u{2026}" : note?.nilIfEmpty.map { "\(label): \($0)" } ?? label
-  }
+  public var line: String { standing == .progress ? "\(label)\u{2026}" : note?.nilIfEmpty.map { "\(label): \($0)" } ?? label }
 }
 /// Session liveness derived from runner, host, and sandbox signals.
 nonisolated public enum SessionLiveness: Hashable, Sendable {
@@ -363,8 +305,7 @@ nonisolated public enum SessionLiveness: Hashable, Sendable {
   case hostOffline(isOwner: Bool)
   /// Signals feeding liveness derivation, backed by ``SandboxSignals``.
   @dynamicMemberLookup public struct Signals: Hashable, Sendable, CoreRecordWrapping {
-    var sandbox: SandboxSignals
-    var isSubagent = false
+    var (sandbox, isSubagent): (SandboxSignals, Bool)
     /// Core key path for dynamic member lookup.
     public static var coreKeyPath: WritableKeyPath<Self, SandboxSignals> { \.sandbox }
     var hostID: String? { sandbox.hostId }
@@ -377,58 +318,40 @@ nonisolated public enum SessionLiveness: Hashable, Sendable {
       set { sandbox.turnActive = newValue }
     }
     /// Creates signals from ``SandboxSignals``.
-    public init(sandbox: SandboxSignals, isSubagent: Bool = false) {
-      (self.sandbox, self.isSubagent) = (sandbox, isSubagent)
-    }
+    public init(sandbox: SandboxSignals, isSubagent: Bool = false) { (self.sandbox, self.isSubagent) = (sandbox, isSubagent) }
   }
   /// Derives liveness using the first matching rule of the truth table.
   public static func derive(_ signals: Signals) -> Self {
-    if let launch = signals.launch, launch.stage != .ready, launch.standing != .failed {
-      return .launching(launch)
-    }
+    if let launch = signals.launch, launch.stage != .ready, launch.standing != .failed { return .launching(launch) }
     if signals.runnerOnline == true { return .online }
-    let active: Self = signals.isTurnActive ? .starting : .asleep
-    let hasHost = signals.hostID?.isEmpty == false
-    if hasHost, signals.hostOnline == false {
-      return signals.hostResumable ? active : .hostOffline(isOwner: signals.isOwner)
-    }
+    let (active, hasHost): (Self, Bool) = (signals.isTurnActive ? .starting : .asleep, signals.hostID?.isEmpty == false)
+    if hasHost, signals.hostOnline == false { return signals.hostResumable ? active : .hostOffline(isOwner: signals.isOwner) }
     guard signals.runnerOnline == false else { return .unknown }
-    return signals.hostOnline == true || signals.isSubagent
-      ? active : hasHost ? .unknown : .stranded
+    return signals.hostOnline == true || signals.isSubagent ? active : hasHost ? .unknown : .stranded
   }
   var isUnreachable: Bool { if case .hostOffline = self { true } else { self == .stranded } }
 }
 /// Composer liveness line and reconnect sheet copy.
 nonisolated public struct SessionLivenessNotice: Hashable, Sendable {
-  var liveness: SessionLiveness
-  var command: String?
+  var (liveness, command): (SessionLiveness, String?)
   /// Failed sandbox launch overriding the disconnect title and message.
   public var failedLaunch: SandboxLaunchNote?
   /// Creates a liveness notice.
-  public init(
-    liveness: SessionLiveness, sessionID: String, serverURL: String, wrapper: String?,
-    harness: String?
-  ) {
-    self.liveness = liveness
+  public init(liveness: SessionLiveness, sessionID: String, serverURL: String, wrapper: String?, harness: String?) {
+    (self.liveness, command) = (liveness, nil)
     let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_./:@%+=,"))
-    let quote: (String) -> String = { value in
-      !value.isEmpty && value.unicodeScalars.allSatisfy(safe.contains)
-        ? value : "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
-    }
+    let quote: (String) -> String = { !($0.isEmpty) && $0.unicodeScalars.allSatisfy(safe.contains) ? $0 : "'\($0.replacingOccurrences(of: "'", with: "'\\''"))'" }
     if case .hostOffline(true) = liveness {
       command = "omnigent host \\\n  --server \(quote(serverURL))"
     } else if liveness == .stranded {
-      let agent = Self.nativeAgent(wrapper: wrapper, harness: harness)
-      let verb = agent.map { "omnigent \($0)" } ?? "omnigent run path/to/agent.yaml"
+      let verb = Self.nativeAgent(wrapper: wrapper, harness: harness).map { "omnigent \($0)" } ?? "omnigent run path/to/agent.yaml"
       command = "\(verb) \\\n  --resume \(quote(sessionID)) \\\n  --server \(quote(serverURL))"
     }
   }
   var line: String? {
     if let failedLaunch, !liveness.isUnreachable { return failedLaunch.line }
     if case .launching(let launch) = liveness { return launch.line }
-    return liveness == .starting
-      ? "Connecting\u{2026}"
-      : liveness == .asleep ? "Agent is asleep \u{2014} send a message to reconnect" : nil
+    return liveness == .starting ? "Connecting\u{2026}" : liveness == .asleep ? "Agent is asleep \u{2014} send a message to reconnect" : nil
   }
   var title: String {
     if let failedLaunch { return failedLaunch.label }
@@ -436,18 +359,14 @@ nonisolated public struct SessionLivenessNotice: Hashable, Sendable {
     return "Agent disconnected"
   }
   var message: String {
-    let advice =
-      liveness == .hostOffline(isOwner: true)
+    let advice = liveness == .hostOffline(isOwner: true)
       ? "This session\u{2019}s host is offline. Run the command below from the host machine to reconnect."
       : liveness == .hostOffline(isOwner: false)
         ? "This session\u{2019}s host is offline. Only its owner can reconnect it. Fork the session to continue in a copy you own."
         : "Run the command below from the machine where you started this session to reconnect."
     return failedLaunch.map { "\($0.line). \(advice)" } ?? advice
   }
-  static let nativeAgents = [
-    "claude", "codex", "opencode", "devin", "cursor", "pi", "kiro", "antigravity", "goose", "qwen",
-    "kimi", "hermes",
-  ]
+  static let nativeAgents = ["claude", "codex", "opencode", "devin", "cursor", "pi", "kiro", "antigravity", "goose", "qwen", "kimi", "hermes"]
   static func nativeAgent(wrapper: String?, harness: String?) -> String? {
     if let wrapper {
       if wrapper == "claude-code-native-ui" { return "claude" }
@@ -473,9 +392,7 @@ public struct SessionLivenessActions {
   /// Shared sheet presenter owned by the conversation.
   public var sheets: SessionLivenessSheets?
   /// Creates liveness actions.
-  public init(checkAgain: (@MainActor () -> Void)? = nil, fork: (@MainActor () -> Void)? = nil) {
-    (self.checkAgain, self.fork) = (checkAgain, fork)
-  }
+  public init(checkAgain: (@MainActor () -> Void)? = nil, fork: (@MainActor () -> Void)? = nil) { (self.checkAgain, self.fork) = (checkAgain, fork) }
 }
 /// Route opening a Switch Host or Resume on a Machine sheet.
 public struct HostMoveRoute {
@@ -484,9 +401,7 @@ public struct HostMoveRoute {
   /// Sheet data and submit actions.
   public var actions: HostMoveActions
   /// Creates a host-move route.
-  public init(kind: HostMoveKind, actions: HostMoveActions) {
-    (self.kind, self.actions) = (kind, actions)
-  }
+  public init(kind: HostMoveKind, actions: HostMoveActions) { (self.kind, self.actions) = (kind, actions) }
 }
 /// Active sheet presented from the liveness row.
 nonisolated public enum SessionLivenessSheet: String, Hashable, Sendable, Identifiable {
@@ -497,9 +412,7 @@ nonisolated public enum SessionLivenessSheet: String, Hashable, Sendable, Identi
 /// Observable presenter tracking which liveness sheet is open.
 @MainActor @Observable public final class SessionLivenessSheets {
   /// Currently shown sheet, if any.
-  public var shown: SessionLivenessSheet? {
-    didSet { if shown == nil { sendsDraftOnResume = false } }
-  }
+  public var shown: SessionLivenessSheet? { didSet { if shown == nil { sendsDraftOnResume = false } } }
   /// Whether sending should proceed once Resume on a Machine succeeds.
   @ObservationIgnored public var sendsDraftOnResume = false
   /// Creates a presenter with no sheet open.
@@ -509,18 +422,13 @@ nonisolated public enum SessionLivenessSheet: String, Hashable, Sendable, Identi
 nonisolated public struct HostMoveTarget: Hashable, Sendable, Identifiable {
   /// Host id or synthetic sandbox row id.
   public var id: String
-  var name: String
-  var isOnline: Bool
-  var sandboxProvider: String?
+  var (name, isOnline, sandboxProvider): (String, Bool, String?)
   /// Creates a host move target.
   public init(id: String, name: String, isOnline: Bool, sandboxProvider: String? = nil) {
-    (self.id, self.name, self.isOnline) = (id, name, isOnline)
-    self.sandboxProvider = sandboxProvider
+    (self.id, self.name, self.isOnline, self.sandboxProvider) = (id, name, isOnline, sandboxProvider)
   }
   /// Creates a new-sandbox destination row.
-  public static func sandbox(_ provider: String, name: String) -> Self {
-    Self(id: "__sandbox__:\(provider)", name: name, isOnline: true, sandboxProvider: provider)
-  }
+  public static func sandbox(_ provider: String, name: String) -> Self { Self(id: "__sandbox__:\(provider)", name: name, isOnline: true, sandboxProvider: provider) }
 }
 /// New sandbox parameters selected in Switch Host.
 nonisolated public struct HostMoveSandbox: Hashable, Sendable {
@@ -534,9 +442,7 @@ nonisolated public struct HostMoveSandbox: Hashable, Sendable {
 nonisolated extension SandboxRepoProblem {
   var isBranch: Bool { field == .branch }
   /// Creates a problem targeting either Branch or Repository.
-  public init(isBranch: Bool, message: String) {
-    self.init(field: isBranch ? .branch : .repository, message: message)
-  }
+  public init(isBranch: Bool, message: String) { self.init(field: isBranch ? .branch : .repository, message: message) }
 }
 /// Mode for the host-move sheet.
 nonisolated public enum HostMoveKind: Hashable, Sendable {
@@ -556,9 +462,7 @@ nonisolated public struct HostMoveChoice: Hashable, Sendable {
   /// New sandbox choice replacing host selection (Switch Host only).
   public var sandbox: HostMoveSandbox?
   /// Creates a host move choice.
-  public init(hostID: String, workspace: String) {
-    (self.hostID, self.workspace) = (hostID, workspace)
-  }
+  public init(hostID: String, workspace: String) { (self.hostID, self.workspace) = (hostID, workspace) }
 }
 /// Outcome of a Switch Host or Resume request.
 nonisolated public enum HostMoveOutcome: Hashable, Sendable {
@@ -582,54 +486,36 @@ public struct HostMoveActions {
   public init(
     loadHosts: @escaping @MainActor () async -> Result<[HostMoveTarget], FolderBrowseError>,
     home: @escaping @MainActor (String) async -> String?,
-    browse:
-      @escaping @MainActor (String, String?) async -> Result<FolderListing, FolderBrowseError>,
+    browse: @escaping @MainActor (String, String?) async -> Result<FolderListing, FolderBrowseError>,
     submit: @escaping @MainActor (HostMoveChoice) async -> HostMoveOutcome,
     sandboxProblem: @escaping @MainActor (String, String) -> HostMoveRepoProblem? = { _, _ in nil }
-  ) {
-    (self.loadHosts, self.home, self.browse, self.submit) = (loadHosts, home, browse, submit)
-    self.sandboxProblem = sandboxProblem
-  }
+  ) { (self.loadHosts, self.home, self.browse, self.submit, self.sandboxProblem) = (loadHosts, home, browse, submit, sandboxProblem) }
 }
 /// Filtering, defaulting, copy, and path-resolution rules for Switch Host and Resume sheets.
 nonisolated public enum HostMoveRules {
-  static func targets(_ hosts: [HostMoveTarget], kind: HostMoveKind, stranded: Bool)
-    -> [HostMoveTarget]
-  {
+  static func targets(_ hosts: [HostMoveTarget], kind: HostMoveKind, stranded: Bool) -> [HostMoveTarget] {
     let eligible = hosts.filter { host in
       guard host.isOnline else { return false }
       guard case .switchHost(let current) = kind else { return host.sandboxProvider == nil }
       return stranded || host.id != current
     }
-    return eligible.filter { $0.sandboxProvider != nil }
-      + eligible.filter { $0.sandboxProvider == nil }
+    return eligible.filter { $0.sandboxProvider != nil } + eligible.filter { $0.sandboxProvider == nil }
   }
   static func defaultHost(_ targets: [HostMoveTarget], kind: HostMoveKind) -> String? {
-    if case .resume(let preferred?, _) = kind, targets.contains(where: { $0.id == preferred }) {
-      return preferred
-    }
+    if case .resume(let preferred?, _) = kind, targets.contains(where: { $0.id == preferred }) { return preferred }
     return (targets.first { $0.sandboxProvider == nil } ?? targets.first)?.id
   }
   static func description(_ kind: HostMoveKind, offersSandbox: Bool) -> String {
-    if case .switchHost = kind {
-      return
-        "Move this session to another connected machine\(offersSandbox ? " or a new sandbox" : "")."
-    }
-    return
-      "This session isn\u{2019}t running on any machine. Pick one of your machines and a directory to continue the conversation against your files."
+    if case .switchHost = kind { return "Move this session to another connected machine\(offersSandbox ? " or a new sandbox" : "")." }
+    return "This session isn\u{2019}t running on any machine. Pick one of your machines and a directory to continue the conversation against your files."
   }
   static func noTargets(_ kind: HostMoveKind) -> String {
-    if case .switchHost = kind {
-      return "No other hosts are online. Connect one with `omnigent host` and try again."
-    }
-    return
-      "None of your machines are online. Start one with `omnigent host` from your terminal, then reopen this sheet."
+    if case .switchHost = kind { return "No other hosts are online. Connect one with `omnigent host` and try again." }
+    return "None of your machines are online. Start one with `omnigent host` from your terminal, then reopen this sheet."
   }
   /// Resolves an absolute or `~`-prefixed path against `home`, stripping trailing slashes.
   public static func resolvedWorkspace(_ typed: String, home: String?) -> String? {
-    let strip: (String) -> String = {
-      $0.isEmpty ? "" : String($0.reversed().drop { $0 == "/" }.reversed()).nilIfEmpty ?? "/"
-    }
+    let strip: (String) -> String = { $0.isEmpty ? "" : String($0.reversed().drop { $0 == "/" }.reversed()).nilIfEmpty ?? "/" }
     guard let trimmed = typed.trimmedNonEmpty else { return nil }
     if trimmed.hasPrefix("/") { return strip(trimmed) }
     guard let home, trimmed == "~" || trimmed.hasPrefix("~/") else { return nil }
@@ -640,26 +526,16 @@ nonisolated public enum HostMoveRules {
 // swiftlint:disable discouraged_optional_boolean
 /// Execution context displayed in the composer footer row.
 nonisolated public struct ExecutionContext: Hashable, Sendable {
-  var agent: String?
-  var harness: String?
-  var host: String?
-  var hostKind: ComposerHost.Kind
-  var isHostOnline: Bool?
-  var server: String?
-  var directory: String?
-  var branch: String?
-  var sandbox: String?
-  var unavailableReason: String?
+  var (agent, harness, host, hostKind, isHostOnline): (String?, String?, String?, ComposerHost.Kind, Bool?)
+  var (server, directory, branch, sandbox, unavailableReason): (String?, String?, String?, String?, String?)
   /// Creates an execution context.
   public init(
-    agent: String? = nil, harness: String? = nil, host: String? = nil,
-    hostKind: ComposerHost.Kind = .machine, isHostOnline: Bool? = nil, server: String? = nil,
-    directory: String? = nil, branch: String? = nil, sandbox: String? = nil,
-    unavailableReason: String? = nil
+    agent: String? = nil, harness: String? = nil, host: String? = nil, hostKind: ComposerHost.Kind = .machine,
+    isHostOnline: Bool? = nil, server: String? = nil, directory: String? = nil, branch: String? = nil,
+    sandbox: String? = nil, unavailableReason: String? = nil
   ) {
-    (self.agent, self.harness, self.host, self.hostKind) = (agent, harness, host, hostKind)
-    (self.isHostOnline, self.server, self.directory) = (isHostOnline, server, directory)
-    (self.branch, self.sandbox, self.unavailableReason) = (branch, sandbox, unavailableReason)
+    (self.agent, self.harness, self.host, self.hostKind, self.isHostOnline) = (agent, harness, host, hostKind, isHostOnline)
+    (self.server, self.directory, self.branch, self.sandbox, self.unavailableReason) = (server, directory, branch, sandbox, unavailableReason)
   }
   var repository: String? {
     directory?.trimmedNonEmpty.map { path in
@@ -668,32 +544,26 @@ nonisolated public struct ExecutionContext: Hashable, Sendable {
     }
   }
   var workspace: String? { [repository, branch?.trimmedNonEmpty].joinedNonNil(" / ").nilIfEmpty }
-  func summary() -> String {
-    [agent?.trimmedNonEmpty, host?.trimmedNonEmpty, workspace].joinedNonNil().nilIfEmpty
-      ?? "Execution context"
-  }
+  func summary() -> String { [agent?.trimmedNonEmpty, host?.trimmedNonEmpty, workspace].joinedNonNil().nilIfEmpty ?? "Execution context" }
   /// Server display name, showing "This Mac" for loopback addresses on macOS.
   public static func serverDisplayName(name: String?, baseURL: String?) -> String {
     serverDisplayName(name: name, baseURL: baseURL, loopbackName: thisMachine)
   }
   static func serverDisplayName(name: String?, baseURL: String?, loopbackName: String?) -> String {
     if let name = name?.trimmedNonEmpty, !isLoopback(name) { return name }
-    guard let components = baseURL.flatMap(URLComponents.init(string:)),
-      let host = components.host?.trimmedNonEmpty
-    else { return name?.trimmedNonEmpty.map { loopbackName ?? $0 } ?? "Connected server" }
+    guard let components = baseURL.flatMap(URLComponents.init(string:)), let host = components.host?.trimmedNonEmpty else {
+      return name?.trimmedNonEmpty.map { loopbackName ?? $0 } ?? "Connected server"
+    }
     if isLoopback(host), let loopbackName { return loopbackName }
     return components.port.map { "\(host):\($0)" } ?? host
   }
   /// Host display name, showing "This Mac" for loopback addresses on macOS.
-  public static func hostDisplayName(_ name: String?) -> String? {
-    name?.trimmedNonEmpty.map { isLoopback($0) ? (thisMachine ?? $0) : $0 }
-  }
+  public static func hostDisplayName(_ name: String?) -> String? { name?.trimmedNonEmpty.map { isLoopback($0) ? (thisMachine ?? $0) : $0 } }
   static func isLoopback(_ host: String) -> Bool {
     let bare = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
     let octets = bare.split(separator: ".", omittingEmptySubsequences: false)
     return ["localhost", "::1", "0.0.0.0"].contains(bare) || bare.hasSuffix(".localhost")
-      || (octets.count == 4 && octets.first == "127"
-        && octets.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) })
+      || (octets.count == 4 && octets.first == "127" && octets.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) })
   }
   #if os(macOS)
     private static let thisMachine: String? = "This Mac"

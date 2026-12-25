@@ -50,8 +50,7 @@ public enum CreationPhase: Equatable, Sendable {
   private var selectionGeneration = 0
   private var worktreeGeneration = 0
   init(core: ClientCore) { self.core = core }
-  /// Whether a creation can start now (none in flight, none unacknowledged as uncertain).
-  public var canCreate: Bool {
+  var canCreate: Bool {
     if case .creating = phase { false } else if case .uncertain = phase { false } else { true }
   }
   /// Loads the hosts and agents.
@@ -160,13 +159,11 @@ public enum CreationPhase: Equatable, Sendable {
     _ selection: CreationSelection, target: SandboxTarget, title: String, firstMessage: String = ""
   ) async {
     await createThenSend(firstMessage: firstMessage) {
-      try await $0.createSandboxSession(selection: selection, target: target, title: title)
+      (
+        try await $0.createSandboxSession(selection: selection, target: target, title: title)
+          .sessionId, nil
+      )
     }
-  }
-  private func createThenSend(
-    firstMessage: String, _ create: (ClientCore) async throws -> CreationReceipt
-  ) async {
-    await createThenSend(firstMessage: firstMessage) { (try await create($0).sessionId, nil) }
   }
   func createThenSend(
     firstMessage: String,
@@ -246,14 +243,6 @@ public enum CreationPhase: Equatable, Sendable {
   public func directory(hostID: String, path: String?) async -> Result<
     HostDirectoryListing, CoreError
   > { await tryCore { try await $0.hostDirectory(hostId: hostID, path: path) } }
-  /// The worktrees of the repository at `path` on `hostID`; empty when it isn't one.
-  public func worktrees(hostID: String, path: String) async -> Result<[HostWorktree], CoreError> {
-    await tryCore { try await $0.hostWorktrees(hostId: hostID, path: path) }
-  }
-  /// Leaves `text` in a created session's composer.
-  public func leaveDraft(_ text: String, inSession sessionID: String) {
-    conversation?(sessionID)?.composer.text = text
-  }
   /// Creates the session, then sends `firstMessage` to it when it is not blank.
   public func create(_ selection: CreationSelection, title: String, firstMessage: String) async {
     await create(
@@ -316,8 +305,11 @@ public enum CreationPhase: Equatable, Sendable {
     title: String, firstMessage: String
   ) async {
     await createThenSend(firstMessage: firstMessage) {
-      try await $0.createNestedSandboxSession(
-        selection: selection, target: target, request: source.request, title: title)
+      (
+        try await $0.createNestedSandboxSession(
+          selection: selection, target: target, request: source.request, title: title
+        ).sessionId, nil
+      )
     }
   }
   /// A fresh token for one nested create: 32 lowercase hex digits, as the web makes them.
@@ -345,7 +337,8 @@ public enum CreationPhase: Equatable, Sendable {
   /// Shows the provisional row of the composer `key` beside `source`, or updates it.
   public func openNestedDraft(key: String, source: SessionSummary, token: String) {
     if let idx = nestedDrafts.firstIndex(where: { $0.key == key }) {
-      (nestedDrafts[idx].source, nestedDrafts[idx].token) = (source, token)
+      nestedDrafts[idx].source = source
+      nestedDrafts[idx].token = token
       return
     }
     nestedDrafts.append(
@@ -797,10 +790,8 @@ public enum HarnessFixPhase: Equatable, Sendable {
   ) async {
     if detail.supportsDeviceLogin {
       await startDeviceLogin(detail: detail, hostID: hostID)
-    } else if let command {
-      phase = .runCommand(command, stillNotReady: false)
     } else {
-      phase = .needsSetup(fallback)
+      phase = command.map { .runCommand($0, stillNotReady: false) } ?? .needsSetup(fallback)
     }
   }
   /// Shows the instructions for configuring a managed gateway on the host.
@@ -822,8 +813,7 @@ public enum HarnessFixPhase: Equatable, Sendable {
         fallback: "Sign in to \(detail.name) on \(detail.hostName).")
     }
   }
-  /// Starts Codex's device sign-in and polls it until it finishes.
-  public func startDeviceLogin(detail: HarnessDetail, hostID: String) async {
+  private func startDeviceLogin(detail: HarnessDetail, hostID: String) async {
     let (name, host, kind) = (detail.name, detail.hostName, detail.harness)
     await runStep("Starting sign-in on \(host)\u{2026}") { id in
       let outcome = try await core.startHarnessLogin(hostId: hostID, harness: kind)
@@ -921,14 +911,13 @@ public enum HarnessFixPhase: Equatable, Sendable {
       let outcome = try await core.installHarnessReporting(hostId: hostID, harness: detail.harness)
       guard id == run else { return }
       setup.apply(outcome.snapshot, hostID: hostID)
-      if harnessSnapshotIsReady(snapshot: outcome.snapshot, harness: detail.harness) {
-        phase = .done(
+      phase =
+        harnessSnapshotIsReady(snapshot: outcome.snapshot, harness: detail.harness)
+        ? .done(
           "\(detail.name)\(outcome.version.map { " \($0)" } ?? "") is ready on \(detail.hostName).")
-      } else {
-        let verb = updating ? "updated" : "installed"
-        phase = .needsSetup(
-          "\(detail.name) was \(verb) but still needs to be set up on \(detail.hostName).")
-      }
+        : .needsSetup(
+          "\(detail.name) was \(updating ? "updated" : "installed") but still needs to be set up on \(detail.hostName)."
+        )
     }
   }
   private func runStep(_ message: String? = nil, _ body: (Int) async throws -> Void) async {

@@ -28,21 +28,17 @@ private nonisolated enum TerminalScheme {
     "default.0": "FFFFFF2B28386E6A7CB4501AC42C721E7A3A1967B51D5FA87A3FB07A5A000F7C74C8324C",
   ]
   static func colors(for theme: OmnigentTheme, dark: Bool) -> [SRGB] {
-    let hit = OmnigentTheme.builtIn.first {
-      $0.dark.link == theme.dark.link && $0.light.link == theme.light.link
-    }
+    let hit = OmnigentTheme.builtIn.first { $0.dark.link == theme.dark.link && $0.light.link == theme.light.link }
     let baseID = theme.id == "custom" ? (hit?.id ?? OmnigentTheme.omni.id) : theme.id
     let raw = table[baseID + (dark ? ".1" : ".0")] ?? table["default" + (dark ? ".1" : ".0")] ?? ""
     var (colors, idx) = ([] as [SRGB], raw.startIndex)
     while let next = raw.index(idx, offsetBy: 6, limitedBy: raw.endIndex) {
-      colors.append(
-        SRGB(hex: UInt32(raw[idx..<next], radix: 16) ?? 0, isDisplayP3: baseID == "nord" && dark))
+      colors.append(SRGB(hex: UInt32(raw[idx..<next], radix: 16) ?? 0, isDisplayP3: baseID == "nord" && dark))
       idx = next
     }
     if theme.id == "custom" {
       let pal = dark ? theme.dark : theme.light
-      colors[0] = pal.canvas.map(SRGB.init) ?? (dark ? colors[0] : .white)
-      (colors[4], colors[6]) = (SRGB(pal.accent), SRGB(pal.link))
+      (colors[0], colors[4], colors[6]) = (pal.canvas.map(SRGB.init) ?? (dark ? colors[0] : .white), SRGB(pal.accent), SRGB(pal.link))
     }
     return colors
   }
@@ -60,15 +56,11 @@ nonisolated public struct CLIPalette: Hashable, Sendable {
     let (inc, isDark) = (increasedContrast, raw[0].isDark)
     let (text, minBody) = (Self.textMinimum(increased: inc), Self.bodyMinimum(increased: inc))
     let (graphic, lift): (Double, SRGB) = (inc ? 4.5 : 3.0, isDark ? .white : .black)
-    let base = Self.withHeadroom(
-      raw[0], toward: isDark ? .black : .white, text: lift, minimum: minBody + 1.5)
+    let base = Self.withHeadroom(raw[0], toward: isDark ? .black : .white, text: lift, minimum: minBody + 1.5)
     let band = Self.band(base, lift: lift, amount: isDark ? (inc ? 0.22 : 0.15) : 0.07, text: text)
-    let compBand = Self.band(
-      base, lift: lift, amount: isDark ? (inc ? 0.18 : 0.11) : 0.05, text: text)
+    let compBand = Self.band(base, lift: lift, amount: isDark ? (inc ? 0.18 : 0.11) : 0.05, text: text)
     let bands = [band, compBand]
-    func put(_ idx: Int, _ min: Double = text, on bgs: [SRGB] = [base]) -> SRGB {
-      raw[idx].ensuringContrast(min, against: bgs)
-    }
+    func put(_ idx: Int, _ min: Double = text, on bgs: [SRGB] = [base]) -> SRGB { raw[idx].ensuringContrast(min, against: bgs) }
     (canvas, self.band, composerBand, body) = (base, band, compBand, put(1, minBody))
     (userText, prompt) = (put(1, on: bands), put(2, graphic, on: bands))
     (bullet, marker, heading, bold) = (put(2, graphic), put(10, graphic), put(3), put(4))
@@ -78,23 +70,18 @@ nonisolated public struct CLIPalette: Hashable, Sendable {
     let diff = SRGB(dark ? StatusColors.diffAdded.dark : StatusColors.diffAdded.light)
     let brand = SRGB((dark ? theme.dark : theme.light).brandAccent)
     (added, needsYou, selection) = (
-      diff.ensuringContrast(text, against: [base]), brand.ensuringContrast(text, against: [base]),
-      raw[6].mixed(with: base, by: 0.6)
+      diff.ensuringContrast(text, against: [base]), brand.ensuringContrast(text, against: [base]), raw[6].mixed(with: base, by: 0.6)
     )
   }
   static func withHeadroom(_ base: SRGB, toward away: SRGB, text: SRGB, minimum: Double) -> SRGB {
     var (col, step) = (base, 0)
-    while SRGB.contrast(text, col) < minimum, step < 50 {
-      (col, step) = (col.mixed(with: away, by: 0.05), step + 1)
-    }
+    while SRGB.contrast(text, col) < minimum, step < 50 { (col, step) = (col.mixed(with: away, by: 0.05), step + 1) }
     return col
   }
   static func band(_ canvas: SRGB, lift: SRGB, amount: Double, text: Double) -> SRGB {
     var (amt, band) = (amount, canvas.mixed(with: lift, by: amount))
     let strongest: SRGB = lift == .white ? .white : .black
-    while SRGB.contrast(strongest, band) < text + 0.5, amt > 0.02 {
-      (amt, band) = (amt - 0.02, canvas.mixed(with: lift, by: amt - 0.02))
-    }
+    while SRGB.contrast(strongest, band) < text + 0.5, amt > 0.02 { (amt, band) = (amt - 0.02, canvas.mixed(with: lift, by: amt - 0.02)) }
     return band
   }
   func canvasTheme(_ theme: OmnigentTheme, dark: Bool) -> OmnigentTheme {
@@ -115,10 +102,7 @@ nonisolated public struct CLIPalette: Hashable, Sendable {
     let pal = palettes[key] ?? Self(theme: theme, dark: dark, increasedContrast: key.increased)
     (palettes[key], ctx.cliPalette) = (pal, pal)
     let tKey = CacheKey(theme: theme, dark: dark, increased: false)
-    let made =
-      themes[tKey].flatMap {
-        $0.palette(for: dark ? .dark : .light).canvas == pal.canvas.color ? $0 : nil
-      } ?? pal.canvasTheme(theme, dark: dark)
+    let made = themes[tKey].flatMap { $0.palette(for: dark ? .dark : .light).canvas == pal.canvas.color ? $0 : nil } ?? pal.canvasTheme(theme, dark: dark)
     (themes[tKey], ctx.omnigentTheme) = (made, made)
   }
 }
@@ -129,32 +113,24 @@ extension NativeViewContext {
     set { self[CLIKey.self] = newValue }
   }
   mutating func applyCLIPalette() { CLIPalette.apply(to: &self) }
-  func cliFont(weight: NativeFont.Weight = .regular) -> NativeFont {
-    .monospaced(size: CLIFontSize(self).points, weight: weight)
-  }
+  func cliFont(weight: NativeFont.Weight = .regular) -> NativeFont { .monospaced(size: CLIFontSize(self).points, weight: weight) }
 }
 nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
   var red, green, blue: Double
   var isDisplayP3 = false
   static let (white, black) = (Self(red: 1, green: 1, blue: 1), Self(red: 0, green: 0, blue: 0))
   init(red: Double, green: Double, blue: Double, isDisplayP3: Bool = false) {
-    (self.red, self.green, self.blue, self.isDisplayP3) = (
-      min(max(red, 0), 1), min(max(green, 0), 1), min(max(blue, 0), 1), isDisplayP3
-    )
+    (self.red, self.green, self.blue, self.isDisplayP3) = (min(max(red, 0), 1), min(max(green, 0), 1), min(max(blue, 0), 1), isDisplayP3)
   }
   init(hex: UInt32, isDisplayP3: Bool = false) {
-    self.init(
-      red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,
-      blue: Double(hex & 0xFF) / 255, isDisplayP3: isDisplayP3)
+    self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255, isDisplayP3: isDisplayP3)
   }
   init(_ color: NativeColor) {
     let parts = color.components
     self.init(red: Double(parts.red), green: Double(parts.green), blue: Double(parts.blue))
   }
   var color: NativeColor {
-    isDisplayP3
-      ? NativeColor(displayP3Red: red, green: green, blue: blue, alpha: 1)
-      : NativeColor(red: red, green: green, blue: blue, alpha: 1)
+    isDisplayP3 ? NativeColor(displayP3Red: red, green: green, blue: blue, alpha: 1) : NativeColor(red: red, green: green, blue: blue, alpha: 1)
   }
   var platformColor: PlatformColor {
     if isDisplayP3 { return PlatformColor(displayP3Red: red, green: green, blue: blue, alpha: 1) }
@@ -165,11 +141,10 @@ nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
     #endif
   }
   var description: String {
-    "#"
-      + [red, green, blue].map {
-        let hex = String(Int(($0 * 255).rounded()), radix: 16)
-        return hex.count == 1 ? "0" + hex : hex
-      }.joined()
+    "#" + [red, green, blue].map {
+      let hex = String(Int(($0 * 255).rounded()), radix: 16)
+      return hex.count == 1 ? "0" + hex : hex
+    }.joined()
   }
   var luminance: Double {
     let lin: (Double) -> Double = { $0 <= 0.040_45 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
@@ -182,9 +157,7 @@ nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
   }
   func mixed(with other: Self, by amount: Double) -> Self {
     let wgt = min(max(amount, 0), 1)
-    return Self(
-      red: red + (other.red - red) * wgt, green: green + (other.green - green) * wgt,
-      blue: blue + (other.blue - blue) * wgt, isDisplayP3: isDisplayP3)
+    return Self(red: red + (other.red - red) * wgt, green: green + (other.green - green) * wgt, blue: blue + (other.blue - blue) * wgt, isDisplayP3: isDisplayP3)
   }
   func ensuringContrast(_ minimum: Double, against bgs: [Self]) -> Self {
     func passes(_ col: Self) -> Bool { bgs.allSatisfy { Self.contrast(col, $0) >= minimum } }
@@ -204,8 +177,7 @@ nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
 struct CLIFontSize {
   let points: CGFloat
   init(_ ctx: TabCtx) { points = ctx.transcriptAppearance.fontSize * ctx.bodyScale }
-  nonisolated static let (lineSpacingRatio, characterRatio) = (CGFloat(0.22), CGFloat(0.602))
-  nonisolated static let lineHeightRatio: CGFloat = 1.22
+  nonisolated static let (lineSpacingRatio, characterRatio, lineHeightRatio) = (CGFloat(0.22), CGFloat(0.602), CGFloat(1.22))
   var character: CGFloat { points * Self.characterRatio }
   var lineSpacing: CGFloat { points * Self.lineSpacingRatio }
   var lineHeight: CGFloat { points * Self.lineHeightRatio }
@@ -215,20 +187,16 @@ struct CLIFontSize {
 struct TranscriptColumnInsets {
   let leading, trailing: CGFloat
   init(layoutWidth: LayoutWidth, hasHinge: Bool, cliPoints: CGFloat? = nil) {
-    let gutter =
-      cliPoints.map { CLIMetrics.gutter(points: $0, layoutWidth: layoutWidth) }
-      ?? Gap.chatGutter(layoutWidth, hasHinge: hasHinge)
+    let gutter = cliPoints.map { CLIMetrics.gutter(points: $0, layoutWidth: layoutWidth) } ?? Gap.chatGutter(layoutWidth, hasHinge: hasHinge)
     leading = gutter + (cliPoints != nil && layoutWidth == .regular ? TurnRail.restingEdge : 0)
     trailing = hasHinge ? Gap.small : gutter
   }
 }
 nonisolated enum CLIMetrics {
   @MainActor static func gutter(points: CGFloat, layoutWidth: LayoutWidth) -> CGFloat {
-    let markers = points * CLIFontSize.characterRatio * CGFloat(markerColumns)
-    return max(layoutWidth == .compact ? compactGutter : gutter, markers + Gap.extraSmall)
+    max(layoutWidth == .compact ? compactGutter : gutter, points * CLIFontSize.characterRatio * CGFloat(markerColumns) + Gap.extraSmall)
   }
-  static let (gutter, compactGutter): (CGFloat, CGFloat) = (16, 10)
-  static let (blockGap, bandPadding): (CGFloat, CGFloat) = (14, 14)
+  static let (gutter, compactGutter, blockGap, bandPadding): (CGFloat, CGFloat, CGFloat, CGFloat) = (16, 10, 14, 14)
   static let markerColumns = 2
 }
 struct TranscriptTableCLIColumn: Equatable {
@@ -237,8 +205,7 @@ struct TranscriptTableCLIColumn: Equatable {
     rowWidth: CGFloat, points: CGFloat, layoutWidth: LayoutWidth, maxWidth: CGFloat, scale: CGFloat,
     snap: CGFloat? = nil, contentCeiling: CGFloat? = nil, hasHinge: Bool = false
   ) {
-    let sides = TranscriptColumnInsets(
-      layoutWidth: layoutWidth, hasHinge: hasHinge, cliPoints: points)
+    let sides = TranscriptColumnInsets(layoutWidth: layoutWidth, hasHinge: hasHinge, cliPoints: points)
     let limit = layoutWidth == .compact ? CGFloat.infinity : maxWidth
     var content = max(0, min(limit, rowWidth - sides.leading - sides.trailing))
     var placed = content
@@ -267,8 +234,7 @@ extension CLITextStyle {
     let tint = values.controlAccent.resolved(in: values).components
     self.init(
       points: points, scale: max(1, values.displayScale), palette: values.cliPalette,
-      promptCommands: values.promptCommands,
-      commandTint: SRGB(red: Double(tint.red), green: Double(tint.green), blue: Double(tint.blue)))
+      promptCommands: values.promptCommands, commandTint: SRGB(red: Double(tint.red), green: Double(tint.green), blue: Double(tint.blue)))
   }
 }
 nonisolated struct CLITextMetrics: Equatable, Sendable {
@@ -276,8 +242,7 @@ nonisolated struct CLITextMetrics: Equatable, Sendable {
   init(points: CGFloat, scale: CGFloat) {
     let font = PlatformFont.monospacedSystemFont(ofSize: points, weight: .regular)
     let (asc, desc) = (font.ascender.rounded(), -font.descender)
-    (self.points, self.scale) = (points, max(scale, 1))
-    (lineHeight, textKitLineHeight) = (asc + desc.rounded(.up), asc + desc.rounded())
+    (self.points, self.scale, lineHeight, textKitLineHeight) = (points, max(scale, 1), asc + desc.rounded(.up), asc + desc.rounded())
   }
   var character: CGFloat { points * CLIFontSize.characterRatio }
   var lineSpacing: CGFloat { points * CLIFontSize.lineSpacingRatio }
@@ -288,9 +253,7 @@ nonisolated struct CLITextMetrics: Equatable, Sendable {
   var textKitSpacing: CGFloat { pitch - textKitLineHeight }
   func ceiled(_ value: CGFloat) -> CGFloat { (value * scale - 0.001).rounded(.up) / scale }
   func rounded(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
-  func textHeight(lines: Int) -> CGFloat {
-    ceiled(CGFloat(max(1, lines)) * lineHeight + CGFloat(max(0, lines - 1)) * lineSpacing)
-  }
+  func textHeight(lines: Int) -> CGFloat { ceiled(CGFloat(max(1, lines)) * lineHeight + CGFloat(max(0, lines - 1)) * lineSpacing) }
   func font(weight: PlatformFont.Weight = .regular, italic: Bool = false) -> PlatformFont {
     let base = PlatformFont.monospacedSystemFont(ofSize: points, weight: weight)
     return italic ? MessageTextPlatform.italic(base) : base
@@ -318,27 +281,23 @@ nonisolated enum SourceTinting {
   @MainActor private static var memo = BoundedCache<String, [Span]>(limit: 512)
   @MainActor static func cached(_ str: String) -> [Span] { memo.value(for: str) { spans(in: str) } }
   static func spans(in text: String) -> [Span] {
-    text.isEmpty
-      ? [] : spans(in: MarkdownStream<Span>.topLevelBlocks(text), source: text[...], base: 0)
+    text.isEmpty ? [] : spans(in: MarkdownStream<Span>.topLevelBlocks(text), source: text[...], base: 0)
   }
   private static let markupTints: [ObjectIdentifier: SourceTint] = [
-    ObjectIdentifier(Heading.self): .heading, ObjectIdentifier(Strong.self): .bold,
-    ObjectIdentifier(Emphasis.self): .italic, ObjectIdentifier(InlineCode.self): .code,
-    ObjectIdentifier(Markdown.Link.self): .link, ObjectIdentifier(CodeBlock.self): .fence,
+    ObjectIdentifier(Heading.self): .heading, ObjectIdentifier(Strong.self): .bold, ObjectIdentifier(Emphasis.self): .italic,
+    ObjectIdentifier(InlineCode.self): .code, ObjectIdentifier(Markdown.Link.self): .link, ObjectIdentifier(CodeBlock.self): .fence,
   ]
   static func spans(in blocks: [any Markup], source: Substring, base: Int) -> [Span] {
     let (lineStarts, end) = (lineStartOffsets(source), base + source.utf8.count)
     var spans: [Span] = []
     func offset(_ loc: SourceLocation) -> Int? {
-      loc.line >= 1 && loc.line <= lineStarts.count
-        ? base + lineStarts[loc.line - 1] + loc.column - 1 : nil
+      loc.line >= 1 && loc.line <= lineStarts.count ? base + lineStarts[loc.line - 1] + loc.column - 1 : nil
     }
     func visit(_ markup: any Markup) {
       if let tint = markupTints[ObjectIdentifier(type(of: markup))], let range = markup.range,
         let low = offset(range.lowerBound), let high = offset(range.upperBound), low < high
       {
-        let link = MarkdownParser.safeURL((markup as? Markdown.Link)?.destination)
-        spans.append(Span(range: low..<min(high, end), tint: tint, link: link))
+        spans.append(Span(range: low..<min(high, end), tint: tint, link: MarkdownParser.safeURL((markup as? Markdown.Link)?.destination)))
       }
       for child in markup.children { visit(child) }
     }
@@ -353,8 +312,7 @@ nonisolated enum SourceTinting {
     }
     return starts
   }
-  static func forEachRun(_ txt: String, spans: [Span], visit: (Substring, SourceTint, URL?) -> Void)
-  {
+  static func forEachRun(_ txt: String, spans: [Span], visit: (Substring, SourceTint, URL?) -> Void) {
     let utf8 = txt.utf8
     var (tints, links) = ([SourceTint](repeating: .none, count: utf8.count), SourceLinks(txt))
     for span in spans {
@@ -370,15 +328,11 @@ nonisolated enum SourceTinting {
       (start, startIndex) = (end, endIndex)
     }
   }
-  static func attributed(_ txt: String, spans: [Span], palette pal: CLIPalette, cursor: Bool)
-    -> AttributedString
-  {
+  static func attributed(_ txt: String, spans: [Span], palette pal: CLIPalette, cursor: Bool) -> AttributedString {
     var res = AttributedString()
     forEachRun(txt, spans: spans) { slice, tint, link in
       var piece = AttributedString(String(slice))
-      if let col = tint.color(in: pal) ?? (link != nil ? pal.link : nil) {
-        piece.foregroundColor = col.color
-      }
+      if let col = tint.color(in: pal) ?? (link != nil ? pal.link : nil) { piece.foregroundColor = col.color }
       if let link { piece.link = link }
       if link != nil || tint == .link { piece.underlineStyle = .single }
       res.append(piece)
@@ -419,22 +373,14 @@ func cliSourceText(
   _ text: String, streaming: Bool = false, refs: [SourceTinting.Span] = [], tintsMD: Bool = true,
   color: KeyPath<CLIPalette, SRGB> = \.body, cmd: Range<Int>? = nil, in ctx: TabCtx
 ) -> NativeCLIText {
-  NativeCLIText(frame: .zero).tabWith {
-    $0.showSource(
-      text, streaming: streaming, refs: refs, tintsMD: tintsMD, color: color, cmd: cmd, in: ctx)
-  }
+  NativeCLIText(frame: .zero).tabWith { $0.showSource(text, streaming: streaming, refs: refs, tintsMD: tintsMD, color: color, cmd: cmd, in: ctx) }
 }
 struct CLIStyledMarkdown {
   let text: String
   var isStreaming = false
-  func makeView(in ctx: TabCtx) -> NativeCLIText {
-    NativeCLIText(frame: .zero).tabWith { update($0, in: ctx) }
-  }
+  func makeView(in ctx: TabCtx) -> NativeCLIText { NativeCLIText(frame: .zero).tabWith { update($0, in: ctx) } }
   func update(_ view: NativeCLIText, in ctx: TabCtx) {
-    let spec: CLITextSpec =
-      isStreaming
-      ? .blocks(Self.withCursor(view.markdown.blocks(for: text, isStreaming: true))) : .styled(text)
-    view.show(spec, in: ctx)
+    view.show(isStreaming ? .blocks(Self.withCursor(view.markdown.blocks(for: text, isStreaming: true))) : .styled(text), in: ctx)
   }
   static func withCursor(_ blocks: [MarkdownBlock]) -> [MarkdownBlock] {
     var res = blocks
@@ -442,8 +388,7 @@ struct CLIStyledMarkdown {
     switch res.last {
     case .paragraph(let txt): res[res.count - 1] = .paragraph(txt + cursor)
     case .heading(let lvl, let txt): res[res.count - 1] = .heading(level: lvl, text: txt + cursor)
-    case .code(let lang, let code):
-      res[res.count - 1] = .code(language: lang, code: code + CLICursor.glyph)
+    case .code(let lang, let code): res[res.count - 1] = .code(language: lang, code: code + CLICursor.glyph)
     default: res.append(.paragraph(cursor))
     }
     return res
@@ -457,11 +402,7 @@ nonisolated enum CLIInline {
       var piece = AttributedString(text[run.range])
       piece.backgroundColor = nil
       let intent = run.inlinePresentationIntent ?? []
-      let col =
-        intent.contains(.code)
-        ? pal.code
-        : (intent.contains(.stronglyEmphasized)
-          ? pal.bold : (intent.contains(.emphasized) ? pal.italic : nil))
+      let col = intent.contains(.code) ? pal.code : (intent.contains(.stronglyEmphasized) ? pal.bold : (intent.contains(.emphasized) ? pal.italic : nil))
       if let col { piece.foregroundColor = col.color }
       if let link = run.link {
         (piece.foregroundColor, piece.underlineStyle) = (pal.link.color, .single)
@@ -490,12 +431,8 @@ nonisolated enum CLIInline {
   init(limit: Int) { entries = BoundedCache(limit: limit) }
   func attributed(_ code: String, language: String?, palette pal: CLIPalette) -> AttributedString {
     entries.value(for: Key(code: code, language: language, palette: pal)) {
-      var colored = CodeHighlighting.attributed(
-        code, spans: CodeSpanCache.shared.spans(code, language: language)
-      ) { Self.color($0, pal).color }
-      for run in colored.runs where run.foregroundColor == nil {
-        colored[run.range].foregroundColor = pal.body.color
-      }
+      var colored = CodeHighlighting.attributed(code, spans: CodeSpanCache.shared.spans(code, language: language)) { Self.color($0, pal).color }
+      for run in colored.runs where run.foregroundColor == nil { colored[run.range].foregroundColor = pal.body.color }
       return colored
     }
   }
@@ -519,33 +456,24 @@ nonisolated extension UserPrompt {
     var isQuestion = false
     var isNote = false
   }
-  static func source(_ row: Row) -> String {
-    QuestionReplyMarkdown.text(row.questionReplies) ?? row.text
-  }
+  static func source(_ row: Row) -> String { QuestionReplyMarkdown.text(row.questionReplies) ?? row.text }
   static func runs(_ text: String) -> [Run] {
     let replies = QuestionReplyMarkdown.replies(in: text)
     if !replies.isEmpty {
       return replies.flatMap { reply -> [Run] in
         let ans = Run(text: reply.answer, isQuote: false)
-        return reply.question.map {
-          [
-            Run(text: QuestionReplyMarkdown.quotePrefix + $0, isQuote: false, isQuestion: true),
-            ans,
-          ]
-        } ?? [ans]
+        return reply.question.map { [Run(text: QuestionReplyMarkdown.quotePrefix + $0, isQuote: false, isQuestion: true), ans] } ?? [ans]
       }
     }
     if let design = DesignRequest.parse(text) {
       let note = [design.subject] + (design.noScreenshot ? [DesignRequest.noScreenshotNote] : [])
-      let sub = Run(text: "↳ " + note.nlJoined, isQuote: false, isNote: true)
-      return (design.request.isEmpty ? [] : quoteRuns(design.request)) + [sub]
+      return (design.request.isEmpty ? [] : quoteRuns(design.request)) + [Run(text: "↳ " + note.nlJoined, isQuote: false, isNote: true)]
     }
     return quoteRuns(text)
   }
   private static func quoteRuns(_ text: String) -> [Run] {
     guard text.contains(">") else { return [Run(text: text, isQuote: false)] }
-    var (runs, lines) = ([] as [Run], [] as [Substring])
-    var (isQuoting, isInFence) = (false, false)
+    var (runs, lines, isQuoting, isInFence) = ([] as [Run], [] as [Substring], false, false)
     func close() {
       let joined = lines.nlJoined.trimmingCharacters(in: .newlines)
       if !joined.isEmpty { runs.append(Run(text: joined, isQuote: isQuoting)) }
@@ -566,29 +494,20 @@ nonisolated extension UserPrompt {
     return runs
   }
 }
-func cliUserText(
-  _ text: String, refs: ChatPullRequestReferences? = nil, tintsCommand: Bool = false, in ctx: TabCtx
-) -> NativeView {
+func cliUserText(_ text: String, refs: ChatPullRequestReferences? = nil, tintsCommand: Bool = false, in ctx: TabCtx) -> NativeView {
   let runs = UserPrompt.runs(text)
   if runs.count == 1, let only = runs.first, !only.isQuote, !only.isNote, !only.isQuestion {
     let cmd = tintsCommand ? PromptCommand.range(in: only.text, commands: ctx.promptCommands) : nil
-    let spans = refs?.resolve(only.text)?.spans ?? []
-    return cliSourceText(
-      only.text, refs: spans, tintsMD: false, color: \.userText, cmd: cmd, in: ctx)
+    return cliSourceText(only.text, refs: refs?.resolve(only.text)?.spans ?? [], tintsMD: false, color: \.userText, cmd: cmd, in: ctx)
   }
   return vCol(
     runs.map { run -> NativeView in
-      let tint: KeyPath<CLIPalette, SRGB> =
-        run.isQuestion || run.isNote ? \.dim : (run.isQuote ? \.quote : \.userText)
-      let block = cliSourceText(
-        run.text, refs: refs?.resolve(run.text)?.spans ?? [], tintsMD: false, color: tint, in: ctx)
+      let tint: KeyPath<CLIPalette, SRGB> = run.isQuestion || run.isNote ? \.dim : (run.isQuote ? \.quote : \.userText)
+      let block = cliSourceText(run.text, refs: refs?.resolve(run.text)?.spans ?? [], tintsMD: false, color: tint, in: ctx)
       if run.isQuestion { return block.named("question-reply-quote") }
       if run.isNote { return block.named("design-request-subject") }
       guard run.isQuote else { return block }
-      let bar = ThemeBackdrop(
-        .card(tint: .system(ctx.cliPalette.quote.color.applyingOpacity(0.6))), in: ctx)
-      let row = NativeStack.iconRow(bar, fixed: 2, block, spacing: Gap.small, alignment: .fill)
-      row.describeContent("Quote: \(run.text)")
-      return row
+      let bar = ThemeBackdrop(.card(tint: .system(ctx.cliPalette.quote.color.applyingOpacity(0.6))), in: ctx)
+      return NativeStack.iconRow(bar, fixed: 2, block, spacing: Gap.small, alignment: .fill).tabWith { $0.describeContent("Quote: \(run.text)") }
     })
 }

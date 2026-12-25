@@ -90,10 +90,6 @@ typealias Val<Value> = EditedValue<Value>
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
     func show(_ next: State, on scr: Win) { (state.value, _) = (next, scr.settle()) }
-    func showAsync(_ next: State, on scr: Win) async {
-      state.value = next
-      await scr.settleTasks()
-    }
   }
   extension CGRect { var center: CGPoint { pos(midX, midY) } }
   extension NSMenu {
@@ -133,12 +129,6 @@ typealias Val<Value> = EditedValue<Value>
           windowNumber: win.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0,
           userData: nil))
       inside ? mouseEntered(with: evt) : mouseExited(with: evt)
-    }
-  }
-  @MainActor func menuTitles(_ menu: NSMenu) -> [String] {
-    menu.items.flatMap { item -> [String] in
-      guard let sub = item.submenu else { return item.isSeparatorItem ? [] : [item.title] }
-      return (item.title.isEmpty ? [] : [item.title]) + menuTitles(sub)
     }
   }
   @MainActor func copiedText() -> String? { Side.pasteboard.string(forType: .string) }
@@ -436,7 +426,6 @@ typealias Val<Value> = EditedValue<Value>
     func choose(_ title: String, inPopUpTitled cur: String) throws {
       try choose(title, inPopUp: req(popUps.first { $0.title == cur }, "no picker \(cur)"))
     }
-    func titles(inPopUp pop: NSView) throws -> [String] { try openMenu(pop).items.map(\.title) }
     func type(_ text: String, intoField idx: Int) throws {
       let found = fields
       try #require(found.indices.contains(idx), "field \(idx)")
@@ -445,13 +434,6 @@ typealias Val<Value> = EditedValue<Value>
     func replaceText(in fld: NSTextField, with txt: String) throws {
       _ = (try click(fld), fld.currentEditor()?.selectAll(nil))
       _ = (try txt.isEmpty ? press(keyCode: 51, characters: "\u{7F}") : type(txt), settle(0.02))
-    }
-    func step(_ picker: NSDatePicker, element: Int = 0, upward: Bool) throws {
-      let frm = picker.frameIn(activeWindow.contentView)
-      try click(pos(frm.minX + 8, frm.midY))
-      for _ in 0..<element { try press(keyCode: 124, characters: "\u{F703}") }
-      try press(keyCode: upward ? 126 : 125, characters: upward ? "\u{F700}" : "\u{F701}")
-      settle()
     }
     func set(_ ctrl: NSControl, isOn: Bool) throws {
       let frm = ctrl.frameIn(activeWindow.contentView)
@@ -592,10 +574,6 @@ typealias Val<Value> = EditedValue<Value>
     static func paragraph(at off: Int, in text: NSAttributedString) -> NSParagraphStyle? {
       value(.paragraphStyle, at: off, in: text, as: NSParagraphStyle.self)
     }
-    static func weight(of font: NSFont) -> CGFloat {
-      ((font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any])?[.weight]
-        as? CGFloat) ?? 0
-    }
     static func contentViews(in scr: Win) -> [MessageTextContentView] {
       scr.views(MessageTextContentView.self).sorted { $0.frameIn().maxY > $1.frameIn().maxY }
     }
@@ -606,34 +584,11 @@ typealias Val<Value> = EditedValue<Value>
     var focusRequest = 0
     init(draft: String = "", state: ComposerViewState) { (self.draft, self.state) = (draft, state) }
   }
-  @MainActor private enum DictationStub {
-    static var (count, isInstalled) = (0, false)
-    private typealias SendAct =
-      @convention(c) (NSApplication, Selector, Selector, Any?, Any?) -> Bool
-    nonisolated(unsafe) private static var orig: IMP?
-    static func install() {
-      guard !isInstalled else { return }
-      isInstalled = true
-      guard
-        let method = unsafe class_getInstanceMethod(
-          NSApplication.self, #selector(NSApplication.sendAction(_:to:from:)))
-      else { preconditionFailure("no sendAction") }
-      unsafe orig = unsafe method_getImplementation(method)
-      let repl: SendAct = { app, name, action, target, sender in
-        if action == NSSelectorFromString("startDictation:") {
-          return MainActor.assumeIsolated { also({ Self.count += 1 }, true) }
-        }
-        return unsafe unsafeBitCast(Self.orig, to: SendAct.self)(app, name, action, target, sender)
-      }
-      unsafe method_setImplementation(method, unsafeBitCast(repl, to: IMP.self))
-    }
-  }
   @MainActor final class ComposerActionLog {
     var events: [String] = []
     var attachments: [ComposerAttachmentInput] = []
     var lastQueued: String?
     var prompts: [String] = []
-    init() { DictationStub.install() }
     func take() -> [String] { also({ events.removeAll() }, events) }
     func got(_ want: [String], loc: Loc = #_sourceLocation) -> UIStep {
       .exp(self.take() == want, loc)
@@ -828,7 +783,6 @@ typealias Val<Value> = EditedValue<Value>
     static func act(_ body: @escaping StepAct) -> Self { Self(apply: body) }
     static func has(_ txt: String..., loc: Loc = #_sourceLocation) -> Self { shw(txt, [], loc) }
     static func not(_ txt: String..., loc: Loc = #_sourceLocation) -> Self { shw([], txt, loc) }
-    static func hasAll(_ all: [String], loc: Loc = #_sourceLocation) -> Self { shw(all, [], loc) }
     static func see(_ inc: [String], hidden: [String], loc: Loc = #_sourceLocation) -> Self {
       shw(inc, hidden, loc)
     }

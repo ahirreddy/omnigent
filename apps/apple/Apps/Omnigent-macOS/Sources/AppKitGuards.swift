@@ -97,9 +97,6 @@ private enum WindowsMenuState {
 
 extension NSMenuItem {
   @objc nonisolated fileprivate func ogSetTitle(_ title: String?) {
-    #if DEBUG
-      if title == nil { ChaosLog.recordNilMenuTitle() }
-    #endif
     ogSetTitle(title ?? "")
   }
 }

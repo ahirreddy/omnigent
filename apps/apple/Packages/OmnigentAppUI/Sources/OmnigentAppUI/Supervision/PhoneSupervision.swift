@@ -1,10 +1,10 @@
 public import Foundation
 public import OmnigentStores
-public import UserNotifications
 
 #if os(macOS)
   import OmnigentCoreFFI
   public import OmnigentServices
+  import UserNotifications
 #else
   import BackgroundTasks
   import OSLog
@@ -15,6 +15,7 @@ public import UserNotifications
   import OmnigentServices
   public import OmnigentUIComponents
   public import UIKit
+  public import UserNotifications
 #endif
 /// The signed-in connections of the app's windows and scenes, by server.
 @MainActor public final class SupervisionConnections {
@@ -54,10 +55,8 @@ public import UserNotifications
   }
   static func key(_ serverURL: String) -> String { normalizedServerURL(serverURL) }
 }
-/// The notification categories, with their Approve, Deny and Reply actions.
-public enum SupervisionNotificationCategories {
-  /// Every category, for `UNUserNotificationCenter.setNotificationCategories`.
-  public static var all: Set<UNNotificationCategory> {
+enum SupervisionNotificationCategories {
+  static var all: Set<UNNotificationCategory> {
     Set(
       SupervisionCategory.allCases.map { category in
         UNNotificationCategory(
@@ -145,8 +144,7 @@ public enum SupervisionNotificationCategories {
     public private(set) var authorization: UNAuthorizationStatus = .notDetermined
     /// The last failure, for Settings › Notifications.
     public private(set) var lastError: String?
-    /// A tapped notification waiting for the scene to open its session.
-    public var pendingOpen: SupervisionPayload?
+    var pendingOpen: SupervisionPayload?
     /// The server the app last used, for a poll with no scene.
     @ObservationIgnored public var lastServerURL: () -> String? = { nil }
     @ObservationIgnored private let defaults: UserDefaults
@@ -193,8 +191,7 @@ public enum SupervisionNotificationCategories {
       }
       logger.notice("Notification permission: \(self.authorization.rawValue, privacy: .public)")
     }
-    /// A scene signed in.
-    public func didSignIn(_ connection: ConnectionStore) async {
+    func didSignIn(_ connection: ConnectionStore) async {
       connections.register(connection)
       logger.notice("Supervising a signed-in connection")
       #if DEBUG
@@ -220,8 +217,7 @@ public enum SupervisionNotificationCategories {
     }
     /// Whether notifications may be shown.
     public var isAllowed: Bool { [.authorized, .provisional, .ephemeral].contains(authorization) }
-    /// Posts what the core decided to notify for `connection`.
-    public func deliverPending(from connection: ConnectionStore) async {
+    func deliverPending(from connection: ConnectionStore) async {
       guard let notifications = connection.notifications, isAllowed,
         let server = connection.supervisedServerURL
       else { return }
@@ -306,8 +302,7 @@ public enum SupervisionNotificationCategories {
         application.endBackgroundTask(taskID)
       }
     }
-    /// Asks for the next background poll.
-    public func scheduleRefresh() {
+    func scheduleRefresh() {
       let request = BGAppRefreshTaskRequest(identifier: Self.refreshTaskIdentifier)
       request.earliestBeginDate = Date(timeIntervalSinceNow: Self.refreshInterval)
       do { try BGTaskScheduler.shared.submit(request) } catch {
@@ -409,8 +404,7 @@ public enum SupervisionNotificationCategories {
     }
     /// Reads the current paired Macs, so a disconnect or forgotten route updates open settings.
     public var phonePairingActions: PhonePairingActions? { pairingSource?() }
-    /// The scene's sign-in and pairing options, including its current sheet's dismissal action.
-    public var phoneAuthOptions: AuthViewOptions {
+    var phoneAuthOptions: AuthViewOptions {
       var options = AuthViewOptions()
       (options.phonePairingActions, options.locale) = (phonePairingActions, locale)
       (options.isEnabled, options.dismiss, options.openURL) = (isEnabled, dismiss, openURL)

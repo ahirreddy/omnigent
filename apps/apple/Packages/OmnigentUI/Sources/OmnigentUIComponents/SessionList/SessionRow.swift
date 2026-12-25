@@ -9,10 +9,7 @@ import OmnigentPlatform
   import UIKit
 #endif
 @MainActor struct SessionRow {
-  let (session, info, isUnread, attention, details):
-    (
-      SessionSummary, SessionRowInfo, Bool, Int, Set<SessionRowDetail>
-    )
+  let (session, info, isUnread, attention, details): (SessionSummary, SessionRowInfo, Bool, Int, Set<SessionRowDetail>)
   var project: SessionProject?
   var harnessIcon = HarnessIconStyle.hidden
   let (now, menu): (Date?, SessionRowMenu)
@@ -25,50 +22,37 @@ import OmnigentPlatform
   var familyDetail: String?
   var standaloneSelection = false
   var standaloneSource: SidebarSessionSource {
-    .init(
-      selected: standaloneSelection, drag: .init(id: session.id, payload: nil, joinsNest: false),
-      snapshot: SidebarRowContent(session: session), row: { _ in self }, drop: { _, _ in false })
+    .init(selected: standaloneSelection, drag: .init(id: session.id, payload: nil, joinsNest: false), snapshot: SidebarRowContent(session: session), row: { _ in self }, drop: { _, _ in false })
   }
   static func isActive(_ session: SessionSummary, info: SessionRowInfo) -> Bool {
-    !session.isArchived
-      && (session.attention == .needsYou || session.attention == .working || info.hasLiveSandbox)
+    !session.isArchived && (session.attention == .needsYou || session.attention == .working || info.hasLiveSandbox)
   }
   func harnessImageKey(in env: NativeViewContext) -> AgentHarnessImageKey? {
     let style = harnessIcon.resolved(isActive: Self.isActive(session, info: info))
-    return style == .hidden
-      ? nil
-      : .init(
-        identifier: info.harness, style: style, scheme: env.colorScheme, scale: env.displayScale)
+    return style == .hidden ? nil : .init(identifier: info.harness, style: style, scheme: env.colorScheme, scale: env.displayScale)
   }
   static func configureFamilyDisclosure(_ view: NativeView, sessionID: String, expanded: Bool) {
     let label = expanded ? "Collapse session family" : "Expand session family"
     view.setToolTip(label)
-    let val = expanded ? "Expanded" : "Collapsed"
-    view.configureAccessibility(id: "session-family-toggle-\(sessionID)", label: label, value: val)
+    view.configureAccessibility(id: "session-family-toggle-\(sessionID)", label: label, value: expanded ? "Expanded" : "Collapsed")
   }
   typealias Detail = (kind: SessionRowDetail, value: String)
   var visibleDetails: [Detail] {
-    [(.environment, info.environment), (.repo, info.repo), (.branch, info.branch)].compactMap {
-      kind, val in
+    [(.environment, info.environment), (.repo, info.repo), (.branch, info.branch)].compactMap { kind, val in
       details.contains(kind) ? val.flatMap { $0.isEmpty ? nil : (kind, $0) } : nil
     }
   }
 }
 struct InlineRename {
-  let text: NativeValue<String>
-  let commit: () -> Void
-  let cancel: () -> Void
+  let (text, commit, cancel): (NativeValue<String>, () -> Void, () -> Void)
 }
 struct NeedsYouCapsule {
   static let (title, verticalPadding): (LocalizedStringResource, CGFloat) = ("Needs you", 1.5)
   let requests: Int
   var showsHelp = true
-  static func help(requests: Int) -> String {
-    requests > 1 ? "\(requests) requests need your response" : "Needs your response"
-  }
+  static func help(requests: Int) -> String { requests > 1 ? "\(requests) requests need your response" : "Needs your response" }
   func makeView(in ctx: NativeViewContext = .init()) -> NativeView {
-    SidebarMarkerView(marker: .needsYou(requests: requests), isInButton: !showsHelp).makeView(
-      in: ctx)
+    SidebarMarkerView(marker: .needsYou(requests: requests), isInButton: !showsHelp).makeView(in: ctx)
   }
 }
 nonisolated enum RelativeTime {
@@ -84,30 +68,21 @@ nonisolated enum RelativeTime {
   }
 }
 struct SessionRowAccessibilityText {
-  let summary: String
-  let updated: Date
-  func label(at date: Date) -> String {
-    "\(summary), updated \(RelativeTime.short(updated, now: date)) ago"
-  }
+  let (summary, updated): (String, Date)
+  func label(at date: Date) -> String { "\(summary), updated \(RelativeTime.short(updated, now: date)) ago" }
 }
 extension SessionRow {
-  func accessibilityText(for metadata: [Detail]) -> String {
-    accessibilityDescription(for: metadata).label(at: now ?? Date())
-  }
+  func accessibilityText(for metadata: [Detail]) -> String { accessibilityDescription(for: metadata).label(at: now ?? Date()) }
   func accessibilityDescription(for metadata: [Detail]) -> SessionRowAccessibilityText {
     let (status, unread) = (accessibilityStatus, SessionAttentionState.unread.label)
-    let parts =
-      [
-        session.title, project?.name, status, isUnread && status != unread ? unread : nil,
-        info.goal?.detail, info.isDisconnected ? info.disconnectedLabel : nil,
-        session.isPinned ? "Pinned" : nil, session.isMuted ? "Muted" : nil,
-        info.isShared ? "Shared" : nil,
-      ].compactMap(\.self) + metadata.map { "\($0.kind.title) \($0.value)" }
+    let parts = [
+      session.title, project?.name, status, isUnread && status != unread ? unread : nil, info.goal?.detail,
+      info.isDisconnected ? info.disconnectedLabel : nil, session.isPinned ? "Pinned" : nil, session.isMuted ? "Muted" : nil, info.isShared ? "Shared" : nil,
+    ].compactMap(\.self) + metadata.map { "\($0.kind.title) \($0.value)" }
     return .init(summary: parts.joined(separator: ", "), updated: session.updatedDate)
   }
   var activityMarker: SidebarMarker? {
-    .activity(
-      session.attention, backgroundOnly: info.backgroundOnly, unread: isUnread, requests: attention)
+    .activity(session.attention, backgroundOnly: info.backgroundOnly, unread: isUnread, requests: attention)
   }
   func help(for marker: SidebarMarker) -> String {
     switch marker {
@@ -122,16 +97,11 @@ extension SessionRow {
     return info.hasDraft && !info.isDisconnected ? "Draft" : nil
   }
   func nativeText(_ metadata: [Detail]) -> SessionRowLabels {
-    let goal = info.goal.map {
-      SessionRowLabels.Caption(text: "\($0.statusLabel) · \($0.objective)", symbol: $0.symbol)
-    }
+    let goal = info.goal.map { SessionRowLabels.Caption(text: "\($0.statusLabel) · \($0.objective)", symbol: $0.symbol) }
     let projName = project.map { proj in proj.icon.map { "\($0) \(proj.name)" } ?? proj.name }
-    let caption = [projName, metadata.map(\.value).joined(separator: " · ")].compactMap(\.self)
-      .filter { !$0.isEmpty }.joined(separator: " · ")
-    let sym = project != nil && project?.icon == nil ? "folder" : nil
-    let meta = caption.isEmpty ? nil : SessionRowLabels.Caption(text: caption, symbol: sym)
-    return .init(
-      title: session.title, unread: isUnread, muted: session.isMuted, goal: goal, metadata: meta)
+    let caption = [projName, metadata.map(\.value).joined(separator: " · ")].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: " · ")
+    let meta = caption.isEmpty ? nil : SessionRowLabels.Caption(text: caption, symbol: project != nil && project?.icon == nil ? "folder" : nil)
+    return .init(title: session.title, unread: isUnread, muted: session.isMuted, goal: goal, metadata: meta)
   }
   var quietIndicator: SessionQuietIndicator {
     if info.isDisconnected { return .disconnected }
@@ -146,20 +116,14 @@ struct SessionRowLabels: Equatable {
     var text: String
     var symbol: String?
   }
-  var title: String
-  var unread: Bool
-  var muted: Bool
-  var goal: Caption?
-  var metadata: Caption?
+  var (title, unread, muted): (String, Bool, Bool)
+  var (goal, metadata): (Caption?, Caption?)
 }
 enum SessionQuietIndicator { case disconnected, unread, draft, muted, age, none }
 enum SessionActivityContent: Equatable {
   struct Badge: Equatable {
     let (title, count): (String, String?)
-    let (text, fill, surface, fontSize, bold):
-      (
-        NativeColor, NativeColor, NativeColor, CGFloat, Bool
-      )
+    let (text, fill, surface, fontSize, bold): (NativeColor, NativeColor, NativeColor, CGFloat, Bool)
   }
   case badge(Badge)
   case working(animates: Bool, tint: NativeColor, fontSize: CGFloat)
@@ -178,42 +142,26 @@ enum SessionActivityContent: Equatable {
     case .disconnected: self.init(marker: row.info.disconnectedMarker, in: ctx)
     case .draft: self = .symbol("pencil", tint: .secondaryLabel, fontSize: size)
     case .muted: self = .symbol("bell.slash", tint: .secondaryLabel, fontSize: size)
-    case .age:
-      let text = RelativeTime.short(row.session.updatedDate, now: now)
-      self = .age(text, fontSize: size, bold: ctx.legibilityWeight == .bold)
+    case .age: self = .age(RelativeTime.short(row.session.updatedDate, now: now), fontSize: size, bold: ctx.legibilityWeight == .bold)
     case .none: self = .none
     }
   }
   init(marker: SidebarMarker, in ctx: NativeViewContext, allowMotion: Bool = true) {
-    let cap = ctx.font(.caption1).pointSize
-    let work: NativeColor = platformValue(mac: ctx.tint(Theme.success), ios: .secondaryLabel)
+    let (cap, work): (CGFloat, NativeColor) = (ctx.font(.caption1).pointSize, platformValue(mac: ctx.tint(Theme.success), ios: .secondaryLabel))
     switch marker {
     case .needsYou(let requests):
       var title = NeedsYouCapsule.title
       title.locale = ctx.locale
-      let macSize = NativeFont.preferredFont(forTextStyle: .caption2).pointSize
-      let size: CGFloat = platformValue(mac: macSize, ios: ctx.font(.caption2).pointSize)
-      let count = requests > 1 ? requests.formatted(.number.locale(ctx.locale)) : nil
-      let bold = platformValue(mac: false, ios: ctx.legibilityWeight == .bold)
-      self = .badge(
-        .init(
-          title: String(localized: title), count: count, text: ctx.tint(Theme.attention),
-          fill: ctx.tint(.attentionFill),
-          surface: ctx.tint(.surface), fontSize: size, bold: bold))
-    case .working:
-      let anim =
-        allowMotion && !ctx.accessibilityReduceMotion && ctx.appearsActive && ctx.windowIsActive
-      self = .working(animates: anim, tint: work, fontSize: cap)
+      let size: CGFloat = platformValue(mac: NativeFont.preferredFont(forTextStyle: .caption2).pointSize, ios: ctx.font(.caption2).pointSize)
+      self = .badge(.init(
+        title: String(localized: title), count: requests > 1 ? requests.formatted(.number.locale(ctx.locale)) : nil,
+        text: ctx.tint(Theme.attention), fill: ctx.tint(.attentionFill), surface: ctx.tint(.surface), fontSize: size, bold: platformValue(mac: false, ios: ctx.legibilityWeight == .bold)))
+    case .working: self = .working(animates: allowMotion && !ctx.accessibilityReduceMotion && ctx.appearsActive && ctx.windowIsActive, tint: work, fontSize: cap)
     case .background: self = .symbol("terminal", tint: work, fontSize: cap)
-    case .failed:
-      let sym = platformValue(mac: "exclamationmark.circle.fill", ios: "exclamationmark.circle")
-      self = .symbol(sym, tint: ctx.tint(Theme.failure), fontSize: cap)
+    case .failed: self = .symbol(platformValue(mac: "exclamationmark.circle.fill", ios: "exclamationmark.circle"), tint: ctx.tint(Theme.failure), fontSize: cap)
     case .unread: self = .unread(ctx.tint(Theme.unread))
-    case .disconnected:
-      self = .symbol(SidebarMarker.disconnectedSymbol, tint: .secondaryLabel, fontSize: cap)
-    case .sandboxOff:
-      let tint = marker.disconnectedTint(contrast: ctx.colorSchemeContrast).resolved(in: ctx)
-      self = .symbol(SidebarMarker.disconnectedSymbol, tint: tint, fontSize: cap)
+    case .disconnected: self = .symbol(SidebarMarker.disconnectedSymbol, tint: .secondaryLabel, fontSize: cap)
+    case .sandboxOff: self = .symbol(SidebarMarker.disconnectedSymbol, tint: marker.disconnectedTint(contrast: ctx.colorSchemeContrast).resolved(in: ctx), fontSize: cap)
     }
   }
   var isEmpty: Bool { self == .none }
@@ -223,15 +171,12 @@ final class SidebarActivityView: NativeLayoutView {
   private static let ageMinWidth: CGFloat = platformValue(mac: Theme.Control.icon, ios: 0)
   private static let unreadBoxSide: CGFloat = platformValue(mac: Theme.Control.icon, ios: 6)
   let (symbol, ageLabel) = (NativeIcon(), NativeLabel("", lines: 1))
-  private var pill: RequestBadgeView?
-  private var (unreadDot, spinner): (NativeView?, NativeSpinner?) = (nil, nil)
+  private var (pill, unreadDot, spinner): (RequestBadgeView?, NativeView?, NativeSpinner?) = (nil, nil, nil)
   private(set) var marker: SidebarMarker?
   private(set) var (content, idealSize) = (SessionActivityContent.none, CGSize.zero)
   override init(frame: CGRect) {
     super.init(frame: frame)
-    for view in [self, symbol, ageLabel] as [NativeView] {
-      view.configureAccessibility(isElement: false)
-    }
+    for view in [self, symbol, ageLabel] as [NativeView] { view.configureAccessibility(isElement: false) }
     ageLabel.textColor = .secondaryLabel
     ageLabel.align(.center)
     #if os(macOS)
@@ -246,10 +191,9 @@ final class SidebarActivityView: NativeLayoutView {
     attachmentDidChange = { [weak self] _ in self?.refreshMotion() }
   }
   var isEmpty: Bool { content.isEmpty }
-  func show(
-    _ marker: SidebarMarker, in ctx: NativeViewContext, help: String? = nil,
-    allowMotion: Bool = true
-  ) { show(.init(marker: marker, in: ctx, allowMotion: allowMotion), marker: marker, help: help) }
+  func show(_ marker: SidebarMarker, in ctx: NativeViewContext, help: String? = nil, allowMotion: Bool = true) {
+    show(.init(marker: marker, in: ctx, allowMotion: allowMotion), marker: marker, help: help)
+  }
   func show(_ next: SessionActivityContent, marker: SidebarMarker? = nil, help: String? = nil) {
     setToolTip(help)
     self.marker = marker
@@ -287,8 +231,7 @@ final class SidebarActivityView: NativeLayoutView {
       dot.setSurface(background: tint, cornerRadius: Self.unreadDiameter / 2, continuous: false)
       dot.isHidden = false
     case .age(let text, let size, let bold):
-      ageLabel.font = .monospacedDigit(size: size, weight: bold ? .semibold : .regular)
-      (ageLabel.value, ageLabel.isHidden) = (text, false)
+      (ageLabel.font, ageLabel.value, ageLabel.isHidden) = (.monospacedDigit(size: size, weight: bold ? .semibold : .regular), text, false)
     case .none: break
     }
     refreshMotion()
@@ -351,17 +294,13 @@ final class SidebarActivityView: NativeLayoutView {
   #if os(macOS)
     private var shouldAnimate: Bool {
       guard case .working(true, _, _) = content else { return false }
-      return unsafe window?.occlusionState.contains(.visible) == true
-        && !isHiddenOrHasHiddenAncestor
+      return unsafe window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor
     }
     override func viewWillMove(toWindow newWindow: NSWindow?) {
       super.viewWillMove(toWindow: newWindow)
       let notice = NSWindow.didChangeOcclusionStateNotification
       NotificationCenter.default.removeObserver(self, name: notice, object: nil)
-      if let newWindow {
-        NotificationCenter.default.addObserver(
-          self, selector: #selector(refreshMotion), name: notice, object: newWindow)
-      }
+      if let newWindow { NotificationCenter.default.addObserver(self, selector: #selector(refreshMotion), name: notice, object: newWindow) }
     }
     override func viewDidHide() {
       super.viewDidHide()
@@ -379,29 +318,21 @@ final class SidebarActivityView: NativeLayoutView {
   #endif
 }
 private final class RequestBadgeView: NativeLayoutView {
-  private let (fill, title) = (NativeView(), NativeLabel("", lines: 1))
-  private let count = NativeLabel("", lines: 1)
+  private let (fill, title, count) = (NativeView(), NativeLabel("", lines: 1), NativeLabel("", lines: 1))
   private var (badge, size): (SessionActivityContent.Badge?, CGSize) = (nil, .zero)
   override init(frame: CGRect) {
     super.init(frame: frame)
-    for view in [fill, title, count] as [NativeView] {
-      view.configureAccessibility(isElement: false)
-    }
+    for view in [fill, title, count] as [NativeView] { view.configureAccessibility(isElement: false) }
     addSubviews([fill, title, count])
   }
   func show(_ next: SessionActivityContent.Badge) {
     badge = next
     let weight: NativeFontWeight = next.bold ? .bold : .semibold
-    title.font = .systemFont(ofSize: next.fontSize, weight: weight)
-    count.font = .monospacedDigit(size: next.fontSize, weight: weight)
-    (title.value, count.value, count.isHidden) = (next.title, next.count ?? "", next.count == nil)
-    (title.textColor, count.textColor) = (next.text, next.text)
-    let titleSize = title.intrinsicContentSize
-    let countSize = count.isHidden ? .zero : count.intrinsicContentSize
+    (title.font, count.font) = (.systemFont(ofSize: next.fontSize, weight: weight), .monospacedDigit(size: next.fontSize, weight: weight))
+    (title.value, count.value, count.isHidden, title.textColor, count.textColor) = (next.title, next.count ?? "", next.count == nil, next.text, next.text)
+    let (titleSize, countSize) = (title.intrinsicContentSize, count.isHidden ? .zero : count.intrinsicContentSize)
     let gap = count.isHidden ? 0 : Space.tiny + ceil(countSize.width)
-    let wide = ceil(ceil(titleSize.width) + gap + Space.small * 2)
-    let tall = ceil(max(titleSize.height, countSize.height) + NeedsYouCapsule.verticalPadding * 2)
-    size = CGSize(width: wide, height: tall)
+    size = CGSize(width: ceil(ceil(titleSize.width) + gap + Space.small * 2), height: ceil(max(titleSize.height, countSize.height) + NeedsYouCapsule.verticalPadding * 2))
     requestLayout()
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize { size }
@@ -412,14 +343,12 @@ private final class RequestBadgeView: NativeLayoutView {
       fill.setSurface(background: badge.fill, cornerRadius: radius, continuous: false)
     }
     fill.place(in: rect)
-    let (rtl, pad) = (isLayoutRightToLeft, Space.small)
-    let titleSize = title.intrinsicContentSize
+    let (rtl, pad, titleSize) = (isLayoutRightToLeft, Space.small, title.intrinsicContentSize)
     let titleW = ceil(titleSize.width)
     title.place(in: rect.hSlot(pad, titleW, ceil(titleSize.height), rtl: rtl))
     guard !count.isHidden else { return }
     let countSize = count.intrinsicContentSize
-    let start = pad + titleW + Space.tiny
-    count.place(in: rect.hSlot(start, ceil(countSize.width), ceil(countSize.height), rtl: rtl))
+    count.place(in: rect.hSlot(pad + titleW + Space.tiny, ceil(countSize.width), ceil(countSize.height), rtl: rtl))
   }
 }
 /// Reads metadata through the active connection, scoped to the current account.
@@ -427,14 +356,8 @@ public struct SessionCreatorLookup {
   let owner: ObjectIdentifier
   let read: @MainActor (String) async -> String?
   /// Creates a creator lookup invalidated when the connection replaces its store.
-  public init(owner: AnyObject, read: @escaping @MainActor (String) async -> String?) {
-    (self.owner, self.read) = (ObjectIdentifier(owner), read)
-  }
-  struct Request: Equatable {
-    let owner: ObjectIdentifier
-    let session: String
-    let creator: String
-  }
+  public init(owner: AnyObject, read: @escaping @MainActor (String) async -> String?) { (self.owner, self.read) = (ObjectIdentifier(owner), read) }
+  struct Request: Equatable { let (owner, session, creator): (ObjectIdentifier, String, String) }
   func request(for session: String, creator: String?, hovered: Bool) -> Request? {
     hovered ? creator.map { Request(owner: owner, session: session, creator: $0) } : nil
   }
@@ -444,9 +367,7 @@ public struct SessionCreatorLookup {
   }
 }
 @MainActor final class SidebarCreatorTracker {
-  private var (activeRequest, task): (SessionCreatorLookup.Request?, Task<Void, Never>?) = (
-    nil, nil
-  )
+  private var (activeRequest, task): (SessionCreatorLookup.Request?, Task<Void, Never>?) = (nil, nil)
   private(set) var title: String?
   deinit { task?.cancel() }
   @discardableResult func clear() -> Bool {
@@ -456,10 +377,7 @@ public struct SessionCreatorLookup {
     return true
   }
   func update(for row: SessionRow, hovered: Bool, onChange: @escaping @MainActor () -> Void) {
-    guard let lookup = row.creatorLookup,
-      let req = lookup.request(
-        for: row.session.id, creator: row.info.creatorSessionID, hovered: hovered)
-    else {
+    guard let lookup = row.creatorLookup, let req = lookup.request(for: row.session.id, creator: row.info.creatorSessionID, hovered: hovered) else {
       if clear() { onChange() }
       return
     }

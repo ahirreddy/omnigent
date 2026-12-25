@@ -13,8 +13,9 @@ enum ConversationAdapter {
   static func state(_ store: ChatStore, summary: CoreSession?) -> ConversationViewState {
     let paging = history(store)
     var out = liveState(store, summary: summary)
-    (out.revision, out.hasMoreHistory) = (store.displayRevision, paging.hasMore)
-    (out.isLoadingHistory, out.historyReads) = (paging.isLoading, paging.completedReads)
+    (out.revision, out.hasMoreHistory, out.isLoadingHistory, out.historyReads) = (
+      store.displayRevision, paging.hasMore, paging.isLoading, paging.completedReads
+    )
     out.rows =
       store.rows.map(OmnigentUIComponents.Row.init)
       + ConversationRowsProjection.pendingRows(
@@ -28,12 +29,15 @@ enum ConversationAdapter {
   static func isShared(owner: String?, viewer: String?, grants: [OmnigentCoreFFI.SessionGrant])
     -> Bool
   {
-    viewer.map { user in (owner != nil && owner != user) || grants.contains { $0.userId != user } }
-      ?? false
+    viewer.map { user in
+      (owner != nil && owner != user) || grants.contains { $0.userId != user }
+    } ?? false
   }
   static func ownedByViewer(_ summary: CoreSession?, server: OmnigentCoreFFI.ConnectedServer?)
     -> Bool
-  { viewer(server).map { user in summary?.owner.map { $0 == user } ?? true } ?? false }
+  {
+    viewer(server).map { user in summary?.owner.map { $0 == user } ?? true } ?? false
+  }
   static func screenState(_ store: ChatStore, summary: CoreSession?) -> ConversationViewState {
     var state = liveState(store, summary: summary)
     state.transcriptStatus = transcriptStatus(store)
@@ -62,15 +66,11 @@ enum ConversationAdapter {
   }
   private static func baseState(_ store: ChatStore, summary: CoreSession?) -> ConversationViewState
   {
-    let header: SessionHeader = {
-      guard var header = store.header else {
-        return SessionHeader(id: store.sessionID, title: summary?.title ?? "Loading\u{2026}")
-      }
-      if let settings = header.settings, !store.composer.acceptsTerminalSettings(settings) {
-        header.settings = nil
-      }
-      return header
-    }()
+    var header =
+      store.header ?? SessionHeader(id: store.sessionID, title: summary?.title ?? "Loading\u{2026}")
+    if let settings = header.settings, !store.composer.acceptsTerminalSettings(settings) {
+      header.settings = nil
+    }
     return ConversationViewState(
       header: header, decisions: store.decisions.cards.map(UIDecision.init),
       decisionPhases: decisionPhases(store.decisions), sections: store.sections)
@@ -78,8 +78,9 @@ enum ConversationAdapter {
   private static func liveState(_ store: ChatStore, summary: CoreSession?) -> ConversationViewState
   {
     var out = chromeState(store, summary: summary)
-    (out.connectionStatus, out.isHydrating) = (connectionStatus(store), isHydrating(store))
-    out.sendCount = store.sendCount
+    (out.connectionStatus, out.isHydrating, out.sendCount) = (
+      connectionStatus(store), isHydrating(store), store.sendCount
+    )
     (out.turnDurations, out.turnStartedAt) = (store.turnTimer.durations, store.turnTimer.startedAt)
     return out
   }
@@ -93,7 +94,9 @@ enum ConversationAdapter {
   }
   static func liveRows(_ store: ChatStore, projection: ConversationRowsProjection = .init())
     -> LiveTranscriptRows
-  { LiveTranscriptRows(history: { history(store) }, read: { projection.read(store) }) }
+  {
+    LiveTranscriptRows(history: { history(store) }, read: { projection.read(store) })
+  }
   static func errorMessage(_ store: ChatStore) -> String? {
     let current = store.errors.last {
       guard !$0.isConnectivityProblem else { return false }
@@ -105,8 +108,7 @@ enum ConversationAdapter {
     return current?.message ?? store.lastFailure
   }
   static func decisionPhases(_ decisions: DecisionStore) -> [String: DecisionPhase] {
-    var phases: [String: DecisionPhase] = [:]
-    for (id, error) in decisions.errors { phases[id] = .failed(message: error.message) }
+    var phases = decisions.errors.mapValues { DecisionPhase.failed(message: $0.message) }
     for (id, answer) in decisions.answers { phases[id] = answer.answeredPhase }
     return phases
   }
@@ -119,9 +121,9 @@ enum ConversationAdapter {
     return switch store.link {
     case .live: nil
     case .idle, .connecting: store.hasLoaded ? nil : "Connecting\u{2026}"
-    case .reconnecting(let reason, let failures, _):
-      failures >= 2
-        ? "Reconnecting\u{2026}\(failures > 1 ? " attempt \(failures)" : "") \u{00B7} \(ConnectionReason.text(reason))"
+    case .reconnecting(let reason, let attempt, _):
+      attempt >= 2
+        ? "Reconnecting\u{2026} attempt \(attempt) \u{00B7} \(ConnectionReason.text(reason))"
         : nil
     case .closed: "The stream closed."
     case .stopped: "Disconnected."
@@ -238,7 +240,9 @@ final class MessageMediaEnvironment {
       loadLocations: { await store?.loadEnvironment() }, canBrowseHost: { source.canBrowseHost },
       report: report,
       listFolder: { folder in
-        var (listing, cursor, pages) = (WorkspaceFolderListing(files: []), String?.none, 0)
+        var listing = WorkspaceFolderListing(files: [])
+        var cursor: String?
+        var pages = 0
         repeat {
           let page = try await source.listDirectory(folder, after: cursor)
           for entry in page.entries {
@@ -265,13 +269,13 @@ final class MessageMediaEnvironment {
       open: { [weak workspace] target in
         guard let workspace else { return }
         Task {
-          guard target.isFolder else {
+          if target.isFolder {
+            workspace.hideDocument()
+            if workspace.tab != .files { workspace.tab = .files }
+            await workspace.tree.reveal(target.path, expandingFolder: true)
+          } else {
             await workspace.open(.file(path: target.path, line: target.line.map { UInt64($0) }))
-            return
           }
-          workspace.hideDocument()
-          if workspace.tab != .files { workspace.tab = .files }
-          await workspace.tree.reveal(target.path, expandingFolder: true)
         }
       })
   }
@@ -378,11 +382,10 @@ enum SessionToolsAdapter {
   static func goalControl(_ store: ChatStore, summary: CoreSession?) -> GoalControl? {
     let settings = store.header?.settings
     if let settings, !store.composer.acceptsTerminalSettings(settings),
-      let current = store.composer.configuration
+      let config = store.composer.configuration
     {
       return OmnigentCoreFFI.goalControl(
-        wrapper: current.wrapper, harness: current.harness, agentName: nil,
-        parentId: current.parentId)
+        wrapper: config.wrapper, harness: config.harness, agentName: nil, parentId: config.parentId)
     }
     return OmnigentCoreFFI.goalControl(
       wrapper: settings?.wrapper, harness: settings?.harness, agentName: summary?.agentName,
@@ -470,9 +473,8 @@ enum SessionToolsAdapter {
   static func indicators(_ store: ChatStore, screen: ConversationViewState)
     -> ComposerTaskIndicators
   {
-    let background = store.sections.first { $0.id == "status" }?.details.first {
-      $0.id == "background"
-    }.flatMap { Int($0.text) }
+    let background = store.sections.first { $0.id == "status" }?.detail("background").flatMap(
+      Int.init)
     let details = store.sections.first { $0.id == "background-tasks" }?.details ?? []
     var indicators = ComposerTaskIndicators(
       backgroundTasks: background ?? 0,
@@ -490,8 +492,9 @@ enum SessionToolsAdapter {
           ($0.element.status.priority, $0.offset) < ($1.element.status.priority, $1.offset)
         }.map(\.element)
       } else { [] }
-    (tray.pullRequest, tray.pullRequestPreview) = (label, preview)
-    tray.pullRequestStatus = preview.first?.status
+    (tray.pullRequest, tray.pullRequestPreview, tray.pullRequestStatus) = (
+      label, preview, preview.first?.status
+    )
   }
   static func pullRequestLabel(_ panel: PanelStore?) -> String? {
     guard case .loaded(let list) = panel?.pullRequests, !list.pullRequests.isEmpty else {
@@ -509,15 +512,14 @@ enum SessionToolsAdapter {
       tokenBudget: goal.tokenBudget, canPause: goal.canPause, canResume: goal.canResume)
   }
   static func goalSheet(_ store: ChatStore, summary: CoreSession?) -> GoalSheetState? {
-    let tools = store.tools
     guard let control = goalControl(store, summary: summary) else { return nil }
-    let shown = tools.goal.map(goal)
+    let shown = store.tools.goal.map(goal)
     let mode: GoalSheetState.Mode =
       if case .command(let backend) = control { .command(backend: backend, goal: shown) } else {
         .managed(goal: shown)
       }
     return GoalSheetState(
-      mode: mode, isBusy: tools.isBusy, errorMessage: tools.lastError?.message,
+      mode: mode, isBusy: store.tools.isBusy, errorMessage: store.tools.lastError?.message,
       isReadOnly: ComposerAdapter.isReadOnly(store))
   }
   static func goalActions(
@@ -533,8 +535,7 @@ enum SessionToolsAdapter {
         guard composer.text.isEmpty, composer.attachments.items.isEmpty, composer.quotes.isEmpty,
           composer.mentions.isEmpty, composer.reviewComments.isEmpty
         else {
-          report("Send or clear the message you are writing before changing the goal.")
-          return
+          return report("Send or clear the message you are writing before changing the goal.")
         }
         composer.text = command
         dismiss()
@@ -549,10 +550,8 @@ enum SessionToolsAdapter {
       return actions
     }
     return GoalSheetActions(
-      submit: asyncAction { objective, budget in
-        if await tools.saveGoal(
-          objective: objective, tokenBudget: budget, activate: tools.goal == nil)
-        {
+      submit: asyncAction {
+        if await tools.saveGoal(objective: $0, tokenBudget: $1, activate: tools.goal == nil) {
           dismiss()
         }
       }, setActive: asyncAction(tools.setGoalActive),

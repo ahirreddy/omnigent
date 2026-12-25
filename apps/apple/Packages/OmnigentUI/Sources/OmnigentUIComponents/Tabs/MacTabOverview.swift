@@ -4,17 +4,12 @@
   import OmnigentPlatform
   private typealias OverviewSource = NSCollectionViewDiffableDataSource<Int, MacTabOverviewRow.ID>
   extension TabOverviewAnchor {
-    func presentOverview(
-      _ state: TabsState, _ actions: TabActions, _ dismiss: @escaping @MainActor () -> Void,
-      _ ctx: TabCtx
-    ) {
+    func presentOverview(_ state: TabsState, _ actions: TabActions, _ dismiss: @escaping @MainActor () -> Void, _ ctx: TabCtx) {
       mount(
         MacAttachedPanel<MacSheetPanel<MacOverviewSheetContent>>(
           make: { _ in
             let view = MacOverviewSheetContent()
-            return MacSheetPanel(
-              view, size: NSSize(width: 470, height: 420), style: [.titled, .docModalWindow],
-              defaultButton: view.done, firstResponder: view.search, layoutNow: true)
+            return MacSheetPanel(view, size: NSSize(width: 470, height: 420), style: [.titled, .docModalWindow], defaultButton: view.done, firstResponder: view.search, layoutNow: true)
           },
           update: { $0.content.show(state: state, actions: actions, dismiss: dismiss, env: $1) },
           dismissed: dismiss), in: ctx)
@@ -38,8 +33,7 @@
       switch self {
       case .tab(let tab): (.tab(tab.id), tab.displayTitle, "tab-overview-row-\(tab.id)")
       case .newTab: (.newTab, sloc("New Tab"), "tab-overview-new")
-      case .heading:
-        (.heading, sloc("Recently Closed"), "tab-overview-recently-closed")
+      case .heading: (.heading, sloc("Recently Closed"), "tab-overview-recently-closed")
       case .closed(let tab): (.closed(tab.id), tab.displayTitle, "reopen-tab-\(tab.id)")
       case .reopen: (.reopen, sloc("Reopen Closed Tab"), "tab-overview-reopen")
       }
@@ -56,30 +50,26 @@
       return list + [.reopen]
     }
     @MainActor func activate(with actions: TabActions, dismiss: () -> Void) {
-      let run: (() -> Void)? =
-        switch self {
-        case .tab(let tab): { actions.select(tab.id) }
-        case .newTab: actions.newTab
-        case .closed(let tab): actions.reopenTab.map { act in { act(tab.id) } }
-        case .reopen: actions.reopenClosed
-        case .heading: nil
-        }
+      let run: (() -> Void)? = switch self {
+      case .tab(let tab): { actions.select(tab.id) }
+      case .newTab: actions.newTab
+      case .closed(let tab): actions.reopenTab.map { act in { act(tab.id) } }
+      case .reopen: actions.reopenClosed
+      case .heading: nil
+      }
       guard let run else { return }
       run()
       dismiss()
     }
   }
   private final class MacOverviewFlowLayout: NSCollectionViewFlowLayout {
-    override func shouldInvalidateLayout(forBoundsChange newBounds: NSRect) -> Bool {
-      newBounds.width != collectionView?.bounds.width
-    }
+    override func shouldInvalidateLayout(forBoundsChange newBounds: NSRect) -> Bool { newBounds.width != collectionView?.bounds.width }
   }
   private final class MacOverviewScrollView: NSScrollView {
     private weak var swiped: MacOverviewCard?
     private var dist: CGFloat = 0
     override func scrollWheel(with event: NSEvent) {
-      guard event.hasPreciseScrollingDeltas,
-        abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY),
+      guard event.hasPreciseScrollingDeltas, abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY),
         let col = documentView as? NSCollectionView,
         let path = col.indexPathForItem(at: col.convert(event.locationInWindow, from: nil)),
         let item = col.item(at: path) as? MacOverviewItem
@@ -97,8 +87,7 @@
   }
   final class MacOverviewCollectionView: NSCollectionView {
     override func keyDown(with event: NSEvent) {
-      guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
-        event.keyCode == 49,
+      guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]), event.keyCode == 49,
         let path = selectionIndexPaths.first, let item = item(at: path) as? MacOverviewItem
       else {
         super.keyDown(with: event)
@@ -110,15 +99,12 @@
   final class MacOverviewItem: NSCollectionViewItem {
     static let reuseID = NSUserInterfaceItemIdentifier("tab-overview-item")
     private(set) var rowID: MacTabOverviewRow.ID?
-    private struct Key: Equatable {
-      let (row, sel, canReopen, app): (MacTabOverviewRow, Bool, Bool, TabThemeAppearance)
-    }
+    private struct Key: Equatable { let (row, sel, canReopen, app): (MacTabOverviewRow, Bool, Bool, TabThemeAppearance) }
     private var last: Key?
     let card = MacOverviewCard()
     override func loadView() { view = card }
     func show(_ row: MacTabOverviewRow, selected: String?, canReopen: Bool, env: TabCtx) {
-      let sel = row.id == selected.map(MacTabOverviewRow.ID.tab)
-      let next = Key(row: row, sel: sel, canReopen: canReopen, app: TabThemeAppearance(env))
+      let next = Key(row: row, sel: row.id == selected.map(MacTabOverviewRow.ID.tab), canReopen: canReopen, app: TabThemeAppearance(env))
       guard last != next else { return }
       if row.id != rowID { card.revealClose(false) }
       (last, rowID) = (next, row.id)
@@ -132,15 +118,11 @@
   }
   final class MacOverviewCard: NSView, NSGestureRecognizerDelegate {
     private let (icon, auxIcon, name) = (TabFaceIcon(), NativeIcon(), NativeLabel(lines: 1))
-    private let detail = NativeLabel(
-      font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
+    private let detail = NativeLabel(font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
     private let pin = NativeIcon(symbol: "pin.fill", pointSize: 10, tintColor: .secondaryLabelColor)
     private let check = NativeIcon(symbol: "checkmark", pointSize: 12, tintColor: .labelColor)
-    private let status = TabStatusMarkView()
-    private let close = NativeButton("", symbol: "xmark", id: nil, iconOnly: true)
-    private var (acceptsPress, closable, hovered, revealed, fullRow) = (
-      false, false, false, false, false
-    )
+    private let (status, close) = (TabStatusMarkView(), NativeButton("", symbol: "xmark", id: nil, iconOnly: true))
+    private var (acceptsPress, closable, hovered, revealed, fullRow) = (false, false, false, false, false)
     private var hoverTracker: NativeHoverTracker?
     var (activate, closeTab, tabMenu): (() -> Void, () -> Void, () -> NSMenu?) = ({}, {}, { nil })
     @objc var drawnText: String { name.value + "\t" + detail.value }
@@ -166,9 +148,7 @@
       (closable, fullRow, acceptsPress, detail.value) = (false, false, true, "")
       switch row {
       case .tab(let tab):
-        (fullRow, isSel, isPin, badge, closable) = (
-          true, tab.id == selected, tab.isPinned, tab.status, tab.isClosable
-        )
+        (fullRow, isSel, isPin, badge, closable) = (true, tab.id == selected, tab.isPinned, tab.status, tab.isClosable)
         detail.value = TabOverviewSheet.detail(tab)
         icon.show(tab, sel: isSel, env: env)
         close.identify("tab-overview-close-\(tab.id)", label: "Close \(tab.displayTitle)")
@@ -177,18 +157,14 @@
       case .closed(let tab): (sym, acceptsPress) = (tab.kind.systemImage, canReopen)
       case .heading: (head, acceptsPress) = (true, false)
       }
-      (name.value, name.isSecondary) = (row.title, head)
-      name.font = .preferredFont(forTextStyle: head ? .headline : .body)
-      (auxIcon.isHidden, icon.isHidden, detail.isHidden, pin.isHidden, check.isHidden) = (
-        sym == nil, !fullRow, !fullRow, !isPin, !isSel
-      )
+      (name.value, name.isSecondary, name.font) = (row.title, head, .preferredFont(forTextStyle: head ? .headline : .body))
+      (auxIcon.isHidden, icon.isHidden, detail.isHidden, pin.isHidden, check.isHidden) = (sym == nil, !fullRow, !fullRow, !isPin, !isSel)
       if let sym { auxIcon.image = .sym(sym, 13) }
       status.show(badge, env: env)
       setAccessibilityCustomActions(closable ? [closeAction] : [])
       refreshClose()
       let lbl = tabJoin([row.title, fullRow ? detail.value : nil, isPin ? "Pinned" : nil])
-      let role: NativeAccessibilityRole = head ? .header : (acceptsPress ? .button : .staticText)
-      configureAccessibility(id: row.identifier, label: lbl, role: role, selected: isSel)
+      configureAccessibility(id: row.identifier, label: lbl, role: head ? .header : (acceptsPress ? .button : .staticText), selected: isSel)
       needsLayout = true
     }
     func clear() {
@@ -211,18 +187,14 @@
       activate()
       return true
     }
-    private lazy var closeAction = NSAccessibilityCustomAction(name: sloc("Close Tab")) {
-      [weak self] in
+    private lazy var closeAction = NSAccessibilityCustomAction(name: sloc("Close Tab")) { [weak self] in
       guard let self, closable else { return false }
       closeTab()
       return true
     }
     override func menu(for event: NSEvent) -> NSMenu? { tabMenu() ?? super.menu(for: event) }
-    func gestureRecognizer(_ rec: NSGestureRecognizer, shouldAttemptToRecognizeWith event: NSEvent)
-      -> Bool
-    {
-      acceptsPress
-        && (close.isHidden || !close.frame.contains(convert(event.locationInWindow, from: nil)))
+    func gestureRecognizer(_ rec: NSGestureRecognizer, shouldAttemptToRecognizeWith event: NSEvent) -> Bool {
+      acceptsPress && (close.isHidden || !close.frame.contains(convert(event.locationInWindow, from: nil)))
     }
     override func layout() {
       super.layout()
@@ -231,9 +203,7 @@
       auxIcon.frame = icon.frame
       let lead = !fullRow && auxIcon.isHidden ? 8 : 8 + iconW + Space.medium
       var trail = bounds.width - 8
-      for (view, size) in [(close, 22), (check, 14), (status, status.preferredWidth), (pin, 12)]
-        as [(NSView, CGFloat)]
-      where !view.isHidden && size > 0 {
+      for (view, size) in [(close, 22), (check, 14), (status, status.preferredWidth), (pin, 12)] as [(NSView, CGFloat)] where !view.isHidden && size > 0 {
         trail -= size
         view.frame = bounds.tabSlot(trail, size, size, rtl)
         trail -= 6
@@ -244,32 +214,25 @@
       if fullRow { detail.frame = bounds.tabSlot(lead, wid, detH, rtl, yOff: -(nameH + 2) / 2) }
     }
   }
-  final class MacOverviewSheetContent: NativeLayoutView, NSCollectionViewDelegateFlowLayout,
-    NSSearchFieldDelegate
-  {
+  final class MacOverviewSheetContent: NativeLayoutView, NSCollectionViewDelegateFlowLayout, NSSearchFieldDelegate {
     private static let dragType = NSPasteboard.PasteboardType("ai.omnigent.tab-overview-row")
     let search = NSSearchField()
     let done = NativeButton("", role: .primary, id: "tab-overview-done")
     private let empty = NativeStack(.vertical, spacing: 6, alignment: .center)
     private let (scroll, col) = (MacOverviewScrollView(), MacOverviewCollectionView())
-    private let title = NativeLabel(font: .preferredFont(forTextStyle: .headline), lines: 1)
-    private let noTabs = NativeLabel(font: .preferredFont(forTextStyle: .headline), lines: 1)
+    private let (title, noTabs) = (NativeLabel(font: .preferredFont(forTextStyle: .headline), lines: 1), NativeLabel(font: .preferredFont(forTextStyle: .headline), lines: 1))
     private let hint = NativeLabel(secondary: true, lines: 0)
     private var (data, index): (OverviewSource?, TabOverviewSearchIndex) = (nil, .init())
     private var state: TabsState = .init()
     private var (actions, dismiss): (TabActions, @MainActor () -> Void) = (.init(), {})
-    private var rows: [MacTabOverviewRow] = []
-    private var byID: [MacTabOverviewRow.ID: MacTabOverviewRow] = [:]
+    private var (rows, byID): ([MacTabOverviewRow], [MacTabOverviewRow.ID: MacTabOverviewRow]) = ([], [:])
     private var (env, locale): (TabCtx, Locale?) = (.init(), nil)
     override init(frame: CGRect) {
       super.init(frame: frame)
       let lay = MacOverviewFlowLayout()
-      lay.minimumLineSpacing = 2
-      lay.sectionInset = .init(top: 8, left: 10, bottom: 8, right: 10)
-      scroll.hasVerticalScroller = true
-      (scroll.autohidesScrollers, scroll.drawsBackground) = (true, false)
-      (col.collectionViewLayout, col.autoresizingMask) = (lay, [.width])
-      (col.backgroundColors, col.delegate) = ([.clear], self)
+      (lay.minimumLineSpacing, lay.sectionInset) = (2, .init(top: 8, left: 10, bottom: 8, right: 10))
+      (scroll.hasVerticalScroller, scroll.autohidesScrollers, scroll.drawsBackground) = (true, true, false)
+      (col.collectionViewLayout, col.autoresizingMask, col.backgroundColors, col.delegate) = (lay, [.width], [.clear], self)
       (col.isSelectable, col.allowsMultipleSelection, scroll.documentView) = (true, false, col)
       (search.sendsSearchStringImmediately, search.delegate) = (true, self)
       col.register(MacOverviewItem.self, forItemWithIdentifier: MacOverviewItem.reuseID)
@@ -282,128 +245,88 @@
         return item
       }
       hint.align(.center)
-      let icon = NativeIcon(
-        symbol: "square.on.square", pointSize: 24, tintColor: .secondaryLabelColor)
-      empty.setViews([icon, noTabs, hint])
+      empty.setViews([NativeIcon(symbol: "square.on.square", pointSize: 24, tintColor: .secondaryLabelColor), noTabs, hint])
       configureAccessibility(id: "tab-overview-sheet", role: .group, isElement: true)
       search.identify("tab-overview-search")
       done.onPress = { [weak self] in self?.dismiss() }
       addSubviews([title, search, scroll, empty, done])
     }
-    func show(
-      state: TabsState, actions: TabActions, dismiss: @escaping @MainActor () -> Void, env: TabCtx
-    ) {
+    func show(state: TabsState, actions: TabActions, dismiss: @escaping @MainActor () -> Void, env: TabCtx) {
       localize(env.locale)
-      empty.isHidden =
-        !state.tabs.isEmpty || (!state.recentlyClosed.isEmpty && actions.reopenClosed != nil)
+      empty.isHidden = !state.tabs.isEmpty || (!state.recentlyClosed.isEmpty && actions.reopenClosed != nil)
       index.setTabs(state.tabs)
       (self.state, self.actions, self.dismiss, self.env) = (state, actions, dismiss, env)
       refreshRows()
     }
     private func refreshRows() {
-      rows = MacTabOverviewRow.rows(
-        matches: index.matches, closed: state.recentlyClosed, canReopen: actions.reopenClosed != nil
-      )
+      rows = MacTabOverviewRow.rows(matches: index.matches, closed: state.recentlyClosed, canReopen: actions.reopenClosed != nil)
       byID = rows.keyed(by: \.id)
       let ids = rows.map(\.id)
-      if ids != data?.snapshot().itemIdentifiers {
-        data?.apply(tabSnap(ids), animatingDifferences: false)
-      }
-      for case let item as MacOverviewItem in col.visibleItems() {
-        if let id = item.rowID { configure(item, id: id) }
-      }
+      if ids != data?.snapshot().itemIdentifiers { data?.apply(tabSnap(ids), animatingDifferences: false) }
+      for case let item as MacOverviewItem in col.visibleItems() { if let id = item.rowID { configure(item, id: id) } }
     }
     private func configure(_ item: MacOverviewItem, id: MacTabOverviewRow.ID) {
       guard let row = byID[id] else { return }
       item.show(row, selected: state.selectedID, canReopen: actions.reopenTab != nil, env: env)
-      item.card.activate = { [weak self] in
-        if let self, let cur = byID[id] { cur.activate(with: actions, dismiss: dismiss) }
-      }
-      item.card.closeTab = { [weak self] in
-        if let self, case .tab(let tab) = byID[id], tab.isClosable { actions.close(tab.id) }
-      }
+      item.card.activate = { [weak self] in if let self, let cur = byID[id] { cur.activate(with: actions, dismiss: dismiss) } }
+      item.card.closeTab = { [weak self] in if let self, case .tab(let tab) = byID[id], tab.isClosable { actions.close(tab.id) } }
       item.card.tabMenu = { [weak self] in
         guard let self, case .tab(let tab) = byID[id] else { return nil }
-        return state.tabContextMenu(for: tab, actions: actions).tabMacMenu(
-          copy: env.copyWithConfirmation)
+        return state.tabContextMenu(for: tab, actions: actions).tabMacMenu(copy: env.copyWithConfirmation)
       }
     }
     func controlTextDidChange(_ note: Notification) {
       if let fld = note.object as? NSSearchField, index.setQuery(fld.stringValue) { refreshRows() }
     }
     func control(_ ctrl: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
-      guard sel == #selector(NSResponder.insertNewline(_:)), !textView.hasMarkedText() else {
-        return false
-      }
+      guard sel == #selector(NSResponder.insertNewline(_:)), !textView.hasMarkedText() else { return false }
       dismiss()
       return true
     }
-    func collectionView(
-      _ list: NSCollectionView, layout: NSCollectionViewLayout, sizeForItemAt path: IndexPath
-    ) -> NSSize {
+    func collectionView(_ list: NSCollectionView, layout: NSCollectionViewLayout, sizeForItemAt path: IndexPath) -> NSSize {
       let ins = (layout as? NSCollectionViewFlowLayout)?.sectionInset ?? .init()
-      let hgt: CGFloat = rows.indices.contains(path.item) && rows[path.item].isTab ? 44 : 30
-      return NSSize(width: max(1, list.bounds.width - ins.left - ins.right), height: hgt)
+      return NSSize(width: max(1, list.bounds.width - ins.left - ins.right), height: rows.indices.contains(path.item) && rows[path.item].isTab ? 44 : 30)
     }
-    func collectionView(_ list: NSCollectionView, pasteboardWriterForItemAt path: IndexPath)
-      -> (any NSPasteboardWriting)?
-    {
-      guard rows.indices.contains(path.item), case .tab(let tab) = rows[path.item] else {
-        return nil
-      }
+    func collectionView(_ list: NSCollectionView, pasteboardWriterForItemAt path: IndexPath) -> (any NSPasteboardWriting)? {
+      guard rows.indices.contains(path.item), case .tab(let tab) = rows[path.item] else { return nil }
       let item = NSPasteboardItem()
       item.setString(tab.id, forType: Self.dragType)
       return item
     }
-    func collectionView(
-      _ list: NSCollectionView, validateDrop info: any NSDraggingInfo,
-      proposedIndexPath dst: AutoreleasingUnsafeMutablePointer<IndexPath.ReferenceType>,
-      dropOperation dropOp: UnsafeMutablePointer<NSCollectionView.DropOperation>
-    ) -> NSDragOperation {
+    func collectionView(_ list: NSCollectionView, validateDrop info: any NSDraggingInfo, proposedIndexPath dst: AutoreleasingUnsafeMutablePointer<IndexPath.ReferenceType>, dropOperation dropOp: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
       guard move(for: info, in: list, to: unsafe dst.pointee.item) != nil else { return [] }
       unsafe dropOp.pointee = .before
       return .move
     }
-    func collectionView(
-      _ list: NSCollectionView, acceptDrop info: any NSDraggingInfo, indexPath: IndexPath,
-      dropOperation: NSCollectionView.DropOperation
-    ) -> Bool {
+    func collectionView(_ list: NSCollectionView, acceptDrop info: any NSDraggingInfo, indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation) -> Bool {
       guard let hit = move(for: info, in: list, to: indexPath.item) else { return false }
       actions.move(hit.id, hit.index)
       return true
     }
-    private func move(for info: any NSDraggingInfo, in list: NSCollectionView, to target: Int)
-      -> (id: String, index: Int)?
-    {
+    private func move(for info: any NSDraggingInfo, in list: NSCollectionView, to target: Int) -> (id: String, index: Int)? {
       let matches = index.matches
       guard info.draggingSource as? NSCollectionView === list, (0...matches.count).contains(target),
         let id = info.draggingPasteboard.string(forType: Self.dragType),
         let from = matches.firstIndex(where: { $0.id == id })
       else { return nil }
-      return TabOverviewSheet.move(
-        from: IndexSet(integer: from), to: target, visible: matches, in: state.tabs)
+      return TabOverviewSheet.move(from: IndexSet(integer: from), to: target, visible: matches, in: state.tabs)
     }
     override func arrange(in rect: CGRect) {
       let (ins, inner) = (CGFloat(16), max(0, rect.width - 32))
-      let titleH = title.height(for: inner)
-      let (searchH, doneS) = (max(22, search.fittingSize.height), done.fittingSize)
+      let (titleH, searchH, doneS) = (title.height(for: inner), max(22, search.fittingSize.height), done.fittingSize)
       title.place(x: ins, y: ins, width: inner, height: titleH)
       search.place(x: ins, y: title.frame.maxY + 8, width: inner, height: searchH)
       let doneY = max(search.frame.maxY + 8, rect.maxY - 12 - doneS.height)
-      done.place(
-        x: isLayoutRightToLeft ? ins : rect.maxX - ins - doneS.width, y: doneY, width: doneS.width,
-        height: doneS.height)
+      done.place(x: isLayoutRightToLeft ? ins : rect.maxX - ins - doneS.width, y: doneY, width: doneS.width, height: doneS.height)
       let top = search.frame.maxY + 8
       scroll.place(x: rect.minX, y: top, width: rect.width, height: doneY - 8 - top)
-      let emptyS = empty.preferredSize(in: .init(width: inner))
-      let (box, wid, hgt) = (scroll.frame, emptyS.width, emptyS.height)
-      empty.place(x: box.midX - wid / 2, y: box.midY - hgt / 2, width: wid, height: hgt)
+      let (box, emptyS) = (scroll.frame, empty.preferredSize(in: .init(width: inner)))
+      empty.place(x: box.midX - emptyS.width / 2, y: box.midY - emptyS.height / 2, width: emptyS.width, height: emptyS.height)
     }
     private func localize(_ loc: Locale) {
       guard locale != loc else { return }
       locale = loc
-      (title.value, noTabs.value) = (loc.loc("Tabs"), loc.loc("No Tabs"))
-      hint.value = loc.loc("Open a session from the sidebar, or start a new tab.")
+      (title.value, noTabs.value, hint.value) = (loc.loc("Tabs"), loc.loc("No Tabs"), loc.loc("Open a session from the sidebar, or start a new tab."))
       done.setTitle(loc.loc("Done"))
       let prompt = loc.loc("Search tabs")
       search.placeholderString = prompt
@@ -419,9 +342,7 @@
     let make: (@escaping Dismiss) -> Panel
     let update: (Panel, TabCtx) -> Void
     let dismissed: () -> Void
-    func makeControl(context: Context) -> Anchor {
-      Anchor().tabWith { $0.setAccessibilityElement(false) }
-    }
+    func makeControl(context: Context) -> Anchor { Anchor().tabWith { $0.setAccessibilityElement(false) } }
     func refresh(_ anchor: Anchor, context: Context) { anchor.show(self, in: context.environment) }
     static func releaseControl(_ anchor: Anchor, coordinator: ()) { anchor.stop() }
     final class Anchor: NSView {

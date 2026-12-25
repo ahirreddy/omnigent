@@ -19,13 +19,11 @@ nonisolated func nowTime() -> CFTimeInterval { CACurrentMediaTime() }
 nonisolated enum TrPass: Hashable, Sendable { case pill, vis, rem, met, note, sty, scr }
 final class TableTranscriptView: NativeLayoutView {
   private let (ctrl, memo, relay, pacer, rail) = (
-    TrList(), TranscriptLayoutMemo(), TranscriptEnvironmentRelay(), TranscriptRowsPacer(),
-    TurnRailModel()
+    TrList(), TranscriptLayoutMemo(), TranscriptEnvironmentRelay(), TranscriptRowsPacer(), TurnRailModel()
   )
   private lazy var updates = TranscriptTableUpdates(controller: ctrl)
   private let (pill, keys, tracker, nav, plan) = (
-    TranscriptTablePill(), TranscriptTableKeys(), ScrollTopTracker(), NavButtons(frame: .zero),
-    NativeSlot(frame: .zero)
+    TranscriptTablePill(), TranscriptTableKeys(), ScrollTopTracker(), NavButtons(frame: .zero), NativeSlot(frame: .zero)
   )
   private let (navWatch, histWatch, focusWatch) = (Obs(), Obs(), Obs())
   private var (focusReq, prev, lastReq, inputs, wrapObs, ctx, wraps) = (
@@ -36,9 +34,7 @@ final class TableTranscriptView: NativeLayoutView {
     private let sel = TranscriptSelectionPopup(frame: .zero)
     private var list: NativeView { ctrl.scrollView }
     private func jumpToLatest() { ctrl.jumpToLatest(animated: true) }
-    private func setCodeWrap(_ save: @escaping (Bool) -> Void) {
-      ctrl.environment.saveToolCodeWrap = save
-    }
+    private func setCodeWrap(_ save: @escaping (Bool) -> Void) { ctrl.environment.saveToolCodeWrap = save }
     private func publishAppearance() {
       let env = ctrl.environment
       if env.toolCodeWraps != wraps { env.toolCodeWraps = wraps }
@@ -51,15 +47,13 @@ final class TableTranscriptView: NativeLayoutView {
     private func setCodeWrap(_ save: @escaping (Bool) -> Void) { ctrl.textStyle.setCodeWrap = save }
     private func publishAppearance() { ctrl.environmentChanged(ctx, wrapsCode: wraps) }
     @objc private func hovered(_ ges: UIHoverGestureRecognizer) {
-      let active = ges.state == .began || ges.state == .changed
-      tracker.hover(active && ges.location(in: self).y < ScrollTopReveal.band)
+      tracker.hover((ges.state == .began || ges.state == .changed) && ges.location(in: self).y < ScrollTopReveal.band)
     }
     override var keyCommands: [UIKeyCommand] {
       guard keys.hasUserMessages, !ctx.isTabContentHidden else { return [] }
-      return [
-        (UIKeyCommand.inputUpArrow, #selector(prevMsg)),
-        (UIKeyCommand.inputDownArrow, #selector(nextMsg)),
-      ].map { UIKeyCommand(input: $0.0, modifierFlags: [.command, .alternate], action: $0.1) }
+      return [(UIKeyCommand.inputUpArrow, #selector(prevMsg)), (UIKeyCommand.inputDownArrow, #selector(nextMsg))].map {
+        UIKeyCommand(input: $0.0, modifierFlags: [.command, .alternate], action: $0.1)
+      }
     }
     @objc private func prevMsg() { ctrl.step(.previous) }
     @objc private func nextMsg() { ctrl.step(.next) }
@@ -72,28 +66,18 @@ final class TableTranscriptView: NativeLayoutView {
       { [pacer] in pacer.hold() }, { [pacer] in pacer.release() },
       { [pill] in if pill.pill != $0 { pill.pill = $0 } }
     )
-    ctrl.visibleRowsChanged = { [rail] rows, vis in
-      if rail.turns.count >= 2 { rail.setActive(in: rows, visible: vis) }
-    }
+    ctrl.visibleRowsChanged = { [rail] rows, vis in if rail.turns.count >= 2 { rail.setActive(in: rows, visible: vis) } }
+    setCustomAccessibilityActions([
+      ("Jump to the first message", { [weak self] in
+        self?.ctrl.jumpToTop()
+        return true
+      })
+    ])
     #if os(macOS)
       addSubview(sel)
-      setAccessibilityCustomActions([
-        .init(name: "Jump to the first message") { [weak self] in
-          self?.ctrl.jumpToTop()
-          return true
-        }
-      ])
     #else
-      (ctrl.scrollFeed.offsetChanged, ctrl.scrollFeed.scrollPhaseChanged) = (
-        tracker.scrolled, tracker.phaseChanged
-      )
+      (ctrl.scrollFeed.offsetChanged, ctrl.scrollFeed.scrollPhaseChanged) = (tracker.scrolled, tracker.phaseChanged)
       addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
-      accessibilityCustomActions = [
-        .init(name: "Jump to the first message") { [weak self] _ in
-          self?.ctrl.jumpToTop()
-          return true
-        }
-      ]
     #endif
     attachmentDidChange = { [weak self] attached in
       guard let self else { return }
@@ -110,10 +94,7 @@ final class TableTranscriptView: NativeLayoutView {
     updates.detach()
   }
   private struct Page: Equatable { let (load, more, reads): (Bool, Bool, Int) }
-  func show(
-    state: ConvState, liveRows: LiveTranscriptRows?, actions: TrActs,
-    scrollToLatestRequest: Int, in context: TabCtx
-  ) {
+  func show(state: ConvState, liveRows: LiveTranscriptRows?, actions: TrActs, scrollToLatestRequest: Int, in context: TabCtx) {
     let acts = relay.publish(actions)
     var vals = relay.context(in: context)
     vals.transcriptDisclosures = ctrl.disclosures
@@ -122,11 +103,9 @@ final class TableTranscriptView: NativeLayoutView {
       vals.transcriptTableViewport = ctrl.tableViewport
       sel.apply(vals, feed: ctrl.scrollFeed)
       ctrl.animatesJumps = Theme.Motion.isEnabled && !vals.accessibilityReduceMotion
-      ctrl.setReadByAssistiveClient(
-        vals.accessibilityVoiceOverEnabled || vals.accessibilitySwitchControlEnabled)
+      ctrl.setReadByAssistiveClient(vals.accessibilityVoiceOverEnabled || vals.accessibilitySwitchControlEnabled)
     #endif
-    let bgColor = vals.transcriptAppearance.isCLI ? vals.cliPalette.canvas.platformColor : nil
-    setSurface(background: bgColor)
+    setSurface(background: vals.transcriptAppearance.isCLI ? vals.cliPalette.canvas.platformColor : nil)
     identify("transcript-\(state.header.id)")
     let defs = vals.settingsDefaults
     if wrapObs == nil || defs !== ctx.settingsDefaults {
@@ -149,15 +128,11 @@ final class TableTranscriptView: NativeLayoutView {
       },
       update: { [weak self] pag in
         var cur = state
-        (cur.isLoadingHistory, cur.historyReads, cur.hasMoreHistory) = (
-          pag.load, pag.reads, pag.more
-        )
+        (cur.isLoadingHistory, cur.historyReads, cur.hasMoreHistory) = (pag.load, pag.reads, pag.more)
         self?.display(cur, liveRows: liveRows, actions: acts, request: scrollToLatestRequest)
       })
   }
-  private func display(
-    _ state: ConvState, liveRows: LiveTranscriptRows?, actions: TrActs, request: Int
-  ) {
+  private func display(_ state: ConvState, liveRows: LiveTranscriptRows?, actions: TrActs, request: Int) {
     let switched = prev?.header.id != state.header.id
     if switched {
       focusReq = nil
@@ -175,20 +150,12 @@ final class TableTranscriptView: NativeLayoutView {
     updates.update(next, environment: ctx)
     let vis = !ctx.isTabContentHidden
     if prev == nil || vis != ctrl.isShown { next.setShown(vis) }
-    let todo =
-      cli
-      ? nil : state.section("todos").flatMap { $0.details.isEmpty ? nil : PlanCard(section: $0) }
+    let todo = cli ? nil : state.section("todos").flatMap { $0.details.isEmpty ? nil : PlanCard(section: $0) }
     if todo == nil || switched { plan.content = nil }
-    if let todo {
-      plan.apply(update: { todo.update($0, in: ctx) }, make: { todo.makeView(in: ctx) })
-    }
+    if let todo { plan.apply(update: { todo.update($0, in: ctx) }, make: { todo.makeView(in: ctx) }) }
     if let prev, !switched {
-      if lastReq != request || TranscriptSends(state).hasNewSend(since: TranscriptSends(prev)) {
-        jumpToLatest()
-      }
-      if !state.isLoadingHistory, prev.isLoadingHistory || prev.historyReads != state.historyReads,
-        let cur = ctrl.state
-      {
+      if lastReq != request || TranscriptSends(state).hasNewSend(since: TranscriptSends(prev)) { jumpToLatest() }
+      if !state.isLoadingHistory, prev.isLoadingHistory || prev.historyReads != state.historyReads, let cur = ctrl.state {
         let more = cur.hasMoreHistory && ctrl.actions.loadOlder != nil
         switch ctrl.position.pageEnded(sourceTop: ctrl.sourceTopRow(), hasMore: more) {
         case .settled: break
@@ -207,8 +174,8 @@ final class TableTranscriptView: NativeLayoutView {
   override func arrange(in rect: CGRect) {
     let (rtl, hinge) = (ctx.isRightToLeft, ctx.hasDeviceHinge)
     let met = TranscriptTableTextMetrics(
-      width: rect.width, layoutWidth: ctx.layoutWidth,
-      maxWidth: ctx.transcriptAppearance.contentWidth.maxWidth, hasHinge: hinge, isRightToLeft: rtl)
+      width: rect.width, layoutWidth: ctx.layoutWidth, maxWidth: ctx.transcriptAppearance.contentWidth.maxWidth,
+      hasHinge: hinge, isRightToLeft: rtl)
     let hgt = plan.contentSizeThatFits(width: met.columnWidth).height
     #if os(macOS)
       let edges = safeAreaInsets
@@ -218,7 +185,7 @@ final class TableTranscriptView: NativeLayoutView {
       shade.show(corner, above: list, in: ctx)
       if let corner { edges.top = max(edges.top, corner.maxY) }
     #endif
-    let top = hgt > 0 ? edges.top + Theme.Spacing.small : 0
+    let top = hgt > 0 ? edges.top + Gap.small : 0
     let rem = cgRect(rect.minX, top + hgt, rect.width, max(0, rect.height - top - hgt))
     plan.place(in: cgRect(met.columnX, top, met.columnWidth, hgt))
     list.place(in: rem)
@@ -227,15 +194,10 @@ final class TableTranscriptView: NativeLayoutView {
       sel.place(in: rem)
     #endif
     let (lft, rgt) = hinge ? (CGFloat(0), CGFloat(0)) : (edges.left, edges.right)
-    ctrl.setInsets(
-      ContentInsets(
-        top: max(0, edges.top - rem.minY), leading: rtl ? rgt : lft, bottom: edges.bottom,
-        trailing: rtl ? lft : rgt))
+    ctrl.setInsets(ContentInsets(top: max(0, edges.top - rem.minY), leading: rtl ? rgt : lft, bottom: edges.bottom, trailing: rtl ? lft : rgt))
   }
   private func updateFocus() {
-    guard let cur = inputs, let focus = ctx.transcriptFocus,
-      focus.messageID(in: cur.state.header.id) != nil
-    else {
+    guard let cur = inputs, let focus = ctx.transcriptFocus, focus.messageID(in: cur.state.header.id) != nil else {
       focusReq = nil
       return
     }
@@ -244,20 +206,15 @@ final class TableTranscriptView: NativeLayoutView {
     let shown = ctrl.state.flatMap { $0.header.id == state.header.id ? $0 : nil }
     (state.rows, state.revision) = (shown?.rows ?? [], shown?.revision ?? 0)
     let req = TranscriptMessageFocus(
-      state: state, pages: cur.actions.loadOlder != nil,
-      locate: cur.locator(for: state, rows: cur.rows(for: state)),
-      readRows: { [live = cur.liveRows, src = cur.state] in live?.read() ?? (src.rows, src.revision)
-      },
-      loadOlder: { [acts = cur.actions] in acts.loadOlder?() },
-      show: { [weak ctrl] in ctrl?.show($0, at: .center) })
+      state: state, pages: cur.actions.loadOlder != nil, locate: cur.locator(for: state, rows: cur.rows(for: state)),
+      readRows: { [live = cur.liveRows, src = cur.state] in live?.read() ?? (src.rows, src.revision) },
+      loadOlder: { [acts = cur.actions] in acts.loadOlder?() }, show: { [weak ctrl] in ctrl?.show($0, at: .center) })
     focusReq = focusReq ?? req
     focusReq?.update(req, focus: focus)
   }
   private func updateNavigation() {
     guard let inputs else { return }
-    let (state, more) = (
-      inputs.state, inputs.state.hasMoreHistory && inputs.actions.loadOlder != nil
-    )
+    let (state, more) = (inputs.state, inputs.state.hasMoreHistory && inputs.actions.loadOlder != nil)
     let railView = TurnRail(
       model: rail,
       jump: { [weak self, focus = ctx.transcriptFocus] id in
@@ -270,9 +227,8 @@ final class TableTranscriptView: NativeLayoutView {
     let latest: @MainActor () -> Void = { [weak self] in self?.jumpToLatest() }
     #if os(macOS)
       MacTranscriptNavigation(
-        rail: railView, model: pill, feed: ctrl.scrollFeed, keys: keys,
-        step: { [weak ctrl] in ctrl?.step($0) }, hasMoreHistory: more,
-        isLoading: state.isLoadingHistory, first: first, latest: latest, tracker: tracker
+        rail: railView, model: pill, feed: ctrl.scrollFeed, keys: keys, step: { [weak ctrl] in ctrl?.step($0) },
+        hasMoreHistory: more, isLoading: state.isLoadingHistory, first: first, latest: latest, tracker: tracker
       ).apply(nav, in: ctx)
     #else
       MobileTranscriptNavigation(
@@ -293,11 +249,8 @@ final class TableTranscriptView: NativeLayoutView {
   private(set) var footer: CGRect?
   func setFooter(_ rect: CGRect?) {
     if let cur = footer, let rect,
-      max(abs(cur.minY - rect.minY), abs(cur.height - rect.height), abs(cur.width - rect.width))
-        < 0.5
-    {
-      return
-    }
+      max(abs(cur.minY - rect.minY), abs(cur.height - rect.height), abs(cur.width - rect.width)) < 0.5
+    { return }
     if rect != nil || footer != nil { footer = rect }
   }
 }
@@ -305,10 +258,7 @@ final class TableTranscriptView: NativeLayoutView {
 @MainActor public final class TranscriptReadingPlace {
   /// Creates a tab with no saved position.
   public init() {}
-  fileprivate enum Position {
-    case end
-    case earlier(row: String, into: CGFloat, scrollOffset: CGFloat)
-  }
+  fileprivate enum Position { case end, earlier(row: String, into: CGFloat, scrollOffset: CGFloat) }
   fileprivate var saved: (session: String, position: Position)?
 }
 extension NativeViewContext {
@@ -361,11 +311,7 @@ extension TranscriptListController {
       measureAround(id)
       for _ in 0..<2 {
         let rect = rowRect(idx)
-        let tgt = min(
-          max(
-            (off.map { rect.minY + $0 } ?? (rect.midY - visibleHeight / 2)) - insets.top,
-            minimumOffset),
-          maximumOffset)
+        let tgt = min(max((off.map { rect.minY + $0 } ?? (rect.midY - visibleHeight / 2)) - insets.top, minimumOffset), maximumOffset)
         guard abs(offY - tgt) >= 0.5 else { break }
         move(to: tgt)
       }
@@ -401,7 +347,7 @@ extension TranscriptListController {
   var midY: CGFloat { offY + insets.top + visibleHeight / 2 }
   var minimumOffset: CGFloat { -insets.top }
   var maximumOffset: CGFloat { max(minimumOffset, listHeight + insets.bottom - bnd.height) }
-  var isNearBottom: Bool { maximumOffset - offY <= Theme.Spacing.extraLarge + 16 }
+  var isNearBottom: Bool { maximumOffset - offY <= Gap.extraLarge + 16 }
   var visibleRowIDs: [String] { visibleRange.filter(hasRow).map(rowID) }
   func hasRow(_ idx: Int) -> Bool { model.rows.indices.contains(idx) }
   func rowID(_ idx: Int) -> String { model.ids[idx] }
@@ -502,9 +448,7 @@ extension TranscriptListController {
     let rows = rowRange(top, end).filter { hasRow($0) && needsMeas($0) }
     return upward ? rows.reversed() : rows
   }
-  func measureWin(_ top: CGFloat, _ hgt: CGFloat, _ upward: Bool, _ stop: CFTimeInterval)
-    -> IndexSet
-  {
+  func measureWin(_ top: CGFloat, _ hgt: CGFloat, _ upward: Bool, _ stop: CFTimeInterval) -> IndexSet {
     var noted = IndexSet(unmeasured(top, top + hgt).filter(measureKeeping))
     guard nowTime() < stop else { return noted }
     let reach = hgt * Self.lookahead
@@ -519,16 +463,11 @@ extension TranscriptListController {
     }
     return noted
   }
-  func canPrefetch(_ gen: Int) -> Bool {
-    gen == prefetchGen && isShown && !follow.isUserScrolling && wid > 0 && isSynced
-  }
+  func canPrefetch(_ gen: Int) -> Bool { gen == prefetchGen && isShown && !follow.isUserScrolling && wid > 0 && isSynced }
   func prefetchRegions() -> (shown: CGRect, reach: CGRect, kept: CGRect) {
     (bnd, bnd.insetBy(dx: 0, dy: -bnd.height * 5), bnd.insetBy(dx: 0, dy: -bnd.height * 1.5))
   }
-  func visitPrefetch(
-    _ idx: Int, _ reach: CGRect, _ kept: CGRect,
-    _ hold: (Int, CGRect, Bool) -> PrefetchStep?
-  ) -> (step: PrefetchStep, changed: Bool) {
+  func visitPrefetch(_ idx: Int, _ reach: CGRect, _ kept: CGRect, _ hold: (Int, CGRect, Bool) -> PrefetchStep?) -> (step: PrefetchStep, changed: Bool) {
     let rect = rowRect(idx)
     guard rect.maxY >= reach.minY, rect.minY <= reach.maxY else { return (.stop, false) }
     guard needsMeas(idx) else { return (.next, false) }
@@ -536,10 +475,7 @@ extension TranscriptListController {
     if let step = hold(idx, rect, near) { return (step, false) }
     return (.next, near ? measureKeeping(idx) : measureAway(idx))
   }
-  func runPrefetch(
-    _ start: (above: Int, below: Int), until stop: CFTimeInterval,
-    _ visit: (Int) -> PrefetchStep
-  ) -> (above: Int, below: Int) {
+  func runPrefetch(_ start: (above: Int, below: Int), until stop: CFTimeInterval, _ visit: (Int) -> PrefetchStep) -> (above: Int, below: Int) {
     var (cur, waits) = (start, false)
     let cnt = rowCnt
     func adv(_ pos: Int, _ delta: Int, _ end: Int) -> Int {
@@ -565,8 +501,7 @@ extension TranscriptListController {
   }
   func prewarmMessages(_ rows: Range<Int>, upward: Bool, scroll: Bool, _ msg: (Int) -> TrMsg?) {
     if scroll { prewarmed.move(to: rows, in: model) }
-    let ord = upward ? Array(rows.reversed()) : Array(rows)
-    let seq = ord.compactMap { idx -> (Bool, String, Double)? in
+    let seq = (upward ? Array(rows.reversed()) : Array(rows)).compactMap { idx -> (Bool, String, Double)? in
       guard hasRow(idx), let cur = msg(idx) else { return nil }
       return (cur.role == .answer, cur.markdown, Double(rowRect(idx).midY))
     }
@@ -587,11 +522,7 @@ extension TranscriptListController {
   }
   func measureEnd() { noteInPlace(measureSpan(rowCnt - 1, step: -1, dist: bnd.height * 1.5)) }
   func finishUpdate(prev: ConvState?, state: ConvState, chg: TrChange) {
-    if position.seeksTop, prev?.header.id == state.header.id,
-      prev?.rows.first?.id != state.rows.first?.id
-    {
-      arriveAtTop()
-    }
+    if position.seeksTop, prev?.header.id == state.header.id, prev?.rows.first?.id != state.rows.first?.id { arriveAtTop() }
     if let tgt = pendShow, rowOf(tgt.id) != nil { show(tgt.id, at: tgt.placement) }
     checkOlderHistory()
     reportVisibleRows(force: chg.orderChanged)
@@ -655,8 +586,7 @@ extension TranscriptListController {
   }
   func watchFlash() {
     guard !flashObs.isActive, let focus = environment.values?.transcriptFocus else { return }
-    let flashed = flashObs.track(
-      { focus.flashedRowID }, onChange: { [weak self] in self?.watchFlash() })
+    let flashed = flashObs.track({ focus.flashedRowID }, onChange: { [weak self] in self?.watchFlash() })
     #if os(macOS)
       eachCell { _, cell in (cell as? any TranscriptFlashRow)?.showFlash(flashed) }
     #else
@@ -667,9 +597,7 @@ extension TranscriptListController {
   }
   func schedulePill() { deferOnce(.pill) { $0.showPill($0.follow.pill) } }
   func frameIfReady() -> Bool {
-    guard needsFraming, hasRows, state?.isHydrating == false, wid > 0, bnd.height > 0,
-      canFrameLinked
-    else { return false }
+    guard needsFraming, hasRows, state?.isHydrating == false, wid > 0, bnd.height > 0, canFrameLinked else { return false }
     needsFraming = false
     if !frameLinked() {
       switch readingPlace?.saved?.session == sessionID ? readingPlace?.saved?.position : nil {
@@ -710,8 +638,7 @@ extension TranscriptListController {
     guard let more = actions.loadOlder, isShown, !needsFraming, linkedMessageID() == nil,
       !state.isHydrating, !state.isLoadingHistory, !position.seeksTop
     else { return }
-    let near = TranscriptHistoryPrefetch.needsPage(
-      distanceToStart: offY + insets.top, viewportHeight: bnd.height)
+    let near = TranscriptHistoryPrefetch.needsPage(distanceToStart: offY + insets.top, viewportHeight: bnd.height)
     if historyPrefetch.shouldRead(nearStart: near, firstRow: state.rows.first?.id) { more() }
   }
   func requestOlder() {
@@ -728,13 +655,10 @@ extension TranscriptListController {
     return noted
   }
   func startingCursor() -> (above: Int, below: Int) {
-    visibleRange.isEmpty
-      ? (rowCnt - 1, rowCnt) : (visibleRange.lowerBound - 1, visibleRange.upperBound)
+    visibleRange.isEmpty ? (rowCnt - 1, rowCnt) : (visibleRange.lowerBound - 1, visibleRange.upperBound)
   }
   func savePlace() {
-    guard let readingPlace, let sessionID, isShown, hasRows, !needsFraming,
-      state?.isHydrating == false, visibleHeight > 0
-    else { return }
+    guard let readingPlace, let sessionID, isShown, hasRows, !needsFraming, state?.isHydrating == false, visibleHeight > 0 else { return }
     if follow.follows && isNearBottom {
       readingPlace.saved = (sessionID, .end)
     } else if let anc = readingAnchor() {
@@ -769,9 +693,7 @@ extension TranscriptListController {
       loadOlder()
     } else {
       #if os(macOS)
-        jump(
-          to: { [weak self] in self?.minimumOffset ?? 0 },
-          arrived: { [weak self] in self?.moveToTop() })
+        jump(to: { [weak self] in self?.minimumOffset ?? 0 }, arrived: { [weak self] in self?.moveToTop() })
       #else
         moveToTop()
       #endif
@@ -855,9 +777,7 @@ nonisolated struct TranscriptRowOffsets: Equatable, Sendable {
     return min(slot, count - 1)
   }
   func rows(from minY: CGFloat, to maxY: CGFloat) -> Range<Int> {
-    guard !isEmpty, maxY > max(minY, 0), minY < contentHeight, let beg = row(at: minY),
-      let end = row(at: maxY)
-    else { return 0..<0 }
+    guard !isEmpty, maxY > max(minY, 0), minY < contentHeight, let beg = row(at: minY), let end = row(at: maxY) else { return 0..<0 }
     return beg..<max(beg, top(of: end) < maxY ? end + 1 : end)
   }
 }
@@ -866,18 +786,8 @@ struct TranscriptTableMetrics: Equatable {
     (LayoutWidth, Bool, InterfaceTextSize, InterfaceTextWeight?, TranscriptAppearance)
   init(_ env: TabCtx) {
     (layoutWidth, hasHinge, dynamicTypeSize, legibilityWeight, appearance) = (
-      env.layoutWidth, env.hasDeviceHinge, env.dynamicTypeSize, env.legibilityWeight,
-      env.transcriptAppearance
+      env.layoutWidth, env.hasDeviceHinge, env.dynamicTypeSize, env.legibilityWeight, env.transcriptAppearance
     )
-  }
-}
-struct TranscriptTableFoldItemsRoot: TranscriptTablePieceContent {
-  var (id, items, decorations, width):
-    (String?, [TranscriptItem], [String: MessageDecoration], CGFloat)
-  let environment: TrEnv
-  func makeView(reusing previous: NativeView?) -> NativeView {
-    WorkedFoldItems(items: items, decorations: decorations).makeView(
-      in: environment.values ?? TabCtx())
   }
 }
 struct TranscriptReasoningState {
@@ -887,13 +797,5 @@ struct TranscriptReasoningState {
   mutating func show(_ next: Row) { (duration, row) = (disclosures.reasoningDuration(next), next) }
   private var key: String? { row.map { "reasoning-\($0.id)" } }
   var isExpanded: Bool { key.flatMap(disclosures.madeChoice) ?? row?.isStreaming ?? false }
-  func toggle() { if let key { disclosures.choice(key).isExpanded = !isExpanded } }
-}
-struct TranscriptReasoningDetail: TranscriptTablePieceContent {
-  let (source, streaming, environment, width): (String, Bool, TrEnv, CGFloat)
-  func makeView(reusing previous: NativeView?) -> NativeView {
-    var markdown = MarkdownView(source, isStreaming: streaming)
-    markdown.sharesCodeWrapPreference = true
-    return markdown.reusing(previous, in: environment.values ?? TabCtx())
-  }
+  func toggle() { if let key { disclosures.setOpen(!isExpanded, for: key) } }
 }

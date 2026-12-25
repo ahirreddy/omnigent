@@ -5,7 +5,7 @@ use thiserror::Error;
 use crate::auth::error_text::{PlatformError, connection_error_message};
 use crate::auth::{EntropyError, SecureStoreError};
 use crate::http::TransportError;
-use crate::macros::pub_enums;
+use crate::macros::{lut, methods, pub_enums};
 
 pub_enums! {
     #[derive(Debug, Clone, PartialEq, Eq, Error)] pub enum DatabricksError => "A Databricks sign-in, credential, or workspace-session failure." {
@@ -45,31 +45,16 @@ pub_enums! {
 }
 
 impl DatabricksError {
-    /// The message to show the user, or `None` when the failure should stay silent (cancellation returns to setup without an error).
-    #[must_use]
-    pub fn user_message(&self) -> Option<String> {
-        match self {
-            Self::Cancelled => None,
-            other => Some(other.to_string()),
+    methods! {
+        #[must_use] pub fn user_message(&self) -> Option<String> => "The message to show the user, or `None` when the failure should stay silent (cancellation returns to setup without an error)." {
+            lut! { self; Self::Cancelled => None; other => Some(other.to_string()); }
         }
-    }
-
-    /// Whether this is [`DatabricksError::Cancelled`].
-    #[must_use]
-    pub const fn is_cancelled(&self) -> bool {
-        matches!(self, Self::Cancelled)
-    }
-
-    /// Maps a transport failure: cancellation stays cancellation, everything else is [`DatabricksError::NetworkUnavailable`] carrying the host's error.
-    #[must_use]
-    pub fn from_transport(error: TransportError) -> Self {
-        match error {
-            TransportError::Cancelled => Self::Cancelled,
-            other => Self::NetworkUnavailable(other),
+        #[must_use] pub const fn is_cancelled(&self) -> bool => "Whether this is [`DatabricksError::Cancelled`]." { matches!(self, Self::Cancelled) }
+        #[must_use] pub fn from_transport(error: TransportError) -> Self => "Maps a transport failure: cancellation stays cancellation, everything else is [`DatabricksError::NetworkUnavailable`] carrying the host's error." {
+            lut! { error; TransportError::Cancelled => Self::Cancelled; other => Self::NetworkUnavailable(other); }
         }
     }
 }
-
 impl From<SecureStoreError> for DatabricksError {
     fn from(error: SecureStoreError) -> Self {
         Self::Storage(error)
@@ -85,17 +70,9 @@ pub enum WorkspaceFailure<'a> {
     Platform(&'a PlatformError),
 }
 
-/// What to show when a workspace connection fails.
-#[must_use]
-pub fn workspace_error_message(
-    failure: WorkspaceFailure<'_>,
-    internal_features: bool,
-) -> Option<String> {
-    match failure {
-        WorkspaceFailure::Databricks(error) => error.user_message(),
-        WorkspaceFailure::Platform(error) => {
-            Some(connection_error_message(error, internal_features))
-        }
+methods! {
+    #[must_use] pub fn workspace_error_message(failure: WorkspaceFailure<'_>, internal_features: bool) -> Option<String> => "What to show when a workspace connection fails." {
+        lut! { failure; WorkspaceFailure::Databricks(e) => e.user_message(); WorkspaceFailure::Platform(e) => Some(connection_error_message(e, internal_features)); }
     }
 }
 
@@ -105,46 +82,27 @@ mod tests {
     use crate::auth::error_text::{
         JAMF_COMPLIANCE_MESSAGE, NS_URL_ERROR_CANNOT_FIND_HOST, NS_URL_ERROR_DOMAIN,
     };
+    use crate::macros::build;
+    use crate::testing::{asserts, eqs};
 
     #[test]
     fn errors_silence_cancellation_sanitize_host_details_and_map_dns_guidance() {
-        use DatabricksError as E;
-        use WorkspaceFailure as F;
-        assert!(E::Cancelled.is_cancelled() && E::Cancelled.user_message().is_none());
-        assert_eq!(
-            E::from_transport(TransportError::Cancelled).user_message(),
-            None
-        );
+        use {DatabricksError as E, WorkspaceFailure as F};
         let st = E::Storage(SecureStoreError::Unavailable {
             message: "-25308".into(),
         });
-        assert!(!st.to_string().contains("-25308"));
         let tr = E::from_transport(TransportError::Other {
             message: "secret".into(),
         });
-        assert!(!tr.to_string().contains("secret"));
-        let dns = PlatformError {
-            domain: NS_URL_ERROR_DOMAIN.into(),
-            code: NS_URL_ERROR_CANNOT_FIND_HOST,
-            localized_description: "not found".into(),
-        };
-        assert_eq!(
-            workspace_error_message(F::Platform(&dns), true).as_deref(),
-            Some(JAMF_COMPLIANCE_MESSAGE)
-        );
-        assert_eq!(
-            workspace_error_message(F::Platform(&dns), false).as_deref(),
-            Some("not found")
-        );
-        assert_eq!(
-            workspace_error_message(F::Databricks(&E::Cancelled), true),
-            None
-        );
+        let dns = build! { PlatformError { domain: NS_URL_ERROR_DOMAIN.into(), code: NS_URL_ERROR_CANNOT_FIND_HOST, localized_description: "not found".into() } };
         let r403 = E::Rejected { status: 403 };
-        let msg = workspace_error_message(F::Databricks(&r403), true);
-        assert_eq!(
-            msg.as_deref(),
-            Some("Databricks rejected session creation (HTTP 403).")
-        );
+        asserts! { E::Cancelled.is_cancelled() && E::Cancelled.user_message().is_none(); !st.to_string().contains("-25308"); !tr.to_string().contains("secret"); }
+        eqs! {
+            E::from_transport(TransportError::Cancelled).user_message() => None;
+            workspace_error_message(F::Platform(&dns), true).as_deref() => Some(JAMF_COMPLIANCE_MESSAGE);
+            workspace_error_message(F::Platform(&dns), false).as_deref() => Some("not found");
+            workspace_error_message(F::Databricks(&E::Cancelled), true) => None;
+            workspace_error_message(F::Databricks(&r403), true).as_deref() => Some("Databricks rejected session creation (HTTP 403).");
+        }
     }
 }

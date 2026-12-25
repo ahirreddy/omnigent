@@ -160,13 +160,6 @@ nonisolated public enum WebLayerError: Error, Hashable, Sendable {
   case navigationBlocked(url: URL?, reason: String)
   case popupBlocked(url: URL?, reason: String)
   case promptFinished(String)
-  /// Whether restarting the host can recover from this error.
-  public var isRecoverableByRestart: Bool {
-    switch self {
-    case .hostExited, .hostUnresponsive, .hostTimedOut, .channelFailed, .hostInitializationFailed: true
-    default: false
-    }
-  }
   /// Whether this error represents a cancelled or superseded navigation.
   public var isCancellation: Bool { if case .navigationCancelled = self { true } else { false } }
 }

@@ -4,23 +4,16 @@ import Synchronization
 
 /// A clock the test moves by hand.
 public final class TestClock: Clock, Sendable {
-  private struct State {
-    var monotonic: UInt64 = 0
-    var unix: UInt64 = 1_700_000_000_000
-  }
-  private let state = Mutex(State())
+  private let state = Mutex<(UInt64, UInt64)>((0, 1_700_000_000_000))
   /// Creates a clock at monotonic 0 and a fixed Unix time.
   public init() {}
   /// The monotonic time, as set by the test.
-  public func monotonicMs() -> UInt64 { state.withLock { $0.monotonic } }
+  public func monotonicMs() -> UInt64 { state.withLock { $0.0 } }
   /// The wall-clock time, as set by the test.
-  public func unixTimeMs() -> UInt64 { state.withLock { $0.unix } }
+  public func unixTimeMs() -> UInt64 { state.withLock { $0.1 } }
   /// Moves both clocks forward by `milliseconds`.
   public func advance(byMs milliseconds: UInt64) {
-    state.withLock {
-      $0.monotonic += milliseconds
-      $0.unix += milliseconds
-    }
+    state.withLock { $0 = ($0.0 + milliseconds, $0.1 + milliseconds) }
   }
 }
 /// A scheduler for tests whose sleeps are scaled by `sleepScale`.
@@ -36,7 +29,6 @@ public final class TestScheduler: Scheduler, Sendable {
       return
     }
     do { try await Task.sleep(for: .milliseconds(scaled)) } catch is CancellationError {
-      return
     } catch { preconditionFailure("Task.sleep threw an unexpected error: \(error)") }
   }
   /// Runs `task` in a new unstructured `Task`.
@@ -49,17 +41,16 @@ public final class InMemorySecureStore: SecureStore, Sendable {
   public init() {}
   /// The stored value under `key`, or `nil` when absent.
   public func get(key: SecureStoreKey) throws(SecureStoreError) -> Data? {
-    items.withLock { $0[Self.name(key)] }
+    items.withLock { $0["\(key.namespace)/\(key.account)"] }
   }
   /// Stores `value` under `key`.
   public func set(key: SecureStoreKey, value: Data) throws(SecureStoreError) {
-    items.withLock { $0[Self.name(key)] = value }
+    items.withLock { $0["\(key.namespace)/\(key.account)"] = value }
   }
   /// Removes `key`.
   public func delete(key: SecureStoreKey) throws(SecureStoreError) {
-    _ = items.withLock { $0.removeValue(forKey: Self.name(key)) }
+    _ = items.withLock { $0.removeValue(forKey: "\(key.namespace)/\(key.account)") }
   }
-  private static func name(_ key: SecureStoreKey) -> String { "\(key.namespace)/\(key.account)" }
 }
 /// An entropy source that returns a repeating pattern.
 public final class FixedEntropySource: EntropySource, Sendable {
@@ -85,4 +76,13 @@ public enum TestWorkspace {
   /// The workspace's OIDC discovery document.
   public static let discovery =
     #"{"issuer":"https://\#(host)/oidc","token_endpoint":"https://\#(host)/oidc/v1/token"}"#
+  /// Fixed routes for a Databricks workspace OIDC login flow.
+  public static let routes: [String: HttpResponse] = [
+    "/oidc/.well-known/openid-configuration": .json(discovery),
+    "/oidc/v1/token": .json(
+      #"{"access_token":"access-1","refresh_token":"refresh-1","token_type":"Bearer","expires_in":3600}"#
+    ), "/api/2.0/omnigent/v1/info": .json(#"{"single_user":false,"accounts_enabled":false}"#),
+    "/api/2.0/omnigent/v1/me": .json(#"{"user_id":"ada"}"#),
+    "/api/2.0/omnigent/v1/sessions": TestJSON.list([]),
+  ]
 }

@@ -28,8 +28,7 @@
     private(set) var groups: [(name: String, keys: [Key])] = []
     init(sidebar: SidebarView, index: SidebarFamilies.Index? = nil) {
       self.sidebar = sidebar
-      let idx = index ?? SidebarFamilies.Index(sidebar.state.list.sessions)
-      let expanded = sidebar.expandedProjects
+      let (idx, expanded) = (index ?? SidebarFamilies.Index(sidebar.state.list.sessions), sidebar.expandedProjects)
       for proj in sidebar.state.projects {
         let listed = sidebar.listedProject(proj, index: idx, expanded: expanded.contains(proj.id))
         var keys: [Key] = []
@@ -44,8 +43,7 @@
           case .session(let row):
             guard let folder = listed.folder else { continue }
             items[key] = .session(row) {
-              let place = sidebar.rowPlace(row, in: proj, layout: folder.layout)
-              return sidebar.tableSession(row, place: place, box: folder.boxPart(for: row))
+              sidebar.tableSession(row, place: sidebar.rowPlace(row, in: proj, layout: folder.layout), box: folder.boxPart(for: row))
             }
           }
           keys.append(key)
@@ -59,9 +57,7 @@
     typealias Control = MobileProjectDirectoryController
     typealias Coordinator = Void
     func makeControl(context: Context) -> MobileProjectDirectoryController { .init(style: .plain) }
-    func refresh(_ ctrl: MobileProjectDirectoryController, context: Context) {
-      ctrl.show(self, env: context.environment)
-    }
+    func refresh(_ ctrl: MobileProjectDirectoryController, context: Context) { ctrl.show(self, env: context.environment) }
     func configure(_ cell: UITableViewCell, key: Key, env: NativeViewContext) {
       guard let item = items[key] else { return }
       cell.selectionStyle = .none
@@ -70,8 +66,7 @@
       case .header(let resolve):
         let hdr = resolve()
         (box, selected) = (hdr.box, hdr.boardsEnabled && hdr.pages.isBoardShown)
-        let acc = sidebar.state.disclosureAccount
-        (cell as? MobileProjectHeaderCell)?.show(hdr, account: acc, env: env)
+        (cell as? MobileProjectHeaderCell)?.show(hdr, account: sidebar.state.disclosureAccount, env: env)
       case .session(let row, let resolve):
         let model = resolve()
         (box, selected) = (model.box ?? .bottom, sidebar.rowIsSelected(row))
@@ -84,8 +79,7 @@
       }
       cell.showProjectBox(box, selected: selected)
     }
-    @discardableResult func open(_ cell: UITableViewCell, key: Key, env: NativeViewContext) -> Bool
-    {
+    @discardableResult func open(_ cell: UITableViewCell, key: Key, env: NativeViewContext) -> Bool {
       guard env.isEnabled, let item = items[key] else { return false }
       switch item {
       case .header:
@@ -101,28 +95,23 @@
   }
   final class MobileProjectDirectoryController: MobileSessionTableController {
     private typealias Key = MobileProjectDirectory.Key
-    private var (directory, env) = (nil as MobileProjectDirectory?, NativeViewContext())
+    private var (directory, env, displayed) = (nil as MobileProjectDirectory?, NativeViewContext(), [Key]())
     private let (search, empty) = (UISearchTextField(), UILabel())
-    private var displayed: [Key] = []
-    private lazy var source: UITableViewDiffableDataSource<Int, Key> = makeDataSource(
-      reuse: \.reuseID, configure: { [weak self] cell, key in self?.configure(cell, key: key) })
+    private lazy var source: UITableViewDiffableDataSource<Int, Key> = makeDataSource(reuse: \.reuseID) { [weak self] cell, key in
+      self?.configure(cell, key: key)
+    }
     override func viewDidLoad() {
       super.viewDidLoad()
       registerProjectCells()
       tableView.accessibilityIdentifier = "phone-project-list"
-      search.placeholder = sloc("Find a project")
-      search.accessibilityIdentifier = "phone-project-search"
-      (search.returnKeyType, search.autocorrectionType) = (.search, .no)
-      search.adjustsFontForContentSizeCategory = true
-      search.font = .preferredFont(forTextStyle: .body)
+      (search.placeholder, search.accessibilityIdentifier, search.returnKeyType, search.autocorrectionType) = (sloc("Find a project"), "phone-project-search", .search, .no)
+      (search.adjustsFontForContentSizeCategory, search.font) = (true, .preferredFont(forTextStyle: .body))
       search.addTarget(self, action: #selector(filterProjects), for: .editingChanged)
       search.addTarget(self, action: #selector(endSearch), for: .editingDidEndOnExit)
       let header = UIView(frame: CGRect(x: 0, y: 0, width: tableView.bounds.width, height: 48))
       header.addSubview(search)
       (tableView.tableHeaderView, tableView.backgroundView) = (header, empty)
-      (empty.textColor, empty.numberOfLines, empty.textAlignment) = (.secondaryLabel, 0, .center)
-      empty.font = .preferredFont(forTextStyle: .body)
-      empty.adjustsFontForContentSizeCategory = true
+      (empty.textColor, empty.numberOfLines, empty.textAlignment, empty.font, empty.adjustsFontForContentSizeCategory) = (.secondaryLabel, 0, .center, .preferredFont(forTextStyle: .body), true)
       _ = source
     }
     override func viewDidLayoutSubviews() {
@@ -137,9 +126,7 @@
     }
     func show(_ model: MobileProjectDirectory, env: NativeViewContext) {
       updateTable {
-        if directory?.sidebar.state.disclosureAccount != model.sidebar.state.disclosureAccount {
-          search.text = ""
-        }
+        if directory?.sidebar.state.disclosureAccount != model.sidebar.state.disclosureAccount { search.text = "" }
         (self.env, directory) = (env, model)
         filterProjects()
       }
@@ -161,24 +148,18 @@
     private func configure(_ cell: UITableViewCell, key: Key) {
       didConfigure(cell)
       directory?.configure(cell, key: key, env: env)
-      bindOpen(
-        cell, key: key, lookup: { [weak self] in self?.source.itemIdentifier(for: $0) },
-        open: { [weak self] cell, key in
-          guard let self else { return false }
-          return directory?.open(cell, key: key, env: env) ?? false
-        })
+      bindOpen(cell, key: key, lookup: { [weak self] in self?.source.itemIdentifier(for: $0) }, open: { [weak self] cell, key in
+        guard let self else { return false }
+        return directory?.open(cell, key: key, env: env) ?? false
+      })
     }
     override func openRow(at path: IndexPath) {
-      if let key = source.itemIdentifier(for: path), let cell = tableView.cellForRow(at: path) {
-        directory?.open(cell, key: key, env: env)
-      }
+      if let key = source.itemIdentifier(for: path), let cell = tableView.cellForRow(at: path) { directory?.open(cell, key: key, env: env) }
     }
   }
   final class MobileProjectHeaderCell: MobileSidebarHomeController.Cell {
-    private let name = TouchPrimaryActionButton(type: .system)
-    private let toggle = TouchPrimaryActionButton(type: .system)
-    private let mute = NativeIcon(symbol: "bell.slash")
-    private let activity = SidebarHiddenBadgeView()
+    private let (name, toggle) = (TouchPrimaryActionButton(type: .system), TouchPrimaryActionButton(type: .system))
+    private let (mute, activity) = (NativeIcon(symbol: "bell.slash"), SidebarHiddenBadgeView())
     private var hoverActions: UIStackView?
     private let (pager, dragDrop) = (ProjectFolder.Pager(), MobileStringDragDrop())
     private var (account, env) = (nil as String?, NativeViewContext())
@@ -198,9 +179,7 @@
       dragDrop.configure(
         on: self, drag: true, drop: true,
         dragProvider: { [weak self] in
-          guard let self, let id = source?.project.id, matches(id, account: account) else {
-            return nil
-          }
+          guard let self, let id = source?.project.id, matches(id, account: account) else { return nil }
           return .sidebarString(SidebarDragItem.project(id).payload)
         },
         canDrop: { [weak self] in
@@ -210,9 +189,7 @@
         prepareDrop: { [weak self] in
           guard let self, let id = source?.project.id else { return nil }
           let acc = account
-          return { [weak self] item, _ in
-            if let self, matches(id, account: acc) { _ = source?.drop(item) }
-          }
+          return { [weak self] item, _ in if let self, matches(id, account: acc) { _ = source?.drop(item) } }
         })
       onHover { [weak self] in self?.showHoverActions($0) }
       isAccessibilityElement = false
@@ -235,41 +212,28 @@
       let (proj, expanded, id) = (header.project, header.isExpanded, header.project.id)
       if source?.project.name != proj.name || source?.project.icon != proj.icon {
         name.configuration = .sidebarPlain(
-          title: (proj.icon.map { "\($0)  " } ?? "") + proj.name,
-          image: proj.icon == nil ? .sym("folder") : nil, padding: Space.small,
-          insets: .zero, color: PhoneSidebarStyle.ink, font: .preferredFont(forTextStyle: .body),
-          lineBreak: .byTruncatingTail)
+          title: (proj.icon.map { "\($0)  " } ?? "") + proj.name, image: proj.icon == nil ? .sym("folder") : nil,
+          padding: Space.small, insets: .zero, color: PhoneSidebarStyle.ink, font: .preferredFont(forTextStyle: .body), lineBreak: .byTruncatingTail)
       }
       source = header
       if hoverActions != nil { showHoverActions(true) }
-      (name.isEnabled, mute.isHidden, toggle.isEnabled) = (
-        env.isEnabled, !proj.isMuted, env.isEnabled
-      )
+      (name.isEnabled, mute.isHidden, toggle.isEnabled) = (env.isEnabled, !proj.isMuted, env.isEnabled)
       name.configureAccessibility(
-        id: "sidebar-project-\(id)", label: proj.name,
-        value: proj.isMuted ? sloc("Muted project") : nil,
+        id: "sidebar-project-\(id)", label: proj.name, value: proj.isMuted ? sloc("Muted project") : nil,
         selected: header.boardsEnabled && header.pages.isBoardShown)
-      let newAct = UIAccessibilityCustomAction(name: sloc("New session in project")) {
-        [weak self] _ in
-        guard let self, matches(id, account: account), let src = source,
-          let run = src.menu.actions.newSessionInProject
-        else { return false }
+      let newAct = UIAccessibilityCustomAction(name: sloc("New session in project")) { [weak self] _ in
+        guard let self, matches(id, account: account), let src = source, let run = src.menu.actions.newSessionInProject else { return false }
         run(src.project)
         return true
       }
-      let canNew = !proj.isPlaceholder && header.menu.actions.newSessionInProject != nil
-      name.accessibilityCustomActions = canNew ? [newAct] : nil
+      name.accessibilityCustomActions = !proj.isPlaceholder && header.menu.actions.newSessionInProject != nil ? [newAct] : nil
       activity.show(key: id, hidden: header.folderMarker, in: env)
-      let sym = expanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical"
-      toggle.setImage(.sym(sym), for: .normal)
-      let lbl = sloc(expanded ? "Collapse project" : "Expand project")
-      let val = sloc(expanded ? "Expanded" : "Collapsed")
-      toggle.configureAccessibility(id: "sidebar-project-toggle-\(id)", label: lbl, value: val)
+      toggle.setImage(.sym(expanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical"), for: .normal)
+      toggle.configureAccessibility(id: "sidebar-project-toggle-\(id)", label: sloc(expanded ? "Collapse project" : "Expand project"), value: sloc(expanded ? "Expanded" : "Collapsed"))
       pager.update(header)
     }
     private func matches(_ id: String, account: String?) -> Bool {
-      self.account == account && source?.project.id == id && source?.project.isPlaceholder == false
-        && env.isEnabled
+      self.account == account && source?.project.id == id && source?.project.isPlaceholder == false && env.isEnabled
     }
     func menuConfiguration() -> UIContextMenuConfiguration? {
       guard let id = source?.project.id, matches(id, account: account) else { return nil }
@@ -277,14 +241,10 @@
     }
     private func menu(_ id: String, account: String?) -> UIMenu? {
       guard matches(id, account: account), let source else { return nil }
-      return source.folderMenu.nativeMenu(in: env) { [weak self] in
-        self?.matches(id, account: account) == true
-      }
+      return source.folderMenu.nativeMenu(in: env) { [weak self] in self?.matches(id, account: account) == true }
     }
     func showHoverActions(_ visible: Bool) {
-      guard visible, let source, matches(source.project.id, account: account),
-        let line = activity.superview as? UIStackView
-      else {
+      guard visible, let source, matches(source.project.id, account: account), let line = activity.superview as? UIStackView else {
         hoverActions?.removeFromSuperview()
         hoverActions = nil
         activity.isHidden = activity.activity.isEmpty
@@ -297,24 +257,15 @@
       }
       let (id, create) = (source.project.id, TouchPrimaryActionButton(type: .system))
       create.setImage(.sym("plus.bubble"), for: .normal)
-      create.configureAccessibility(
-        id: "project-new-session", label: sloc("New session in project"))
-      create.onTap { [weak self, account] in
-        if let self, matches(id, account: account), let hdr = self.source {
-          hdr.menu.actions.newSessionInProject?(hdr.project)
-        }
-      }
+      create.configureAccessibility(id: "project-new-session", label: sloc("New session in project"))
+      create.onTap { [weak self, account] in if let self, matches(id, account: account), let hdr = self.source { hdr.menu.actions.newSessionInProject?(hdr.project) } }
       create.isHidden = !canCreate
       let actions = UIButton(type: .system)
       actions.setImage(.sym("ellipsis"), for: .normal)
-      actions.accessibilityLabel = sloc("Project actions")
-      actions.showsMenuAsPrimaryAction = true
-      actions.menu = UIMenu.deferred { [weak self, account] in
-        self?.menu(id, account: account)?.children ?? []
-      }
+      (actions.accessibilityLabel, actions.showsMenuAsPrimaryAction) = (sloc("Project actions"), true)
+      actions.menu = UIMenu.deferred { [weak self, account] in self?.menu(id, account: account)?.children ?? [] }
       let controls = UIStackView(arrangedSubviews: [create, actions])
-      (controls.tintColor, controls.spacing) = (.secondaryLabel, Space.small)
-      (hoverActions, activity.isHidden) = (controls, true)
+      (controls.tintColor, controls.spacing, hoverActions, activity.isHidden) = (.secondaryLabel, Space.small, controls, true)
       line.insertArrangedSubview(controls, at: line.arrangedSubviews.count - 1)
     }
   }
@@ -343,42 +294,30 @@
       moreView.show(more, env: env, resetMarker: changed)
       if window != nil { observe() }
     }
-    private func observe() {
-      observation.show(hidden) { [weak self] in self?.moreView.showMarker($0) }
-    }
+    private func observe() { observation.show(hidden) { [weak self] in self?.moreView.showMarker($0) } }
   }
   final class MobileSidebarHeadingCell: UITableViewCell {
-    private let disclosure = TouchPrimaryActionButton(type: .system)
-    private let (activity, line) = (SidebarHiddenBadgeView(), UIStackView())
+    private let (disclosure, activity, line) = (TouchPrimaryActionButton(type: .system), SidebarHiddenBadgeView(), UIStackView())
     let actions = MobileSidebarHeadingActions()
     private let dragDrop = MobileStringDragDrop()
-    private var source: SidebarHeadingSource?
-    private var (account, env) = (nil as String?, NativeViewContext())
+    private var (source, account, env) = (nil as SidebarHeadingSource?, nil as String?, NativeViewContext())
     private let inset = Space.medium
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
       super.init(style: style, reuseIdentifier: reuseIdentifier)
       (isAccessibilityElement, selectionStyle, backgroundColor) = (false, .none, .clear)
-      disclosure.contentHorizontalAlignment = .leading
-      disclosure.isPointerInteractionEnabled = true
-      (line.alignment, contentView.layer.cornerRadius) = (.center, Theme.Radius.small)
+      (disclosure.contentHorizontalAlignment, disclosure.isPointerInteractionEnabled, line.alignment, contentView.layer.cornerRadius) = (.leading, true, .center, Theme.Radius.small)
       disclosure.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
       disclosure.onTap { [weak self] in self?.source?.toggle() }
       for view in [disclosure, activity, UIView(), actions] { line.addArrangedSubview(view) }
       pinToContentView(line, leading: inset, trailing: inset)
-      disclosure.heightAnchor.constraint(greaterThanOrEqualToConstant: Theme.Control.target)
-        .isActive = true
+      disclosure.heightAnchor.constraint(greaterThanOrEqualToConstant: Theme.Control.target).isActive = true
       dragDrop.configure(
-        on: self,
-        canDrop: { [weak self] in self?.source?.drop != nil && self?.env.isEnabled == true },
+        on: self, canDrop: { [weak self] in self?.source?.drop != nil && self?.env.isEnabled == true },
         highlight: { [weak self] in self?.target($0) },
         prepareDrop: { [weak self] in
           guard let self, let title = source?.title else { return nil }
           let acc = account
-          return { [weak self] item, _ in
-            if let self, account == acc, source?.title == title, env.isEnabled {
-              _ = source?.drop?(item)
-            }
-          }
+          return { [weak self] item, _ in if let self, account == acc, source?.title == title, env.isEnabled { _ = source?.drop?(item) } }
         })
     }
     required init?(coder: NSCoder) { nil }
@@ -390,46 +329,33 @@
       target(false)
     }
     func show(_ section: SidebarSections.Section, sidebar: SidebarView, env: NativeViewContext) {
-      let hdr = sidebar.heading(section, expanded: sidebar.expansion(of: section.title))
-      show(hdr, account: sidebar.state.disclosureAccount, env: env)
+      show(sidebar.heading(section, expanded: sidebar.expansion(of: section.title)), account: sidebar.state.disclosureAccount, env: env)
     }
     func showGrids(sidebar: SidebarView, env: NativeViewContext) {
-      let hdr = SidebarHeadingSource(title: "Grids", expansion: sidebar.expansion(of: "Grids"))
-      show(hdr, account: sidebar.state.disclosureAccount, env: env)
+      show(SidebarHeadingSource(title: "Grids", expansion: sidebar.expansion(of: "Grids")), account: sidebar.state.disclosureAccount, env: env)
     }
     func show(_ next: SidebarHeadingSource, account: String?, env: NativeViewContext) {
       if self.account != account || source?.title != next.title {
         activity.clear()
         target(false)
       }
-      let refresh =
-        source?.title != next.title || source?.expanded != next.expanded
-        || SidebarTextEnv(self.env) != SidebarTextEnv(env)
+      let refresh = source?.title != next.title || source?.expanded != next.expanded || SidebarTextEnv(self.env) != SidebarTextEnv(env)
       (self.account, self.env, source) = (account, env, next)
       if next.drop == nil || !env.isEnabled { target(false) }
       (line.tintColor, disclosure.isEnabled) = (env.tint(Theme.mutedText), env.isEnabled)
       if refresh { showDisclosure(next) }
-      if let marker = next.marker {
-        activity.show(key: next.title, hidden: marker, in: env)
-      } else {
-        activity.clear()
-      }
+      if let marker = next.marker { activity.show(key: next.title, hidden: marker, in: env) } else { activity.clear() }
       actions.show(next.controls, title: next.title, account: account, env: env)
       setNeedsLayout()
     }
     private func showDisclosure(_ next: SidebarHeadingSource) {
       line.applyDirection(env)
-      let weight: UIFont.Weight = env.legibilityWeight == .bold ? .semibold : .medium
-      let font = UIFont.systemFont(ofSize: env.font(.caption1).pointSize, weight: weight)
+      let font = UIFont.systemFont(ofSize: env.font(.caption1).pointSize, weight: env.legibilityWeight == .bold ? .semibold : .medium)
       let ctrl = next.disclosure
-      let img = UIImage(
-        systemName: ctrl.symbol, withConfiguration: UIImage.SymbolConfiguration(font: font))
-      disclosure.configuration = .sidebarPlain(
-        title: next.title, image: img, padding: Space.extraSmall, insets: .zero, font: font,
-        lineBreak: .byTruncatingTail)
+      let img = UIImage(systemName: ctrl.symbol, withConfiguration: UIImage.SymbolConfiguration(font: font))
+      disclosure.configuration = .sidebarPlain(title: next.title, image: img, padding: Space.extraSmall, insets: .zero, font: font, lineBreak: .byTruncatingTail)
       disclosure.semanticContentAttribute = line.semanticContentAttribute
-      let val = env.loc(next.expanded ? "Expanded" : "Collapsed")
-      disclosure.configureAccessibility(id: ctrl.id, label: next.title, value: val)
+      disclosure.configureAccessibility(id: ctrl.id, label: next.title, value: env.loc(next.expanded ? "Expanded" : "Collapsed"))
       (disclosure.accessibilityTraits, disclosure.toolTip) = ([.button, .header], ctrl.title)
     }
     private func target(_ active: Bool) {
@@ -437,8 +363,7 @@
       contentView.layer.borderWidth = active ? 1.5 : 0
     }
     override func layoutSubviews() {
-      let markW = activity.isHidden ? 0 : activity.intrinsicContentSize.width
-      actions.fit(in: bounds.width - 2 * inset - disclosure.intrinsicContentSize.width - markW)
+      actions.fit(in: bounds.width - 2 * inset - disclosure.intrinsicContentSize.width - (activity.isHidden ? 0 : activity.intrinsicContentSize.width))
       super.layoutSubviews()
     }
   }
@@ -457,10 +382,7 @@
       (title, buttons) = (nil, [])
       if !isHidden { isHidden = true }
     }
-    func show(
-      _ buttons: [SidebarHeadingSource.Control], title: String, account: String?,
-      env: NativeViewContext
-    ) {
+    func show(_ buttons: [SidebarHeadingSource.Control], title: String, account: String?, env: NativeViewContext) {
       (self.buttons, self.title, self.account, self.env) = (buttons, title, account, env)
       applyDirection(env)
       if isHidden != buttons.isEmpty { isHidden = buttons.isEmpty }
@@ -472,49 +394,31 @@
       }
       for (btn, ctrl) in zip(controls, buttons) { configure(btn, ctrl) }
       if controls.count > 1 {
-        let label = SidebarHeadingSource.overflowTitle(for: title, locale: env.locale)
-        let id = SidebarHeadingSource.overflowID(for: title)
-        configure(overflow, .init(id: id, title: label, symbol: "ellipsis"))
+        configure(overflow, .init(id: SidebarHeadingSource.overflowID(for: title), title: SidebarHeadingSource.overflowTitle(for: title, locale: env.locale), symbol: "ellipsis"))
       }
     }
     var idealWidth: CGFloat { CGFloat(buttons.count) * Theme.Control.target }
     @discardableResult func fit(in room: CGFloat) -> CGFloat {
       guard !isHidden else { return 0 }
-      inlineCount = SidebarHeadingSource.inlineCount(
-        total: controls.count, room: room, slotWidth: Theme.Control.target)
-      for (idx, ctrl) in controls.enumerated() where ctrl.isHidden != (idx >= inlineCount) {
-        ctrl.isHidden = idx >= inlineCount
-      }
-      if overflow.isHidden != (inlineCount == controls.count) {
-        overflow.isHidden = inlineCount == controls.count
-      }
-      let slots = CGFloat(max(1, Int(floor(room / Theme.Control.target))))
-      return min(idealWidth, slots * Theme.Control.target)
+      inlineCount = SidebarHeadingSource.inlineCount(total: controls.count, room: room, slotWidth: Theme.Control.target)
+      for (idx, ctrl) in controls.enumerated() where ctrl.isHidden != (idx >= inlineCount) { ctrl.isHidden = idx >= inlineCount }
+      if overflow.isHidden != (inlineCount == controls.count) { overflow.isHidden = inlineCount == controls.count }
+      return min(idealWidth, CGFloat(max(1, Int(floor(room / Theme.Control.target)))) * Theme.Control.target)
     }
     private func makeButton(index: Int? = nil) -> UIButton {
       let btn = UIButton(type: .system)
       btn.isPointerInteractionEnabled = true
       btn.pinSize(Theme.Control.target, Theme.Control.target, priority: UILayoutPriority(999))
-      if let index {
-        btn.onTap { [weak self] in
-          if let self, env.isEnabled, buttons.indices.contains(index) { buttons[index].press?() }
-        }
-      }
+      if let index { btn.onTap { [weak self] in if let self, env.isEnabled, buttons.indices.contains(index) { buttons[index].press?() } } }
       return btn
     }
     private func configure(_ button: UIButton, _ control: SidebarHeadingSource.Control) {
-      let isMenu = button === overflow || control.menu != nil
-      let localized = env.locale.locText(control.title)
-      if button.accessibilityIdentifier != control.id {
-        button.setImage(.sym(control.symbol), for: .normal)
-      }
+      let (isMenu, localized) = (button === overflow || control.menu != nil, env.locale.locText(control.title))
+      if button.accessibilityIdentifier != control.id { button.setImage(.sym(control.symbol), for: .normal) }
       button.configureAccessibility(id: control.id, label: localized, help: control.hint)
-      button.toolTip = localized
-      (button.isEnabled, button.showsMenuAsPrimaryAction) = (env.isEnabled, isMenu)
+      (button.toolTip, button.isEnabled, button.showsMenuAsPrimaryAction) = (localized, env.isEnabled, isMenu)
       if isMenu, button.menu == nil {
-        button.menu = UIMenu.deferred { [weak self, weak button] in
-          button?.accessibilityIdentifier.flatMap { self?.menuItems(for: $0) } ?? []
-        }
+        button.menu = UIMenu.deferred { [weak self, weak button] in button?.accessibilityIdentifier.flatMap { self?.menuItems(for: $0) } ?? [] }
       } else if !isMenu {
         button.menu = nil
       }
@@ -524,21 +428,14 @@
       let locale = env.locale
       let valid = { [weak self, account, ids = buttons.map(\.id)] in
         guard let self else { return false }
-        return self.account == account && self.title == title && env.isEnabled
-          && buttons.map(\.id) == ids
+        return self.account == account && self.title == title && env.isEnabled && buttons.map(\.id) == ids
       }
-      if let ctrl = buttons.first(where: { $0.id == id }) {
-        return ctrl.menu?(locale).elements(valid) ?? []
-      }
+      if let ctrl = buttons.first(where: { $0.id == id }) { return ctrl.menu?(locale).elements(valid) ?? [] }
       guard id == SidebarHeadingSource.overflowID(for: title) else { return [] }
       return buttons.dropFirst(inlineCount).map { ctrl in
         let (label, img) = (locale.locText(ctrl.title), NativeImage.sym(ctrl.symbol))
-        if let menu = ctrl.menu?(locale) {
-          return UIMenu(title: label, image: img, children: menu.elements(valid))
-        }
-        let act = UIAction(title: label, image: img) { [weak self] _ in
-          if valid() { self?.buttons.first { $0.id == ctrl.id }?.press?() }
-        }
+        if let menu = ctrl.menu?(locale) { return UIMenu(title: label, image: img, children: menu.elements(valid)) }
+        let act = UIAction(title: label, image: img) { [weak self] _ in if valid() { self?.buttons.first { $0.id == ctrl.id }?.press?() } }
         act.accessibilityIdentifier = ctrl.id
         return act
       }
@@ -550,27 +447,16 @@
     static func sidebarMenu() -> SidebarHeadingMenu { SidebarHeadingMenu() }
     func addSidebarSeparator() {}
     func addSidebarHeader(_ heading: String) { title = heading }
-    func sidebarSubmenu(_ title: String, symbol: String? = nil, enabled: Bool = true)
-      -> SidebarHeadingMenu
-    {
+    func sidebarSubmenu(_ title: String, symbol: String? = nil, enabled: Bool = true) -> SidebarHeadingMenu {
       let sub = SidebarHeadingMenu()
-      items.append { valid in
-        let kids = sub.elements { enabled && valid() }
-        return UIMenu(title: title, image: symbol.flatMap(NativeImage.sym), children: kids)
-      }
+      items.append { valid in UIMenu(title: title, image: symbol.flatMap(NativeImage.sym), children: sub.elements { enabled && valid() }) }
       return sub
     }
-    func sidebarAction(
-      _ title: String, symbol: String? = nil, checked: Bool = false, enabled: Bool = true,
-      destructive: Bool = false, perform: @escaping @MainActor () -> Void
-    ) {
+    func sidebarAction(_ title: String, symbol: String? = nil, checked: Bool = false, enabled: Bool = true, destructive: Bool = false, perform: @escaping @MainActor () -> Void) {
       items.append { valid in
         var attrs: UIMenuElement.Attributes = destructive ? .destructive : []
         if !enabled { attrs.insert(.disabled) }
-        return UIAction(
-          title: title, image: symbol.flatMap(NativeImage.sym), attributes: attrs,
-          state: checked ? .on : .off
-        ) { _ in if enabled && valid() { perform() } }
+        return UIAction(title: title, image: symbol.flatMap(NativeImage.sym), attributes: attrs, state: checked ? .on : .off) { _ in if enabled && valid() { perform() } }
       }
     }
     func elements(_ valid: @escaping () -> Bool) -> [UIMenuElement] {
@@ -579,20 +465,14 @@
     }
   }
   final class MobilePhoneSidebarHeaderView: NativeLayoutView {
-    private let (home, back) = (SidebarHeaderView(), TouchPrimaryActionButton(type: .system))
-    private let title = NativeLabel("", lines: 1)
-    private let actions = MobileSidebarHeadingActions()
-    private let close = TouchPrimaryActionButton(type: .system)
+    private let (home, back, title) = (SidebarHeaderView(), TouchPrimaryActionButton(type: .system), NativeLabel("", lines: 1))
+    private let (actions, close) = (MobileSidebarHeadingActions(), TouchPrimaryActionButton(type: .system))
     private var (goBack, dismiss): ((() -> Void)?, (() -> Void)?) = (nil, nil)
     private let (closeSize, homeInset): (CGFloat, CGFloat) = (48, 28)
     override init(frame: CGRect) {
       super.init(frame: frame)
-      title.textColor = PhoneSidebarStyle.ink
-      (title.isHeading, actions.tintColor) = (true, PhoneSidebarStyle.ink)
-      func setup(
-        _ btn: TouchPrimaryActionButton, _ sym: String, _ id: String,
-        _ fire: @escaping @MainActor () -> Void
-      ) {
+      (title.textColor, title.isHeading, actions.tintColor) = (PhoneSidebarStyle.ink, true, PhoneSidebarStyle.ink)
+      func setup(_ btn: TouchPrimaryActionButton, _ sym: String, _ id: String, _ fire: @escaping @MainActor () -> Void) {
         btn.setImage(.sym(sym), for: .normal)
         btn.identify(id)
         btn.onTap(fire)
@@ -602,35 +482,20 @@
       setup(close, "sidebar.left", "phone-sidebar-close") { [weak self] in self?.dismiss?() }
       addSubviews([home, back, title, actions, close])
     }
-    func show(
-      sidebar: SidebarView, page: PhoneSidebarSection, back backAction: @escaping () -> Void,
-      env: NativeViewContext
-    ) {
+    func show(sidebar: SidebarView, page: PhoneSidebarSection, back backAction: @escaping () -> Void, env: NativeViewContext) {
       let isHome = page == .home
       applyDirection(env)
       (goBack, dismiss) = (isHome ? nil : backAction, sidebar.closePhoneSidebar)
-      (home.isHidden, back.isHidden, title.isHidden) = (!isHome, isHome, isHome)
-      (close.isHidden, back.isEnabled, close.isEnabled) = (
-        dismiss == nil, env.isEnabled, env.isEnabled
-      )
-      back.accessibilityLabel = env.loc("Back")
-      close.accessibilityLabel = env.loc("Close sidebar")
-      close.setSurface(
-        background: .systemBackground, border: PhoneSidebarStyle.divider.resolved(in: env),
-        borderWidth: 1, cornerRadius: closeSize / 2, continuous: false)
+      (home.isHidden, back.isHidden, title.isHidden, close.isHidden) = (!isHome, isHome, isHome, dismiss == nil)
+      (back.isEnabled, close.isEnabled, back.accessibilityLabel, close.accessibilityLabel) = (env.isEnabled, env.isEnabled, env.loc("Back"), env.loc("Close sidebar"))
+      close.setSurface(background: .systemBackground, border: PhoneSidebarStyle.divider.resolved(in: env), borderWidth: 1, cornerRadius: closeSize / 2, continuous: false)
       if isHome {
         home.show(state: sidebar.state, actions: sidebar.actions, in: env)
       } else {
-        title.font = env.font(.headline)
+        (title.font, title.value) = (env.font(.headline), env.loc(page == .projects ? "Projects" : "All sessions"))
         title.align(env.isRightToLeft ? .right : .left)
-        title.value = env.loc(page == .projects ? "Projects" : "All sessions")
       }
-      if page == .projects {
-        let acc = sidebar.state.disclosureAccount
-        actions.show(sidebar.projectHeadingControls, title: "Projects", account: acc, env: env)
-      } else {
-        actions.clear()
-      }
+      if page == .projects { actions.show(sidebar.projectHeadingControls, title: "Projects", account: sidebar.state.disclosureAccount, env: env) } else { actions.clear() }
       invalidateMeasurement()
     }
     override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -638,9 +503,7 @@
       let btn = close.isHidden ? 0 : closeSize
       let content: CGSize
       if home.isHidden {
-        let wide = Theme.Control.target + title.intrinsicContentSize.width + actions.idealWidth
-        content = CGSize(
-          width: wide, height: max(Theme.Control.target, title.intrinsicContentSize.height))
+        content = CGSize(width: Theme.Control.target + title.intrinsicContentSize.width + actions.idealWidth, height: max(Theme.Control.target, title.intrinsicContentSize.height))
       } else {
         let pad = homeInset + Space.small
         let brand = home.frames(width: proposed.map { max(0, $0 - btn - pad) }).size
@@ -667,16 +530,14 @@
     private var relay: SearchTextRelay?
     override init(frame: CGRect) {
       super.init(frame: frame)
-      (searchBarStyle, autocapitalizationType) = (.minimal, .none)
-      (autocorrectionType, delegate) = (.no, self)
+      (searchBarStyle, autocapitalizationType, autocorrectionType, delegate) = (.minimal, .none, .no, self)
       searchTextField.adjustsFontForContentSizeCategory = true
       searchTextField.identify("sidebar-session-search")
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
     func preferredSize(in limit: ControlSizeLimit) -> CGSize {
       let wide = limit.width.flatMap { $0.isFinite ? $0 : nil } ?? bounds.width
-      let size = sizeThatFits(CGSize(width: wide, height: .greatestFiniteMagnitude))
-      return CGSize(width: wide, height: max(Theme.Control.target, size.height))
+      return CGSize(width: wide, height: max(Theme.Control.target, sizeThatFits(CGSize(width: wide, height: .greatestFiniteMagnitude)).height))
     }
     func show(text: String, relay: SearchTextRelay, env: NativeViewContext) {
       self.relay = relay
@@ -689,12 +550,8 @@
     func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
       if relay?.latest.value != searchText { relay?.latest.value = searchText }
     }
-    func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
-      searchBar.setShowsCancelButton(true, animated: true)
-    }
-    func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
-      searchBar.setShowsCancelButton(false, animated: true)
-    }
+    func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) { searchBar.setShowsCancelButton(true, animated: true) }
+    func searchBarTextDidEndEditing(_ searchBar: UISearchBar) { searchBar.setShowsCancelButton(false, animated: true) }
     func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
       let field = searchBar.searchTextField
       if field.markedTextRange != nil { field.unmarkText() } else { field.resignFirstResponder() }

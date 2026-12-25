@@ -88,43 +88,38 @@ nonisolated public struct ThemeColor: Hashable, Sendable {
   @MainActor public func resolve(in env: NativeViewContext) -> NativeColor {
     let (dark, high, palette) = (env.colorScheme == .dark, env.colorSchemeContrast == .increased, env.omnigentTheme.palette(for: env.colorScheme))
     func canvas() -> SRGB { SRGB(palette.canvas ?? (dark ? NativeColor(white: 0.08, alpha: 1) : .white)) }
-    let base: NativeColor =
-      if let pair = Self.statusPairs[role] { dark ? pair.dark : pair.light }
-      else {
-        switch role {
-        case .surface: canvas().mixed(with: dark ? .white : .black, by: dark ? 0.06 : 0.025).color
-        case .codeSurface: canvas().mixed(with: .black, by: dark ? 0.18 : 0.035).color
-        case .border: NativeColor.primaryText.applyingOpacity(high ? 0.5 : 0.14)
-        case .hover: NativeColor.primaryText.applyingOpacity(high ? 0.12 : 0.05)
-        case .focus: NativeColor.primaryText.applyingOpacity(high ? 0.6 : 0.3)
-        case .userBubble: NativeColor.primaryText.applyingOpacity(dark ? 0.1 : 0.06)
-        case .rowSelection: palette.accent.applyingOpacity(ThemeContrast.roles(in: env).rowSelectionOpacity)
-        case .onAccent: ThemeContrast.roles(in: env).onPrimary.color
-        case .mutedText: ThemeContrast.roles(in: env).mutedText.color
-        case .accent: ThemeContrast.roles(in: env).primaryFill.color
-        case .controlTint: ThemeContrast.roles(in: env).controlTint.color
-        case .brandAccent: palette.brandAccent
-        case .attention: ThemeContrast.roles(in: env).attention.color
-        case .attentionFill: ThemeContrast.roles(in: env).attentionFillColor
-        case .link: palette.link
-        case .selection: palette.selection
-        case .primary: .primaryText
-        case .fixed(let color): color
-        default: .secondaryText
-        }
+    let base: NativeColor = if let pair = Self.statusPairs[role] { dark ? pair.dark : pair.light } else {
+      switch role {
+      case .surface: canvas().mixed(with: dark ? .white : .black, by: dark ? 0.06 : 0.025).color
+      case .codeSurface: canvas().mixed(with: .black, by: dark ? 0.18 : 0.035).color
+      case .border: NativeColor.primaryText.applyingOpacity(high ? 0.5 : 0.14)
+      case .hover: NativeColor.primaryText.applyingOpacity(high ? 0.12 : 0.05)
+      case .focus: NativeColor.primaryText.applyingOpacity(high ? 0.6 : 0.3)
+      case .userBubble: NativeColor.primaryText.applyingOpacity(dark ? 0.1 : 0.06)
+      case .rowSelection: palette.accent.applyingOpacity(ThemeContrast.roles(in: env).rowSelectionOpacity)
+      case .onAccent: ThemeContrast.roles(in: env).onPrimary.color
+      case .mutedText: ThemeContrast.roles(in: env).mutedText.color
+      case .accent: ThemeContrast.roles(in: env).primaryFill.color
+      case .controlTint: ThemeContrast.roles(in: env).controlTint.color
+      case .brandAccent: palette.brandAccent
+      case .attention: ThemeContrast.roles(in: env).attention.color
+      case .attentionFill: ThemeContrast.roles(in: env).attentionFillColor
+      case .link: palette.link
+      case .selection: palette.selection
+      case .primary: .primaryText
+      case .fixed(let color): color
+      default: .secondaryText
       }
+    }
     let resolved = base.resolved(in: env)
     return alpha == 1 ? resolved : resolved.applyingOpacity(alpha)
   }
 }
 nonisolated enum ThemeContrast {
-  struct Key: Hashable, Sendable {
-    let palette: ThemePalette
-    let dark, increased: Bool
-  }
+  struct Key: Hashable, Sendable { let (palette, dark, increased): (ThemePalette, Bool, Bool) }
   struct Roles: Hashable, Sendable {
-    let primaryFill, onPrimary, controlTint, attention, mutedText: SRGB
-    let capsuleOpacity, rowSelectionOpacity: Double
+    let (primaryFill, onPrimary, controlTint, attention, mutedText): (SRGB, SRGB, SRGB, SRGB, SRGB)
+    let (capsuleOpacity, rowSelectionOpacity): (Double, Double)
     var attentionFillColor: NativeColor { attention.color.applyingOpacity(capsuleOpacity) }
   }
   static let capsuleOpacities = [0.15, 0.12, 0.09, 0.06]
@@ -146,8 +141,7 @@ nonisolated enum ThemeContrast {
     let palette = key.palette
     let canvas = palette.canvas.map { composite($0, over: .white) } ?? (key.dark ? SRGB(hex: 0x1E1E1E) : .white)
     let systemSidebar = key.dark ? SRGB(hex: 0x323236) : SRGB(hex: 0xE3E3E8)
-    let sidebar = palette.sidebarTint.map { composite($0, over: systemSidebar) } ?? systemSidebar
-    return [canvas, surface(canvas, dark: key.dark), systemSidebar, sidebar]
+    return [canvas, surface(canvas, dark: key.dark), systemSidebar, palette.sidebarTint.map { composite($0, over: systemSidebar) } ?? systemSidebar]
   }
   static func selectedRows(_ key: Key) -> [SRGB] { selectedRows(key, opacity: roles(key).rowSelectionOpacity) }
   private static func selectedRows(_ key: Key, opacity: Double) -> [SRGB] {
@@ -193,15 +187,13 @@ nonisolated enum ThemeContrast {
   }
   private static func derive(_ key: Key) -> Roles {
     let (minimum, allSurfaces) = (textMinimum(increased: key.increased), surfaces(key))
-    let canvas = allSurfaces[0]
-    let (accent, brand) = (composite(key.palette.accent, over: canvas), composite(key.palette.brandAccent, over: canvas))
+    let (accent, brand) = (composite(key.palette.accent, over: allSurfaces[0]), composite(key.palette.brandAccent, over: allSurfaces[0]))
     let (primary, selection) = (primaryAction(accent, minimum: minimum), rowSelectionOpacity(key))
     let muted = SRGB(key.dark ? DesignTokens.darkMutedForeground : DesignTokens.lightMutedForeground)
-    let backgrounds = allSurfaces + selectedRows(key, opacity: selection) + glass(key)
     let attention = attention(brand, key: key, minimum: minimum)
     return Roles(
       primaryFill: primary.fill, onPrimary: primary.label, controlTint: accent.ensuringContrast(minimum, against: allSurfaces),
-      attention: attention.color, mutedText: muted.ensuringContrast(minimum, against: backgrounds),
+      attention: attention.color, mutedText: muted.ensuringContrast(minimum, against: allSurfaces + selectedRows(key, opacity: selection) + glass(key)),
       capsuleOpacity: attention.capsuleOpacity, rowSelectionOpacity: selection)
   }
   static func composite(_ color: NativeColor, over background: SRGB) -> SRGB {
@@ -228,13 +220,12 @@ nonisolated extension NativeColor {
   /// Resolves this dynamic color against the given view context.
   @MainActor public func resolved(in context: NativeViewContext) -> NativeColor {
     #if os(macOS)
-      let appearance: NSAppearance.Name =
-        switch (context.colorScheme, context.colorSchemeContrast) {
-        case (.light, .standard): .aqua
-        case (.dark, .standard): .darkAqua
-        case (.light, .increased): .accessibilityHighContrastAqua
-        case (.dark, .increased): .accessibilityHighContrastDarkAqua
-        }
+      let appearance: NSAppearance.Name = switch (context.colorScheme, context.colorSchemeContrast) {
+      case (.light, .standard): .aqua
+      case (.dark, .standard): .darkAqua
+      case (.light, .increased): .accessibilityHighContrastAqua
+      case (.dark, .increased): .accessibilityHighContrastDarkAqua
+      }
       var result = self
       NSAppearance(named: appearance)?.performAsCurrentDrawingAppearance { result = self.usingColorSpace(.extendedSRGB) ?? self }
       return result
@@ -247,16 +238,14 @@ nonisolated extension NativeColor {
   }
   /// Composes an additional opacity multiplier with the existing alpha channel.
   public func applyingOpacity(_ amount: Double) -> NativeColor { withAlphaComponent(cgColor.alpha * amount) }
-  struct Components: Equatable { let red, green, blue, opacity: Double }
+  struct Components: Equatable { let (red, green, blue, opacity): (Double, Double, Double, Double) }
   var components: Components {
     #if os(macOS)
       guard let value = usingColorSpace(.sRGB) else { return Components(red: 0, green: 0, blue: 0, opacity: cgColor.alpha) }
       return Components(red: value.redComponent, green: value.greenComponent, blue: value.blueComponent, opacity: value.alphaComponent)
     #else
       var (red, green, blue, alpha): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
-      guard unsafe getRed(&red, green: &green, blue: &blue, alpha: &alpha) else {
-        return Components(red: 0, green: 0, blue: 0, opacity: cgColor.alpha)
-      }
+      guard unsafe getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return Components(red: 0, green: 0, blue: 0, opacity: cgColor.alpha) }
       return Components(red: red, green: green, blue: blue, opacity: alpha)
     #endif
   }
@@ -281,8 +270,7 @@ nonisolated public struct CustomTheme: Codable, Hashable, Sendable {
   public static let `default` = Self(basePalette: "omni", accent: "#df3c85", darkAccent: "#df3c85", tint: "#ffffff", darkTint: "#0e0b19", contrast: 50, translucentSidebar: false)
   /// Creates a custom theme configuration.
   public init(basePalette: String, accent: String, darkAccent: String, tint: String, darkTint: String, contrast: Double, translucentSidebar: Bool) {
-    (self.basePalette, self.accent, self.darkAccent, self.tint) = (basePalette, accent, darkAccent, tint)
-    (self.darkTint, self.contrast, self.translucentSidebar) = (darkTint, contrast, translucentSidebar)
+    (self.basePalette, self.accent, self.darkAccent, self.tint, self.darkTint, self.contrast, self.translucentSidebar) = (basePalette, accent, darkAccent, tint, darkTint, contrast, translucentSidebar)
   }
   /// Generates an ``OmnigentTheme`` (`id == "custom"`) from these settings.
   public func theme() -> OmnigentTheme {
@@ -292,16 +280,12 @@ nonisolated public struct CustomTheme: Codable, Hashable, Sendable {
     let (lightAccent, darkAccentColor) = (RGB(hex: accent).color, RGB(hex: darkAccent).color)
     return OmnigentTheme(
       id: "custom", name: "Custom", blurb: "Your accent, background and contrast.",
-      light: ThemePalette(
-        accent: lightAccent, link: base.light.link, selection: lightAccent.applyingOpacity(0.12), canvas: lightBg.color,
-        sidebarTint: translucentSidebar ? nil : RGB.mix(lightBg, lightCard, 0.42).color),
-      dark: ThemePalette(
-        accent: darkAccentColor, link: base.dark.link, selection: darkAccentColor.applyingOpacity(0.18), canvas: darkBg.color,
-        canvasGlow: true, sidebarTint: translucentSidebar ? nil : RGB.mix(darkBg, darkCard, 0.34).color))
+      light: ThemePalette(accent: lightAccent, link: base.light.link, selection: lightAccent.applyingOpacity(0.12), canvas: lightBg.color, sidebarTint: translucentSidebar ? nil : RGB.mix(lightBg, lightCard, 0.42).color),
+      dark: ThemePalette(accent: darkAccentColor, link: base.dark.link, selection: darkAccentColor.applyingOpacity(0.18), canvas: darkBg.color, canvasGlow: true, sidebarTint: translucentSidebar ? nil : RGB.mix(darkBg, darkCard, 0.34).color))
   }
 }
 nonisolated struct RGB: Hashable {
-  var red, green, blue: Double
+  var (red, green, blue): (Double, Double, Double)
   init(red: Double, green: Double, blue: Double) { (self.red, self.green, self.blue) = (red, green, blue) }
   init(hex: String) {
     let digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
@@ -310,10 +294,7 @@ nonisolated struct RGB: Hashable {
   }
   static func mix(_ first: Self, _ second: Self, _ secondWeight: Double) -> Self {
     let weight = max(0, min(1, secondWeight))
-    return Self(
-      red: (first.red * (1 - weight) + second.red * weight).rounded(),
-      green: (first.green * (1 - weight) + second.green * weight).rounded(),
-      blue: (first.blue * (1 - weight) + second.blue * weight).rounded())
+    return Self(red: (first.red * (1 - weight) + second.red * weight).rounded(), green: (first.green * (1 - weight) + second.green * weight).rounded(), blue: (first.blue * (1 - weight) + second.blue * weight).rounded())
   }
   var color: NativeColor { NativeColor(red: red / 255, green: green / 255, blue: blue / 255, alpha: 1) }
 }
@@ -323,13 +304,7 @@ nonisolated public enum TerminalThemePreference: String, Hashable, Sendable, Cas
   /// Stable identity.
   public var id: Self { self }
   /// Display title.
-  public var title: String {
-    switch self {
-    case .auto: "Match app"
-    case .light: "Light"
-    case .dark: "Dark"
-    }
-  }
+  public var title: String { pick("Match app", "Light", "Dark") }
 }
 /// Device-local appearance preferences stored in `UserDefaults` under web-compatible keys.
 @Observable public final class ThemePreferences {
@@ -347,11 +322,7 @@ nonisolated public enum TerminalThemePreference: String, Hashable, Sendable, Cas
   public enum ReadError: Error, Equatable, CustomStringConvertible {
     case malformed(key: String)
     /// Human-readable error message.
-    public var description: String {
-      switch self {
-      case .malformed(let key): "The stored appearance setting \(key) is not valid; using the default."
-      }
-    }
+    public var description: String { switch self { case .malformed(let key): "The stored appearance setting \(key) is not valid; using the default." } }
   }
   /// Light, dark, or system mode.
   public var mode: AppearancePreference { didSet { defaults.set(mode.rawValue, forKey: Self.modeKey) } }
@@ -409,28 +380,23 @@ nonisolated public enum TerminalThemePreference: String, Hashable, Sendable, Cas
   }
   static func decodeSystemAccent(_ stored: Any?) -> Result<Bool, ReadError> {
     guard let stored else { return .success(false) }
-    guard !(stored is String), let uses = stored as? Bool else { return .failure(.malformed(key: systemAccentKey)) }
-    return .success(uses)
+    return !(stored is String) ? (stored as? Bool).map(Result.success) ?? .failure(.malformed(key: systemAccentKey)) : .failure(.malformed(key: systemAccentKey))
   }
   static func decodePalette(_ stored: String?) -> Result<String, ReadError> {
     guard let stored else { return .success(OmnigentTheme.omni.id) }
-    guard let data = stored.data(using: .utf8), let id = try? JSONDecoder().decode(String.self, from: data),
-      OmnigentTheme.builtIn.contains(where: { $0.id == id }) || id == "custom"
-    else { return .failure(.malformed(key: paletteKey)) }
+    guard let data = stored.data(using: .utf8), let id = try? JSONDecoder().decode(String.self, from: data), OmnigentTheme.builtIn.contains(where: { $0.id == id }) || id == "custom" else { return .failure(.malformed(key: paletteKey)) }
     return .success(id)
   }
   static func decodeCustom(_ stored: String?) -> Result<CustomTheme, ReadError> {
     guard let stored else { return .success(.default) }
-    do { return .success(try JSONDecoder().decode(CustomTheme.self, from: Data(stored.utf8))) }
-    catch { return .failure(.malformed(key: customKey)) }
+    do { return .success(try JSONDecoder().decode(CustomTheme.self, from: Data(stored.utf8))) } catch { return .failure(.malformed(key: customKey)) }
   }
   private func writePalette() {
     guard paletteID != OmnigentTheme.omni.id else {
       defaults.removeObject(forKey: Self.paletteKey)
       return
     }
-    let escaped = paletteID.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-    defaults.set("\"\(escaped)\"", forKey: Self.paletteKey)
+    defaults.set("\"\(paletteID.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\"", forKey: Self.paletteKey)
   }
   private func writeCustom() {
     switch Self.encodeCustom(custom) {
@@ -443,29 +409,23 @@ nonisolated public enum TerminalThemePreference: String, Hashable, Sendable, Cas
     encoder.outputFormatting = [.sortedKeys]
     do { return storedJSON(try encoder.encode(custom)) } catch { return .failure(.malformed(key: customKey)) }
   }
-  static func storedJSON(_ data: Data) -> Result<String, ReadError> {
-    String(bytes: data, encoding: .utf8).map(Result.success) ?? .failure(.malformed(key: customKey))
-  }
+  static func storedJSON(_ data: Data) -> Result<String, ReadError> { String(bytes: data, encoding: .utf8).map(Result.success) ?? .failure(.malformed(key: customKey)) }
 }
 /// Appearance settings column covering mode, terminal, transcript, interface, and color palette.
 public struct ThemeSettingsView: SettingsContent {
   let preferences: ThemePreferences
   private let includesData: Bool
   /// Creates the theme settings view, optionally including import/export controls.
-  public init(preferences: ThemePreferences, includesData: Bool = false) {
-    (self.preferences, self.includesData) = (preferences, includesData)
-  }
+  public init(preferences: ThemePreferences, includesData: Bool = false) { (self.preferences, self.includesData) = (preferences, includesData) }
   /// Builds the appearance and theme settings column.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let (column, settings) = (SettingsColumn(in: context), NativeValue.constant(preferences))
     let mode = column.choice("Mode", detail: "Follow your system, or force light or dark.", identifier: "settings.appearance", selection: settings.mode, segmented: true, choices: AppearancePreference.allCases, title: \.title)
     let terminal = column.choice("Terminal theme", detail: "Use a light or dark terminal, or match the app.", identifier: "settings.terminal-theme", selection: settings.terminal, choices: TerminalThemePreference.allCases, title: \.title)
     let smoothScroll = column.toggle("Smooth terminal scrolling", detail: "Scroll terminals smoothly pixel by pixel instead of snapping to rows.", identifier: "settings.appearance-terminal-smooth-scrolling", isOn: context.settingsDefaults.setting(InterfacePreferences.terminalSmoothScrollingKey, default: true))
-    column.stack.append(settingsGroup("Theme", in: context, rows: [mode, terminal, smoothScroll]))
     let (transcript, interface) = (TranscriptSettingsSection(preferences: preferences.transcript), InterfaceAppearanceSections())
     let (transcriptControls, interfaceControls) = (transcript.makeView(in: context), interface.makeView(in: context))
-    column.stack.append(transcriptControls)
-    column.stack.append(interfaceControls)
+    for view: NativeView in [settingsGroup("Theme", in: context, rows: [mode, terminal, smoothScroll]), transcriptControls, interfaceControls] { column.stack.append(view) }
     column.onUpdate { next in
       transcript.update(transcriptControls, in: next)
       interface.update(interfaceControls, in: next)
@@ -478,11 +438,9 @@ public struct ThemeSettingsView: SettingsContent {
   /// Refreshes the mounted column for the current window context.
   public func update(_ view: NativeView, in context: NativeViewContext) { (view as? SettingsColumn)?.apply(context) }
   private func addColors(to column: SettingsColumn, in context: NativeViewContext) {
-    let (controls, errors) = (ThemeColorControlsView(self, in: context), NativeSlot())
-    let hint = contentLabel("", font: context.font(.caption1), color: .secondaryText)
+    let (controls, errors, hint) = (ThemeColorControlsView(self, in: context), NativeSlot(), contentLabel("", font: context.font(.caption1), color: .secondaryText))
     let group = settingsGroup("Color theme", in: context, rows: [controls])
-    group.append(hint)
-    group.append(errors)
+    for view: NativeView in [hint, errors] { group.append(view) }
     column.stack.append(group)
     column.onUpdate { values in
       controls.update(in: values)
@@ -490,9 +448,7 @@ public struct ThemeSettingsView: SettingsContent {
       values.showSettingsErrors(preferences.readErrors, in: errors)
     }
   }
-  var paletteDescription: String {
-    preferences.paletteID == "custom" ? "Based on \(OmnigentTheme.named(preferences.custom.basePalette).name)" : preferences.theme.blurb
-  }
+  var paletteDescription: String { preferences.paletteID == "custom" ? "Based on \(OmnigentTheme.named(preferences.custom.basePalette).name)" : preferences.theme.blurb }
   func customBinding<Value>(_ keyPath: WritableKeyPath<CustomTheme, Value>) -> NativeValue<Value> {
     NativeValue({ preferences.custom[keyPath: keyPath] }, {
       becomeCustom()
@@ -514,19 +470,15 @@ public struct ThemeSettingsView: SettingsContent {
   private func becomeCustom() {
     guard preferences.paletteID != "custom" else { return }
     let base = OmnigentTheme.named(preferences.paletteID)
-    preferences.custom = CustomTheme(
-      basePalette: base.id, accent: Self.hex(base.light.accent), darkAccent: Self.hex(base.dark.accent),
-      tint: Self.hex(base.light.canvas ?? .white), darkTint: Self.hex(base.dark.canvas ?? .black),
-      contrast: preferences.custom.contrast, translucentSidebar: preferences.custom.translucentSidebar)
+    preferences.custom = CustomTheme(basePalette: base.id, accent: Self.hex(base.light.accent), darkAccent: Self.hex(base.dark.accent), tint: Self.hex(base.light.canvas ?? .white), darkTint: Self.hex(base.dark.canvas ?? .black), contrast: preferences.custom.contrast, translucentSidebar: preferences.custom.translucentSidebar)
     preferences.paletteID = "custom"
   }
   nonisolated static func hex(_ color: NativeColor) -> String {
     let channels = color.components
-    let digits = [channels.red, channels.green, channels.blue].map { value in
-      let hex = String(Int((max(0, min(1, value)) * 255).rounded()), radix: 16)
-      return hex.count == 1 ? "0" + hex : hex
-    }
-    return "#" + digits.joined()
+    return "#" + [channels.red, channels.green, channels.blue].map {
+      let byte = Int((max(0, min(1, $0)) * 255).rounded())
+      return (byte < 16 ? "0" : "") + String(byte, radix: 16)
+    }.joined()
   }
 }
 final class ThemeColorControlsView: NativeSlot {
@@ -550,13 +502,8 @@ final class ThemeColorControlsView: NativeSlot {
   init(_ theme: ThemeSettingsView, in context: NativeViewContext) {
     (self.theme, self.context) = (theme, context)
     let (body, caption) = (context.font(.body), context.font(.caption1))
-    paletteTitle = NativeLabel("Theme palette", font: body)
-    descriptionLabel = NativeLabel("", font: caption, secondary: true)
-    accentTitle = NativeLabel("Accent", font: body)
-    tintTitle = NativeLabel("Background tint", font: body)
-    contrastTitle = NativeLabel("Contrast", font: body)
-    contrastDetail = NativeLabel("Separates text, borders, and surfaces.", font: caption, secondary: true)
-    contrastValue = NativeLabel("", font: .monospacedDigit(size: body.pointSize), lines: 1)
+    (paletteTitle, descriptionLabel, accentTitle, tintTitle) = (NativeLabel("Theme palette", font: body), NativeLabel("", font: caption, secondary: true), NativeLabel("Accent", font: body), NativeLabel("Background tint", font: body))
+    (contrastTitle, contrastDetail, contrastValue) = (NativeLabel("Contrast", font: body), NativeLabel("Separates text, borders, and surfaces.", font: caption, secondary: true), NativeLabel("", font: .monospacedDigit(size: body.pointSize), lines: 1))
     let palettePair = ContentPair(NativeStack(spacing: 2, views: [paletteTitle, descriptionLabel]), palettePicker)
     #if os(macOS)
       paletteRow = NativeSlot(content: palettePair)
@@ -565,12 +512,11 @@ final class ThemeColorControlsView: NativeSlot {
     contrastValue.identify("settings.theme-contrast-value")
     palettePicker.configureAccessibility(id: "settings.theme", label: "Theme palette")
     contrastSlider.configureAccessibility(label: "Theme contrast")
-    let firstRow = configurePlatformControls(palettePair: palettePair)
     let sliderStack = NativeStack(.horizontal, spacing: 8)
     sliderStack.append(contrastSlider, share: 1)
     sliderStack.append(contrastValue)
     let rowViews: [NativeView] = [
-      firstRow, system, ContentPair(accentTitle, accentWell), ContentPair(tintTitle, tintWell),
+      configurePlatformControls(palettePair: palettePair), system, ContentPair(accentTitle, accentWell), ContentPair(tintTitle, tintWell),
       ContentPair(NativeStack(spacing: 2, views: [contrastTitle, contrastDetail]), SizedContent(sliderStack, width: 224)), translucent,
     ]
     let rows = NativeStack(spacing: 10)
@@ -588,8 +534,7 @@ final class ThemeColorControlsView: NativeSlot {
     if locale != context.locale {
       locale = context.locale
       func localized(_ key: String.LocalizationValue) -> String { String(localized: key, locale: context.locale) }
-      (paletteTitle.value, accentTitle.value, tintTitle.value, contrastTitle.value) = (localized("Theme palette"), localized("Accent"), localized("Background tint"), localized("Contrast"))
-      contrastDetail.value = localized("Separates text, borders, and surfaces.")
+      (paletteTitle.value, accentTitle.value, tintTitle.value, contrastTitle.value, contrastDetail.value) = (localized("Theme palette"), localized("Accent"), localized("Background tint"), localized("Contrast"), localized("Separates text, borders, and surfaces."))
       palettePicker.configureAccessibility(label: paletteTitle.value)
       accentWell.configureAccessibility(label: accentTitle.value)
       tintWell.configureAccessibility(label: tintTitle.value)
@@ -626,9 +571,7 @@ enum ThemeSwatch {
   extension ThemeColorControlsView {
     fileprivate func configurePlatformControls(palettePair: NativeView) -> NativeView {
       (system.toggle.controlSize, translucent.toggle.controlSize) = (.mini, .mini)
-      for well in [accentWell, tintWell] {
-        (well.colorWellStyle, well.supportsAlpha, well.target, well.action) = (.minimal, false, self, #selector(colorChanged(_:)))
-      }
+      for well in [accentWell, tintWell] { (well.colorWellStyle, well.supportsAlpha, well.target, well.action) = (.minimal, false, self, #selector(colorChanged(_:))) }
       (contrastSlider.target, contrastSlider.action, contrastSlider.isContinuous) = (self, #selector(contrastChanged), true)
       paletteRow.attachmentDidChange = { [weak self] attached in if attached { self?.reveal.revealIfMounted() } }
       return paletteRow
@@ -643,9 +586,7 @@ enum ThemeSwatch {
       if contrastSlider.doubleValue != contrast { contrastSlider.doubleValue = contrast }
       for control in [palettePicker as NSControl, accentWell, tintWell, contrastSlider] where control.isEnabled != context.isEnabled { control.isEnabled = context.isEnabled }
     }
-    @objc private func colorChanged(_ well: NSColorWell) {
-      theme.colorBinding(accent: well === accentWell, in: context.colorScheme).value = well.color
-    }
+    @objc private func colorChanged(_ well: NSColorWell) { theme.colorBinding(accent: well === accentWell, in: context.colorScheme).value = well.color }
     @objc private func contrastChanged() { theme.customBinding(\.contrast).value = contrastSlider.doubleValue }
   }
   extension ThemeSwatch {
@@ -657,8 +598,7 @@ enum ThemeSwatch {
     }
   }
   private final class MacThemeMenu: NSPopUpButton {
-    private var (choices, selection): ([OmnigentTheme], String) = ([], "")
-    private var (scheme, rtl, needsMenu): (InterfaceScheme, Bool, Bool) = (.light, false, true)
+    private var (choices, selection, scheme, rtl, needsMenu): ([OmnigentTheme], String, InterfaceScheme, Bool, Bool) = ([], "", .light, false, true)
     private var onSelect: ((String) -> Void)?
     override init(frame buttonFrame: NSRect, pullsDown flag: Bool) {
       super.init(frame: buttonFrame, pullsDown: flag)
@@ -718,9 +658,7 @@ enum ThemeSwatch {
         palettePicker.configuration?.imagePadding = 8
         palettePicker.configureAccessibility(value: preferences.theme.name)
         palettePicker.menu = UIMenu(children: menuThemes.map { entry in
-          UIAction(title: entry.name, image: ThemeSwatch.image(for: entry, in: context), state: entry.id == palette ? .on : .off) { [preferences] _ in
-            preferences.paletteID = entry.id
-          }
+          UIAction(title: entry.name, image: ThemeSwatch.image(for: entry, in: context), state: entry.id == palette ? .on : .off) { [preferences] _ in preferences.paletteID = entry.id }
         })
       }
       for well in [accentWell, tintWell] {

@@ -1,65 +1,46 @@
 //! Query-string items with Foundation `URLComponents.queryItems` semantics: `&`-separated, split at the first `=`, percent-decoded, and **no** `+`-as-space rewriting (OAuth codes and states are opaque, and a literal `+` must survive).
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct QueryItem {
-    pub(super) name: String,
-    pub(super) value: Option<String>,
-}
+use crate::macros::{methods, pub_structs};
 
-pub(super) fn items(query: &str) -> Option<Vec<QueryItem>> {
-    query
-        .split('&')
-        .map(|item| {
-            let (name, value) = match item.split_once('=') {
-                Some((name, value)) => (name, Some(value)),
-                None => (item, None),
-            };
-            Some(QueryItem {
-                name: percent_decode(name)?,
-                value: match value {
-                    Some(value) => Some(percent_decode(value)?),
-                    None => None,
-                },
-            })
-        })
-        .collect()
-}
+pub_structs! { #[derive(Debug, Clone, PartialEq, Eq)] pub(super) struct QueryItem { pub(super) name: String, pub(super) value: Option<String> } }
 
 pub(super) fn values<'a>(items: &'a [QueryItem], name: &str) -> Vec<Option<&'a str>> {
     items
         .iter()
-        .filter(|item| item.name == name)
-        .map(|item| item.value.as_deref())
+        .filter(|i| i.name == name)
+        .map(|i| i.value.as_deref())
         .collect()
 }
 
-pub(super) fn percent_decode(raw: &str) -> Option<String> {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while let Some(&byte) = bytes.get(index) {
-        if byte == b'%' {
-            let high = bytes
-                .get(index + 1)
-                .copied()
-                .and_then(crate::deeplink::hex_value)?;
-            let low = bytes
-                .get(index + 2)
-                .copied()
-                .and_then(crate::deeplink::hex_value)?;
-            out.push((high << 4) | low);
-            index += 3;
-        } else {
-            out.push(byte);
-            index += 1;
-        }
+methods! {
+    pub(super) fn items(query: &str) -> Option<Vec<QueryItem>> {
+        query.split('&').map(|item| {
+            let (name, value) = item.split_once('=').map_or((item, None), |(n, v)| (n, Some(v)));
+            Some(QueryItem { name: percent_decode(name)?, value: match value { Some(v) => Some(percent_decode(v)?), None => None } })
+        }).collect()
     }
-    String::from_utf8(out).ok()
+    pub(super) fn percent_decode(raw: &str) -> Option<String> {
+        let (bytes, mut index) = (raw.as_bytes(), 0);
+        let mut out = Vec::with_capacity(bytes.len());
+        while let Some(&byte) = bytes.get(index) {
+            if byte == b'%' {
+                let high = bytes.get(index + 1).copied().and_then(crate::deeplink::hex_value)?;
+                let low = bytes.get(index + 2).copied().and_then(crate::deeplink::hex_value)?;
+                out.push((high << 4) | low);
+                index += 3;
+            } else {
+                out.push(byte);
+                index += 1;
+            }
+        }
+        String::from_utf8(out).ok()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::eqs;
 
     #[test]
     fn query_items_decode_escapes_and_reject_malformed() {
@@ -68,16 +49,10 @@ mod tests {
             .iter()
             .map(|i| (i.name.as_str(), i.value.as_deref()))
             .collect();
-        let want = [
-            ("code", Some("code+value")),
-            ("up", Some("a+b")),
-            ("plus", Some("a+b")),
-            ("bare", None),
-            ("empty", Some("")),
-            ("o", Some("1=2")),
-        ];
-        assert_eq!(pairs, want);
-        assert_eq!(values(&parsed, "bare"), [None]);
+        eqs! {
+            pairs => [("code", Some("code+value")), ("up", Some("a+b")), ("plus", Some("a+b")), ("bare", None), ("empty", Some("")), ("o", Some("1=2"))];
+            values(&parsed, "bare") => [None];
+        }
         for bad in ["a=%ZZ", "a=%C3", "a=%"] {
             assert_eq!(items(bad), None, "{bad}");
         }

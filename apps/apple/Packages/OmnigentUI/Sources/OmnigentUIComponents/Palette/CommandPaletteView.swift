@@ -7,14 +7,8 @@ import QuartzCore
 #else
   public import UIKit
 #endif
-private enum PaletteListSectionID: Hashable {
-  case group(Int, String)
-  case status
-}
-private enum PaletteListRowID: Hashable {
-  case entry(String)
-  case status
-}
+private enum PaletteListSectionID: Hashable { case group(Int, String), status }
+private enum PaletteListRowID: Hashable { case entry(String), status }
 @MainActor private final class PaletteResultsList {
   private let list = NativeListView<PaletteListSectionID, PaletteListRowID>(style: .plain, scrolls: true, rowHeight: .fixed(44))
   private let (measureResult, measureStatus) = (PaletteResultRowView(frame: .zero), PaletteStatusRowView(frame: .zero))
@@ -390,17 +384,10 @@ public struct RecentSessionsAction {
 }
 extension NativeViewContext {
   private enum PaletteRecentSessionsTag {}
-  private enum RecentSessionsTag {}
   /// Switches from the current window's palette to its recent sessions.
-  public var paletteRecentSessions: RecentSessionsAction? {
-    get { self[NilContextKey<PaletteRecentSessionsTag, RecentSessionsAction>.self] }
-    set { self[NilContextKey<PaletteRecentSessionsTag, RecentSessionsAction>.self] = newValue }
-  }
+  public var paletteRecentSessions: RecentSessionsAction? { get { self[NilContextKey<PaletteRecentSessionsTag, RecentSessionsAction>.self] } set { self[NilContextKey<PaletteRecentSessionsTag, RecentSessionsAction>.self] = newValue } }
   /// Key window's recent-sessions switcher action.
-  public var recentSessions: RecentSessionsAction? {
-    get { self[NilContextKey<RecentSessionsTag, RecentSessionsAction>.self] }
-    set { self[NilContextKey<RecentSessionsTag, RecentSessionsAction>.self] = newValue }
-  }
+  public var recentSessions: RecentSessionsAction? { get { self[NilContextKey<RecentSessionsAction, RecentSessionsAction>.self] } set { self[NilContextKey<RecentSessionsAction, RecentSessionsAction>.self] = newValue } }
 }
 /// Floating recent-sessions switcher panel.
 public struct RecentSessionsSwitcherView {

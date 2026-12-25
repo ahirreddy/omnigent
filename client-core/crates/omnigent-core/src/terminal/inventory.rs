@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use omnigent_protocol::ServerStreamEvent;
 
 use super::resource::TerminalResource;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{build, lut, methods, pub_consts, pub_enums, pub_structs};
 
-/// How long a terminal reads as active after an activity pulse, in ms.
-pub const ACTIVITY_WINDOW_MS: u64 = 1_500;
+pub_consts! {
+    pub const ACTIVITY_WINDOW_MS: u64 = 1_500 => "How long a terminal reads as active after an activity pulse, in ms.";
+}
 
 pub_enums! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TerminalStatus { Active, Idle, Exited, Unknown }
@@ -17,167 +18,73 @@ pub_enums! {
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalRow { pub resource: TerminalResource, pub status: TerminalStatus }
-    /// The terminals of one session. See the [module docs](self).
+    /// The terminals of one session.
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalInventory { session_id: String, terminals: Vec<TerminalResource>, activity: BTreeMap<String, u64> }
 }
 
 impl TerminalInventory {
-    /// An empty inventory for `session_id`.
-    pub fn new(session_id: impl Into<String>) -> Self {
-        Self {
-            session_id: session_id.into(),
-            terminals: Vec::new(),
-            activity: BTreeMap::new(),
+    methods! {
+        pub fn new(session_id: impl Into<String>) -> Self => "Empty inventory for `session_id`." {
+            build! { Self { session_id: session_id.into(), terminals: Vec::new(), activity: BTreeMap::new() } }
         }
-    }
-
-    /// The session.
-    #[must_use]
-    pub fn session_id(&self) -> &str {
-        &self.session_id
-    }
-
-    /// The terminals, in creation order.
-    #[must_use]
-    pub fn terminals(&self) -> &[TerminalResource] {
-        &self.terminals
-    }
-
-    /// The terminal with `id`.
-    #[must_use]
-    pub fn get(&self, id: &str) -> Option<&TerminalResource> {
-        self.terminals.iter().find(|terminal| terminal.id == id)
-    }
-
-    /// Replaces the list with an authoritative snapshot, keeping activity pulses for terminals that are still present.
-    pub fn apply_snapshot(&mut self, terminals: Vec<TerminalResource>) {
-        self.terminals = Vec::with_capacity(terminals.len());
-        for terminal in terminals {
-            self.upsert(terminal);
+        #[must_use] pub fn session_id(&self) -> &str => "The session." { &self.session_id }
+        #[must_use] pub fn terminals(&self) -> &[TerminalResource] => "Terminals in creation order." { &self.terminals }
+        #[must_use] pub fn get(&self, id: &str) -> Option<&TerminalResource> => "Terminal with `id`." { self.terminals.iter().find(|t| t.id == id) }
+        pub fn apply_snapshot(&mut self, terminals: Vec<TerminalResource>) => "Replaces list with snapshot, preserving active pulses for remaining terminals." {
+            self.terminals = Vec::with_capacity(terminals.len());
+            for t in terminals { self.upsert(t); }
+            let ids: Vec<String> = self.terminals.iter().map(|t| t.id.clone()).collect();
+            self.activity.retain(|id, _| ids.contains(id));
         }
-        let ids: Vec<String> = self.terminals.iter().map(|t| t.id.clone()).collect();
-        self.activity.retain(|id, _| ids.contains(id));
-    }
-
-    /// Adds `terminal`, or replaces the row with the same id in place.
-    pub fn upsert(&mut self, terminal: TerminalResource) {
-        if let Some(existing) = self.terminals.iter_mut().find(|t| t.id == terminal.id) {
-            *existing = terminal;
-        } else {
-            self.terminals.push(terminal);
+        pub fn upsert(&mut self, terminal: TerminalResource) => "Adds or replaces terminal in place." {
+            lut! { self.terminals.iter_mut().find(|t| t.id == terminal.id); Some(e) => *e = terminal; None => self.terminals.push(terminal); }
         }
-    }
-
-    /// Removes the terminal with `id`. Returns whether it was present.
-    pub fn remove(&mut self, id: &str) -> bool {
-        self.activity.remove(id);
-        let before = self.terminals.len();
-        self.terminals.retain(|terminal| terminal.id != id);
-        before != self.terminals.len()
-    }
-
-    /// Applies one stream event at `now_ms`.
-    /// # Errors
-    /// [`InventoryError::MalformedResource`] for a terminal creation whose resource cannot be decoded.
-    pub fn apply_event(
-        &mut self,
-        event: &ServerStreamEvent,
-        now_ms: u64,
-    ) -> Result<bool, InventoryError> {
-        match event {
-            ServerStreamEvent::SessionResourceCreated(created) => {
-                let is_terminal = created
-                    .resource
-                    .get("type")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("terminal");
-                if !is_terminal || created.session_id().is_some_and(|id| id != self.session_id) {
-                    return Ok(false);
-                }
-                let terminal =
-                    TerminalResource::decode(serde_json::Value::Object(created.resource.clone()))
-                        .map_err(|message| InventoryError::MalformedResource { message })?;
-                self.upsert(terminal);
-                Ok(true)
-            }
-            ServerStreamEvent::SessionResourceDeleted(deleted) => {
-                let other_type = deleted
-                    .resource_type
-                    .as_deref()
-                    .is_some_and(|kind| kind != "terminal");
-                let other_session = deleted
-                    .session_id
-                    .as_deref()
-                    .is_some_and(|id| id != self.session_id);
-                if other_type || other_session {
-                    return Ok(false);
-                }
-                Ok(self.remove(&deleted.resource_id))
-            }
-            ServerStreamEvent::SessionTerminalActivity(activity) => {
-                if activity.terminal_id.is_empty()
-                    || activity
-                        .session_id
-                        .as_deref()
-                        .is_some_and(|id| id != self.session_id)
-                {
-                    return Ok(false);
-                }
-                self.activity.insert(activity.terminal_id.clone(), now_ms);
-                Ok(true)
-            }
-            _ => Ok(false),
+        pub fn remove(&mut self, id: &str) -> bool => "Removes terminal `id`; returns whether present." {
+            self.activity.remove(id);
+            let before = self.terminals.len();
+            self.terminals.retain(|t| t.id != id);
+            before != self.terminals.len()
         }
-    }
-
-    /// The badge for `terminal` at `now_ms`.
-    #[must_use]
-    pub fn status(&self, terminal: &TerminalResource, now_ms: u64) -> TerminalStatus {
-        match terminal.running {
-            Some(false) => TerminalStatus::Exited,
-            running => {
-                let active = self
-                    .activity
-                    .get(&terminal.id)
-                    .is_some_and(|at| now_ms.saturating_sub(*at) < ACTIVITY_WINDOW_MS);
-                match (active, running) {
-                    (true, _) => TerminalStatus::Active,
-                    (false, Some(true)) => TerminalStatus::Idle,
-                    (false, _) => TerminalStatus::Unknown,
-                }
+        /// Applies one stream event at `now_ms`.
+        /// # Errors
+        /// [`InventoryError::MalformedResource`] for an undecodable terminal resource.
+        pub fn apply_event(&mut self, event: &ServerStreamEvent, now_ms: u64) -> Result<bool, InventoryError> {
+            let wrong_session = |sid: Option<&str>| sid.is_some_and(|id| id != self.session_id);
+            lut! { event;
+                ServerStreamEvent::SessionResourceCreated(c) => {
+                    if c.resource.get("type").and_then(serde_json::Value::as_str) != Some("terminal") || wrong_session(c.session_id()) { return Ok(false); }
+                    let terminal = TerminalResource::decode(serde_json::Value::Object(c.resource.clone())).map_err(|message| InventoryError::MalformedResource { message })?;
+                    self.upsert(terminal);
+                    Ok(true)
+                };
+                ServerStreamEvent::SessionResourceDeleted(d) => {
+                    if d.resource_type.as_deref().is_some_and(|k| k != "terminal") || wrong_session(d.session_id.as_deref()) { return Ok(false); }
+                    Ok(self.remove(&d.resource_id))
+                };
+                ServerStreamEvent::SessionTerminalActivity(a) => {
+                    if a.terminal_id.is_empty() || wrong_session(a.session_id.as_deref()) { return Ok(false); }
+                    self.activity.insert(a.terminal_id.clone(), now_ms);
+                    Ok(true)
+                };
+                _ => Ok(false);
             }
         }
-    }
-
-    /// Every terminal with its badge at `now_ms`.
-    #[must_use]
-    pub fn rows(&self, now_ms: u64) -> Vec<TerminalRow> {
-        self.terminals
-            .iter()
-            .map(|resource| TerminalRow {
-                resource: resource.clone(),
-                status: self.status(resource, now_ms),
-            })
-            .collect()
-    }
-
-    /// The user's shells: every terminal except the agent's own.
-    #[must_use]
-    pub fn user_shells(&self, now_ms: u64) -> Vec<TerminalRow> {
-        self.rows(now_ms)
-            .into_iter()
-            .filter(|row| !row.resource.is_agent_terminal())
-            .collect()
-    }
-
-    /// When the earliest active badge lapses, as an absolute `now_ms`, if any is active.
-    #[must_use]
-    pub fn next_activity_expiry(&self, now_ms: u64) -> Option<u64> {
-        self.activity
-            .values()
-            .map(|at| at.saturating_add(ACTIVITY_WINDOW_MS))
-            .filter(|expiry| *expiry > now_ms)
-            .min()
+        #[must_use] pub fn status(&self, terminal: &TerminalResource, now_ms: u64) -> TerminalStatus => "Badge for `terminal` at `now_ms`." {
+            let active = self.activity.get(&terminal.id).is_some_and(|at| now_ms.saturating_sub(*at) < ACTIVITY_WINDOW_MS);
+            lut! { (terminal.running, active);
+                (Some(false), _) => TerminalStatus::Exited; (_, true) => TerminalStatus::Active;
+                (Some(true), false) => TerminalStatus::Idle; (None, false) => TerminalStatus::Unknown;
+            }
+        }
+        #[must_use] pub fn rows(&self, now_ms: u64) -> Vec<TerminalRow> => "Every terminal with its badge." {
+            self.terminals.iter().map(|r| build! { TerminalRow { resource: r.clone(), status: self.status(r, now_ms) } }).collect()
+        }
+        #[must_use] pub fn user_shells(&self, now_ms: u64) -> Vec<TerminalRow> => "User shells excluding the agent terminal." {
+            self.rows(now_ms).into_iter().filter(|r| !r.resource.is_agent_terminal()).collect()
+        }
+        #[must_use] pub fn next_activity_expiry(&self, now_ms: u64) -> Option<u64> => "Earliest active badge lapse timestamp." {
+            self.activity.values().map(|at| at.saturating_add(ACTIVITY_WINDOW_MS)).filter(|e| *e > now_ms).min()
+        }
     }
 }
 
@@ -215,15 +122,14 @@ mod tests {
         );
         eqs! {
             TerminalInventory::new("conv_a").session_id() => "conv_a";
-            inv.apply_event(&created, 0) => Ok(true); inv.apply_event(&created, 0) => Ok(true);
-            (inv.terminals().len(), inv.user_shells(0).len()) => (2, 1);
-            inv.apply_event(&pulse, 10_000) => Ok(true);
+            (inv.apply_event(&created, 0), inv.apply_event(&created, 0)) => (Ok(true), Ok(true));
+            (inv.terminals().len(), inv.user_shells(0).len(), inv.apply_event(&pulse, 10_000)) => (2, 1, Ok(true));
         }
         let shell = inv.get("terminal_zsh_u-1").unwrap().clone();
         eqs! {
             (inv.status(&shell, 10_000), inv.next_activity_expiry(10_000)) => (TerminalStatus::Active, Some(11_500));
             (inv.status(&shell, 11_500), inv.next_activity_expiry(11_500)) => (TerminalStatus::Idle, None);
-            inv.apply_event(&del, 0) => Ok(true); (inv.terminals().len(), inv.apply_event(&del, 0)) => (1, Ok(false));
+            (inv.apply_event(&del, 0), inv.terminals().len(), inv.apply_event(&del, 0)) => (Ok(true), 1, Ok(false));
         }
         let mut filt = TerminalInventory::new("conv_1");
         for_cases! { raw in {

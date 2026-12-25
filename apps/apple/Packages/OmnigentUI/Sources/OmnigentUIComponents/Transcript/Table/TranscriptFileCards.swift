@@ -19,10 +19,9 @@ private typealias FileBtn = TranscriptAttachmentFileButton
 struct TranscriptFileCardMetrics {
   let (name, detail): (NativeFont, NativeFont)
   let (symbolSize, scale): (CGFloat, CGFloat)
-  init(_ ctx: NativeViewContext) {
+  init(_ ctx: TabCtx) {
     (scale, name, detail, symbolSize) = (
-      max(1, ctx.displayScale), ctx.font(.callout), ctx.font(.caption2), ctx.font(.body).pointSize
-    )
+      max(1, ctx.displayScale), ctx.font(.callout), ctx.font(.caption2), ctx.font(.body).pointSize)
   }
   var nameHeight: CGFloat { ceil(name.lineHeight * scale) / scale }
   var detailHeight: CGFloat { ceil(detail.lineHeight * scale) / scale }
@@ -30,26 +29,20 @@ struct TranscriptFileCardMetrics {
     NativeImage.symbol(file.cardSymbol, pointSize: symbolSize)?.size ?? .zero
   }
   func size(of file: Attachment, width: CGFloat) -> CGSize {
-    let titleW = styledText(file.title, font: name).size().width
-    let subW = styledText(file.cardSubtitle, font: detail).size().width
-    let innerW = ceil(max(titleW, subW)) + iconSize(for: file).width + Theme.Spacing.small
-    return CGSize(
-      width: min(max(0, width), innerW + 2 * Theme.Spacing.medium),
-      height: nameHeight + detailHeight + 2 * Theme.Spacing.small)
+    let innerW = ceil(max(AttrStr.styled(file.title, font: name).size().width, AttrStr.styled(file.cardSubtitle, font: detail).size().width))
+      + iconSize(for: file).width + Gap.small
+    return cgSize(min(max(0, width), innerW + 2 * Gap.medium), nameHeight + detailHeight + 2 * Gap.small)
   }
 }
 @MainActor protocol TranscriptAttachmentCard: NativeView {
   var file: Attachment? { get }
-  func show(
-    _ file: Attachment, metrics: TranscriptFileCardMetrics, style: TranscriptNativeTextStyle,
-    environment: NativeViewContext)
+  func show(_ file: Attachment, metrics: TranscriptFileCardMetrics, style: TranscriptNativeTextStyle, environment: TabCtx)
   func cardSize(width: CGFloat, metrics: TranscriptFileCardMetrics) -> CGSize
   func retire()
 }
 extension TranscriptAttachmentCard {
   fileprivate func showFallbackCard(
-    _ slot: inout FileBtn?, file: Attachment, metrics: CardMetrics, style: TextStyle,
-    ctx: NativeViewContext, reason: String
+    _ slot: inout FileBtn?, file: Attachment, metrics: CardMetrics, style: TextStyle, ctx: TabCtx, reason: String
   ) {
     let btn = mount(&slot) { FileBtn(frame: bounds) }
     btn.show(file, metrics: metrics, style: style, environment: ctx)
@@ -83,10 +76,7 @@ final class TranscriptFileCards: TranscriptFlippedView {
   }
   required init?(coder: NSCoder) { nil }
   func retire() { for card in cards { card.retire() } }
-  func showAttachments(
-    _ files: [Attachment], rowID: String, width: CGFloat, style: TranscriptNativeTextStyle)
-    -> CGSize
-  {
+  func showAttachments(_ files: [Attachment], rowID: String, width: CGFloat, style: TranscriptNativeTextStyle) -> CGSize {
     #if os(macOS)
       show(.attachments(files), rowID: rowID, width: width)
       return idealSize
@@ -94,9 +84,7 @@ final class TranscriptFileCards: TranscriptFlippedView {
       show(files, width: width, style: style)
     #endif
   }
-  private func syncCards(
-    _ files: [Attachment], style: TextStyle, values: NativeViewContext, sameRow: Bool
-  ) {
+  private func syncCards(_ files: [Attachment], style: TextStyle, values: TabCtx, sameRow: Bool) {
     let metrics = CardMetrics(values)
     var remaining = Dictionary(grouping: cards.reversed()) { $0.file?.id }
     cards = files.map { file in
@@ -112,9 +100,7 @@ final class TranscriptFileCards: TranscriptFlippedView {
           let img = AttachmentImageCard()
           img.sizeChanged = { [weak self] in self?.cardDidResize() }
           view = img
-        } else {
-          view = FileBtn(frame: .zero)
-        }
+        } else { view = FileBtn(frame: .zero) }
         addSubview(view)
       }
       view.show(file, metrics: metrics, style: style, environment: values)
@@ -135,10 +121,8 @@ final class TranscriptFileCards: TranscriptFlippedView {
     #endif
   }
   #if os(macOS)
-    static func measure(_ files: [Attachment], width: CGFloat, previews: AttachmentPreviews? = nil)
-      -> CGSize
-    {
-      var cursor = FlowLayout.Cursor(width: width, spacing: Theme.Spacing.small)
+    static func measure(_ files: [Attachment], width: CGFloat, previews: AttachmentPreviews? = nil) -> CGSize {
+      var cursor = FlowLayout.Cursor(width: width, spacing: Gap.small)
       for file in files {
         let size =
           if let previews, let ref = file.previewableImage {
@@ -150,20 +134,17 @@ final class TranscriptFileCards: TranscriptFlippedView {
     }
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
       guard case .attachments(let files) = accessory, let style, let ctx = style.environment.values,
-        self.rowID != rowID || self.accessory != accessory || shownWidth != width
-          || styleSerial != style.serial
+        self.rowID != rowID || self.accessory != accessory || shownWidth != width || styleSerial != style.serial
       else { return }
       if self.rowID != rowID || self.accessory != accessory || styleSerial != style.serial {
         syncCards(files, style: style, values: ctx, sameRow: self.rowID == rowID)
       }
-      (self.files, self.rowID, self.accessory, shownWidth, styleSerial) = (
-        files, rowID, accessory, width, style.serial
-      )
+      (self.files, self.rowID, self.accessory, shownWidth, styleSerial) = (files, rowID, accessory, width, style.serial)
       placeCards(notify: false)
     }
     private func placeCards(notify: Bool) {
-      let metrics = CardMetrics(style?.environment.values ?? NativeViewContext())
-      var cursor = FlowLayout.Cursor(width: shownWidth, spacing: Theme.Spacing.small)
+      let metrics = CardMetrics(style?.environment.values ?? TabCtx())
+      var cursor = FlowLayout.Cursor(width: shownWidth, spacing: Gap.small)
       for card in cards {
         let size = card.cardSize(width: shownWidth, metrics: metrics)
         card.place(in: CGRect(origin: cursor.place(size), size: size))
@@ -174,28 +155,19 @@ final class TranscriptFileCards: TranscriptFlippedView {
       }
     }
   #else
-    func show(_ files: [Attachment], width: CGFloat, style: TranscriptCollectionTextStyle) -> CGSize
-    {
-      if measuredWidth == width, self.files == files, styleSerial == style.serial, let layout {
-        return layout.size
-      }
+    func show(_ files: [Attachment], width: CGFloat, style: TranscriptCollectionTextStyle) -> CGSize {
+      if measuredWidth == width, self.files == files, styleSerial == style.serial, let layout { return layout.size }
       guard let ctx = style.environment.values else { return .zero }
-      let layout = StripLayout(
-        files: files, width: width, metrics: .init(ctx), images: style.images)
+      let layout = StripLayout(files: files, width: width, metrics: .init(ctx), images: style.images)
       show(files, layout: layout, style: style)
       measuredWidth = width
       return layout.size
     }
-    func show(
-      _ files: [Attachment], layout: TranscriptCollectionStripLayout,
-      style: TranscriptCollectionTextStyle
-    ) {
+    func show(_ files: [Attachment], layout: TranscriptCollectionStripLayout, style: TranscriptCollectionTextStyle) {
       guard self.files != files || self.layout != layout || styleSerial != style.serial,
         let ctx = style.environment.values
       else { return }
-      (self.style, measuredWidth, self.files, self.layout, styleSerial) = (
-        style, nil, files, layout, style.serial
-      )
+      (self.style, measuredWidth, self.files, self.layout, styleSerial) = (style, nil, files, layout, style.serial)
       syncCards(files, style: style, values: ctx, sameRow: true)
       let rtl = style.layoutDirection == .rightToLeft
       for (card, rect) in zip(cards, layout.frames) {
@@ -205,12 +177,9 @@ final class TranscriptFileCards: TranscriptFlippedView {
       }
     }
     func menu(at location: CGPoint) -> UIMenu? {
-      guard let ref = cards.first(where: { $0.frame.contains(location) })?.file?.copyableReference
-      else { return nil }
-      let title = String(localized: "Copy Reference")
-      return NativeMenu.makeUIMenu([
-        NativeMenuItem(title: title, symbol: "doc.on.doc") { Pasteboard.copy(ref) }
-      ])
+      cards.first(where: { $0.frame.contains(location) })?.file?.copyableReference.map { ref in
+        NativeMenu.makeUIMenu([NativeMenuItem(title: sloc("Copy Reference"), symbol: "doc.on.doc") { Pasteboard.copy(ref) }])
+      }
     }
   #endif
 }
@@ -221,17 +190,14 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
   private(set) var file: Attachment?
   private weak var style: TextStyle?
   private let (icon, name, detail) = (
-    NativeIcon(), NativeLabel("", lines: 1), NativeLabel("", secondary: true, lines: 1)
-  )
+    NativeIcon(), NativeLabel("", lines: 1), NativeLabel("", secondary: true, lines: 1))
   private var (mirrored, nameH, detailH, iconSize) = (false, CGFloat(0), CGFloat(0), CGSize.zero)
   #if os(macOS)
     private static var cachedSizes = BoundedCache<Attachment, CGSize>(limit: 256)
     override var isFlipped: Bool { true }
     static func size(_ file: Attachment, width: CGFloat) -> CGSize {
-      let nat = cachedSizes.value(for: file) {
-        CardMetrics(NativeViewContext()).size(of: file, width: .greatestFiniteMagnitude)
-      }
-      return CGSize(width: min(max(0, width), nat.width), height: nat.height)
+      let nat = cachedSizes.value(for: file) { CardMetrics(TabCtx()).size(of: file, width: .greatestFiniteMagnitude) }
+      return cgSize(min(max(0, width), nat.width), nat.height)
     }
     override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
     override func highlight(_ flag: Bool) {
@@ -239,8 +205,7 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       setOpacity(isEnabled ? (flag ? 0.8 : 1) : 0.5)
     }
     override func drawFocusRingMask() {
-      let rad = Theme.Radius.medium
-      NSBezierPath(roundedRect: bounds, xRadius: rad, yRadius: rad).fill()
+      NSBezierPath(roundedRect: bounds, xRadius: Theme.Radius.medium, yRadius: Theme.Radius.medium).fill()
     }
     override func layout() {
       super.layout()
@@ -270,38 +235,28 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
     setPrimaryAction(target: self, action: #selector(open))
   }
   required init?(coder: NSCoder) { nil }
-  func show(
-    _ attachment: Attachment, metrics: TranscriptFileCardMetrics, style: TranscriptNativeTextStyle,
-    environment: NativeViewContext
-  ) {
+  func show(_ attachment: Attachment, metrics: TranscriptFileCardMetrics, style: TranscriptNativeTextStyle, environment: TabCtx) {
     self.style = style
     if file != attachment {
       #if os(macOS)
         cancelButtonTracking()
       #else
         let copyTitle = environment.localized("Copy Reference")
-        let actions = attachment.copyableReference.map { [copyAccessibilityAction(copyTitle, $0)] }
-        setCustomAccessibilityActions(actions ?? [])
+        setCustomAccessibilityActions(attachment.copyableReference.map { [copyAccessibilityAction(copyTitle, $0)] } ?? [])
       #endif
       (file, name.value, detail.value) = (attachment, attachment.title, attachment.cardSubtitle)
       configureAccessibility(id: "attachment-\(attachment.id)", label: attachment.cardLabel)
       setToolTip(attachment.reference ?? attachment.title)
     }
-    (nameH, detailH, name.font, detail.font) = (
-      metrics.nameHeight, metrics.detailHeight, metrics.name, metrics.detail
-    )
+    (nameH, detailH, name.font, detail.font) = (metrics.nameHeight, metrics.detailHeight, metrics.name, metrics.detail)
     let secondary = style.palette?.secondary ?? .secondaryLabel
     icon.show(symbol: attachment.cardSymbol, pointSize: metrics.symbolSize, tintColor: secondary)
-    (iconSize, mirrored) = (
-      metrics.iconSize(for: attachment), style.layoutDirection == .rightToLeft
-    )
-    let align: NSTextAlignment = mirrored ? .right : .left
-    name.align(align)
-    detail.align(align)
+    (iconSize, mirrored) = (metrics.iconSize(for: attachment), style.layoutDirection == .rightToLeft)
+    name.alignRTL(mirrored)
+    detail.alignRTL(mirrored)
     (name.textColor, detail.textColor) = (style.palette?.text ?? .primaryLabel, secondary)
     applyCardSurface(in: environment)
-    isEnabled =
-      environment.isEnabled && style.canOpenAttachments && attachment.copyableReference != nil
+    isEnabled = environment.isEnabled && style.canOpenAttachments && attachment.copyableReference != nil
     setAccessibilityHelpOptional(isEnabled ? environment.localized("Opens a preview") : nil)
     setOpacity(isEnabled ? 1 : 0.5)
     requestLayout()
@@ -315,9 +270,7 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
   }
   func showFailure(_ reason: String) {
     setToolTip(reason)
-    let help = [reason, isEnabled ? String(localized: "Opens a preview") : ""]
-      .filter { !$0.isEmpty }.joined(separator: ". ")
-    setAccessibilityHelpOptional(help)
+    setAccessibilityHelpOptional([reason, isEnabled ? sloc("Opens a preview") : ""].filter { !$0.isEmpty }.joined(separator: ". "))
   }
   func retire() {
     (file, style, isEnabled) = (nil, nil, false)
@@ -330,14 +283,12 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
     style?.environment.values?.conversationActions.openAttachment?(file)
   }
   private func layoutContent() {
-    let (pad, bnd) = (Theme.Spacing.medium, bounds)
+    let (pad, bnd) = (Gap.medium, bounds)
     let iconW = min(iconSize.width, max(0, bnd.width - 2 * pad))
-    icon.placeRTL(
-      pad, (bnd.height - iconSize.height) / 2, iconW, iconSize.height, in: bnd.width, mirrored)
-    let lead = pad + iconW + Theme.Spacing.small
+    icon.placeRTL(pad, (bnd.height - iconSize.height) / 2, iconW, iconSize.height, in: bnd.width, mirrored)
+    let lead = pad + iconW + Gap.small
     let (labelX, span) = (mirrored ? pad : lead, max(0, bnd.width - lead - pad))
-    let detailY = name.stackFrame(labelX, Theme.Spacing.small, span, nameH)
-    detail.frame = CGRect(x: labelX, y: detailY, width: span, height: detailH)
+    detail.frame = cgRect(labelX, name.stackFrame(labelX, Gap.small, span, nameH), span, detailH)
   }
 }
 #if os(macOS)
@@ -347,8 +298,7 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
     private weak var style: TranscriptTableTextStyle?
     private weak var reader: AttachmentPreviews?
     private let loader = MacPhotoLoader()
-    private var (failure, fallback) = (nil as String?, nil as FileBtn?)
-    private var lastMetrics = CardMetrics(NativeViewContext())
+    private var (failure, fallback, lastMetrics) = (nil as String?, nil as FileBtn?, CardMetrics(TabCtx()))
     init() {
       super.init(frame: .zero)
       addSubview(loader.progress)
@@ -356,19 +306,13 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
     required init?(coder: NSCoder) { nil }
     func cardSize(width: CGFloat, metrics: TranscriptFileCardMetrics) -> CGSize {
       if let fallback { return fallback.cardSize(width: width, metrics: metrics) }
-      let known =
-        photo.map(Geometry.init) ?? file?.reference.flatMap { reader?.geometry.cached($0) }
-      return Self.size(known, width: width)
+      return Self.size(photo.map(Geometry.init) ?? file?.reference.flatMap { reader?.geometry.cached($0) }, width: width)
     }
-    func show(
-      _ next: Attachment, metrics: TranscriptFileCardMetrics, style: TranscriptTableTextStyle,
-      environment: NativeViewContext
-    ) {
+    func show(_ next: Attachment, metrics: TranscriptFileCardMetrics, style: TranscriptTableTextStyle, environment: TabCtx) {
       lastMetrics = metrics
       let reader = environment.attachmentPreviews
-      if self.reader !== reader || file?.reference != next.reference {
-        resetPreview()
-      } else if file?.title != next.title, var photo {
+      if self.reader !== reader || file?.reference != next.reference { resetPreview() }
+      else if file?.title != next.title, var photo {
         photo.document = ChatImageExport(data: photo.original, suggestedName: next.title)
         show(photo, title: next.title, enabled: style.controlsEnabled)
       }
@@ -385,8 +329,7 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
         failure == nil, !loader.isActive
       else { return }
       loader.start(
-        delay: .milliseconds(120), suggestedName: file?.title,
-        read: { try await reader.data(for: ref) },
+        delay: .milliseconds(120), suggestedName: file?.title, read: { try await reader.data(for: ref) },
         onFinish: { [weak self] result in
           guard let self, let file else { return }
           switch result {
@@ -407,18 +350,15 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       loader.progress.configureAccessibility(label: "Loading image \(file.title)")
       show(photo, title: file.title, enabled: style.controlsEnabled)
       if let failure, let ctx = style.environment.values {
-        showFallbackCard(
-          &fallback, file: file, metrics: lastMetrics, style: style, ctx: ctx, reason: failure)
+        showFallbackCard(&fallback, file: file, metrics: lastMetrics, style: style, ctx: ctx, reason: failure)
       }
-      let elems: [NativeView?] = [loader.progress, preview, save, fallback]
-      setAccessibleElements(elems.compactMap { $0 }.filter { !$0.isHidden })
+      setAccessibleElements(([loader.progress, preview, save, fallback] as [NativeView?]).compactMap(\.self).filter { !$0.isHidden })
       setNeedsRedraw()
       requestLayout()
     }
     override func draw(_ dirtyRect: NSRect) {
       if !loader.progress.isHidden {
-        let color = style?.palette?.hover ?? .controlBackgroundColor
-        bounds.fillRounded(radius: Theme.Radius.small, color: color)
+        bounds.fillRounded(radius: Theme.Radius.small, color: style?.palette?.hover ?? .controlBackgroundColor)
       }
     }
     override func layout() {
@@ -441,14 +381,10 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
 #else
   extension TranscriptCollectionStripLayout {
     func below(_ col: CGRect, mirrored: Bool) -> CGRect {
-      let originX = mirrored ? col.maxX - size.width : col.minX
-      return CGRect(origin: CGPoint(x: originX, y: col.maxY + Theme.Spacing.small), size: size)
+      CGRect(origin: cgPoint(mirrored ? col.maxX - size.width : col.minX, col.maxY + Gap.small), size: size)
     }
-    init(
-      files: [Attachment], width: CGFloat, metrics: TranscriptFileCardMetrics,
-      images: TranscriptCollectionImageSizes
-    ) {
-      var cursor = FlowLayout.Cursor(width: width, spacing: Theme.Spacing.small)
+    init(files: [Attachment], width: CGFloat, metrics: TranscriptFileCardMetrics, images: TranscriptCollectionImageSizes) {
+      var cursor = FlowLayout.Cursor(width: width, spacing: Gap.small)
       frames = files.map { file in
         let size = images.size(of: file, width: width) ?? metrics.size(of: file, width: width)
         return CGRect(origin: cursor.place(size), size: size)
@@ -468,34 +404,20 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
     }
   }
   extension TranscriptCollectionTextStyle {
-    func stripLayout(for message: TranscriptTableTextMessage, width: CGFloat)
-      -> TranscriptCollectionStripLayout?
-    {
-      message.messageAccessory.flatMap {
-        stripLayout($0, available: textWidth(of: message, width: width))
-      }
+    func stripLayout(for message: TranscriptTableTextMessage, width: CGFloat) -> TranscriptCollectionStripLayout? {
+      message.messageAccessory.flatMap { stripLayout($0, available: textWidth(of: message, width: width)) }
     }
-    func stripLayout(_ accessory: TranscriptTableAccessory, available: CGFloat)
-      -> TranscriptCollectionStripLayout?
-    {
+    func stripLayout(_ accessory: TranscriptTableAccessory, available: CGFloat) -> TranscriptCollectionStripLayout? {
       switch accessory {
-      case .mentions(let paths):
-        StripLayout(paths, width: available, font: captionFont, scale: scale)
-      case .attachments(let files):
-        environment.values.map {
-          StripLayout(files: files, width: available, metrics: .init($0), images: images)
-        }
+      case .mentions(let paths): StripLayout(paths, width: available, font: captionFont, scale: scale)
+      case .attachments(let files): environment.values.map { StripLayout(files: files, width: available, metrics: .init($0), images: images) }
       default: nil
       }
     }
   }
   extension TranscriptCollectionTextView {
-    func placeMessageStrip(
-      _ message: TranscriptTableTextMessage, frames: TranscriptCollectionTextFrames
-    ) {
-      guard case .attachments(let files) = message.messageAccessory, let rect = frames.strip,
-        let layout = frames.stripLayout
-      else {
+    func placeMessageStrip(_ message: TranscriptTableTextMessage, frames: TranscriptCollectionTextFrames) {
+      guard case .attachments(let files) = message.messageAccessory, let rect = frames.strip, let layout = frames.stripLayout else {
         clearFileCards()
         placeMentions(message, frames: frames)
         return
@@ -503,9 +425,7 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       clearMentions()
       placeFileCards(files, in: self, frame: rect, layout: layout)
     }
-    func placeProseFiles(_ message: TranscriptTableTextMessage, in parent: UIView, column: CGRect)
-      -> CGRect
-    {
+    func placeProseFiles(_ message: TranscriptTableTextMessage, in parent: UIView, column: CGRect) -> CGRect {
       guard let acc = message.messageAccessory, case .attachments(let files) = acc,
         let layout = style.stripLayout(acc, available: column.width)
       else {
@@ -516,10 +436,7 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       placeFileCards(files, in: parent, frame: rect, layout: layout)
       return column.union(rect)
     }
-    private func placeFileCards(
-      _ files: [Attachment], in parent: UIView, frame: CGRect,
-      layout: TranscriptCollectionStripLayout
-    ) {
+    private func placeFileCards(_ files: [Attachment], in parent: UIView, frame: CGRect, layout: TranscriptCollectionStripLayout) {
       let view = fileCards ?? TranscriptFileCards(frame: frame)
       if view.superview !== parent {
         fileCards = view
@@ -558,11 +475,7 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
         }
       }
     }
-    func show(
-      _ next: Attachment, metrics _: TranscriptFileCardMetrics,
-      style: TranscriptCollectionTextStyle,
-      environment: NativeViewContext
-    ) {
+    func show(_ next: Attachment, metrics _: TranscriptFileCardMetrics, style: TranscriptCollectionTextStyle, environment: TabCtx) {
       if file != next || reader !== environment.attachmentPreviews { reset() }
       (self.style, reader, file) = (style, environment.attachmentPreviews, next)
       display()
@@ -579,8 +492,7 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       if let reason = photo.reason {
         preview?.closePreview()
         detachView(&preview)
-        showFallbackCard(
-          &fallback, file: file, metrics: .init(ctx), style: style, ctx: ctx, reason: reason)
+        showFallbackCard(&fallback, file: file, metrics: .init(ctx), style: style, ctx: ctx, reason: reason)
         return
       }
       let view = mount(&preview) { MobileMarkdownImagePreview.Row(frame: bounds) }
@@ -588,8 +500,7 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       photo.start(
         name: file.title, scale: ctx.displayScale, read: { try await reader.data(for: ref) },
         current: { [weak self] in
-          self?.file == file
-            && self?.style?.environment.unobservedValues?.attachmentPreviews === reader
+          self?.file == file && self?.style?.environment.unobservedValues?.attachmentPreviews === reader
         }, changed: { [weak self] in self?.changed(ref) })
     }
     private func changed(_ ref: String) {

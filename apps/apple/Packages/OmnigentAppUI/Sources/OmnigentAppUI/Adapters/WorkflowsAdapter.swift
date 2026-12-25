@@ -77,18 +77,18 @@ enum WorkflowComposerAdapter {
         }
       }, refresh: asyncAction { await store.loadLists(sharing: sharing) },
       blockedReason: blockedReason,
-      run: asyncAction { request in
-        let message =
-          if let id = request.savedWorkflowID, let workflow = store.listed(id) {
+      run: asyncAction { req in
+        let msg =
+          if let id = req.savedWorkflowID, let wf = store.listed(id) {
             savedWorkflowMessage(
-              skillPrefix: prefix, workflowId: id, workflowName: workflow.name,
-              details: request.description, reviewPlanFirst: request.reviewPlanFirst)
+              skillPrefix: prefix, workflowId: id, workflowName: wf.name,
+              details: req.description, reviewPlanFirst: req.reviewPlanFirst)
           } else {
             workflowMessage(
-              skillPrefix: prefix, description: request.description,
-              reviewPlanFirst: request.reviewPlanFirst)
+              skillPrefix: prefix, description: req.description,
+              reviewPlanFirst: req.reviewPlanFirst)
           }
-        await composer.sendWorkflowMessage(message)
+        await composer.sendWorkflowMessage(msg)
       }, draft: { composer.text })
   }
   static func saveSource(
@@ -120,12 +120,11 @@ enum HarnessCatalogAdapter {
     state.firstTab = detail.ready ? .mcpServers : .settings
     guard let read = load?.value else {
       let failed = if case .failed = load { true } else { false }
-      state.isLoading = !failed
       let note = { (noun: String) in
         failed ? "Couldn\u{2019}t load \(noun) from \(host)." : "Loading \(noun)\u{2026}"
       }
-      (state.serversNotice, state.skillsNotice) = (note("MCP servers"), note("skills"))
-      state.pluginsNotice = note("plugins")
+      (state.isLoading, state.serversNotice) = (!failed, note("MCP servers"))
+      (state.skillsNotice, state.pluginsNotice) = (note("skills"), note("plugins"))
       return state
     }
     func notice(_ read: InventoryReadState, _ noun: String, empty: Bool) -> String? {
@@ -357,24 +356,23 @@ enum HarnessSetupAdapter {
         name: "Harness", hostName: "Host", isLoading: loadError == nil,
         errorMessage: loadError ?? progress.error)
     }
-    let steps = plan.steps.map { step -> HarnessSetupStepState in
-      let status: HarnessSetupStepState.Status =
-        step.status == .done ? .done : step.status == .todo ? .todo : .unknown
-      let control: HarnessSetupStepState.Control =
-        switch step.control {
-        case .none: .none
-        case .install: .install
-        case .credential(let enabled): .credential(enabled: enabled)
-        case .command(let command): .command(command)
-        }
-      return HarnessSetupStepState(
-        id: step.kind, title: step.title, detail: step.detail, status: status, control: control,
-        loginCommand: step.command)
-    }
     return HarnessSetupSheetState(
-      name: plan.label, hostName: plan.hostName ?? "the host", steps: steps, allDone: plan.allDone,
-      needsOmniSetup: plan.needsOmniSetup, isInstalling: progress.isInstalling,
-      isSavingCredential: progress.isSaving,
+      name: plan.label, hostName: plan.hostName ?? "the host",
+      steps: plan.steps.map { step in
+        let status: HarnessSetupStepState.Status =
+          step.status == .done ? .done : step.status == .todo ? .todo : .unknown
+        let control: HarnessSetupStepState.Control =
+          switch step.control {
+          case .none: .none
+          case .install: .install
+          case .credential(let enabled): .credential(enabled: enabled)
+          case .command(let command): .command(command)
+          }
+        return HarnessSetupStepState(
+          id: step.kind, title: step.title, detail: step.detail, status: status, control: control,
+          loginCommand: step.command)
+      }, allDone: plan.allDone, needsOmniSetup: plan.needsOmniSetup,
+      isInstalling: progress.isInstalling, isSavingCredential: progress.isSaving,
       adoptableSource: adoptableHarnessCredential(
         harness: plan.harness, detected: progress.detected)?.source, notice: progress.notice,
       errorMessage: progress.error)

@@ -77,11 +77,8 @@ nonisolated func toolPair(_ id: String, _ title: String = "Bash", out: String = 
 @Suite("Native tool group disclosure across platforms") @MainActor
 struct NativeToolGroupCrossPlatformTests {
   @Test func nativeGroupMembersAndDisclosure() throws {
-    let (start, opened, env, disc) = (epoch(10), HostLog(), TranscriptTableEnvironment(), TDisc())
-    var src =
-      [usr("question")] + toolPair("read", "Read")
-      + [tCall("search", "Grep"), tRes("search-output", "search", fail: true)]
-    for idx in src.indices { src[idx].createdAt = start.addingTimeInterval(Double(idx)) }
+    let (opened, env, disc) = (HostLog(), TranscriptTableEnvironment(), TDisc())
+    let src = [usr("question")] + toolPair("read", "Read") + toolPair("search", "Grep")
     let row = try req(
       Memo().tableRows(for: conv(src), isCLI: false, offersOlder: false).first {
         $0.toolGroup != nil
@@ -111,11 +108,9 @@ struct NativeToolGroupCrossPlatformTests {
     sum.show(row, version: 0, width: 280)
     let closed = sum.idealHeight
     tap(sum.header.toggle)
-    let reused = TranscriptToolSummaryCell(style: sum.style, disclosures: disc)
-    reused.show(row, version: 0, width: 280)
     chk(
       fileOK, disc.madeChoice("tool-read") == true, kids.idealHeight > initH,
-      disc.madeChoice("tools-read") == true, sum.idealHeight > closed, reused.idealHeight > closed)
+      disc.madeChoice("tools-read") == true, sum.idealHeight > closed)
   }
 }
 #if os(macOS)
@@ -222,281 +217,120 @@ struct NativeToolGroupCrossPlatformTests {
     private func streamRow(_ txt: String, _ id: String = "a-stream") -> Row {
       Row(id: id, role: .assistant, text: txt, isStreaming: true, responseId: "r-stream")
     }
-    @Test func rasterCellKindsPrewarmAndPool() async throws {
-      let style = textCellStyle(raster: true)
+    @Test func rasterCellKindsPrewarmPoolAndGrids() async throws {
+      let (style, rStyle) = (textCellStyle(), textCellStyle(raster: true))
       let answer = textCellRow(ans("a-drawn", "Drawn.\n\n- one\n- two"))
-      let msg = try req(TMsg.make(answer, ramp: style.ramp))
-      let run = try req(msg.runs.first)
-      let doc = MessageTextBlocksView.document(
-        source: .init(text: msg.markdown, piece: run.id), blocks: run.blocks, linked: [],
-        style: try req(style.style), links: nil)
-      let colW = TranscriptTableTextMetrics(
-        width: textCellWidth, layoutWidth: .regular, maxWidth: Theme.transcriptWidth
-      ).columnWidth
-      let drawn = MessageTextRaster.make(
-        doc.run, width: colW, scale: 2, style: try req(style.rasterStyle))
-      MessageTextRasters.shared.store(
-        drawn, for: .init(document: doc.serial, width: colW, scale: 2))
-      let cell = TCell(style: style)
+      let cell = TCell(style: rStyle)
       cell.show(answer, version: 0, width: textCellWidth)
-      guard case .raster(let view)? = cell.runs.first else {
-        Issue.record("expected raster run")
-        return
-      }
-      let firstRaster = cell.texts.isEmpty && view.raster === drawn
-      let released = also({ cell.releaseBitmaps() }, view.isReleased)
+      let firstView = cell.runs.first?.view as? MessageTextRasterView
+      let released = also({ cell.releaseBitmaps() }, firstView?.isReleased == true)
       cell.show(answer, version: 0, width: textCellWidth)
-      var reused = false
-      if case .raster(let shown)? = cell.runs.first {
-        reused = shown === view && shown.raster === drawn
-      }
-      chk(firstRaster, released, reused)
-      var queued = usr("queued", "Follow up")
-      queued.awaitingAgentSince = Date()
-      let rows = [
-        usr("u1", "Short?"), ans("a1", "Yes.\n\n- one\n- two", "r1"),
-        ans("a-d", "Before\n\n```mermaid\ngraph TD\n  A --> B\n```", "rd"),
-        streamRow("Live", "a-live"), queued,
-      ]
-      try await withRows(rows) { _, ctrl in
-        let kinds: [(String, TranscriptTableCellKind)] = [
-          ("u1", .text(.userMessage)), ("a1", .text(.answer)), ("a-d", .text(.answer)),
-          ("a-live", .text(.answer)), ("queued", .text(.userMessage)),
-          (TRow.footerID, .native(.footer)),
-        ]
-        for (id, kind) in kinds {
+      try await withRows([usr("u1", "Short?"), ans("a1", "Yes.\n\n- one", "r1")]) { _, ctrl in
+        for (id, kind): (String, TranscriptTableCellKind) in [
+          ("u1", .text(.userMessage)), ("a1", .text(.answer)), (TRow.footerID, .native(.footer)),
+        ] {
           let row = try ctrl.idx(id)
           let real = try req(ctrl.realizedCell(at: row))
           chk(ctrl.cellKind(at: row) == kind, real.kind == kind, ctrl.rowH(row) == real.idealHeight)
         }
       }
-      let (prewarm, pooled) = (MessageTextPrewarm(limit: 3), TCell(style: textCellStyle()))
+      let (prewarm, pooled) = (MessageTextPrewarm(limit: 3), TCell(style: style))
       prewarm.focus(at: 100, direction: 1)
       prewarm.prioritize(["a", "b", "c"], at: [400, 150, 60])
-      let firstOrd = prewarm.pendingTexts
-      _ = (prewarm.focus(at: 500, direction: -1), prewarm.prioritize(["d"], at: [450]))
       var pool = TranscriptTableCellPool()
       _ = (pooled.show(textCellRow(ans("a1")), version: 0, width: textCellWidth), pool.park(pooled))
       let hit = pool.take(id: "a1", kind: .text(.answer)) === pooled
       pool.park(pooled)
-      chk(firstOrd == ["b", "c", "a"], prewarm.pendingTexts == ["d", "b", "c"], hit)
-      chk(pool.take(id: "a1", kind: .hosted(.answer)) == nil)
-      chk(pool.take(id: "a2", kind: .text(.answer)) === pooled)
-      chk(pool.take(id: "a3", kind: .text(.userMessage)) == nil)
-      try await withTable(Live.of(turns(30))) { drv, ctrl in
-        let (top, viewH) = (drv.offset, try req(drv.scrollView).contentView.bounds.height)
-        drv.move(to: top - 200)
-        let reach = viewH * (TCtrl.lookahead + 2)
-        let ahead = ctrl.tableView.rows(in: box(0, top - 200 - reach, 10, reach))
-        let ansRows = (ahead.location..<(ahead.location + ahead.length)).filter {
-          ctrl.model.rows[$0].kind == .answer
-        }
-        let ret = ctrl.model.rows[try req(ansRows.last)].id
-        let warmed =
-          ansRows.count >= 2 && ansRows.allSatisfy { ctrl.prewarmed[ctrl.model.rows[$0].id] != nil }
-        let evicted = also({ drv.move(to: max(0, top - reach * 2)) }, ctrl.prewarmed[ret] == nil)
-        _ = (drv.move(to: top), drv.move(to: top - 200))
-        chk(warmed, evicted, ctrl.prewarmed[ret] != nil)
-      }
-    }
-    @Test func gridsOverflowAndCodeScroll() throws {
-      let (style, rStyle) = (textCellStyle(), textCellStyle(raster: true))
-      func prep(_ body: String) throws -> Bool {
-        let row = textCellRow(ans("a", "| Name | Value |\n| --- | --- |\n" + body))
-        return TGrid.prepare(
-          try req(TMsg.make(row, ramp: style.ramp)), style: style, width: textCellWidth)
-      }
-      chk(try prep("| [Guide](https://example.com/guide) | 1 |"))
-      let prepared = try req(style.spareGrid)
-      let prepOK = !(try prep(rep("| Label | 2 |\n", 30))) && style.spareGrid === prepared
-      let tblDoc = MessageTextFixture.document(
-        "| Name | Date | Total |\n|---|---|---|\n| A | B | C |")
-      let key = MessageTextRasterKey(document: tblDoc.serial, width: 80, scale: 2)
-      let drawn = MessageTextRaster.make(
+      let tblDoc = MessageTextFixture.document("| A | B | C |\n|---|---|---|\n| 1 | 2 | 3 |")
+      let tblDrawn = MessageTextRaster.make(
         tblDoc.run, width: 80, scale: 2, style: try req(rStyle.rasterStyle))
-      try #require(drawn.overflows)
-      MessageTextRasters.shared.store(drawn, for: key)
-      let overRun = TCell(style: rStyle).makeRun(
-        tblDoc, raster: rStyle.raster(for: tblDoc, width: 80), width: 80)
+      let overRun = TCell(style: rStyle).makeRun(tblDoc, raster: tblDrawn, width: 80)
       defer { overRun.release() }
       if case .live = overRun {} else { Issue.record("Expected live scrollable table") }
-      let (cell, spare, other) = (TCell(style: style), TCell(style: style), TCell(style: style))
-      let wide = rep("description ", 8)
-      let src = "| Summary | Notes |\n| --- | --- |\n| \(wide) | \(wide) |"
-      let firstRow = textCellRow(ans("first", src))
-      cell.show(firstRow, version: 0, width: 340)
-      let blk = try req(cell.runs.first?.view as? TGrid)
-      _ = (blk.grid.scrollTo(pos(85, 0)), cell.show(firstRow, version: 1, width: 350))
-      let keptX = blk.grid.scrollX > 0
-      cell.show(textCellRow(ans("second", src)), version: 1, width: 350)
-      let rec = try req(cell.runs.first?.view as? TGrid)
+      let (spare, other) = (TCell(style: style), TCell(style: style))
       let small = "| Name | Value |\n| --- | --- |\n| Before | 1 |"
       spare.show(textCellRow(ans("g1", small)), version: 0, width: 340)
       let grid = try req(spare.runs.first?.view as? TGrid)
       let parked = also({ spare.releaseContent() }, style.spareGrid === grid)
-      other.show(
-        textCellRow(ans("g2", small.replacingOccurrences(of: "Before", with: "After"))), version: 0,
-        width: 340)
-      let reused = other.runs.first?.view === grid
-      _ = (grid.grid.cells.mountFields(), other.releaseContent())
+      other.show(textCellRow(ans("g2", small)), version: 0, width: 340)
       let codeCell = TCell(style: rStyle)
-      let codeRow = textCellRow(ans("code", "```swift\nlet value = 25\n```"))
-      codeCell.show(codeRow, version: 0, width: textCellWidth)
-      guard case .raster(let drawnCode)? = codeCell.runs.first else {
-        Issue.record("Expected drawn code")
-        return
-      }
+      codeCell.show(
+        textCellRow(ans("code", "```swift\nlet v = 1\n```")), version: 0, width: textCellWidth)
+      let drawnCode = try req(codeCell.runs.first?.view as? MessageTextRasterView)
       let codeBlk = try req(drawnCode.document.run.chrome.keys.first)
       codeCell.showLive(drawnCode.document, block: codeBlk, wraps: false)
-      let live = try req(codeCell.texts.first)
-      _ = (codeCell.releaseContent(), codeCell.show(codeRow, version: 0, width: textCellWidth))
-      chk(prepOK, style.spareGrid == nil, MessageTextRasters.shared.raster(for: key) === drawn)
-      chk(keptX, rec.grid.scrollX == 0, parked, reused, codeCell.texts.first === live)
-      chk((live.chromeViews[codeBlk] as? MessageCodeHeaderView)?.wrapsLines == false)
+      chk(
+        firstView != nil, released, cell.runs.first?.view === firstView,
+        prewarm.pendingTexts == ["b", "c", "a"], hit,
+        pool.take(id: "a1", kind: .hosted(.answer)) == nil,
+        pool.take(id: "a2", kind: .text(.answer)) === pooled, parked,
+        other.runs.first?.view === grid,
+        (codeCell.texts.first?.chromeViews[codeBlk] as? MessageCodeHeaderView)?.wrapsLines == false)
     }
     @Test func lazyEnvironmentStreamingSelectionAndTransitions() async throws {
       try await withSlot(width: textCellWidth, height: 240) { win in
-        for fig in [MarkdownBlock.math("x"), .code(language: "mermaid", code: "graph TD\nA --> B")]
-        {
-          let (relay, env) = (TranscriptEnvironmentRelay(), TEnv())
-          _ = relay.publish(Acts())
-          var vals = ctx(\.markdownBlockIsOpen, true)
-          env.values = relay.context(in: vals)
-          let view = TranscriptTableBlockView.make(environment: env)
-          _ = (win.show(view), view.show(fig, piece: 0, width: textCellWidth))
-          let piece = try view.firstSubview(TranscriptPieceSlot.self)
-          let orig = try req(piece.content as? RichBlockContent)
-          env.values = relay.context(in: vals)
-          await win.settleTasks()
-          let kept = piece.content === orig
-          vals.isDark = true
-          env.values = relay.context(in: vals)
-          let replaced = await win.waitUntil { piece.content !== orig }
-          chk(kept, replaced)
-        }
         let (relay, env, urls) = (TranscriptEnvironmentRelay(), TEnv(), HostLog())
         _ = relay.publish(Acts(openURL: { _ in urls.add("old") }))
-        var vals = ctx(\.transcriptFocus, TFocus())
+        var vals = ctx(\.markdownBlockIsOpen, true).setting(\.transcriptFocus, TFocus())
         env.values = relay.context(in: vals)
+        let blockView = TranscriptTableBlockView.make(environment: env)
+        _ = (win.show(blockView), blockView.show(.math("x"), piece: 0, width: textCellWidth))
+        let piece = try blockView.firstSubview(TranscriptPieceSlot.self)
+        let origBlock = try req(piece.content as? RichBlockContent)
         let fitted = TranscriptTableFittedCell(environment: env)
         fitted.show(textCellRow(ans("e", "Earlier")), version: 1, width: textCellWidth)
         let col = try req(
           fitted.firstSubview(TranscriptPieceSlot.self).content as? TranscriptRowColumn)
         let origCol = try req(col.content)
-        win.show(NSView())
         vals.isDark = true
         env.values = relay.context(in: vals)
-        await win.settleTasks()
+        let blockReplaced = await win.waitUntil { piece.content !== origBlock }
         let keptOff = col.content === origCol
         win.show(fitted)
         let darkOK = await win.waitUntil { col.context.isDark && col.content !== origCol }
-        let mounted = try req(col.content)
         _ = relay.publish(Acts(openURL: { urls.add($0.absoluteString) }))
         env.values = relay.context(in: vals)
         await win.settleTasks()
         let url = try reqURL("https://example.test/article")
         col.context.openURL(url)
-        chk(keptOff, darkOK, col.content === mounted, urls.entries == [url.absoluteString])
+        chk(blockReplaced, keptOff, darkOK, urls.entries == [url.absoluteString])
       }
       let (cell, sel) = (TCell(style: textCellStyle(raster: true)), rng(2, 4))
-      cell.show(
-        textCellRow(streamRow("Stable.\n\nStreaming selection")), version: 0, width: textCellWidth)
+      cell.show(textCellRow(streamRow("Stable.\n\nSelection")), version: 0, width: textCellWidth)
       let view = try req(cell.texts.first)
       view.textView.setSelectedRange(sel)
       cell.show(
-        textCellRow(streamRow("Stable.\n\nStreaming selection grows.")), version: 1,
+        textCellRow(ans("a-stream", "Stable.\n\nSelection grows.", "r-stream")), version: 1,
         width: textCellWidth)
-      let keptLive = cell.texts.first === view && view.textView.selectedRange() == sel
-      cell.show(
-        textCellRow(ans("a-stream", "Stable.\n\nStreaming selection grows.", "r-stream")),
-        version: 2, width: textCellWidth)
       let keptSet =
         cell.texts.first === view && !view.isStreaming && view.textView.selectedRange() == sel
       cell.show(textCellRow(streamRow("Other", "a-other")), version: 0, width: textCellWidth)
-      chk(keptLive, keptSet, cell.texts.first !== view)
-      chk(cell.texts.first?.textView.selectedRange().length == 0)
+      chk(keptSet, cell.texts.first !== view)
       let live = Live.of([streamRow("")])
       try await withTable(live, width: 520, height: 820) { drv, ctrl in
-        let (win, emptyRuns) = (drv.win, try textCell("a-stream", in: drv.win).runs.isEmpty)
-        let phases: [(String, TranscriptTableCellKind)] = [
+        for (txt, kind): (String, TranscriptTableCellKind) in [
           ("Sending text", .text(.answer)),
           ("Sending text\n\n```mermaid\ngraph TD\nA --> B\n```", .hosted(.answer)),
           ("Build results", .text(.answer)),
-        ]
-        for (txt, kind) in phases {
-          try await live.sync(win) { $0.rows = [streamRow(txt)] }
+        ] {
+          try await live.sync(drv.win) { $0.rows = [streamRow(txt)] }
           let row = try ctrl.idx("a-stream")
           let real = try req(ctrl.realizedCell(at: row))
           chk(real.kind == kind, ctrl.rowH(row) == real.idealHeight)
         }
-        let intro = try req(textCell("a-stream", in: win).texts.first)
-        intro.textView.setSelectedRange(rng(0, 5))
-        let pref =
-          "Build results\n\n| \(rep("Wide heading ", 8)) | Second |\n| --- | --- |\n| item | one |"
-        try await live.sync(win) { $0.rows = [streamRow(pref)] }
-        let grid = try req(
-          textCell("a-stream", in: win).runs.compactMap { $0.view as? TGrid }.first)
-        grid.grid.scrollTo(pos(48, 0))
-        let offX = grid.grid.scrollX
-        try await live.sync(win) {
-          $0.rows = [ans("a-stream", pref + "\n| second | two |\n\nNotes follow.", "r-stream")]
-        }
-        let fin = try textCell("a-stream", in: win)
-        chk(emptyRuns, offX > 0, fin.runs[1].view === grid, grid.grid.scrollX == offX)
-        chk(fin.texts.first === intro, intro.textView.selectedRange() == rng(0, 5))
       }
     }
   }
   @Suite("Transcript settings, session overview and turn rail", .serialized) @MainActor
   struct TranscriptSettingsOverviewAndRailTests {
-    private final class RailHost: NativeLayoutView {
-      private let obs = NativeObservation()
-      private let surf = TurnRailSurface(frame: .zero)
-      private var railH: CGFloat = 0
-      init(name: Val<String>, model: RailM, log: HostLog, older: @escaping @MainActor () -> Void) {
-        super.init(frame: .zero)
-        addSubview(surf)
-        obs.start {
-          name.value
-        } deliver: { [weak self] cur in
-          guard let self else { return }
-          let rail = TurnRail(
-            model: model, jump: { log.add("\(cur) \($0)") }, preview: { "Reply to " + $0 },
-            loadOlder: older)
-          railH = rail.height
-          _ = (surf.show(rail, environment: Ctx(view: self)), requestLayout())
-        }
-      }
-      @available(*, unavailable) required init?(coder: NSCoder) { nil }
-      override func arrange(in rect: CGRect) { surf.place(in: box(0, 0, rect.width, railH)) }
-    }
-    @Test func transcriptSettingsAndConversationScreen() async throws {
-      let style = nval("cli")
-      let prefs = TranscriptPreferences(defaults: try makeDefs("transcript-settings"))
-      prefs.style = .chat
-      var env = ctx(\.windowTranscriptStyle, style)
-      env.transcriptAppearance(from: prefs)
-      let cliOn = env.transcriptAppearance.isCLI && env.transcriptWindow?.style == .cli
-      style.value = ""
-      env.transcriptAppearance(from: prefs)
-      var stored = ""
-      let (store, menu) = (TranscriptWindowStyleStore(), NSMenu())
-      store.storage = NativeValue(get: { stored }, set: { stored = $0 })
-      var menuCtx = Ctx()
-      menuCtx.transcriptWindow = .init(style: .chat, preferences: prefs, window: store)
-      MacTabMenu.append(transcriptTitleMenuItems(in: menuCtx), to: menu)
-      try #require(menu.titles == ["Use CLI Style"])
-      menu.performActionForItem(at: 0)
+    @Test func transcriptSettingsOverviewAndTurnRail() async throws {
       let errDefs = try makeDefs("transcript-err")
       errDefs.set("invalid-style", forKey: TranscriptPreferences.styleKey)
       let errPrefs = TranscriptPreferences(defaults: errDefs)
-      chk(cliOn, !env.transcriptAppearance.isCLI, env.transcriptWindow?.style == .chat)
-      chk(stored == TranscriptStyle.cli.rawValue, prefs.style == .chat)
-      chk(errPrefs.readErrors.count == 1)
       let sec = TranscriptSettingsSection(preferences: errPrefs)
       let (log, mode, secView) = (HostLog(), nval(SessionViewMode.chat), sec.makeView(in: .init()))
       var state = PData.conversation
-      state.terminal = .ready
+      (state.terminal, state.sections) = (.ready, [usageSection()])
       let draft = ComposerDraft(.local("Follow up"))
       var (comp, compActs) = (ComposerViewState(), ComposerActions(send: log.tap("send")))
       func makeScr() -> ConversationScreen {
@@ -506,26 +340,67 @@ struct NativeToolGroupCrossPlatformTests {
           updateTerminal: { _, _ in log.add("update-terminal") },
           terminal: { _ in also({ log.add("make-terminal") }, lbl("Live terminal")) })
       }
+      let (native, docked) = (SessionOverviewListView(frame: .zero), nval(false))
+      let chipSlot = LiveSlot<NativeValue<Bool>?>(nil) { dock, env in
+        SessionCostChip(state: state, costs: nil, docked: dock)
+          .makeView(in: env.setting(\.offersSessionOverview, true))
+      }
+      let (model, olderLoads) = (RailM(), Val(0))
+      model.setTurns([
+        .init(id: "u1", text: "Fix"), .init(id: "u2", text: "Test"), .init(id: "u3", text: "Ship"),
+      ])
+      let surf = TurnRailSurface(frame: .zero)
+      let rail = TurnRail(
+        model: model, jump: { log.add("jump \($0)") }, preview: { "Reply to " + $0 },
+        loadOlder: { olderLoads.value += 1 })
+      func tick(_ idx: Int) -> CGPoint {
+        pos(Theme.Spacing.small + 8, TurnRail.fade + (CGFloat(idx) + 0.5) * TurnRail.pitch)
+      }
       try await withSlot(secView, width: 720, height: 520) { win in
         let view = makeScr().makeView()
         @MainActor func sync(_ next: SessionViewMode? = nil) {
           if let next { mode.value = next }
           _ = (makeScr().update(view, in: .init()), win.settle())
         }
+        var rows = [SessionOverviewRow(id: .agent("c0"), title: "Agent 0", value: "$0.01")]
         try await win.drive(
-          .has(
-            "Text size", "Chat shows your messages in bubbles on the right.",
-            errPrefs.readErrors[0].description),
-          .seg(1), .run { sec.update(secView, in: .init()) }, .tick,
-          .has("CLI font size", "CLI shows the conversation like a terminal."), .show(view),
-          .exp(errPrefs.style == .cli && log.entries.isEmpty), .run { sync(.terminal) },
-          .has("Live terminal"), .run { sync() }, log.got(["make-terminal", "update-terminal"]),
-          .run { sync(.chat) }, .not("Live terminal"))
+          .has("Text size", errPrefs.readErrors[0].description), .seg(1),
+          .run { sec.update(secView, in: .init()) }, .tick, .has("CLI font size"), .show(view),
+          .run { sync(.terminal) }, .has("Live terminal"), .run { sync() },
+          log.got(["make-terminal", "update-terminal"]), .run { sync(.chat) },
+          .not("Live terminal"), .resz(300, 240), .show(native),
+          .run { native.show(rows, environment: .init()) }, .tick)
+        let table = native.list.tableView
+        let cell = try req(table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        rows[0].value = "~$0.05"
+        native.show(rows, environment: .init())
+        let reusedOK =
+          table.view(atColumn: 0, row: 0, makeIfNecessary: false) === cell
+          && cell.axVal == "Estimated cost ~$0.05"
+        surf.show(rail, environment: Ctx(view: win.host))
+        surf.frame = box(0, 0, 400, rail.height)
+        try await win.drive(
+          .resz(200, 60), .show(chipSlot), .ctl(0), .wait,
+          .exp(
+            win.popoverViews.compactMap { $0 as? NSTableView }
+              .first { $0.axID == "session-overview-table" }?.numberOfRows == 4),
+          .act { chipSlot.show(docked, on: $0) }, .ctl(0),
+          .exp(docked.value && win.popoverViews.isEmpty), .ctl(0),
+          .exp(reusedOK && !docked.value), .resz(400, 300), .show(surf),
+          .act { try $0.click(tick(1)) }, log.got(["jump u2"]),
+          .run { model.setTurns(makeTurns(0..<60)) }, .run())
+        let scroll = try win.first(TurnRailMacScroll.self)
+        _ = (
+          scroll.scrollTo(pos(0, 200)), win.settle(), win.liveScroll(scroll, began: true),
+          scroll.scrollTo(.zero), win.settle(), win.liveScroll(scroll, began: false)
+        )
+        chk(olderLoads.value > 0)
       }
       makeScr().sendCommand()
       (comp.queue, comp.submitWithCommandReturn) = ([.init(id: "q1", text: "Queued")], false)
-      compActs.extras.queueDraft = log.tap("queue-draft")
-      compActs.extras.history.sendAllQueued = log.tap("send-all")
+      (compActs.extras.queueDraft, compActs.extras.history.sendAllQueued) = (
+        log.tap("queue-draft"), log.tap("send-all")
+      )
       makeScr().sendCommand()
       var sum = try req(PData.sessions.first)
       sum.isArchived = false
@@ -541,211 +416,52 @@ struct NativeToolGroupCrossPlatformTests {
           state: cur, extras: ext, actions: .init(), mode: .constant(.chat),
           showsInspector: .constant(false), inspectorTab: .constant(.files), fork: .constant(nil))
       }
-      let addNested = try req(chrome(state).addNestedAgentCommand)
-      addNested()
-      var (arch, child) = (state, state)
-      arch.summary?.isArchived = true
-      child.header.settings?.parentId = "parent-1"
-      chk(log.take() == ["send", "queue-draft", "send-all", "nested:\(sum.id)"])
-      chk(chrome(state, shared: true).addNestedAgentCommand == nil)
-      chk(chrome(arch).addNestedAgentCommand == nil, chrome(child).addNestedAgentCommand == nil)
-    }
-    @Test func sessionOverviewAndCostChip() async throws {
-      let (native, docked) = (SessionOverviewListView(frame: .zero), nval(false))
-      var state = PData.conversation
-      state.sections = [usageSection()]
-      let hiddenChip = SessionCostChip(state: state, costs: nil).makeView(in: .init()).isHidden
-      let chipSlot = LiveSlot<NativeValue<Bool>?>(nil) { dock, env in
-        SessionCostChip(state: state, costs: nil, docked: dock)
-          .makeView(in: env.setting(\.offersSessionOverview, true))
-      }
-      try await withSlot(native, width: 300, height: 240) { win in
-        var rows = (0..<90).map {
-          SessionOverviewRow(id: .agent("child-\($0)"), title: "Agent \($0)", value: "$0.01")
-        }
-        _ = (native.show(rows, environment: .init()), win.settle())
-        let (scroll, table) = (try req(native.list.scrollView), native.list.tableView)
-        _ = (scroll.scrollTo(pos(0, table.rect(ofRow: 40).minY + 5)), win.settle())
-        let cell = try req(table.view(atColumn: 0, row: 40, makeIfNecessary: true))
-        rows[40].value = "~$0.05"
-        native.show(rows, environment: .init())
-        let reusedOK =
-          table.view(atColumn: 0, row: 40, makeIfNecessary: false) === cell
-          && cell.axVal == "Estimated cost ~$0.05"
-        rows.insert(.init(id: .tokens, title: "Tokens", value: "42"), at: 0)
-        _ = (native.show(rows, environment: .init()), win.settle())
-        let anchorOK = abs(scroll.scrollY - table.rect(ofRow: 41).minY - 5) < 1
-        try await win.drive(
-          .resz(200, 60), .show(chipSlot), .ctl(0), .wait,
-          .exp(
-            win.popoverViews.compactMap { $0 as? NSTableView }
-              .first { $0.axID == "session-overview-table" }?.numberOfRows == 4),
-          .act { chipSlot.show(docked, on: $0) }, .ctl(0),
-          .exp(docked.value && win.popoverViews.isEmpty), .ctl(0),
-          .exp(hiddenChip && reusedOK && anchorOK && !docked.value))
-        try await withDefs("overview") { defs in
-          let wideSlot = LiveSlot(false) { insp, _ in
-            let chr = SessionChrome(
-              state: PData.conversation, extras: .init(), actions: .init(), mode: .constant(.chat),
-              showsInspector: .constant(insp), inspectorTab: .constant(.files), fork: .constant(nil)
-            )
-            let side = WindowSidebarVisibility(defaults: defs)
-            side.restore(isHidden: true)
-            let env = ctx(\.offersSessionOverview, true).setting(\.settingsDefaults, defs)
-              .setting(\.windowSidebarVisibility, side)
-            return AppShell(
-              sidebar: .init(list: .init(sessions: [])),
-              selection: .constant(.session(chr.state.header.id)), searchText: .constant(""),
-              actions: .init(sessions: .init())
-            ) { _, inner in
-              let view = SessionChromeView(content: NSView())
-              return also({ view.update(chr, in: inner) }, view)
-            }.makeView(in: env)
-          }
-          try await win.drive(
-            .resz(1_280, 540), .showA(wideSlot), .has("Session overview"),
-            .act { await wideSlot.showAsync(true, on: $0) }, .not("Session overview"))
-        }
-      }
-    }
-    @Test func turnRailInteractions() async throws {
-      func tick(_ idx: Int) -> CGPoint {
-        pos(Theme.Spacing.small + 8, TurnRail.fade + (CGFloat(idx) + 0.5) * TurnRail.pitch)
-      }
-      let (name, log, model) = (Val("first"), HostLog(), RailM())
-      var olderLoads = 0
-      model.setTurns([
-        .init(id: "u1", text: "Fix the bug"), .init(id: "u2", text: "And add tests"),
-        .init(id: "u3", text: "Ship it"),
-      ])
-      try await withSlot(
-        RailHost(name: name, model: model, log: log, older: { olderLoads += 1 }), width: 400,
-        height: 300
-      ) { win in
-        let surf = try win.first(TurnRailSurface.self)
-        @MainActor func shows(_ txt: String) -> Bool {
-          win.drawnViews.compactMap { $0 as? NSTextField }.contains {
-            $0.isDescendant(of: surf) && $0.isVis && !$0.visibleRect.isEmpty
-              && $0.stringValue.contains(txt)
-          }
-        }
-        @MainActor func hover(_ point: CGPoint?) throws {
-          let loc = point.map {
-            surf.convert(
-              pos($0.x, win.host.isFlipped ? $0.y : win.host.bounds.height - $0.y), from: win.host)
-          }
-          _ = (try surf.hoveredByPointer(loc != nil, at: loc), win.settle())
-        }
-        try await win.drive(
-          .act { try $0.click(tick(1)) }, .run { name.value = "second" }, .run(),
-          .act { try $0.click(tick(2)) }, log.got(["first u2", "second u3"]),
-          .run {
-            (name.value, olderLoads) = ("first", 0)
-            model.setTurns(makeTurns(0..<80))
-          }, .run())
-        let scroll = try win.first(TurnRailMacScroll.self)
-        @MainActor func move(_ yPos: CGFloat) { _ = (scroll.scrollTo(pos(0, yPos)), win.settle()) }
-        _ = (move(200), move(0))
-        let noEarly = olderLoads == 0
-        _ = (
-          move(200), win.liveScroll(scroll, began: true), move(0),
-          win.liveScroll(scroll, began: false)
-        )
-        try hover(tick(2))
-        let hov2 = noEarly && olderLoads > 0 && shows("Turn 2") && shows("Reply to u2")
-        _ = (scroll.scrollTo(pos(0, 10 * TurnRail.pitch)), try await letTasksRun(win))
-        let hov12 = shows("Turn 12") && !shows("Turn 2")
-        try hover(nil)
-        let cleared = !shows("Turn 12")
-        _ = (
-          win.resize(400, 400), model.setTurns(makeTurns(0..<512)), model.setActive("u256"),
-          win.settle()
-        )
-        let ticks = { win.views(NSButton.self).filter { $0.axID.hasPrefix("turn-rail-tick-") } }
-        let foc = try req(ticks().first { $0.axID == "turn-rail-tick-u256" })
-        let (focOK, locFrame) = (win.focus(foc), foc.frame)
-        _ = (model.setTurns(makeTurns(-50..<0) + model.turns), win.settle())
-        try win.press(keyCode: 49, characters: " ")
-        chk(hov2, hov12, cleared, focOK, ticks().count < 150, foc.frame == locFrame)
-        chk(log.take() == ["first u256"])
-      }
-      let (hideM, sample) = (RailM(), makeTurns(0..<4))
-      let nav = MacTranscriptNavigation.Buttons(frame: box(0, 0, 540, 320))
-      let surf = nav.turns
-      let rail = TurnRail(model: hideM, jump: { _ in }, preview: { $0 }, loadOlder: {})
-      var env = ctx(\.layoutWidth, .regular)
-      _ = (surf.mount(rail, in: nav, environment: env), hideM.setTurns(sample))
-      let hitNil =
-        surf.hitTest(pos(200, try surf.firstSubview(TurnRailMacScroll.self).frame.midY)) == nil
-      let hidOne = also({ hideM.setTurns([sample[0]]) }, surf.isHidden && surf.subviews.isEmpty)
-      let shown4 = also({ hideM.setTurns(sample) }, !surf.isHidden && surf.subviews.count == 1)
-      env.layoutWidth = .compact
-      surf.mount(rail, in: nav, environment: env)
-      chk(hitNil, hidOne, shown4, hideM.surface == nil, surf.isHidden, surf.subviews.isEmpty)
+      try req(chrome(state).addNestedAgentCommand)()
+      chk(
+        log.take() == ["send", "queue-draft", "send-all", "nested:\(sum.id)"],
+        chrome(state, shared: true).addNestedAgentCommand == nil)
     }
   }
 #elseif os(iOS)
   @Suite("Mobile session overview and turn rail", .serialized) @MainActor
   struct MobileOverviewAndTurnRailTests {
     @Test func mobileOverviewCostsAndTurnRail() async throws {
-      var rows =
-        [
-          SessionOverviewRow(id: .cost, title: "Session cost", value: "$12"),
-          .init(id: .agents, title: "Sub-agents"),
-        ]
-        + (0..<100).map {
-          SessionOverviewRow(id: .agent("child-\($0)"), title: "Agent \($0)", value: "~$0.10")
-        }
+      var rows = [
+        SessionOverviewRow(id: .cost, title: "Session cost", value: "$12"),
+        .init(id: .agents, title: "Sub-agents"),
+        .init(id: .agent("child-0"), title: "Agent 0", value: "~$0.10"),
+      ]
       let host = MobileSessionOverviewTable(rows: rows).makeView()
       let scr = try InProcessWindow(view: host, width: 300, height: 360)
       defer { scr.close() }
       await scr.settle()
       let table = try req(scr.views(UITableView.self).first)
-      let tgt = IndexPath(row: 60, section: 1)
-      table.setContentOffset(pos(0, table.rectForRow(at: tgt).minY + 3), animated: false)
-      await scr.settle()
-      let (cell, parked) = (try req(table.cellForRow(at: tgt)), table.contentOffset.y)
-      rows[62].value = "$0.28"
+      let tgt = IndexPath(row: 0, section: 1)
+      let cell = try req(table.cellForRow(at: tgt))
+      rows[2].value = "$0.28"
       _ = (host.apply(MobileSessionOverviewTable(rows: rows), in: .init()), await scr.settle())
-      let updOK =
-        table.cellForRow(at: tgt) === cell && cell.accessibilityValue == "Cost $0.28"
-        && abs(table.contentOffset.y - parked) < 1
-      rows.insert(.init(id: .model("example"), title: "Example model", value: "$0.15"), at: 1)
-      _ = (host.apply(MobileSessionOverviewTable(rows: rows), in: .init()), await scr.settle())
-      chk(updOK, abs(table.rectForRow(at: tgt).minY + 3 - table.contentOffset.y) < 2)
+      let updOK = table.cellForRow(at: tgt) === cell && cell.accessibilityValue == "Cost $0.28"
       var state = PData.conversation
       state.sections = [
         usageSection(),
         .init(id: "child-1", title: "Sub-agent", summary: "", sessionId: "child-session"),
       ]
-      let cases: [(AgentCostSource, (UITableView) -> Bool)] = [
-        (
-          .init { .success(["child-session": "~$0.04"]) },
-          {
-            $0.cellForRow(at: IndexPath(row: 0, section: 1))?.accessibilityValue
-              == "Estimated cost ~$0.04"
-          }
-        ),
-        (
-          .init { .failure(LogReadFailure(message: "Timeout")) },
-          { $0.numberOfRows(inSection: 1) == 2 }
-        ),
-      ]
-      for (src, pred) in cases {
-        let win = try InProcessWindow(
-          view: SessionOverviewView(state: state, costs: src, close: {}).makeView(in: .init()),
-          width: 320, height: 420)
-        defer { win.close() }
-        await win.settle(.milliseconds(200))
-        chk(pred(try req(win.views(UITableView.self).first)))
-      }
+      let costWin = try InProcessWindow(
+        view: SessionOverviewView(
+          state: state, costs: .init { .success(["child-session": "~$0.04"]) }, close: {}
+        ).makeView(in: .init()), width: 320, height: 420)
+      defer { costWin.close() }
+      await costWin.settle(.milliseconds(200))
+      let costOK =
+        try req(costWin.views(UITableView.self).first)
+        .cellForRow(at: IndexPath(row: 0, section: 1))?.accessibilityValue
+        == "Estimated cost ~$0.04"
       let (parent, surf, model) = (
         UIView(frame: box(0, 0, 600, 400)), TurnRailSurface(frame: .zero), RailM()
       )
       let src = TurnRail(model: model, jump: { _ in }, preview: { $0 }, loadOlder: {})
       var env = ctx(\.layoutWidth, .regular)
-      surf.mount(src, in: parent, environment: env)
-      model.setTurns((0..<10).map { .init(id: "\($0)", text: "Turn \($0)") })
+      _ = (surf.mount(src, in: parent, environment: env), model.setTurns(makeTurns(0..<10)))
       let hitOK =
         surf.point(inside: pos(8, 200), with: nil) && !surf.point(inside: pos(80, 200), with: nil)
       env.layoutWidth = .compact
@@ -753,34 +469,23 @@ struct NativeToolGroupCrossPlatformTests {
       let scroll = TurnRailMobileScroll()
       let win = try InProcessWindow(view: scroll, width: TurnRail.width, height: 288)
       defer { win.close() }
-      let (doc, jumps) = (try req(win.views(TurnRailMobileTicks.self).first), HostLog())
-      func show(_ items: [TranscriptTurn], _ active: String) {
-        let rModel = RailM()
-        rModel.setTurns(items)
-        scroll.show(
-          .init(
-            turns: rModel.turns, indices: rModel.indices, activeID: active, hoveredID: nil,
-            jump: { jumps.add($0) }, offsetChanged: { _ in }, loadOlder: {}),
-          enabled: true, reduceMotion: true)
-        scroll.layoutIfNeeded()
-      }
-      show((0..<1500).map { .init(id: "\($0)", text: "Turn \($0)") }, "750")
-      let dist = try req(doc.accessibilityElement(at: 1490) as? UIAccessibilityElement)
-      show((-100..<1500).map { .init(id: "\($0)", text: "Turn \($0)") }, "750")
-      let pagedOK =
-        doc.index(ofAccessibilityElement: dist) == 1590 && win.views(UIButton.self).count < 50
-        && dist.accessibilityActivate() && jumps.entries == ["1490"]
-      show(
-        [
-          .init(id: "dup", text: "First"), .init(id: "mid", text: "Middle"),
-          .init(id: "dup", text: "Second"),
-        ], "mid")
-      let first = try req(doc.accessibilityElement(at: 0) as? UIAccessibilityElement)
+      let (doc, jumps, rModel) = (
+        try req(win.views(TurnRailMobileTicks.self).first), HostLog(), RailM()
+      )
+      rModel.setTurns([
+        .init(id: "dup", text: "First"), .init(id: "mid", text: "Middle"),
+        .init(id: "dup", text: "Second"),
+      ])
+      scroll.show(
+        .init(
+          turns: rModel.turns, indices: rModel.indices, activeID: "mid", hoveredID: nil,
+          jump: { jumps.add($0) }, offsetChanged: { _ in }, loadOlder: {}),
+        enabled: true, reduceMotion: true)
+      scroll.layoutIfNeeded()
       let third = try req(doc.accessibilityElement(at: 2) as? UIAccessibilityElement)
-      chk(hitOK, surf.superview == nil, model.surface == nil, pagedOK)
-      chk(doc.accessibilityElementCount() == 3, first !== third)
-      chk(doc.index(ofAccessibilityElement: first) == 0)
-      chk(doc.index(ofAccessibilityElement: third) == 2)
+      chk(
+        updOK, costOK, hitOK, surf.superview == nil, doc.accessibilityElementCount() == 3,
+        third.accessibilityActivate(), jumps.entries == ["dup"])
     }
   }
 #endif

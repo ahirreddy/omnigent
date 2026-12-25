@@ -5,9 +5,9 @@ use serde_json::Value;
 use super::path::PathError;
 use crate::client::SessionError;
 use crate::http::HttpResponse;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{build, fmt, lut, methods, pub_consts, pub_enums, pub_structs};
 
-const MAX_MESSAGE_CHARS: usize = 1000;
+pub_consts! { const MAX_MESSAGE_CHARS: usize = 1000; }
 
 pub_enums! {
     #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum WorkspaceError {
@@ -37,155 +37,57 @@ pub_structs! {
 }
 
 impl WorkspaceError {
-    pub(super) fn malformed(context: &str, detail: impl std::fmt::Display) -> Self {
-        Self::MalformedResponse {
-            detail: format!("{context}: {detail}"),
-        }
-    }
-
-    /// Whether this error ended the connection (a `401`), so the caller must disconnect.
-    #[must_use]
-    pub const fn ends_connection(&self) -> bool {
-        matches!(self, Self::Session(SessionError::Unauthorized { .. }))
+    methods! {
+        pub(super) fn malformed(context: &str, detail: impl std::fmt::Display) -> Self { Self::MalformedResponse { detail: fmt! { "{context}: {detail}" } } }
+        #[must_use] pub const fn ends_connection(&self) -> bool => "Whether this error ended the connection (`401`)." { matches!(self, Self::Session(SessionError::Unauthorized { .. })) }
     }
 }
 
 impl ServerFailure {
-    pub(super) fn from_body(body: &[u8]) -> Self {
-        let Ok(value) = serde_json::from_slice::<Value>(body) else {
-            return Self::default();
-        };
-        Self::from_value(&value)
-    }
-
-    pub(super) fn from_value(value: &Value) -> Self {
-        let text = |value: Option<&Value>| {
-            value
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(|text| text.chars().take(MAX_MESSAGE_CHARS).collect::<String>())
-        };
-        match value.get("error") {
-            Some(Value::Object(error)) => Self {
-                code: text(error.get("code")),
-                message: text(error.get("message")),
-                reachable_roots: error
-                    .get("reachable_roots")
-                    .and_then(Value::as_array)
-                    .map(|roots| {
-                        roots
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-            },
-            Some(error @ Value::String(_)) => Self {
-                message: text(Some(error)),
-                ..Self::default()
-            },
-            _ => Self {
-                message: text(value.get("detail")),
-                ..Self::default()
-            },
+    methods! {
+        pub(super) fn from_body(body: &[u8]) -> Self { serde_json::from_slice::<Value>(body).map_or_else(|_| Self::default(), |v| Self::from_value(&v)) }
+        pub(super) fn from_value(value: &Value) -> Self {
+            let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(|t| t.chars().take(MAX_MESSAGE_CHARS).collect::<String>());
+            lut! { value.get("error");
+                Some(Value::Object(err)) => build! { Self {
+                    code: text(err.get("code")), message: text(err.get("message")),
+                    reachable_roots: err.get("reachable_roots").and_then(Value::as_array).map(|r| r.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default(),
+                } };
+                Some(err @ Value::String(_)) => build! { Self { message: text(Some(err)), ..Self::default() } };
+                _ => build! { Self { message: text(value.get("detail")), ..Self::default() } };
+            }
         }
-    }
-
-    fn message_or(&self, fallback: impl FnOnce() -> String) -> String {
-        self.message.clone().unwrap_or_else(fallback)
+        fn message_or(&self, fallback: impl FnOnce() -> String) -> String { self.message.clone().unwrap_or_else(fallback) }
     }
 }
 
-pub(super) fn check(
-    response: &HttpResponse,
-    meaning: NotFoundMeaning,
-    path: &str,
-    context: &str,
-) -> Result<Value, WorkspaceError> {
-    let status = response.status;
-    if status == 200 {
-        return serde_json::from_slice(&response.body)
-            .map_err(|error| WorkspaceError::malformed(context, error));
+methods! {
+    pub(super) fn check(response: &HttpResponse, meaning: NotFoundMeaning, path: &str, context: &str) -> Result<Value, WorkspaceError> {
+        let status = response.status;
+        if status == 200 { return serde_json::from_slice(&response.body).map_err(|e| WorkspaceError::malformed(context, e)); }
+        if (300..=399).contains(&status) { return Err(SessionError::RedirectNotAllowed { status }.into()); }
+        let failure = ServerFailure::from_body(&response.body);
+        let generic = || fmt! { "The server returned HTTP {status} for {context}." };
+        Err(lut! { status;
+            401 => SessionError::Unauthorized { reason: failure.message }.into();
+            403 if !failure.reachable_roots.is_empty() => build! { WorkspaceError::PathUnreachable { message: failure.message_or(|| "This path is outside the session's reach.".into()), reachable_roots: failure.reachable_roots } };
+            403 => WorkspaceError::Forbidden { message: failure.message_or(|| "The server denied access to this session's files.".into()) };
+            400 | 422 => build! { WorkspaceError::Rejected { status, message: failure.message_or(generic), code: failure.code } };
+            404 => not_found(meaning, path, &failure);
+            409 if failure.code.as_deref() == Some("conflict") && failure.message.as_deref().is_some_and(|t| t.contains("not bound to a runner")) => WorkspaceError::RunnerOffline { message: failure.message_or(generic) };
+            500 if meaning != NotFoundMeaning::Environment && failure.code.as_deref() == Some("git_status_failed") => WorkspaceError::ChangesUnavailable { message: failure.message_or(generic) };
+            503 if failure.code.as_deref() == Some("runner_unavailable") => WorkspaceError::RunnerOffline { message: failure.message_or(|| "The session's runner is offline. Reconnect it and try again.".into()) };
+            _ => build! { WorkspaceError::Server { status, message: failure.message_or(generic), code: failure.code } };
+        })
     }
-    if (300..=399).contains(&status) {
-        return Err(SessionError::RedirectNotAllowed { status }.into());
-    }
-    let failure = ServerFailure::from_body(&response.body);
-    let generic = || format!("The server returned HTTP {status} for {context}.");
-    Err(match status {
-        401 => SessionError::Unauthorized {
-            reason: failure.message,
+    fn not_found(meaning: NotFoundMeaning, path: &str, failure: &ServerFailure) -> WorkspaceError {
+        let missing = failure.code.as_deref() == Some("not_found");
+        lut! { meaning;
+            NotFoundMeaning::Diff if missing => WorkspaceError::NotChanged { path: path.to_owned() };
+            NotFoundMeaning::Path if missing => build! { WorkspaceError::NotFound { path: path.to_owned(), message: failure.message_or(|| fmt! { "{path} was not found." }) } };
+            NotFoundMeaning::ContentSearch if failure.message.as_deref().is_some_and(|m| m.contains("content search is disabled")) => WorkspaceError::ContentSearchDisabled;
+            _ => WorkspaceError::Unavailable { message: failure.message_or(|| "This session has no workspace files.".into()) };
         }
-        .into(),
-        403 if !failure.reachable_roots.is_empty() => WorkspaceError::PathUnreachable {
-            message: failure.message_or(|| "This path is outside the session's reach.".into()),
-            reachable_roots: failure.reachable_roots,
-        },
-        403 => WorkspaceError::Forbidden {
-            message: failure
-                .message_or(|| "The server denied access to this session's files.".into()),
-        },
-        400 | 422 => WorkspaceError::Rejected {
-            status,
-            message: failure.message_or(generic),
-            code: failure.code,
-        },
-        404 => not_found(meaning, path, &failure),
-        409 if failure.code.as_deref() == Some("conflict")
-            && failure
-                .message
-                .as_deref()
-                .is_some_and(|text| text.contains("not bound to a runner")) =>
-        {
-            WorkspaceError::RunnerOffline {
-                message: failure.message_or(generic),
-            }
-        }
-        500 if meaning != NotFoundMeaning::Environment
-            && failure.code.as_deref() == Some("git_status_failed") =>
-        {
-            WorkspaceError::ChangesUnavailable {
-                message: failure.message_or(generic),
-            }
-        }
-        503 if failure.code.as_deref() == Some("runner_unavailable") => {
-            WorkspaceError::RunnerOffline {
-                message: failure.message_or(|| {
-                    "The session's runner is offline. Reconnect it and try again.".into()
-                }),
-            }
-        }
-        _ => WorkspaceError::Server {
-            status,
-            message: failure.message_or(generic),
-            code: failure.code,
-        },
-    })
-}
-
-fn not_found(meaning: NotFoundMeaning, path: &str, failure: &ServerFailure) -> WorkspaceError {
-    let path_missing = failure.code.as_deref() == Some("not_found");
-    match meaning {
-        NotFoundMeaning::Diff if path_missing => WorkspaceError::NotChanged {
-            path: path.to_owned(),
-        },
-        NotFoundMeaning::Path if path_missing => WorkspaceError::NotFound {
-            path: path.to_owned(),
-            message: failure.message_or(|| format!("{path} was not found.")),
-        },
-        NotFoundMeaning::ContentSearch
-            if failure
-                .message
-                .as_deref()
-                .is_some_and(|message| message.contains("content search is disabled")) =>
-        {
-            WorkspaceError::ContentSearchDisabled
-        }
-        _ => WorkspaceError::Unavailable {
-            message: failure.message_or(|| "This session has no workspace files.".into()),
-        },
     }
 }
 
@@ -195,18 +97,13 @@ mod tests {
     use crate::http::HttpHeader;
     use crate::testing::{chk, eqs};
     fn fail(status: u16, body: &str, m: NotFoundMeaning) -> WorkspaceError {
-        let resp = HttpResponse {
-            status,
-            headers: vec![HttpHeader::new("Content-Type", "application/json")],
-            body: body.as_bytes().to_vec(),
-        };
+        let resp = build! { HttpResponse { status, headers: vec![HttpHeader::new("Content-Type", "application/json")], body: body.as_bytes().to_vec() } };
         check(&resp, m, "src/a.rs", "test").unwrap_err()
     }
-
     #[test]
     fn failure_parsing_and_status_policy() {
         use {NotFoundMeaning as M, WorkspaceError as E};
-        let long = format!(r#"{{"detail":"{}"}}"#, "x".repeat(5000));
+        let long = fmt! { r#"{{"detail":"{}"}}"#, "x".repeat(5000) };
         assert!(fail(401, r#"{"error":"expired"}"#, M::Path).ends_connection());
         eqs! {
             ServerFailure::from_body(br#"{"detail":"nope"}"#).message.as_deref() => Some("nope");

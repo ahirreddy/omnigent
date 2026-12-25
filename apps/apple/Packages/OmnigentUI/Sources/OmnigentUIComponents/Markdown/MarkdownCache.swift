@@ -30,25 +30,17 @@ nonisolated final class MarkdownCache: Sendable {
   var limit: Int { cache.limit }
   func contains(_ text: String) -> Bool { cache.contains(text) }
   func blocks(for text: String) -> [MDBlock] {
-    cache.value(for: text) {
-      PerformanceSignposts.measure(PerformanceSignposts.transcript, "markdown parse") {
-        MarkdownParser.parse(text)
-      }
-    }
+    cache.value(for: text) { PerformanceSignposts.measure(PerformanceSignposts.transcript, "markdown parse") { MarkdownParser.parse(text) } }
   }
 }
 nonisolated final class CodeSpanCache: Sendable {
   static let shared = CodeSpanCache(limit: 512)
   private let cache: LockedCache<KeyPair<String, String?>, [CodeSpan]>
   init(limit: Int) { cache = .init(limit: limit) }
-  func contains(_ code: String, language: String?) -> Bool {
-    cache.contains(.init(first: code, second: CodeHighlighting.fenceName(language)))
-  }
+  func contains(_ code: String, language: String?) -> Bool { cache.contains(.init(first: code, second: CodeHighlighting.fenceName(language))) }
   func spans(_ code: String, language: String?) -> [CodeSpan] {
     cache.value(for: .init(first: code, second: CodeHighlighting.fenceName(language))) {
-      PerformanceSignposts.measure(PerformanceSignposts.transcript, "code tokenize") {
-        CodeHighlighting.spans(code, language: language)
-      }
+      PerformanceSignposts.measure(PerformanceSignposts.transcript, "code tokenize") { CodeHighlighting.spans(code, language: language) }
     }
   }
 }
@@ -72,20 +64,15 @@ nonisolated final class CodeSpanCache: Sendable {
     }
     guard !texts.isEmpty else { return nil }
     handedCount += texts.count
-    let (prev, first, rest) = (
-      task, Array(texts.prefix(Self.firstScreen)), Array(texts.dropFirst(Self.firstScreen))
-    )
+    let (prev, first, rest) = (task, Array(texts.prefix(Self.firstScreen)), Array(texts.dropFirst(Self.firstScreen)))
     let head = Task.detached(priority: .userInitiated) {
       await prev?.value
       for text in first { Self.prepare(text) }
     }
-    task =
-      rest.isEmpty
-      ? head
-      : Task.detached(priority: .utility) {
-        await head.value
-        for text in rest { Self.prepare(text) }
-      }
+    task = rest.isEmpty ? head : Task.detached(priority: .utility) {
+      await head.value
+      for text in rest { Self.prepare(text) }
+    }
     return head
   }
   func settle() async { await task?.value }
@@ -100,8 +87,7 @@ nonisolated final class CodeSpanCache: Sendable {
   nonisolated private static func tokenize(_ blocks: [MDBlock]) {
     for block in blocks {
       switch block {
-      case .code(let lang, let code) where CodeHighlighting.supports(lang):
-        _ = CodeSpanCache.shared.spans(code, language: lang)
+      case .code(let lang, let code) where CodeHighlighting.supports(lang): _ = CodeSpanCache.shared.spans(code, language: lang)
       case .quote(let inner): tokenize(inner)
       case .list(_, _, let items): for item in items { tokenize(item.blocks) }
       default: break
@@ -115,9 +101,7 @@ nonisolated enum MarkdownAutolink {
     var (found, rest) = ([] as [(range: Range<String.Index>, url: URL)], text[...])
     while let hit = rest.firstMatch(of: /https?:\/\/[^\s<>]+/) {
       let written = trimmed(hit.output)
-      if let url = MarkdownParser.safeURL(String(written)) {
-        found.append((written.startIndex..<written.endIndex, url))
-      }
+      if let url = MarkdownParser.safeURL(String(written)) { found.append((written.startIndex..<written.endIndex, url)) }
       rest = rest[written.endIndex...]
     }
     return found
@@ -128,9 +112,7 @@ nonisolated enum MarkdownAutolink {
       res.append(AStr(String(text[rest..<addr.range.lowerBound])))
       let title = String(text[addr.range])
       var linked = link(AStr(title), to: addr.url)
-      if MarkdownVideoSource.isVideoName(addr.url.path()) {
-        linked[MarkdownVideoLink.self] = .init(.remote(addr.url), title: title)
-      }
+      if MarkdownVideoSource.isVideoName(addr.url.path()) { linked[MarkdownVideoLink.self] = .init(.remote(addr.url), title: title) }
       res.append(linked)
       rest = addr.range.upperBound
     }
@@ -139,16 +121,13 @@ nonisolated enum MarkdownAutolink {
   }
   static func link(_ text: AStr, to url: URL) -> AStr {
     var text = text
-    (text[WorkspacePathAttribute.self], text[WorkspacePathIsExplicitAttribute.self]) = (nil, nil)
-    (text.link, text.underlineStyle) = (url, .single)
+    (text[WorkspacePathAttribute.self], text[WorkspacePathIsExplicitAttribute.self], text.link, text.underlineStyle) = (nil, nil, url, .single)
     return text
   }
   static func trimmed(_ address: Substring) -> Substring {
     var addr = address
     while let last = addr.last {
-      let unbalanced =
-        (last == ")" && addr.count { $0 == "(" } < addr.count { $0 == ")" })
-        || (last == "]" && addr.count { $0 == "[" } < addr.count { $0 == "]" })
+      let unbalanced = (last == ")" && addr.count { $0 == "(" } < addr.count { $0 == ")" }) || (last == "]" && addr.count { $0 == "[" } < addr.count { $0 == "]" })
       guard ".,;:!?'\"*_".contains(last) || unbalanced else { break }
       addr = addr.dropLast()
     }
@@ -156,16 +135,12 @@ nonisolated enum MarkdownAutolink {
   }
 }
 extension MarkdownBlock {
-  @MainActor func highlighting(_ query: String) -> Self {
-    mapInlineText(includingTables: false) { WorkspaceMarkdownFind.highlighting($0, query: query) }
-  }
+  @MainActor func highlighting(_ query: String) -> Self { mapInlineText(includingTables: false) { WorkspaceMarkdownFind.highlighting($0, query: query) } }
 }
 nonisolated extension TypeRamp {
   func spacing(above block: MDBlock, after previous: MDBlock?) -> CGFloat {
     guard let previous else { return 0 }
-    if case .paragraph(let text) = previous, text.isQuestionReplyQuote {
-      return Self.questionQuoteBelow
-    }
+    if case .paragraph(let text) = previous, text.isQuestionReplyQuote { return Self.questionQuoteBelow }
     if case .heading(let level, _) = block { return heading(level) * 1.6 }
     if case .heading(let level, _) = previous { return heading(level) * 0.6 }
     return usesCompactLeading ? body * 0.8 : Self.paragraphSpacing

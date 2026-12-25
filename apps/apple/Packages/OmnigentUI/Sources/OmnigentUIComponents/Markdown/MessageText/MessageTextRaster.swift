@@ -9,16 +9,12 @@ import Synchronization
   import AppKit
 #else
   import UIKit
-  typealias MessageTextRunImageView = MessageTextImageView
 #endif
 nonisolated enum MessageTextSurface: String, Sendable {
-  case textKit = "textkit"
-  case raster
+  case textKit = "textkit", raster
   static let key = "omnigent:message-text-surface"
   static let launchValue = Self(defaults: .standard)
-  init(defaults: UserDefaults) {
-    self = defaults.string(forKey: Self.key).flatMap(Self.init(rawValue:)) ?? .raster
-  }
+  init(defaults: UserDefaults) { self = defaults.string(forKey: Self.key).flatMap(Self.init(rawValue:)) ?? .raster }
 }
 nonisolated struct MessageTextSize: Equatable, Sendable { var height, usedWidth: CGFloat }
 nonisolated struct MessageTextLinkArea: Equatable, Sendable {
@@ -41,28 +37,18 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
   var byteCount: Int { surface?.allocationSize ?? 0 }
   @MainActor func placeChrome(_ views: [Int: NativeView], image: NativeView) {
     image.place(in: cgRect(0, topInset, width, max(0, size.height - topInset)))
-    for (blk, view) in views {
-      if let frame = chromeFrames[blk] { view.place(in: frame.offsetBy(dx: 0, dy: topInset)) }
-    }
+    for (blk, view) in views { if let frame = chromeFrames[blk] { view.place(in: frame.offsetBy(dx: 0, dy: topInset)) } }
   }
   private init(copying other: MTRaster, surface: IOSurface?) {
-    (width, scale, size, topInset) = (other.width, other.scale, other.size, other.topInset)
-    (self.surface, links, fileAreas) = (surface, other.links, other.fileAreas)
-    (chromeFrames, overflows, drawnChrome) = (
-      other.chromeFrames, other.overflows, other.drawnChrome
-    )
+    (width, scale, size, topInset, self.surface) = (other.width, other.scale, other.size, other.topInset, surface)
+    (links, fileAreas, chromeFrames, overflows, drawnChrome) = (other.links, other.fileAreas, other.chromeFrames, other.overflows, other.drawnChrome)
   }
   func withoutBitmap() -> MTRaster { MTRaster(copying: self, surface: nil) }
   init(_ run: MTRun, manager: LayoutMgr, width: CGFloat, scale: CGFloat, style: MTRasterStyle) {
-    let res = MessageTextSize.collect(
-      manager, width: width, topInset: run.topInset, captureFragments: true)
+    let res = MessageTextSize.collect(manager, width: width, topInset: run.topInset, captureFragments: true)
     let col = res.collector
-    (self.width, self.scale, topInset, size, chromeFrames) = (
-      width, scale, run.topInset, res.size, col.chrome
-    )
-    overflows = run.needsHorizontalScroll(width: width, wrapsCode: true)
-    links = Self.areas(run.links, in: manager, make: MessageTextLinkArea.init)
-    fileAreas = Self.areas(run.fileCitations, in: manager, make: MessageTextFileArea.init)
+    (self.width, self.scale, topInset, size, chromeFrames) = (width, scale, run.topInset, res.size, col.chrome)
+    (overflows, links, fileAreas) = (run.needsHorizontalScroll(width: width, wrapsCode: true), Self.areas(run.links, in: manager, make: MessageTextLinkArea.init), Self.areas(run.fileCitations, in: manager, make: MessageTextFileArea.init))
     var (stamps, drawn) = ([] as [(CGRect, MTStamp)], Set<Int>())
     for (blk, frame) in col.chrome {
       guard let kind = run.chrome[blk], let stamp = style.stamp(for: kind) else { continue }
@@ -70,9 +56,7 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
       drawn.insert(blk)
     }
     drawnChrome = drawn
-    surface = Self.draw(
-      fragments: res.fragments, shapes: col.shapes, stamps: stamps,
-      size: cgSize(width, size.height - run.topInset), scale: scale, style: style)
+    surface = Self.draw(fragments: res.fragments, shapes: col.shapes, stamps: stamps, size: cgSize(width, size.height - run.topInset), scale: scale, style: style)
   }
   static func make(_ run: MTRun, width: CGFloat, scale: CGFloat, style: MTRasterStyle) -> MTRaster {
     let text = run.text(for: width)
@@ -88,21 +72,14 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
       let styled = MutAttrStr(attributedString: text)
       for link in run.links {
         styled.removeAttribute(.link, range: link.range)
-        let attrs: AttrMap = [.foregroundColor: color, .underlineStyle: singleUnderline]
-        styled.addAttributes(attrs, range: link.range)
+        styled.addAttributes([.foregroundColor: color, .underlineStyle: singleUnderline], range: link.range)
       }
       shown = styled
     }
-    let stk = MTKit2.makeStack(text: shown, width: width)
-    return withExtendedLifetime(stk.storage) {
-      MTRaster(run, manager: stk.manager, width: width, scale: scale, style: style)
-    }
+    return MTKit2.withLayout(text: shown, width: width) { MTRaster(run, manager: $0, width: width, scale: scale, style: style) }
   }
   func link(at pos: CGPoint) -> URL? { links.first { $0.rect.contains(pos) }?.url }
-  static func areas<Value, Area: Equatable>(
-    _ spans: [(NSRange, Value)], in manager: LayoutMgr, deduplicated: Bool = false,
-    make: (CGRect, Value) -> Area
-  ) -> [Area] {
+  static func areas<Value, Area: Equatable>(_ spans: [(NSRange, Value)], in manager: LayoutMgr, deduplicated: Bool = false, make: (CGRect, Value) -> Area) -> [Area] {
     var areas: [Area] = []
     for (span, val) in spans {
       guard let rng = MTKit2.textRange(for: span, in: manager) else { continue }
@@ -114,32 +91,19 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
     }
     return areas
   }
-  private static func draw(
-    fragments: [LayoutFrag], shapes: [MTShape], stamps: [(CGRect, MTStamp)], size: CGSize,
-    scale: CGFloat, style: MTRasterStyle
-  ) -> IOSurface? {
-    let (pxW, pxH) = (
-      Int((size.width * scale).rounded(.up)), Int((size.height * scale).rounded(.up))
-    )
+  private static func draw(fragments: [LayoutFrag], shapes: [MTShape], stamps: [(CGRect, MTStamp)], size: CGSize, scale: CGFloat, style: MTRasterStyle) -> IOSurface? {
+    let (pxW, pxH) = (Int((size.width * scale).rounded(.up)), Int((size.height * scale).rounded(.up)))
     guard pxW > 0, pxH > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
       let surface = IOSurface(properties: [
         .init(rawValue: "IOSurfaceWidth"): pxW, .init(rawValue: "IOSurfaceHeight"): pxH,
-        .init(rawValue: "IOSurfaceBytesPerElement"): 4,
-        .init(rawValue: "IOSurfacePixelFormat"): UInt32(0x4247_5241),
+        .init(rawValue: "IOSurfaceBytesPerElement"): 4, .init(rawValue: "IOSurfacePixelFormat"): UInt32(0x4247_5241),
       ])
     else { return nil }
-    if let profile = space.copyICCData() as Data? {
-      surface.setAttachment(profile, forKey: "IOSurfaceColorSpace")
-    }
+    if let profile = space.copyICCData() as Data? { surface.setAttachment(profile, forKey: "IOSurfaceColorSpace") }
     _ = unsafe surface.lock(options: [], seed: nil)
     defer { _ = unsafe surface.unlock(options: [], seed: nil) }
-    let info =
-      CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-    guard
-      let ctx = unsafe CGContext(
-        data: surface.baseAddress, width: pxW, height: pxH, bitsPerComponent: 8,
-        bytesPerRow: surface.bytesPerRow, space: space, bitmapInfo: info)
-    else { return nil }
+    let info = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+    guard let ctx = unsafe CGContext(data: surface.baseAddress, width: pxW, height: pxH, bitsPerComponent: 8, bytesPerRow: surface.bytesPerRow, space: space, bitmapInfo: info) else { return nil }
     ctx.clear(cgRect(0, 0, CGFloat(pxW), CGFloat(pxH)))
     ctx.translateBy(x: 0, y: CGFloat(pxH))
     ctx.scaleBy(x: scale, y: -scale)
@@ -173,17 +137,13 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
   private static func fill(_ shape: MTShape, in ctx: CGContext, style: MTRasterStyle) {
     switch shape {
     case .codeBlock(let rect):
-      ctx.fillRoundedPanel(
-        rect, radius: style.codeRadius, fill: style.codeSurface,
-        headerHeight: MTMetrics.codeHeaderHeight, headerFill: style.codeHeader,
-        separator: style.separator, border: style.border)
+      ctx.fillRoundedPanel(rect, radius: style.codeRadius, fill: style.codeSurface, headerHeight: MTMetrics.codeHeaderHeight, headerFill: style.codeHeader, separator: style.separator, border: style.border)
     case .table(let tbl): tbl.draw(in: ctx)
     case .image(let img, let rect): drawImage(img, in: rect, context: ctx)
     case .fill(let rect, let kind):
       ctx.setFillColor(kind.pick(style.separator, style.border, style.codeHeader, style.quoteBar))
       if kind == .quoteBar {
-        ctx.addPath(
-          unsafe CGPath(roundedRect: rect, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
+        ctx.addPath(unsafe CGPath(roundedRect: rect, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil))
         ctx.fillPath()
       } else {
         ctx.fill(rect)
@@ -197,37 +157,12 @@ nonisolated struct MessageTextRasterKey: Hashable, Sendable {
 }
 nonisolated final class MessageTextRasters: Sendable {
   static let shared = MessageTextRasters(byteLimit: 256 << 20)
-  private struct State {
-    var (entries, order, bytes) = ([:] as [MTRasterKey: MTRaster], [] as [MTRasterKey], 0)
-  }
-  private let byteLimit: Int
-  private let state = Mutex(State())
-  init(byteLimit: Int) { self.byteLimit = byteLimit }
-  func raster(for key: MTRasterKey) -> MTRaster? {
-    state.withLock { state in
-      guard let raster = state.entries[key] else { return nil }
-      if state.order.last != key {
-        state.order.removeAll { $0 == key }
-        state.order.append(key)
-      }
-      return raster
-    }
-  }
-  func contains(_ key: MTRasterKey) -> Bool { state.withLock { $0.entries[key] != nil } }
-  func store(_ raster: MTRaster, for key: MTRasterKey) {
-    state.withLock { state in
-      if let old = state.entries[key] {
-        state.bytes -= old.byteCount
-        state.order.removeAll { $0 == key }
-      }
-      (state.entries[key], state.bytes) = (raster, state.bytes + raster.byteCount)
-      state.order.append(key)
-      while state.bytes > byteLimit, state.order.count > 1 {
-        state.bytes -= state.entries.removeValue(forKey: state.order.removeFirst())?.byteCount ?? 0
-      }
-    }
-  }
-  var byteCount: Int { state.withLock { $0.bytes } }
+  private let cache: Mutex<ByteBudgetLRU<MTRasterKey, MTRaster>>
+  init(byteLimit: Int) { cache = Mutex(.init(byteLimit: byteLimit, keepLastOnEvict: true)) }
+  func raster(for key: MTRasterKey) -> MTRaster? { cache.withLock { $0.touch(key) } }
+  func contains(_ key: MTRasterKey) -> Bool { cache.withLock { $0.contains(key) } }
+  func store(_ raster: MTRaster, for key: MTRasterKey) { cache.withLock { $0.store(raster, bytes: raster.byteCount, for: key) } }
+  var byteCount: Int { cache.withLock { $0.totalBytes } }
 }
 nonisolated struct MessageTextRun: @unchecked Sendable {
   var text: AttrStr
@@ -247,9 +182,7 @@ nonisolated struct MessageTextRun: @unchecked Sendable {
       guard chrome.values.contains(.table) else { return text }
       var (res, stops) = (nil as MutAttrStr?, [:] as [Int: [NSTextTab]])
       for (rng, mark) in text.collect(.messageBlock, { $0 as? MTMark }) {
-        guard let cols = mark.tableColumns,
-          let style = unsafe text.attribute(.paragraphStyle, at: rng.location, effectiveRange: nil)
-            as? NSParagraphStyle,
+        guard let cols = mark.tableColumns, let style: NSParagraphStyle = text.attr(.paragraphStyle, at: rng.location),
           let copy = style.mutableCopy() as? MutPara
         else { continue }
         let tabs = stops[mark.block] ?? cols.tabs(filling: width)
@@ -264,39 +197,34 @@ nonisolated struct MessageTextRun: @unchecked Sendable {
 nonisolated enum MessageTextRunChrome: Hashable, Sendable { case code, table }
 nonisolated extension MessageTextDocument {
   var run: MTRun {
-    .init(
-      text: text, topInset: topInset, links: links, fileCitations: fileCitations,
-      chrome: chrome.mapValues { if case .code = $0 { .code } else { .table } })
+    .init(text: text, topInset: topInset, links: links, fileCitations: fileCitations, chrome: chrome.mapValues { if case .code = $0 { .code } else { .table } })
   }
 }
 nonisolated struct MessageTextChromeStamp: @unchecked Sendable {
   var image: CGImage
   var size: CGSize
   var isTrailing: Bool
-  func frame(in chrome: CGRect) -> CGRect {
-    cgRect(
-      isTrailing ? chrome.maxX - size.width : chrome.minX, chrome.minY, size.width, size.height)
-  }
+  func frame(in chrome: CGRect) -> CGRect { cgRect(isTrailing ? chrome.maxX - size.width : chrome.minX, chrome.minY, size.width, size.height) }
 }
 nonisolated struct MessageTextRasterStyle: @unchecked Sendable {
   var codeSurface, codeHeader, separator, border, quoteBar, link: CGColor
   var codeRadius: CGFloat
   var codeChrome, tableChrome: MTStamp?
-  func stamp(for chrome: MessageTextRunChrome) -> MTStamp? {
-    chrome == .code ? codeChrome : tableChrome
-  }
+  func stamp(for chrome: MessageTextRunChrome) -> MTStamp? { chrome == .code ? codeChrome : tableChrome }
 }
 nonisolated enum MessageTextKit2 {
   static let unlimitedHeight: CGFloat = 10_000_000
-  static func makeStack(text: AttrStr, width: CGFloat) -> (
-    storage: NSTextContentStorage, manager: LayoutMgr, container: NSTextContainer
-  ) {
+  static func makeStack(text: AttrStr, width: CGFloat) -> (storage: NSTextContentStorage, manager: LayoutMgr, container: NSTextContainer) {
     let (storage, manager, container) = (NSTextContentStorage(), LayoutMgr(), NSTextContainer())
     storage.addTextLayoutManager(manager)
     container.configureForMessageText(width: width)
     manager.textContainer = container
     storage.textStorage?.setAttributedString(text)
     return (storage, manager, container)
+  }
+  static func withLayout<Out>(text: AttrStr, width: CGFloat, _ body: (LayoutMgr) -> Out) -> Out {
+    let stk = makeStack(text: text, width: width)
+    return withExtendedLifetime(stk.storage) { body(stk.manager) }
   }
   static func textRange(for range: NSRange, in manager: LayoutMgr) -> NSTextRange? {
     guard let content = manager.textContentManager,
@@ -316,26 +244,16 @@ nonisolated enum MessageTextKit2 {
   }
 }
 nonisolated extension MessageTextSize {
-  static func collect(
-    _ manager: LayoutMgr, width: CGFloat, topInset: CGFloat, captureFragments: Bool = false
-  ) -> (size: Self, collector: MTCollector, fragments: [LayoutFrag]) {
-    var geo = MessageTextFragmentFit.Geometry(collector: .init(width: width))
-    var frags: [LayoutFrag] = []
-    _ = manager.enumerateTextLayoutFragments(
-      from: manager.documentRange.location, options: [.ensuresLayout]
-    ) { frag in
+  static func collect(_ manager: LayoutMgr, width: CGFloat, topInset: CGFloat, captureFragments: Bool = false) -> (size: Self, collector: MTCollector, fragments: [LayoutFrag]) {
+    var (geo, frags) = (MessageTextFragmentFit.Geometry(collector: .init(width: width)), [] as [LayoutFrag])
+    _ = manager.enumerateTextLayoutFragments(from: manager.documentRange.location, options: [.ensuresLayout]) { frag in
       geo.add(frag)
       if captureFragments { frags.append(frag) }
       return true
     }
-    let size = Self(
-      height: (max(geo.height, geo.collector.bottom) + topInset).rounded(.up),
-      usedWidth: geo.usedWidth.rounded(.up))
-    return (size, geo.collector, frags)
+    return (geo.size(topInset: topInset), geo.collector, frags)
   }
-  static func measure(_ manager: LayoutMgr, width: CGFloat, topInset: CGFloat) -> Self {
-    collect(manager, width: width, topInset: topInset).size
-  }
+  static func measure(_ manager: LayoutMgr, width: CGFloat, topInset: CGFloat) -> Self { collect(manager, width: width, topInset: topInset).size }
 }
 nonisolated final class MessageTextTypesetMath: Sendable {
   static let shared = MessageTextTypesetMath(limit: 512)
@@ -348,12 +266,8 @@ nonisolated final class MessageTextSizes: Sendable {
   static let shared = MessageTextSizes(limit: 4096)
   private let cache: LockedCache<KeyPair<UInt64, CGFloat>, MessageTextSize>
   init(limit: Int) { cache = .init(limit: limit) }
-  func size(document: UInt64, width: CGFloat) -> MessageTextSize? {
-    cache.cached(.init(first: document, second: width))
-  }
-  func store(_ size: MessageTextSize, document: UInt64, width: CGFloat) {
-    cache.store(size, for: .init(first: document, second: width))
-  }
+  func size(document: UInt64, width: CGFloat) -> MessageTextSize? { cache.cached(.init(first: document, second: width)) }
+  func store(_ size: MessageTextSize, document: UInt64, width: CGFloat) { cache.store(size, for: .init(first: document, second: width)) }
 }
 final class MessageTextImageView: NativeView {
   #if os(macOS)
@@ -378,20 +292,14 @@ final class MessageTextImageView: NativeView {
       super.init(frame: frame)
       (isUserInteractionEnabled, backgroundColor) = (false, .clear)
     }
-    func show(_ surface: IOSurface?, scale: CGFloat) {
-      (layer.contents, layer.contentsScale) = (surface, scale)
-    }
+    func show(_ surface: IOSurface?, scale: CGFloat) { (layer.contents, layer.contentsScale) = (surface, scale) }
   #endif
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
 }
 #if os(macOS)
   extension MessageTextRaster {
-    static func fileMenu(
-      in citations: [(range: NSRange, path: String)], at pos: CGPoint, layout: LayoutMgr,
-      copy: @escaping @MainActor (String) -> Void
-    ) -> NSMenu? {
-      areas(citations, in: layout, make: MessageTextFileArea.init)
-        .first { $0.rect.contains(pos) }.map { item in FileCitationMenu.menu { copy(item.path) } }
+    static func fileMenu(in citations: [(range: NSRange, path: String)], at pos: CGPoint, layout: LayoutMgr, copy: @escaping @MainActor (String) -> Void) -> NSMenu? {
+      areas(citations, in: layout, make: MessageTextFileArea.init).first { $0.rect.contains(pos) }.map { item in FileCitationMenu.menu { copy(item.path) } }
     }
   }
   final class MessageTextRasterView: NSView {
@@ -401,9 +309,7 @@ final class MessageTextImageView: NativeView {
     private let image = MessageTextImageView()
     private(set) var chromeViews: [Int: NSView] = [:]
     private(set) var live: MTContent?
-    var copyFileCitation: (@MainActor (String) -> Void)?
-    var openURL: (@MainActor (URL) -> Void)?
-    var wrapChanged: ((Int, Bool) -> Void)?
+    var (copyFileCitation, openURL, wrapChanged) = (nil as (@MainActor (String) -> Void)?, nil as (@MainActor (URL) -> Void)?, nil as ((Int, Bool) -> Void)?)
     private var (pointerArea, pressedLink) = (nil as NSTrackingArea?, nil as URL?)
     override var isFlipped: Bool { true }
     init(document: MsgDoc, raster: MTRaster) {
@@ -413,15 +319,11 @@ final class MessageTextImageView: NativeView {
       show(raster)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-    var key: MTRasterKey {
-      .init(document: document.serial, width: raster.width, scale: raster.scale)
-    }
+    var key: MTRasterKey { .init(document: document.serial, width: raster.width, scale: raster.scale) }
     func show(_ raster: MTRaster) {
       (self.raster, isReleased) = (raster, false)
       image.show(raster.surface, scale: raster.scale)
-      for blk in raster.chromeFrames.keys where !raster.drawnChrome.contains(blk) {
-        makeChrome(blk)
-      }
+      for blk in raster.chromeFrames.keys where !raster.drawnChrome.contains(blk) { makeChrome(blk) }
       needsLayout = true
     }
     func releaseBitmap() {
@@ -436,29 +338,19 @@ final class MessageTextImageView: NativeView {
     }
     @discardableResult func makeChrome(_ blk: Int) -> NSView? {
       if let made = chromeViews[blk] { return made }
-      guard let chrome = document.chrome[blk], let frame = raster.chromeFrames[blk] else {
-        return nil
-      }
-      let view = chrome.makeView(palette: document.palette) { [weak self] wraps in
-        self?.wrapChanged?(blk, wraps)
-      }
-      (view.frame, view.isHidden) = (frame.offsetBy(dx: 0, dy: raster.topInset), live != nil)
-      chromeViews[blk] = view
+      guard let chrome = document.chrome[blk], let frame = raster.chromeFrames[blk] else { return nil }
+      let view = chrome.makeView(palette: document.palette) { [weak self] wraps in self?.wrapChanged?(blk, wraps) }
+      (view.frame, view.isHidden, chromeViews[blk]) = (frame.offsetBy(dx: 0, dy: raster.topInset), live != nil, view)
       addSubview(view)
       return view
     }
-    private func chromeBlock(at pos: CGPoint) -> Int? {
-      let text = cgPoint(pos.x, pos.y - raster.topInset)
-      return raster.chromeFrames.first { $0.value.contains(text) }?.key
-    }
+    private func chromeBlock(at pos: CGPoint) -> Int? { raster.chromeFrames.first { $0.value.contains(cgPoint(pos.x, pos.y - raster.topInset)) }?.key }
     private func textPoint(_ event: NSEvent) -> CGPoint {
       let pos = convert(event.locationInWindow, from: nil)
       return cgPoint(pos.x, pos.y - raster.topInset)
     }
     override func menu(for event: NSEvent) -> NSMenu? {
-      guard let copyFileCitation,
-        let path = raster.fileAreas.first(where: { $0.rect.contains(textPoint(event)) })?.path
-      else { return super.menu(for: event) }
+      guard let copyFileCitation, let path = raster.fileAreas.first(where: { $0.rect.contains(textPoint(event)) })?.path else { return super.menu(for: event) }
       return FileCitationMenu.menu { copyFileCitation(path) }
     }
     override func mouseDown(with event: NSEvent) {
@@ -482,20 +374,11 @@ final class MessageTextImageView: NativeView {
     }
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      let prev = pointerArea
-      pointerArea = nil
-      if let prev { removeTrackingArea(prev) }
-      let area = NSTrackingArea(
-        rect: .zero, options: [.mouseMoved, .cursorUpdate, .activeInActiveApp, .inVisibleRect],
-        owner: self)
-      pointerArea = area
-      addTrackingArea(area)
+      replaceTrackingArea(&pointerArea, options: [.mouseMoved, .cursorUpdate, .activeInActiveApp, .inVisibleRect])
     }
     override func mouseMoved(with event: NSEvent) {
       super.mouseMoved(with: event)
-      if live == nil, let blk = chromeBlock(at: convert(event.locationInWindow, from: nil)) {
-        makeChrome(blk)
-      }
+      if live == nil, let blk = chromeBlock(at: convert(event.locationInWindow, from: nil)) { makeChrome(blk) }
       setCursor(for: event)
     }
     override func cursorUpdate(with event: NSEvent) { setCursor(for: event) }
@@ -515,9 +398,7 @@ final class MessageTextImageView: NativeView {
       if let live { return live }
       let view = MessageTextViews.shared.checkOut(document)
       (view.openURL, view.copyFileCitation, view.frame) = (openURL, copyFileCitation, bounds)
-      view.textView.resigned = { [weak self] in
-        MainRunLoop.perform { MainActor.assumeIsolated { self?.deactivate() } }
-      }
+      view.textView.resigned = { [weak self] in MainRunLoop.perform { MainActor.assumeIsolated { self?.deactivate() } } }
       addSubview(view)
       (live, image.isHidden) = (view, true)
       for chrome in chromeViews.values { chrome.isHidden = true }

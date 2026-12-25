@@ -135,7 +135,7 @@ struct WindowTabs {
     if !store.closed.isEmpty { commands.reopenClosedTab = { store.reopenClosed() } }
     if store.tabs.count > 1 {
       (commands.selectNextTab, commands.selectPreviousTab) = (
-        store.selectNext, store.selectPrevious
+        { store.cycle(by: 1) }, { store.cycle(by: -1) }
       )
     }
     if browser != nil { commands.openBrowser = { openBrowser(in: sessionID) } }
@@ -173,36 +173,21 @@ struct WindowTabs {
   func newTabActions(replacing id: String?) -> NewTabPageActions {
     var actions = NewTabPageActions()
     guard let current = groups.currentSessionID else { return actions }
-    let useTabbed = InterfacePreferences.useTabbedWorkspace(in: preferences)
     let conversation = session.connection.openConversation(current)
-    let canBrowseFiles =
-      conversation?.header?.workspaceFilesAllowed != false
-      && (session.workspace(of: current)?.source as? WorkspaceStore)?.environmentIsAbsent != true
-    let canOpenWebWorkspace =
-      useTabbed && !session.isDemo && session.connection.isSignedIn && !session.connection.isOffline
-    if canOpenWebWorkspace {
-      if canBrowseFiles {
-        actions.openFiles = {
-          self.openWorkspaceTab(.workspaceFiles(sessionID: current), in: current, replacing: id)
-        }
-        actions.openChanges = {
-          self.openWorkspaceTab(.workspaceChanges(sessionID: current), in: current, replacing: id)
-        }
-        actions.openSearch = {
-          self.openWorkspaceTab(.workspaceSearch(sessionID: current), in: current, replacing: id)
-        }
+    if session.usesTabbedWebWorkspace(in: preferences) {
+      let openTab: (AppTabContent) -> VoidAction = { content in
+        { self.openWorkspaceTab(content, in: current, replacing: id) }
       }
-      actions.openAgents = {
-        self.openWorkspaceTab(.workspaceAgents(sessionID: current), in: current, replacing: id)
+      if session.canBrowseFiles(in: current) {
+        actions.openFiles = openTab(.workspaceFiles(sessionID: current))
+        actions.openChanges = openTab(.workspaceChanges(sessionID: current))
+        actions.openSearch = openTab(.workspaceSearch(sessionID: current))
       }
-      actions.openTasks = {
-        self.openWorkspaceTab(.workspaceTasks(sessionID: current), in: current, replacing: id)
-      }
+      actions.openAgents = openTab(.workspaceAgents(sessionID: current))
+      actions.openTasks = openTab(.workspaceTasks(sessionID: current))
     }
     actions.openPullRequests = pullRequestLauncher(replacing: id)
-    if let conversation,
-      SessionToolsAdapter.offersSideChat(conversation)
-    {
+    if let conversation, SessionToolsAdapter.offersSideChat(conversation) {
       actions.newSideChat = {
         let start = OmnigentCoreFFI.sideChatStart(
           harness: conversation.header?.settings?.harness, quote: nil)
@@ -427,54 +412,43 @@ struct WindowTabs {
     _ content: AppTabContent, in sessionID: String, replacing id: String? = nil,
     beside: Bool = false
   ) {
-    if let id {
-      show(content, in: sessionID, replacing: id)
-      return
-    }
-    if beside {
+    if id == nil, beside {
       groups.openWorkspaceBeside(content, in: sessionID, supportsSplit: supportsSplit)
     } else {
-      show(content, in: sessionID, replacing: nil)
+      show(content, in: sessionID, replacing: id)
     }
   }
   func windowPanel(of sessionID: String, isSessionChat: Bool) -> WindowPanelRoute {
-    let (chrome, session, groups, supportsSplit, preferences) = (
-      groups.chrome(sessionID), session, groups, supportsSplit, preferences
+    let (chrome, session, groups, supportsSplit) = (
+      groups.chrome(sessionID), session, groups, supportsSplit
     )
-    let useTabbed =
-      InterfacePreferences.useTabbedWorkspace(in: preferences)
-      && !session.isDemo && session.connection.isSignedIn && !session.connection.isOffline
-    if useTabbed {
-      return WindowPanelRoute(
-        chrome: chrome,
-        isSessionChat: isSessionChat,
-        show: { tab in
-          let content: AppTabContent? =
-            switch tab {
-            case .files: .workspaceFiles(sessionID: sessionID)
-            case .changes: .workspaceChanges(sessionID: sessionID)
-            case .pullRequests: .pullRequest(sessionID: sessionID, url: nil)
-            case .tasks: .workspaceTasks(sessionID: sessionID)
-            case .agents: .workspaceAgents(sessionID: sessionID)
-            case .search: .workspaceSearch(sessionID: sessionID)
-            case .info: nil
-            }
-          if let content {
-            groups.openWorkspaceBeside(content, in: sessionID, supportsSplit: supportsSplit)
-          } else {
-            session.workspace(of: sessionID)?.hideDocument()
-            chrome.show(tab)
-          }
-        },
-        toggle: {
-          groups.toggleWorkspacePane(in: sessionID, supportsSplit: supportsSplit)
-        }
-      )
-    }
-    return WindowPanelRoute(chrome: chrome, isSessionChat: isSessionChat) { tab in
+    let showNative: @MainActor (InspectorTab) -> Void = { tab in
       session.workspace(of: sessionID)?.hideDocument()
       chrome.show(tab)
     }
+    guard session.usesTabbedWebWorkspace(in: preferences) else {
+      return WindowPanelRoute(chrome: chrome, isSessionChat: isSessionChat, show: showNative)
+    }
+    return WindowPanelRoute(
+      chrome: chrome, isSessionChat: isSessionChat,
+      show: { tab in
+        let content: AppTabContent? =
+          switch tab {
+          case .files: .workspaceFiles(sessionID: sessionID)
+          case .changes: .workspaceChanges(sessionID: sessionID)
+          case .pullRequests: .pullRequest(sessionID: sessionID, url: nil)
+          case .tasks: .workspaceTasks(sessionID: sessionID)
+          case .agents: .workspaceAgents(sessionID: sessionID)
+          case .search: .workspaceSearch(sessionID: sessionID)
+          case .info: nil
+          }
+        if let content {
+          groups.openWorkspaceBeside(content, in: sessionID, supportsSplit: supportsSplit)
+        } else {
+          showNative(tab)
+        }
+      },
+      toggle: { groups.toggleWorkspacePane(in: sessionID, supportsSplit: supportsSplit) })
   }
   func openHandoffTab(in sessionID: String, tabID: String, remote: Bool) {
     let group = groups.group(sessionID)
@@ -533,15 +507,11 @@ struct WindowTabs {
       guard session.connection.connectedServer == server,
         group.ownsRemoteBrowserLaunch(launch, replacing: original)
       else { return }
-      if let error {
-        report(error)
-        return
-      }
+      if let error { return report(error) }
     }
     if let chromeID = session.chromeTabID(in: sessionID) {
       guard session.remoteBrowserTarget(in: sessionID, chrome: true)?.mode == .control else {
-        report("Only the session owner can open Chrome.")
-        return
+        return report("Only the session owner can open Chrome.")
       }
       group.open(
         .remoteBrowser(sessionID: sessionID, tabID: chromeID), replacing: id, browserState: nil)
@@ -569,13 +539,9 @@ struct WindowTabs {
   }
   func pullRequestLauncher(replacing id: String? = nil) -> VoidAction? {
     guard let current = groups.currentSessionID else { return nil }
-    let useTabbed =
-      InterfacePreferences.useTabbedWorkspace(in: preferences)
-      && !session.isDemo && session.connection.isSignedIn && !session.connection.isOffline
-    let canBrowseFiles =
-      session.connection.openConversation(current)?.header?.workspaceFilesAllowed != false
-      && (session.workspace(of: current)?.source as? WorkspaceStore)?.environmentIsAbsent != true
-    guard session.panel(of: current)?.usesHostPullRequests == true || (useTabbed && canBrowseFiles)
+    guard
+      session.panel(of: current)?.usesHostPullRequests == true
+        || (session.usesTabbedWebWorkspace(in: preferences) && session.canBrowseFiles(in: current))
     else { return nil }
     return { openPullRequest(in: current, url: nil, replacing: id) }
   }
@@ -862,7 +828,7 @@ final class WindowTabEffects: NSObject {
 extension SessionTabGroups {
   var viewedSessionID: String? {
     if currentGrid != nil { return currentSessionID }
-    guard let tabs = current else { return quickViewSessionID }
+    guard let tabs = current else { return nil }
     return tabs.visibleIDs.compactMap(tabs.tab).lazy.compactMap {
       if case .chat(let id) = $0.content { id } else { nil }
     }.first
@@ -879,9 +845,7 @@ extension SessionTabGroups {
     currentSessionID.map { chrome($0).panelIsShown } ?? .constant(false)
   }
   /// Opens or focuses `content` in the trailing split pane beside chat (or as a tab when unsplit).
-  func openWorkspaceBeside(
-    _ content: AppTabContent, in sessionID: String, supportsSplit: Bool
-  ) {
+  func openWorkspaceBeside(_ content: AppTabContent, in sessionID: String, supportsSplit: Bool) {
     let store = group(sessionID)
     if let existing = store.tabs.first(where: { $0.content == content }) {
       if supportsSplit, store.split == nil, store.layout == nil, !existing.content.isPrimaryChat {
@@ -893,29 +857,41 @@ extension SessionTabGroups {
       return
     }
     let tab = store.open(content, placement: .endOfStrip, select: !supportsSplit)
-    if supportsSplit {
-      store.show(tab.id, in: .trailing)
-    }
+    if supportsSplit { store.show(tab.id, in: .trailing) }
     show(.session(sessionID))
   }
-  /// Toggles the right workspace pane as a split pane opening the New Tab launcher (or restoring the last workspace tab).
+  /// Whether the right workspace pane currently shows a launcher or workspace tool in split view.
+  func isWorkspacePaneShown(in sessionID: String) -> Bool {
+    guard let store = groups[sessionID], store.split != nil || store.layout != nil else {
+      return false
+    }
+    return store.visibleIDs.compactMap(store.tab).contains {
+      $0.content.isWorkspaceTool || $0.content == .newTab
+    }
+  }
+  /// Toggles the right workspace pane in split view, always opening the New Tab launcher or
+  /// restoring the most recent Files/Diffs/Pull Requests/Tasks/Agents/Search tab (ignoring
+  /// Terminal, Browser, and Side Chat tabs).
   func toggleWorkspacePane(in sessionID: String, supportsSplit: Bool) {
     let store = group(sessionID)
-    if store.split != nil || store.layout != nil {
-      if let chat = store.tabs.first(where: { $0.content.isPrimaryChat }) {
-        store.select(chat.id)
-      }
+    if isWorkspacePaneShown(in: sessionID) {
+      if let chat = store.tabs.first(where: \.content.isPrimaryChat) { store.select(chat.id) }
       store.closeSplit()
       return
     }
+    let existing =
+      store.recentIDs.compactMap(store.tab).first { $0.content.isWorkspaceTool }
+      ?? store.tabs.first { $0.content.isWorkspaceTool }
+      ?? store.tabs.first { $0.content == .newTab }
     guard supportsSplit else {
-      store.open(.newTab)
+      if let existing {
+        store.select(existing.id)
+      } else {
+        store.open(.newTab)
+      }
       show(.session(sessionID))
       return
     }
-    let existing =
-      store.recentIDs.compactMap(store.tab).first(where: { !$0.content.isPrimaryChat })
-      ?? store.tabs.first(where: { !$0.content.isPrimaryChat })
     let target = existing ?? store.open(.newTab, placement: .endOfStrip, select: false)
     store.show(target.id, in: .trailing)
     show(.session(sessionID))

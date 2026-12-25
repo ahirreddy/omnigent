@@ -71,10 +71,9 @@ struct HarnessSetupContainer: PageAdapter {
   }
   func stop() { store.dismissMessages() }
 }
-/// Settings > Harnesses for one server: the host picker, each harness's readiness and Set Up.
-public struct HarnessesSettingsView: PageAdapter {
-  private let connection: ConnectionStore
-  private let navigator: SettingsNavigator?
+struct HarnessesSettingsView: PageAdapter {
+  let connection: ConnectionStore
+  var navigator: SettingsNavigator?
   @Observable final class Fields {
     var account: SettingsSearchAccount?
     var store: HarnessSetupStore?
@@ -87,18 +86,6 @@ public struct HarnessesSettingsView: PageAdapter {
     @ObservationIgnored lazy var root = HeaderBodySlot()
   }
   var local = Fields()
-  /// Creates the section.
-  public init(connection: ConnectionStore, navigator: SettingsNavigator? = nil) {
-    (self.connection, self.navigator) = (connection, navigator)
-  }
-  /// Mounts the selected account’s harness inventory.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    PageAdapterContent(self, in: context)
-  }
-  /// Refreshes the mounted harness inventory for the selected account.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? PageAdapterContent<Self>)?.apply(self, in: context)
-  }
   var identity: AnyHashable { ObjectIdentifier(connection) }
   func render(in page: PageAdapterContent<Self>) {
     guard let account = SettingsSearchAccount(connection) else {
@@ -570,11 +557,10 @@ func importAgentBundle(
     }
   }
 #endif
-/// Settings > Custom agents for one server.
-public struct CustomAgentsSettingsView: PageAdapter {
-  private let connection: ConnectionStore
-  private let isSupported: Bool
-  private let canEdit: Bool
+struct CustomAgentsSettingsView: PageAdapter {
+  let connection: ConnectionStore
+  var isSupported = true
+  var canEdit = true
   @Observable final class Fields {
     var store: CustomAgentsStore?
     var editingID: String?
@@ -582,18 +568,6 @@ public struct CustomAgentsSettingsView: PageAdapter {
   }
   var local = Fields()
   var identity: AnyHashable { ObjectIdentifier(connection) }
-  /// Creates the section.
-  public init(connection: ConnectionStore, isSupported: Bool = true, canEdit: Bool = true) {
-    (self.connection, self.isSupported, self.canEdit) = (connection, isSupported, canEdit)
-  }
-  /// Mounts the agent catalog, including the editor and import sheet.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    PageAdapterContent(self, in: context)
-  }
-  /// Refreshes the mounted screen while retaining the current edit.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? PageAdapterContent<Self>)?.apply(self, in: context)
-  }
   func render(in page: PageAdapterContent<Self>) {
     guard isSupported else {
       page.dismissSheet()

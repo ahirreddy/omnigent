@@ -26,10 +26,6 @@ public struct CanvasLinkRequest: Equatable, Sendable {
   public private(set) var offeredError: CoreError?
   /// Why no pages show: the read failed and none were read before.
   public var offeredReadFailure: CoreError? { offered == nil ? offeredError : nil }
-  /// File comments by session, for sessions that report some.
-  public private(set) var comments: [String: [FileComment]] = [:]
-  /// Comments the user opened or dismissed on this device.
-  public private(set) var seenCommentIDs: Set<String> = []
   /// Sidebar badge feeds for agent-posted Inbox items and automation failures.
   public let feeds: InboxFeedsStore
   /// The automation a deep link or sharing banner asked the Automations page to open.
@@ -42,11 +38,13 @@ public struct CanvasLinkRequest: Equatable, Sendable {
   public var requestedCanvasLink: CanvasLinkRequest?
   let core: ClientCore
   private let defaults: UserDefaults
-  private var seenKey: String?
+  private var comments: [String: [FileComment]] = [:]
+  private var seenCommentIDs: Set<String> = []
   private var commentCounts: [String: UInt64] = [:]
+  private var seenKey: String?
+  private var reportedTimezone: String?
   private(set) var offeredOwner: String?
   private var offeredReads = 0
-  private var reportedTimezone: String?
   init(core: ClientCore, defaults: UserDefaults = .standard) {
     (self.core, self.defaults, feeds) = (
       core, defaults, InboxFeedsStore(core: core, defaults: defaults)
@@ -72,8 +70,9 @@ public struct CanvasLinkRequest: Equatable, Sendable {
   }
   func offeredBelong(to owner: String) {
     guard owner != offeredOwner else { return }
-    (offeredOwner, offeredReads) = (owner, offeredReads + 1)
-    (advertisedPages, offeredError) = (nil, nil)
+    (offeredOwner, offeredReads, advertisedPages, offeredError) = (
+      owner, offeredReads + 1, nil, nil
+    )
     if let featureServer { deviceFeatures.load(featureServer) }
     feeds.reset()
   }
@@ -91,8 +90,7 @@ public struct CanvasLinkRequest: Equatable, Sendable {
     }
     for id in comments.keys where wanted[id] == nil { comments[id] = nil }
     commentCounts = commentCounts.filter { wanted[$0.key] != nil }
-    let stale = wanted.sorted { $0.key < $1.key }.filter { commentCounts[$0.key] != $0.value }
-    for (id, count) in stale {
+    for (id, count) in wanted.sorted(by: { $0.key < $1.key }) where commentCounts[id] != count {
       commentCounts[id] = count
       if let rows = try? await core.sessionComments(sessionId: id) { comments[id] = rows }
     }
@@ -104,11 +102,11 @@ public struct CanvasLinkRequest: Equatable, Sendable {
   }
   /// Loads the comments already seen on this device for `key` (one server and user).
   public func bindSeenComments(key: String) {
-    guard seenKey != key else { return }
-    (seenKey, seenCommentIDs) = (key, Set(defaults.stringArray(forKey: key) ?? []))
+    if seenKey != key {
+      (seenKey, seenCommentIDs) = (key, Set(defaults.stringArray(forKey: key) ?? []))
+    }
   }
-  /// Records this device's time zone for the caller's agent-created automations.
-  public func reportAutomationTimezone(_ timezone: String) async {
+  private func reportAutomationTimezone(_ timezone: String) async {
     let key = "\(offeredOwner ?? "")\n\(timezone)"
     guard offered?.automationDefaultTimezone == true, key != reportedTimezone else { return }
     reportedTimezone = key
@@ -241,16 +239,14 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
   public private(set) var unreadCount: UInt64 = 0
   /// The server stopped counting at its cap.
   public private(set) var unreadCountCapped = false
-  /// Automation failures loaded for the sidebar badge, one per automation.
-  public private(set) var failures: [AutomationFailureRecord] = []
   /// More automations remain to check.
   public var hasMoreFailures: Bool { failuresCursor != nil }
-  /// Failed runs marked read on this device.
-  public private(set) var readRunIDs: Set<String> = []
   /// Omni Advisor: whether it runs for the caller, its switches and admin controls.
   public let advisor: AdvisorStore
   private let core: ClientCore
   private let defaults: UserDefaults
+  private var failures: [AutomationFailureRecord] = []
+  private var readRunIDs: Set<String> = []
   private var failuresCursor: String?
   private var readRunsKey: String?
   private var unreadReads = 0
@@ -265,20 +261,19 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
     return failures.filter { !readRunIDs.contains($0.runId) && seen.insert($0.taskId).inserted }
   }
   func reset() {
-    (unreadReads, failureReads) = (unreadReads + 1, failureReads + 1)
-    (unreadCount, unreadCountCapped) = (0, false)
+    (unreadReads, failureReads, unreadCount, unreadCountCapped) = (
+      unreadReads + 1, failureReads + 1, 0, false
+    )
     (failures, failuresCursor) = ([], nil)
     advisor.reset()
   }
-  /// Reads the unread count of agent-posted Inbox items.
-  public func refreshUnreadCount() async {
+  func refreshUnreadCount() async {
     unreadReads += 1
     let read = unreadReads
     guard let counts = try? await core.agentInboxUnread(), read == unreadReads else { return }
     (unreadCount, unreadCountCapped) = (counts.unreadCount, counts.unreadCountCapped)
   }
-  /// Reads the first page of automation failures for the sidebar badge.
-  public func refreshFailures() async {
+  func refreshFailures() async {
     failureReads += 1
     let read = failureReads
     guard let page = try? await core.automationFailures(after: nil), read == failureReads else {
@@ -288,9 +283,9 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
   }
   /// Loads failed runs marked read under `key`: one server and account on this device.
   public func bindReadFailures(key: String) {
-    guard readRunsKey != key else { return }
-    readRunsKey = key
-    readRunIDs = Set(defaults.stringArray(forKey: key) ?? [])
+    if readRunsKey != key {
+      (readRunsKey, readRunIDs) = (key, Set(defaults.stringArray(forKey: key) ?? []))
+    }
   }
 }
 /// Omni Advisor on one server, as the web's `useProactiveAgentSettings` and its admin controls.
@@ -317,12 +312,11 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
   @ObservationIgnored var refreshItems: @MainActor () async -> Void = {}
   private var settingsReads = 0
   init(core: ClientCore) { self.core = core }
-  /// The advisor's items show in the Inbox: the settings say it runs for the caller.
-  public var isOn: Bool { settings.value?.enabled == true }
   func reset() {
     (settingsReads, settings, isSavingSwitch, switchError) = (settingsReads + 1, .idle, false, nil)
-    (prompt, isSavingPrompt, promptError) = (.idle, false, nil)
-    (isRunning, runs, runError) = (false, nil, nil)
+    (prompt, isSavingPrompt, promptError, isRunning, runs, runError) = (
+      .idle, false, nil, false, nil, nil
+    )
   }
   /// Reads the caller's settings.
   public func loadSettings() async {
@@ -335,7 +329,9 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
     guard
       let saved = await save(
         busy: \.isSavingSwitch, error: \.switchError,
-        { try await $0.setAdvisorEnabled(scope: scope, enabled: enabled) })
+        {
+          try await $0.setAdvisorEnabled(scope: scope, enabled: enabled)
+        })
     else { return false }
     (settingsReads, settings) = (settingsReads + 1, .loaded(saved))
     await refreshItems()

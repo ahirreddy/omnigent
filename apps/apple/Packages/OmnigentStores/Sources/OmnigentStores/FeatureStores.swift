@@ -272,8 +272,6 @@ public import OmnigentCoreFFI
   public func revoke(_ userID: String) async {
     await change { try await $0.revokeSessionAccess(sessionId: sessionID, userId: userID) }
   }
-  /// Lets anyone with the link read the session, or stops it.
-  public func setPublic(_ isPublic: Bool) async { await setPublicLevel(isPublic ? 1 : nil) }
   /// Lets anyone with the link read (1) or edit (2) the session, or stops it (`nil`).
   public func setPublicLevel(_ level: UInt8?) async {
     if let level {
@@ -314,8 +312,9 @@ public import OmnigentCoreFFI
   }
   func belong(to owner: String) {
     guard owner != self.owner else { return }
-    (self.owner, generation, extensions) = (owner, generation + 1, [])
-    (loadError, isLoading) = (nil, true)
+    (self.owner, generation, extensions, loadError, isLoading) = (
+      owner, generation + 1, [], nil, true
+    )
   }
   /// Reads the catalog; the extensions last read stay until it answers.
   @discardableResult public func reload() async -> [Extension] {
@@ -438,8 +437,10 @@ public import OmnigentCoreFFI
     var agentID, harness, hostID, parentID: String?
     var hostOnline = false
     init(_ settings: SessionSettings? = nil) {
-      (agentID, harness, hostID) = (settings?.agentId, settings?.harness, settings?.hostId)
-      (hostOnline, parentID) = (settings?.hostOnline == true, settings?.parentId)
+      (agentID, harness, hostID, parentID) = (
+        settings?.agentId, settings?.harness, settings?.hostId, settings?.parentId
+      )
+      hostOnline = settings?.hostOnline == true
     }
   }
   /// A reconnect that did not leave its server connected.
@@ -468,8 +469,9 @@ public import OmnigentCoreFFI
   init(sessionID: String, core: ClientCore) { (self.sessionID, self.core) = (sessionID, core) }
   func updateSession(_ session: Session) {
     guard session != details else { return }
-    (details, scopeID, panel) = (session, UUID(), nil)
-    (reconnectFailure, reconnecting, signInFailed) = (nil, nil, false)
+    (details, scopeID, panel, reconnectFailure, reconnecting, signInFailed) = (
+      session, UUID(), nil, nil, nil, false
+    )
   }
   /// Opens a host or registry sign-in page and keeps a failure on its originating panel.
   public func signIn(open: @MainActor () async -> Bool) async {
@@ -540,29 +542,8 @@ private struct FailureResult: Encodable {
   var ok = false
   let error: String
 }
-/// Where one agent browser action stands.
-public enum BrowserActionPhase: Equatable, Sendable {
-  case unhandled, claiming, notClaimed, performing, posting
-  case delivered(BrowserActionDelivery)
-  case failed(CoreError)
-}
-/// One agent browser action and its progress.
-public struct BrowserActionRecord: Identifiable, Equatable, Sendable {
-  /// The action.
-  public let request: BrowserActionRequest
-  /// Where it stands.
-  public internal(set) var phase: BrowserActionPhase
-  /// The performer's failure, when it produced no result and `{ok: false}` was posted instead.
-  public internal(set) var performerError: String?
-  /// The server's action id.
-  public var id: String { request.actionId }
-}
 /// Executes the server's `browser.action_request` events.
 @Observable public final class BrowserActionStore {
-  /// Recent actions, oldest first (at most 50).
-  public private(set) var actions: [BrowserActionRecord] = []
-  /// The last failure, until ``dismissError()``.
-  public private(set) var lastError: CoreError?
   /// Runs claimed actions.
   @ObservationIgnored public var performer: (any BrowserActionPerforming)?
   /// Answers the agent DevTools proxy's directory requests (`devtools.<op>`) about this browser.
@@ -573,26 +554,17 @@ public struct BrowserActionRecord: Identifiable, Equatable, Sendable {
   @ObservationIgnored public var advancedToolsEnabled: (@MainActor () -> Bool)?
   private let core: ClientCore
   init(core: ClientCore) { self.core = core }
-  /// Clears ``lastError`` after the user has seen it.
-  public func dismissError() { lastError = nil }
   /// Handles one request: claim, perform, post. Returns when it is finished.
   public func handle(_ request: BrowserActionRequest) async {
-    let (session, actionID) = (request.sessionId, request.actionId)
-    let isDevTools = request.action.hasPrefix(Self.devToolsActionPrefix)
-    guard let performer = isDevTools ? devToolsPerformer : self.performer else {
-      if !isDevTools { record(request, .unhandled) }
-      return
-    }
-    if !isDevTools { record(request, .claiming) }
+    let (session, actionID, isDevTools) = (
+      request.sessionId, request.actionId, request.action.hasPrefix(Self.devToolsActionPrefix)
+    )
+    guard let performer = isDevTools ? devToolsPerformer : self.performer else { return }
     do {
       guard
         case .claimed(let token) = try await core.claimBrowserAction(
           sessionId: session, actionId: actionID)
-      else {
-        update(actionID) { $0.phase = .notClaimed }
-        return
-      }
-      update(actionID) { $0.phase = .performing }
+      else { return }
       let resultJSON: String
       if !isDevTools, let advancedToolsEnabled,
         let refusal = try await core.browserRelayRefusal(
@@ -603,23 +575,18 @@ public struct BrowserActionRecord: Identifiable, Equatable, Sendable {
       } else {
         let output: Data
         do { output = try await performer.perform(request) } catch {
-          let msg = "The browser could not run \(request.action): \(error)"
-          update(actionID) { $0.performerError = msg }
-          output = Data(try Self.failureJSON(FailureResult(error: msg)).get().utf8)
+          output = Data(
+            try Self.failureJSON(
+              FailureResult(error: "The browser could not run \(request.action): \(error)")
+            ).get().utf8)
         }
         guard let decoded = String(bytes: output, encoding: .utf8)
         else { throw CoreError.Decode(message: "The browser action result is not UTF-8 JSON.") }
         resultJSON = decoded
       }
-      update(actionID) { $0.phase = .posting }
-      let delivery = try await core.postBrowserActionResult(
+      _ = try await core.postBrowserActionResult(
         sessionId: session, actionId: actionID, claimToken: token, resultJson: resultJSON)
-      update(actionID) { $0.phase = .delivered(delivery) }
-    } catch {
-      let err = coreError(error)
-      update(actionID) { $0.phase = .failed(err) }
-      lastError = err
-    }
+    } catch {}
   }
   static func failureJSON(_ failure: some Encodable) -> Result<String, CoreError> {
     do {
@@ -629,12 +596,6 @@ public struct BrowserActionRecord: Identifiable, Equatable, Sendable {
       return .failure(
         .InvalidState(message: "Could not encode the browser action failure: \(error)"))
     }
-  }
-  private func record(_ request: BrowserActionRequest, _ phase: BrowserActionPhase) {
-    actions.appendCapped(BrowserActionRecord(request: request, phase: phase), limit: 50)
-  }
-  private func update(_ actionID: String, _ change: (inout BrowserActionRecord) -> Void) {
-    if let idx = actions.lastIndex(where: { $0.id == actionID }) { change(&actions[idx]) }
   }
 }
 extension ConnectionStore {

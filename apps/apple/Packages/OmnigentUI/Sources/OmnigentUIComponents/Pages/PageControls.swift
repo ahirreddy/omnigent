@@ -35,28 +35,14 @@ extension NativeValue where Value == String {
 extension NativeValue where Value == String? {
   func orEmpty() -> NativeValue<String> { NativeValue<String>({ value ?? "" }, { value = $0 }) }
 }
-extension NativeSlot {
-  func display(_ view: NativeView?) { (content, isHidden) = (view, view == nil) }
-}
-func vCol(_ spacing: CGFloat = Theme.Spacing.small, insets: ContentInsets = .zero, alignment: NativeStack.Alignment = .fill, _ views: [NativeView?] = []) -> NativeStack {
-  NativeStack.column(spacing: spacing, insets: insets, alignment: alignment, views)
-}
-func vCol(_ views: [NativeView?], insets: ContentInsets = .zero, alignment: NativeStack.Alignment = .fill) -> NativeStack {
-  NativeStack.column(spacing: Theme.Spacing.small, insets: insets, alignment: alignment, views)
-}
-func hRow(_ spacing: CGFloat = Theme.Spacing.small, insets: ContentInsets = .zero, alignment: NativeStack.Alignment = .center, _ views: [NativeView?] = []) -> NativeStack {
-  NativeStack.row(spacing: spacing, insets: insets, alignment: alignment, views)
-}
-func hRow(_ views: [NativeView?], insets: ContentInsets = .zero, alignment: NativeStack.Alignment = .center) -> NativeStack {
-  NativeStack.row(spacing: Theme.Spacing.small, insets: insets, alignment: alignment, views)
-}
+extension NativeSlot { func display(_ view: NativeView?) { (content, isHidden) = (view, view == nil) } }
+func vCol(_ spacing: CGFloat = Theme.Spacing.small, insets: ContentInsets = .zero, alignment: NativeStack.Alignment = .fill, _ views: [NativeView?] = []) -> NativeStack { NativeStack.column(spacing: spacing, insets: insets, alignment: alignment, views) }
+func vCol(_ views: [NativeView?], insets: ContentInsets = .zero, alignment: NativeStack.Alignment = .fill) -> NativeStack { NativeStack.column(spacing: Theme.Spacing.small, insets: insets, alignment: alignment, views) }
+func hRow(_ spacing: CGFloat = Theme.Spacing.small, insets: ContentInsets = .zero, alignment: NativeStack.Alignment = .center, _ views: [NativeView?] = []) -> NativeStack { NativeStack.row(spacing: spacing, insets: insets, alignment: alignment, views) }
+func hRow(_ views: [NativeView?], insets: ContentInsets = .zero, alignment: NativeStack.Alignment = .center) -> NativeStack { NativeStack.row(spacing: Theme.Spacing.small, insets: insets, alignment: alignment, views) }
 extension NativeStack {
-  static func row(spacing: CGFloat = Theme.Spacing.small, insets: ContentInsets = .zero, alignment: Alignment = .center, _ views: [NativeView?] = []) -> NativeStack {
-    NativeStack(.horizontal, spacing: spacing, insets: insets, alignment: alignment, views: views.compactMap(\.self))
-  }
-  static func column(spacing: CGFloat = Theme.Spacing.small, insets: ContentInsets = .zero, alignment: Alignment = .fill, _ views: [NativeView?] = []) -> NativeStack {
-    NativeStack(.vertical, spacing: spacing, insets: insets, alignment: alignment, views: views.compactMap(\.self))
-  }
+  static func row(spacing: CGFloat = Theme.Spacing.small, insets: ContentInsets = .zero, alignment: Alignment = .center, _ views: [NativeView?] = []) -> NativeStack { NativeStack(.horizontal, spacing: spacing, insets: insets, alignment: alignment, views: views.compactMap(\.self)) }
+  static func column(spacing: CGFloat = Theme.Spacing.small, insets: ContentInsets = .zero, alignment: Alignment = .fill, _ views: [NativeView?] = []) -> NativeStack { NativeStack(.vertical, spacing: spacing, insets: insets, alignment: alignment, views: views.compactMap(\.self)) }
   static func spread(_ primary: NativeView, _ trailing: [NativeView?] = [], spacing: CGFloat = Theme.Spacing.small, insets: ContentInsets = .zero, alignment: Alignment = .center) -> NativeStack {
     let stack = row(spacing: spacing, insets: insets, alignment: alignment)
     stack.append(primary, share: 1)
@@ -73,9 +59,7 @@ extension NativeStack {
   func set(_ views: [NativeView?]) { setViews(views.compactMap(\.self)) }
 }
 extension TabMenuEntry {
-  static func item(_ title: String, symbol: String? = nil, id: String? = nil, help: String? = nil, enabled: Bool = true, run: @escaping @MainActor () -> Void) -> TabMenuEntry {
-    .action(.init(title: title, symbol: symbol, identifier: id, help: help, enabled: enabled, run: run))
-  }
+  static func item(_ title: String, symbol: String? = nil, id: String? = nil, help: String? = nil, enabled: Bool = true, run: @escaping @MainActor () -> Void) -> TabMenuEntry { .action(.init(title: title, symbol: symbol, identifier: id, help: help, enabled: enabled, run: run)) }
 }
 enum PageButtonStyle { case plain, secondary, primary }
 final class PageSheet: NativeLayoutView {
@@ -148,7 +132,8 @@ final class PageSheet: NativeLayoutView {
     }
     private func syncNavigation() {
       guard let item = navigationItem else { return }
-      (item.leftBarButtonItem?.isEnabled, confirmItem?.isEnabled) = (cancel.isEnabled, submit.isEnabled)
+      item.leftBarButtonItem?.isEnabled = cancel.isEnabled
+      confirmItem?.isEnabled = submit.isEnabled
       item.rightBarButtonItem = spinner.isHidden ? confirmItem : UIBarButtonItem(customView: NativeSpinner(size: .small))
     }
   #endif
@@ -227,7 +212,8 @@ extension NativeViewContext {
   }
   extension NativeButton {
     func styleDisclosureLink(font: NativeFont, rtl: Bool) {
-      (contentHorizontalAlignment, tintColor, configuration?.baseForegroundColor) = (.leading, .secondaryLabel, .secondaryLabel)
+      (contentHorizontalAlignment, tintColor) = (.leading, .secondaryLabel)
+      configuration?.baseForegroundColor = .secondaryLabel
     }
   }
   extension NativeScrollView {
@@ -270,12 +256,8 @@ public struct OpenGadgetsAction: Sendable {
   @MainActor public func callAsFunction(_ sessionID: String?) { open(sessionID) }
 }
 extension NativeViewContext {
-  private enum OpenGadgetsTag {}
   /// The server offers gadgets in this window.
-  public var openGadgets: OpenGadgetsAction? {
-    get { self[NilContextKey<OpenGadgetsTag, OpenGadgetsAction>.self] }
-    set { self[NilContextKey<OpenGadgetsTag, OpenGadgetsAction>.self] = newValue }
-  }
+  public var openGadgets: OpenGadgetsAction? { get { self[NilContextKey<OpenGadgetsAction, OpenGadgetsAction>.self] } set { self[NilContextKey<OpenGadgetsAction, OpenGadgetsAction>.self] = newValue } }
 }
 /// Relays lifecycle events and JSON messages between an extension frame and its host.
 @MainActor public final class ExtensionFrameChannel {

@@ -4,15 +4,18 @@ use thiserror::Error;
 
 use super::host::ConnectionFailure;
 use crate::http::TransportError;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{choose, lut, methods, pub_enums, pub_structs};
 use crate::sse::SseError;
 
 /// Identifies one connection attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AttemptId(pub u64);
 
+pub(crate) const POLICY_VIOLATION: u16 = 1008;
+
 pub_enums! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum TimerKind { Reconnect, Watchdog }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub(crate) enum Disposition { Retry, RetryNotFound, GiveUp }
     #[derive(Debug, Clone, PartialEq, Eq)] pub enum ConnectionState {
         Idle, Connecting, Live,
         Reconnecting { reason: LinkError, failures: u32, delay_ms: u64 },
@@ -38,116 +41,51 @@ pub_enums! {
         #[error("host transport contract violated: {message}")] HostContract { message: String },
     }
 }
-
 pub_structs! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct TimerToken { pub kind: TimerKind, pub id: u64 }
-}
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Ids {
-    next_attempt: u64,
-    next_timer: u64,
+    #[derive(Debug, Clone, Default)] pub(crate) struct Ids { next_attempt: u64, next_timer: u64 }
 }
 
 impl Ids {
-    pub(crate) const fn attempt(&mut self) -> AttemptId {
-        self.next_attempt += 1;
-        AttemptId(self.next_attempt)
+    methods! {
+        pub(crate) const fn attempt(&mut self) -> AttemptId { self.next_attempt += 1; AttemptId(self.next_attempt) }
+        pub(crate) const fn timer(&mut self, kind: TimerKind) -> TimerToken { self.next_timer += 1; TimerToken { kind, id: self.next_timer } }
     }
-
-    pub(crate) const fn timer(&mut self, kind: TimerKind) -> TimerToken {
-        self.next_timer += 1;
-        TimerToken {
-            kind,
-            id: self.next_timer,
-        }
-    }
-}
-
-pub(crate) const POLICY_VIOLATION: u16 = 1008;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Disposition {
-    Retry,
-    RetryNotFound,
-    GiveUp,
 }
 
 impl LinkError {
-    /// Whether this failure means the credentials were rejected and the user must sign in again: 401, 403, an auth challenge, or WS close 1008.
-    #[must_use]
-    pub const fn requires_sign_in(&self) -> bool {
-        match self {
-            Self::HttpStatus { status }
-            | Self::Hydration(HydrationFailure::HttpStatus { status }) => {
-                matches!(*status, 401 | 403)
+    methods! {
+        #[must_use] pub const fn requires_sign_in(&self) -> bool => "Whether this failure means the credentials were rejected and the user must sign in again: 401, 403, an auth challenge, or WS close 1008." {
+            lut! { self;
+                Self::HttpStatus { status } | Self::Hydration(HydrationFailure::HttpStatus { status }) => matches!(*status, 401 | 403);
+                Self::Connection(ConnectionFailure::AuthenticationRequired { .. }) | Self::Hydration(HydrationFailure::Connection(ConnectionFailure::AuthenticationRequired { .. })) => true;
+                Self::SocketClosed { code, .. } => *code == POLICY_VIOLATION;
+                _ => false;
             }
-            Self::Connection(ConnectionFailure::AuthenticationRequired { .. })
-            | Self::Hydration(HydrationFailure::Connection(
-                ConnectionFailure::AuthenticationRequired { .. },
-            )) => true,
-            Self::SocketClosed { code, .. } => *code == POLICY_VIOLATION,
-            _ => false,
         }
-    }
-
-    /// Whether the machine reconnects after this failure.
-    #[must_use]
-    pub const fn is_retryable(&self) -> bool {
-        !matches!(self.disposition(), Disposition::GiveUp)
-    }
-
-    pub(crate) const fn disposition(&self) -> Disposition {
-        match self {
-            Self::HttpStatus { status }
-            | Self::Hydration(HydrationFailure::HttpStatus { status }) => {
-                status_disposition(*status)
+        #[must_use] pub const fn is_retryable(&self) -> bool => "Whether the machine reconnects after this failure." { !matches!(self.disposition(), Disposition::GiveUp) }
+        pub(crate) const fn disposition(&self) -> Disposition {
+            lut! { self;
+                Self::HttpStatus { status } | Self::Hydration(HydrationFailure::HttpStatus { status }) => status_disposition(*status);
+                Self::Connection(f) | Self::Hydration(HydrationFailure::Connection(f)) => connection_disposition(f);
+                Self::SocketClosed { code, .. } => choose! { *code == POLICY_VIOLATION => Disposition::GiveUp; Disposition::Retry };
+                Self::Hydration(HydrationFailure::Malformed { .. }) | Self::HostContract { .. } => Disposition::GiveUp;
+                Self::UnexpectedContentType { .. } | Self::EndOfStream | Self::Stalled { .. } | Self::Sse(_) | Self::MalformedEvent { .. } | Self::MalformedFrame { .. } | Self::SendFailed(_) => Disposition::Retry;
             }
-            Self::Connection(failure) | Self::Hydration(HydrationFailure::Connection(failure)) => {
-                connection_disposition(failure)
-            }
-            Self::SocketClosed { code, .. } => {
-                if *code == POLICY_VIOLATION {
-                    Disposition::GiveUp
-                } else {
-                    Disposition::Retry
-                }
-            }
-            Self::Hydration(HydrationFailure::Malformed { .. }) | Self::HostContract { .. } => {
-                Disposition::GiveUp
-            }
-            Self::UnexpectedContentType { .. }
-            | Self::EndOfStream
-            | Self::Stalled { .. }
-            | Self::Sse(_)
-            | Self::MalformedEvent { .. }
-            | Self::MalformedFrame { .. }
-            | Self::SendFailed(_) => Disposition::Retry,
         }
     }
 }
 
-const fn status_disposition(status: u16) -> Disposition {
-    match status {
-        // Hosts never follow redirects. A redirect here is an auth layer bouncing to a login
-        // page, and `NativeLab` treats it as `redirectNotAllowed`.
-        300..=399 | 401 | 403 => Disposition::GiveUp,
-        404 => Disposition::RetryNotFound,
-        _ => Disposition::Retry,
+methods! {
+    const fn status_disposition(status: u16) -> Disposition {
+        // Hosts never follow redirects; a redirect here is an auth bounce.
+        lut! { status; 300..=399 | 401 | 403 => Disposition::GiveUp; 404 => Disposition::RetryNotFound; _ => Disposition::Retry; }
     }
-}
-
-const fn connection_disposition(failure: &ConnectionFailure) -> Disposition {
-    match failure {
-        ConnectionFailure::AuthenticationRequired { .. }
-        | ConnectionFailure::Transport(TransportError::Tls { .. } | TransportError::Cancelled) => {
-            Disposition::GiveUp
+    const fn connection_disposition(failure: &ConnectionFailure) -> Disposition {
+        lut! { failure;
+            ConnectionFailure::AuthenticationRequired { .. } | ConnectionFailure::Transport(TransportError::Tls { .. } | TransportError::Cancelled) => Disposition::GiveUp;
+            ConnectionFailure::Transport(TransportError::Offline { .. } | TransportError::Timeout { .. } | TransportError::Other { .. }) => Disposition::Retry;
         }
-        ConnectionFailure::Transport(
-            TransportError::Offline { .. }
-            | TransportError::Timeout { .. }
-            | TransportError::Other { .. },
-        ) => Disposition::Retry,
     }
 }
 
@@ -159,8 +97,10 @@ mod tests {
     #[test]
     fn link_errors_classify_retry_and_sign_in() {
         use {LinkError as E, TransportError as T};
-        let tr = |e| E::Connection(ConnectionFailure::Transport(e));
-        let s = || "x".to_owned();
+        let (tr, s) = (
+            |e| E::Connection(ConnectionFailure::Transport(e)),
+            || "x".to_owned(),
+        );
         for status in [301, 307, 401, 403] {
             let e = E::HttpStatus { status };
             assert!(!e.is_retryable() && e.requires_sign_in() == matches!(status, 401 | 403));
@@ -169,23 +109,18 @@ mod tests {
             assert!(E::HttpStatus { status }.is_retryable());
         }
         asserts! {
-            tr(T::Offline { message: s() }).is_retryable();
-            tr(T::Timeout { message: s() }).is_retryable();
+            tr(T::Offline { message: s() }).is_retryable(); tr(T::Timeout { message: s() }).is_retryable();
             !tr(T::Tls { message: s() }).is_retryable() && !tr(T::Cancelled).is_retryable();
             E::Hydration(HydrationFailure::Connection(ConnectionFailure::AuthenticationRequired { message: s() })).requires_sign_in();
         }
         for_cases! { (err, sign_in) in {
-            (E::Hydration(HydrationFailure::HttpStatus { status: 401 }), true);
-            (E::Hydration(HydrationFailure::Malformed { message: s() }), false);
-            (E::SocketClosed { code: 1008, reason: s() }, true);
-            (E::HostContract { message: s() }, false);
+            (E::Hydration(HydrationFailure::HttpStatus { status: 401 }), true); (E::Hydration(HydrationFailure::Malformed { message: s() }), false);
+            (E::SocketClosed { code: 1008, reason: s() }, true); (E::HostContract { message: s() }, false);
         } { assert!(!err.is_retryable() && err.requires_sign_in() == sign_in); }}
         for_cases! { err in {
-            E::EndOfStream; E::Stalled { silent_ms: 45_000 };
-            E::UnexpectedContentType { content_type: Some("text/html".into()) };
-            E::Sse(SseError::LineTooLong { line: 1, limit: 1 });
-            E::MalformedEvent { message: s() }; E::SendFailed(T::Cancelled);
-            E::SocketClosed { code: 1001, reason: String::new() };
+            E::EndOfStream; E::Stalled { silent_ms: 45_000 }; E::UnexpectedContentType { content_type: Some("text/html".into()) };
+            E::Sse(SseError::LineTooLong { line: 1, limit: 1 }); E::MalformedEvent { message: s() };
+            E::SendFailed(T::Cancelled); E::SocketClosed { code: 1001, reason: String::new() };
         } { assert!(err.is_retryable() && !err.requires_sign_in(), "{err:?}"); }}
     }
 }

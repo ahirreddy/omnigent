@@ -23,8 +23,6 @@ public final class WebLayerView: NSView {
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
   /// The view that takes keyboard input for the page.
   public var keyboardView: NSView { surface }
-  /// Gives keyboard focus to the page.
-  public func focusPage() { surface.takeKeyboard() }
   private func observeStatus() {
     switch webView.status {
     case .live, .closed: overlay?.removeFromSuperview()

@@ -1,24 +1,13 @@
 internal import Foundation
-public import OmnigentPlatform
+internal import OmnigentPlatform
 #if os(macOS)
-  public import AppKit
+  internal import AppKit
 #else
-  public import UIKit
+  internal import UIKit
 #endif
 enum HistoryVisitAction: CaseIterable {
   case open, newTab, remove
   func title(locale: Locale) -> String { self == .open ? String(localized: "Open", locale: locale) : self == .newTab ? String(localized: "Open in New Tab", locale: locale) : String(localized: "Remove from History", locale: locale) }
-}
-/// Search, visit selection and removal for one profile's history.
-public final class BrowserHistoryController: NativeViewController {
-  private let panel: BrowserHistoryPanel
-  /// Opens a visit in this tab or a new one, and optionally offers data management.
-  public init(store: BrowserHistoryStore, open: @escaping (URL, Bool) -> Void, clearData: (() -> Void)? = nil) {
-    panel = BrowserHistoryPanel(store: store, open: open, clearData: clearData)
-    super.init(nibName: nil, bundle: nil)
-  }
-  @available(*, unavailable) required init?(coder: NSCoder) { nil }
-  public override func loadView() { view = panel }
 }
 final class BrowserHistoryPanel: NativeLayoutView {
   private let store: BrowserHistoryStore, open: (URL, Bool) -> Void, clearDataAction: (() -> Void)?, observation = NativeObservation(), heading = NativeLabel.browser("", style: .title2), search = NativeSearchField(id: "browser.history.search"), list: NativeListView<Date, UUID>, emptyTitle = NativeLabel.browser("", style: .title2), remove = NativeButton.bordered("Remove Selected", id: "browser.history.remove"), clear = NativeButton.bordered("Clear Browsing Data…", id: "browser.history.clear"), done = NativeButton.bordered("Done", role: .primary, id: "browser.history.done"), error = NativeLabel.browser("", lines: 2, style: .caption1), root = NativeStack(.vertical)

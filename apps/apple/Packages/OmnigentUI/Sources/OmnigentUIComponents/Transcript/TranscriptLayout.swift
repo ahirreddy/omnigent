@@ -23,14 +23,11 @@ typealias AttrMap = [NSAttributedString.Key: Any]
 typealias ConvState = ConversationViewState
 nonisolated let singleUnderline = NSUnderlineStyle.single.rawValue
 nonisolated func nsRange(_ loc: Int, _ len: Int) -> NSRange { NSRange(location: loc, length: len) }
-nonisolated func cgRect(_ posX: CGFloat, _ posY: CGFloat, _ wid: CGFloat, _ hgt: CGFloat) -> CGRect
-{ CGRect(x: posX, y: posY, width: wid, height: hgt) }
+nonisolated func cgRect(_ posX: CGFloat, _ posY: CGFloat, _ wid: CGFloat, _ hgt: CGFloat) -> CGRect { CGRect(x: posX, y: posY, width: wid, height: hgt) }
 nonisolated func cgSize(_ wid: CGFloat, _ hgt: CGFloat) -> CGSize { .init(width: wid, height: hgt) }
 nonisolated func cgPoint(_ posX: CGFloat, _ posY: CGFloat) -> CGPoint { CGPoint(x: posX, y: posY) }
 struct TypeKey<Value>: NativeContextKey { static var defaultValue: Value? { nil } }
-@MainActor func pauseFor(_ dur: Duration) async -> Bool {
-  (try? await Task.sleep(for: Theme.Timing.pause(dur))) != nil
-}
+@MainActor func pauseFor(_ dur: Duration) async -> Bool { (try? await Task.sleep(for: Theme.Timing.pause(dur))) != nil }
 nonisolated extension StringProtocol {
   var rawLines: [SubSequence] { split(separator: "\n", omittingEmptySubsequences: false) }
 }
@@ -39,35 +36,28 @@ nonisolated extension Sequence where Element: StringProtocol {
   var csvJoined: String { joined(separator: ", ") }
 }
 extension NativeView {
-  func a11y(
-    id: String? = nil, label: String? = nil, value: String? = nil, help: String? = nil,
-    role: NativeAccessibilityRole? = nil
-  ) { configureAccessibility(id: id, label: label, value: value, help: help, role: role) }
+  func a11y(id: String? = nil, label: String? = nil, value: String? = nil, help: String? = nil, role: NativeAccessibilityRole? = nil) {
+    configureAccessibility(id: id, label: label, value: value, help: help, role: role)
+  }
 }
 protocol SlotContent {
   @MainActor func makeView(in ctx: TabCtx) -> NativeView
   @MainActor func update(_ view: NativeView, in ctx: TabCtx)
 }
 extension NativeSlot {
-  func show<Item: SlotContent>(_ item: Item, in ctx: TabCtx) {
-    apply(update: { item.update($0, in: ctx) }, make: { item.makeView(in: ctx) })
-  }
+  func show<Item: SlotContent>(_ item: Item, in ctx: TabCtx) { apply(update: { item.update($0, in: ctx) }, make: { item.makeView(in: ctx) }) }
 }
 extension TabCtx {
   func disc(_ key: String) -> NativeValue<Bool> { RowDisclosure(self).binding(key) }
 }
 extension NativeStack {
-  @discardableResult func card(
-    _ style: ThemeBackdrop.Style = .card(), radius: CGFloat = Theme.Radius.medium, in ctx: TabCtx
-  ) -> Self {
+  @discardableResult func card(_ style: ThemeBackdrop.Style = .card(), radius: CGFloat = Theme.Radius.medium, in ctx: TabCtx) -> Self {
     backdrop = ThemeBackdrop(style, in: ctx, radius: radius)
     return self
   }
 }
 extension NSAttributedString {
-  nonisolated static func styled(_ txt: String, font: NativeFont? = nil, color: NativeColor? = nil)
-    -> AttrStr
-  {
+  nonisolated static func styled(_ txt: String, font: NativeFont? = nil, color: NativeColor? = nil) -> AttrStr {
     var attrs: AttrMap = [:]
     if let font { attrs[.font] = font }
     if let color { attrs[.foregroundColor] = color }
@@ -75,9 +65,7 @@ extension NSAttributedString {
   }
 }
 extension NSMutableAttributedString {
-  nonisolated func add(_ txt: String, font: NativeFont? = nil, color: NativeColor? = nil) {
-    append(.styled(txt, font: font, color: color))
-  }
+  nonisolated func add(_ txt: String, font: NativeFont? = nil, color: NativeColor? = nil) { append(.styled(txt, font: font, color: color)) }
 }
 nonisolated struct ToolEntry: Hashable, Sendable, Identifiable {
   var call, result: Row?
@@ -95,10 +83,7 @@ nonisolated struct ToolEntry: Hashable, Sendable, Identifiable {
   var isFailure: Bool { call?.activity?.isFailure == true || result?.activity?.isFailure == true }
 }
 nonisolated enum TranscriptItem: Hashable, Sendable, Identifiable {
-  case message(Row)
-  case tools(id: String, entries: [ToolEntry])
-  case activity(Row)
-  case toolFragment(ToolRunFragment)
+  case message(Row), tools(id: String, entries: [ToolEntry]), activity(Row), toolFragment(ToolRunFragment)
   var id: String {
     switch self {
     case .message(let row), .activity(let row): row.id
@@ -120,12 +105,8 @@ nonisolated enum TranscriptItem: Hashable, Sendable, Identifiable {
     }
   }
   var rowIDs: [String] { rows.map(\.id) }
-  var rows: [Row] {
-    singleRow.map { [$0] } ?? toolEntries?.flatMap { [$0.call, $0.result].compactMap(\.self) } ?? []
-  }
-  private var actKind: ActivityKind? {
-    if case .activity(let row) = self { row.activity?.kind } else { nil }
-  }
+  var rows: [Row] { singleRow.map { [$0] } ?? toolEntries?.flatMap { [$0.call, $0.result].compactMap(\.self) } ?? [] }
+  private var actKind: ActivityKind? { if case .activity(let row) = self { row.activity?.kind } else { nil } }
   private var msgRow: Row? { if case .message(let row) = self { row } else { nil } }
   var isUserMessage: Bool { msgRow?.role == .user }
   var isSystemNotice: Bool { actKind == .systemNotice }
@@ -136,21 +117,14 @@ nonisolated enum TranscriptItem: Hashable, Sendable, Identifiable {
   var isMarkerOrUncommitted: Bool {
     if isActivityMarker { return true }
     let all = rows
-    return !all.isEmpty && all.allSatisfy(\.isEphemeral)
-      && !all.contains { $0.activity?.isFailure == true }
+    return !all.isEmpty && all.allSatisfy(\.isEphemeral) && !all.contains { $0.activity?.isFailure == true }
   }
-  var isVisibleMessage: Bool {
-    msgRow.map { $0.role == .assistant && (!$0.text.isEmpty || $0.isStreaming) } == true
-  }
+  var isVisibleMessage: Bool { msgRow.map { $0.role == .assistant && (!$0.text.isEmpty || $0.isStreaming) } == true }
   var isTrailingWrapUp: Bool {
-    if case .tools(_, let list) = self {
-      return !list.isEmpty && list.allSatisfy { $0.primary?.activity?.title == "turn_diff" }
-    }
+    if case .tools(_, let list) = self { return !list.isEmpty && list.allSatisfy { $0.primary?.activity?.title == "turn_diff" } }
     return isReasoning
   }
-  var isStreaming: Bool {
-    singleRow?.isStreaming ?? toolEntries?.contains(where: \.isRunning) ?? false
-  }
+  var isStreaming: Bool { singleRow?.isStreaming ?? toolEntries?.contains(where: \.isRunning) ?? false }
   var staysVisible: Bool {
     if case .toolFragment = self { return true }
     return actKind == .error || actKind == .sidechat
@@ -169,9 +143,7 @@ nonisolated enum TranscriptLayout {
         pending[call, default: [:]][resp] = row.id
       } else if kind == .toolResult, let calls = pending[call] {
         let match = calls[resp] != nil ? resp : (calls.count == 1 ? calls.keys.first : nil)
-        if let match, match == resp || match.isEmpty || resp.isEmpty,
-          let id = pending[call]?.removeValue(forKey: match)
-        {
+        if let match, match == resp || match.isEmpty || resp.isEmpty, let id = pending[call]?.removeValue(forKey: match) {
           (results[id], _) = (row, paired.insert(row.id))
           if pending[call]?.isEmpty == true { pending.removeValue(forKey: call) }
         }
@@ -221,8 +193,7 @@ nonisolated enum JournalWrite {
     let obj = text.first == "{" ? ToolTitle.object(text) : [:]
     if !obj.isEmpty {
       if let err = obj["error"] as? String { return !err.isEmpty }
-      return obj["error"] is [String: Any] || obj["error"] as? Bool == true
-        || obj["isError"] as? Bool == true
+      return obj["error"] is [String: Any] || obj["error"] as? Bool == true || obj["isError"] as? Bool == true
     }
     if text.hasPrefix("<tool_use_error>") { return true }
     let lead = /^(?:(?:error|fatal)\s*:|mcp error\b|error (?:executing|calling|running)\b)/
@@ -255,10 +226,7 @@ nonisolated struct DiffSummary: Hashable, Sendable {
   }
   private static let headerLeads = ["+++", "---", "diff --git", "index ", "*** ", "@@"]
   static func parse(_ text: String) -> Self? {
-    guard
-      text.contains("*** Begin Patch") || text.contains("\n@@ ")
-        || ["diff --git", "--- ", "@@ "].contains(where: text.hasPrefix)
-    else { return nil }
+    guard text.contains("*** Begin Patch") || text.contains("\n@@ ") || ["diff --git", "--- ", "@@ "].contains(where: text.hasPrefix) else { return nil }
     var (files, added, removed, lines) = ([] as [String], 0, 0, [] as [Line])
     for raw in text.rawLines {
       let line = String(raw)
@@ -267,19 +235,15 @@ nonisolated struct DiffSummary: Hashable, Sendable {
         files.append(path)
         kind = .header
       } else {
-        kind =
-          headerLeads.contains { line.hasPrefix($0) }
-          ? .header : (line.hasPrefix("+") ? .added : (line.hasPrefix("-") ? .removed : .context))
+        kind = headerLeads.contains { line.hasPrefix($0) } ? .header : (line.hasPrefix("+") ? .added : (line.hasPrefix("-") ? .removed : .context))
         if kind == .added { added += 1 } else if kind == .removed { removed += 1 }
       }
       lines.append(Line(kind: kind, text: line))
     }
-    return added + removed > 0
-      ? Self(files: files, added: added, removed: removed, lines: lines) : nil
+    return added + removed > 0 ? Self(files: files, added: added, removed: removed, lines: lines) : nil
   }
   static func filePath(_ line: String) -> String? {
-    ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "+++ b/"]
-      .first(where: line.hasPrefix).map { String(line.dropFirst($0.count)) }
+    ["*** Update File: ", "*** Add File: ", "*** Delete File: ", "+++ b/"].first(where: line.hasPrefix).map { String(line.dropFirst($0.count)) }
   }
 }
 nonisolated enum TurnSegment: Hashable, Sendable, Identifiable {
@@ -291,14 +255,10 @@ nonisolated enum TurnSegment: Hashable, Sendable, Identifiable {
     case .worked(let id, _, _, _): "worked:\(id)"
     }
   }
-  fileprivate var taskMarkerRow: Row? {
-    if case .item(.activity(let row)) = self, row.activity?.kind == .taskMarker { row } else { nil }
-  }
+  fileprivate var taskMarkerRow: Row? { if case .item(.activity(let row)) = self, row.activity?.kind == .taskMarker { row } else { nil } }
 }
 nonisolated enum TurnLayout {
-  static func segments(_ items: [TranscriptItem], isRunning: Bool, closesLastTurn: Bool = false)
-    -> [TurnSegment]
-  {
+  static func segments(_ items: [TranscriptItem], isRunning: Bool, closesLastTurn: Bool = false) -> [TurnSegment] {
     var (result, turn) = ([] as [TurnSegment], [] as [TranscriptItem])
     func flush(isLast: Bool) {
       guard !turn.isEmpty else { return }
@@ -330,13 +290,10 @@ nonisolated enum TurnLayout {
     return result
   }
   private enum Piece {
-    case visible(TranscriptItem)
-    case work([TranscriptItem])
+    case visible(TranscriptItem), work([TranscriptItem])
     var workRun: [TranscriptItem]? { if case .work(let run) = self { run } else { nil } }
   }
-  private static func foldStretch(_ turn: [TranscriptItem], isLive: Bool, showsLatest: Bool = true)
-    -> [TurnSegment]
-  {
+  private static func foldStretch(_ turn: [TranscriptItem], isLive: Bool, showsLatest: Bool = true) -> [TurnSegment] {
     var start = turn.count
     if showsLatest {
       while start > 0, turn[start - 1].isMarkerOrUncommitted { start -= 1 }
@@ -386,10 +343,7 @@ nonisolated enum TurnLayout {
     let folded: [TurnSegment] = pieces.enumerated().map { idx, piece in
       switch piece {
       case .visible(let item): .item(item)
-      case .work(let run):
-        .worked(
-          id: run[0].id, responseID: run[0].responseID, items: run,
-          isLive: isLive && idx == last && start == turn.count)
+      case .work(let run): .worked(id: run[0].id, responseID: run[0].responseID, items: run, isLive: isLive && idx == last && start == turn.count)
       }
     }
     return folded + turn[start...].map(TurnSegment.item)
@@ -400,25 +354,19 @@ nonisolated enum TurnLayout {
     if hrs > 0 { return mins > 0 ? "\(hrs)h \(mins)m" : "\(hrs)h" }
     return mins > 0 ? (secs > 0 ? "\(mins)m \(secs)s" : "\(mins)m") : "\(secs)s"
   }
-  static func workDurations(
-    _ segments: [TurnSegment], byResponse: [String: TimeInterval], timestamps: [String: Date]
-  ) -> [String: TimeInterval] {
+  static func workDurations(_ segments: [TurnSegment], byResponse: [String: TimeInterval], timestamps: [String: Date]) -> [String: TimeInterval] {
     var result: [String: TimeInterval] = [:]
     for turn in segments.split(whereSeparator: \.isTurnBoundary) {
       guard turn.contains(where: { $0.taskMarkerRow != nil }) else {
         for case .worked(let id, let resp?, _, _) in turn { result[id] = byResponse[resp] }
         continue
       }
-      guard let first = turn.first?.items.first?.rows.first,
-        let last = turn.last?.items.last?.rows.last
-      else { continue }
+      guard let first = turn.first?.items.first?.rows.first, let last = turn.last?.items.last?.rows.last else { continue }
       let serverClock = first.createdAt != nil && last.createdAt != nil
       func stamp(_ row: Row) -> Date? { serverClock ? row.createdAt : timestamps[row.id] }
       var (start, work) = (stamp(first), [] as [String])
       func finish(at end: Date?) {
-        if work.count == 1, let start, let end, end >= start {
-          result[work[0]] = end.timeIntervalSince(start)
-        }
+        if work.count == 1, let start, let end, end >= start { result[work[0]] = end.timeIntervalSince(start) }
         (start, work) = (end, [])
       }
       for seg in turn {
@@ -436,16 +384,15 @@ nonisolated enum TurnLayout {
 nonisolated enum ToolRunSummary {
   enum Category: CaseIterable { case shell, list, read, edit, search }
   private static let shellNames = [
-    "bash", "shell", "local_shell", "exec", "exec_command", "shell_command", "sys_os_shell",
-    "run_command", "terminal",
+    "bash", "shell", "local_shell", "exec", "exec_command", "shell_command", "sys_os_shell", "run_command", "terminal",
   ]
   private static let exactMap: [String: Category] = [
     "ls": .list, "list": .list, "glob": .list, "list_dir": .list, "list_files": .list,
-    "read": .read, "view": .read, "cat": .read, "read_file": .read, "sys_os_read": .read,
-    "open": .read, "edit": .edit, "write": .edit, "apply_patch": .edit, "patch": .edit,
-    "notebookedit": .edit, "multiedit": .edit, "str_replace": .edit, "sys_os_edit": .edit,
-    "sys_os_write": .edit, "update": .edit, "grep": .search, "search": .search, "find": .search,
-    "web_search": .search, "websearch": .search, "rg": .search, "codebase_search": .search,
+    "read": .read, "view": .read, "cat": .read, "read_file": .read, "sys_os_read": .read, "open": .read,
+    "edit": .edit, "write": .edit, "apply_patch": .edit, "patch": .edit, "notebookedit": .edit,
+    "multiedit": .edit, "str_replace": .edit, "sys_os_edit": .edit, "sys_os_write": .edit, "update": .edit,
+    "grep": .search, "search": .search, "find": .search, "web_search": .search, "websearch": .search,
+    "rg": .search, "codebase_search": .search,
   ]
   static func category(of title: String) -> Category? {
     let (server, tool) = ToolTitle.split(title)
@@ -455,20 +402,15 @@ nonisolated enum ToolRunSummary {
   }
   static func text(for titles: [String]) -> String { label(titles.map(category(of:))) }
   static func text(for entries: [ToolEntry]) -> String {
-    label(
-      entries.map { entry in
-        guard let act = entry.primary?.activity else { return nil }
-        let (server, name) = ToolTitle.split(act.title)
-        if server == nil, name.lowercased() == "glob" { return .search }
-        let cat = Self.category(of: act.title)
-        guard cat == .shell,
-          let raw = CLIToolArguments(act.detail("arguments") ?? act.summary)
-            .value(["command", "cmd", "script"])
-        else { return cat }
-        let cmd = CLIToolCall.script(raw)
-        return cmd == "ls" || cmd.hasPrefix("ls ")
-          ? .list : (cmd == "cat" || cmd.hasPrefix("cat ") ? .read : cat)
-      })
+    label(entries.map { entry in
+      guard let act = entry.primary?.activity else { return nil }
+      let (server, name) = ToolTitle.split(act.title)
+      if server == nil, name.lowercased() == "glob" { return .search }
+      let cat = Self.category(of: act.title)
+      guard cat == .shell, let raw = CLIToolArguments(act.detail("arguments") ?? act.summary).value(["command", "cmd", "script"]) else { return cat }
+      let cmd = CLIToolCall.script(raw)
+      return cmd == "ls" || cmd.hasPrefix("ls ") ? .list : (cmd == "cat" || cmd.hasPrefix("cat ") ? .read : cat)
+    })
   }
   private static func label(_ categories: [Category?]) -> String {
     var (counts, other) = ([:] as [Category: Int], 0)
@@ -493,10 +435,9 @@ nonisolated enum ToolRunSummary {
 nonisolated struct TranscriptSends: Equatable {
   var sessionID: String
   var count: Int
-  func hasNewSend(since prev: Self) -> Bool { sessionID == prev.sessionID && count > prev.count }
-}
-nonisolated extension TranscriptSends {
+  init(sessionID: String, count: Int) { (self.sessionID, self.count) = (sessionID, count) }
   init(_ state: ConvState) { self.init(sessionID: state.header.id, count: state.sendCount) }
+  func hasNewSend(since prev: Self) -> Bool { sessionID == prev.sessionID && count > prev.count }
 }
 @MainActor enum AssistiveClientNotice {
   private(set) static var isWritten = false
@@ -516,19 +457,11 @@ nonisolated extension TranscriptSends {
   private let actions: ConversationActions
   private let scrollToLatestRequest: Int
   /// Creates a transcript view for `state`.
-  public init(
-    state: ConversationViewState, actions: ConversationActions = ConversationActions(),
-    scrollToLatestRequest: Int = 0
-  ) {
-    self.init(
-      state: state, liveRows: nil, actions: actions, scrollToLatestRequest: scrollToLatestRequest)
+  public init(state: ConversationViewState, actions: ConversationActions = ConversationActions(), scrollToLatestRequest: Int = 0) {
+    self.init(state: state, liveRows: nil, actions: actions, scrollToLatestRequest: scrollToLatestRequest)
   }
-  init(
-    state: ConversationViewState, liveRows: LiveTranscriptRows?, actions: ConversationActions,
-    scrollToLatestRequest: Int
-  ) {
-    (self.state, self.liveRows) = (state, liveRows)
-    (self.actions, self.scrollToLatestRequest) = (actions, scrollToLatestRequest)
+  init(state: ConversationViewState, liveRows: LiveTranscriptRows?, actions: ConversationActions, scrollToLatestRequest: Int) {
+    (self.state, self.liveRows, self.actions, self.scrollToLatestRequest) = (state, liveRows, actions, scrollToLatestRequest)
   }
   /// Creates the native scrolling surface and its row controller.
   public func makeView(in ctx: NativeViewContext = .init()) -> NativeView {
@@ -536,22 +469,17 @@ nonisolated extension TranscriptSends {
   }
   /// Updates a mounted transcript without replacing its scroll view.
   public func update(_ view: NativeView, in ctx: NativeViewContext) {
-    (view as? TableTranscriptView)?.show(
-      state: state, liveRows: liveRows, actions: actions,
-      scrollToLatestRequest: scrollToLatestRequest, in: ctx)
+    (view as? TableTranscriptView)?.show(state: state, liveRows: liveRows, actions: actions, scrollToLatestRequest: scrollToLatestRequest, in: ctx)
   }
 }
 @MainActor final class TranscriptEnvironmentRelay {
   private let relay = FocusedActionsRelay<ConversationActions>()
   private var openLink: (@MainActor (URL) -> Void)?
-  private(set) lazy var openURL: @MainActor (URL) -> Void = { [weak self] url in
-    (self?.openLink ?? NativeViewContext().openURL)(url)
-  }
+  private(set) lazy var openURL: @MainActor (URL) -> Void = { [weak self] url in (self?.openLink ?? NativeViewContext().openURL)(url) }
   func context(in base: TabCtx) -> TabCtx {
     var ctx = base
     (ctx.conversationActions, ctx.openURL) = (actions, openURL)
-    ctx[TranscriptActionSource.self] = .init(
-      owner: ObjectIdentifier(self), generation: publications)
+    ctx[TranscriptActionSource.self] = .init(owner: ObjectIdentifier(self), generation: publications)
     return ctx
   }
   var publications: Int { relay.publications }

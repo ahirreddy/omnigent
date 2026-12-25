@@ -3,16 +3,15 @@
 
   /// Waits that end as soon as the main thread is at rest instead of after a fixed sleep.
   @MainActor public enum MainLoop {
-    static let turn: TimeInterval = 0.002
-    static let idleTurns = 3
     /// Runs the main run loop until it is at rest, or until `limit` passes.
     public static func settle(limit: TimeInterval = 0.1, windows: [NSWindow] = []) {
-      let deadline = CFAbsoluteTimeGetCurrent() + limit
+      let (deadline, idleTurns) = (CFAbsoluteTimeGetCurrent() + limit, 3)
       var idle = 0
       while idle < idleTurns, CFAbsoluteTimeGetCurrent() < deadline {
-        var activity = runTurn(until: deadline, windows: windows)
-        if PauseTracker.hasPause(endingBefore: deadline) { activity.insert(.pause) }
-        idle = activity.isEmpty ? idle + 1 : 0
+        idle =
+          runTurn(until: deadline, windows: windows)
+            || PauseTracker.hasPause(endingBefore: deadline)
+          ? 0 : idle + 1
       }
     }
     /// Settles the main run loop while suspending between turns so ready main actor tasks run.
@@ -21,11 +20,10 @@
     {
       let deadline = CFAbsoluteTimeGetCurrent() + limit.seconds
       var idle = 0
-      while idle < idleTurns, CFAbsoluteTimeGetCurrent() < deadline {
-        var activity = runTurn(until: deadline, windows: windows)
+      while idle < 3, CFAbsoluteTimeGetCurrent() < deadline {
+        let busy = runTurn(until: deadline, windows: windows)
         await Task.yield()
-        if PauseTracker.hasPause(endingBefore: deadline) { activity.insert(.pause) }
-        idle = activity.isEmpty ? idle + 1 : 0
+        idle = busy || PauseTracker.hasPause(endingBefore: deadline) ? 0 : idle + 1
       }
     }
     /// Runs the loop and suspends until `condition` holds or `timeout` expires.
@@ -41,12 +39,10 @@
           if try condition() { return true }
           checkedAt = CFAbsoluteTimeGetCurrent()
         }
-        let activity = runTurn(until: deadline, windows: windows)
+        let busy = runTurn(until: deadline, windows: windows)
         await Task.yield()
         isDue =
-          idleRecheck.map {
-            !activity.isEmpty || CFAbsoluteTimeGetCurrent() - checkedAt >= $0.seconds
-          } ?? true
+          idleRecheck.map { busy || CFAbsoluteTimeGetCurrent() - checkedAt >= $0.seconds } ?? true
       }
       return try condition()
     }
@@ -65,25 +61,21 @@
     public static func run(for seconds: TimeInterval) {
       _ = poll(until: CFAbsoluteTimeGetCurrent() + seconds)
     }
-    struct Activity: OptionSet {
-      let rawValue: Int
-      static let source = Self(rawValue: 1 << 0)
-      static let layout = Self(rawValue: 1 << 2)
-      static let drawing = Self(rawValue: 1 << 3)
-      static let pause = Self(rawValue: 1 << 4)
-    }
-    static func runTurn(until deadline: CFAbsoluteTime, windows: [NSWindow]) -> Activity {
+    private static func runTurn(until deadline: CFAbsoluteTime, windows: [NSWindow]) -> Bool {
       let (start, watched) = (CFAbsoluteTimeGetCurrent(), withSheetsAndChildren(windows))
       let drawingBefore = watched.map { $0.isVisible && $0.viewsNeedDisplay }
-      var activity: Activity = []
-      if poll(until: min(start + turn, deadline)) { activity.insert(.source) }
-      for (window, neededDrawing) in zip(watched, drawingBefore) {
-        if neededDrawing, !window.viewsNeedDisplay { activity.insert(.drawing) }
-        if let root = frameView(of: window), finishPendingLayout(root) { activity.insert(.layout) }
+      var busy = poll(until: min(start + 0.002, deadline))
+      for (win, needed) in zip(watched, drawingBefore) {
+        if needed, !win.viewsNeedDisplay { busy = true }
+        if let root = unsafe win.contentView?.superview ?? win.contentView,
+          finishPendingLayout(root)
+        {
+          busy = true
+        }
       }
-      return activity
+      return busy
     }
-    static func poll(until end: CFAbsoluteTime) -> Bool {
+    private static func poll(until end: CFAbsoluteTime) -> Bool {
       var handled = false
       repeat {
         if runPass(until: end) { handled = true }
@@ -91,58 +83,48 @@
       } while CFAbsoluteTimeGetCurrent() < end
       return handled
     }
-    static func runPass(until end: CFAbsoluteTime) -> Bool {
+    private static func runPass(until end: CFAbsoluteTime) -> Bool {
       let main = CFRunLoopGetMain()
-      let passEnd = CFRunLoopObserverCreateWithHandler(
+      let obs = CFRunLoopObserverCreateWithHandler(
         nil, CFRunLoopActivity.beforeWaiting.rawValue, false, CFIndex.max
       ) { _, _ in _ = (CFRunLoopStop(main), CFRunLoopWakeUp(main)) }
-      CFRunLoopAddObserver(main, passEnd, .defaultMode)
-      defer { CFRunLoopObserverInvalidate(passEnd) }
+      CFRunLoopAddObserver(main, obs, .defaultMode)
+      defer { CFRunLoopObserverInvalidate(obs) }
       var handled = false
       while true {
-        switch CFRunLoopRunInMode(.defaultMode, 1, true) {
-        case .handledSource: handled = true
-        case .stopped, .finished, .timedOut: return handled
-        @unknown default: return handled
-        }
-        guard CFRunLoopObserverIsValid(passEnd), CFAbsoluteTimeGetCurrent() < end else {
+        guard CFRunLoopRunInMode(.defaultMode, 1, true) == .handledSource else { return handled }
+        handled = true
+        guard CFRunLoopObserverIsValid(obs), CFAbsoluteTimeGetCurrent() < end else {
           return handled
         }
       }
     }
-    static func frameView(of window: NSWindow) -> NSView? {
-      unsafe window.contentView?.superview ?? window.contentView
-    }
-    static func withSheetsAndChildren(_ windows: [NSWindow]) -> [NSWindow] {
+    private static func withSheetsAndChildren(_ windows: [NSWindow]) -> [NSWindow] {
       var (found, pending): ([NSWindow], [NSWindow]) = ([], windows.reversed())
-      while let window = pending.popLast() {
-        guard !found.contains(where: { $0 === window }) else { continue }
-        found.append(window)
-        pending.append(contentsOf: (window.childWindows ?? []).reversed())
-        if let sheet = window.attachedSheet { pending.append(sheet) }
+      while let win = pending.popLast() {
+        guard !found.contains(where: { $0 === win }) else { continue }
+        found.append(win)
+        pending.append(contentsOf: (win.childWindows ?? []).reversed())
+        if let sheet = win.attachedSheet { pending.append(sheet) }
       }
       return found
     }
-    static func finishPendingLayout(_ content: NSView) -> Bool {
-      guard hasPendingLayout(content) else { return false }
-      _ = (content.updateConstraintsForSubtreeIfNeeded(), content.layoutSubtreeIfNeeded())
-      return true
-    }
-    static func hasPendingLayout(_ root: NSView) -> Bool { firstPendingLayout(under: root) != nil }
-    static func firstPendingLayout(under root: NSView) -> NSView? {
-      var pending: [NSView] = [root]
+    private static func finishPendingLayout(_ root: NSView) -> Bool {
+      var pending = [root]
       while let view = pending.popLast() {
         if view.isHidden { continue }
-        if view.needsLayout || view.needsUpdateConstraints { return view }
+        if view.needsLayout || view.needsUpdateConstraints {
+          _ = (root.updateConstraintsForSubtreeIfNeeded(), root.layoutSubtreeIfNeeded())
+          return true
+        }
         pending.append(contentsOf: view.subviews)
       }
-      return nil
+      return false
     }
   }
   extension Duration {
     var seconds: TimeInterval {
-      let (seconds, attoseconds) = components
-      return TimeInterval(seconds) + TimeInterval(attoseconds) / 1e18
+      TimeInterval(components.seconds) + TimeInterval(components.attoseconds) / 1e18
     }
   }
 #endif

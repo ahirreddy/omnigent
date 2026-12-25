@@ -1,14 +1,11 @@
 // The web host process: owns CEF, serves one client over an owl_channel, and exits with it.
 #pragma once
-
 #include <mach/mach.h>
 #include <sys/types.h>
-
 #include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
-
 #include "OWLWire.hpp"
 #include "include/cef_base.h"
 #include "include/cef_browser.h"
@@ -21,26 +18,20 @@ namespace owl {
 class BrowserClient;
 
 struct HostOptions {
-  std::string service;
-  std::string token;
+  std::string service, token;
   pid_t parent_pid = 0;
   bool devtools_pipe = false;
 };
 
 struct SessionConfig {
-  std::string root_cache_path;
-  std::string locale;
-  std::string keychain_service;
+  std::string root_cache_path, locale, keychain_service, extension_paths_json;
   int remote_debugging_port = 0;
-  bool use_mock_keychain = false;
-  bool disable_sandbox = false;
+  bool use_mock_keychain = false, disable_sandbox = false;
   OWLRenderMode render_mode = OWLRenderModeRemoteLayer;
   uint64_t client_minor = 0;
-  std::string extension_paths_json;
 };
 
-std::string LoadExtensionSwitch(const std::vector<std::string>& paths,
-                                std::vector<std::string>* rejected);
+std::string LoadExtensionSwitch(const std::vector<std::string>& paths, std::vector<std::string>* rejected);
 int DisplayFrameRate();
 void ConfigureWindowless(CefWindowInfo* window_info, CefBrowserSettings* settings);
 
@@ -51,7 +42,6 @@ class ScopedInputEvent {
   ScopedInputEvent(const ScopedInputEvent&) = delete;
   ScopedInputEvent& operator=(const ScopedInputEvent&) = delete;
   bool IsInstalled() const { return installed_; }
-
  private:
   bool installed_ = false;
 };
@@ -59,15 +49,11 @@ class ScopedInputEvent {
 class Host {
  public:
   static Host& Get();
-
   int Run(int argc, char* argv[]);
   void Send(OWLMessageKind kind, uint64_t request, uint64_t target, const Encoder& payload,
-            mach_port_t port = MACH_PORT_NULL,
-            mach_msg_type_name_t disposition = MACH_MSG_TYPE_COPY_SEND);
+            mach_port_t port = MACH_PORT_NULL, mach_msg_type_name_t disposition = MACH_MSG_TYPE_COPY_SEND);
   void ReportError(uint64_t target, OWLHostErrorCode code, const std::string& message);
-
   const SessionConfig& config() const { return config_; }
-
   void OnContextInitialized();
   void OnBrowserClosed(uint64_t view_id);
   uint64_t AllocateHostViewID();
@@ -76,13 +62,10 @@ class Host {
   bool IsShuttingDown() const { return shutting_down_; }
   void ProbeView(uint64_t view_id, bool quiet, uint64_t frames_after_nanos);
   void BeginShutdown(const char* reason);
-
   void OnChannelMessage(owl_message* message);
   void OnChannelEvent(owl_channel_event event, int64_t detail);
-
  private:
   Host() = default;
-
   bool ParseOptions(int argc, char* argv[]);
   bool Connect();
   bool WaitForAck();
@@ -97,14 +80,9 @@ class Host {
   HostOptions options_;
   SessionConfig config_;
   owl_channel* channel_ = nullptr;
-  uint64_t start_nanos_ = 0;
-  bool ack_received_ = false;
-  bool ack_accepted_ = false;
-  bool cef_initialized_ = false;
-  bool context_ready_ = false;
-  bool shutting_down_ = false;
-  bool quit_posted_ = false;
-  uint64_t next_host_view_id_ = uint64_t{1} << 48;
+  uint64_t start_nanos_ = 0, next_host_view_id_ = uint64_t{1} << 48;
+  bool ack_received_ = false, ack_accepted_ = false, cef_initialized_ = false;
+  bool context_ready_ = false, shutting_down_ = false, quit_posted_ = false;
   std::map<uint64_t, CefRefPtr<CefRequestContext>> profiles_;
   std::map<uint64_t, CefRefPtr<BrowserClient>> views_;
 };

@@ -14,15 +14,12 @@ import OmnigentPlatform
 final class ToolDiffDocument {
   let (storage, container) = (NSTextStorage(), NSTextContainer(size: .zero))
   fileprivate let layout = ToolDiffLayoutManager()
-  private var lines: ArraySlice<DiffSummary.Line> = []
-  private var appearance: Appearance?
-  private var (size, measuredWidth) = (nil as CGSize?, nil as CGFloat?)
+  private var (lines, appearance, size, measuredWidth) = ([] as ArraySlice<DiffSummary.Line>, nil as Appearance?, nil as CGSize?, nil as CGFloat?)
   private struct Appearance: Equatable {
     let font: PlatformFont
     let primary, secondary, added, removed: PlatformColor
     init(_ font: NativeFont, in env: TabCtx) {
-      (self.font, primary, secondary) = (font, env.tint(.primary), env.tint(.secondary))
-      (added, removed) = (env.tint(.diffAdded), env.tint(.diffRemoved))
+      (self.font, primary, secondary, added, removed) = (font, env.tint(.primary), env.tint(.secondary), env.tint(.diffAdded), env.tint(.diffRemoved))
     }
   }
   init() {
@@ -40,29 +37,23 @@ final class ToolDiffDocument {
     let (add, rem) = (style.added.withAlphaComponent(0.1), style.removed.withAlphaComponent(0.1))
     for idx in next.indices {
       let line = next[idx]
-      let (ink, fill): (PlatformColor, PlatformColor?) =
-        line.kind == .added
+      let (ink, fill): (PlatformColor, PlatformColor?) = line.kind == .added
         ? (style.added, add)
-        : line.kind == .removed
-          ? (style.removed, rem) : (line.kind == .header ? style.secondary : style.primary, nil)
+        : line.kind == .removed ? (style.removed, rem) : (line.kind == .header ? style.secondary : style.primary, nil)
       var attrs: AttrMap = [.font: style.font, .foregroundColor: ink]
       attrs[ToolDiffLayoutManager.fillKey] = fill
-      res.append(
-        AttrStr(string: idx == next.endIndex - 1 ? line.text : line.text + "\n", attributes: attrs))
+      res.append(AttrStr(string: idx == next.endIndex - 1 ? line.text : line.text + "\n", attributes: attrs))
     }
     let selected = selection.flatMap(selectedString)
     storage.setAttributedString(res)
     if let selected, let selection {
-      restoreSelection?(
-        selectedString(in: selection) == selected
-          ? selection : nsRange(min(selection.location, storage.length), 0))
+      restoreSelection?(selectedString(in: selection) == selected ? selection : nsRange(min(selection.location, storage.length), 0))
     }
     (lines, appearance, size) = (next, style, nil)
     return true
   }
   private func selectedString(in rng: NSRange) -> String? {
-    rng.length > 0 && rng.location != NSNotFound && NSMaxRange(rng) <= storage.length
-      ? storage.attributedSubstring(from: rng).string : nil
+    rng.length > 0 && rng.location != NSNotFound && NSMaxRange(rng) <= storage.length ? storage.attributedSubstring(from: rng).string : nil
   }
   func measure(wrappingAt width: CGFloat?) -> CGSize {
     let wid = width.flatMap { $0.isFinite ? max(1, $0) : nil }
@@ -82,9 +73,7 @@ final class ToolDiffDocument {
     return ans
   }
   #if os(macOS)
-    func setDrawingWidth(_ width: CGFloat, horizontalInset: CGFloat) {
-      (layout.drawingWidth, layout.horizontalInset) = (width, horizontalInset)
-    }
+    func setDrawingWidth(_ width: CGFloat, horizontalInset: CGFloat) { (layout.drawingWidth, layout.horizontalInset) = (width, horizontalInset) }
   #else
     func enumerateFills(in rect: CGRect, _ visit: @escaping (CGRect, PlatformColor) -> Void) {
       layout.enumerateFills(for: layout.glyphRange(forBoundingRect: rect, in: container), visit)
@@ -98,10 +87,7 @@ private nonisolated final class ToolDiffLayoutManager: NSLayoutManager {
     unsafe enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, rng, _ in
       guard rng.length > 0, rng.location != NSNotFound else { return }
       let idx = self.characterIndexForGlyph(at: rng.location)
-      guard idx < storage.length,
-        let fill = unsafe storage.attribute(Self.fillKey, at: idx, effectiveRange: nil)
-          as? PlatformColor
-      else { return }
+      guard idx < storage.length, let fill = unsafe storage.attribute(Self.fillKey, at: idx, effectiveRange: nil) as? PlatformColor else { return }
       visit(rect, fill)
     }
   }
@@ -111,9 +97,7 @@ private nonisolated final class ToolDiffLayoutManager: NSLayoutManager {
       if drawingWidth > 0 {
         enumerateFills(for: glyphsToShow) { rect, fill in
           fill.setFill()
-          let box = cgRect(
-            origin.x - self.horizontalInset, origin.y + rect.minY, self.drawingWidth, rect.height)
-          NSBezierPath(rect: box).fill()
+          NSBezierPath(rect: cgRect(origin.x - self.horizontalInset, origin.y + rect.minY, self.drawingWidth, rect.height)).fill()
         }
       }
       super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
@@ -121,10 +105,8 @@ private nonisolated final class ToolDiffLayoutManager: NSLayoutManager {
   #endif
 }
 final class NativeToolDiffPanel: NativeLayoutView {
-  private let (files, counts) = (NativeLabel(lines: 1), NativeLabel(lines: 1))
-  private let remaining = NativeLabel(secondary: true)
-  private let (lines, rule) = (ToolDiffLines(), NativeView(frame: .zero))
-  private let copyPatch = NativeToolCopyButton(frame: .zero)
+  private let (files, counts, remaining) = (NativeLabel(lines: 1), NativeLabel(lines: 1), NativeLabel(secondary: true))
+  private let (lines, rule, copyPatch) = (ToolDiffLines(), NativeView(frame: .zero), NativeToolCopyButton(frame: .zero))
   private let expand: ContentButton
   private var (card, mirrored, pixel) = (nil as DiffView?, false, CGFloat(1))
   override init(frame: CGRect) {
@@ -144,44 +126,31 @@ final class NativeToolDiffPanel: NativeLayoutView {
     #if os(macOS)
       wantsLayer = true
       layer?.masksToBounds = true
-      (expand.cell, expand.isBordered) = (MacPressButton.AccessibleCell(), false)
-      expand.bezelStyle = .inline
+      (expand.cell, expand.isBordered, expand.bezelStyle) = (MacPressButton.AccessibleCell(), false, .inline)
     #else
       (clipsToBounds, counts.isAccessibilityElement) = (true, true)
     #endif
   }
   func show(_ next: DiffView, in env: TabCtx) {
     let changed = card?.diff != next.diff
-    (card, mirrored) = (next, env.isRightToLeft)
-    pixel = platformValue(mac: 1, ios: 1 / max(1, env.displayScale))
+    (card, mirrored, pixel) = (next, env.isRightToLeft, platformValue(mac: 1, ios: 1 / max(1, env.displayScale)))
     (files.font, files.value) = (Theme.Typography.section, next.fileNames)
     files.alignRTL(mirrored)
     files.setToolTip(next.diff.files.nlJoined)
     let border = NativeColor.separator.withAlphaComponent(0.6)
-    setSurface(
-      background: Theme.codeBackground.resolved(in: env), border: border, borderWidth: pixel,
-      cornerRadius: Theme.Radius.medium)
+    setSurface(background: Theme.codeBackground.resolved(in: env), border: border, borderWidth: pixel, cornerRadius: Theme.Radius.medium)
     rule.setSurface(background: border)
     let countFont = NativeFont.monospacedDigit(size: env.font(.caption1).pointSize, weight: .medium)
     let countAttr = MutAttrStr()
-    for (count, sign, tint) in [
-      (next.diff.added, "+", ThemeColor.diffAdded),
-      (next.diff.removed, "−", ThemeColor.diffRemoved),
-    ] where count > 0 {
-      let txt = "\(countAttr.length == 0 ? "" : " ")\(sign)\(count)"
-      countAttr.add(txt, font: countFont, color: env.tint(tint))
+    for (count, sign, tint) in [(next.diff.added, "+", ThemeColor.diffAdded), (next.diff.removed, "−", ThemeColor.diffRemoved)] where count > 0 {
+      countAttr.add("\(countAttr.length == 0 ? "" : " ")\(sign)\(count)", font: countFont, color: env.tint(tint))
     }
     counts.attributedText = countAttr
-    counts.a11y(
-      label: env.locale.loc("\(next.diff.added) lines added, \(next.diff.removed) removed"))
-    copyPatch.show(
-      label: env.locale.loc("Copy diff"), enabled: env.isEnabled, sourceChanged: changed
-    ) { next.patchText }
-    let shown = next.diff.lines.prefix(next.maxLines)
-    lines.show(shown, font: next.codeFont, wraps: next.wrapsLines, in: env)
+    counts.a11y(label: env.locale.loc("\(next.diff.added) lines added, \(next.diff.removed) removed"))
+    copyPatch.show(label: env.locale.loc("Copy diff"), enabled: env.isEnabled, sourceChanged: changed) { next.patchText }
+    lines.show(next.diff.lines.prefix(next.maxLines), font: next.codeFont, wraps: next.wrapsLines, in: env)
     let (hidden, caption) = (next.diff.lines.count - next.maxLines, env.font(.caption1))
-    remaining.isHidden = hidden <= 0 || next.showAll != nil
-    expand.isHidden = hidden <= 0 || next.showAll == nil
+    (remaining.isHidden, expand.isHidden) = (hidden <= 0 || next.showAll != nil, hidden <= 0 || next.showAll == nil)
     if !remaining.isHidden {
       (remaining.font, remaining.value) = (caption, env.locale.loc("\(hidden) more lines"))
       remaining.alignRTL(mirrored)
@@ -197,8 +166,7 @@ final class NativeToolDiffPanel: NativeLayoutView {
       #endif
     }
     #if os(iOS)
-      let all: [NativeView] = [files, counts, copyPatch, lines, remaining, expand]
-      accessibilityElements = all.filter { !$0.isHidden }
+      accessibilityElements = ([files, counts, copyPatch, lines, remaining, expand] as [NativeView]).filter { !$0.isHidden }
     #endif
     requestLayout()
   }
@@ -207,36 +175,22 @@ final class NativeToolDiffPanel: NativeLayoutView {
     #if os(macOS)
       expand.intrinsicContentSize
     #else
-      cgSize(
-        ceil(expand.titleLabel?.intrinsicContentSize.width ?? 0),
-        ceil(expand.titleLabel?.font.lineHeight ?? 0))
+      cgSize(ceil(expand.titleLabel?.intrinsicContentSize.width ?? 0), ceil(expand.titleLabel?.font.lineHeight ?? 0))
     #endif
   }
   private var headerHeight: CGFloat {
-    ceil(
-      max(
-        Theme.Control.target, files.font?.lineHeight ?? 0, files.intrinsicContentSize.height,
-        counts.intrinsicContentSize.height)) + 2 * Gap.extraSmall
+    ceil(max(Theme.Control.target, files.font?.lineHeight ?? 0, files.intrinsicContentSize.height, counts.intrinsicContentSize.height)) + 2 * Gap.extraSmall
   }
   private func footerHeight(for width: CGFloat) -> CGFloat {
-    if !remaining.isHidden {
-      return remaining.height(for: max(1, width - 2 * Gap.small)) + 2 * Gap.small
-    }
+    if !remaining.isHidden { return remaining.height(for: max(1, width - 2 * Gap.small)) + 2 * Gap.small }
     return expand.isHidden ? 0 : expandSize.height + Gap.small
   }
   var naturalWidth: CGFloat {
-    let header =
-      Gap.medium + files.intrinsicContentSize.width + 3 * Gap.small
-      + max(0, counts.intrinsicContentSize.width) + Theme.Control.target
-    let footer: CGFloat =
-      !expand.isHidden
-      ? 2 * Gap.medium + expandSize.width
-      : (!remaining.isHidden ? 2 * Gap.small + remaining.intrinsicContentSize.width : 0)
+    let header = Gap.medium + files.intrinsicContentSize.width + 3 * Gap.small + max(0, counts.intrinsicContentSize.width) + Theme.Control.target
+    let footer: CGFloat = !expand.isHidden ? 2 * Gap.medium + expandSize.width : (!remaining.isHidden ? 2 * Gap.small + remaining.intrinsicContentSize.width : 0)
     return ceil(max(header, footer, lines.size(fitting: nil).width))
   }
-  func height(for width: CGFloat) -> CGFloat {
-    ceil(headerHeight + pixel + lines.size(fitting: width).height + footerHeight(for: width))
-  }
+  func height(for width: CGFloat) -> CGFloat { ceil(headerHeight + pixel + lines.size(fitting: width).height + footerHeight(for: width)) }
   func size(fitting proposal: CGFloat?) -> CGSize {
     let wid = proposal.flatMap { $0.isFinite ? max(0, $0) : nil } ?? naturalWidth
     return cgSize(wid, height(for: wid))
@@ -254,32 +208,24 @@ final class NativeToolDiffPanel: NativeLayoutView {
     let countW = min(max(0, ceil(digitSize.width)), max(0, copyLead - 2 * gap))
     let countX = max(0, copyLead - gap - countW)
     counts.place(in: box(countX, (head - digitSize.height) / 2, countW, digitSize.height))
-    let labelH = max(files.font?.lineHeight ?? 0, files.intrinsicContentSize.height)
-    let lead = min(wid, Gap.medium)
+    let (labelH, lead) = (max(files.font?.lineHeight ?? 0, files.intrinsicContentSize.height), min(wid, Gap.medium))
     files.place(in: box(lead, (head - labelH) / 2, max(0, countX - gap - lead), labelH))
     rule.place(x: 0, y: head, width: wid, height: pixel)
     let foot = footerHeight(for: wid)
     lines.place(x: 0, y: head + pixel, width: wid, height: rect.height - head - pixel - foot)
-    if !remaining.isHidden {
-      remaining.place(in: box(gap, lines.frame.maxY + gap, wid - 2 * gap, foot - 2 * gap))
-    }
-    if !expand.isHidden {
-      expand.place(
-        in: box(lead, lines.frame.maxY, min(max(0, wid - 2 * lead), expandSize.width), foot - gap))
-    }
+    if !remaining.isHidden { remaining.place(in: box(gap, lines.frame.maxY + gap, wid - 2 * gap, foot - 2 * gap)) }
+    if !expand.isHidden { expand.place(in: box(lead, lines.frame.maxY, min(max(0, wid - 2 * lead), expandSize.width), foot - gap)) }
   }
 }
 final class NativeToolCopyButton: ContentButton {
-  private var (showsLabel, copyLabel) = (false, "")
-  private var source: (() -> String)?
+  private var (showsLabel, copyLabel, source) = (false, "", nil as (() -> String)?)
   private let reset = TranscriptCopyReset()
   override init(frame: CGRect) {
     super.init(frame: frame)
     setPrimaryAction(target: self, action: #selector(copySource))
     setButtonTint(.secondaryLabel)
     #if os(macOS)
-      (cell, isBordered) = (AccessibleCell(), false)
-      (imagePosition, imageHugsTitle) = (.imageOnly, false)
+      (cell, isBordered, imagePosition, imageHugsTitle) = (AccessibleCell(), false, .imageOnly, false)
     #endif
   }
   convenience init(showsLabel: Bool) {
@@ -290,9 +236,7 @@ final class NativeToolCopyButton: ContentButton {
     #endif
   }
   required init?(coder: NSCoder) { nil }
-  func show(
-    label: String, enabled: Bool, sourceChanged: Bool = false, source: @escaping () -> String
-  ) {
+  func show(label: String, enabled: Bool, sourceChanged: Bool = false, source: @escaping () -> String) {
     isEnabled = enabled
     show(label: label, sourceChanged: sourceChanged, source: source)
   }
@@ -334,27 +278,21 @@ private final class ToolDiffLines: DiffLinesScrollBase {
     super.init(frame: .zero)
     (text.isEditable, text.isSelectable) = (false, true)
     #if os(macOS)
-      (drawsBackground, contentView.drawsBackground) = (false, false)
-      (hasHorizontalScroller, hasVerticalScroller, autohidesScrollers) = (true, false, true)
-      (verticalScrollElasticity, text.drawsBackground, text.isRichText) = (.none, false, false)
-      (text.isHorizontallyResizable, text.isVerticallyResizable) = (false, false)
+      (drawsBackground, contentView.drawsBackground, hasHorizontalScroller, hasVerticalScroller, autohidesScrollers) = (false, false, true, false, true)
+      (verticalScrollElasticity, text.drawsBackground, text.isRichText, text.isHorizontallyResizable, text.isVerticallyResizable) = (.none, false, false, false, false)
       (document.container.lineFragmentPadding, text.textContainerInset) = (padX, cgSize(0, padY))
       text.identify("transcript-diff-lines")
       documentView = text
     #else
-      (contentInsetAdjustmentBehavior, showsVerticalScrollIndicator) = (.never, false)
-      (isDirectionalLockEnabled, text.backgroundColor, text.isScrollEnabled) = (true, .clear, false)
+      (contentInsetAdjustmentBehavior, showsVerticalScrollIndicator, isDirectionalLockEnabled, text.backgroundColor, text.isScrollEnabled) = (.never, false, true, .clear, false)
       text.textContainerInset = UIEdgeInsets(top: padY, left: padX, bottom: padY, right: padX)
-      let box = document.container
-      (box.widthTracksTextView, box.heightTracksTextView) = (false, false)
+      (document.container.widthTracksTextView, document.container.heightTracksTextView) = (false, false)
       addSubview(text)
     #endif
   }
   required init?(coder: NSCoder) { nil }
   func show(_ lines: ArraySlice<DiffSummary.Line>, font: NativeFont, wraps: Bool, in env: TabCtx) {
-    let changed = document.show(lines, font: font, in: env, selection: selectionRange) {
-      [weak self] in self?.selectionRange = $0
-    }
+    let changed = document.show(lines, font: font, in: env, selection: selectionRange) { [weak self] in self?.selectionRange = $0 }
     guard changed || self.wraps != wraps else { return }
     self.wraps = wraps
     #if os(macOS)
@@ -370,8 +308,7 @@ private final class ToolDiffLines: DiffLinesScrollBase {
     #if os(macOS)
       let measured = document.measure(wrappingAt: wraps ? wid : nil)
       let offered = wid ?? measured.width
-      let legacy = !wraps && scrollerStyle == .legacy && measured.width > offered + 0.5
-      let barH = legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+      let barH = !wraps && scrollerStyle == .legacy && measured.width > offered + 0.5 ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
       if wraps, wid != contentView.bounds.width { needsLayout = true }
       return cgSize(offered, measured.height + 2 * padY + barH)
     #else
@@ -435,13 +372,11 @@ private final class ToolDiffLines: DiffLinesScrollBase {
         }
         if count == strips.count {
           let added = CALayer()
-          added.magnificationFilter = .nearest
-          added.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+          (added.magnificationFilter, added.actions) = (.nearest, ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()])
           layer.insertSublayer(added, below: text.layer)
           strips.append(added)
         }
-        let strip = strips[count]
-        (strip.contents, strip.frame) = (img.cgImage, cgRect(0, top, size.width, hgt))
+        (strips[count].contents, strips[count].frame) = (img.cgImage, cgRect(0, top, size.width, hgt))
         count += 1
       }
       while strips.count > count { strips.removeLast().removeFromSuperlayer() }

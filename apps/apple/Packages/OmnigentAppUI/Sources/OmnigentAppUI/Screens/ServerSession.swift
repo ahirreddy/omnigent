@@ -27,8 +27,9 @@ enum AppPlatform {
     }
     static func authOptions(in context: ViewContext) -> AuthViewOptions {
       var opt = AuthViewOptions()
-      (opt.accent, opt.openURL) = (context.controlAccent, context.openURL)
-      opt.locale = context.locale
+      (opt.accent, opt.openURL, opt.locale) = (
+        context.controlAccent, context.openURL, context.locale
+      )
       opt.direction = context.isRightToLeft ? .rightToLeft : .leftToRight
       return opt
     }
@@ -106,10 +107,11 @@ enum AppPlatform {
     }
     paging.restoreOpenFolders(for: connection.sessionListAccountID)
     signIn = SignInController(store: connection, opener: opener)
-    let forced = remoteBrowser != nil || RemoteBrowserAvailability.forced()
-    remoteBrowsersForced = forced
     let sandbox = AppPlatform.sandboxChrome(core: connection.core, paired: pairedSandbox)
-    sandboxChromeProvider = sandbox.provider
+    (remoteBrowsersForced, sandboxChromeProvider) = (
+      remoteBrowser != nil || RemoteBrowserAvailability.forced(), sandbox.provider
+    )
+    let forced = remoteBrowsersForced
     remoteBrowsers =
       (remoteBrowser
       ?? RemoteBrowserAvailability.connector(core: connection.core, sandbox: sandbox.chrome)).map {
@@ -140,6 +142,14 @@ enum AppPlatform {
       }
       return await stop()
     }
+  }
+  func usesTabbedWebWorkspace(in defaults: UserDefaults = .standard) -> Bool {
+    InterfacePreferences.useTabbedWorkspace(in: defaults) && !isDemo && connection.isSignedIn
+      && !connection.isOffline
+  }
+  func canBrowseFiles(in sessionID: String) -> Bool {
+    connection.openConversation(sessionID)?.header?.workspaceFilesAllowed != false
+      && (workspace(of: sessionID)?.source as? WorkspaceStore)?.environmentIsAbsent != true
   }
   /// A session over the live host services.
   public static func live(keychain: KeychainModeSelection.Choice) -> ServerSession {
@@ -187,9 +197,7 @@ enum AppPlatform {
   }
   /// Shows a workspace file in `sessionID`'s right panel, now or once the session opens.
   public func openFile(_ path: String, at offset: UInt64?, in sessionID: String) {
-    if InterfacePreferences.useTabbedWorkspace(), !isDemo, connection.isSignedIn,
-      !connection.isOffline
-    {
+    if usesTabbedWebWorkspace() {
       tabs.openWorkspaceBeside(
         .workspaceFiles(sessionID: sessionID, path: path), in: sessionID,
         supportsSplit: AppPlatform.isMac)
@@ -268,8 +276,7 @@ enum AppPlatform {
     for id in openSessionIDs.subtracting(wanted) { close(id) }
     for id in wanted.subtracting(openSessionIDs) { open(id) }
   }
-  /// The terminal New Terminal starts while the agent's declared names are unknown.
-  public static let defaultTerminalName = "Shell"
+  static let defaultTerminalName = "Shell"
   /// The terminal names `sessionID`'s agent declares, for New Terminal and the new-tab page.
   public func declaredTerminalNames(in sessionID: String) -> DeclaredTerminals {
     access(keyPath: \.[declaredTerminalsOf: sessionID])
@@ -431,8 +438,9 @@ private final class ServerRootHost: NativeSlot {
       imports?.stop()
       brandingLoad?.cancel()
       (brandingPath, brandingLoad, brandingLogo.value) = (nil, nil, nil)
-      imports = ImportReviewPresenter(connection: session.connection)
-      (approvals, content) = (nil, nil)
+      (imports, approvals, content) = (
+        ImportReviewPresenter(connection: session.connection), nil, nil
+      )
     }
     (input, context, context.presentationAnchor) = (root, values, self)
     if attached { reconnect.start(session) }
@@ -442,24 +450,24 @@ private final class ServerRootHost: NativeSlot {
         guard let self else { return }
         if connected {
           showWorkspace(root)
-        } else {
-          brand.cancel()
-          imports?.stop()
-          approvals = nil
-          context.workspaceCommands?(nil)
-          let (options, signIn) = (AppPlatform.authOptions(in: context), root.session.signIn)
-          (content as? AuthView)?.options = options
-          self.signIn.start(
-            { AuthFlowView(state: signIn.state, actions: signIn.actions, validator: .app) },
-            deliver: { [weak self] auth in
-              guard let self else { return }
-              if let view = content as? AuthView {
-                auth.update(view)
-              } else {
-                content = auth.makeView(options: options).named("auth.flow")
-              }
-            })
+          return
         }
+        brand.cancel()
+        imports?.stop()
+        approvals = nil
+        context.workspaceCommands?(nil)
+        let (options, signIn) = (AppPlatform.authOptions(in: context), root.session.signIn)
+        (content as? AuthView)?.options = options
+        self.signIn.start(
+          { AuthFlowView(state: signIn.state, actions: signIn.actions, validator: .app) },
+          deliver: { [weak self] auth in
+            guard let self else { return }
+            if let view = content as? AuthView {
+              auth.update(view)
+            } else {
+              content = auth.makeView(options: options).named("auth.flow")
+            }
+          })
       })
   }
   private func showWorkspace(_ root: ServerRootView) {

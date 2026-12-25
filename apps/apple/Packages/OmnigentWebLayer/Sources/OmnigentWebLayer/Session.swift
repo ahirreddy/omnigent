@@ -63,8 +63,6 @@ internal import os
   public var supportsBrowserUI: Bool { isReady && hostMinor >= UInt64(OWL_PROTOCOL_MINOR_PROMPTS) }
   /// Whether the running host supports browsing state, mute, and hard reload (protocol 1.2+).
   public var supportsBrowsing: Bool { isReady && hostMinor >= UInt64(OWL_PROTOCOL_MINOR_BROWSING) }
-  /// Whether the running host loads extensions: protocol 1.7 or later.
-  public var supportsExtensions: Bool { isReady && hostMinor >= UInt64(OWL_PROTOCOL_MINOR_EXTENSIONS) }
   /// The running host, if any.
   public var hostInfo: HostInfo? { if case .ready(let info) = state { info } else { nil } }
   /// Launches or restarts the host asynchronously; no-op while launching or ready.

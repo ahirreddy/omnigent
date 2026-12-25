@@ -470,12 +470,6 @@ enum WorkspaceActionsAdapter {
     (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
   }
 }
-enum WorkspaceReviewAdapter {
-  static func ask(_ span: FileTextSpan, _ composer: ComposerStore) {
-    composer.addMention(span.reference)
-    composer.quote(span.text)
-  }
-}
 struct WorkspaceFileExport {
   enum Failure: Error, Equatable, CustomStringConvertible {
     case truncated(name: String)

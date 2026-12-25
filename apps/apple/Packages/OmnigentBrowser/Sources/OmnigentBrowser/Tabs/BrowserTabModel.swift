@@ -286,8 +286,6 @@ internal import os
   public func dismissError() { lastError = nil }
   /// Whether Annotate and Draw are available (sender configured on a non-empty page).
   public var offersDesignTools: Bool { environment.designRequestSender != nil && tab != nil && !showsEmptyPage }
-  /// Whether the page's scripts can't see the element picker (it runs in an isolated world).
-  public var designToolsAreIsolated: Bool { tab?.evaluatesInIsolatedWorld ?? false }
   func installDesignTools() {
     let requireTab: () throws(BrowserError) -> any BrowserTab = { [weak self] () throws(BrowserError) in
       guard let tab = self?.tab else { throw .tabNotReady }
@@ -456,8 +454,6 @@ internal import os
       }
     } else { lastError = .extensionFailed("\(item.name) is not loaded in this tab's browser.") }
   }
-  /// Opens an extension's options page in a new Chromium tab of this tab's profile.
-  public func openExtensionOptions(_ item: BrowserExtension) { if let url = item.optionsURL { environment.openTab(url: url, profileID: profileID, opener: self, engine: .chromium) } }
 }
 extension Logger { static let tabs = Logger.browser("tabs") }
 /// What an agent driving a page over Chrome DevTools is doing to it.

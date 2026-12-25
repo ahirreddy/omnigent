@@ -1,21 +1,9 @@
-public import OmnigentPlatform
+internal import OmnigentPlatform
 #if os(macOS)
-  public import AppKit
+  internal import AppKit
 #else
-  public import UIKit
+  internal import UIKit
 #endif
-/// Downloads for all profiles or one tab's profile, including the save preferences.
-public final class BrowserDownloadsController: NativeViewController {
-  private let list: BrowserDownloadsView
-  /// Pass a profile identifier to restrict the list to that profile.
-  public init(center: BrowserDownloadCenter, settings: BrowserDownloadSettings, profileIdentifier: String? = nil) {
-    list = BrowserDownloadsView(center: center, settings: settings, profileIdentifier: profileIdentifier)
-    super.init(nibName: nil, bundle: nil)
-    preferredContentSize = CGSize(width: 380, height: 320)
-  }
-  @available(*, unavailable) required init?(coder: NSCoder) { nil }
-  public override func loadView() { view = list }
-}
 final class BrowserDownloadsButton: NativeLayoutView {
   private let presenter: BrowserPromptPresenter, action = NativeButton.plain("Downloads", symbol: "arrow.down.circle", id: "browser.downloads"), observation = NativeObservation(), popover = NativePopover()
   var profileIdentifier: String? { didSet { if profileIdentifier != oldValue { observe() } } }

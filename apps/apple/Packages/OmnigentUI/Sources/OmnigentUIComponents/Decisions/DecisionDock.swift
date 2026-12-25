@@ -28,40 +28,27 @@ struct DecisionDockModel {
     return pending == cards.count ? "\(pending) \(pending == 1 ? "request" : "requests") \(verb) you" : "\(pending) of \(cards.count) requests \(verb) you"
   }
   var dockHeadline: String { aboveCount == 0 ? headline : "\(headline) \u{00B7} \(aboveCount) above" }
-  func context(for card: DecisionCard) -> String? {
-    SubagentGroup.context(for: card, in: state) ?? state.header.settings.map { HarnessAppearance(harness: $0.harness).label }
-  }
+  func context(for card: DecisionCard) -> String? { SubagentGroup.context(for: card, in: state) ?? state.header.settings.map { HarnessAppearance(harness: $0.harness).label } }
   func canRespond(_ card: DecisionCard, hasResponder: Bool) -> Bool {
     guard hasResponder, !state.header.readOnly else { return false }
-    switch state.phase(of: card) {
-    case .pending, .failed: return true
-    default: return false
-    }
+    if case .pending = state.phase(of: card) { return true }
+    if case .failed = state.phase(of: card) { return true }
+    return false
   }
   var shortcutTarget: DecisionShortcutTarget? {
     if isExpanded, let selected, isPlainApproval(selected) { return DecisionShortcutTarget(cardID: selected.id, surface: .dock) }
     for card in cards where isPlainApproval(card) {
-      if inline.onScreen.contains(card.id) {
-        if inline.approvable.contains(card.id) { return DecisionShortcutTarget(cardID: card.id, surface: .inline) }
-      } else if !isExpanded, DecisionSummary(card).answersInline, compactCards.contains(where: { $0.id == card.id }) {
-        return DecisionShortcutTarget(cardID: card.id, surface: .dock)
-      }
+      if inline.onScreen.contains(card.id) { if inline.approvable.contains(card.id) { return DecisionShortcutTarget(cardID: card.id, surface: .inline) } }
+      else if !isExpanded, DecisionSummary(card).answersInline, compactCards.contains(where: { $0.id == card.id }) { return DecisionShortcutTarget(cardID: card.id, surface: .dock) }
     }
     return nil
   }
-  var shortcutCardID: String? { shortcutTarget?.cardID }
   private func isPlainApproval(_ card: DecisionCard) -> Bool {
     guard case .approval = card.kind, card.permissions.plan == nil else { return false }
     return canRespond(card, hasResponder: true)
   }
   func fullCard(_ card: DecisionCard, actions: ConversationActions, in values: NativeViewContext) -> NativeView {
-    DecisionCardView(
-      card: card, phase: state.phase(of: card), isReadOnly: state.header.readOnly,
-      context: card.isMirrored ? nil : context(for: card),
-      respond: actions.respond.map { handler in { handler(card, $0) } },
-      validate: actions.validateForm.map { handler in { handler(card, $0) } },
-      draft: values.decisionDrafts?.binding(card.id)
-    ).makeView(in: values)
+    DecisionCardView(card: card, phase: state.phase(of: card), isReadOnly: state.header.readOnly, context: card.isMirrored ? nil : context(for: card), respond: actions.respond.map { handler in { handler(card, $0) } }, validate: actions.validateForm.map { handler in { handler(card, $0) } }, draft: values.decisionDrafts?.binding(card.id)).makeView(in: values)
   }
 }
 /// Dock pinned above the composer for pending and recently answered conversation decisions.
@@ -300,32 +287,24 @@ nonisolated struct InlineDecisionVisibility: Hashable, Sendable {
   #endif
 }
 extension NativeViewContext {
-  private enum SurfacesTag {}
   /// Coordinates inline and docked requests so only one surface handles each approval.
-  public var decisionSurfaces: DecisionSurfaces? {
-    get { self[NilContextKey<SurfacesTag, DecisionSurfaces>.self] }
-    set { self[NilContextKey<SurfacesTag, DecisionSurfaces>.self] = newValue }
-  }
+  public var decisionSurfaces: DecisionSurfaces? { get { self[NilContextKey<DecisionSurfaces, DecisionSurfaces>.self] } set { self[NilContextKey<DecisionSurfaces, DecisionSurfaces>.self] = newValue } }
   func decisionApproveShortcut(_ target: DecisionShortcutTarget?, on surface: DecisionSurface, owner: CommandReturnOwner?) -> NativeViewContext {
     decisionApproveShortcut(target?.cardID, isLive: owner != .send && target?.surface == surface)
   }
 }
 final class InlineDecisionReporter: NativeSlot {
-  private let cardID: String
-  private let showsApprove: Bool
-  private let surfaces: DecisionSurfaces?
-  private let viewport: TranscriptTableViewport?
-  private let observation = NativeObservation()
+  private let (cardID, showsApprove, surfaces, viewport, observation): (String, Bool, DecisionSurfaces?, TranscriptTableViewport?, NativeObservation)
   private var isOnScreen = false
   init(_ card: NativeView, id: String, showsApprove: Bool, in context: NativeViewContext) {
-    (cardID, self.showsApprove, surfaces, viewport) = (id, showsApprove, context.decisionSurfaces, context.transcriptTableViewport)
+    (cardID, self.showsApprove, surfaces, viewport, observation) = (id, showsApprove, context.decisionSurfaces, context.transcriptTableViewport, NativeObservation())
     super.init(frame: .zero)
     content = card
     attachmentDidChange = { [weak self] attached in
       guard let self else { return }
-      if attached { self.observation.observe { [weak self] in self?.report() } } else {
-        self.observation.cancel()
-        self.publish(false)
+      if attached { observation.observe { [weak self] in self?.report() } } else {
+        observation.cancel()
+        publish(false)
       }
     }
   }

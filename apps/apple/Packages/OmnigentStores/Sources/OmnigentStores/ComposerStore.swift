@@ -160,8 +160,7 @@ import OmnigentWorkspaceUI
   private func draftDidChange() {
     guard !isRestoring else { return }
     draftRevision &+= 1
-    let message = draftMessage
-    let hasDraft = !message.trimmed.isEmpty
+    let (message, hasDraft) = (draftMessage, !draftMessage.trimmed.isEmpty)
     if hasDraft != hadDraft {
       hadDraft = hasDraft
       draftChanged?(hasDraft)
@@ -250,8 +249,7 @@ import OmnigentWorkspaceUI
   func setText(fromCore value: String) {
     guard value != draftMessage else { return }
     applyingCoreText = true
-    (quotes, text) = ([], value)
-    applyingCoreText = false
+    (quotes, text, applyingCoreText) = ([], value, false)
   }
   func refreshAttachments() {
     recordingError { attachments = try core.attachmentDraft(sessionId: sessionID) }

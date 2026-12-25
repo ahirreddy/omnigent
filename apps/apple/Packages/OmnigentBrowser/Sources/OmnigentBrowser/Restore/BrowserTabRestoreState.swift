@@ -119,15 +119,6 @@ nonisolated public struct BrowserTabRestoreState: Codable, Hashable, Sendable, I
     return BrowserNavigationHistory(entries: [BrowserNavigationEntry(url: url, title: title)], currentIndex: 0)
   }
 }
-/// A window's browser tabs, for apps (and the proof app) that persist browser tabs on their own.
-nonisolated public struct BrowserSessionSnapshot: Codable, Hashable, Sendable {
-  /// The tabs, in strip order.
-  public var tabs: [BrowserTabRestoreState]
-  /// The selected tab.
-  public var selectedTabID: UUID?
-  /// Creates a snapshot.
-  public init(tabs: [BrowserTabRestoreState], selectedTabID: UUID?) { (self.tabs, self.selectedTabID) = (tabs, selectedTabID) }
-}
 /// Recently closed browser tabs, newest last, for "Reopen Closed Tab".
 @Observable public final class BrowserRecentlyClosedStore {
   /// Tabs kept.

@@ -84,11 +84,11 @@ enum SidebarAdapter {
     let listState = SessionListViewState(
       sessions: layout.sessions.map {
         summary($0, attention: contents.attention[$0.id] ?? idle, list: list)
-      }, filter: filter, unreadIds: contents.unreadIDs,
+      },
+      filter: filter, unreadIds: contents.unreadIDs,
       attentionCounts: contents.attention.compactMapValues(requests), filterCounts: badges.filters,
       phase: phase(list))
     let current = server.map(ServerChoice.init)
-    let choices = (current.map { [$0] } ?? []) + servers.filter { $0.id != current?.id }
     let shown = layout.sessions.keyed(by: \.id)
     var state = SidebarViewState(
       list: listState,
@@ -97,11 +97,12 @@ enum SidebarAdapter {
           $0, isOwned: list.isOwned($0), environments: list.hostEnvironments,
           hasDraft: contents.draftSessionIDs.contains($0.id), lookup: { shown[$0] })
       }, projects: layout.projects, inboxCount: badges.inbox, showsCanvas: false, display: display,
-      quickFilter: filter == .all || filter == .archived ? nil : filter, servers: choices,
+      quickFilter: filter == .all || filter == .archived ? nil : filter,
+      servers: (current.map { [$0] } ?? []) + servers.filter { $0.id != current?.id },
       currentServerID: current?.id)
     (state.paging, state.groupSorts) = (paging(list), sorts)
     if display.details.contains(.project) {
-      for project in list.projects {
+      for project in list.projects where project.id != nil {
         if let id = project.id {
           state.projectsByID[id] = SessionProject(
             id: id, name: project.name, sessionIds: [], projectID: id, icon: project.icon)
@@ -117,7 +118,9 @@ enum SidebarAdapter {
   }
   static func counts(_ totals: AttentionTotals, list: ListStore, pages: PagesStore?)
     -> SidebarCounts
-  { includingInboxPages(counts(totals), list: list, pages: pages) }
+  {
+    includingInboxPages(counts(totals), list: list, pages: pages)
+  }
   private static func includingInboxPages(
     _ counts: SidebarCounts, list: ListStore, pages: PagesStore?
   ) -> SidebarCounts {
@@ -125,11 +128,11 @@ enum SidebarAdapter {
     var counts = counts
     counts.inbox += pages.unseenComments(viewerID: list.viewerID).count
     if pages.offered?.automationInbox == true {
-      counts.inbox = counts.inbox + pages.feeds.unreadFailures.count
+      counts.inbox += pages.feeds.unreadFailures.count
       counts.inboxIsAtLeast = pages.feeds.hasMoreFailures
     }
     if pages.offered?.inboxItems == true {
-      counts.inbox = counts.inbox + Int(clamping: pages.feeds.unreadCount)
+      counts.inbox += Int(clamping: pages.feeds.unreadCount)
       counts.inboxIsAtLeast = counts.inboxIsAtLeast || pages.feeds.unreadCountCapped
     }
     return counts
@@ -257,8 +260,9 @@ enum SidebarAdapter {
     }
   }
   static func savedListNotice(_ connection: ConnectionStore) -> SidebarSavedListNotice? {
-    if connection.isOffline { return .offline(offlineText) }
-    return connection.isShowingSavedList ? .refreshing(refreshingText) : nil
+    connection.isOffline
+      ? .offline(offlineText)
+      : (connection.isShowingSavedList ? .refreshing(refreshingText) : nil)
   }
   static func applyOfferedPages(_ connection: ConnectionStore, to state: inout SidebarViewState) {
     let offered = connection.pages?.offered
@@ -268,7 +272,8 @@ enum SidebarAdapter {
         extensionID: $0.extensionId, route: $0.page.route)
     }
     state.showsAutomations = offered?.automations == true
-    (state.showsWorkflows, state.showsUsage) = (offered?.workflows == true, offered?.usage == true)
+    state.showsWorkflows = offered?.workflows == true
+    state.showsUsage = offered?.usage == true
     state.showsCanvas = offered?.canvas == true
     state.projectBoards = offered?.projectKanban == true
     state.showsSharedScope = offered?.sharing ?? true
@@ -277,19 +282,17 @@ enum SidebarAdapter {
     connection.isSignedIn ? connection.pages?.offeredReadFailure?.message : nil
   }
   static func webURL(server: ConnectedServer?, sessionID: String) -> URL? {
-    guard let server,
-      let url = try? conversationUrl(
-        serverUrl: server.baseUrl, route: .conversation(sessionId: sessionID))
-    else { return nil }
-    return URL(string: url)
+    server.flatMap {
+      try? conversationUrl(serverUrl: $0.baseUrl, route: .conversation(sessionId: sessionID))
+    }.flatMap(URL.init(string:))
   }
   static func paging(_ list: ListStore) -> SidebarPaging {
     let (paging, projects) = (list.paging, list.paging.projects)
     var result = SidebarPaging(
       hasMore: paging.hasMore, isLoading: paging.isLoading,
-      loadedProjects: Set(projects.filter { $0.value.isLoaded }.keys),
+      loadedProjects: Set(projects.filter(\.value.isLoaded).keys),
       projectsWithMore: Set(projects.filter { $0.value.isLoaded && $0.value.hasMore }.keys),
-      loadingProjects: Set(projects.filter { $0.value.isLoading }.keys))
+      loadingProjects: Set(projects.filter(\.value.isLoading).keys))
     result.loadedCount = list.contents.attention.count
     return result
   }
@@ -415,16 +418,16 @@ enum SidebarNestedDraftRows {
         list: list, display: display, sorts: sorts, server: server, servers: servers,
         hasProjectDirectory: hasProjectDirectory)
     }
-    (inputs, cached, isStale) = (current, state, false)
+    (inputs, cached, isStale, builds) = (current, state, false, builds + 1)
     draftRows = SidebarDraftRows(state, filters: savedFilters)
-    builds += 1
     if SidebarLoadSignposts.isEnabled {
       let detail = Self.signpostDetail(state)
       let activities = CFRunLoopActivity.beforeWaiting.rawValue | CFRunLoopActivity.exit.rawValue
-      let observer = CFRunLoopObserverCreateWithHandler(nil, activities, false, 2_500_000) { _, _ in
-        SidebarLoadSignposts.mark("sidebar drawn", detail)
-      }
-      CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+      CFRunLoopAddObserver(
+        CFRunLoopGetMain(),
+        CFRunLoopObserverCreateWithHandler(nil, activities, false, 2_500_000) { _, _ in
+          SidebarLoadSignposts.mark("sidebar drawn", detail)
+        }, .commonModes)
     }
     return state
   }

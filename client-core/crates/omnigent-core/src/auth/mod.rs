@@ -1,6 +1,6 @@
 //! Hosted authentication: mode resolution, accounts, OIDC, PKCE, token refresh.
 
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{choose, methods, pub_consts, pub_enums, pub_structs};
 use std::fmt;
 use std::future::Future;
 
@@ -23,47 +23,33 @@ mod loopback_tests;
 #[cfg(test)]
 pub(crate) mod testing;
 
+pub_consts! {
+    pub const RENEWAL_MARGIN_MS: u64 = 60_000 => "The renewal margin cap: refresh at most a minute before expiry.";
+    pub const MAX_RENEWAL_DELAY_MS: u64 = 24 * 3_600_000 => "Never schedule a renewal further out than a day; the host re-plans on wake anyway.";
+}
+
 /// A credential (token, password, verifier).
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct SecretString(String);
 
 impl SecretString {
-    /// Wraps `value`.
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
-
-    /// The secret value.
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-
-    /// Whether the secret is the empty string.
-    #[must_use]
-    pub const fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// The secret value, consuming the wrapper.
-    #[must_use]
-    pub fn into_inner(self) -> String {
-        self.0
+    methods! {
+        pub fn new(value: impl Into<String>) -> Self => "Wraps `value`." { Self(value.into()) }
+        #[must_use] pub fn expose(&self) -> &str => "The secret value." { &self.0 }
+        #[must_use] pub const fn is_empty(&self) -> bool => "Whether the secret is the empty string." { self.0.is_empty() }
+        #[must_use] pub fn into_inner(self) -> String => "The secret value, consuming the wrapper." { self.0 }
     }
 }
-
 impl fmt::Debug for SecretString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SecretString(<redacted>)")
     }
 }
-
 impl From<String> for SecretString {
     fn from(value: String) -> Self {
         Self(value)
     }
 }
-
 impl From<&str> for SecretString {
     fn from(value: &str) -> Self {
         Self(value.to_owned())
@@ -74,32 +60,6 @@ pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct TokenSet { pub access_token: SecretString, pub refresh_token: Option<SecretString>, pub expires_at_ms: Option<u64>, pub user_id: Option<String> }
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SecureStoreKey { pub namespace: String, pub account: String }
 }
-
-impl TokenSet {
-    /// Whether `access_token` is past its expiry at `now_ms`. Unknown expiry is never expired.
-    #[must_use]
-    pub fn is_expired(&self, now_ms: u64) -> bool {
-        self.expires_at_ms.is_some_and(|expiry| expiry <= now_ms)
-    }
-}
-
-impl SecureStoreKey {
-    /// OIDC refresh grants, keyed by normalized server origin.
-    pub const OIDC_NAMESPACE: &'static str = "oidc";
-    /// Accounts-mode bearer credentials, keyed by [`endpoint::ServerIdentityScope::account_id`].
-    pub const ACCOUNTS_NAMESPACE: &'static str = "accounts";
-    /// Databricks OAuth tokens, keyed by the Databricks credential scope.
-    pub const DATABRICKS_NAMESPACE: &'static str = "databricks";
-
-    /// A key from its parts.
-    pub fn new(namespace: impl Into<String>, account: impl Into<String>) -> Self {
-        Self {
-            namespace: namespace.into(),
-            account: account.into(),
-        }
-    }
-}
-
 pub_enums! {
     #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] #[cfg_attr(feature = "uniffi", derive(uniffi::Error))] pub enum SecureStoreError {
         #[error("secure storage unavailable: {message}")] Unavailable { message: String },
@@ -109,6 +69,20 @@ pub_enums! {
         #[error("random bytes unavailable: {message}")] Unavailable { message: String },
         #[error("asked for {requested} random bytes, got {received}")] ShortRead { requested: usize, received: usize },
     }
+}
+
+impl TokenSet {
+    methods! {
+        #[must_use] pub fn is_expired(&self, now_ms: u64) -> bool => "Whether `access_token` is past its expiry at `now_ms`. Unknown expiry is never expired." { self.expires_at_ms.is_some_and(|e| e <= now_ms) }
+    }
+}
+impl SecureStoreKey {
+    pub_consts! {
+        pub const OIDC_NAMESPACE: &'static str = "oidc" => "OIDC refresh grants, keyed by normalized server origin.";
+        pub const ACCOUNTS_NAMESPACE: &'static str = "accounts" => "Accounts-mode bearer credentials, keyed by [`endpoint::ServerIdentityScope::account_id`].";
+        pub const DATABRICKS_NAMESPACE: &'static str = "databricks" => "Databricks OAuth tokens, keyed by the Databricks credential scope.";
+    }
+    methods! { pub fn new(namespace: impl Into<String>, account: impl Into<String>) -> Self => "A key from its parts." { Self { namespace: namespace.into(), account: account.into() } } }
 }
 
 #[cfg(feature = "uniffi")]
@@ -127,14 +101,12 @@ pub trait SecureStore {
         &self,
         key: SecureStoreKey,
     ) -> impl Future<Output = Result<Option<Vec<u8>>, SecureStoreError>>;
-
     /// Stores `value` under `key`, replacing any previous value.
     fn set(
         &self,
         key: SecureStoreKey,
         value: Vec<u8>,
     ) -> impl Future<Output = Result<(), SecureStoreError>>;
-
     /// Removes `key`.
     fn delete(&self, key: SecureStoreKey) -> impl Future<Output = Result<(), SecureStoreError>>;
 }
@@ -147,51 +119,27 @@ pub trait EntropySource {
     fn random_bytes(&self, len: usize) -> Result<Vec<u8>, EntropyError>;
 }
 
-/// The renewal margin cap: refresh at most a minute before expiry.
-pub const RENEWAL_MARGIN_MS: u64 = 60_000;
-/// Never schedule a renewal further out than a day; the host re-plans on wake anyway.
-pub const MAX_RENEWAL_DELAY_MS: u64 = 24 * 3_600_000;
-
-/// How long to wait before renewing a token that expires at `expires_at_ms`.
-#[must_use]
-pub const fn renewal_delay_ms(expires_at_ms: u64, now_ms: u64) -> u64 {
-    let remaining = expires_at_ms.saturating_sub(now_ms);
-    let margin = if remaining / 5 < RENEWAL_MARGIN_MS {
-        remaining / 5
-    } else {
-        RENEWAL_MARGIN_MS
-    };
-    let delay = remaining - margin;
-    if delay < MAX_RENEWAL_DELAY_MS {
-        delay
-    } else {
-        MAX_RENEWAL_DELAY_MS
+methods! {
+    #[must_use] pub const fn renewal_delay_ms(expires_at_ms: u64, now_ms: u64) -> u64 => "How long to wait before renewing a token that expires at `expires_at_ms`." {
+        let remaining = expires_at_ms.saturating_sub(now_ms);
+        let delay = remaining - choose! { remaining / 5 < RENEWAL_MARGIN_MS => remaining / 5; RENEWAL_MARGIN_MS };
+        choose! { delay < MAX_RENEWAL_DELAY_MS => delay; MAX_RENEWAL_DELAY_MS }
     }
-}
-
-/// Whether `token` can go in an `Authorization: Bearer` header or a `Cookie` value unchanged: non-empty, and only RFC 6265 cookie-octets that are also visible ASCII (no space, `"`, `,`, `;`, `\`, or controls).
-#[must_use]
-pub fn is_header_safe_token(token: &str) -> bool {
-    !token.is_empty()
-        && token.bytes().all(
-            |byte| matches!(byte, 0x21 | 0x23..=0x2B | 0x2D..=0x3A | 0x3C..=0x5B | 0x5D..=0x7E),
-        )
+    #[must_use] pub fn is_header_safe_token(token: &str) -> bool => "Whether `token` can go in an `Authorization: Bearer` header or a `Cookie` value unchanged: non-empty, and only RFC 6265 cookie-octets that are also visible ASCII (no space, `\"`, `,`, `;`, `\\`, or controls)." {
+        !token.is_empty() && token.bytes().all(|b| matches!(b, 0x21 | 0x23..=0x2B | 0x2D..=0x3A | 0x3C..=0x5B | 0x5D..=0x7E))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::macros::build;
     use crate::testing::{asserts, eqs};
 
     #[test]
     fn secrets_redact_tokens_expire_and_header_safety_enforced() {
         let secret = SecretString::from("hunter2".to_owned());
-        let tokens = TokenSet {
-            access_token: secret.clone(),
-            refresh_token: Some(SecretString::new("refresh-me")),
-            expires_at_ms: Some(1_000),
-            user_id: Some("u1".into()),
-        };
+        let tokens = build! { TokenSet { access_token: secret.clone(), refresh_token: Some(SecretString::new("refresh-me")), expires_at_ms: Some(1_000), user_id: Some("u1".into()) } };
         let debug = format!("{tokens:?}");
         asserts! {
             !secret.is_empty(); SecretString::new("").is_empty();

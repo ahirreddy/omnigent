@@ -9,17 +9,10 @@ nonisolated struct CLIPlanStep: Hashable, Sendable {
   var status: Status
 }
 nonisolated enum CLIToolCall: Hashable, Sendable {
-  case command(String)
-  case read(String)
-  case list(String)
-  case search(query: String, path: String?)
-  case plan(note: String?, steps: [CLIPlanStep])
-  case edit(String?)
-  case other(name: String, arguments: String)
+  case command(String), read(String), list(String), search(query: String, path: String?)
+  case plan(note: String?, steps: [CLIPlanStep]), edit(String?), other(name: String, arguments: String)
   static let argumentCharacters = 160
-  private static let pathKeys = [
-    "file_path", "path", "filePath", "file", "filename", "notebook_path",
-  ]
+  private static let pathKeys = ["file_path", "path", "filePath", "file", "filename", "notebook_path"]
   private static let queryKeys = ["pattern", "query", "regex"]
   private static let scopeKeys = ["path", "glob", "directory"]
   init(tool: String, arguments: String) {
@@ -30,9 +23,7 @@ nonisolated enum CLIToolCall: Hashable, Sendable {
     let steps = (parsed.items("plan") + parsed.items("todos")).compactMap { item -> CLIPlanStep? in
       guard let text = item["step"] ?? item["content"] ?? item["title"] else { return nil }
       let raw = item["status"]?.lowercased()
-      let status: CLIPlanStep.Status =
-        raw == "completed" || raw == "done"
-        ? .completed : (raw == "in_progress" || raw == "active" ? .inProgress : .pending)
+      let status: CLIPlanStep.Status = raw == "completed" || raw == "done" ? .completed : (raw == "in_progress" || raw == "active" ? .inProgress : .pending)
       return CLIPlanStep(text: text, status: status)
     }
     if !steps.isEmpty {
@@ -41,18 +32,14 @@ nonisolated enum CLIToolCall: Hashable, Sendable {
     }
     switch server == nil ? ToolRunSummary.category(of: name) : nil {
     case .shell:
-      let script = parsed.value(["command", "cmd", "script"]).map(Self.script)
-      self = .command(script ?? (parsed.bare.isEmpty ? name : parsed.bare))
+      self = .command(parsed.value(["command", "cmd", "script"]).map(Self.script) ?? (parsed.bare.isEmpty ? name : parsed.bare))
     case .read: self = .read(parsed.value(Self.pathKeys) ?? firstLine ?? name)
     case .list: self = .list(parsed.value(["pattern"] + Self.scopeKeys) ?? firstLine ?? ".")
-    case .search:
-      let query = parsed.value(Self.queryKeys) ?? firstLine ?? name
-      self = .search(query: query, path: parsed.value(Self.scopeKeys))
+    case .search: self = .search(query: parsed.value(Self.queryKeys) ?? firstLine ?? name, path: parsed.value(Self.scopeKeys))
     case .edit: self = .edit(parsed.value(Self.pathKeys))
     case nil:
       let fields = parsed.fields.map { "\($0.key): \($0.value)" }.csvJoined
-      let label = server.map { "\($0).\(name)" } ?? name
-      self = .other(name: label, arguments: Self.oneLine(fields.isEmpty ? parsed.bare : fields))
+      self = .other(name: server.map { "\($0).\(name)" } ?? name, arguments: Self.oneLine(fields.isEmpty ? parsed.bare : fields))
     }
   }
   var explored: (title: String, target: String)? {
@@ -64,9 +51,7 @@ nonisolated enum CLIToolCall: Hashable, Sendable {
     }
   }
   var reportsChanges: Bool {
-    if case .edit = self { return true }
-    if case .other = self { return true }
-    return false
+    if case .edit = self { true } else if case .other = self { true } else { false }
   }
   static func script(_ command: String) -> String {
     let words = command.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
@@ -89,12 +74,10 @@ nonisolated struct CLIToolStep: Hashable, Sendable, Identifiable {
     let args = act.map { $0.detail("arguments") ?? $0.summary } ?? ""
     call = CLIToolCall(tool: entry.primary?.activity?.title ?? "", arguments: args)
     let out = entry.result?.activity?.detail("output")
-    let edit = act.flatMap { ToolEditDiff.diff(tool: $0.title, arguments: args, output: out) }
-    diff = edit ?? (call.reportsChanges ? out.flatMap(DiffSummary.find(in:)) : nil)
+    diff = act.flatMap { ToolEditDiff.diff(tool: $0.title, arguments: args, output: out) } ?? (call.reportsChanges ? out.flatMap(DiffSummary.find(in:)) : nil)
   }
   var output: String? {
-    let text = (entry.result?.activity?.detail("output") ?? entry.result?.text ?? "")
-      .trimmingCharacters(in: .newlines)
+    let text = (entry.result?.activity?.detail("output") ?? entry.result?.text ?? "").trimmingCharacters(in: .newlines)
     return text.isEmpty ? nil : text
   }
   var input: String {
@@ -102,10 +85,7 @@ nonisolated struct CLIToolStep: Hashable, Sendable, Identifiable {
     if case .command(let script) = call, !rec.isEmpty { return script }
     return rec
   }
-  var isEdit: Bool {
-    if case .edit = call { return true }
-    return diff != nil
-  }
+  var isEdit: Bool { if case .edit = call { true } else { diff != nil } }
   var files: [CLIDiffFile] { diff.map(CLIDiffFile.files(in:)) ?? [] }
   var glyph: String { isEdit && entry.isFailure ? CLIBullet.failed : CLIBullet.glyph }
   func marker(_ pal: CLIPalette) -> SRGB? {
@@ -115,25 +95,13 @@ nonisolated struct CLIToolStep: Hashable, Sendable, Identifiable {
     return isEdit ? nil : pal.added
   }
   private static func shellLines(_ txt: String) -> [String] { txt.rawLines.map(String.init) }
-  @MainActor static func actions(
-    for steps: [Self], isExpanded: Bool, toggle: @escaping @MainActor () -> Void
-  ) -> [CLIAction] {
-    let (id, out) = (steps.first?.id ?? "", steps.compactMap(\.output).nlJoined)
-    let input = steps.map(\.input).filter { !$0.isEmpty }.nlJoined
-    let tog = CLIAction(
-      isExpanded ? "Hide output" : "Show output", isExpanded ? "chevron.up" : "chevron.down",
-      "tool-toggle-\(id)", toggle)
-    let cpIn =
-      input.isEmpty
-      ? nil
-      : CLIAction("Copy input", "doc.on.doc", "tool-copy-input-\(id)") { Pasteboard.copy(input) }
-    let cpOut =
-      out.isEmpty
-      ? nil
-      : CLIAction("Copy output", "doc.on.clipboard", "tool-copy-output-\(id)") {
-        Pasteboard.copy(out)
-      }
-    return [tog, cpIn, cpOut].compactMap(\.self)
+  @MainActor static func actions(for steps: [Self], isExpanded: Bool, toggle: @escaping @MainActor () -> Void) -> [CLIAction] {
+    let (id, out, input) = (steps.first?.id ?? "", steps.compactMap(\.output).nlJoined, steps.map(\.input).filter { !$0.isEmpty }.nlJoined)
+    return [
+      CLIAction(isExpanded ? "Hide output" : "Show output", isExpanded ? "chevron.up" : "chevron.down", "tool-toggle-\(id)", toggle),
+      input.isEmpty ? nil : CLIAction("Copy input", "doc.on.doc", "tool-copy-input-\(id)") { Pasteboard.copy(input) },
+      out.isEmpty ? nil : CLIAction("Copy output", "doc.on.clipboard", "tool-copy-output-\(id)") { Pasteboard.copy(out) },
+    ].compactMap(\.self)
   }
   @MainActor func line(_ files: [CLIDiffFile], palette pal: CLIPalette) -> CLILineText {
     var line = CLILineText()
@@ -143,12 +111,9 @@ nonisolated struct CLIToolStep: Hashable, Sendable, Identifiable {
       if entry.isFailure {
         line.append("Failed to edit \(subj)", pal.failure, bold: true)
       } else {
-        let verb = entry.isRunning ? "Editing" : (files.count == 1 ? files[0].verb : "Edited")
-        line.append(verb, bold: true)
+        line.append(entry.isRunning ? "Editing" : (files.count == 1 ? files[0].verb : "Edited"), bold: true)
         line.append(" \(subj)")
-        if let diff, diff.added + diff.removed > 0 {
-          line.appendCounts(diff.added, diff.removed, pal)
-        }
+        if let diff, diff.added + diff.removed > 0 { line.appendCounts(diff.added, diff.removed, pal) }
       }
     } else if case .command(let script) = call {
       line.append(entry.isRunning ? "Running" : "Ran", bold: true)
@@ -165,9 +130,7 @@ nonisolated struct CLIToolStep: Hashable, Sendable, Identifiable {
     }
     return line
   }
-  @MainActor func workDetails(
-    files: [CLIDiffFile], palette pal: CLIPalette, isOpen: Bool, includeEmptyOutput: Bool
-  ) -> [CLIWorkDetail] {
+  @MainActor func workDetails(files: [CLIDiffFile], palette pal: CLIPalette, isOpen: Bool, includeEmptyOutput: Bool) -> [CLIWorkDetail] {
     var res: [CLIWorkDetail] = []
     if case .command(let script) = call, !isEdit {
       let rest = Array(Self.shellLines(script).dropFirst())
@@ -176,21 +139,17 @@ nonisolated struct CLIToolStep: Hashable, Sendable, Identifiable {
     if case .plan(let note, let steps) = call {
       res.append(.plan(note: note, steps: steps))
     } else if !files.isEmpty, !entry.isFailure {
-      let lim = isOpen ? CLIDiffFiles.maxRows : CLIDiffFiles.previewRows
-      res.append(.diff(files, limit: lim, action: id))
+      res.append(.diff(files, limit: isOpen ? CLIDiffFiles.maxRows : CLIDiffFiles.previewRows, action: id))
     } else if let output {
       res.append(.tree(.init(text: output, color: pal.dim, limit: 3, showsAll: isOpen, action: id)))
     } else if includeEmptyOutput {
-      let empty = CLIWorkTree(
-        text: "(no output)", color: pal.dim, limit: 1, showsAll: true, action: id)
-      res.append(.tree(empty))
+      res.append(.tree(CLIWorkTree(text: "(no output)", color: pal.dim, limit: 1, showsAll: true, action: id)))
     }
     return res
   }
 }
 nonisolated enum CLIToolCell: Hashable, Sendable, Identifiable {
-  case explored([CLIToolStep])
-  case call(CLIToolStep)
+  case explored([CLIToolStep]), call(CLIToolStep)
   var id: String {
     switch self {
     case .explored(let steps): "explored:\(steps.first?.id ?? "")"
@@ -212,9 +171,7 @@ nonisolated enum CLIToolCell: Hashable, Sendable, Identifiable {
 nonisolated struct CLIExploredLine: Hashable, Sendable, Identifiable {
   var steps: [CLIToolStep]
   var id: String { steps.first?.id ?? "" }
-  private var isReads: Bool {
-    steps.allSatisfy { if case .read = $0.call { !$0.entry.isFailure } else { false } }
-  }
+  private var isReads: Bool { steps.allSatisfy { if case .read = $0.call { !$0.entry.isFailure } else { false } } }
   static func lines(for steps: [CLIToolStep]) -> [Self] {
     var out: [Self] = []
     for step in steps {
@@ -233,14 +190,10 @@ nonisolated struct CLIExploredLine: Hashable, Sendable, Identifiable {
     return steps.compactMap(\.call.explored?.target).filter { seen.insert($0).inserted }
   }
   var scope: String? { if case .search(_, let path) = steps.first?.call { path } else { nil } }
-  @MainActor func outputTrees(
-    palette pal: CLIPalette, isOpen: (String) -> Bool, action: (String) -> String
-  ) -> [CLIWorkTree] {
+  @MainActor func outputTrees(palette pal: CLIPalette, isOpen: (String) -> Bool, action: (String) -> String) -> [CLIWorkTree] {
     steps.map { step in
       let key = action(step.id)
-      return CLIWorkTree(
-        text: step.output ?? "(no output)", color: pal.dim, limit: 40, showsAll: isOpen(key),
-        action: key, indent: 2)
+      return CLIWorkTree(text: step.output ?? "(no output)", color: pal.dim, limit: 40, showsAll: isOpen(key), action: key, indent: 2)
     }
   }
   func text(_ pal: CLIPalette) -> CLILineText {
@@ -313,8 +266,7 @@ nonisolated struct CLIToolArguments: Hashable, Sendable {
     switch value {
     case let text as String: text
     case let list as [Any]: list.map(display).nlJoined
-    case let dict as [String: Any]:
-      dict.keys.sorted().map { "\($0): \(display(dict[$0] ?? ""))" }.nlJoined
+    case let dict as [String: Any]: dict.keys.sorted().map { "\($0): \(display(dict[$0] ?? ""))" }.nlJoined
     default: value is NSNull ? "" : "\(value)"
     }
   }
@@ -331,17 +283,12 @@ enum CLIDiffFiles {
   }
 }
 nonisolated enum CLIAgentTool {
-  static let names: Set<String> = [
-    "spawn_agent", "agent", "task", "subagent", "sub_agent", "delegate", "start_agent",
-  ]
-  static func isAgent(_ entry: ToolEntry) -> Bool {
-    names.contains((entry.primary?.activity?.title ?? "").lowercased())
-  }
+  static let names: Set<String> = ["spawn_agent", "agent", "task", "subagent", "sub_agent", "delegate", "start_agent"]
+  static func isAgent(_ entry: ToolEntry) -> Bool { names.contains((entry.primary?.activity?.title ?? "").lowercased()) }
 }
 func cliToolLines(_ entries: [ToolEntry], in ctx: TabCtx) -> NativeView {
   let (agents, pal) = (entries.filter(CLIAgentTool.isAgent), ctx.cliPalette)
-  var views = CLIToolCell.cells(for: entries.filter { !CLIAgentTool.isAgent($0) }).map {
-    cell -> NativeView in
+  var views = CLIToolCell.cells(for: entries.filter { !CLIAgentTool.isAgent($0) }).map { cell -> NativeView in
     switch cell {
     case .explored(let steps):
       let (running, disc) = (steps.contains { $0.entry.isRunning }, RowDisclosure(ctx))
@@ -351,55 +298,35 @@ func cliToolLines(_ entries: [ToolEntry], in ctx: TabCtx) -> NativeView {
       let rows = CLIExploredLine.lines(for: steps).enumerated().map { idx, line -> NativeView in
         let open = disc.binding("cli-explored-\(line.id)")
         return ObservedContent {
-          let trees =
-            open.value
-            ? line.outputTrees(
-              palette: pal, isOpen: { disc.isExpanded($0) },
-              action: { "cli-explored-output-\(line.id)-\($0)" }) : []
-          let det = CLIWorkDetail.branch(
-            line.text(pal), isFirst: idx == 0, id: line.id, trees: trees)
-          let body = NativeCLIText(.detail(det), in: ctx)
+          let trees = open.value ? line.outputTrees(palette: pal, isOpen: { disc.isExpanded($0) }, action: { "cli-explored-output-\(line.id)-\($0)" }) : []
+          let body = NativeCLIText(.detail(.branch(line.text(pal), isFirst: idx == 0, id: line.id, trees: trees)), in: ctx)
           body.onMore = { disc.choose(true, for: $0) }
-          let acts = CLIToolStep.actions(for: line.steps, isExpanded: open.value) {
-            open.value.toggle()
-          }
-          return body.cliActions(acts, in: ctx)
+          return body.cliActions(CLIToolStep.actions(for: line.steps, isExpanded: open.value) { open.value.toggle() }, in: ctx)
         }.named("tool-\(line.id)")
       }
       return vCol(CLIFontSize(ctx).lineSpacing, [head] + rows)
     case .call(let step):
       let (entry, files, open) = (step.entry, step.files, ctx.disc("cli-tool-\(step.id)"))
-      return ObservedContent(
-        { open.value },
-        { shown in
-          let head = cliBullet(
-            step.line(files, palette: pal), marker: step.marker(pal), live: entry.isRunning,
-            glyph: step.glyph, spoken: entry.isFailure && !step.isEdit ? "Failed: " : "", in: ctx)
-          let stack = vCol(CLIFontSize(ctx).lineSpacing, [head])
-          if shown, ctx.transcriptAppearance.outputRendering == .rich {
-            if let diff = step.diff { stack.append(DiffView(diff: diff).makeView(in: ctx)) }
-            for row in [entry.call, entry.result].compactMap(\.self) {
-              if let act = row.activity, !act.details.isEmpty {
-                stack.append(
-                  DetailSectionsView(sections: act.details, rowID: row.id).makeView(in: ctx))
-              }
-            }
-          } else {
-            let dets = step.workDetails(
-              files: files, palette: pal, isOpen: shown, includeEmptyOutput: !entry.isRunning)
-            for detail in dets {
-              let body = NativeCLIText(.detail(detail), in: ctx)
-              body.onMore = { _ in open.value = true }
-              stack.append(body)
-            }
+      return ObservedContent({ open.value }) { shown in
+        let head = cliBullet(
+          step.line(files, palette: pal), marker: step.marker(pal), live: entry.isRunning,
+          glyph: step.glyph, spoken: entry.isFailure && !step.isEdit ? "Failed: " : "", in: ctx)
+        let stack = vCol(CLIFontSize(ctx).lineSpacing, [head])
+        if shown, ctx.transcriptAppearance.outputRendering == .rich {
+          if let diff = step.diff { stack.append(DiffView(diff: diff).makeView(in: ctx)) }
+          for row in [entry.call, entry.result].compactMap(\.self) {
+            if let act = row.activity, !act.details.isEmpty { stack.append(DetailSectionsView(sections: act.details, rowID: row.id).makeView(in: ctx)) }
           }
-          if shown, !entry.attachments.isEmpty {
-            stack.append(AttachmentStrip(attachments: entry.attachments).makeView(in: ctx))
+        } else {
+          for detail in step.workDetails(files: files, palette: pal, isOpen: shown, includeEmptyOutput: !entry.isRunning) {
+            let body = NativeCLIText(.detail(detail), in: ctx)
+            body.onMore = { _ in open.value = true }
+            stack.append(body)
           }
-          let acts = CLIToolStep.actions(for: [step], isExpanded: shown) { open.value.toggle() }
-          return stack.cliActions(acts, in: ctx)
         }
-      ).named("tool-\(entry.id)")
+        if shown, !entry.attachments.isEmpty { stack.append(AttachmentStrip(attachments: entry.attachments).makeView(in: ctx)) }
+        return stack.cliActions(CLIToolStep.actions(for: [step], isExpanded: shown) { open.value.toggle() }, in: ctx)
+      }.named("tool-\(entry.id)")
     }
   }
   for (started, list) in [(true, agents), (false, agents.filter { !$0.isRunning })] {
@@ -407,26 +334,16 @@ func cliToolLines(_ entries: [ToolEntry], in ctx: TabCtx) -> NativeView {
       let summary = entry.call?.activity?.summary ?? entry.primary?.activity?.summary ?? ""
       let first = summary.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
       var line = CLILineText()
-      let title = started ? "Started" : (entry.isFailure ? "Failed" : "Completed")
-      line.append(title, !started && entry.isFailure ? pal.failure : nil, bold: true)
+      line.append(started ? "Started" : (entry.isFailure ? "Failed" : "Completed"), !started && entry.isFailure ? pal.failure : nil, bold: true)
       line.append(" ")
-      line.append(
-        "`\(first.isEmpty ? (entry.primary?.activity?.title ?? "agent") : first)`", pal.path)
+      line.append("`\(first.isEmpty ? (entry.primary?.activity?.title ?? "agent") : first)`", pal.path)
       let out = entry.result?.activity?.detail("output") ?? ""
-      let acts =
-        out.isEmpty || started
-        ? []
-        : [
-          CLIAction("Copy result", "doc.on.clipboard", "tool-copy-output-\(entry.id)") {
-            Pasteboard.copy(out)
-          }
-        ]
+      let acts = out.isEmpty || started ? [] : [CLIAction("Copy result", "doc.on.clipboard", "tool-copy-output-\(entry.id)") { Pasteboard.copy(out) }]
       return cliBullet(line, marker: entry.isFailure && !started ? pal.failure : nil, in: ctx)
         .cliActions(acts, in: ctx).named("tool-\(entry.id)-\(started ? "started" : "finished")")
     }
   }
-  return vCol(CLIMetrics.blockGap, views)
-    .named(entries.first.map { "tool-group-\($0.id)" } ?? "tool-group")
+  return vCol(CLIMetrics.blockGap, views).named(entries.first.map { "tool-group-\($0.id)" } ?? "tool-group")
 }
 nonisolated struct CLIDiffFile: Hashable, Sendable {
   enum Change: Hashable, Sendable { case added, deleted, edited }
@@ -451,9 +368,7 @@ nonisolated struct CLIDiffFile: Hashable, Sendable {
     var (file, rows) = (self, rows)
     while rows.last?.kind == .context, rows.last?.text.isEmpty == true { rows.removeLast() }
     file.rows = rows
-    guard !rows.isEmpty, rows.allSatisfy({ $0.kind == .added }), !file.hasHunks,
-      file.change == .edited
-    else { return file }
+    guard !rows.isEmpty, rows.allSatisfy({ $0.kind == .added }), !file.hasHunks, file.change == .edited else { return file }
     file.change = .added
     for idx in rows.indices { file.rows[idx].number = idx + 1 }
     return file
@@ -469,14 +384,12 @@ nonisolated struct CLIDiffFile: Hashable, Sendable {
       case .added, .removed: row(line.kind, String(line.text.dropFirst()))
       case .context:
         guard !line.text.hasPrefix("\\") else { return }
-        let body = hasGutter && line.text.hasPrefix(" ") ? String(line.text.dropFirst()) : line.text
-        row(.context, body)
+        row(.context, hasGutter && line.text.hasPrefix(" ") ? String(line.text.dropFirst()) : line.text)
       }
     }
     private mutating func header(_ text: String) {
       if let path = DiffSummary.filePath(text) {
-        let chg: Change =
-          text.hasPrefix("*** Add") ? .added : (text.hasPrefix("*** Delete") ? .deleted : .edited)
+        let chg: Change = text.hasPrefix("*** Add") ? .added : (text.hasPrefix("*** Delete") ? .deleted : .edited)
         files.append(CLIDiffFile(path: path, change: chg))
         (old, new, isClosed) = (chg == .edited ? nil : 1, chg == .edited ? nil : 1, false)
       } else if text.hasPrefix("@@") {
@@ -502,7 +415,5 @@ nonisolated struct CLIDiffFile: Hashable, Sendable {
   }
 }
 enum CLIDiffRows {
-  nonisolated static func sign(_ kind: DiffLineKind?) -> String {
-    kind == .added ? "+" : (kind == .removed ? "-" : " ")
-  }
+  nonisolated static func sign(_ kind: DiffLineKind?) -> String { kind == .added ? "+" : (kind == .removed ? "-" : " ") }
 }

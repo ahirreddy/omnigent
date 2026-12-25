@@ -56,10 +56,7 @@ struct ExtensionNavigationRoutes {
     state = ExtensionPageState(title: page.title, phase: .loading)
     channel.loaded = { [weak self] in
       guard let self, let identity, state.phase == .activating else { return }
-      guard !handshakeDone else {
-        fail("Extension frame reloaded during activation")
-        return
-      }
+      guard !handshakeDone else { return fail("Extension frame reloaded during activation") }
       handshakeDone = true
       let message = extensionInitMessage(identity: identity, capabilities: granted.sorted())
       Task { [port = self.port] in _ = await port.start(message) }
@@ -166,14 +163,13 @@ struct ExtensionNavigationRoutes {
     _ requestID: String, method: String, params: String?, identity: ExtensionIdentity
   ) {
     let refusal: (code: String, message: String)? =
-      if !granted.contains(method) {
-        ("MethodNotFound", "Host method is not available")
-      } else if pending[requestID] != nil {
-        ("DuplicateRequest", "Request ID is already active")
-      } else if pending.count >= 32 { ("Busy", "Too many extension host requests") } else { nil }
+      !granted.contains(method)
+      ? ("MethodNotFound", "Host method is not available")
+      : pending[requestID] != nil
+        ? ("DuplicateRequest", "Request ID is already active")
+        : pending.count >= 32 ? ("Busy", "Too many extension host requests") : nil
     if let refusal {
-      sendError(requestID, code: refusal.code, message: refusal.message, identity: identity)
-      return
+      return sendError(requestID, code: refusal.code, message: refusal.message, identity: identity)
     }
     let services = services
     let work = Task { [weak self] in

@@ -9,10 +9,11 @@ use omnigent_protocol::{
 
 use super::Decision;
 use super::resolve::{DecisionError, DecisionResponse, ResolveRequest};
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{build, lut, methods, pub_consts, pub_enums, pub_structs};
 
-/// How many retired ids a session remembers.
-pub const MAX_RETIRED_IDS: usize = 512;
+pub_consts! {
+    pub const MAX_RETIRED_IDS: usize = 512 => "How many retired ids a session remembers.";
+}
 
 pub_enums! {
     #[derive(Debug, Clone, PartialEq)] pub enum DecisionState { Pending, Answered(DecisionResponse) }
@@ -23,200 +24,75 @@ pub_enums! {
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq)] pub struct DecisionEntry { pub decision: Decision, pub state: DecisionState }
-}
-
-/// The cards one session shows.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SessionDecisions {
-    session_id: String,
-    entries: Vec<DecisionEntry>,
-    retired: VecDeque<String>,
+    #[derive(Debug, Clone, PartialEq)] pub struct SessionDecisions => "The cards one session shows." { session_id: String, entries: Vec<DecisionEntry>, retired: VecDeque<String> }
 }
 
 impl SessionDecisions {
-    /// No cards, for `session_id` (the session whose stream and snapshot carry the cards).
-    #[must_use]
-    pub fn new(session_id: impl Into<String>) -> Self {
-        Self {
-            session_id: session_id.into(),
-            entries: Vec::new(),
-            retired: VecDeque::new(),
+    methods! {
+        #[must_use] pub fn new(session_id: impl Into<String>) -> Self => "No cards, for `session_id`." {
+            build! { Self { session_id: session_id.into(), entries: Vec::new(), retired: VecDeque::new() } }
         }
-    }
-
-    /// The carrying session.
-    #[must_use]
-    pub fn session_id(&self) -> &str {
-        &self.session_id
-    }
-
-    /// Every card this session shows, pending or answered, in arrival order.
-    #[must_use]
-    pub fn entries(&self) -> &[DecisionEntry] {
-        &self.entries
-    }
-
-    /// Cards waiting for an answer, in arrival order.
-    pub fn pending(&self) -> impl Iterator<Item = &Decision> {
-        self.entries
-            .iter()
-            .filter(|entry| entry.state == DecisionState::Pending)
-            .map(|entry| &entry.decision)
-    }
-
-    /// Whether any card waits for an answer (the session's "needs response" state).
-    #[must_use]
-    pub fn needs_response(&self) -> bool {
-        self.pending().next().is_some()
-    }
-
-    /// Whether `id` was retired.
-    #[must_use]
-    pub fn is_retired(&self, id: &str) -> bool {
-        self.retired.iter().any(|retired| retired == id)
-    }
-
-    fn retire(&mut self, id: &str) {
-        if !self.is_retired(id) {
-            self.retired.push_back(id.to_owned());
-            while self.retired.len() > MAX_RETIRED_IDS {
-                self.retired.pop_front();
+        #[must_use] pub fn session_id(&self) -> &str => "The carrying session." { &self.session_id }
+        #[must_use] pub fn entries(&self) -> &[DecisionEntry] => "Every card this session shows, in arrival order." { &self.entries }
+        pub fn pending(&self) -> impl Iterator<Item = &Decision> => "Cards waiting for an answer." {
+            self.entries.iter().filter(|e| e.state == DecisionState::Pending).map(|e| &e.decision)
+        }
+        #[must_use] pub fn needs_response(&self) -> bool => "Whether any card waits for an answer." { self.pending().next().is_some() }
+        #[must_use] pub fn is_retired(&self, id: &str) -> bool => "Whether `id` was retired." { self.retired.iter().any(|r| r == id) }
+        fn retire(&mut self, id: &str) {
+            if !self.is_retired(id) {
+                self.retired.push_back(id.to_owned());
+                while self.retired.len() > MAX_RETIRED_IDS { self.retired.pop_front(); }
             }
         }
-    }
-
-    fn position(&self, id: &str) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|entry| entry.decision.id == id)
-    }
-
-    /// Applies a request from the stream or a snapshot.
-    pub fn apply_request(&mut self, request: &ElicitationRequest) -> RequestOutcome {
-        let decision = Decision::from_request(request, &self.session_id);
-        if self.is_retired(&decision.id) {
-            return RequestOutcome::Stale;
-        }
-        let entry = DecisionEntry {
-            decision,
-            state: DecisionState::Pending,
-        };
-        match self.position(&entry.decision.id) {
-            None => {
-                self.entries.push(entry);
-                RequestOutcome::Added
+        fn position(&self, id: &str) -> Option<usize> { self.entries.iter().position(|e| e.decision.id == id) }
+        pub fn apply_request(&mut self, request: &ElicitationRequest) -> RequestOutcome => "Applies a request from stream or snapshot." {
+            let decision = Decision::from_request(request, &self.session_id);
+            if self.is_retired(&decision.id) { return RequestOutcome::Stale; }
+            let entry = build! { DecisionEntry { decision, state: DecisionState::Pending } };
+            lut! { self.position(&entry.decision.id);
+                None => { self.entries.push(entry); RequestOutcome::Added };
+                Some(i) => lut! { self.entries.get_mut(i);
+                    Some(existing) if existing.state == DecisionState::Pending || entry.decision.awaits_redelivery() => { *existing = entry; RequestOutcome::Replaced };
+                    _ => RequestOutcome::Stale;
+                };
             }
-            Some(index) => match self.entries.get_mut(index) {
-                // A verdict the terminal never confirmed may be sent again.
-                Some(existing)
-                    if existing.state == DecisionState::Pending
-                        || entry.decision.awaits_redelivery() =>
-                {
-                    *existing = entry;
-                    RequestOutcome::Replaced
-                }
-                _ => RequestOutcome::Stale,
-            },
         }
-    }
-
-    /// Applies `response.elicitation_resolved`: only the exact id retires a card.
-    pub fn apply_resolved(&mut self, resolved: &ElicitationResolved) -> ResolvedOutcome {
-        let id = resolved.elicitation_id.as_str();
-        let known = self.position(id);
-        // Remember even unknown ids, so a request that arrives late cannot resurrect them.
-        self.retire(id);
-        match known {
-            Some(index) => {
-                self.entries.remove(index);
-                ResolvedOutcome::Retired(resolved.resolution())
-            }
-            None => ResolvedOutcome::Unknown,
-        }
-    }
-
-    /// Applies a stream event.
-    pub fn apply_event(&mut self, event: &ServerStreamEvent) -> Option<DecisionEventOutcome> {
-        match event {
-            ServerStreamEvent::ElicitationRequest(request) => {
-                Some(DecisionEventOutcome::Request(self.apply_request(request)))
-            }
-            ServerStreamEvent::ElicitationResolved(resolved) => Some(
-                DecisionEventOutcome::Resolved(self.apply_resolved(resolved)),
-            ),
-            _ => None,
-        }
-    }
-
-    /// Reconciles with a snapshot's `pending_elicitations`: cards the snapshot no longer lists are retired, and listed cards are added unless already retired.
-    pub fn reconcile(&mut self, snapshot_pending: &[ElicitationRequest]) {
-        let listed = |id: &str| {
-            snapshot_pending
-                .iter()
-                .any(|request| request.elicitation_id == id)
-        };
-        let gone: Vec<String> = self
-            .entries
-            .iter()
-            .filter(|entry| !listed(&entry.decision.id))
-            .map(|entry| entry.decision.id.clone())
-            .collect();
-        for id in &gone {
+        pub fn apply_resolved(&mut self, resolved: &ElicitationResolved) -> ResolvedOutcome => "Applies `response.elicitation_resolved`." {
+            let id = resolved.elicitation_id.as_str();
+            let known = self.position(id);
             self.retire(id);
+            lut! { known; Some(i) => { self.entries.remove(i); ResolvedOutcome::Retired(resolved.resolution()) }; None => ResolvedOutcome::Unknown; }
         }
-        self.entries.retain(|entry| listed(&entry.decision.id));
-        for request in snapshot_pending {
-            self.apply_request(request);
+        pub fn apply_event(&mut self, event: &ServerStreamEvent) -> Option<DecisionEventOutcome> => "Applies a stream event." {
+            lut! { event;
+                ServerStreamEvent::ElicitationRequest(r) => Some(DecisionEventOutcome::Request(self.apply_request(r)));
+                ServerStreamEvent::ElicitationResolved(r) => Some(DecisionEventOutcome::Resolved(self.apply_resolved(r)));
+                _ => None;
+            }
         }
-    }
-
-    /// The validated request answering `decision_id` with `response`.
-    /// # Errors
-    /// [`DecisionError::ReadOnly`] when `read_only`; [`DecisionError::AlreadyResolved`] for a retired or already answered card; [`DecisionError::NotFound`] for an id this session does not show; otherwise see [`Decision::resolve_request`].
-    pub fn prepare_resolve(
-        &self,
-        decision_id: &str,
-        response: &DecisionResponse,
-        read_only: bool,
-    ) -> Result<ResolveRequest, DecisionError> {
-        if read_only {
-            return Err(DecisionError::ReadOnly);
+        pub fn reconcile(&mut self, snapshot_pending: &[ElicitationRequest]) => "Reconciles with snapshot `pending_elicitations`." {
+            let listed = |id: &str| snapshot_pending.iter().any(|r| r.elicitation_id == id);
+            let gone: Vec<String> = self.entries.iter().filter(|e| !listed(&e.decision.id)).map(|e| e.decision.id.clone()).collect();
+            for id in &gone { self.retire(id); }
+            self.entries.retain(|e| listed(&e.decision.id));
+            for request in snapshot_pending { self.apply_request(request); }
         }
-        self.pending_entry(decision_id)?
-            .decision
-            .resolve_request(response)
-    }
-
-    fn pending_entry(&self, decision_id: &str) -> Result<&DecisionEntry, DecisionError> {
-        let entry = self
-            .entries
-            .iter()
-            .find(|entry| entry.decision.id == decision_id);
-        pending_or_error(entry, self.is_retired(decision_id), decision_id)
-    }
-
-    fn pending_entry_mut(
-        &mut self,
-        decision_id: &str,
-    ) -> Result<&mut DecisionEntry, DecisionError> {
-        let retired = self.is_retired(decision_id);
-        let entry = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.decision.id == decision_id);
-        pending_or_error(entry, retired, decision_id)
-    }
-
-    /// Records that the server accepted `response` for `decision_id`.
-    /// # Errors
-    /// [`DecisionError::AlreadyResolved`] or [`DecisionError::NotFound`], as for [`SessionDecisions::prepare_resolve`].
-    pub fn record_answered(
-        &mut self,
-        decision_id: &str,
-        response: DecisionResponse,
-    ) -> Result<(), DecisionError> {
-        self.pending_entry_mut(decision_id)?.state = DecisionState::Answered(response);
-        Ok(())
+        /// Validated request answering `decision_id` with `response`.
+        /// # Errors
+        /// [`DecisionError::ReadOnly`], [`DecisionError::AlreadyResolved`], [`DecisionError::NotFound`], or [`Decision::resolve_request`].
+        pub fn prepare_resolve(&self, decision_id: &str, response: &DecisionResponse, read_only: bool) -> Result<ResolveRequest, DecisionError> {
+            if read_only { return Err(DecisionError::ReadOnly); }
+            pending_or_error(self.entries.iter().find(|e| e.decision.id == decision_id), self.is_retired(decision_id), decision_id)?.decision.resolve_request(response)
+        }
+        /// Records that the server accepted `response` for `decision_id`.
+        /// # Errors
+        /// [`DecisionError::AlreadyResolved`] or [`DecisionError::NotFound`].
+        pub fn record_answered(&mut self, decision_id: &str, response: DecisionResponse) -> Result<(), DecisionError> {
+            let retired = self.is_retired(decision_id);
+            pending_or_error(self.entries.iter_mut().find(|e| e.decision.id == decision_id), retired, decision_id)?.state = DecisionState::Answered(response);
+            Ok(())
+        }
     }
 }
 
@@ -225,16 +101,10 @@ fn pending_or_error<E: Borrow<DecisionEntry>>(
     retired: bool,
     decision_id: &str,
 ) -> Result<E, DecisionError> {
-    match entry {
-        Some(entry) if entry.borrow().state == DecisionState::Pending => Ok(entry),
-        Some(_) => Err(DecisionError::AlreadyResolved {
-            decision_id: decision_id.to_owned(),
-        }),
-        None if retired => Err(DecisionError::AlreadyResolved {
-            decision_id: decision_id.to_owned(),
-        }),
-        None => Err(DecisionError::NotFound {
-            decision_id: decision_id.to_owned(),
-        }),
+    lut! { entry;
+        Some(e) if e.borrow().state == DecisionState::Pending => Ok(e);
+        Some(_) => Err(DecisionError::AlreadyResolved { decision_id: decision_id.to_owned() });
+        None if retired => Err(DecisionError::AlreadyResolved { decision_id: decision_id.to_owned() });
+        None => Err(DecisionError::NotFound { decision_id: decision_id.to_owned() });
     }
 }

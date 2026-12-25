@@ -85,7 +85,6 @@ typealias PendingChromeFrame = (received: ContinuousClock.Instant, frame: Chrome
   public var canEdit: Bool { canSendInput && capabilities.edit }
   var navigationDisabled: Bool { isEnded || (isChrome && !canSendInput) }
   var loadAction: NavOp { navigation.loading && !isChrome ? .stop : .reload }
-  var fixtureDriver: FixtureRemoteBrowserDriver? { driver as? FixtureRemoteBrowserDriver }
   var liveStreamSettings: RemoteBrowserSettings? { if case .attached = snapshot.connection, driver != nil { snapshot.settings } else { nil } }
   private func after(_ delay: Duration, _ body: @escaping @MainActor (RemoteBrowserStore) -> Void) -> Task<Void, Never> {
     Task { [weak self] in if (try? await Task.sleep(for: delay)) != nil, let self { body(self) } }

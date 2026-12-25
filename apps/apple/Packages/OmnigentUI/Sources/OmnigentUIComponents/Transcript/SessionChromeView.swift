@@ -41,8 +41,7 @@ public struct SessionChrome {
     inspectorWidth: NativeValue<CGFloat?>? = nil, inspectorTab: NativeValue<InspectorTab>,
     fork: NativeValue<ForkViewState?>
   ) {
-    (self.state, self.extras, self.actions) = (state, extras, actions)
-    (self.mode, self.showsInspector) = (mode, showsInspector)
+    (self.state, self.extras, self.actions, self.mode, self.showsInspector) = (state, extras, actions, mode, showsInspector)
     (self.inspectorWidth, self.inspectorTab, self.fork) = (inspectorWidth, inspectorTab, fork)
   }
   func showPanel(_ tab: InspectorTab) {
@@ -55,37 +54,20 @@ public struct SessionChrome {
     }
   }
   var creatorAction: TabMenuEntry.Item? {
-    guard let open = actions.openSession, let creator = extras.menuContext.createdBy,
-      !creator.id.isEmpty, creator.id != state.header.id
-    else { return nil }
-    var item = TabMenuEntry.Item(
-      title: "Go to Creating Session", symbol: "arrow.turn.up.backward",
-      identifier: "session-created-by"
-    ) { open(creator.id) }
+    guard let open = actions.openSession, let creator = extras.menuContext.createdBy, !creator.id.isEmpty, creator.id != state.header.id else { return nil }
+    var item = TabMenuEntry.Item(title: "Go to Creating Session", symbol: "arrow.turn.up.backward", identifier: "session-created-by") { open(creator.id) }
     item.subtitle = SessionOrigin.name(creator.title?.trimmed)
     return item
   }
-  func appendSessionActions(
-    to menu: inout [TabMenuEntry], in ctx: TabCtx, showLogs: @escaping @MainActor () -> Void
-  ) {
+  func appendSessionActions(to menu: inout [TabMenuEntry], in ctx: TabCtx, showLogs: @escaping @MainActor () -> Void) {
     let entries: [TabMenuEntry?] = [
       extras.switchHost.map { route in
-        .item("Switch Host…", symbol: "arrow.left.arrow.right", id: "header-switch-host") {
-          [ctx] in HostMoveSheet.present(route.kind, actions: route.actions, in: ctx)
-        }
+        .item("Switch Host…", symbol: "arrow.left.arrow.right", id: "header-switch-host") { [ctx] in HostMoveSheet.present(route.kind, actions: route.actions, in: ctx) }
       },
-      extras.exportTranscript.map {
-        .item("Export…", symbol: "square.and.arrow.down", id: "header-export-conversation", run: $0)
-      },
-      extras.executionLogs == nil
-        ? nil
-        : .item(
-          "Execution Logs", symbol: "doc.text.magnifyingglass", id: "header-execution-logs",
-          run: showLogs),
+      extras.exportTranscript.map { .item("Export…", symbol: "square.and.arrow.down", id: "header-export-conversation", run: $0) },
+      extras.executionLogs == nil ? nil : .item("Execution Logs", symbol: "doc.text.magnifyingglass", id: "header-execution-logs", run: showLogs),
       actions.openSession.flatMap { open in
-        (state.parentSessionID ?? state.sideChatSourceID).map { parent in
-          .item("Go to Parent Session", symbol: "chevron.backward") { open(parent) }
-        }
+        (state.parentSessionID ?? state.sideChatSourceID).map { parent in .item("Go to Parent Session", symbol: "chevron.backward") { open(parent) } }
       },
     ]
     menu += entries.compactMap(\.self)
@@ -112,17 +94,14 @@ public final class SessionChromeView: NativeSlot {
     var fork: ForkViewState?
   }
   private let ownsSession: Bool
+  private let overviewKey = "omnigent:session-overview-docked"
   private let (column, row) = (vCol(0), hRow(0, alignment: .fill))
   private let (toolbar, overview, inspector) = (NativeSlot(), NativeSlot(), NativeSlot())
-  private let (observation, overviewOpen) = (NativeObservation(), NativeValue.local(true))
-  private let (noPanel, noTab) = (NativeValue.local(false), NativeValue.local(InspectorTab.files))
-  private let overviewKey = "omnigent:session-overview-docked"
-  private var (cachedDefaults, chrome) = (nil as UserDefaults?, nil as SessionChrome?)
-  private var (context, sheetContext) = (TabCtx(), nil as TabCtx?)
+  private let (observation, overviewOpen, noPanel, noTab) = (NativeObservation(), NativeValue.local(true), NativeValue.local(false), NativeValue.local(InspectorTab.files))
+  private var (cachedDefaults, chrome, context, sheetContext) = (nil as UserDefaults?, nil as SessionChrome?, TabCtx(), nil as TabCtx?)
   private var (panelShown, sheet) = (nil as NativeValue<Bool>?, nil as NativeSheet?)
   private weak var sheetContent: NativeView?
-  private var (sheetSession, forkID): (String?, String?) = (nil, nil)
-  private var (sharing, viewingLogs) = (false, false)
+  private var (sheetSession, forkID, sharing, viewingLogs) = (nil as String?, nil as String?, false, false)
   /// The context for nested panes whose toolbar and inspector are hosted here.
   public private(set) var childContext = NativeViewContext()
   /// Wraps a conversation or tab group with its toolbar and inspector.
@@ -135,15 +114,11 @@ public final class SessionChromeView: NativeSlot {
     column.append(toolbar)
     column.append(inspector, share: 1)
     content = column
-    attachmentDidChange = { [weak self] in
-      if $0 { self?.watch() } else { self?.observation.cancel() }
-    }
+    attachmentDidChange = { [weak self] in if $0 { self?.watch() } else { self?.observation.cancel() } }
   }
   required init?(coder: NSCoder) { nil }
   /// Applies the selected session and an optional window-wide panel binding.
-  public func update(
-    _ chrome: SessionChrome?, panelShown: NativeValue<Bool>? = nil, in context: NativeViewContext
-  ) {
+  public func update(_ chrome: SessionChrome?, panelShown: NativeValue<Bool>? = nil, in context: NativeViewContext) {
     (self.chrome, self.panelShown, self.context) = (chrome, panelShown, context)
     self.context.presentationAnchor = self
     if cachedDefaults !== context.settingsDefaults {
@@ -154,12 +129,9 @@ public final class SessionChromeView: NativeSlot {
   }
   private func watch() {
     let (session, shown) = (chrome, panelShown ?? chrome?.showsInspector ?? noPanel)
-    observation.bind(
-      { [space = context.sessionOverviewSpace, overviewOpen] in
-        Display(
-          mode: session?.mode.value, panel: shown.value, wide: space?.isWide == true,
-          overview: overviewOpen.value, fork: session?.fork.value)
-      }, update: { [weak self] display in self?.display(display, shown: shown) })
+    observation.bind({ [space = context.sessionOverviewSpace, overviewOpen] in
+      Display(mode: session?.mode.value, panel: shown.value, wide: space?.isWide == true, overview: overviewOpen.value, fork: session?.fork.value)
+    }) { [weak self] display in self?.display(display, shown: shown) }
   }
   private var tabCarriesViewSwitch: Bool { context.tabsInTitlebar && defaultTabCarriesViewSwitch }
   private var dockedOverview: NativeValue<Bool>? {
@@ -167,12 +139,10 @@ public final class SessionChromeView: NativeSlot {
       chrome.mode.value == .chat, !(panelShown ?? chrome.showsInspector).value, !viewingLogs,
       context.sessionOverviewSpace?.isWide == true
     else { return nil }
-    return NativeValue(
-      { [overviewOpen] in overviewOpen.value },
-      { [overviewOpen, overviewKey, defaults = context.settingsDefaults] opened in
-        overviewOpen.value = opened
-        defaults.set(opened ? "open" : "closed", forKey: overviewKey)
-      })
+    return NativeValue({ [overviewOpen] in overviewOpen.value }, { [overviewOpen, overviewKey, defaults = context.settingsDefaults] opened in
+      overviewOpen.value = opened
+      defaults.set(opened ? "open" : "closed", forKey: overviewKey)
+    })
   }
   private func display(_ display: Display, shown: NativeValue<Bool>) {
     var nested = context
@@ -180,24 +150,17 @@ public final class SessionChromeView: NativeSlot {
     let items = chrome.map(toolbarItems)
     nested.setComposerLayout(for: items)
     if context.isShownTabPane {
-      if let state = chrome?.state {
-        context.sessionTitle?(state.header.title, SessionStatusLine(state).text)
-      }
+      if let state = chrome?.state { context.sessionTitle?(state.header.title, SessionStatusLine(state).text) }
       let count = chrome.map { chr -> Int in
         let (reg, term) = (context.layoutWidth == .regular, offersTerminal(chr))
         let viewSwitch = term && context.tabsInTitlebar && reg && !tabCarriesViewSwitch
-        let split =
-          chr.extras.terminalSplit != nil && term && reg && chr.mode.wrappedValue == .terminal
-        return TitlebarTrailingItems.count(
-          chr.state, hasShare: chr.extras.share != nil, tabsInTitlebar: context.tabsInTitlebar,
-          isRegular: reg) + (viewSwitch ? TitlebarTrailingItems.viewSwitch : 0)
-          + (split ? TerminalSplitToolbarItems.width : 0) + (items?.creatorShortcut == nil ? 0 : 1)
+        let split = chr.extras.terminalSplit != nil && term && reg && chr.mode.wrappedValue == .terminal
+        return TitlebarTrailingItems.count(chr.state, hasShare: chr.extras.share != nil, tabsInTitlebar: context.tabsInTitlebar, isRegular: reg)
+          + (viewSwitch ? TitlebarTrailingItems.viewSwitch : 0) + (split ? TerminalSplitToolbarItems.width : 0) + (items?.creatorShortcut == nil ? 0 : 1)
       }
       context.titlebarTrailingItems?(count)
       if !ownsSession {
-        nested.titlebarTrailingItems = { [publish = context.titlebarTrailingItems] extra in
-          publish?((count ?? 0) + (extra ?? 0))
-        }
+        nested.titlebarTrailingItems = { [publish = context.titlebarTrailingItems] extra in publish?((count ?? 0) + (extra ?? 0)) }
       }
       context.publishConversationToolbar?(items)
     }
@@ -214,16 +177,9 @@ public final class SessionChromeView: NativeSlot {
       slots: chrome?.extras.slots ?? WorkspaceSlots(), isPresented: drawerShown,
       tab: chrome?.inspectorTab ?? noTab, hasSession: chrome != nil, holdsTabSize: ownsSession,
       preferredWidth: chrome?.inspectorWidth)
-    inspector.apply(
-      update: { config.update($0, in: context) },
-      make: { config.makeView(content: row, in: context) })
+    inspector.apply(update: { config.update($0, in: context) }, make: { config.makeView(content: row, in: context) })
     if let dock = dockedOverview, display.overview, let chrome {
-      let ovw = SessionOverviewView(
-        state: chrome.state, costs: chrome.extras.agentCosts,
-        changes: chrome.extras.overviewChanges,
-        docked: true
-      ) { dock.value = false }
-      overview.show(ovw, in: context)
+      overview.show(SessionOverviewView(state: chrome.state, costs: chrome.extras.agentCosts, changes: chrome.extras.overviewChanges, docked: true) { dock.value = false }, in: context)
       overview.isHidden = false
     } else {
       overview.display(nil)
@@ -232,21 +188,17 @@ public final class SessionChromeView: NativeSlot {
     if contentIsAttached { syncSheet(fork: display.fork) }
   }
   private func syncSheet(fork: ForkViewState?) {
-    if sheet != nil, sheetSession != chrome?.state.header.id || forkID != nil && forkID != fork?.id
-    {
+    if sheet != nil, sheetSession != chrome?.state.header.id || forkID != nil && forkID != fork?.id {
       sheet?.dismiss()
       return
     }
     if let content = sheetContent, let sheetContext {
       if sharing, let share = chrome?.extras.share {
-        ShareSheet(state: share.state, actions: share.actions, done: sheetContext.dismiss)
-          .update(content, in: sheetContext)
+        ShareSheet(state: share.state, actions: share.actions, done: sheetContext.dismiss).update(content, in: sheetContext)
       } else if let fork, fork.id == forkID, let actions = chrome?.extras.forkActions?() {
         ForkSheet(state: fork, actions: actions).update(content, in: sheetContext)
       }
-    } else if context.isShownTabPane, let fork, sheet == nil,
-      let actions = chrome?.extras.forkActions?()
-    {
+    } else if context.isShownTabPane, let fork, sheet == nil, let actions = chrome?.extras.forkActions?() {
       let binding = chrome?.fork
       forkID = fork.id
       present(
@@ -266,15 +218,10 @@ public final class SessionChromeView: NativeSlot {
   private func logs() {
     guard let src = chrome?.extras.executionLogs, sheet == nil else { return }
     viewingLogs = true
-    present(title: "Execution Logs", size: cgSize(860, 680)) {
-      ExecutionLogsView(source: src, close: $0.dismiss).makeView(in: $0)
-    }
+    present(title: "Execution Logs", size: cgSize(860, 680)) { ExecutionLogsView(source: src, close: $0.dismiss).makeView(in: $0) }
     watch()
   }
-  private func present(
-    title: String, size: CGSize, onDismiss: @escaping @MainActor () -> Void = {},
-    body: (TabCtx) -> NativeView
-  ) {
+  private func present(title: String, size: CGSize, onDismiss: @escaping @MainActor () -> Void = {}, body: (TabCtx) -> NativeView) {
     sheetSession = chrome?.state.header.id
     sheet = context.presentSheet(
       title, size: size, showsDone: false,
@@ -296,45 +243,33 @@ public final class SessionChromeView: NativeSlot {
   }
   private func prompt(_ prompt: Prompt, _ session: SessionSummary) {
     guard let chrome else { return }
-    let info =
-      prompt == .delete
-      ? [session.id: SessionRowInfo(branch: chrome.extras.menuContext.branch)] : [:]
+    let info = prompt == .delete ? [session.id: SessionRowInfo(branch: chrome.extras.menuContext.branch)] : [:]
     _ = SessionDialogs(
       renaming: .local(prompt == .rename ? session : nil), renameText: .local(session.title),
-      confirmingDelete: .local(prompt == .delete ? session : nil),
-      confirmingBulkDelete: .constant([]),
-      confirmingLeave: .local(prompt == .leave ? session : nil),
-      confirmingStop: .local(prompt == .stop ? session : nil), rowInfo: info,
-      actions: chrome.extras.sessionActions, deletedMany: {}
+      confirmingDelete: .local(prompt == .delete ? session : nil), confirmingBulkDelete: .constant([]),
+      confirmingLeave: .local(prompt == .leave ? session : nil), confirmingStop: .local(prompt == .stop ? session : nil),
+      rowInfo: info, actions: chrome.extras.sessionActions, deletedMany: {}
     ).present(in: context)
   }
-  private func offersTerminal(_ chrome: SessionChrome) -> Bool {
-    chrome.state.terminalAvailable && context.offersTerminalView
-  }
+  private func offersTerminal(_ chrome: SessionChrome) -> Bool { chrome.state.terminalAvailable && context.offersTerminalView }
   private func toolbarItems(_ chrome: SessionChrome) -> ConversationToolbarItems {
     let creator = chrome.creatorAction
     return ConversationToolbarItems(
       state: chrome.state, extras: chrome.extras, offersTerminal: offersTerminal(chrome),
       tabsInTitlebar: context.tabsInTitlebar, isRegular: context.layoutWidth == .regular,
-      hasHinge: context.hasDeviceHinge,
-      usesVerticalSessionToolbar: context.usesVerticalSessionToolbar,
-      harnessMenus: chrome.harnessMenus, mode: chrome.mode,
-      showsInspector: panelShown ?? chrome.showsInspector, dockedOverview: dockedOverview,
-      showsInfo: .local(false), showShare: { [weak self] in self?.share() }, creatorAction: creator,
-      titleMenu: { [weak self] in self?.titleMenu(chrome, creator: creator) ?? [] })
+      hasHinge: context.hasDeviceHinge, usesVerticalSessionToolbar: context.usesVerticalSessionToolbar,
+      harnessMenus: chrome.harnessMenus, mode: chrome.mode, showsInspector: panelShown ?? chrome.showsInspector,
+      dockedOverview: dockedOverview, showsInfo: .local(false), showShare: { [weak self] in self?.share() },
+      creatorAction: creator, titleMenu: { [weak self] in self?.titleMenu(chrome, creator: creator) ?? [] })
   }
   private func titleMenu(_ chrome: SessionChrome, creator: TabMenuEntry.Item?) -> [TabMenuEntry] {
     let (state, compact) = (chrome.state, context.hasDeviceHinge || context.layoutWidth == .compact)
     var menu: [TabMenuEntry] = creator.map { [.action($0), .divider] } ?? []
     if offersTerminal(chrome), compact || tabCarriesViewSwitch {
       let mode = chrome.mode
-      menu +=
-        SessionViewMode.allCases.map { choice in
-          let sym = choice == mode.value ? "checkmark" : choice.systemImage
-          return .item(choice.title, symbol: sym, id: "header-view-mode-\(choice.rawValue)") {
-            mode.value = choice
-          }
-        } + [.divider]
+      menu += SessionViewMode.allCases.map { choice in
+        .item(choice.title, symbol: choice == mode.value ? "checkmark" : choice.systemImage, id: "header-view-mode-\(choice.rawValue)") { mode.value = choice }
+      } + [.divider]
     }
     if let summary = state.summary {
       var acts = chrome.extras.sessionActions
@@ -350,28 +285,19 @@ public final class SessionChromeView: NativeSlot {
         confirmStop: { [weak self] in self?.prompt(.stop, summary) },
         project: meta.projects.first { $0.id == meta.projectID })
       rowMenu.shareUnavailableReason = chrome.state.shareUnavailableReason
-      menu += rowMenu.entries(
-        locale: context.locale, copy: context.copyWithConfirmation, gadgets: context.openGadgets
-      ).map(\.toolbarItem)
+      menu += rowMenu.entries(locale: context.locale, copy: context.copyWithConfirmation, gadgets: context.openGadgets).map(\.toolbarItem)
     } else {
       let copy = context.copyWithConfirmation
-      let item = TabMenuEntry.item("Copy Session ID", symbol: "number") {
-        copy(state.header.id, confirmation: "Session ID copied")
-      }
-      menu.append(item)
+      menu.append(.item("Copy Session ID", symbol: "number") { copy(state.header.id, confirmation: "Session ID copied") })
     }
     #if os(iOS)
-      if let browser = state.browserTarget, let choose = chrome.extras.chooseBrowserTarget {
-        menu.append(browser.submenu(choose: choose))
-      }
+      if let browser = state.browserTarget, let choose = chrome.extras.chooseBrowserTarget { menu.append(browser.submenu(choose: choose)) }
     #endif
     chrome.appendSessionActions(to: &menu, in: context) { [weak self] in self?.logs() }
     if compact {
       let labels = InspectorTabLabels(state: state, slots: chrome.extras.slots)
       let entries: [TabMenuEntry] = labels.tabs.map { tab in
-        .item(labels.label(for: tab), symbol: tab.systemImage, id: "header-panel-\(tab.rawValue)") {
-          chrome.showPanel(tab)
-        }
+        .item(labels.label(for: tab), symbol: tab.systemImage, id: "header-panel-\(tab.rawValue)") { chrome.showPanel(tab) }
       }
       menu += [.divider, .submenu("Right Panel", entries, symbol: "sidebar.trailing")]
     }
@@ -393,56 +319,43 @@ struct SessionOriginBar {
   let origin: CreatingSession
   let open: @MainActor (String) -> Void
   func makeView(in ctx: TabCtx) -> NativeView {
-    let btn = ctx.button(
-      origin.title ?? "another session", help: relation.help, id: relation.identifier
-    ) { open(origin.id) }
+    let btn = ctx.button(origin.title ?? "another session", help: relation.help, id: relation.identifier) { open(origin.id) }
     btn.styleCaptionLink(font: ctx.font(.caption1))
-    let line = NativeStack.iconRow(
-      ctx.muted(relation.label, style: .caption1, lines: 1), btn, spacing: Gap.extraSmall,
-      insets: .edges(Gap.large, Gap.small), alignment: .center)
+    let line = NativeStack.iconRow(ctx.muted(relation.label, style: .caption1, lines: 1), btn, spacing: Gap.extraSmall, insets: .edges(Gap.large, Gap.small), alignment: .center)
     return vCol(0, [line, contentDivider()]).card(.canvas, radius: 0, in: ctx)
   }
 }
 nonisolated enum SessionOrigin {
   static func disclosureKey(_ rowID: String) -> String { "origin-\(rowID)" }
-  static func preview(_ text: String) -> String {
-    text.rawLines.first { !$0.trimmedSpaces.isEmpty }.map(String.init) ?? ""
-  }
+  static func preview(_ text: String) -> String { text.rawLines.first { !$0.trimmedSpaces.isEmpty }.map(String.init) ?? "" }
   static func name(_ txt: String?) -> String? { txt.map { $0.isEmpty ? "Untitled session" : $0 } }
 }
 private func originLine(_ sessionID: String, in ctx: TabCtx) -> NativeView {
   let actions = ctx.conversationActions
-  let lead = hRow(
-    Gap.tiny, [contentIcon("arrow.turn.down.right", size: 12), ctx.muted("From", style: .caption1)])
+  let lead = hRow(Gap.tiny, [contentIcon("arrow.turn.down.right", size: 12), ctx.muted("From", style: .caption1)])
   let name = SessionOrigin.name(actions.sessionTitle?(sessionID))
   let target: NativeView =
     if let name, let open = actions.openSession {
-      ctx.button("@\(name)", help: "Open \(name)", id: "message-origin-open-\(sessionID)") {
-        open(sessionID)
-      }
-    } else { ctx.muted(name.map { "@\($0)" } ?? "another session", style: .caption1, lines: 1) }
+      ctx.button("@\(name)", help: "Open \(name)", id: "message-origin-open-\(sessionID)") { open(sessionID) }
+    } else {
+      ctx.muted(name.map { "@\($0)" } ?? "another session", style: .caption1, lines: 1)
+    }
   return hRow(Gap.tiny, [lead, target]).named("message-origin")
 }
 struct SessionOriginHeader {
   let sessionID: String
   let collapse: @MainActor () -> Void
   func makeView(in ctx: TabCtx) -> NativeView {
-    let btn = ctx.button(
-      "Collapse message", symbol: "chevron.up", iconOnly: true, id: "collapse-session-message",
-      action: collapse)
-    return hRow(Gap.medium, [originLine(sessionID, in: ctx), btn])
+    hRow(Gap.medium, [originLine(sessionID, in: ctx), ctx.button("Collapse message", symbol: "chevron.up", iconOnly: true, id: "collapse-session-message", action: collapse)])
   }
 }
 struct CollapsedSessionMessage {
   let sessionID, preview: String
   let expand: @MainActor () -> Void
   func makeView(in ctx: TabCtx) -> NativeView {
-    let btn = ctx.button(
-      preview, symbol: "chevron.right", help: preview, id: "expand-session-message", action: expand)
+    let btn = ctx.button(preview, symbol: "chevron.right", help: preview, id: "expand-session-message", action: expand)
     btn.describeContent("Show message")
-    return NativeStack.iconRow(
-      originLine(sessionID, in: ctx), btn, spacing: Gap.small, alignment: .center
-    ).named("collapsed-session-message")
+    return NativeStack.iconRow(originLine(sessionID, in: ctx), btn, spacing: Gap.small, alignment: .center).named("collapsed-session-message")
   }
 }
 extension MessageRowView {
@@ -469,36 +382,22 @@ nonisolated public struct ChatTasksPreviewState: Hashable, Sendable {
   }
   var isWaiting: Bool { text?.hasPrefix("\(Self.waitingForYou):") == true }
   var accessibilityLabel: String {
-    let plan = planName.map { " for \($0)" } ?? ""
-    return "Tasks\(plan), \(finished) of \(total) finished\(text.map { ": \($0)" } ?? "")"
+    "Tasks\(planName.map { " for \($0)" } ?? ""), \(finished) of \(total) finished\(text.map { ": \($0)" } ?? "")"
   }
 }
-func chatTasksPreviewBar(
-  read: @escaping @MainActor () -> ChatTasksPreviewState?, open: @escaping @MainActor () -> Void,
-  in ctx: TabCtx
-) -> NativeView {
+func chatTasksPreviewBar(read: @escaping @MainActor () -> ChatTasksPreviewState?, open: @escaping @MainActor () -> Void, in ctx: TabCtx) -> NativeView {
   ObservedContent(read) { state in
     guard let state else { return nil }
-    let countFont = NativeFont.monospacedDigitSystemFont(
-      ofSize: ctx.font(.callout).pointSize, weight: .regular)
-    let count = contentLabel(
-      "\(state.finished)/\(state.total)", font: countFont, color: .secondaryText, lines: 1)
-    let card = ThemeBackdrop.Style.card(
-      tint: .controlTint.opacity(0.1), stroke: .controlTint.opacity(0.25))
-    let icon = contentIcon("checklist", color: ctx.controlAccent)
-    let title = ctx.text("Tasks", style: .callout, weight: .medium, lines: 1)
-    let row = hRow(Gap.small, insets: .toolbar, [icon, title, count])
+    let count = contentLabel("\(state.finished)/\(state.total)", font: .monospacedDigitSystemFont(ofSize: ctx.font(.callout).pointSize, weight: .regular), color: .secondaryText, lines: 1)
+    let card = ThemeBackdrop.Style.card(tint: .controlTint.opacity(0.1), stroke: .controlTint.opacity(0.25))
+    let row = hRow(Gap.small, insets: .toolbar, [contentIcon("checklist", color: ctx.controlAccent), ctx.text("Tasks", style: .callout, weight: .medium, lines: 1), count])
       .card(card, radius: Theme.Radius.large, in: ctx)
     if let text = state.text {
       row.append(ctx.muted("·"))
       let detail = NativeLabel(text, font: ctx.font(.callout), lines: 1)
       if state.isWaiting {
         let attr = MutAttrStr(string: text)
-        let attrs: AttrMap = [
-          .foregroundColor: ctx.tint(Theme.attention), .font: ctx.font(.callout, weight: .medium),
-        ]
-        attr.addAttributes(
-          attrs, range: nsRange(0, ChatTasksPreviewState.waitingForYou.utf16.count))
+        attr.addAttributes([.foregroundColor: ctx.tint(Theme.attention), .font: ctx.font(.callout, weight: .medium)], range: nsRange(0, ChatTasksPreviewState.waitingForYou.utf16.count))
         detail.attributedText = attr
       }
       row.append(detail, share: 1)
@@ -506,11 +405,7 @@ func chatTasksPreviewBar(
       row.appendSpace()
     }
     row.append(contentIcon("chevron.right", size: 12))
-    let btn = ctx.pressable(
-      row, label: state.accessibilityLabel, id: "tasks-preview",
-      help: state.planName ?? "Show the Tasks tab", action: open)
-    let width =
-      ctx.hasDeviceHinge ? ctx.transcriptAppearance.contentWidth.maxWidth : Theme.transcriptWidth
-    return ContentColumn(btn, maximum: width, insets: .edges(Gap.medium, Gap.extraSmall))
+    let btn = ctx.pressable(row, label: state.accessibilityLabel, id: "tasks-preview", help: state.planName ?? "Show the Tasks tab", action: open)
+    return ContentColumn(btn, maximum: ctx.hasDeviceHinge ? ctx.transcriptAppearance.contentWidth.maxWidth : Theme.transcriptWidth, insets: .edges(Gap.medium, Gap.extraSmall))
   }
 }

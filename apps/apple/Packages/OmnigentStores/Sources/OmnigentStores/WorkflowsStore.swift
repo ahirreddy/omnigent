@@ -16,14 +16,8 @@ public import OmnigentCoreFFI
   public private(set) var sharedCursor: String?
   /// A further page of ``shared`` is being read.
   public private(set) var isLoadingMoreShared = false
-  /// The last failed run or list action.
-  public var actionError: CoreError?
   /// A workflow a deep link asked the Workflows page to open.
   public var requestedWorkflowID: String?
-  /// The pages of runs below each run read after its first, by run id.
-  public internal(set) var moreDescendants: [String: [WorkflowRun]] = [:]
-  /// Where the next page of runs below each run starts, once one was read; `nil` after the last.
-  public internal(set) var descendantCursors: [String: String?] = [:]
   /// Runs reading a further page of the runs below them.
   public internal(set) var loadingDescendants: Set<String> = []
   /// Runs whose Stop was taken, until their session is seen idle.
@@ -33,6 +27,8 @@ public import OmnigentCoreFFI
   /// Each session's current run of a workflow, by ``sessionRunKey(workflowID:sessionID:)``.
   public internal(set) var sessionRuns: [String: WorkflowRun] = [:]
   let core: ClientCore
+  private var moreDescendants: [String: [WorkflowRun]] = [:]
+  private var descendantCursors: [String: String?] = [:]
   @ObservationIgnored private var owner: String?
   init(core: ClientCore) { self.core = core }
   func belong(to owner: String) {
@@ -41,8 +37,7 @@ public import OmnigentCoreFFI
     reset()
   }
   func reset() {
-    (owned, ownedCursor, shared, sharedCursor) = (.idle, nil, .idle, nil)
-    (actionError, requestedWorkflowID) = (nil, nil)
+    (owned, ownedCursor, shared, sharedCursor, requestedWorkflowID) = (.idle, nil, .idle, nil, nil)
     (moreDescendants, descendantCursors, stoppingRuns, sessionRuns) = ([:], [:], [], [:])
   }
   /// The caller's workflow or one shared with them, from the lists.
@@ -50,40 +45,33 @@ public import OmnigentCoreFFI
     owned.value?.first { $0.id == id } ?? shared.value?.first { $0.id == id }
   }
   private var ownedSlot: PagedSlot<WorkflowsStore, SavedWorkflow> {
-    .init(
-      items: \.owned, cursor: \.ownedCursor, loading: \.isLoadingMoreOwned, error: \.actionError)
+    .init(items: \.owned, cursor: \.ownedCursor, loading: \.isLoadingMoreOwned)
   }
   private var sharedSlot: PagedSlot<WorkflowsStore, SavedWorkflow> {
-    .init(
-      items: \.shared, cursor: \.sharedCursor, loading: \.isLoadingMoreShared, error: \.actionError)
+    .init(items: \.shared, cursor: \.sharedCursor, loading: \.isLoadingMoreShared)
   }
-  private func loadWorkflows(
-    _ slot: PagedSlot<WorkflowsStore, SavedWorkflow>, _ fetch: (Core) async throws -> WorkflowPage
-  ) async { await loadPage(slot, items: \.workflows, cursor: \.nextCursor, fetch) }
-  private func loadMoreWorkflows(
-    _ slot: PagedSlot<WorkflowsStore, SavedWorkflow>,
-    _ fetch: (Core, String) async throws -> WorkflowPage
-  ) async { await loadMore(slot, id: \.id, items: \.workflows, cursor: \.nextCursor, fetch) }
   /// Reads the first page of the caller's workflows and optionally shared workflows.
   public func loadLists(sharing: Bool) async {
-    await loadOwned()
-    if sharing { await loadShared() }
-  }
-  /// Reads the first page of the caller's workflows.
-  public func loadOwned() async {
-    await loadWorkflows(ownedSlot) { try await $0.workflows(after: nil) }
+    await loadPage(ownedSlot, items: \.workflows, cursor: \.nextCursor) {
+      try await $0.workflows(after: nil)
+    }
+    if sharing {
+      await loadPage(sharedSlot, items: \.workflows, cursor: \.nextCursor) {
+        try await $0.sharedWorkflows(after: nil)
+      }
+    }
   }
   /// Reads the next page of the caller's workflows; a failure keeps the rows read.
   public func loadMoreOwned() async {
-    await loadMoreWorkflows(ownedSlot) { try await $0.workflows(after: $1) }
-  }
-  /// Reads the first page of the workflows shared with the caller.
-  public func loadShared() async {
-    await loadWorkflows(sharedSlot) { try await $0.sharedWorkflows(after: nil) }
+    await loadMore(ownedSlot, id: \.id, items: \.workflows, cursor: \.nextCursor) {
+      try await $0.workflows(after: $1)
+    }
   }
   /// Reads the next page of shared workflows; a failure keeps the rows read.
   public func loadMoreShared() async {
-    await loadMoreWorkflows(sharedSlot) { try await $0.sharedWorkflows(after: $1) }
+    await loadMore(sharedSlot, id: \.id, items: \.workflows, cursor: \.nextCursor) {
+      try await $0.sharedWorkflows(after: $1)
+    }
   }
   /// The ``sessionRuns`` key of `sessionID`'s run of `workflowID`.
   public static func sessionRunKey(workflowID: String, sessionID: String) -> String {
@@ -110,7 +98,7 @@ public import OmnigentCoreFFI
   /// Reads the next page of the runs below `run` of `workflowID`; a failure keeps those read.
   public func loadMoreDescendants(of run: WorkflowRun, workflowID: String) async {
     guard let cursor = descendantCursors[run.id] ?? run.descendantRunsCursor else { return }
-    await withBusy(\.loadingDescendants, run.id, error: \.actionError) { core in
+    await withBusy(\.loadingDescendants, run.id) { core in
       let page = try await core.workflowRunDescendants(
         workflowId: run.workflowId.isEmpty ? workflowID : run.workflowId, runId: run.id,
         sessionId: run.sessionId, after: cursor)
@@ -126,7 +114,7 @@ public import OmnigentCoreFFI
     if sent { stoppingRuns.insert(run.id) }
     return sent
   }
-  /// Asks a run's main agent to pick its plan back up; a failure is in ``actionError``.
+  /// Asks a run's main agent to pick its plan back up.
   @discardableResult public func continuePlan(
     _ run: WorkflowRun, planName: String?, workflowID: String?
   ) async -> Bool {
@@ -135,12 +123,9 @@ public import OmnigentCoreFFI
   }
   private func message(_ run: WorkflowRun, _ text: String) async -> Bool {
     await withBusy(\.runActions, run.id) { core in
-      let res = await coreResult {
-        try await core.sendWorkflowRunMessage(
-          sessionId: run.sessionId, workflowRunId: run.id, text: text)
-      }
-      if case .failure(let err) = res { actionError = err }
-      return (try? res.get()) != nil
+      try await core.sendWorkflowRunMessage(
+        sessionId: run.sessionId, workflowRunId: run.id, text: text)
+      return true
     } ?? false
   }
 }
@@ -253,7 +238,8 @@ public import OmnigentCoreFFI
     guard
       let updated = await write({
         try await $0.setDefaultPolicyEnabled(policyId: policyID, enabled: enabled)
-      }), let rows = policies.value
+      }),
+      let rows = policies.value
     else { return }
     policies = .loaded(rows.map { $0.id == policyID ? updated : $0 })
   }
@@ -326,8 +312,9 @@ public import OmnigentCoreFFI
     if !done.isEmpty {
       archiveProjects.invalidate()
       if let rows = archived.value {
-        (archivedRequest, readingArchivedPage) = (UUID(), false)
-        archived = .loaded(rows.filter { !done.contains($0.id) })
+        (archivedRequest, readingArchivedPage, archived) = (
+          UUID(), false, .loaded(rows.filter { !done.contains($0.id) })
+        )
       } else if case .loading = archived {
         await loadArchived()
       }
@@ -343,7 +330,9 @@ public import OmnigentCoreFFI
   }
   @discardableResult private func write<Value>(_ body: (ClientCore) async throws -> Value) async
     -> Value?
-  { await save(busy: \.isSaving, error: \.error, body) }
+  {
+    await save(busy: \.isSaving, error: \.error, body)
+  }
   @discardableResult private func writeAndReload(
     _ reload: () async -> Void, _ body: (ClientCore) async throws -> Void
   ) async -> Bool {
@@ -434,10 +423,9 @@ public import OmnigentCoreFFI
       var projects = directory.filter { $0.id.map(ids.contains) == true }
       labels.subtract(projects.map(\.name))
       projects += labels.map { ProjectSummary(id: nil, name: $0, icon: nil) }
-      let sorted = projects.sorted {
-        $0.name.localizedStandardCompare($1.name) == .orderedAscending
-      }
-      (choices, completed) = (.loaded(sorted), .now)
+      choices = .loaded(
+        projects.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending })
+      completed = .now
       return true
     } catch {
       if scan == request, !Task.isCancelled { self.error = coreError(error) }

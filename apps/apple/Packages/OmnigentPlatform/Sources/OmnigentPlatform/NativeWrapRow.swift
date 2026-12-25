@@ -3,7 +3,6 @@
 #else
   public import UIKit
 #endif
-
 /// Wrapping horizontal flow container that keeps whole controls intact across lines.
 @MainActor
 public final class NativeWrapRow: NativeLayoutView {
@@ -19,10 +18,7 @@ public final class NativeWrapRow: NativeLayoutView {
   public private(set) var views: [NativeView] = []
   public override init(frame: CGRect) { super.init(frame: frame) }
   /// Creates a wrap row with optional initial views and spacing.
-  public convenience init(
-    spacing: CGFloat = 6, alignsTrailing: Bool = false, insets: ContentInsets = .zero,
-    views: [NativeView] = []
-  ) {
+  public convenience init(spacing: CGFloat = 6, alignsTrailing: Bool = false, insets: ContentInsets = .zero, views: [NativeView] = []) {
     self.init(frame: .zero)
     (self.spacing, self.alignsTrailing, self.insets) = (spacing, alignsTrailing, insets)
     if !views.isEmpty { setViews(views) }
@@ -38,13 +34,10 @@ public final class NativeWrapRow: NativeLayoutView {
   /// Natural width needed to lay out all visible children on a single line.
   public var preferredWidth: CGFloat {
     let visible = views.filter { !$0.isHidden }
-    let itemsWidth = visible.reduce(CGFloat(0)) { $0 + itemSize($1).width }
-    return itemsWidth + CGFloat(max(0, visible.count - 1)) * spacing + insets.horizontal
+    return visible.reduce(CGFloat(0)) { $0 + itemSize($1).width } + CGFloat(max(0, visible.count - 1)) * spacing + insets.horizontal
   }
   /// Required height when wrapping children into `width` points.
-  public func height(for width: CGFloat) -> CGFloat {
-    layoutPass(in: CGRect(x: 0, y: 0, width: width, height: 0), placing: false).height
-  }
+  public func height(for width: CGFloat) -> CGFloat { layoutPass(in: CGRect(x: 0, y: 0, width: width, height: 0), placing: false).height }
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     layoutPass(in: CGRect(x: 0, y: 0, width: limit.width ?? preferredWidth, height: 0), placing: false)
   }
@@ -56,12 +49,10 @@ public final class NativeWrapRow: NativeLayoutView {
     #else
       let minimum: CGFloat = child is UIControl ? 38 : 0
     #endif
-    return CGSize(
-      width: max(minimum, ceil(measured.width)), height: max(minimum, ceil(measured.height)))
+    return CGSize(width: max(minimum, ceil(measured.width)), height: max(minimum, ceil(measured.height)))
   }
   private func layoutPass(in rect: CGRect, placing: Bool) -> CGSize {
-    let rtl = isLayoutRightToLeft
-    let area = insets.inset(rect, rtl: rtl)
+    let (rtl, area) = (isLayoutRightToLeft, insets.inset(rect, rtl: isLayoutRightToLeft))
     let available = area.width
     guard available > 0 else { return CGSize(width: insets.horizontal, height: insets.vertical) }
     let verticalGap = lineSpacing ?? spacing
@@ -72,10 +63,7 @@ public final class NativeWrapRow: NativeLayoutView {
       if placing {
         var leading = alignsTrailing ? available - occupied : 0
         for (child, size) in row {
-          child.place(
-            x: rtl ? area.maxX - leading - size.width : area.minX + leading,
-            y: area.minY + top + floor((rowHeight - size.height) / 2),
-            width: size.width, height: size.height)
+          child.place(x: rtl ? area.maxX - leading - size.width : area.minX + leading, y: area.minY + top + floor((rowHeight - size.height) / 2), width: size.width, height: size.height)
           leading += size.width + spacing
         }
       }
@@ -91,7 +79,6 @@ public final class NativeWrapRow: NativeLayoutView {
       row.append((child, size))
     }
     if !row.isEmpty { finishRow() }
-    return CGSize(
-      width: widestRow + insets.horizontal, height: max(0, top - verticalGap) + insets.vertical)
+    return CGSize(width: widestRow + insets.horizontal, height: max(0, top - verticalGap) + insets.vertical)
   }
 }

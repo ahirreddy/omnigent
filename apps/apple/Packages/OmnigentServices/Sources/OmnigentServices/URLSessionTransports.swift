@@ -25,6 +25,7 @@ final class UncheckedBox<Value>: @unchecked Sendable {
 }
 let unlimitedSessionTimeout: TimeInterval = 60 * 60 * 24 * 365
 let servicesLogger = Logger(subsystem: "ai.omnigent", category: "services")
+let crlfDelimiter = Data("\r\n\r\n".utf8)
 func exchange<Value>(_ slot: inout Value, _ next: Value) -> Value {
   defer { slot = next }
   return slot
@@ -43,6 +44,11 @@ func makeSerialOperationQueue(name: String) -> OperationQueue {
 }
 func afterDelay(_ duration: Duration, _ action: @escaping @Sendable () -> Void) -> Task<Void, Never> {
   Task { if (try? await Task.sleep(for: duration)) != nil { action() } }
+}
+func withDeadline<Value>(_ duration: Duration, onTimeout: @escaping @Sendable () -> Void, body: () async throws -> Value) async rethrows -> Value {
+  let deadline = afterDelay(duration, onTimeout)
+  defer { deadline.cancel() }
+  return try await body()
 }
 func bigEndianBytes(_ value: UInt32) -> Data { Data([24, 16, 8, 0].map { UInt8(truncatingIfNeeded: value >> $0) }) }
 func readBigEndianUInt(_ bytes: some Sequence<UInt8>) -> Int { bytes.reduce(0) { ($0 << 8) | Int($1) } }
@@ -232,8 +238,7 @@ nonisolated private final class PublicImageDelegate: NoRedirectDelegate, @unchec
 }
 /// `HttpTransport` host implementation backed by `URLSession`.
 public final class URLSessionHttpTransport: HttpTransport, Sendable {
-  private let session: URLSession
-  private let heldSession: URLSession
+  private let session, heldSession: URLSession
   private let routes: PhoneRelayRoutes?
   private let workspace: PhoneRelayRoutes.Workspace?
   private let redirectPolicy = RefuseRedirects()

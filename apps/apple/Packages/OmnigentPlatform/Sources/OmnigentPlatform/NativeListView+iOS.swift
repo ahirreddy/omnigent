@@ -3,8 +3,7 @@
   @MainActor
   private func measureHosted(_ content: NativeView, width: CGFloat?) -> CGSize {
     let validWidth = width.flatMap { $0 > 0 && $0.isFinite ? $0 : nil }
-    return (content as? any NativeMeasuring)?.preferredSize(in: .init(width: validWidth))
-      ?? content.contentSizeThatFits(width: validWidth)
+    return (content as? any NativeMeasuring)?.preferredSize(in: .init(width: validWidth)) ?? content.contentSizeThatFits(width: validWidth)
   }
   /// UIKit cell host wrapping a ``NativeView`` with direct measurement forwarding.
   @MainActor
@@ -49,13 +48,9 @@
       content.place(in: contentView.bounds)
     }
     override func sizeThatFits(_ size: CGSize) -> CGSize { measureHosted(content, width: size.width) }
-    func contextMenuInteraction(
-      _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
-    ) -> UIContextMenuConfiguration? {
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
       guard let actions = menuProvider?(), !actions.isEmpty else { return nil }
-      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-        NativeMenu.makeUIMenu(actions.map(\.menuItem))
-      }
+      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in NativeMenu.makeUIMenu(actions.map(\.menuItem)) }
     }
   }
   @MainActor
@@ -97,50 +92,28 @@
       applySelectionPolicy()
       syncDoubleTapGesture()
     }
-    /// Frame of `id` in table coordinates, or `nil` when absent.
-    public func rowRect(for id: RowID) -> CGRect? { rowToIndexPath[id].map { tableView.rectForRow(at: $0) } }
-    /// Currently mounted row view for `id`, if visible.
-    public func visibleRowView(for id: RowID) -> NativeView? {
-      rowToIndexPath[id].flatMap { tableView.cellForRow(at: $0) }.map { ($0 as? NativeListHostCell)?.content ?? $0 }
-    }
-    /// Rebinds all currently visible row views in place.
-    public func reconfigureVisible() {
+    func reconfigureVisiblePlatform() {
       let width = tableView.bounds.width
       for cell in tableView.visibleCells {
-        if let path = tableView.indexPath(for: cell), let id = rowID(at: path) {
-          configureTouchCell(cell, id: id, width: width)
-        }
+        if let path = tableView.indexPath(for: cell), let id = rowID(at: path) { configureTouchCell(cell, id: id, width: width) }
       }
     }
-    /// Recalculates heights for all rows.
-    public func invalidateRowHeights() { invalidateTouchRowHeights() }
-    /// Recalculates heights for the specified row identifiers.
-    public func invalidateRowHeights(_ ids: Set<RowID>) { if !ids.isEmpty { invalidateTouchRowHeights() } }
-    /// Scrolls to reveal `id` at `position`, deferring until viewport height is positive.
-    public func reveal(_ id: RowID, position: NativeListRevealPosition = .nearest) {
+    func invalidateAllRowHeightsPlatform() { invalidateTouchRowHeights() }
+    func invalidateRowHeightsPlatform(_ ids: Set<RowID>) { if !ids.isEmpty { invalidateTouchRowHeights() } }
+    func revealPlatform(_ id: RowID, position: NativeListRevealPosition) {
       guard let path = rowToIndexPath[id] else { return }
       guard tableView.bounds.height > 0 else {
         pendingReveal = (id, position)
         return
       }
       pendingReveal = nil
-      let scrollPosition: UITableView.ScrollPosition =
-        switch position {
-        case .nearest: .none
-        case .top: .top
-        case .center: .middle
-        case .bottom: .bottom
-        }
+      let scrollPosition: UITableView.ScrollPosition = switch position {
+      case .nearest: .none
+      case .top: .top
+      case .center: .middle
+      case .bottom: .bottom
+      }
       tableView.scrollToRow(at: path, at: scrollPosition, animated: false)
-    }
-    /// Scrolls immediately to the top of the list.
-    public func scrollToTop() {
-      tableView.setContentOffset(CGPoint(x: 0, y: -tableView.adjustedContentInset.top), animated: false)
-    }
-    /// Scrolls immediately to the bottom of the list.
-    public func scrollToBottom() {
-      let bottom = tableView.contentSize.height - tableView.bounds.height + tableView.adjustedContentInset.bottom
-      tableView.setContentOffset(CGPoint(x: 0, y: max(-tableView.adjustedContentInset.top, bottom)), animated: false)
     }
     func arrangePlatform(in rect: CGRect) {
       tableView.place(in: rect)
@@ -152,34 +125,25 @@
     func reconfigureRows(_ ids: Set<RowID>) {
       let width = tableView.bounds.width
       for id in ids {
-        if let path = rowToIndexPath[id], let cell = tableView.cellForRow(at: path) {
-          configureTouchCell(cell, id: id, width: width)
-        }
+        if let path = rowToIndexPath[id], let cell = tableView.cellForRow(at: path) { configureTouchCell(cell, id: id, width: width) }
       }
     }
     func applySelectionPolicy() {
       (tableView.allowsSelection, tableView.allowsMultipleSelection) = (
-        isEnabled && (selectionMode != .none || activationPolicy != .none), selectionMode == .multiple
-      )
+        isEnabled && (selectionMode != .none || activationPolicy != .none), selectionMode == .multiple)
     }
     func applyRowHeightMode() {
-      (tableView.rowHeight, tableView.estimatedRowHeight) =
-        switch rowHeight {
-        case .fixed(let height): (height, height)
-        case .measured(let estimated, _), .automatic(let estimated): (UITableView.automaticDimension, estimated)
-        }
+      (tableView.rowHeight, tableView.estimatedRowHeight) = switch rowHeight {
+      case .fixed(let height): (height, height)
+      case .measured(let estimated, _), .automatic(let estimated): (UITableView.automaticDimension, estimated)
+      }
     }
     func applyHighlightStyle() { for cell in tableView.visibleCells { cell.selectionStyle = cellSelectionStyle } }
     func applySeparators() { tableView.separatorStyle = showsSeparators ? .singleLine : .none }
-    func applyContentInsets() {
-      let edges = resolvedEdgeInsets()
-      tableView.contentInset = UIEdgeInsets(top: edges.top, left: edges.left, bottom: edges.bottom, right: edges.right)
-    }
+    func applyContentInsets() { tableView.contentInset = resolvedEdgeInsets() }
     func measureTotalHeight(for width: CGFloat) -> CGFloat {
       let effectiveWidth = max(0, width - contentInsets.horizontal)
-      if case .automatic = rowHeight, tableView.contentSize.height > 0 {
-        return ceil(tableView.contentSize.height + contentInsets.vertical)
-      }
+      if case .automatic = rowHeight, tableView.contentSize.height > 0 { return ceil(tableView.contentSize.height + contentInsets.vertical) }
       var total: CGFloat = 0
       for section in sections {
         if let header = section.header { total += resolvedHeaderHeight(header, fallback: 28) }
@@ -197,8 +161,7 @@
     }
     func rowCount(in section: Int) -> Int { sections.indices.contains(section) ? sections[section].rows.count : 0 }
     func rowID(at path: IndexPath) -> RowID? {
-      sections.indices.contains(path.section) && sections[path.section].rows.indices.contains(path.row)
-        ? sections[path.section].rows[path.row] : nil
+      sections.indices.contains(path.section) && sections[path.section].rows.indices.contains(path.row) ? sections[path.section].rows[path.row] : nil
     }
     private func configureTouchCell(_ cell: UITableViewCell, id: RowID, width: CGFloat) {
       let state = rowState(for: id, width: width)
@@ -210,26 +173,20 @@
         tableView.beginUpdates()
         tableView.endUpdates()
       }
-      if !scrolls || maximumHeight != nil { invalidateMeasurement() }
+      invalidateSelfSizingIfNeeded()
     }
     private func rebuildIndexPaths(_ sections: [NativeListSection<SectionID, RowID>]) -> [RowID: IndexPath] {
       var map: [RowID: IndexPath] = [:]
       for (sectionIndex, section) in sections.enumerated() {
-        for (rowIndex, id) in section.rows.enumerated() where map[id] == nil {
-          map[id] = IndexPath(row: rowIndex, section: sectionIndex)
-        }
+        for (rowIndex, id) in section.rows.enumerated() where map[id] == nil { map[id] = IndexPath(row: rowIndex, section: sectionIndex) }
       }
       return map
     }
-    func applyPlatformSections(
-      from previous: [NativeListSection<SectionID, RowID>],
-      to next: [NativeListSection<SectionID, RowID>], forceReload: Bool
-    ) {
+    func applyPlatformSections(from previous: [NativeListSection<SectionID, RowID>], to next: [NativeListSection<SectionID, RowID>], forceReload: Bool) {
       let nextMap = rebuildIndexPaths(next)
       let anchor = preserveScrollAnchor && !previous.isEmpty ? findTouchScrollAnchor(in: previous, nextMap: nextMap) : nil
       rowToIndexPath = nextMap
-      let sameSectionShell =
-        !forceReload && !previous.isEmpty && previous.count == next.count
+      let sameSectionShell = !forceReload && !previous.isEmpty && previous.count == next.count
         && zip(previous, next).allSatisfy { $0.id == $1.id && $0.header == $1.header && $0.footer == $1.footer }
       var didMutate = false
       if sameSectionShell {
@@ -261,17 +218,12 @@
         }
       }
     }
-    private func findTouchScrollAnchor(
-      in previous: [NativeListSection<SectionID, RowID>], nextMap: [RowID: IndexPath]
-    ) -> (IndexPath, CGFloat)? {
+    private func findTouchScrollAnchor(in previous: [NativeListSection<SectionID, RowID>], nextMap: [RowID: IndexPath]) -> (IndexPath, CGFloat)? {
       guard tableView.contentOffset.y > 0.5 else { return nil }
       for oldPath in (tableView.indexPathsForVisibleRows ?? []).sorted() {
-        guard previous.indices.contains(oldPath.section),
-          previous[oldPath.section].rows.indices.contains(oldPath.row) else { continue }
+        guard previous.indices.contains(oldPath.section), previous[oldPath.section].rows.indices.contains(oldPath.row) else { continue }
         let id = previous[oldPath.section].rows[oldPath.row]
-        if isAnchorCandidate?(id) ?? true, let newPath = nextMap[id] {
-          return (newPath, tableView.rectForRow(at: oldPath).minY - tableView.contentOffset.y)
-        }
+        if isAnchorCandidate?(id) ?? true, let newPath = nextMap[id] { return (newPath, tableView.rectForRow(at: oldPath).minY - tableView.contentOffset.y) }
       }
       return nil
     }
@@ -299,8 +251,7 @@
     func headerView(in section: Int) -> UIView? {
       guard sections.indices.contains(section), case .custom(let customReuseID, _) = sections[section].header else { return nil }
       let key = "native-list-header-\(customReuseID)"
-      let host =
-        tableView.dequeueReusableHeaderFooterView(withIdentifier: key) as? NativeListHostHeaderView
+      let host = tableView.dequeueReusableHeaderFooterView(withIdentifier: key) as? NativeListHostHeaderView
         ?? NativeListHostHeaderView(content: makeHeader?(customReuseID) ?? NativeView(frame: .zero), reuseIdentifier: key)
       let sectionID = sections[section].id
       configureHeader?(host.content, sectionID)
@@ -311,16 +262,13 @@
       return host
     }
     func headerHeight(in section: Int) -> CGFloat {
-      guard sections.indices.contains(section), let header = sections[section].header else {
-        return style == .plain ? 0 : UITableView.automaticDimension
-      }
+      guard sections.indices.contains(section), let header = sections[section].header else { return style == .plain ? 0 : UITableView.automaticDimension }
       return resolvedHeaderHeight(header, fallback: UITableView.automaticDimension)
     }
     func rowHeight(at path: IndexPath) -> CGFloat {
       switch rowHeight {
       case .fixed(let height): height
-      case .measured(let estimated, let measure):
-        rowID(at: path).flatMap { tableView.bounds.width > 0 ? max(1, measure($0, tableView.bounds.width)) : nil } ?? estimated
+      case .measured(let estimated, let measure): rowID(at: path).flatMap { tableView.bounds.width > 0 ? max(1, measure($0, tableView.bounds.width)) : nil } ?? estimated
       case .automatic: UITableView.automaticDimension
       }
     }
@@ -329,11 +277,9 @@
       let key = reuseID?(id) ?? "row"
       let cell: UITableViewCell =
         if configureUIKitCell != nil {
-          tableView.dequeueReusableCell(withIdentifier: key) ?? makeUIKitCell?(tableView, key)
-            ?? UITableViewCell(style: .default, reuseIdentifier: key)
+          tableView.dequeueReusableCell(withIdentifier: key) ?? makeUIKitCell?(tableView, key) ?? UITableViewCell(style: .default, reuseIdentifier: key)
         } else {
-          tableView.dequeueReusableCell(withIdentifier: key) as? NativeListHostCell
-            ?? NativeListHostCell(content: makeRow(key), reuseIdentifier: key)
+          tableView.dequeueReusableCell(withIdentifier: key) as? NativeListHostCell ?? NativeListHostCell(content: makeRow(key), reuseIdentifier: key)
         }
       cell.selectionStyle = cellSelectionStyle
       configureTouchCell(cell, id: id, width: tableView.bounds.width)
@@ -347,14 +293,11 @@
     func didSelect(at path: IndexPath) {
       guard !isUpdatingSelection, let id = rowID(at: path) else { return }
       if selectionMode == .none { tableView.deselectRow(at: path, animated: true) } else {
-        let previous = selection
-        if selectionMode == .multiple { selection.insert(id) } else { selection = [id] }
-        reconfigureRows(previous.symmetricDifference(selection))
-        if previous != selection { onSelectionChanged?(selection) }
+        var next = selectionMode == .multiple ? selection : Set<RowID>()
+        next.insert(id)
+        commitUserSelection(next)
       }
-      if activationPolicy == .singleClick {
-        onActivate?(id, NativeListActivation(trigger: .click, commandModifier: false))
-      }
+      if activationPolicy == .singleClick { onActivate?(id, NativeListActivation(trigger: .click, commandModifier: false)) }
     }
     func didDeselect(at path: IndexPath) {
       guard !isUpdatingSelection, selectionMode != .none, let id = rowID(at: path) else { return }
@@ -364,22 +307,18 @@
         isUpdatingSelection = false
         return
       }
-      let previous = selection
-      selection.remove(id)
-      reconfigureRows([id])
-      if previous != selection { onSelectionChanged?(selection) }
+      var next = selection
+      next.remove(id)
+      commitUserSelection(next)
     }
     func contextMenu(at path: IndexPath) -> UIContextMenuConfiguration? {
       guard isEnabled, let id = rowID(at: path), let actions = contextMenu?(id), !actions.isEmpty else { return nil }
-      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-        NativeMenu.makeUIMenu(actions.map(\.menuItem))
-      }
+      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in NativeMenu.makeUIMenu(actions.map(\.menuItem)) }
     }
     private func swipe(at path: IndexPath, provider: ((RowID) -> [NativeListAction])?) -> UISwipeActionsConfiguration? {
       guard isEnabled, let id = rowID(at: path), let actions = provider?(id) else { return nil }
       let items = actions.filter(\.isEnabled).map { action in
-        let contextual = UIContextualAction(style: action.isDestructive ? .destructive : .normal, title: action.title) {
-          _, _, completion in
+        let contextual = UIContextualAction(style: action.isDestructive ? .destructive : .normal, title: action.title) { _, _, completion in
           action.perform()
           completion(true)
         }
@@ -392,15 +331,10 @@
     func leadingSwipe(at path: IndexPath) -> UISwipeActionsConfiguration? { swipe(at: path, provider: leadingSwipeActions) }
     func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
       guard isEnabled, activationPolicy == .doubleClick,
-        let path = tableView.indexPathForRow(at: recognizer.location(in: tableView)), let id = rowID(at: path)
-      else { return }
+        let path = tableView.indexPathForRow(at: recognizer.location(in: tableView)), let id = rowID(at: path) else { return }
       onActivate?(id, NativeListActivation(trigger: .doubleClick, commandModifier: false))
     }
-    func handleKeyboardActivation(command: Bool) -> Bool {
-      guard isEnabled, let target = firstSelectedRow() else { return false }
-      onActivate?(target, NativeListActivation(trigger: .keyboard, commandModifier: command))
-      return true
-    }
+    func handleKeyboardActivation(command: Bool) -> Bool { activateSelectedRow(command: command) }
   }
   @MainActor
   final class NativeListUITableView: UITableView {
@@ -409,13 +343,11 @@
     override var canBecomeFirstResponder: Bool { canAcceptFirstResponder }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       if let key = presses.first?.key {
-        if key.modifierFlags.intersection([.command, .control, .alternate]).isEmpty,
-          let mapped = Self.mapKey(key), owner?.handleKeyDown(mapped) == true { return }
-        if key.keyCode == .keyboardReturnOrEnter, owner?.activatesOnReturn == true,
-          key.modifierFlags.isSubset(of: [.command]),
+        if key.modifierFlags.isDisjoint(with: [.command, .control, .alternate]), let mapped = Self.mapKey(key), owner?.handleKeyDown(mapped) == true { return }
+        if key.keyCode == .keyboardReturnOrEnter, owner?.activatesOnReturn == true, key.modifierFlags.isSubset(of: [.command]),
           owner?.handleKeyboardActivation(command: key.modifierFlags.contains(.command)) == true { return }
-        if key.keyCode == .keyboardSpacebar, owner?.activatesOnSpace == true,
-          key.modifierFlags.isEmpty, owner?.handleKeyboardActivation(command: false) == true { return }
+        if key.keyCode == .keyboardSpacebar, owner?.activatesOnSpace == true, key.modifierFlags.isEmpty,
+          owner?.handleKeyboardActivation(command: false) == true { return }
       }
       super.pressesBegan(presses, with: event)
     }
@@ -427,10 +359,7 @@
       case .keyboardRightArrow: .right
       case .keyboardReturnOrEnter: .activate
       case .keyboardEscape: .escape
-      default:
-        key.characters.unicodeScalars.first.flatMap {
-          $0.value >= 0x20 && $0.value != 0x7F ? .character(key.characters) : nil
-        }
+      default: key.characters.unicodeScalars.first.flatMap { $0.value >= 0x20 && $0.value != 0x7F ? .character(key.characters) : nil }
       }
     }
   }
@@ -442,30 +371,16 @@
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? { owner?.headerTitle(in: section) }
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? { owner?.footerTitle(in: section) }
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? { owner?.headerView(in: section) }
-    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-      owner?.headerHeight(in: section) ?? UITableView.automaticDimension
-    }
-    func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-      owner?.rowHeight(at: indexPath) ?? UITableView.automaticDimension
-    }
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-      owner?.cell(at: indexPath) ?? UITableViewCell()
-    }
-    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-      owner?.willDisplay(at: indexPath)
-    }
+    func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat { owner?.headerHeight(in: section) ?? UITableView.automaticDimension }
+    func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat { owner?.rowHeight(at: indexPath) ?? UITableView.automaticDimension }
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell { owner?.cell(at: indexPath) ?? UITableViewCell() }
+    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) { owner?.willDisplay(at: indexPath) }
     func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? { owner?.willSelect(at: indexPath) }
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) { owner?.didSelect(at: indexPath) }
     func tableView(_ tableView: UITableView, didDeselectRowAt indexPath: IndexPath) { owner?.didDeselect(at: indexPath) }
-    func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-      owner?.contextMenu(at: indexPath)
-    }
-    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-      owner?.trailingSwipe(at: indexPath)
-    }
-    func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-      owner?.leadingSwipe(at: indexPath)
-    }
+    func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? { owner?.contextMenu(at: indexPath) }
+    func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? { owner?.trailingSwipe(at: indexPath) }
+    func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? { owner?.leadingSwipe(at: indexPath) }
     @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) { owner?.handleDoubleTap(recognizer) }
   }
 #endif

@@ -1,5 +1,4 @@
 public import OmnigentPlatform
-
 #if os(macOS)
   public import AppKit
   private typealias ColorWell = NSColorWell
@@ -18,25 +17,12 @@ public final class TerminalSettingsView: NativeLayoutView {
     }
     override func arrange(in rect: CGRect) { _ = measure?(rect.width, true) }
   }
-  private let form = FormContent(frame: .zero)
+  private let form = FormContent(frame: .zero), palette = TerminalPaletteView(frame: .zero), overrides = TerminalConfigEditor(frame: .zero), message = NativeLabel()
+  private let (preset, pointsMenu, font, history, clipboard) = (NativeChoicePicker(), NativeChoicePicker(), NativeChoicePicker(), NativeChoicePicker(), NativeChoicePicker())
+  private let (blink, smoothScroll) = (NativeToggle(), NativeToggle()), size = NativeStepper(range: TerminalPreferences.fontSizes, step: 1), runtimeSource: GhosttyRuntimeSource
   private lazy var scroll = NativeScrollPane(content: form)
-  private let (preset, pointsMenu, font, history, clipboard) = (
-    NativeChoicePicker(), NativeChoicePicker(), NativeChoicePicker(), NativeChoicePicker(),
-    NativeChoicePicker()
-  )
-  private let (blink, smoothScroll) = (NativeToggle(), NativeToggle())
-  private let palette = TerminalPaletteView(frame: .zero)
-  private let overrides = TerminalConfigEditor(frame: .zero)
-  private let size = NativeStepper(range: TerminalPreferences.fontSizes, step: 1)
-  private let message = NativeLabel()
-  private let runtimeSource: GhosttyRuntimeSource
-  private var preferences: TerminalAppearance
-  private var families: [String] = []
-  private var context = NativeViewContext()
-  private var settings: [TerminalSetting] = []
-  private var (startupWarning, errorMessage): (String?, String?) = (nil, nil)
-  private var fontTask: Task<Void, Never>?
-  private var defaultsObservation: NativeDefaultsObservation?
+  private var preferences: TerminalAppearance, families: [String] = [], context = NativeViewContext(), settings: [TerminalSetting] = []
+  private var (startupWarning, errorMessage): (String?, String?) = (nil, nil), fontTask: Task<Void, Never>?, defaultsObservation: NativeDefaultsObservation?
   #if os(macOS)
     private let optionAsAlt = NativeToggle()
   #endif
@@ -47,12 +33,8 @@ public final class TerminalSettingsView: NativeLayoutView {
     do {
       let runtime = try runtimeSource()
       preferences = runtime.appearance
-      if let skipped = runtime.skippedConfiguration {
-        (preferences.customConfig, startupWarning) = (skipped.text, skipped.warning)
-      }
-    } catch {
-      (preferences, errorMessage) = (TerminalPreferences.load(over: .system()), error.description)
-    }
+      if let skipped = runtime.skippedConfiguration { (preferences.customConfig, startupWarning) = (skipped.text, skipped.warning) }
+    } catch { (preferences, errorMessage) = (TerminalPreferences.load(over: .system()), error.description) }
     super.init(frame: .zero)
     form.measure = { [weak self] width, place in self?.arrangeForm(width, place: place) ?? 0 }
     addSubview(scroll)
@@ -60,26 +42,20 @@ public final class TerminalSettingsView: NativeLayoutView {
     onAppearanceChange { [weak self] in self?.refresh() }
     installControls()
     refresh()
-    defaultsObservation = NativeDefaultsObservation(.standard) { [weak self] in
-      self?.refreshExternalDefaults()
-    }
+    defaultsObservation = NativeDefaultsObservation(.standard) { [weak self] in self?.refreshExternalDefaults() }
   }
   /// Applies settings search requests and any disabled state inherited from the host.
   public func update(in context: NativeViewContext) {
     self.context = context
-    for row in settings { row.update(context) }
+    settings.forEach { $0.update(context) }
     font.isEnabled = context.isEnabled && !families.isEmpty
     overrides.display(preferences.customConfig, enabled: context.isEnabled)
     updatePalette()
   }
   /// The full form's height at the width available in a settings pane.
-  public func sizeThatFits(width: CGFloat) -> CGSize {
-    CGSize(width: width, height: arrangeForm(width, place: false))
-  }
+  public func sizeThatFits(width: CGFloat) -> CGSize { CGSize(width: width, height: arrangeForm(width, place: false)) }
   /// Preferred size for the settings form.
-  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    sizeThatFits(width: limit.width ?? (bounds.width > 0 ? bounds.width : 480))
-  }
+  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize { sizeThatFits(width: limit.width ?? (bounds.width > 0 ? bounds.width : 480)) }
   /// Lays out the scrollable settings form.
   public override func arrange(in rect: CGRect) { scroll.place(in: rect) }
   private func installControls() {
@@ -97,33 +73,23 @@ public final class TerminalSettingsView: NativeLayoutView {
     add("Smooth scrolling", "smooth-scrolling", smoothScroll)
     heading("Clipboard")
     add("Copying from terminals", "clipboard", clipboard)
-    note(
-      "Allowing copying also lets terminal programs silently replace your clipboard with text "
-        + "or commands you didn\u{2019}t intend to paste.")
+    note("Allowing copying also lets terminal programs silently replace your clipboard with text or commands you didn\u{2019}t intend to paste.")
     heading("Colors")
     form.addSubview(palette)
     heading("Ghostty configuration")
-    note(
-      "Local overrides take precedence over the controls above. Enter one setting per line, "
-        + "such as font-size = 15. Apply or revert your draft to edit colors.")
+    note("Local overrides take precedence over the controls above. Enter one setting per line, such as font-size = 15. Apply or revert your draft to edit colors.")
     message.textColor = .systemOrange
-    for view in [overrides, message] as [NativeView] { form.addSubview(view) }
+    [overrides, message].forEach { form.addSubview($0) }
     configureActions()
   }
-  private func note(_ text: String) {
-    form.addSubview(NativeLabel(text, font: .preferredFont(forTextStyle: .caption1), secondary: true))
-  }
+  private func note(_ text: String) { form.addSubview(NativeLabel(text, font: .preferredFont(forTextStyle: .caption1), secondary: true)) }
   private func heading(_ title: String) {
     let label = NativeLabel(title, font: .preferredFont(forTextStyle: .headline))
     label.isHeading = true
     form.addSubview(label)
   }
-  private func add(
-    _ label: String, _ suffix: String, _ control: NativeControl, companion: NativeChoicePicker? = nil
-  ) {
-    let row = TerminalSetting(
-      label, id: "settings.terminal-\(suffix)", control: control, companion: companion
-    ) { [weak self] in self?.scroll.reveal($0) }
+  private func add(_ label: String, _ suffix: String, _ control: NativeControl, companion: NativeChoicePicker? = nil) {
+    let row = TerminalSetting(label, id: "settings.terminal-\(suffix)", control: control, companion: companion) { [weak self] in self?.scroll.reveal($0) }
     settings.append(row)
     form.addSubview(row)
   }
@@ -166,9 +132,7 @@ public final class TerminalSettingsView: NativeLayoutView {
       picker.configureAccessibility(value: titles[selection])
     #endif
   }
-  private func setCase<Choice: CaseIterable & Equatable>(
-    _ picker: NativeChoicePicker, _ current: Choice, title: (Choice) -> String
-  ) {
+  private func setCase<Choice: CaseIterable & Equatable>(_ picker: NativeChoicePicker, _ current: Choice, title: (Choice) -> String) {
     let all = Array(Choice.allCases)
     setChoices(picker, all.map(title), selection: all.firstIndex(of: current) ?? 0)
   }
@@ -176,37 +140,22 @@ public final class TerminalSettingsView: NativeLayoutView {
     refreshClipboard()
     updatePalette()
     let storedSmooth = TerminalPreferences.smoothScrollingEnabled()
-    if preferences.smoothScrolling != storedSmooth {
-      (preferences.smoothScrolling, smoothScroll.isOn) = (storedSmooth, storedSmooth)
-    }
+    if preferences.smoothScrolling != storedSmooth { (preferences.smoothScrolling, smoothScroll.isOn) = (storedSmooth, storedSmooth) }
   }
-  private func refreshClipboard() {
-    setCase(clipboard, TerminalClipboardPolicy.current(), title: \.title)
-  }
+  private func refreshClipboard() { setCase(clipboard, TerminalClipboardPolicy.current(), title: \.title) }
   private func refresh() {
     setCase(preset, preferences.preset, title: \.label)
-    let common: [Double] = [8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 36, 40, 48]
-    let sizes = Set(common + [preferences.fontSize]).sorted()
-    setChoices(
-      pointsMenu, sizes.map { "\($0.formatted()) pt" },
-      selection: sizes.firstIndex(of: preferences.fontSize) ?? 0)
-    pointsMenu.onSelect = { [weak self] id in
-      if let idx = Int(id), sizes.indices.contains(idx) { self?.edit { $0.fontSize = sizes[idx] } }
-    }
-    (size.value, blink.isOn, smoothScroll.isOn) = (
-      preferences.fontSize, preferences.cursorBlink, preferences.smoothScrolling
-    )
+    let sizes = Set([8.0, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 36, 40, 48, preferences.fontSize]).sorted()
+    setChoices(pointsMenu, sizes.map { "\($0.formatted()) pt" }, selection: sizes.firstIndex(of: preferences.fontSize) ?? 0)
+    pointsMenu.onSelect = { [weak self] id in if let idx = Int(id), sizes.indices.contains(idx) { self?.edit { $0.fontSize = sizes[idx] } } }
+    (size.value, blink.isOn, smoothScroll.isOn) = (preferences.fontSize, preferences.cursorBlink, preferences.smoothScrolling)
     size.configureAccessibility(value: "\(preferences.fontSize.formatted()) pt")
     #if os(macOS)
       optionAsAlt.isOn = preferences.optionAsAlt
     #endif
     let fallback = TerminalFonts.systemFamily ?? "Default"
-    let titles =
-      families.isEmpty ? [preferences.fontFamily ?? fallback] : ["System (\(fallback))"] + families
-    let fontIdx =
-      families.isEmpty
-      ? 0 : (preferences.fontFamily.flatMap(families.firstIndex(of:)).map { $0 + 1 } ?? 0)
-    setChoices(font, titles, selection: fontIdx)
+    let titles = families.isEmpty ? [preferences.fontFamily ?? fallback] : ["System (\(fallback))"] + families
+    setChoices(font, titles, selection: families.isEmpty ? 0 : (preferences.fontFamily.flatMap(families.firstIndex(of:)).map { $0 + 1 } ?? 0))
     setCase(history, preferences.scrollback, title: \.label)
     refreshClipboard()
     let issue = errorMessage ?? startupWarning
@@ -223,21 +172,17 @@ public final class TerminalSettingsView: NativeLayoutView {
       refresh()
     }
   }
-  private func bindCase<Choice: CaseIterable & Sendable>(
-    _ picker: NativeChoicePicker, _ action: @escaping @MainActor (Choice) -> Void
-  ) {
+  private func bindCase<Choice: CaseIterable & Sendable>(_ picker: NativeChoicePicker, _ action: @escaping @MainActor (Choice) -> Void) {
     let all = Array(Choice.allCases)
     picker.onSelect = { id in if let idx = Int(id), all.indices.contains(idx) { action(all[idx]) } }
   }
-  private func bindEdit<Value>(
-    _ change: @escaping @MainActor (inout TerminalAppearance, Value) -> Void
-  ) -> @MainActor (Value) -> Void { { [weak self] value in self?.edit { change(&$0, value) } } }
+  private func bindEdit<Value>(_ change: @escaping @MainActor (inout TerminalAppearance, Value) -> Void) -> @MainActor (Value) -> Void {
+    { [weak self] value in self?.edit { change(&$0, value) } }
+  }
   private func configureActions() {
     bindCase(preset, bindEdit { $0.applyPreset($1) })
     palette.onChange = { [weak self] slot, hex in self?.edit { $0.setColorHex(hex, for: slot) } }
-    palette.onReset = { [weak self] in
-      self?.edit { app in for slot in TerminalColorSlot.allCases { app.setColorHex(nil, for: slot) } }
-    }
+    palette.onReset = { [weak self] in self?.edit { app in TerminalColorSlot.allCases.forEach { app.setColorHex(nil, for: $0) } } }
     overrides.onDraftChanged = { [weak self] in
       guard let self else { return }
       updatePalette()
@@ -246,18 +191,12 @@ public final class TerminalSettingsView: NativeLayoutView {
         refresh()
       }
     }
-    overrides.onApply = bindEdit { $0.customConfig = $1 }
-    size.onChange = bindEdit { $0.fontSize = $1 }
-    blink.onChange = bindEdit { $0.cursorBlink = $1 }
-    smoothScroll.onChange = bindEdit { $0.smoothScrolling = $1 }
+    (overrides.onApply, size.onChange, blink.onChange, smoothScroll.onChange) = (
+      bindEdit { $0.customConfig = $1 }, bindEdit { $0.fontSize = $1 }, bindEdit { $0.cursorBlink = $1 }, bindEdit { $0.smoothScrolling = $1 })
     #if os(macOS)
       optionAsAlt.onChange = bindEdit { $0.optionAsAlt = $1 }
     #endif
-    font.onSelect = { [weak self] id in
-      if let self, let idx = Int(id) {
-        edit { $0.fontFamily = idx == 0 ? nil : self.families[idx - 1] }
-      }
-    }
+    font.onSelect = { [weak self] id in if let self, let idx = Int(id) { edit { $0.fontFamily = idx == 0 ? nil : self.families[idx - 1] } } }
     bindCase(history, bindEdit { $0.scrollback = $1 })
     bindCase(clipboard) { [weak self] (policy: TerminalClipboardPolicy) in
       UserDefaults.standard.set(policy.rawValue, forKey: TerminalClipboardPolicy.key)
@@ -279,18 +218,13 @@ public final class TerminalSettingsView: NativeLayoutView {
 }
 
 private final class TerminalSetting: NativeLayoutView {
-  let caption: NativeLabel
-  let control: NativeControl
+  let caption: NativeLabel, control: NativeControl
   private let companion: NativeChoicePicker?
   private var reveal: NativeSettingsRowReveal?
-  init(
-    _ title: String, id: String, control: NativeControl, companion: NativeChoicePicker? = nil,
-    revealRow: @escaping (NativeView) -> Void
-  ) {
-    (self.control, self.companion) = (control, companion)
-    caption = NativeLabel(title, font: .preferredFont(forTextStyle: .body))
+  init(_ title: String, id: String, control: NativeControl, companion: NativeChoicePicker? = nil, revealRow: @escaping (NativeView) -> Void) {
+    (self.control, self.companion, caption) = (control, companion, NativeLabel(title, font: .preferredFont(forTextStyle: .body)))
     super.init(frame: .zero)
-    for view in [caption, companion, control].compactMap(\.self) { addSubview(view) }
+    [caption, companion, control].compactMap(\.self).forEach { addSubview($0) }
     setSurface(cornerRadius: 8)
     caption.configureAccessibility(isElement: false)
     control.identify(id, label: title)
@@ -310,26 +244,18 @@ private final class TerminalSetting: NativeLayoutView {
   override func arrange(in rect: CGRect) { _ = layoutRow(at: rect.width, place: true) }
   private func layoutRow(at width: CGFloat, place: Bool) -> CGFloat {
     let available = max(1, width - 24)
-    var ctlSize = control.intrinsicContentSize
+    var (ctlSize, compSize) = (control.intrinsicContentSize, companion?.intrinsicContentSize ?? .zero)
     #if os(macOS)
-      if let picker = control as? NativeChoicePicker {
-        ctlSize.width = max(ctlSize.width, ceil(picker.attributedTitle.size().width) + 40)
-      }
-    #endif
-    ctlSize.width = min(available, max(1, ctlSize.width))
-    var compSize = companion?.intrinsicContentSize ?? .zero
-    #if os(iOS)
-      if let button = control as? UIButton {
-        ctlSize.height = max(44, button.sizeThatFits(CGSize(width: ctlSize.width, height: .greatestFiniteMagnitude)).height)
-      }
+      if let picker = control as? NativeChoicePicker { ctlSize.width = max(ctlSize.width, ceil(picker.attributedTitle.size().width) + 40) }
+    #else
+      if let button = control as? UIButton { ctlSize.height = max(44, button.sizeThatFits(CGSize(width: min(available, max(1, ctlSize.width)), height: .greatestFiniteMagnitude)).height) }
       if companion != nil { compSize.height = max(44, compSize.height) }
     #endif
+    ctlSize.width = min(available, max(1, ctlSize.width))
     compSize.width = min(compSize.width, max(0, available - ctlSize.width - 8))
-    let groupW = ctlSize.width + (companion == nil ? 0 : compSize.width + 8)
-    let groupH = max(ctlSize.height, compSize.height)
+    let (groupW, groupH) = (ctlSize.width + (companion == nil ? 0 : compSize.width + 8), max(ctlSize.height, compSize.height))
     let stack = caption.lineWidth + groupW + 12 > available
-    let labelW = stack ? available : max(1, available - groupW - 12)
-    let labelH = caption.height(for: labelW)
+    let labelW = stack ? available : max(1, available - groupW - 12), labelH = caption.height(for: labelW)
     let body = stack ? labelH + 6 + groupH : max(labelH, groupH)
     if place {
       let rtl = isLayoutRightToLeft
@@ -347,20 +273,15 @@ extension TerminalAppearance {
   func color(for slot: TerminalColorSlot) -> NativeColor {
     guard let hex = UInt32(colorHex(slot).dropFirst(), radix: 16) else { return .clear }
     let comp: (Int) -> CGFloat = { CGFloat((hex >> $0) & 255) / 255 }
-    return usesP3
-      ? NativeColor(displayP3Red: comp(16), green: comp(8), blue: comp(0), alpha: 1)
-      : .sRGB(red: comp(16), green: comp(8), blue: comp(0))
+    return usesP3 ? NativeColor(displayP3Red: comp(16), green: comp(8), blue: comp(0), alpha: 1) : .sRGB(red: comp(16), green: comp(8), blue: comp(0))
   }
   func hex(for color: NativeColor) -> String? {
     guard let space = CGColorSpace(name: usesP3 ? CGColorSpace.displayP3 : CGColorSpace.sRGB),
-      let comps = color.cgColor.converted(to: space, intent: .defaultIntent, options: nil)?.components,
-      comps.count >= 3
-    else { return nil }
-    return "#"
-      + comps.prefix(3).map {
-        let byte = Int((min(1, max(0, $0)) * 255).rounded())
-        return (byte < 16 ? "0" : "") + String(byte, radix: 16)
-      }.joined()
+      let comps = color.cgColor.converted(to: space, intent: .defaultIntent, options: nil)?.components, comps.count >= 3 else { return nil }
+    return "#" + comps.prefix(3).map {
+      let byte = Int((min(1, max(0, $0)) * 255).rounded())
+      return (byte < 16 ? "0" : "") + String(byte, radix: 16)
+    }.joined()
   }
 }
 
@@ -376,31 +297,20 @@ extension ColorWell {
   }
   #if os(macOS)
     fileprivate static let rowHeight: CGFloat = 26
-    fileprivate var pickedColor: NativeColor? {
-      get { color }
-      set { if let newValue, color != newValue { color = newValue } }
-    }
+    fileprivate var pickedColor: NativeColor? { get { color } set { if let newValue, color != newValue { color = newValue } } }
     fileprivate func setHint(label: String, hex: String) { toolTip = "\(label)  \(hex)" }
   #else
     fileprivate static let rowHeight: CGFloat = 44
-    fileprivate var pickedColor: NativeColor? {
-      get { selectedColor }
-      set { if selectedColor != newValue { selectedColor = newValue } }
-    }
+    fileprivate var pickedColor: NativeColor? { get { selectedColor } set { if selectedColor != newValue { selectedColor = newValue } } }
     fileprivate func setHint(label: String, hex: String) { accessibilityValue = hex }
   #endif
 }
 
 private final class TerminalPaletteView: NativeLayoutView {
   private static let roles = Array(TerminalColorSlot.allCases.prefix(6))
-  private var wells: [TerminalColorSlot: ColorWell] = [:]
-  private var labels: [TerminalColorSlot: NativeLabel] = [:]
-  private let ansi = NativeLabel("ANSI colors", font: .preferredFont(forTextStyle: .subheadline))
-  private let reset = NativeButton("Reset colors")
-  private var preferences: TerminalAppearance?
-  private var wasEnabled = false
-  var onChange: ((TerminalColorSlot, String) -> Void)?
-  var onReset: (() -> Void)?
+  private var wells: [TerminalColorSlot: ColorWell] = [:], labels: [TerminalColorSlot: NativeLabel] = [:], preferences: TerminalAppearance?, wasEnabled = false
+  private let ansi = NativeLabel("ANSI colors", font: .preferredFont(forTextStyle: .subheadline)), reset = NativeButton("Reset colors")
+  var onChange: ((TerminalColorSlot, String) -> Void)?, onReset: (() -> Void)?
   override init(frame: CGRect) {
     super.init(frame: frame)
     for slot in TerminalColorSlot.allCases {
@@ -416,7 +326,7 @@ private final class TerminalPaletteView: NativeLayoutView {
       }
     }
     reset.onPress = { [weak self] in self?.onReset?() }
-    for view in [ansi, reset] as [NativeView] { addSubview(view) }
+    [ansi, reset].forEach { addSubview($0) }
   }
   func display(_ current: TerminalAppearance, enabled: Bool) {
     guard current != preferences || wasEnabled != enabled else { return }
@@ -427,9 +337,7 @@ private final class TerminalPaletteView: NativeLayoutView {
     }
   }
   @objc private func changeColor(_ sender: ColorWell) {
-    guard sender.isEnabled, let slot = wells.first(where: { $0.value === sender })?.key,
-      let color = sender.pickedColor, let preferences
-    else { return }
+    guard sender.isEnabled, let slot = wells.first(where: { $0.value === sender })?.key, let color = sender.pickedColor, let preferences else { return }
     self.preferences = nil
     if let value = preferences.hex(for: color) { onChange?(slot, value) }
     if self.preferences == nil { display(preferences, enabled: true) }
@@ -442,10 +350,8 @@ private final class TerminalPaletteView: NativeLayoutView {
   private func layoutPalette(at width: CGFloat, place: Bool) -> CGFloat {
     let (wellH, gap) = (ColorWell.rowHeight, CGFloat(6))
     let cols = width >= ((labels.values.map(\.lineWidth).max() ?? 75) + gap) * 6 ? 6 : 3
-    let stride = (width + gap) / CGFloat(cols)
-    let colW = max(1, stride - gap)
-    let labelH = labels.values.map { $0.height(for: colW) }.max() ?? 0
-    let rowH = labelH + 3 + wellH + gap
+    let stride = (width + gap) / CGFloat(cols), colW = max(1, stride - gap)
+    let labelH = labels.values.map { $0.height(for: colW) }.max() ?? 0, rowH = labelH + 3 + wellH + gap
     if place {
       for (idx, slot) in Self.roles.enumerated() {
         let (left, top) = (CGFloat(idx % cols) * stride, CGFloat(idx / cols) * rowH)
@@ -454,21 +360,16 @@ private final class TerminalPaletteView: NativeLayoutView {
       }
     }
     var top = rowH * CGFloat(Self.roles.count / cols)
-    let button = reset.contentSizeThatFits()
-    let line = max(button.height, wellH)
+    let button = reset.contentSizeThatFits(), line = max(button.height, wellH)
     if place {
       ansi.place(x: 0, y: top, width: max(1, width - button.width - gap), height: line)
       reset.place(x: width - button.width, y: top, width: button.width, height: line)
     }
     top += line + gap
-    let ansiCols = width + gap >= 8 * (wellH + gap) ? 8 : 4
-    let ansiStride = (width + gap) / CGFloat(ansiCols)
+    let ansiCols = width + gap >= 8 * (wellH + gap) ? 8 : 4, ansiStride = (width + gap) / CGFloat(ansiCols)
     if place {
       for idx in 0..<16 {
-        wells[.ansi(idx)]?.place(
-          x: CGFloat(idx % ansiCols) * ansiStride,
-          y: top + CGFloat(idx / ansiCols) * (wellH + gap),
-          width: max(1, ansiStride - gap), height: wellH)
+        wells[.ansi(idx)]?.place(x: CGFloat(idx % ansiCols) * ansiStride, y: top + CGFloat(idx / ansiCols) * (wellH + gap), width: max(1, ansiStride - gap), height: wellH)
       }
     }
     return top + CGFloat(16 / ansiCols) * (wellH + gap)
@@ -479,55 +380,34 @@ final class TerminalConfigEditor: NativeLayoutView {
   #if os(macOS)
     private let container = NSTextView.scrollableTextView()
     private var editor: NSTextView? { container.documentView as? NSTextView }
-    private var editorText: String {
-      get { editor?.string ?? "" }
-      set { editor?.string = newValue }
-    }
+    private var editorText: String { get { editor?.string ?? "" } set { editor?.string = newValue } }
     private func setEditable(_ flag: Bool) { editor?.isEditable = flag }
-    private func styleEditor() {
-      container.setSurface(border: .separator, borderWidth: 1, cornerRadius: 8)
-    }
+    private func styleEditor() { container.setSurface(border: .separator, borderWidth: 1, cornerRadius: 8) }
     private func setupEditor() -> Notification.Name {
       container.borderType = .noBorder
       container.layer?.masksToBounds = true
       if let editor {
-        (editor.textColor, editor.textContainerInset, editor.font) = (
-          .textColor, NSSize(width: 7, height: 9), .monospaced(size: 12)
-        )
+        (editor.textColor, editor.textContainerInset, editor.font) = (.textColor, NSSize(width: 7, height: 9), .monospaced(size: 12))
         editor.identify("settings.terminal-config", label: "Ghostty configuration")
-        for path in [
-          \.isRichText, \.importsGraphics, \.isAutomaticQuoteSubstitutionEnabled,
-          \.isAutomaticDashSubstitutionEnabled, \.isAutomaticTextReplacementEnabled,
-          \.isAutomaticSpellingCorrectionEnabled, \.isContinuousSpellCheckingEnabled,
-        ] as [ReferenceWritableKeyPath<NSTextView, Bool>] { editor[keyPath: path] = false }
+        ([\.isRichText, \.importsGraphics, \.isAutomaticQuoteSubstitutionEnabled, \.isAutomaticDashSubstitutionEnabled, \.isAutomaticTextReplacementEnabled, \.isAutomaticSpellingCorrectionEnabled, \.isContinuousSpellCheckingEnabled] as [ReferenceWritableKeyPath<NSTextView, Bool>]).forEach { editor[keyPath: $0] = false }
       }
       return NSText.didChangeNotification
     }
   #else
     private let editor = UITextView()
     private var container: NativeView { editor }
-    private var editorText: String {
-      get { editor.text ?? "" }
-      set { editor.text = newValue }
-    }
+    private var editorText: String { get { editor.text ?? "" } set { editor.text = newValue } }
     private func setEditable(_ flag: Bool) { editor.isEditable = flag }
-    private func styleEditor() {
-      editor.setSurface(
-        background: .groupedSurfaceFill, border: .separator, borderWidth: 1, cornerRadius: 8)
-    }
+    private func styleEditor() { editor.setSurface(background: .groupedSurfaceFill, border: .separator, borderWidth: 1, cornerRadius: 8) }
     private func setupEditor() -> Notification.Name {
-      (
-        editor.font, editor.autocapitalizationType, editor.autocorrectionType,
-        editor.smartQuotesType, editor.smartDashesType, editor.spellCheckingType
-      ) = (.monospaced(size: 14), .none, .no, .no, .no, .no)
+      (editor.font, editor.autocapitalizationType, editor.autocorrectionType, editor.smartQuotesType, editor.smartDashesType, editor.spellCheckingType) = (.monospaced(size: 14), .none, .no, .no, .no, .no)
       editor.identify("settings.terminal-config", label: "Ghostty configuration")
       return UITextView.textDidChangeNotification
     }
   #endif
   private let (apply, revert) = (NativeButton("Apply"), NativeButton("Revert"))
   private var (saved, enabled) = ("", true)
-  var onApply: ((String) -> Void)?
-  var onDraftChanged: (() -> Void)?
+  var onApply: ((String) -> Void)?, onDraftChanged: (() -> Void)?
   var isDirty: Bool { draft != saved }
   var draft: String {
     get { editorText }
@@ -542,13 +422,10 @@ final class TerminalConfigEditor: NativeLayoutView {
     let name = setupEditor()
     styleEditor()
     onAppearanceChange { [weak self] in self?.styleEditor() }
-    apply.onPress = { [weak self] in
-      if let self, self.enabled, self.isDirty { self.onApply?(self.draft) }
-    }
+    apply.onPress = { [weak self] in if let self, self.enabled, self.isDirty { self.onApply?(self.draft) } }
     revert.onPress = { [weak self] in if let self { self.draft = self.saved } }
-    for view in [container, apply, revert] as [NativeView] { addSubview(view) }
-    NotificationCenter.default.addObserver(
-      self, selector: #selector(changed), name: name, object: editor)
+    [container, apply, revert].forEach { addSubview($0) }
+    NotificationCenter.default.addObserver(self, selector: #selector(changed), name: name, object: editor)
   }
   func display(_ text: String, enabled: Bool) {
     let preserveDraft = isDirty
@@ -563,9 +440,7 @@ final class TerminalConfigEditor: NativeLayoutView {
   }
   private func updateButtons() { (apply.isEnabled, revert.isEnabled) = (enabled && isDirty, enabled && isDirty) }
   private var buttonHeight: CGFloat { max(44, apply.contentSizeThatFits().height) }
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    CGSize(width: limit.width ?? bounds.width, height: 156 + buttonHeight)
-  }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize { CGSize(width: limit.width ?? bounds.width, height: 156 + buttonHeight) }
   override func arrange(in rect: CGRect) {
     container.place(x: 0, y: 0, width: rect.width, height: 150)
     let (height, width) = (buttonHeight, min(rect.width / 2 - 6, max(80, apply.contentSizeThatFits().width)))

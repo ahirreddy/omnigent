@@ -38,8 +38,6 @@ public import OmnigentUIComponents
   public private(set) var recentSessions: [String] = []
   /// The pages Back and Forward step through.
   @ObservationIgnored public private(set) var history = PageHistory()
-  /// The session a project board's quick view shows beside its lanes; it stays open meanwhile.
-  public var quickViewSessionID: String?
   /// Sessions whose agent holds one of their browser tabs over DevTools.
   public var agentHeldSessions: Set<String> = []
   @ObservationIgnored private(set) var recentTabs: [(id: String, sessionID: String)] = []
@@ -86,17 +84,13 @@ public import OmnigentUIComponents
     guard let grid = currentGrid else { return page?.sessionID }
     return gridFocus.flatMap { grid.sessions.contains($0) ? $0 : nil } ?? grid.lastActive
   }
-  /// The tabs of the session shown last.
-  public var lastShown: TabStore? { recentSessions.first.flatMap { groups[$0] } }
+  var lastShown: TabStore? { recentSessions.first.flatMap { groups[$0] } }
   /// The selected tab of the shown session.
   public var selected: AppTab? { current?.selected }
   /// Sessions to keep open.
   public var liveSessionIDs: Set<String> {
     let recent = recentSessions.prefix(liveLimit)
-    var live = recent.reduce(into: Set(recent)) { live, id in
-      live.formUnion(groups[id]?.liveSessionIDs ?? [])
-    }
-    if let quickViewSessionID { live.insert(quickViewSessionID) }
+    let live = recent.reduce(into: Set(recent)) { $0.formUnion(groups[$1]?.liveSessionIDs ?? []) }
     return live.union(agentHeldSessions).union(currentGrid?.sessions ?? [])
   }
   /// Shows a page: a session's tabs (made on first show) or a session-less page.
@@ -114,14 +108,13 @@ public import OmnigentUIComponents
   private func present(_ destination: NavTarget?) {
     if let sessionID = destination?.sessionID { _ = group(sessionID) }
     if destination != page, let id = current?.selectedID { previews.capture(id) }
-    (quickViewSessionID, page) = (nil, destination)
+    page = destination
     gridFocus = currentGrid?.lastActive
     restoreGridCells()
     if let sessionID = destination?.sessionID { noteShown(sessionID) }
     onChange?(nil)
   }
-  /// Leaves the shown session for the most recently shown other one, keeping its tabs.
-  @discardableResult public func showAway(from sessionIDs: Set<String>) -> Bool {
+  @discardableResult func showAway(from sessionIDs: Set<String>) -> Bool {
     guard let shown = currentSessionID, sessionIDs.contains(shown) else { return false }
     show(recentSessions.first { !sessionIDs.contains($0) }.map(NavTarget.session))
     return true
@@ -289,8 +282,7 @@ public import OmnigentUIComponents
     readingPlaces[owner, default: [:]][tab.id] = place
     return place
   }
-  /// The tabs whose content stays built.
-  public func keptAlive(limit: Int = TabStore.keptAliveLimit) -> [AppTab] {
+  func keptAlive(limit: Int = TabStore.keptAliveLimit) -> [AppTab] {
     var (remaining, kept, owners) = (limit, Set<String>(), Set<String>())
     if let sessionID = currentSessionID, let group = groups[sessionID] {
       owners.insert(sessionID)

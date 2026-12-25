@@ -68,10 +68,8 @@ public import OmnigentCoreFFI
     pendingSave = Task { [weak self, saveDelay] in
       guard await sleepIfNotCancelled(for: saveDelay), let self else { return }
       needsSave = false
-      let error = await withCheckedContinuation { continuation in
-        writer.async { [drafts, fileURL, write] in
-          continuation.resume(returning: write(drafts, fileURL))
-        }
+      let error = await withCheckedContinuation { cont in
+        writer.async { [drafts, fileURL, write] in cont.resume(returning: write(drafts, fileURL)) }
       }
       guard !Task.isCancelled else { return }
       pendingSave = nil
@@ -115,10 +113,7 @@ nonisolated public struct SavedDraft: Codable, Equatable, Sendable {
   }
   /// Nothing to keep: blank text, no quotes and no paths.
   public var isEmpty: Bool { quotes.isEmpty && mentions.isEmpty && text.trimmed.isEmpty }
-  /// The quotes as the core's reply-draft records.
-  public var replyQuotes: [ReplyQuote] {
-    quotes.map { ReplyQuote(before: $0.before, text: $0.text) }
-  }
+  var replyQuotes: [ReplyQuote] { quotes.map { ReplyQuote(before: $0.before, text: $0.text) } }
   /// What sending it sends, without the `@` paths.
   public var message: String {
     quotes.isEmpty ? text : replyDraftMessage(draft: ReplyDraft(quotes: replyQuotes, text: text))
@@ -237,8 +232,10 @@ public struct PendingMessages: Equatable, Sendable {
   ) {
     guard let idx = entries.firstIndex(where: { $0.rowID == rowID }) else { return }
     let changed = entries[idx].submittedToQueue != queued
-    (entries[idx].isAcknowledged, entries[idx].submittedToQueue) = (true, queued)
-    (entries[idx].itemID, entries[idx].pendingID) = (itemID, pendingID)
+    entries[idx].isAcknowledged = true
+    entries[idx].submittedToQueue = queued
+    entries[idx].itemID = itemID
+    entries[idx].pendingID = pendingID
     if changed { generation += 1 }
   }
   mutating func withdraw(_ rowID: String) {
@@ -266,7 +263,11 @@ public struct PendingMessages: Equatable, Sendable {
     for (pos, row) in users.enumerated() where !claimedRowIDs.contains(row.id) {
       let text = row.text.trimmed
       if let echoed = entries.firstIndex(where: { entry in
-        guard entry.itemID == nil, Self.isNewer(pos, than: entry, in: users) else { return false }
+        guard entry.itemID == nil,
+          entry.precedingUserRowID.flatMap({ id in users.firstIndex { $0.id == id } }).map({
+            pos > $0
+          }) ?? true
+        else { return false }
         if !entry.text.isEmpty { return text == entry.text || text.hasSuffix("\n\n" + entry.text) }
         if row.attachments.isEmpty { return text.isEmpty }
         return row.attachments.elementsEqual(entry.attachments) { $0.title == $1.title }
@@ -276,12 +277,6 @@ public struct PendingMessages: Equatable, Sendable {
       }
     }
     if entries.count != before { generation += 1 }
-  }
-  private static func isNewer(_ position: Int, than entry: Entry, in users: [Row]) -> Bool {
-    guard let prev = entry.precedingUserRowID,
-      let prevPos = users.firstIndex(where: { $0.id == prev })
-    else { return true }
-    return position > prevPos
   }
   static func attachment(id: String, name: String, mediaType: String?, isImage: Bool) -> Attachment
   {
@@ -371,8 +366,7 @@ public struct MessageQueue: Equatable, Sendable {
   }
   /// Replaces a message's text. A failed message becomes queued again.
   public mutating func edit(_ id: Int, text: String) throws(Refusal) {
-    let trimmed = text.trimmed
-    let idx = try index(of: id)
+    let (trimmed, idx) = (text.trimmed, try index(of: id))
     guard !trimmed.isEmpty || !items[idx].extras.isEmpty else { throw .empty }
     guard items[idx].state != .sending else { throw .sending }
     items[idx].text = trimmed
@@ -392,13 +386,11 @@ public struct MessageQueue: Equatable, Sendable {
   }
   /// The message to send next, or `nil`.
   public func next(isRunning: Bool, isBlocked: Bool) -> Item? {
-    guard !isRunning, !isBlocked, !isSending, let first = items.first, first.state == .queued else {
-      return nil
-    }
+    guard !isRunning, !isBlocked, !isSending, let first = items.first, first.state == .queued
+    else { return nil }
     return first
   }
-  /// Whether a message waits for the session's host.
-  public var isHoldingForHost: Bool { items.contains { $0.state == .waitingForHost } }
+  var isHoldingForHost: Bool { items.contains { $0.state == .waitingForHost } }
   /// Holds `text`, refused while the host was offline, ahead of the messages queued after it.
   public mutating func hold(_ text: String, extras: Extras = Extras()) {
     let item = make(text.trimmed, extras: extras, state: .waitingForHost)
@@ -408,8 +400,7 @@ public struct MessageQueue: Equatable, Sendable {
   public mutating func waitForHost(_ id: Int) {
     if let idx = items.firstIndex(where: { $0.id == id }) { items[idx].state = .waitingForHost }
   }
-  /// The host is back: held messages queue again, in place.
-  public mutating func releaseHeld() {
+  mutating func releaseHeld() {
     for idx in items.indices where items[idx].state == .waitingForHost {
       items[idx].state = .queued
     }
@@ -501,20 +492,17 @@ extension ComposerStore {
     }
     do {
       let restored = try await core.restoreRewoundPrompt(rewound: rewound)
-      return RewindOutcome(
-        sessionID: rewound.sessionId,
-        warning: Self.attachmentWarning(
-          incomplete: rewound.attachmentsIncomplete, missing: restored.unrestored.map(\.filename)))
+      let missing = restored.unrestored.map(\.filename)
+      let warning =
+        rewound.attachmentsIncomplete || !missing.isEmpty
+        ? "Some attachments couldn't be restored. Attach them again before sending."
+          + (missing.isEmpty ? "" : " Missing: \(missing.joined(separator: ", ")).") : nil
+      return RewindOutcome(sessionID: rewound.sessionId, warning: warning)
     } catch {
       if case .Session(.notConnected, _, _, _, _) = coreError(error) { return nil }
       return RewindOutcome(
         sessionID: rewound.sessionId,
         warning: "The prompt could not be put back in the composer: \(coreError(error).message)")
     }
-  }
-  static func attachmentWarning(incomplete: Bool, missing: [String]) -> String? {
-    guard incomplete || !missing.isEmpty else { return nil }
-    let warning = "Some attachments couldn't be restored. Attach them again before sending."
-    return missing.isEmpty ? warning : "\(warning) Missing: \(missing.joined(separator: ", "))."
   }
 }

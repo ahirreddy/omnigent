@@ -30,10 +30,7 @@ nonisolated struct TranscriptPrewarmWindow {
   }
 }
 nonisolated enum TranscriptTableContent: Hashable, Sendable {
-  case header(TrHdr)
-  case segment(SegmentEntry)
-  case block(CLIBlockEntry)
-  case footer(TrFtr)
+  case header(TrHdr), segment(SegmentEntry), block(CLIBlockEntry), footer(TrFtr)
 }
 nonisolated enum TranscriptTableRowKind: String, Hashable, Sendable, CaseIterable {
   case header, footer, userMessage, answer, tools, activity, worked, cliFooter
@@ -66,9 +63,7 @@ nonisolated struct TranscriptTableRow: Hashable, Sendable, Identifiable {
     }
   }
   var isUserMessage: Bool { kind == .userMessage }
-  var showsPendingRequest: Bool {
-    if case .footer(let ftr) = content { ftr.decisions != nil } else { false }
-  }
+  var showsPendingRequest: Bool { if case .footer(let ftr) = content { ftr.decisions != nil } else { false } }
   private static func kind(_ seg: TurnSegment) -> TrRowKind {
     switch seg {
     case .worked: .worked
@@ -85,37 +80,23 @@ nonisolated struct TranscriptTableRow: Hashable, Sendable, Identifiable {
   var toolGroup: TranscriptToolGroup? {
     guard case .segment(let seg) = content else { return nil }
     return switch seg.segment {
-    case .item(.tools(_, let entries)) where entries.count > 1:
-      .init(entries: entries, showsRunTiming: false)
-    case .item(.toolFragment(.summary(let entries))) where !entries.isEmpty:
-      .init(entries: entries, showsRunTiming: true)
+    case .item(.tools(_, let entries)) where entries.count > 1: .init(entries: entries, showsRunTiming: false)
+    case .item(.toolFragment(.summary(let entries))) where !entries.isEmpty: .init(entries: entries, showsRunTiming: true)
     default: nil
     }
   }
-  @MainActor static func header(
-    for cur: ConvState, isCLI: Bool, isEmpty: Bool, _ older: Bool
-  ) -> TrHdr {
+  @MainActor static func header(for cur: ConvState, isCLI: Bool, isEmpty: Bool, _ older: Bool) -> TrHdr {
     let (sup, todos) = (cur.section("superseded"), isCLI ? cur.section("todos") : nil)
-    let hist: TrHdr.History =
-      cur.isLoadingHistory ? .loading : (cur.hasMoreHistory && older ? .offersOlder : .none)
+    let hist: TrHdr.History = cur.isLoadingHistory ? .loading : (cur.hasMoreHistory && older ? .offersOlder : .none)
     return TrHdr(
-      isCLI: isCLI, history: hist,
-      superseded: sup?.sessionId.map { $0 != cur.header.id } == true ? sup : nil,
+      isCLI: isCLI, history: hist, superseded: sup?.sessionId.map { $0 != cur.header.id } == true ? sup : nil,
       plan: todos?.details.isEmpty == false ? todos : nil, empty: isEmpty ? cur : nil)
   }
   @MainActor static func footer(for cur: ConvState, isCLI: Bool) -> TrFtr {
-    let (fail, run) = (
-      TranscriptFailures(cur),
-      cur.header.status == .running && cur.rows.last?.isStreaming != true
-    )
-    let dec =
-      cur.decisions.contains { !$0.answered }
-      ? ConvState(header: cur.header, decisions: cur.decisions, decisionPhases: cur.decisionPhases)
-      : nil
-    let work: TrFtr.Working? =
-      run
-      ? .init(isBlocked: !cur.blockingDecisions.isEmpty, startedAt: TurnElapsed.start(in: cur))
-      : nil
+    let (fail, run) = (TranscriptFailures(cur), cur.header.status == .running && cur.rows.last?.isStreaming != true)
+    let dec = cur.decisions.contains { !$0.answered }
+      ? ConvState(header: cur.header, decisions: cur.decisions, decisionPhases: cur.decisionPhases) : nil
+    let work: TrFtr.Working? = run ? .init(isBlocked: !cur.blockingDecisions.isEmpty, startedAt: TurnElapsed.start(in: cur)) : nil
     return TrFtr(
       isCLI: isCLI, decisions: dec, startup: isCLI ? nil : cur.section("startup"), working: work,
       turnFailure: fail.turnFailure, sessionError: fail.sessionError)
@@ -133,9 +114,7 @@ nonisolated struct TranscriptRowHeights: Sendable {
     guard let scale = cal[kind], scale.1 > 0 else { return raw }
     return max(1, (raw * CGFloat(scale.0 / scale.1)).rounded())
   }
-  mutating func record(
-    _ hgt: CGFloat, for row: TrRow, version: Int, width: CGFloat, estimate: TrEst?
-  ) {
+  mutating func record(_ hgt: CGFloat, for row: TrRow, version: Int, width: CGFloat, estimate: TrEst?) {
     if meas[row.id] == nil {
       let (cur, est) = (cal[row.kind] ?? (0, 0), Double((estimate ?? TrEst(row)).height(at: width)))
       cal[row.kind] = (cur.0 + Double(hgt), cur.1 + est)
@@ -148,15 +127,12 @@ nonisolated struct TranscriptRowHeights: Sendable {
 nonisolated enum TranscriptRowEstimate: Sendable {
   case fixed(CGFloat)
   case message(lengths: [Int], padding: CGFloat)
-  init(_ row: TrRow) {
-    self = row.segment.map(Self.init) ?? .fixed(row.kind == .cliFooter ? 32 : 24)
-  }
+  init(_ row: TrRow) { self = row.segment.map(Self.init) ?? .fixed(row.kind == .cliFooter ? 32 : 24) }
   private init(_ seg: TurnSegment) {
     switch seg {
     case .worked: self = .fixed(44)
     case .item(.message(let row)):
-      self = .message(
-        lengths: Self.paragraphLengths(row.text), padding: row.role == .user ? 48 : 56)
+      self = .message(lengths: Self.paragraphLengths(row.text), padding: row.role == .user ? 48 : 56)
     case .item(.tools(_, let entries)): self = .fixed(36 * CGFloat(max(1, entries.count)) + 24)
     case .item(.toolFragment): self = .fixed(36)
     case .item(.activity): self = .fixed(48)
@@ -194,8 +170,8 @@ nonisolated enum TranscriptRowEstimate: Sendable {
   }
 }
 nonisolated struct TranscriptTableModel: Sendable {
-  private(set) var rows = TranscriptTableRows()
-  private(set) var rowIndex = TranscriptRowIndex()
+  private(set) var rows = TrRows()
+  private(set) var rowIndex = TrIndex()
   var ids: [String] { rowIndex.ids }
   private var vers: [String: Int] = [:]
   private var giv: [String: Given] = [:]
@@ -214,8 +190,7 @@ nonisolated struct TranscriptTableModel: Sendable {
     }
     for idx in chg.changed { vers[new[idx].id, default: 0] += 1 }
     if chg.orderChanged {
-      let old = Dictionary(
-        rows[chg.removed].map { ($0.id, $0.content) }, uniquingKeysWith: { first, _ in first })
+      let old = Dictionary(rows[chg.removed].map { ($0.id, $0.content) }, uniquingKeysWith: { first, _ in first })
       for row in new[chg.inserted] {
         switch old[row.id] {
         case nil: (vers[row.id], giv[row.id]) = (0, nil)
@@ -240,9 +215,7 @@ nonisolated struct TranscriptTableModel: Sendable {
   mutating func invalidateHeights() { for id in ids { vers[id, default: 0] += 1 } }
   func index(of id: String) -> Int? { rowIndex.index(of: id) }
   func version(at idx: Int) -> Int { vers[ids[idx]] ?? 0 }
-  private func cachedEst(_ idx: Int) -> TrEst? {
-    giv[ids[idx]].flatMap { $0.ver == version(at: idx) ? $0.est : nil }
-  }
+  private func cachedEst(_ idx: Int) -> TrEst? { giv[ids[idx]].flatMap { $0.ver == version(at: idx) ? $0.est : nil } }
   private func estVal(_ idx: Int) -> (CGFloat, TrEst?) {
     let raw = cachedEst(idx) ?? TrEst(rows[idx])
     return (heights.estimate(raw, for: rows[idx].kind, width: width), raw)
@@ -258,31 +231,25 @@ nonisolated struct TranscriptTableModel: Sendable {
   }
   mutating func givenHeight(at idx: Int) -> CGFloat { giv[ids[idx]]?.hgt ?? provideHeight(at: idx) }
   mutating func markStale(_ ids: Set<String>) { heights.markStale(ids) }
-  func needsMeasure(at idx: Int) -> Bool {
-    !heights.isCurrent(ids[idx], version: version(at: idx), width: width)
-  }
+  func needsMeasure(at idx: Int) -> Bool { !heights.isCurrent(ids[idx], version: version(at: idx), width: width) }
   @discardableResult mutating func record(_ hgt: CGFloat, at idx: Int) -> Bool {
     let row = rows[idx]
     heights.record(hgt, for: row, version: version(at: idx), width: width, estimate: cachedEst(idx))
     return giv[row.id].map { abs($0.hgt - hgt) >= 0.5 } ?? false
   }
   @MainActor func directMessageID(_ id: String, in shown: TrRows) -> String? {
-    index(of: id).flatMap {
-      shown.indices.contains($0) && shown[$0].id == id && shown[$0].segment != nil ? id : nil
-    }
+    index(of: id).flatMap { shown.indices.contains($0) && shown[$0].id == id && shown[$0].segment != nil ? id : nil }
   }
   @MainActor func responsePreview(after turnID: String) -> String {
     let pos = rowIndex.hasRepeatedIDs ? rows.firstIndex { $0.id == turnID } : index(of: turnID)
-    guard let pos else { return "" }
-    return TurnRailModel.responsePreview(in: rows[(pos + 1)...].lazy.compactMap(\.segment))
+    return pos.map { TurnRailModel.responsePreview(in: rows[($0 + 1)...].lazy.compactMap(\.segment)) } ?? ""
   }
 }
 nonisolated final class TranscriptTableHistory: Sendable {
   final class Identity: Sendable {}
   struct Retained: Sendable { let (identity, oldStart, newStart): (Identity, Int, Int) }
   enum Rows: RandomAccessCollection, Sendable {
-    case segments([SegmentEntry])
-    case blocks([CLIBlockEntry])
+    case segments([SegmentEntry]), blocks([CLIBlockEntry])
     var startIndex: Int { 0 }
     var endIndex: Int {
       switch self {
@@ -298,9 +265,7 @@ nonisolated final class TranscriptTableHistory: Sendable {
     }
   }
   let (identity, rows, retained): (Identity, Rows, Retained?)
-  init(_ rows: Rows, retained: Retained? = nil) {
-    (identity, self.rows, self.retained) = (.init(), rows, retained)
-  }
+  init(_ rows: Rows, retained: Retained? = nil) { (identity, self.rows, self.retained) = (.init(), rows, retained) }
 }
 nonisolated struct TranscriptTableRows: RandomAccessCollection, Sendable {
   var header: TrRow?
@@ -308,13 +273,9 @@ nonisolated struct TranscriptTableRows: RandomAccessCollection, Sendable {
   var tail: [TrRow] = []
   let startIndex = 0
   var endIndex: Int { (header == nil ? 0 : 1) + (history?.rows.count ?? 0) + tail.count }
-  func openingPrompt(isCLI: Bool) -> Int? {
-    !isCLI && last?.showsPendingRequest != true ? lastIndex(where: \.isUserMessage) : nil
-  }
+  func openingPrompt(isCLI: Bool) -> Int? { !isCLI && last?.showsPendingRequest != true ? lastIndex(where: \.isUserMessage) : nil }
   func userMessage(_ dir: TranscriptNavigation.Direction, from vis: Range<Int>) -> String? {
-    TranscriptNavigation.target(
-      dir, in: self, from: vis.clamped(to: startIndex..<endIndex).first,
-      isUserMessage: \.isUserMessage)?.id
+    TranscriptNavigation.target(dir, in: self, from: vis.clamped(to: startIndex..<endIndex).first, isUserMessage: \.isUserMessage)?.id
   }
   subscript(idx: Int) -> TrRow {
     if idx == 0, let header { return header }
@@ -337,9 +298,7 @@ nonisolated struct TranscriptTableChange: Equatable, Sendable {
       return Self(removed: 1..<(1 + ret.oldStart), inserted: 1..<(1 + ret.newStart), changed: chg)
     }
     let (oldN, newN) = (old.count, new.count)
-    let (shorter, settled) = (
-      min(oldN, newN), old.history.flatMap { $0 === new.history ? 1 + $0.rows.count : nil } ?? 0
-    )
+    let (shorter, settled) = (min(oldN, newN), old.history.flatMap { $0 === new.history ? 1 + $0.rows.count : nil } ?? 0)
     var (pre, suf) = (settled, 0)
     while pre < shorter, old[pre].id == new[pre].id { pre += 1 }
     while suf < shorter - pre, old[oldN - 1 - suf].id == new[newN - 1 - suf].id { suf += 1 }
@@ -351,29 +310,24 @@ nonisolated struct TranscriptTableChange: Equatable, Sendable {
   }
 }
 struct TranscriptTableInputs {
-  let (state, liveRows, pacer, layout, controller):
-    (ConvState, LiveTranscriptRows?, TranscriptRowsPacer, TranscriptLayoutMemo, TrList)
+  let (state, liveRows, pacer, layout, controller): (ConvState, LiveTranscriptRows?, TranscriptRowsPacer, TranscriptLayoutMemo, TrList)
   let (actions, rail, keys, isCLI): (TrActs, TurnRailModel, TranscriptTableKeys, Bool)
   func setShown(_ isShown: Bool) {
     pacer.setShown(isShown)
     if isShown { pacer.nativeList?.flushPendingRows() }
     controller.setShown(isShown)
   }
-  func rows(for state: ConvState) -> TrRows {
-    layout.tableRows(for: state, isCLI: isCLI, offersOlder: actions.loadOlder != nil)
-  }
+  func rows(for state: ConvState) -> TrRows { layout.tableRows(for: state, isCLI: isCLI, offersOlder: actions.loadOlder != nil) }
   func locator(for state: ConvState, rows: TrRows) -> (String) -> String? {
     { [weak controller, layout] msgID in
-      controller?.model.directMessageID(msgID, in: rows)
-        ?? TranscriptFocus.entryID(forMessage: msgID, in: layout.entries(for: state))
+      controller?.model.directMessageID(msgID, in: rows) ?? TranscriptFocus.entryID(forMessage: msgID, in: layout.entries(for: state))
     }
   }
 }
 @MainActor final class TranscriptTableUpdates: TranscriptRowsSubscriber {
   let controller: TrList
   private var (content, env, awaitsRows, awaitsNav, nav) = (
-    nil as TranscriptTableInputs?, nil as TabCtx?, false, false,
-    nil as (turns: [TranscriptTurn], hasUser: Bool)?
+    nil as TranscriptTableInputs?, nil as TabCtx?, false, false, nil as (turns: [TranscriptTurn], hasUser: Bool)?
   )
   init(controller: TrList) { self.controller = controller }
   func update(_ next: TranscriptTableInputs, environment: TabCtx) {
@@ -381,9 +335,7 @@ struct TranscriptTableInputs {
     let prev = content?.state
     (content, env, next.pacer.nativeList, awaitsRows) = (next, environment, self, true)
     guard !environment.isTabContentHidden else { return }
-    if let prev, prev.header.id == next.state.header.id,
-      next.state.historyReads > prev.historyReads, let reader = next.liveRows
-    {
+    if let prev, prev.header.id == next.state.header.id, next.state.historyReads > prev.historyReads, let reader = next.liveRows {
       next.pacer.showCompletedPage(from: reader)
     }
     flushPendingRows()
@@ -404,15 +356,10 @@ struct TranscriptTableInputs {
     cur.pacer.warmup.warm(state.rows)
     let rows = cur.rows(for: state)
     controller.locateMessage = cur.locator(for: state, rows: rows)
-    controller.update(
-      rows: rows, state: state, actions: cur.actions, isCLI: cur.isCLI, environment: env)
+    controller.update(rows: rows, state: state, actions: cur.actions, isCLI: cur.isCLI, environment: env)
     cur.rail.surface?.refreshPreview()
-    let next = (
-      cur.layout.turns(for: state),
-      state.rows.lazy.filter { $0.role == .user }.prefix(2).count == 2
-    )
-    guard nav?.turns != next.0 || nav?.hasUser != next.1 || controller.linkedMessageID() != nil
-    else { return }
+    let next = (cur.layout.turns(for: state), state.rows.lazy.filter { $0.role == .user }.prefix(2).count == 2)
+    guard nav?.turns != next.0 || nav?.hasUser != next.1 || controller.linkedMessageID() != nil else { return }
     nav = next
     guard !awaitsNav else { return }
     awaitsNav = true
@@ -435,22 +382,16 @@ struct TranscriptTableInputs {
 nonisolated struct TranscriptTableHeader: Hashable, Sendable {
   enum History: Hashable, Sendable {
     case none, offersOlder, loading
-    static let (loadTitle, loadingTitle) = (
-      String(localized: "Load earlier messages"), String(localized: "Loading earlier messages…")
-    )
-    static let (loadSymbol, loadIdentifier, loadingIdentifier) = (
-      "clock.arrow.circlepath", "load-older-messages", "history-loading"
-    )
+    static let (loadTitle, loadingTitle) = (String(localized: "Load earlier messages"), String(localized: "Loading earlier messages…"))
+    static let (loadSymbol, loadIdentifier, loadingIdentifier) = ("clock.arrow.circlepath", "load-older-messages", "history-loading")
   }
   var historyControl: History? { plan == nil && superseded == nil && empty == nil ? history : nil }
   var usesNativeHistoryCell: Bool {
-    plan == nil && superseded == nil
-      && (empty.map { !isCLI && history == .none && $0.isHydrating } ?? true)
+    plan == nil && superseded == nil && (empty.map { !isCLI && history == .none && $0.isHydrating } ?? true)
   }
   var isCLI = false
   var history: History = .none
-  var superseded: EventSection?
-  var plan: EventSection?
+  var superseded, plan: EventSection?
   var empty: ConvState?
 }
 nonisolated struct TranscriptTableFooter: Hashable, Sendable {
@@ -459,17 +400,10 @@ nonisolated struct TranscriptTableFooter: Hashable, Sendable {
   var decisions: ConvState?
   var startup: EventSection?
   var working: Working?
-  var turnFailure: String?
-  var sessionError: String?
-  private var hasOther: Bool {
-    decisions != nil || startup != nil || turnFailure != nil || sessionError != nil
-  }
-  var standaloneCLIWorking: Working? {
-    isCLI && !hasOther && working?.isBlocked == false ? working : nil
-  }
-  var usesNativeWorkingLine: Bool {
-    !hasOther && (working == nil || (!isCLI && working?.isBlocked == false))
-  }
+  var turnFailure, sessionError: String?
+  private var hasOther: Bool { decisions != nil || startup != nil || turnFailure != nil || sessionError != nil }
+  var standaloneCLIWorking: Working? { isCLI && !hasOther && working?.isBlocked == false ? working : nil }
+  var usesNativeWorkingLine: Bool { !hasOther && (working == nil || (!isCLI && working?.isBlocked == false)) }
 }
 nonisolated struct TranscriptRowIndex: Sendable {
   private(set) var ids: [String] = []
@@ -483,9 +417,7 @@ nonisolated struct TranscriptRowIndex: Sendable {
     let (end, delta) = (rem.lowerBound + incoming.count, incoming.count - rem.count)
     let front = delta != 0 && rem.lowerBound < ids.count - end
     if front { origin -= delta }
-    for idx in front ? 0..<end : rem.lowerBound..<(delta == 0 ? end : ids.count) {
-      places[ids[idx]] = idx + origin
-    }
+    for idx in front ? 0..<end : rem.lowerBound..<(delta == 0 ? end : ids.count) { places[ids[idx]] = idx + origin }
     if hadRepeats || hasRepeatedIDs {
       origin = 0
       places.removeAll(keepingCapacity: true)
@@ -498,8 +430,7 @@ nonisolated struct TranscriptToolGroup {
   var timing: ToolGroupTiming? { showsRunTiming ? ToolGroupTiming(entries) : nil }
 }
 @MainActor final class TranscriptScrollFeed {
-  var (offsetChanged, scrollPhaseChanged, selectionMoved):
-    ((CGFloat) -> Void, (Bool) -> Void, () -> Void) = ({ _ in }, { _ in }, {})
+  var (offsetChanged, scrollPhaseChanged, selectionMoved): ((CGFloat) -> Void, (Bool) -> Void, () -> Void) = ({ _ in }, { _ in }, {})
   func moved(to offset: CGFloat) {
     offsetChanged(offset)
     selectionMoved()

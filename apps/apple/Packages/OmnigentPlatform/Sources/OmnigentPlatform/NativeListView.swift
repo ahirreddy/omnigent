@@ -72,6 +72,7 @@ public nonisolated struct NativeListRowState: Equatable, Sendable {
 }
 /// Keyboard event intercepted by ``NativeListView/onKeyDown``.
 public nonisolated enum NativeListKey: Sendable, Equatable {
+  // swiftlint:disable:next identifier_name
   case up, down, left, right, activate, escape
   case character(String)
 }
@@ -96,13 +97,11 @@ public struct NativeListAction {
     title: String, symbol: String? = nil, identifier: String? = nil, isDestructive: Bool = false,
     isEnabled: Bool = true, separatorBefore: Bool = false, perform: @escaping @MainActor () -> Void
   ) {
-    (self.title, self.symbol, self.identifier, self.isDestructive, self.isEnabled, self.separatorBefore, self.perform) =
-      (title, symbol, identifier, isDestructive, isEnabled, separatorBefore, perform)
+    (self.title, self.symbol, self.identifier, self.isDestructive, self.isEnabled, self.separatorBefore, self.perform) = (
+      title, symbol, identifier, isDestructive, isEnabled, separatorBefore, perform)
   }
   var menuItem: NativeMenuItem {
-    NativeMenuItem(
-      title: title, symbol: symbol, identifier: identifier, isEnabled: isEnabled,
-      isDestructive: isDestructive, separatorBefore: separatorBefore, perform: perform)
+    NativeMenuItem(title: title, symbol: symbol, identifier: identifier, isEnabled: isEnabled, isDestructive: isDestructive, separatorBefore: separatorBefore, perform: perform)
   }
 }
 /// Cross-platform table list backed by `NSTableView` on macOS and `UITableView` on iOS.
@@ -116,12 +115,8 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     let listTable: NativeListNSTableView
     let column: NSTableColumn
     let (automaticBridge, explicitHeightBridge) = (MacTableBridge(), MacExplicitHeightTableBridge())
-    enum FlatKey: Hashable {
-      case titleHeader(SectionID), customHeader(SectionID, String), row(RowID), footer(SectionID)
-    }
-    enum FlatEntry {
-      case header(SectionID, NativeListHeader), row(SectionID, RowID), footer(SectionID, String)
-    }
+    enum FlatKey: Hashable { case titleHeader(SectionID), customHeader(SectionID, String), row(RowID), footer(SectionID) }
+    enum FlatEntry { case header(SectionID, NativeListHeader), row(SectionID, RowID), footer(SectionID, String) }
     var entries: [FlatEntry] = []
     var entryKeys: [FlatKey] = []
     var rowToFlatIndex: [RowID: Int] = [:]
@@ -247,28 +242,24 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     configureRow: @escaping @MainActor (NativeView, RowID, NativeListRowState) -> Void = { _, _, _ in }
   ) {
     (self.style, self.scrolls, self.nestedScrolling, self.rowHeight, self.makeRow, self.configureRow) = (
-      style, scrolls, nestedScrolling, rowHeight, makeRow, configureRow
-    )
+      style, scrolls, nestedScrolling, rowHeight, makeRow, configureRow)
     #if os(macOS)
       let (table, tableColumn) = (NativeListNSTableView(), NSTableColumn(identifier: .init("column")))
       (tableColumn.minWidth, tableColumn.resizingMask) = (0, .autoresizingMask)
       table.addTableColumn(tableColumn)
       (table.columnAutoresizingStyle, table.headerView, table.backgroundColor, table.rowSizeStyle, table.intercellSpacing, table.style) = (
-        .uniformColumnAutoresizingStyle, nil, .clear, .custom, .zero, style == .plain ? .plain : .inset
-      )
+        .uniformColumnAutoresizingStyle, nil, .clear, .custom, .zero, style == .plain ? .plain : .inset)
       (listTable, tableView, column) = (table, table, tableColumn)
       if scrolls {
         let scroller: NSScrollView = nestedScrolling ? NativeInnerScrollView() : NSScrollView()
         (scroller.drawsBackground, scroller.contentView.drawsBackground, scroller.hasVerticalScroller, scroller.autohidesScrollers, scroller.documentView) = (
-          false, false, true, true, table
-        )
+          false, false, true, true, table)
         scrollView = scroller
       } else { scrollView = nil }
     #else
       let table = NativeListUITableView(frame: .zero, style: style == .plain ? .plain : .insetGrouped)
       (table.isScrollEnabled, table.backgroundColor, table.sectionHeaderTopPadding, table.tableFooterView, table.selfSizingInvalidation) = (
-        scrolls, .clear, 0, UIView(frame: .zero), .enabledIncludingConstraints
-      )
+        scrolls, .clear, 0, UIView(frame: .zero), .enabledIncludingConstraints)
       (listTable, tableView) = (table, table)
     #endif
     super.init(frame: .zero)
@@ -287,7 +278,7 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     syncPlatformSelection()
     reconfigureVisible()
     syncEmptyState()
-    if !scrolls || maximumHeight != nil { invalidateMeasurement() }
+    invalidateSelfSizingIfNeeded()
     flushPendingReveal()
   }
   /// Replaces ``selection`` without firing ``onSelectionChanged``.
@@ -305,9 +296,8 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     let selectable = sections.flatMap(\.rows).filter { canSelect?($0) ?? true }
     guard !selectable.isEmpty else { return nil }
     let nextIndex =
-      if let current = selectable.firstIndex(where: { selection.contains($0) }) {
-        min(selectable.count - 1, max(0, current + delta))
-      } else if delta >= 0 { min(selectable.count - 1, max(0, delta - 1)) }
+      if let current = selectable.firstIndex(where: { selection.contains($0) }) { min(selectable.count - 1, max(0, current + delta)) }
+      else if delta >= 0 { min(selectable.count - 1, max(0, delta - 1)) }
       else { max(0, selectable.count + delta) }
     let (target, next) = (selectable[nextIndex], Set([selectable[nextIndex]]))
     let changed = selection != next
@@ -316,13 +306,53 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     if changed { onSelectionChanged?(next) }
     return target
   }
+  /// Frame of `id` in table coordinates, or `nil` when absent.
+  public func rowRect(for id: RowID) -> CGRect? {
+    #if os(macOS)
+      rowToFlatIndex[id].map { tableView.rect(ofRow: $0) }
+    #else
+      rowToIndexPath[id].map { tableView.rectForRow(at: $0) }
+    #endif
+  }
+  /// Currently mounted row view for `id`, if visible.
+  public func visibleRowView(for id: RowID) -> NativeView? {
+    #if os(macOS)
+      rowToFlatIndex[id].flatMap { tableView.view(atColumn: 0, row: $0, makeIfNecessary: false) }
+    #else
+      rowToIndexPath[id].flatMap { tableView.cellForRow(at: $0) }.map { ($0 as? NativeListHostCell)?.content ?? $0 }
+    #endif
+  }
+  /// Rebinds all visible row views in place.
+  public func reconfigureVisible() { reconfigureVisiblePlatform() }
+  /// Recalculates heights for all rows.
+  public func invalidateRowHeights() { invalidateAllRowHeightsPlatform() }
+  /// Recalculates heights for the specified row identifiers.
+  public func invalidateRowHeights(_ ids: Set<RowID>) { invalidateRowHeightsPlatform(ids) }
+  /// Scrolls to reveal `id` at `position`, deferring until viewport height is positive.
+  public func reveal(_ id: RowID, position: NativeListRevealPosition = .nearest) { revealPlatform(id, position: position) }
+  /// Scrolls immediately to the top of the list.
+  public func scrollToTop() {
+    #if os(macOS)
+      if let scrollView { scrollMac(toY: -scrollView.contentInsets.top) }
+    #else
+      tableView.setContentOffset(CGPoint(x: 0, y: -tableView.adjustedContentInset.top), animated: false)
+    #endif
+  }
+  /// Scrolls immediately to the bottom of the list.
+  public func scrollToBottom() {
+    #if os(macOS)
+      guard let scrollView else { return }
+      scrollMac(toY: max(0, tableView.bounds.height - scrollView.contentView.bounds.height + scrollView.contentInsets.bottom))
+    #else
+      let bottom = tableView.contentSize.height - tableView.bounds.height + tableView.adjustedContentInset.bottom
+      tableView.setContentOffset(CGPoint(x: 0, y: max(-tableView.adjustedContentInset.top, bottom)), animated: false)
+    #endif
+  }
   /// Requests keyboard focus for the list.
   public func requestFocus() { if acceptsFirstResponder && isEnabled { tableView.focusKeyboard() } }
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? bounds.width
-    guard !scrolls || maximumHeight != nil || limit.height == nil else {
-      return CGSize(width: width, height: limit.height ?? bounds.height)
-    }
+    guard !scrolls || maximumHeight != nil || limit.height == nil else { return CGSize(width: width, height: limit.height ?? bounds.height) }
     let naturalHeight = measureTotalHeight(for: width)
     let capped = min(maximumHeight ?? naturalHeight, naturalHeight)
     return CGSize(width: width, height: min(limit.height ?? capped, capped))
@@ -332,6 +362,18 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     emptyView?.place(in: rect)
     flushPendingReveal()
   }
+  func commitUserSelection(_ next: Set<RowID>) {
+    let previous = selection
+    selection = next
+    reconfigureRows(previous.symmetricDifference(next))
+    if previous != next { onSelectionChanged?(next) }
+  }
+  func activateSelectedRow(preferred: RowID? = nil, trigger: NativeListActivationTrigger = .keyboard, command: Bool) -> Bool {
+    guard isEnabled, let target = preferred ?? firstSelectedRow() else { return false }
+    onActivate?(target, NativeListActivation(trigger: trigger, commandModifier: command))
+    return true
+  }
+  func invalidateSelfSizingIfNeeded() { if !scrolls || maximumHeight != nil { invalidateMeasurement() } }
   func rowState(for id: RowID, width: CGFloat) -> NativeListRowState {
     NativeListRowState(isSelected: selection.contains(id), isEnabled: isEnabled, width: width)
   }
@@ -348,13 +390,17 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     case .automatic(let estimated): estimated
     }
   }
-  func resolvedEdgeInsets() -> (top: CGFloat, left: CGFloat, bottom: CGFloat, right: CGFloat) {
-    let rtl = isLayoutRightToLeft
-    return (
-      contentInsets.top, rtl ? contentInsets.trailing : contentInsets.leading,
-      contentInsets.bottom, rtl ? contentInsets.leading : contentInsets.trailing
-    )
-  }
+  #if os(macOS)
+    func resolvedEdgeInsets() -> NSEdgeInsets {
+      let rtl = isLayoutRightToLeft
+      return NSEdgeInsets(top: contentInsets.top, left: rtl ? contentInsets.trailing : contentInsets.leading, bottom: contentInsets.bottom, right: rtl ? contentInsets.leading : contentInsets.trailing)
+    }
+  #else
+    func resolvedEdgeInsets() -> UIEdgeInsets {
+      let rtl = isLayoutRightToLeft
+      return UIEdgeInsets(top: contentInsets.top, left: rtl ? contentInsets.trailing : contentInsets.leading, bottom: contentInsets.bottom, right: rtl ? contentInsets.leading : contentInsets.trailing)
+    }
+  #endif
   func handleKeyDown(_ key: NativeListKey) -> Bool { isEnabled ? (onKeyDown?(key) ?? false) : false }
   func firstSelectedRow() -> RowID? { sections.flatMap(\.rows).first { selection.contains($0) } }
   private func syncEmptyState() { emptyView?.isHidden = !sections.allSatisfy { $0.rows.isEmpty } }

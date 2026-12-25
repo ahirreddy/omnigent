@@ -1,6 +1,5 @@
 public import Foundation
 import Observation
-
 /// Keeps one native control synchronized with observable properties it reads.
 @MainActor
 public final class NativeObservation {
@@ -9,9 +8,7 @@ public final class NativeObservation {
   /// Creates an idle observer.
   public init() {}
   /// Delivers the initial value immediately and subsequent values only when changed.
-  public func bind<Value: Equatable>(
-    _ read: @escaping @MainActor () -> Value, update: @escaping @MainActor (Value) -> Void
-  ) {
+  public func bind<Value: Equatable>(_ read: @escaping @MainActor () -> Value, update: @escaping @MainActor (Value) -> Void) {
     var previous: Value?
     start(read) { value in
       guard previous != value else { return }
@@ -27,9 +24,7 @@ public final class NativeObservation {
     refresh = nil
   }
   /// Tracks reads inside `read` and delivers each snapshot to `deliver` without tracking writes.
-  public func start<Value>(
-    _ read: @escaping @MainActor () -> Value, deliver: @escaping @MainActor (Value) -> Void
-  ) {
+  public func start<Value>(_ read: @escaping @MainActor () -> Value, deliver: @escaping @MainActor (Value) -> Void) {
     cancel()
     let revision = generation
     refresh = { [weak self] in
@@ -44,7 +39,6 @@ public final class NativeObservation {
     refresh?()
   }
 }
-
 /// Observes `UserDefaults` changes and forwards them to the main actor without blocking posters.
 @MainActor
 public final class NativeDefaultsObservation {
@@ -53,19 +47,12 @@ public final class NativeDefaultsObservation {
   /// Subscribes to `defaults` changes until this observer is deallocated.
   public init(_ defaults: UserDefaults, changed: @escaping @MainActor () -> Void) {
     self.changed = changed
-    token = NotificationCenter.default.addObserver(
-      forName: UserDefaults.didChangeNotification, object: defaults, queue: nil
-    ) { @Sendable [weak self] _ in
-      if Thread.isMainThread {
-        MainActor.assumeIsolated { self?.changed() }
-      } else {
-        Task { @MainActor [weak self] in self?.changed() }
-      }
+    token = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: nil) { @Sendable [weak self] _ in
+      if Thread.isMainThread { MainActor.assumeIsolated { self?.changed() } } else { Task { @MainActor [weak self] in self?.changed() } }
     }
   }
   isolated deinit { if let token { NotificationCenter.default.removeObserver(token) } }
 }
-
 /// Observable wrapper around a single `UserDefaults` key.
 @MainActor
 @Observable
@@ -83,25 +70,16 @@ public final class StoredPreference<Value: Equatable> {
     }
   }
   /// Creates a Boolean preference backed by `store`.
-  public convenience init(_ key: String, default fallback: Bool, store: UserDefaults = .standard)
-  where Value == Bool {
-    self.init(
-      store: store, read: { store.object(forKey: key) == nil ? fallback : store.bool(forKey: key) },
-      write: { store.set($0, forKey: key) })
+  public convenience init(_ key: String, default fallback: Bool, store: UserDefaults = .standard) where Value == Bool {
+    self.init(store: store, read: { store.object(forKey: key) == nil ? fallback : store.bool(forKey: key) }, write: { store.set($0, forKey: key) })
   }
   /// Creates a string preference backed by `store`.
-  public convenience init(_ key: String, default fallback: String, store: UserDefaults = .standard)
-  where Value == String {
-    self.init(
-      store: store, read: { store.string(forKey: key) ?? fallback },
-      write: { store.set($0, forKey: key) })
+  public convenience init(_ key: String, default fallback: String, store: UserDefaults = .standard) where Value == String {
+    self.init(store: store, read: { store.string(forKey: key) ?? fallback }, write: { store.set($0, forKey: key) })
   }
   /// Creates a string-backed `RawRepresentable` preference backed by `store`.
-  public convenience init(_ key: String, default fallback: Value, store: UserDefaults = .standard)
-  where Value: RawRepresentable, Value.RawValue == String {
-    self.init(
-      store: store, read: { store.choice(key, default: fallback) },
-      write: { store.set($0.rawValue, forKey: key) })
+  public convenience init(_ key: String, default fallback: Value, store: UserDefaults = .standard) where Value: RawRepresentable, Value.RawValue == String {
+    self.init(store: store, read: { store.choice(key, default: fallback) }, write: { store.set($0.rawValue, forKey: key) })
   }
   private init(store: UserDefaults, read: @escaping () -> Value, write: @escaping (Value) -> Void) {
     (self.read, self.write, stored) = (read, write, read())
@@ -112,11 +90,9 @@ public final class StoredPreference<Value: Equatable> {
     }
   }
 }
-
 extension UserDefaults {
   /// Reads a saved `RawRepresentable` string choice or returns `fallback`.
-  public func choice<Value: RawRepresentable>(_ key: String, default fallback: Value) -> Value
-  where Value.RawValue == String {
+  public func choice<Value: RawRepresentable>(_ key: String, default fallback: Value) -> Value where Value.RawValue == String {
     string(forKey: key).flatMap(Value.init(rawValue:)) ?? fallback
   }
 }

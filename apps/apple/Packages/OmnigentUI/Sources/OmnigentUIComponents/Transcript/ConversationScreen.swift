@@ -38,10 +38,8 @@ public struct ConversationScreen {
     updateTerminal: @escaping @MainActor (NativeView, NativeViewContext) -> Void = { _, _ in },
     terminal: @escaping @MainActor (NativeViewContext) -> NativeView
   ) {
-    (self.state, self.composer, self.draft) = (state, composer, draft)
-    (_showsInspector, externalInspectorTab) = (showsInspector, inspectorTab)
-    (_mode, _fork) = (mode, fork)
-    (self.actions, self.composerActions, self.extras) = (actions, composerActions, extras)
+    (self.state, self.composer, self.draft, _showsInspector, externalInspectorTab) = (state, composer, draft, showsInspector, inspectorTab)
+    (_mode, _fork, self.actions, self.composerActions, self.extras) = (mode, fork, actions, composerActions, extras)
     (self.liveRows, self.terminal, self.updateTerminal) = (liveRows, terminal, updateTerminal)
   }
   /// Creates the conversation screen backed by a draft value binding.
@@ -56,9 +54,8 @@ public struct ConversationScreen {
   ) {
     self.init(
       state: state, composer: composer, draft: ComposerDraft(draft), showsInspector: showsInspector,
-      inspectorTab: inspectorTab, mode: mode, fork: fork, actions: actions,
-      composerActions: composerActions, extras: extras, liveRows: liveRows,
-      updateTerminal: updateTerminal, terminal: terminal)
+      inspectorTab: inspectorTab, mode: mode, fork: fork, actions: actions, composerActions: composerActions,
+      extras: extras, liveRows: liveRows, updateTerminal: updateTerminal, terminal: terminal)
   }
   /// Creates the screen without a terminal mode.
   public init(
@@ -72,18 +69,12 @@ public struct ConversationScreen {
     ) { _ in NativeView(frame: .zero) }
   }
   /// Builds the retained conversation view.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    ConversationBody(self, in: context)
-  }
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView { ConversationBody(self, in: context) }
   /// Applies the current session to its mounted conversation view.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? ConversationBody)?.apply(self, in: context)
-  }
+  public func update(_ view: NativeView, in context: NativeViewContext) { (view as? ConversationBody)?.apply(self, in: context) }
   var sendCommand: @MainActor () -> Void {
     let ext = composerActions.extras
-    guard !composer.submitWithCommandReturn, !composer.queue.isEmpty,
-      let sendAll = ext.history.sendAllQueued, let queueDraft = ext.queueDraft
-    else { return composerActions.send }
+    guard !composer.submitWithCommandReturn, !composer.queue.isEmpty, let sendAll = ext.history.sendAllQueued, let queueDraft = ext.queueDraft else { return composerActions.send }
     return {
       queueDraft()
       sendAll()
@@ -106,20 +97,13 @@ private final class ConversationBody: NativeSlot {
     let owner: CommandReturnOwner
   }
   private final class Memory {
-    let (drafts, surfaces, find) = (DecisionDrafts(), DecisionSurfaces(), TranscriptFind())
-    let commandRelay = FocusedActionsRelay<SessionCommandActions>()
-    let (hasDraftText, localTab) = (NativeValue.local(false), NativeValue.local(InspectorTab.files))
-    let (renaming, renameText) = (NativeValue.local(nil as SessionSummary?), NativeValue.local(""))
-    let (scrollReq, focusReq) = (NativeValue.local(0), NativeValue.local(0))
-    let pickerReq = NativeValue.local(0)
-    let approveCandidate = NativeValue.local(nil as DecisionShortcutTarget?)
+    let (drafts, surfaces, find, commandRelay) = (DecisionDrafts(), DecisionSurfaces(), TranscriptFind(), FocusedActionsRelay<SessionCommandActions>())
+    let (hasDraftText, localTab, renaming, renameText) = (NativeValue.local(false), NativeValue.local(InspectorTab.files), NativeValue.local(nil as SessionSummary?), NativeValue.local(""))
+    let (scrollReq, focusReq, pickerReq, approveCandidate) = (NativeValue.local(0), NativeValue.local(0), NativeValue.local(0), NativeValue.local(nil as DecisionShortcutTarget?))
   }
-  private let (observation, column) = (NativeObservation(), vCol(0))
-  private let viewport = WidthSlot(frame: .zero)
-  private let (origin, tasks, search) = (NativeSlot(), NativeSlot(), NativeSlot())
-  private let (drop, terminal) = (ChatDropTarget(frame: .zero), NativeSlot())
-  private let (terminalBand, dock, composer) = (NativeSlot(), NativeSlot(), NativeSlot())
-  private let terminalGap = NativeView(frame: .zero)
+  private let (observation, column, viewport) = (NativeObservation(), vCol(0), WidthSlot(frame: .zero))
+  private let (origin, tasks, search, drop, terminal) = (NativeSlot(), NativeSlot(), NativeSlot(), ChatDropTarget(frame: .zero), NativeSlot())
+  private let (terminalBand, dock, composer, terminalGap) = (NativeSlot(), NativeSlot(), NativeSlot(), NativeView(frame: .zero))
   private var (screen, context): (ConversationScreen, TabCtx)
   private var (memory, chrome, lastGridFocus) = (Memory(), nil as SessionChromeView?, 0)
   private var (mountedPanes, presentedReplace, measured) = (false, false, LayoutWidth.regular)
@@ -144,9 +128,7 @@ private final class ConversationBody: NativeSlot {
       column.append(inputArea)
     #endif
     column.append(terminalGap, fixed: 10)
-    attachmentDidChange = { [weak self] in
-      if $0 { self?.refresh() } else { self?.observation.cancel() }
-    }
+    attachmentDidChange = { [weak self] in if $0 { self?.refresh() } else { self?.observation.cancel() } }
     apply(screen, in: ctx)
   }
   required init?(coder: NSCoder) { nil }
@@ -174,64 +156,45 @@ private final class ConversationBody: NativeSlot {
   private var offersTerminal: Bool { screen.state.terminalAvailable && context.offersTerminalView }
   private var showsTerminal: Bool { screen.mode == .terminal && offersTerminal }
   private var sendOpen: Bool {
-    !showsTerminal && screen.composer.availability == .available
-      && screen.composer.delivery.acceptsSend(
-        canQueue: screen.composerActions.extras.queueDraft != nil)
+    !showsTerminal && screen.composer.availability == .available && screen.composer.delivery.acceptsSend(canQueue: screen.composerActions.extras.queueDraft != nil)
   }
-  private var canSend: Bool {
-    sendOpen
-      && (memory.hasDraftText.value || !screen.composer.attachments.isEmpty
-        || !screen.composer.mentions.isEmpty)
-  }
-  private var commandOwner: CommandReturnOwner {
-    memory.approveCandidate.value.map { .resolve(canSend: canSend, approvableCardID: $0.cardID) }
-      ?? .send
-  }
+  private var canSend: Bool { sendOpen && (memory.hasDraftText.value || !screen.composer.attachments.isEmpty || !screen.composer.mentions.isEmpty) }
+  private var commandOwner: CommandReturnOwner { memory.approveCandidate.value.map { .resolve(canSend: canSend, approvableCardID: $0.cardID) } ?? .send }
   private var sessionChrome: SessionChrome {
     var chr = SessionChrome(
       state: screen.state, extras: screen.extras, actions: screen.actions, mode: screen.$mode,
-      showsInspector: screen.$showsInspector,
-      inspectorTab: screen.externalInspectorTab ?? memory.localTab, fork: screen.$fork)
+      showsInspector: screen.$showsInspector, inspectorTab: screen.externalInspectorTab ?? memory.localTab, fork: screen.$fork)
     #if os(iOS)
-      if context.hasDeviceHinge {
-        chr.harnessMenus = SessionHarnessMenus(
-          state: screen.composer, actions: screen.composerActions)
-      }
+      if context.hasDeviceHinge { chr.harnessMenus = SessionHarnessMenus(state: screen.composer, actions: screen.composerActions) }
     #endif
     return chr
   }
   private func refresh() {
-    observation.bind(
-      { [weak self] () -> Signals? in
-        self.map {
-          Signals(
-            mode: $0.screen.mode, scroll: $0.memory.scrollReq.value,
-            focus: $0.memory.focusReq.value,
-            picker: $0.memory.pickerReq.value, find: $0.memory.find.isPresented,
-            target: $0.memory.approveCandidate.value, owner: $0.commandOwner)
-        }
-      }, update: { [weak self] _ in self?.renderScreen() })
+    observation.bind({ [weak self] () -> Signals? in
+      self.map {
+        Signals(
+          mode: $0.screen.mode, scroll: $0.memory.scrollReq.value, focus: $0.memory.focusReq.value,
+          picker: $0.memory.pickerReq.value, find: $0.memory.find.isPresented,
+          target: $0.memory.approveCandidate.value, owner: $0.commandOwner)
+      }
+    }) { [weak self] _ in self?.renderScreen() }
   }
   private func renderScreen() {
     _ = countsRenders("screen")
     var vals = context
-    let (active, chat, owner) = (vals.isShownTabPane, !showsTerminal, commandOwner)
-    let state = screen.state
+    let (active, chat, owner, state) = (vals.isShownTabPane, !showsTerminal, commandOwner, screen.state)
     if let chrome {
       chrome.update(sessionChrome, in: vals)
       vals = chrome.childContext
     }
     if measured == .compact { vals.layoutWidth = .compact }
-    (vals.decisionDrafts, vals.decisionSurfaces) = (memory.drafts, memory.surfaces)
-    (vals.conversationActions, vals.commandReturnOwner) = (screen.actions, owner)
-    vals.promptCommands = screen.composer.slashCommands
+    (vals.decisionDrafts, vals.decisionSurfaces, vals.conversationActions, vals.commandReturnOwner, vals.promptCommands) = (
+      memory.drafts, memory.surfaces, screen.actions, owner, screen.composer.slashCommands
+    )
     #if os(macOS)
       vals.transcriptFind = active && chat ? memory.find : nil
       if memory.find.isPresented && chat && !vals.isTabContentHidden {
-        search.show(
-          TranscriptFindBar(
-            find: memory.find, state: state, liveRows: screen.liveRows,
-            loadOlder: screen.actions.loadOlder), in: vals)
+        search.show(TranscriptFindBar(find: memory.find, state: state, liveRows: screen.liveRows, loadOlder: screen.actions.loadOlder), in: vals)
       } else {
         search.content = nil
       }
@@ -239,33 +202,22 @@ private final class ConversationBody: NativeSlot {
     origin.content = screen.actions.openSession.flatMap { open in
       (state.sideChatSourceID ?? state.parentSessionID).map { src in
         let title = screen.extras.menuContext.parent.flatMap { $0.id == src ? $0.title : nil }
-        return SessionOriginBar(
-          relation: state.sideChatSourceID != nil ? .sideChatOf : .subagentOf,
-          origin: CreatingSession(id: src, title: title), open: open
-        ).makeView(in: vals)
+        return SessionOriginBar(relation: state.sideChatSourceID != nil ? .sideChatOf : .subagentOf, origin: CreatingSession(id: src, title: title), open: open).makeView(in: vals)
       }
     }
-    tasks.content =
-      chat
-      ? screen.extras.tasksPreview.flatMap { read in
-        screen.extras.showTasks.map { chatTasksPreviewBar(read: read, open: $0, in: vals) }
-      } : nil
+    tasks.content = chat ? screen.extras.tasksPreview.flatMap { read in screen.extras.showTasks.map { chatTasksPreviewBar(read: read, open: $0, in: vals) } } : nil
     showTranscript(chat: chat, in: vals)
     showTerminal(!chat, in: vals)
     showDock(chat: chat, in: vals)
     if !screen.composer.asksToReplaceDraft { presentedReplace = false }
     if active, contentIsAttached, !presentedReplace, screen.composer.asksToReplaceDraft {
       let ext = screen.composerActions.extras
-      presentedReplace = ReplaceDraftPrompt(
-        isAsking: true, replace: ext.replaceDraftWithEdit, keep: ext.keepDraftOverEdit
-      ).present(in: vals)
+      presentedReplace = ReplaceDraftPrompt(isAsking: true, replace: ext.replaceDraftWithEdit, keep: ext.keepDraftOverEdit).present(in: vals)
     }
     if vals.isShownTabPane {
       var cmds = makeCommands()
       let offersSend = memory.approveCandidate.value == nil ? sendOpen : canSend
-      cmds.send =
-        offersSend
-        ? cmds.send.map { send in { [weak self] in if self?.canSend == true { send() } } } : nil
+      cmds.send = offersSend ? cmds.send.map { send in { [weak self] in if self?.canSend == true { send() } } } : nil
       cmds.approveOwnsCommandReturn = owner == .approve
       var output = vals
       output.sessionCommands = memory.commandRelay.publish(cmds)
@@ -278,9 +230,7 @@ private final class ConversationBody: NativeSlot {
   private func showTranscript(chat: Bool, in vals: TabCtx) {
     drop.isHidden = !chat
     let avail = chat && screen.composer.availability == .available
-    drop.configure(
-      isEnabled: avail && screen.composer.acceptsAttachments, in: vals,
-      add: screen.composerActions.addAttachments)
+    drop.configure(isEnabled: avail && screen.composer.acceptsAttachments, in: vals, add: screen.composerActions.addAttachments)
     var acts = screen.actions
     if avail {
       acts.typeIntoComposer = { [draft = screen.draft, memory] chars in
@@ -294,13 +244,9 @@ private final class ConversationBody: NativeSlot {
         memory.focusReq.value += 1
       }
     }
-    var rows = vals.decisionApproveShortcut(
-      memory.approveCandidate.value, on: .inline, owner: vals.commandReturnOwner)
+    var rows = vals.decisionApproveShortcut(memory.approveCandidate.value, on: .inline, owner: vals.commandReturnOwner)
     rows.isTabContentHidden = vals.isTabContentHidden || !chat
-    drop.show(
-      TranscriptView(
-        state: screen.state, liveRows: screen.liveRows, actions: acts,
-        scrollToLatestRequest: memory.scrollReq.value), in: rows)
+    drop.show(TranscriptView(state: screen.state, liveRows: screen.liveRows, actions: acts, scrollToLatestRequest: memory.scrollReq.value), in: rows)
   }
   private func showDock(chat: Bool, in vals: TabCtx) {
     let state = screen.state
@@ -321,10 +267,9 @@ private final class ConversationBody: NativeSlot {
     }
     var compState = screen.composer
     compState.modelPickerRequest = memory.pickerReq.value
-    let input = TranscriptComposer(
-      draft: screen.draft, state: compState, actions: screen.composerActions,
-      focusRequest: memory.focusReq.value + screen.composer.editLoads
-    ) { [memory] in if memory.hasDraftText.value != $0 { memory.hasDraftText.value = $0 } }
+    let input = TranscriptComposer(draft: screen.draft, state: compState, actions: screen.composerActions, focusRequest: memory.focusReq.value + screen.composer.editLoads) { [memory] in
+      if memory.hasDraftText.value != $0 { memory.hasDraftText.value = $0 }
+    }
     composer.show(input, in: vals)
   }
   #if os(iOS)
@@ -338,8 +283,7 @@ private final class ConversationBody: NativeSlot {
     }
     let (status, resume) = (screen.state.terminal, screen.actions.resume)
     let showsPanes = status == .ready || status == .none || screen.state.terminalKeepsPanes
-    let offline =
-      status == .harnessNotRunning ? "The harness is not running." : "The sandbox is offline."
+    let offline = status == .harnessNotRunning ? "The harness is not running." : "The sandbox is offline."
     let resumeTitle = status == .sandboxOffline ? "Resume sandbox" : "Resume session"
     if showsPanes, status != .ready, status != .none {
       let row = hRow(Gap.small, insets: .edges(0, Gap.small))
@@ -364,54 +308,32 @@ private final class ConversationBody: NativeSlot {
     }
     if showsPanes {
       terminal.identify("session-terminal")
-      if mountedPanes, let mounted = terminal.content {
-        screen.updateTerminal(mounted, ctx)
-      } else {
-        terminal.content = screen.terminal(ctx)
-      }
+      if mountedPanes, let mounted = terminal.content { screen.updateTerminal(mounted, ctx) } else { terminal.content = screen.terminal(ctx) }
     } else {
       terminal.identify(nil)
       switch status {
       case .ready, .none: terminal.content = nil
       case .startingUp(let stage):
-        let sub = ctx.formDetail("The terminal will connect automatically.")
-        terminal.content = centered(
-          [LoadingCaptionView(title: stage.map { "\($0)…" } ?? "Starting up…"), sub],
-          id: "terminal-starting")
+        terminal.content = centered([LoadingCaptionView(title: stage.map { "\($0)…" } ?? "Starting up…"), ctx.formDetail("The terminal will connect automatically.")], id: "terminal-starting")
       case .sandboxOffline, .harnessNotRunning, .resuming:
-        let detail =
-          status != .harnessNotRunning
-          ? "Resume it to reconnect the terminal." : "Resume the session to reconnect the terminal."
+        let detail = status != .harnessNotRunning ? "Resume it to reconnect the terminal." : "Resume the session to reconnect the terminal."
         let btn = resume.map { act -> NativeView in
-          ContentAction(status == .resuming ? "Resuming…" : resumeTitle, in: ctx, action: act)
-            .tabWith { $0.isEnabled = status != .resuming }
+          ContentAction(status == .resuming ? "Resuming…" : resumeTitle, in: ctx, action: act).tabWith { $0.isEnabled = status != .resuming }
         }
-        let views: [NativeView?] = [
-          contentIcon("powersleep", size: 32), ctx.text(offline, style: .headline),
-          ctx.formDetail(detail), btn,
-        ]
-        terminal.content = centered(views, id: "terminal-offline")
+        terminal.content = centered([contentIcon("powersleep", size: 32), ctx.text(offline, style: .headline), ctx.formDetail(detail), btn], id: "terminal-offline")
       }
     }
     mountedPanes = showsPanes
   }
   private func makeCommands() -> SessionCommandActions {
-    let (chat, comp, compActs) = (!showsTerminal, screen.composer, screen.composerActions)
-    let (ext, chr) = (screen.extras, sessionChrome)
-    let toggleMode: (@MainActor () -> Void)? =
-      offersTerminal
-      ? { @MainActor [val = screen.$mode] in
-        val.wrappedValue = val.wrappedValue == .chat ? .terminal : .chat
-      }
-      : nil
-    let openChanges: (@MainActor () -> Void)? =
-      ext.slots.showsWorkspaceFiles ? { @MainActor in chr.showPanel(.changes) } : nil
+    let (chat, comp, compActs, ext, chr) = (!showsTerminal, screen.composer, screen.composerActions, screen.extras, sessionChrome)
+    let toggleMode: (@MainActor () -> Void)? = offersTerminal ? { @MainActor [val = screen.$mode] in val.wrappedValue = val.wrappedValue == .chat ? .terminal : .chat } : nil
+    let openChanges: (@MainActor () -> Void)? = ext.slots.showsWorkspaceFiles ? { @MainActor in chr.showPanel(.changes) } : nil
     var cmds = SessionCommandActions(
       send: screen.sendCommand, interrupt: comp.isRunning ? compActs.interrupt : nil,
       jumpToLatest: chat ? { @MainActor [memory] in memory.scrollReq.value += 1 } : nil,
       focusComposer: chat ? { @MainActor [memory] in memory.focusReq.value += 1 } : nil,
-      toggleInspector: ext.togglePanel
-        ?? { @MainActor [val = screen.$showsInspector] in val.value.toggle() },
+      toggleInspector: ext.togglePanel ?? { @MainActor [val = screen.$showsInspector] in val.value.toggle() },
       previousSession: ext.navigation.previousSession, nextSession: ext.navigation.nextSession,
       toggleViewMode: toggleMode, openChanges: openChanges)
     if chat, let cfg = comp.configuration, cfg.acceptsChanges {
@@ -419,9 +341,7 @@ private final class ConversationBody: NativeSlot {
         cmds.chooseModel = { [memory] in memory.pickerReq.value += 1 }
         cmds.cycleModel = cfg.nextModelID.map { next in { @MainActor in sel(next) } }
       }
-      if let sel = compActs.selectEffort, let next = cfg.nextEffort {
-        cmds.cycleEffort = { @MainActor in sel(next) }
-      }
+      if let sel = compActs.selectEffort, let next = cfg.nextEffort { cmds.cycleEffort = { @MainActor in sel(next) } }
     }
     if let sum = screen.state.summary {
       let acts = ext.sessionActions
@@ -431,18 +351,10 @@ private final class ConversationBody: NativeSlot {
           context.sessionRenamePrompt(memory.renaming, text: memory.renameText, rename: acts.rename)
         }
       }
-      cmds.toggleUnread = acts.setUnread.map { run in
-        { @MainActor in run(sum, !(acts.isUnread?(sum.id) ?? false)) }
-      }
-      cmds.togglePin =
-        sum.canPin && !sum.isArchived
-        ? acts.setPinned.map { run in { @MainActor in run(sum, !sum.isPinned) } } : nil
-      cmds.archive =
-        sum.canArchive && !sum.isArchived
-        ? acts.setArchived.map { run in { @MainActor in run(sum, true) } } : nil
-      cmds.fork =
-        acts.forkUnavailableReason?(sum) == nil
-        ? acts.fork.map { run in { @MainActor in run(sum) } } : nil
+      cmds.toggleUnread = acts.setUnread.map { run in { @MainActor in run(sum, !(acts.isUnread?(sum.id) ?? false)) } }
+      cmds.togglePin = sum.canPin && !sum.isArchived ? acts.setPinned.map { run in { @MainActor in run(sum, !sum.isPinned) } } : nil
+      cmds.archive = sum.canArchive && !sum.isArchived ? acts.setArchived.map { run in { @MainActor in run(sum, true) } } : nil
+      cmds.fork = acts.forkUnavailableReason?(sum) == nil ? acts.fork.map { run in { @MainActor in run(sum) } } : nil
     }
     cmds.addNestedAgent = chr.addNestedAgentCommand
     if offersTerminal { ext.terminalSplit?.addCommands(to: &cmds, isShown: showsTerminal) }
@@ -491,19 +403,14 @@ public struct ConversationExtras {
   public var terminalSplit: TerminalSplitControls?
   /// Creates conversation extras.
   public init(
-    sessionActions: SessionListActions = SessionListActions(),
-    slots: WorkspaceSlots = WorkspaceSlots(),
-    sandbox: SandboxStatusActions = SandboxStatusActions(),
-    share: (state: ShareViewState, actions: ShareActions)? = nil,
-    forkActions: (@MainActor () -> ForkActions)? = nil,
-    navigation: SessionCommandActions = SessionCommandActions(),
-    menuContext: SessionMenuContext = SessionMenuContext(),
-    exportTranscript: (@MainActor () -> Void)? = nil, shareOpened: (@MainActor () -> Void)? = nil
+    sessionActions: SessionListActions = SessionListActions(), slots: WorkspaceSlots = WorkspaceSlots(),
+    sandbox: SandboxStatusActions = SandboxStatusActions(), share: (state: ShareViewState, actions: ShareActions)? = nil,
+    forkActions: (@MainActor () -> ForkActions)? = nil, navigation: SessionCommandActions = SessionCommandActions(),
+    menuContext: SessionMenuContext = SessionMenuContext(), exportTranscript: (@MainActor () -> Void)? = nil,
+    shareOpened: (@MainActor () -> Void)? = nil
   ) {
-    (self.sessionActions, self.slots, self.share) = (sessionActions, slots, share)
-    (self.forkActions, self.navigation, self.menuContext) = (forkActions, navigation, menuContext)
-    (self.exportTranscript, self.shareOpened) = (exportTranscript, shareOpened)
-    self.sandbox = sandbox
+    (self.sessionActions, self.slots, self.share, self.sandbox) = (sessionActions, slots, share, sandbox)
+    (self.forkActions, self.navigation, self.menuContext, self.exportTranscript, self.shareOpened) = (forkActions, navigation, menuContext, exportTranscript, shareOpened)
   }
 }
 /// Project, sharing, and lineage metadata for session menu actions.
@@ -525,8 +432,7 @@ nonisolated public struct SessionMenuContext: Hashable, Sendable {
     projects: [SessionProject] = [], projectID: String? = nil, isShared: Bool = false,
     createdBy: CreatingSession? = nil, parent: CreatingSession? = nil, branch: String? = nil
   ) {
-    (self.projects, self.projectID, self.isShared) = (projects, projectID, isShared)
-    (self.createdBy, self.parent, self.branch) = (createdBy, parent, branch)
+    (self.projects, self.projectID, self.isShared, self.createdBy, self.parent, self.branch) = (projects, projectID, isShared, createdBy, parent, branch)
   }
   /// Project the session is filed in.
   public var project: SessionProject? { projects.first { $0.id == projectID } }
@@ -542,9 +448,7 @@ nonisolated public struct CreatingSession: Hashable, Sendable {
 }
 extension DecisionDock: SlotContent {}
 extension ConversationViewState {
-  private func foreign(_ id: String?) -> String? {
-    id.flatMap { $0.isEmpty || $0 == header.id ? nil : $0 }
-  }
+  private func foreign(_ id: String?) -> String? { id.flatMap { $0.isEmpty || $0 == header.id ? nil : $0 } }
   var parentSessionID: String? { foreign(header.settings?.parentId) }
   var sideChatSourceID: String? { foreign(header.settings?.sideChatSourceId) }
 }
@@ -552,8 +456,7 @@ extension SessionChrome {
   /// Action to add a nested agent on an unarchived top-level session, or `nil` when disabled.
   public var addNestedAgentCommand: (@MainActor () -> Void)? {
     guard let sum = state.summary, let add = extras.sessionActions.addNestedAgent,
-      !extras.menuContext.isShared, !sum.isArchived, state.parentSessionID == nil,
-      state.sideChatSourceID == nil
+      !extras.menuContext.isShared, !sum.isArchived, state.parentSessionID == nil, state.sideChatSourceID == nil
     else { return nil }
     return { add(sum) }
   }
@@ -568,12 +471,8 @@ extension NativeViewContext {
   }
   mutating func setComposerLayout(for items: ConversationToolbarItems?) {
     #if os(iOS)
-      usesPhonePortraitComposer =
-        !usesCompactHeightComposer && items?.hasHinge == true
-        && items?.usesVerticalSessionToolbar == false
-      showsModelInSessionToolbar =
-        isActiveTabPane && items?.usesVerticalSessionToolbar == true
-        && items?.harnessMenus?.offersModel == true
+      usesPhonePortraitComposer = !usesCompactHeightComposer && items?.hasHinge == true && items?.usesVerticalSessionToolbar == false
+      showsModelInSessionToolbar = isActiveTabPane && items?.usesVerticalSessionToolbar == true && items?.harnessMenus?.offersModel == true
       showsApprovalsInSessionToolbar = isActiveTabPane && items?.harnessMenus?.approval != nil
     #endif
   }

@@ -11,17 +11,14 @@ import OmnigentPlatform
   typealias TranscriptCollectionShellView = TranscriptShellCell
 #endif
 
-
 class TranscriptToolCardCell: TranscriptNativeCellView, TranscriptFlashRow {
   let (style, disclosures, grouped): (TranscriptNativeTextStyle, TranscriptDisclosures, Bool)
   let (header, clock) = (TranscriptShellHeader(), TranscriptSecondClock())
   var (presentation, styleSerial) = (nil as TranscriptShellPresentation?, -1)
   var kind: TranscriptTableCellKind? { nil }
   var flashFrame: CGRect {
-    let rect = CGRect(
-      x: header.frame.minX, y: 0, width: header.frame.width,
-      height: max(0, idealHeight - Theme.Spacing.row))
-    return rect.insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
+    cgRect(header.frame.minX, 0, header.frame.width, max(0, idealHeight - Gap.row))
+      .insetBy(dx: -Gap.small, dy: -Gap.small)
   }
   init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures, grouped: Bool = false) {
     (self.style, self.disclosures, self.grouped) = (style, disclosures, grouped)
@@ -38,46 +35,38 @@ class TranscriptToolCardCell: TranscriptNativeCellView, TranscriptFlashRow {
   func placeHeader(extra: CGFloat = 0) -> CGRect {
     guard let shown else { return .zero }
     let col = style.toolCardMetrics(width: shown.width, grouped: grouped)
-    let hdrH = header.idealHeight(width: col.columnWidth) + extra
-    header.frame = CGRect(x: col.columnX, y: 0, width: col.columnWidth, height: hdrH)
+    header.frame = cgRect(col.columnX, 0, col.columnWidth, header.idealHeight(width: col.columnWidth) + extra)
     return header.frame
   }
   func finishLayout(bottom: CGFloat) {
-    idealHeight = ceil(bottom + (grouped ? 0 : Theme.Spacing.row))
-    if flashingRowID != nil { flashView?.frame = flashFrame }
+    idealHeight = ceil(bottom + (grouped ? 0 : Gap.row))
+    syncFlashFrame()
   }
-  func flashIfStandalone() {
-    if !grouped { showFlash(style.environment.values?.transcriptFocus?.flashedRowID) }
-  }
+  func flashIfStandalone() { showCurrentFlash(grouped: grouped) }
 }
 final class TranscriptShellCell: TranscriptToolCardCell, TranscriptGroupCard {
   private var (entry, diff, nativeDetails) = (
-    nil as ToolEntry?, nil as (summary: DiffSummary, isInput: Bool)?, nil as TranscriptToolDetails?
-  )
+    nil as ToolEntry?, nil as (summary: DiffSummary, isInput: Bool)?, nil as TranscriptToolDetails?)
   override var kind: TranscriptTableCellKind? { .native(.tools) }
   var memberExpanded: Bool { header.expanded }
   var memberHeight: CGFloat { idealHeight }
   #if os(iOS)
     private let details = TranscriptHostedContent()
-  #endif
-  #if os(macOS)
-    convenience init(
-      style: TranscriptTableTextStyle, folds: TranscriptTableFolds, grouped: Bool = false
-    ) { self.init(style: style, disclosures: folds.disclosures, grouped: grouped) }
+  #else
+    convenience init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds, grouped: Bool = false) {
+      self.init(style: style, disclosures: folds.disclosures, grouped: grouped)
+    }
   #endif
   override func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
-    if let entry = row.toolExecution {
-      show(entry, as: .init(id: row.id, version: version, width: width))
-    }
+    if let entry = row.toolExecution { show(entry, as: .init(id: row.id, version: version, width: width)) }
   }
   func show(_ member: TranscriptToolMember, as next: TranscriptTableShown) {
     if case .execution(let entry) = member { show(entry, as: next) }
   }
   func show(_ entry: ToolEntry, as next: TranscriptTableShown) {
-    let open = disclosures.madeChoice(entry.disclosureKey) ?? false
+    let open = disclosures.isOpen(entry.disclosureKey)
     guard shown != next || styleSerial != style.serial || open != header.expanded else { return }
-    let rebind =
-      shown?.id != next.id || (shown?.version != next.version && (!grouped || self.entry != entry))
+    let rebind = shown?.id != next.id || (shown?.version != next.version && (!grouped || self.entry != entry))
     if rebind {
       if self.entry?.id != entry.id { detachView(&nativeDetails) }
       (self.entry, diff) = (entry, entry.cardDiff)
@@ -97,10 +86,7 @@ final class TranscriptShellCell: TranscriptToolCardCell, TranscriptGroupCard {
     updateClock()
   }
   private func updateCopyMenu(for entry: ToolEntry) {
-    let opts = [
-      (String(localized: "Copy Input"), entry.inputToCopy),
-      (String(localized: "Copy Output"), entry.outputToCopy),
-    ]
+    let opts = [(sloc("Copy Input"), entry.inputToCopy), (sloc("Copy Output"), entry.outputToCopy)]
     let items = opts.map { title, text in
       NativeMenuItem(title: title, symbol: "doc.on.doc", isEnabled: text != nil) {
         if let text { Pasteboard.copy(text) }
@@ -118,9 +104,8 @@ final class TranscriptShellCell: TranscriptToolCardCell, TranscriptGroupCard {
   }
   override func toggleDisclosure() {
     guard let entry else { return }
-    let next = !header.expanded
-    disclosures.choice(entry.disclosureKey).isExpanded = next
-    header.expanded = next
+    header.expanded.toggle()
+    disclosures.setOpen(header.expanded, for: entry.disclosureKey)
     updateDetails()
     notifyRowSizeChanged()
   }
@@ -134,19 +119,14 @@ final class TranscriptShellCell: TranscriptToolCardCell, TranscriptGroupCard {
           detachView(&nativeDetails)
           let root = TranscriptClosureContent(width: width, env: style.environment) {
             [disclosures, diff] ctx, _ in
-            let scoped = ctx.setting(\.transcriptDisclosures, disclosures)
-            return ToolRowDetails(entry: entry, found: diff).makeView(in: scoped)
+            ToolRowDetails(entry: entry, found: diff).makeView(in: ctx.setting(\.transcriptDisclosures, disclosures))
           }
           details.show(root, in: self) { [weak self] in self?.resizeDetails() }
           hosted = true
-        } else {
-          details.close()
-        }
+        } else { details.close() }
       #endif
       if !hosted {
-        let view = mount(&nativeDetails) {
-          TranscriptToolDetails(style: style, disclosures: disclosures)
-        }
+        let view = mount(&nativeDetails) { TranscriptToolDetails(style: style, disclosures: disclosures) }
         view.sizeChanged = { [weak self] in self?.resizeDetails() }
         view.show(entry, diff: diff, width: width, styleSerial: style.serial)
       }
@@ -160,19 +140,14 @@ final class TranscriptShellCell: TranscriptToolCardCell, TranscriptGroupCard {
   }
   private func resizeDetails() { resizeIfHeightChanged(tolerance: 0.5) { placeContent() } }
   private func placeContent() {
-    #if os(macOS)
-      let extra: CGFloat = grouped ? Theme.Spacing.tiny : 0
-    #else
-      let extra: CGFloat = 0
-    #endif
-    let rect = placeHeader(extra: extra)
+    let rect = placeHeader(extra: platformValue(mac: grouped ? Gap.tiny : 0, ios: 0))
     var bottom = rect.maxY
     if header.expanded {
       if let nativeDetails {
         bottom = nativeDetails.stackFrame(rect.minX, bottom, rect.width, nativeDetails.idealHeight)
       } else {
         #if os(iOS)
-          details.place(at: CGPoint(x: rect.minX, y: bottom), width: rect.width)
+          details.place(at: cgPoint(rect.minX, bottom), width: rect.width)
           bottom += details.height
         #endif
       }
@@ -212,21 +187,16 @@ extension TranscriptTableRow {
   }
 }
 nonisolated enum TranscriptToolMember {
-  case execution(ToolEntry)
-  case outbound(ToolEntry, OutboundSessionMessage)
-  case routing(ToolEntry, Activity)
+  case execution(ToolEntry), outbound(ToolEntry, OutboundSessionMessage), routing(ToolEntry, Activity)
   init(_ entry: ToolEntry) {
-    self =
-      switch entry.specializedCard {
-      case nil: .execution(entry)
-      case .outbound(let msg): .outbound(entry, msg)
-      case .routing(let call): .routing(entry, call)
-      }
+    self = switch entry.specializedCard {
+    case nil: .execution(entry)
+    case .outbound(let msg): .outbound(entry, msg)
+    case .routing(let call): .routing(entry, call)
+    }
   }
   var id: String {
-    switch self {
-    case .execution(let entry), .outbound(let entry, _), .routing(let entry, _): entry.id
-    }
+    switch self { case .execution(let entry), .outbound(let entry, _), .routing(let entry, _): entry.id }
   }
   var disclosureKey: String {
     switch self {
@@ -236,26 +206,20 @@ nonisolated enum TranscriptToolMember {
     }
   }
   @MainActor func card(
-    keeping prior: (any TranscriptGroupCard)?, style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures,
-    changed: @escaping () -> Void
+    keeping prior: (any TranscriptGroupCard)?, style: TranscriptNativeTextStyle,
+    disclosures: TranscriptDisclosures, changed: @escaping () -> Void
   ) -> any TranscriptGroupCard {
     switch self {
     case .execution:
-      let view =
-        prior as? TranscriptShellCell
-        ?? .init(style: style, disclosures: disclosures, grouped: true)
+      let view = prior as? TranscriptShellCell ?? .init(style: style, disclosures: disclosures, grouped: true)
       view.setRowSizeChanged(changed)
       return view
     case .routing:
-      let view =
-        prior as? TranscriptRoutingCard
-        ?? .init(style: style, disclosures: disclosures, grouped: true)
+      let view = prior as? TranscriptRoutingCard ?? .init(style: style, disclosures: disclosures, grouped: true)
       view.memberSizeChanged = changed
       return view
     case .outbound:
-      let view =
-        prior as? TranscriptSentMessageCell
-        ?? .init(style: style, disclosures: disclosures, grouped: true)
+      let view = prior as? TranscriptSentMessageCell ?? .init(style: style, disclosures: disclosures, grouped: true)
       view.memberSizeChanged = changed
       return view
     }
@@ -274,10 +238,7 @@ extension TranscriptNativeTextStyle {
 }
 struct TranscriptShellPresentation {
   let title: ToolTitle
-  let symbol: String
-  let subtitle: String
-  let added: String
-  let removed: String
+  let (symbol, subtitle, added, removed): (String, String, String, String)
   let status: ActivityStatusView.State
   private(set) var failureCount: String?
   init(summary entries: [ToolEntry], running: Bool) {
@@ -294,10 +255,10 @@ struct TranscriptShellPresentation {
     subtitle = entry.cardSubtitle
     added = diff.map { $0.added > 0 ? "+\($0.added)" : "" } ?? ""
     removed = diff.map { $0.removed > 0 ? "−\($0.removed)" : "" } ?? ""
-    let lastStatus = (entry.result ?? entry.call)?.activity?.status
-    let view = ActivityStatusView(
-      isRunning: entry.isRunning, isFailure: entry.isFailure, status: lastStatus)
-    status = view.state
+    status = ActivityStatusView(
+      isRunning: entry.isRunning, isFailure: entry.isFailure,
+      status: (entry.result ?? entry.call)?.activity?.status
+    ).state
   }
 }
 extension ToolEntry {
@@ -324,7 +285,7 @@ final class TranscriptToolSummaryCell: TranscriptToolCardCell {
       (timing, key) = (group.timing, ToolGroupView.disclosureKey(entries))
       identify("tool-group-\(first.id)")
     }
-    let open = disclosures.madeChoice(key) ?? (presentation?.status == .running)
+    let open = disclosures.isOpen(key, default: presentation?.status == .running)
     guard next != shown || styleSerial != style.serial || expanded != open else {
       details?.refreshDisclosures()
       return
@@ -337,20 +298,17 @@ final class TranscriptToolSummaryCell: TranscriptToolCardCell {
   override func toggleDisclosure() {
     guard shown != nil else { return }
     expanded.toggle()
-    disclosures.choice(key).isExpanded = expanded
+    disclosures.setOpen(expanded, for: key)
     render()
     notifyRowSizeChanged()
   }
   private func render() {
     guard let shown, let presentation, let first = entries.first else { return }
-    let id = "tool-group-toggle-\(first.id)"
-    header.show(presentation, style: style, expanded: expanded, identifier: id)
+    header.show(presentation, style: style, expanded: expanded, identifier: "tool-group-toggle-\(first.id)")
     header.setDuration(timing?.label(at: Date()))
     let rect = placeHeader()
     if expanded {
-      let kids = mount(&details) {
-        TranscriptToolGroupChildren(style: style, disclosures: disclosures)
-      }
+      let kids = mount(&details) { TranscriptToolGroupChildren(style: style, disclosures: disclosures) }
       kids.sizeChanged = { [weak self] in self?.resizeIfHeightChanged { self?.placeDetails() } }
       kids.show(entries, group: shown, width: rect.width)
     } else {
@@ -361,13 +319,11 @@ final class TranscriptToolSummaryCell: TranscriptToolCardCell {
   }
   private func placeDetails() {
     let span = details?.idealHeight ?? 0
-    details?.frame = CGRect(
-      x: header.frame.minX, y: header.frame.maxY, width: header.frame.width, height: span)
+    details?.frame = cgRect(header.frame.minX, header.frame.maxY, header.frame.width, span)
     finishLayout(bottom: header.frame.maxY + span)
   }
   override func updateClock() {
-    let running = isAttachedToWindow && timing?.runs == true
-    clock.update(running: running, immediate: true) { [weak self] in
+    clock.update(running: isAttachedToWindow && timing?.runs == true, immediate: true) { [weak self] in
       self?.header.setDuration(self?.timing?.label(at: Date()))
     }
   }
@@ -383,8 +339,7 @@ final class TranscriptToolGroupChildren: TranscriptFlippedView {
   private let (style, disclosures): (TranscriptNativeTextStyle, TranscriptDisclosures)
   private let divider = NativeRule(.horizontal)
   private var (group, members, width, updating) = (
-    nil as TranscriptTableShown?, [] as [TranscriptToolMember], CGFloat(0), false
-  )
+    nil as TranscriptTableShown?, [] as [TranscriptToolMember], CGFloat(0), false)
   private(set) var cards: [any TranscriptGroupCard] = []
   private(set) var idealHeight: CGFloat = 0
   var sizeChanged: (() -> Void)?
@@ -396,22 +351,18 @@ final class TranscriptToolGroupChildren: TranscriptFlippedView {
   required init?(coder: NSCoder) { nil }
   func show(_ entries: [ToolEntry], group next: TranscriptTableShown, width: CGFloat) {
     updating = true
-    if group?.id != next.id || group?.version != next.version {
-      members = entries.map(TranscriptToolMember.init)
-    }
+    if group?.id != next.id || group?.version != next.version { members = entries.map(TranscriptToolMember.init) }
     (self.width, group) = (width, next)
     showCards(version: next.version)
     updating = false
     place()
   }
   private func showCards(version: Int) {
-    var existing = Dictionary(
-      cards.map { ($0.shown?.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var existing = Dictionary(cards.map { ($0.shown?.id, $0) }, uniquingKeysWith: { first, _ in first })
     let changed: () -> Void = { [weak self] in self?.resized() }
     let next: [any TranscriptGroupCard] = members.map { member in
       let prior = existing.removeValue(forKey: member.id)
-      let card = member.card(
-        keeping: prior, style: style, disclosures: disclosures, changed: changed)
+      let card = member.card(keeping: prior, style: style, disclosures: disclosures, changed: changed)
       card.show(member, as: .init(id: member.id, version: version, width: cardWidth))
       if prior !== card {
         prior?.removeFromSuperview()
@@ -430,19 +381,17 @@ final class TranscriptToolGroupChildren: TranscriptFlippedView {
     updating = true
     var changed = false
     for (member, card) in zip(members, cards) {
-      let open = disclosures.madeChoice(member.disclosureKey) ?? false
-      guard open != card.memberExpanded, let shown = card.shown else { continue }
+      guard disclosures.isOpen(member.disclosureKey) != card.memberExpanded, let shown = card.shown else { continue }
       card.show(member, as: shown)
       changed = true
     }
     updating = false
     if changed { resized() }
   }
-  private var cardWidth: CGFloat { max(0, width - Theme.Spacing.large) }
+  private var cardWidth: CGFloat { max(0, width - Gap.large) }
   private func place() {
     let ctx = style.environment.values
-    let (rtl, thin) = (ctx?.isRightToLeft ?? false, 1 / max(1, ctx?.displayScale ?? 1))
-    let indent = min(width, Theme.Spacing.section)
+    let (rtl, thin, indent) = (ctx?.isRightToLeft ?? false, 1 / max(1, ctx?.displayScale ?? 1), min(width, Gap.section))
     var top = divider.placeRTL(indent, 0, width - indent, thin, in: width, rtl)
     let cardX = rtl ? 0 : width - cardWidth
     for card in cards { top = card.stackFrame(cardX, top, cardWidth, card.memberHeight) }
@@ -457,13 +406,12 @@ final class TranscriptToolGroupChildren: TranscriptFlippedView {
 }
 extension TranscriptListController {
   func makeToolHost(_ kind: TranscriptTableCellKind) -> any TranscriptNativeRowProtocol {
-    let view: any TranscriptNativeCellView & TranscriptNativeRowProtocol =
-      switch kind {
-      case .smartRouting: TranscriptRoutingCard(style: textStyle, disclosures: disclosures)
-      case .sentMessage: TranscriptSentMessageCell(style: textStyle, disclosures: disclosures)
-      case .toolSummary: TranscriptToolSummaryCell(style: textStyle, disclosures: disclosures)
-      default: TranscriptShellCell(style: textStyle, disclosures: disclosures)
-      }
+    let view: any TranscriptNativeCellView & TranscriptNativeRowProtocol = switch kind {
+    case .smartRouting: TranscriptRoutingCard(style: textStyle, disclosures: disclosures)
+    case .sentMessage: TranscriptSentMessageCell(style: textStyle, disclosures: disclosures)
+    case .toolSummary: TranscriptToolSummaryCell(style: textStyle, disclosures: disclosures)
+    default: TranscriptShellCell(style: textStyle, disclosures: disclosures)
+    }
     #if os(iOS)
       view.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
     #endif
@@ -499,11 +447,7 @@ final class TranscriptToolFileButton: NativeButtonBase {
   }
   private func refresh() {
     if toolTitle.file != nil, let links {
-      choice = observer.retrack {
-        toolTitle.fileAction(using: links)
-      } onChange: { [weak self] in
-        self?.refresh()
-      }
+      choice = observer.retrack({ toolTitle.fileAction(using: links) }, onChange: { [weak self] in self?.refresh() })
     } else {
       observer.reset()
       choice = nil
@@ -513,18 +457,16 @@ final class TranscriptToolFileButton: NativeButtonBase {
       let para = NSMutableParagraphStyle()
       para.lineBreakMode = .byTruncatingHead
       let dot = NSUnderlineStyle.single.union(.patternDot).rawValue
-      let attrs: [NSAttributedString.Key: Any] = [
-        .font: actionFont, .foregroundColor: NativeColor.controlAccent, .paragraphStyle: para,
-        .underlineStyle: dot,
-      ]
-      let attr = NSAttributedString(string: choice.path, attributes: attrs)
+      let attr = AttrStr(
+        string: choice.path,
+        attributes: [.font: actionFont, .foregroundColor: NativeColor.controlAccent, .paragraphStyle: para, .underlineStyle: dot])
       #if os(macOS)
         attributedTitle = attr
         setToolTip(choice.path)
       #else
         setAttributedTitle(attr, for: .normal)
       #endif
-      configureAccessibility(label: String(localized: "Open file \(choice.path)"))
+      configureAccessibility(label: sloc("Open file \(choice.path)"))
     }
     changed?(choice)
   }
@@ -540,24 +482,20 @@ final class TranscriptTableFoldToolGroup: TranscriptFlippedView {
   }
   required init?(coder: NSCoder) { nil }
   func show(_ row: TranscriptTableRow, version: Int, width: CGFloat, rightToLeft: Bool = false) {
-    let indent = min(width, Theme.Spacing.medium)
+    let indent = min(width, Gap.medium)
     group.show(row, version: version, width: width - indent)
     let span = group.idealHeight
-    group.frame = CGRect(x: rightToLeft ? 0 : indent, y: 0, width: width - indent, height: span)
+    group.frame = cgRect(rightToLeft ? 0 : indent, 0, width - indent, span)
     rule.placeRTL(0, 0, min(1, width), span, in: width, rightToLeft)
   }
 }
 final class TranscriptShellHeader: NativeLayoutView {
   private static func makeLabel() -> NativeLabel { NativeLabel("", secondary: true, lines: 1) }
   let (toggle, fileButton) = (
-    TranscriptOverlayToggle.makeOverlayToggle(), TranscriptToolFileButton(frame: .zero)
-  )
-  private let (icon, status, chevron) = (
-    NativeIcon(), NativeIcon(), NativeIcon(tintColor: .tertiaryLabel)
-  )
+    TranscriptOverlayToggle.makeOverlayToggle(), TranscriptToolFileButton(frame: .zero))
+  private let (icon, status, chevron) = (NativeIcon(), NativeIcon(), NativeIcon(tintColor: .tertiaryLabel))
   private let (command, suffix, elapsed, added, removed, subtitle) = (
-    makeLabel(), makeLabel(), makeLabel(), makeLabel(), makeLabel(), makeLabel()
-  )
+    makeLabel(), makeLabel(), makeLabel(), makeLabel(), makeLabel(), makeLabel())
   private var (rtl, separateMetadata, symbolPointSize) = (false, false, CGFloat(12))
   private var (subtitleText, stateLabel, durationText) = ("", "", "")
   var fileIdentifier: String? { didSet { fileButton.identify(fileIdentifier) } }
@@ -570,29 +508,25 @@ final class TranscriptShellHeader: NativeLayoutView {
   }
   init() {
     super.init(frame: .zero)
-    let decor: [NativeView] = [
-      icon, command, suffix, elapsed, added, removed, status, chevron, subtitle,
-    ]
-    addDecorative(decor, interactive: false)
+    addDecorative([icon, command, suffix, elapsed, added, removed, status, chevron, subtitle], interactive: false)
     addSubviews([toggle, fileButton])
     for lbl in [suffix, elapsed, added, removed, subtitle] { lbl.isHidden = true }
     toggle.setPointerInteractive(true)
   }
   func show(
-    _ pres: TranscriptShellPresentation, style: TranscriptNativeTextStyle, expanded: Bool, identifier: String, tooltip: String? = nil
+    _ pres: TranscriptShellPresentation, style: TranscriptNativeTextStyle, expanded: Bool,
+    identifier: String, tooltip: String? = nil
   ) {
-    let (ctx, title) = (style.environment.values ?? NativeViewContext(), pres.title)
+    let (ctx, title) = (style.environment.values ?? TabCtx(), pres.title)
     #if os(macOS)
       let (codePt, sufFont, cmdBase, digWeight, sepMeta):
         (CGFloat, NativeFont, NativeFont, NativeFontWeight, Bool) = (
-          12, ctx.font(.caption1), ctx.font(.callout, weight: .medium), .medium, false
-        )
+          12, ctx.font(.caption1), ctx.font(.callout, weight: .medium), .medium, false)
     #else
       let traits = UITraitCollection(preferredContentSizeCategory: ctx.dynamicTypeSize.category)
-      let codePt = UIFontMetrics(forTextStyle: .callout).scaledValue(
-        for: 12, compatibleWith: traits)
-      let (sufFont, cmdBase, digWeight, sepMeta): (NativeFont, NativeFont, NativeFontWeight, Bool) =
-        (style.captionFont, ctx.font(.callout), .regular, ctx.dynamicTypeSize.isAccessibilitySize)
+      let codePt = UIFontMetrics(forTextStyle: .callout).scaledValue(for: 12, compatibleWith: traits)
+      let (sufFont, cmdBase, digWeight, sepMeta): (NativeFont, NativeFont, NativeFontWeight, Bool) = (
+        style.captionFont, ctx.font(.callout), .regular, ctx.dynamicTypeSize.isAccessibilitySize)
     #endif
     let codeFont = style.shellCodeFont(size: codePt)
     let cmdFont = title.body.hasPrefix("$ ") ? codeFont : cmdBase
@@ -601,24 +535,19 @@ final class TranscriptShellHeader: NativeLayoutView {
     (command.font, subtitle.font, suffix.font) = (cmdFont, codeFont, sufFont)
     for field in [elapsed, added, removed] { field.font = digFont }
     let (state, fail) = (pres.status, Theme.failure.resolve(in: ctx))
-    let stateText = pres.failureCount == nil ? String(localized: state.label) : ""
-    (stateLabel, subtitleText, rtl) = (stateText, pres.subtitle, ctx.isRightToLeft)
-    let align: NSTextAlignment = rtl ? .right : .left
-    for field in [command, suffix, elapsed, added, removed, subtitle] { field.align(align) }
+    (stateLabel, subtitleText, rtl) = (
+      pres.failureCount == nil ? String(localized: state.label) : "", pres.subtitle, ctx.isRightToLeft)
+    for field in [command, suffix, elapsed, added, removed, subtitle] { field.alignRTL(rtl) }
     (suffix.value, suffix.isHidden) = (title.lineCountLabel ?? "", title.lineCountLabel == nil)
-    let addColor = ThemeColor.diffAdded.resolve(in: ctx)
-    (added.value, added.isHidden, added.textColor) = (pres.added, pres.added.isEmpty, addColor)
+    (added.value, added.isHidden, added.textColor) = (
+      pres.added, pres.added.isEmpty, ThemeColor.diffAdded.resolve(in: ctx))
     let remText = pres.failureCount ?? pres.removed
-    let remTint = (pres.failureCount == nil ? ThemeColor.diffRemoved : Theme.failure).resolve(
-      in: ctx)
+    let remTint = (pres.failureCount == nil ? ThemeColor.diffRemoved : Theme.failure).resolve(in: ctx)
     (removed.value, removed.isHidden, removed.textColor, subtitle.value) = (
-      remText, remText.isEmpty, remTint, subtitleText
-    )
-    let iconTint: NativeColor = state == .failed ? fail : .secondaryLabel
-    icon.showSymbol(pres.symbol, pointSize: symbolPointSize, tint: iconTint)
+      remText, remText.isEmpty, remTint, subtitleText)
+    icon.showSymbol(pres.symbol, pointSize: symbolPointSize, tint: state == .failed ? fail : .secondaryLabel)
     status.isHidden = pres.failureCount != nil
-    let statusTint =
-      state == .failed ? fail : (state == .completed ? .tertiaryLabel : .secondaryLabel)
+    let statusTint = state == .failed ? fail : (state == .completed ? .tertiaryLabel : .secondaryLabel)
     status.showSymbol(state.symbol, pointSize: symbolPointSize, tint: statusTint)
     toggle.setToggleHover(style.palette?.hover)
     toggle.setToolTip(tooltip)
@@ -637,15 +566,13 @@ final class TranscriptShellHeader: NativeLayoutView {
     }
     if !fileButton.isHidden || (title.file != nil && ctx.workspaceFileLinks != nil) {
       fileButton.show(title, links: ctx.workspaceFileLinks, font: cmdFont, changed: display)
-    } else {
-      display(nil)
-    }
+    } else { display(nil) }
     updateAccessibilityDuration()
   }
   private func syncExpandedVisuals() {
     subtitle.isHidden = !expanded || subtitleText.isEmpty
-    let sym = TranscriptChevron.symbol(expanded: expanded, rtl: rtl)
-    chevron.showSymbol(sym, pointSize: symbolPointSize, tint: .tertiaryLabel)
+    chevron.showSymbol(
+      TranscriptChevron.symbol(expanded: expanded, rtl: rtl), pointSize: symbolPointSize, tint: .tertiaryLabel)
     #if os(macOS)
       toggle.setAccessibilityValueOptional(expanded ? "Expanded" : "Collapsed")
     #else
@@ -661,28 +588,23 @@ final class TranscriptShellHeader: NativeLayoutView {
     updateAccessibilityDuration()
   }
   private func updateAccessibilityDuration() {
-    let (addTxt, remTxt) = (
-      added.isHidden ? nil : added.value, removed.isHidden ? nil : removed.value
-    )
-    func join(_ parts: [String?]) -> String {
-      parts.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
-    }
+    let (addTxt, remTxt) = (added.isHidden ? nil : added.value, removed.isHidden ? nil : removed.value)
+    func join(_ parts: [String?]) -> String { parts.compactMap(\.self).filter { !$0.isEmpty }.csvJoined }
     #if os(macOS)
-      let help = join(["Shows details", stateLabel, durationText, addTxt, remTxt])
-      toggle.setAccessibilityHelpOptional(help)
+      toggle.setAccessibilityHelpOptional(join(["Shows details", stateLabel, durationText, addTxt, remTxt]))
     #else
-      toggle.setAccessibilityHelpOptional(String(localized: "Shows details"))
-      let state = expanded ? String(localized: "Expanded") : String(localized: "Collapsed")
-      let summary = join([state, stateLabel, durationText, addTxt, remTxt])
+      toggle.setAccessibilityHelpOptional(sloc("Shows details"))
+      let summary = join([sloc(expanded ? "Expanded" : "Collapsed"), stateLabel, durationText, addTxt, remTxt])
       if toggle.accessibilityValue != summary { toggle.accessibilityValue = summary }
     #endif
   }
   func idealHeight(width: CGFloat) -> CGFloat { layoutHeader(in: width, placing: false) }
   override func arrange(in rect: CGRect) { _ = layoutHeader(in: rect.width, placing: true) }
   private func layoutHeader(in width: CGFloat, placing: Bool) -> CGFloat {
-    let (gap, iconW) = (Theme.Spacing.small, Theme.Control.icon)
-    let maxH = max(command.intrinsicContentSize.height, elapsed.intrinsicContentSize.height, iconW)
-    let (line, lead) = (ceil(maxH), iconW + 2 * gap)
+    let (gap, iconW) = (Gap.small, Theme.Control.icon)
+    let (line, lead) = (
+      ceil(max(command.intrinsicContentSize.height, elapsed.intrinsicContentSize.height, iconW)),
+      iconW + 2 * gap)
     var right = max(lead, width - gap)
     func putTrail(_ view: NativeView, _ span: CGFloat) {
       let fit = min(span, max(0, right - lead))
@@ -713,7 +635,7 @@ final class TranscriptShellHeader: NativeLayoutView {
     }
     var bottom = gap + line
     if separateMetadata, !meta.isEmpty {
-      let metaTop = bottom + Theme.Spacing.tiny
+      let metaTop = bottom + Gap.tiny
       if placing {
         var cursor = gap
         for (view, span) in meta.reversed() {
@@ -725,16 +647,11 @@ final class TranscriptShellHeader: NativeLayoutView {
       bottom = metaTop + line
     }
     if !subtitle.isHidden {
-      let subH = ceil(subtitle.intrinsicContentSize.height)
-      let subY = bottom + Theme.Spacing.tiny
+      let (subH, subY) = (ceil(subtitle.intrinsicContentSize.height), bottom + Gap.tiny)
       if placing { subtitle.placeRTL(lead, subY, max(0, width - lead - gap), subH, in: width, rtl) }
       bottom = subY + subH
     }
-    #if os(macOS)
-      return ceil(bottom + gap)
-    #else
-      return max(44, ceil(bottom + gap))
-    #endif
+    return platformValue(mac: ceil(bottom + gap), ios: max(44, ceil(bottom + gap)))
   }
   #if os(iOS)
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {

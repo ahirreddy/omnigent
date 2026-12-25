@@ -204,9 +204,7 @@
   @MainActor struct PhoneRelayTarget {
     let host: NWEndpoint.Host
     let port: NWEndpoint.Port
-    let hostname: String
-    let authority: String
-    let origin: String
+    let hostname, authority, origin: String
     let gateway: PhoneRelayGateway?
     private let gatewayPolicy: (String) throws -> PhoneRelayGateway?
     func gatewayIsCurrent() throws -> Bool { try gatewayPolicy(origin) == gateway }
@@ -309,7 +307,7 @@
       var head = Data()
       while head.count < 8192 {
         head.append(try await connection.receiveChunk(maximumLength: 8192 - head.count, onEOF: RelayError.gatewayDenied))
-        if let end = head.range(of: Data("\r\n\r\n".utf8)) {
+        if let end = head.range(of: crlfDelimiter) {
           guard end.upperBound == head.endIndex, accepts(head[..<end.lowerBound]) else { throw RelayError.gatewayDenied }
           return
         }
@@ -331,9 +329,7 @@
     private var upstream: NWConnection?
     private var deadline: Task<Void, Never>?
     private var head = Data()
-    private var sentConnectResponse = false
-    private var stopped = false
-    private var finishedDirections = 0
+    private var (sentConnectResponse, stopped, finishedDirections) = (false, false, 0)
     init(client: NWConnection, target: PhoneRelayTarget, onRoute: @escaping @MainActor (RelayError?) -> Void, onStop: @escaping @MainActor () -> Void) {
       (self.client, self.target, self.onRoute, self.onStop) = (client, target, onRoute, onStop)
     }
@@ -376,7 +372,7 @@
       receiveClient(min: 1, max: Self.maxHead - head.count) { tunnel, data, eof in
         let searchStart = max(0, tunnel.head.count - 3)
         tunnel.head.append(data)
-        if let sep = tunnel.head.range(of: Data("\r\n\r\n".utf8), in: searchStart..<tunnel.head.count) {
+        if let sep = tunnel.head.range(of: crlfDelimiter, in: searchStart..<tunnel.head.count) {
           guard tunnel.target.permits(head: tunnel.head[..<sep.lowerBound]) else { return tunnel.reject("403 Forbidden") }
           tunnel.connect(Data(exchange(&tunnel.head, Data())[sep.upperBound...]), eof: eof)
         } else if tunnel.head.count == Self.maxHead || eof { tunnel.reject("400 Bad Request") }
@@ -427,11 +423,8 @@
       switch PhoneRelayClientHello.inspect(bytes, hostname: target.hostname) {
       case .denied: stop()
       case .allowed: startCopying(bytes, eof: eof, remote: remote)
+      case .readThrough where eof: stop()
       case .readThrough(let count):
-        guard !eof else {
-          stop()
-          return
-        }
         let rem = count - bytes.count
         receiveClient(min: rem, max: rem) { tunnel, more, ended in tunnel.verifyServerName(bytes + more, eof: ended, remote: remote) }
       }
@@ -567,9 +560,9 @@
       }
     }
     func write(_ frame: PairedTransportFrame) async throws {
-      let deadline = cancelAfter(.seconds(30))
-      defer { deadline.cancel() }
-      try await Channel.write(frame, to: client, limit: Channel.transportLimit)
+      try await withDeadline(.seconds(30), onTimeout: { [client] in client.forceCancel() }, body: {
+        try await Channel.write(frame, to: client, limit: Channel.transportLimit)
+      })
     }
     private func receiveFromPhone(_ socket: (any WebSocketHandle)?) async throws {
       let maxSize = URLSessionWebSocketTransport.maximumMessageSize
@@ -690,10 +683,7 @@
       var process: Process?
       var input: FileHandle?
     }
-    private struct Status: Decodable {
-      let name: String
-      let state: String
-    }
+    private struct Status: Decodable { let name, state: String }
     private let state = Mutex(State())
     private let writer = DispatchQueue(label: "ai.omnigent.sandbox.input", qos: .userInitiated)
     private static let command = "runner=$(readlink -f \"$(command -v omnigent)\") || exit 1\nexec \"$(dirname \"$runner\")/python3\" -I -B -c \"$1\""

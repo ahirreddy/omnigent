@@ -1,19 +1,24 @@
 //! Which files play as video or show as a PDF, and a recording's chapters.
 
-use crate::macros::{pub_enums, pub_structs, table};
+use crate::macros::{build, lut, methods, pub_consts, pub_enums, pub_structs, table};
 
-const VIDEO_TYPES: [&str; 5] =
-    table! { "video/mp4", "video/webm", "video/quicktime", "video/ogg", "video/x-m4v" };
-const VIDEO_TYPE_BY_EXTENSION: [(&str, &str); 5] = table! {
-    ("mp4", "video/mp4"), ("m4v", "video/x-m4v"), ("webm", "video/webm"),
-    ("mov", "video/quicktime"), ("ogv", "video/ogg")
-};
-
-const OCTET_STREAM: &str = "application/octet-stream";
-const TRANSPORT_STREAM: &str = "video/mp2t";
+pub_consts! {
+    const VIDEO_TYPES: [&str; 5] = table! { "video/mp4", "video/webm", "video/quicktime", "video/ogg", "video/x-m4v" };
+    const VIDEO_TYPE_BY_EXTENSION: [(&str, &str); 5] = table! { ("mp4", "video/mp4"), ("m4v", "video/x-m4v"), ("webm", "video/webm"), ("mov", "video/quicktime"), ("ogv", "video/ogg") };
+    const OCTET_STREAM: &str = "application/octet-stream";
+    const TRANSPORT_STREAM: &str = "video/mp2t";
+    pub const CHAPTERS_SUFFIX: &str = ".chapters.vtt" => "Suffix for a recording's chapters file.";
+    const MAX_CHAPTERS_BYTES: usize = 65_536;
+    const MAX_CHAPTERS: usize = 200;
+    const MAX_CHAPTER_TITLE: usize = 500;
+}
 
 pub_enums! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ModelFormat { Stl, ThreeMf, Obj }
+}
+
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct VideoChapter { pub time: f64, pub end: f64, pub title: String }
 }
 
 const MODEL_TYPES: [(&str, ModelFormat); 6] = table! {
@@ -23,176 +28,74 @@ const MODEL_TYPES: [(&str, ModelFormat); 6] = table! {
     ("model/obj", ModelFormat::Obj)
 };
 
-/// The 3D model format `path` previews as (web `getModelFormat`): a recognized type wins, else a `.stl`, `.3mf` or `.obj` name, since servers often send these as octet streams or text.
-#[must_use]
-pub fn model_format(path: &str, content_type: Option<&str>) -> Option<ModelFormat> {
-    if let Some(kind) = media_type(content_type)
-        && let Some((_, format)) = MODEL_TYPES.iter().find(|(type_, _)| *type_ == kind)
-    {
-        return Some(*format);
+methods! {
+    #[must_use] pub fn model_format(path: &str, content_type: Option<&str>) -> Option<ModelFormat> => "3D model format `path` previews as." {
+        if let Some(kind) = media_type(content_type) && let Some((_, f)) = MODEL_TYPES.iter().find(|(t, _)| *t == kind) { return Some(*f); }
+        lut! { extension(path)?.as_str(); "stl" => Some(ModelFormat::Stl); "3mf" => Some(ModelFormat::ThreeMf); "obj" => Some(ModelFormat::Obj); _ => None; }
     }
-    match extension(path)?.as_str() {
-        "stl" => Some(ModelFormat::Stl),
-        "3mf" => Some(ModelFormat::ThreeMf),
-        "obj" => Some(ModelFormat::Obj),
-        _ => None,
+    fn media_type(content_type: Option<&str>) -> Option<String> {
+        let e = content_type?.split(';').next()?.trim().to_ascii_lowercase();
+        (!e.is_empty()).then_some(e)
     }
-}
-
-fn media_type(content_type: Option<&str>) -> Option<String> {
-    let essence = content_type?.split(';').next()?.trim().to_ascii_lowercase();
-    (!essence.is_empty()).then_some(essence)
-}
-
-fn extension(name: &str) -> Option<String> {
-    let base = name.rsplit('/').next().unwrap_or(name);
-    base.rsplit_once('.')
-        .map(|(_, extension)| extension.to_ascii_lowercase())
-}
-
-/// Whether `path` plays as a video (web `isVideoFile`): a `video/` type other than MPEG transport streams, or with no useful type, a `.mp4`, `.webm`, `.mov`, `.m4v` or `.ogv` name.
-#[must_use]
-pub fn is_video_file(path: &str, content_type: Option<&str>) -> bool {
-    if let Some(kind) = media_type(content_type)
-        && kind != OCTET_STREAM
-    {
-        return kind.starts_with("video/") && kind != TRANSPORT_STREAM;
+    fn extension(name: &str) -> Option<String> {
+        name.rsplit('/').next().unwrap_or(name).rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase())
     }
-    // The web reads the name up to a `?` or `#`, as for a URL.
-    let name = path.split(['?', '#']).next().unwrap_or(path);
-    extension(name).is_some_and(|extension| {
-        VIDEO_TYPE_BY_EXTENSION
-            .iter()
-            .any(|(known, _)| *known == extension)
-    })
-}
-
-/// The type a downloaded video plays as (web `allowedVideoType`), or `None` when not accepted.
-#[must_use]
-pub fn allowed_video_type(content_type: Option<&str>, path: &str) -> Option<&'static str> {
-    if let Some(kind) = media_type(content_type)
-        && kind != OCTET_STREAM
-    {
-        return VIDEO_TYPES.into_iter().find(|known| *known == kind);
+    #[must_use] pub fn is_video_file(path: &str, content_type: Option<&str>) -> bool => "Whether `path` plays as a video." {
+        if let Some(kind) = media_type(content_type) && kind != OCTET_STREAM { return kind.starts_with("video/") && kind != TRANSPORT_STREAM; }
+        let name = path.split(['?', '#']).next().unwrap_or(path);
+        extension(name).is_some_and(|ext| VIDEO_TYPE_BY_EXTENSION.iter().any(|(k, _)| *k == ext))
     }
-    let extension = extension(path)?;
-    VIDEO_TYPE_BY_EXTENSION
-        .into_iter()
-        .find(|(known, _)| *known == extension)
-        .map(|(_, kind)| kind)
-}
-
-/// Whether `path` shows as a PDF (web `isPdfFile`): exactly `application/pdf` when the server gave a type, else a `.pdf` name.
-#[must_use]
-pub fn is_pdf_file(path: &str, content_type: Option<&str>) -> bool {
-    // Without a type: the text after the last dot, or the whole path without one.
-    content_type.filter(|kind| !kind.is_empty()).map_or_else(
-        || {
-            path.rsplit('.')
-                .next()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
-        },
-        |kind| kind == "application/pdf",
-    )
-}
-
-/// What follows a recording's path to name its chapters file (`demo.mp4.chapters.vtt`).
-pub const CHAPTERS_SUFFIX: &str = ".chapters.vtt";
-const MAX_CHAPTERS_BYTES: usize = 65_536;
-const MAX_CHAPTERS: usize = 200;
-const MAX_CHAPTER_TITLE: usize = 500;
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct VideoChapter { pub time: f64, pub end: f64, pub title: String }
-}
-
-fn timestamp(text: &str) -> Option<f64> {
-    let (clock, millis) = text.split_once('.')?;
-    let parts: Vec<&str> = clock.split(':').collect();
-    let (hours, minutes, seconds) = match parts.as_slice() {
-        [minutes, seconds] => ("0", *minutes, *seconds),
-        [hours, minutes, seconds] if hours.len() >= 2 => (*hours, *minutes, *seconds),
-        _ => return None,
-    };
-    let number = |digits: &str, exact: Option<usize>| -> Option<f64> {
-        let fits = exact.is_none_or(|length| digits.len() == length);
-        (fits && !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
-            .then(|| digits.parse::<f64>().ok())
-            .flatten()
-    };
-    let (hours, minutes, seconds, millis) = (
-        number(hours, None)?,
-        number(minutes, Some(2))?,
-        number(seconds, Some(2))?,
-        number(millis, Some(3))?,
-    );
-    (minutes < 60.0 && seconds < 60.0)
-        .then_some(hours.mul_add(3600.0, minutes.mul_add(60.0, seconds + millis / 1000.0)))
-}
-
-fn timing(line: &str) -> Option<(f64, f64)> {
-    let (start, rest) = line.split_once("-->")?;
-    let end = rest.split_whitespace().next()?;
-    Some((timestamp(start.trim())?, timestamp(end)?))
-}
-
-/// The chapters a recording's `WebVTT` file lists, by start (web `parseVideoChapters`).
-#[must_use]
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn parse_video_chapters(text: &str) -> Vec<VideoChapter> {
-    if text.len() > MAX_CHAPTERS_BYTES {
-        return vec![];
+    #[must_use] pub fn allowed_video_type(content_type: Option<&str>, path: &str) -> Option<&'static str> => "Playable MIME type for a downloaded video." {
+        if let Some(kind) = media_type(content_type) && kind != OCTET_STREAM { return VIDEO_TYPES.into_iter().find(|k| *k == kind); }
+        let ext = extension(path)?;
+        VIDEO_TYPE_BY_EXTENSION.into_iter().find(|(k, _)| *k == ext).map(|(_, kind)| kind)
     }
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut blocks = normalized
-        .split("\n\n")
-        .filter(|block| !block.trim().is_empty());
-    let header = blocks.next().unwrap_or_default();
-    let signature = header.lines().next().unwrap_or_default();
-    let is_webvtt = signature == "WEBVTT"
-        || signature.starts_with("WEBVTT ")
-        || signature.starts_with("WEBVTT\t");
-    if !is_webvtt {
-        return vec![];
+    #[must_use] pub fn is_pdf_file(path: &str, content_type: Option<&str>) -> bool => "Whether `path` shows as a PDF." {
+        content_type.filter(|k| !k.is_empty()).map_or_else(
+            || path.rsplit('.').next().is_some_and(|e| e.eq_ignore_ascii_case("pdf")),
+            |k| k == "application/pdf",
+        )
     }
-    let mut cues = Vec::new();
-    for block in blocks {
-        let lines: Vec<&str> = block.lines().skip_while(|line| line.is_empty()).collect();
-        // A cue's timing line comes first, or after its identifier.
-        let (timing_line, payload) = match lines.as_slice() {
-            [first, rest @ ..] if first.contains("-->") => (*first, rest),
-            [_, second, rest @ ..] if second.contains("-->") => (*second, rest),
-            _ => continue,
-        };
-        if let Some((time, end)) = timing(timing_line) {
-            cues.push((time, end, payload.join("\n")));
+    fn timestamp(text: &str) -> Option<f64> {
+        let (clock, millis) = text.split_once('.')?;
+        let parts: Vec<&str> = clock.split(':').collect();
+        let (h, m, s) = lut! { parts.as_slice(); [m, s] => ("0", *m, *s); [h, m, s] if h.len() >= 2 => (*h, *m, *s); _ => return None; };
+        let num = |d: &str, exact: Option<usize>| (exact.is_none_or(|l| d.len() == l) && !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())).then(|| d.parse::<f64>().ok()).flatten();
+        let (h, m, s, ms) = (num(h, None)?, num(m, Some(2))?, num(s, Some(2))?, num(millis, Some(3))?);
+        (m < 60.0 && s < 60.0).then_some(h.mul_add(3600.0, m.mul_add(60.0, s + ms / 1000.0)))
+    }
+    fn timing(line: &str) -> Option<(f64, f64)> {
+        let (start, rest) = line.split_once("-->")?;
+        Some((timestamp(start.trim())?, timestamp(rest.split_whitespace().next()?)?))
+    }
+    #[must_use] #[cfg_attr(feature = "uniffi", uniffi::export)] pub fn parse_video_chapters(text: &str) -> Vec<VideoChapter> => "Chapters listed in a `WebVTT` file, sorted by start." {
+        if text.len() > MAX_CHAPTERS_BYTES { return vec![]; }
+        let normalized = text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n").replace('\r', "\n");
+        let mut blocks = normalized.split("\n\n").filter(|b| !b.trim().is_empty());
+        let sig = blocks.next().unwrap_or_default().lines().next().unwrap_or_default();
+        if !(sig == "WEBVTT" || sig.starts_with("WEBVTT ") || sig.starts_with("WEBVTT\t")) { return vec![]; }
+        let mut cues = Vec::new();
+        for block in blocks {
+            let lines: Vec<&str> = block.lines().skip_while(|l| l.is_empty()).collect();
+            let (t_line, payload) = match lines.as_slice() {
+                [first, rest @ ..] if first.contains("-->") => (*first, rest),
+                [_, second, rest @ ..] if second.contains("-->") => (*second, rest),
+                _ => continue,
+            };
+            if let Some((time, end)) = timing(t_line) { cues.push((time, end, payload.join("\n"))); }
         }
-    }
-    if cues.len() > MAX_CHAPTERS {
-        return vec![];
-    }
-    let mut chapters: Vec<VideoChapter> = Vec::new();
-    for (time, end, payload) in cues {
-        let title = payload.trim();
-        if title.is_empty() || title.encode_utf16().count() > MAX_CHAPTER_TITLE {
-            continue;
+        if cues.len() > MAX_CHAPTERS { return vec![]; }
+        let mut chapters: Vec<VideoChapter> = Vec::new();
+        for (time, end, payload) in cues {
+            let title = payload.trim();
+            if title.is_empty() || title.encode_utf16().count() > MAX_CHAPTER_TITLE { continue; }
+            if !chapters.iter().any(|c| c.time.to_bits() == time.to_bits() && c.end.to_bits() == end.to_bits() && c.title == title) {
+                chapters.push(build! { VideoChapter { time, end, title: title.to_owned() } });
+            }
         }
-        let repeated = chapters.iter().any(|chapter| {
-            chapter.time.to_bits() == time.to_bits()
-                && chapter.end.to_bits() == end.to_bits()
-                && chapter.title == title
-        });
-        if !repeated {
-            chapters.push(VideoChapter {
-                time,
-                end,
-                title: title.to_owned(),
-            });
-        }
+        chapters.sort_by(|l, r| l.time.total_cmp(&r.time));
+        chapters
     }
-    chapters.sort_by(|left, right| left.time.total_cmp(&right.time));
-    chapters
 }
 
 #[cfg(test)]
@@ -202,7 +105,6 @@ mod tests {
         parse_video_chapters,
     };
     use crate::testing::{asserts, for_cases};
-
     #[test]
     fn media_classification_and_webvtt_chapters() {
         let oct = Some("application/octet-stream");

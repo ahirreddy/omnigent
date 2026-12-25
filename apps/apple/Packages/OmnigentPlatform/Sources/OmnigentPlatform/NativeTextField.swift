@@ -1,5 +1,4 @@
 public import Foundation
-
 #if os(macOS)
   public import AppKit
   /// Platform text content hint for autofill and keyboard suggestions.
@@ -83,23 +82,18 @@ public final class NativeTextField: NativeLayoutView {
     lowercasesInput: Bool = false, acceptsShiftReturn: Bool = false
   ) {
     (self.isSecure, self.verbatim, self.clearOnDetach, self.lowercasesInput, self.contentType) = (
-      isSecure, verbatim, clearOnDetach || isSecure, lowercasesInput, contentType
-    )
+      isSecure, verbatim, clearOnDetach || isSecure, lowercasesInput, contentType)
     #if os(macOS)
       let control: NSTextField = isSecure ? NSSecureTextField() : NSTextField()
       if !isSecure && acceptsShiftReturn {
         control.cell = SubmissionCell(textCell: "")
         (control.isEditable, control.isBezeled, control.drawsBackground) = (true, true, true)
       }
-      (control.usesSingleLineMode, control.bezelStyle, control.placeholderString, textField) = (
-        true, .roundedBezel, placeholder, control
-      )
+      (control.usesSingleLineMode, control.bezelStyle, control.placeholderString, textField) = (true, .roundedBezel, placeholder, control)
     #else
       let control = TextFieldTouchInput(frame: .zero)
       (control.placeholder, control.borderStyle, control.isSecureTextEntry) = (placeholder, .roundedRect, isSecure)
-      (control.font, control.adjustsFontForContentSizeCategory, input, textField) = (
-        .preferredFont(forTextStyle: .callout), true, control, control
-      )
+      (control.font, control.adjustsFontForContentSizeCategory, input, textField) = (.preferredFont(forTextStyle: .callout), true, control, control)
     #endif
     super.init(frame: .zero)
     addSubview(textField)
@@ -112,9 +106,7 @@ public final class NativeTextField: NativeLayoutView {
     applyVerbatim()
     applyContentType()
     textField.identify(id, label: label ?? placeholder)
-    attachmentDidChange = { [weak self] attached in
-      if !attached, let self, self.clearOnDetach { self.textField.clearText() }
-    }
+    attachmentDidChange = { [weak self] attached in if !attached, let self, self.clearOnDetach { self.textField.clearText() } }
   }
   /// Placeholder prompt shown when empty.
   public var placeholder: String { get { textField.plainPlaceholder } set { textField.plainPlaceholder = newValue } }
@@ -134,9 +126,7 @@ public final class NativeTextField: NativeLayoutView {
   public var hasMarkedText: Bool { textField.hasActiveMarkedText }
   /// Moves keyboard focus into the field.
   public func focus() { textField.focusKeyboard() }
-  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    textField.contentSizeThatFits(width: limit.width, height: limit.height)
-  }
+  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize { textField.contentSizeThatFits(width: limit.width, height: limit.height) }
   public override func arrange(in rect: CGRect) { textField.place(in: rect) }
   fileprivate func handleTextChange() {
     if lowercasesInput, !hasMarkedText {
@@ -157,37 +147,25 @@ public final class NativeTextField: NativeLayoutView {
     public func replace(_ nextValue: String, selection: NSRange? = nil) {
       if let editor = textField.currentEditor() {
         if let textView = editor as? NSTextView, textView.hasMarkedText() { textView.unmarkText() }
-        (editor.string, editor.selectedRange) = (
-          nextValue, selection ?? NSRange(location: nextValue.utf16.count, length: 0)
-        )
+        (editor.string, editor.selectedRange) = (nextValue, selection ?? NSRange(location: nextValue.utf16.count, length: 0))
       }
       textField.stringValue = nextValue
     }
-    private func applyVerbatim() {
-      if let textView = textField.currentEditor() as? NSTextView { configureEditor(textView) }
-    }
+    private func applyVerbatim() { if let textView = textField.currentEditor() as? NSTextView { configureEditor(textView) } }
     private func applyContentType() { textField.contentType = contentType }
     private func installSubmissionCellIfNeeded() {
       guard !isSecure, !(textField.cell is SubmissionCell), textField.currentEditor() == nil else { return }
-      let (text, placeholder, font, enabled) = (
-        textField.stringValue, textField.placeholderString, textField.font, textField.isEnabled
-      )
+      let (text, placeholder, font, enabled) = (textField.stringValue, textField.placeholderString, textField.font, textField.isEnabled)
       let cell = SubmissionCell(textCell: text)
       (cell.owner, textField.cell) = (self, cell)
-      (textField.isEditable, textField.isBezeled, textField.drawsBackground, textField.usesSingleLineMode, textField.bezelStyle) = (
-        true, true, true, true, .roundedBezel
-      )
-      (textField.placeholderString, textField.font, textField.isEnabled, textField.stringValue) = (
-        placeholder, font, enabled, text
-      )
+      (textField.isEditable, textField.isBezeled, textField.drawsBackground, textField.usesSingleLineMode, textField.bezelStyle) = (true, true, true, true, .roundedBezel)
+      (textField.placeholderString, textField.font, textField.isEnabled, textField.stringValue) = (placeholder, font, enabled, text)
     }
     fileprivate func configureEditor(_ textView: NSTextView) {
       guard verbatim else { return }
-      (
-        textView.isAutomaticQuoteSubstitutionEnabled, textView.isAutomaticDashSubstitutionEnabled,
-        textView.isAutomaticTextReplacementEnabled, textView.isAutomaticSpellingCorrectionEnabled,
-        textView.isContinuousSpellCheckingEnabled
-      ) = (false, false, false, false, false)
+      (textView.isAutomaticQuoteSubstitutionEnabled, textView.isAutomaticDashSubstitutionEnabled,
+       textView.isAutomaticTextReplacementEnabled, textView.isAutomaticSpellingCorrectionEnabled,
+       textView.isContinuousSpellCheckingEnabled) = (false, false, false, false, false)
     }
   #else
     /// Unmarks active IME composition and replaces the text and optional selection range.
@@ -196,23 +174,15 @@ public final class NativeTextField: NativeLayoutView {
       textField.text = nextValue
       if let selection,
         let start = textField.position(from: textField.beginningOfDocument, offset: selection.location),
-        let end = textField.position(from: start, offset: selection.length)
-      {
+        let end = textField.position(from: start, offset: selection.length) {
         textField.selectedTextRange = textField.textRange(from: start, to: end)
       }
     }
     private func applyVerbatim() {
-      (
-        textField.autocapitalizationType, textField.autocorrectionType, textField.spellCheckingType,
-        textField.smartQuotesType, textField.smartDashesType
-      ) = (
-        verbatim ? .none : .sentences, verbatim ? .no : .default, verbatim ? .no : .default,
-        verbatim ? .no : .default, verbatim ? .no : .default
-      )
+      (textField.autocapitalizationType, textField.autocorrectionType, textField.spellCheckingType, textField.smartQuotesType, textField.smartDashesType) = (
+        verbatim ? .none : .sentences, verbatim ? .no : .default, verbatim ? .no : .default, verbatim ? .no : .default, verbatim ? .no : .default)
     }
-    private func applyContentType() {
-      (textField.textContentType, textField.keyboardType) = (contentType, contentType == .URL ? .URL : .default)
-    }
+    private func applyContentType() { (textField.textContentType, textField.keyboardType) = (contentType, contentType == .URL ? .URL : .default) }
   #endif
 }
 /// Cross-platform search field with IME guards and submit/escape/navigation hooks.
@@ -240,13 +210,11 @@ public final class NativeSearchField: NativeLayoutView {
     #if os(macOS)
       let control = NSSearchField()
       (control.usesSingleLineMode, control.placeholderString, control.sendsSearchStringImmediately, control.sendsWholeSearchString, searchField) = (
-        true, placeholder, true, false, control
-      )
+        true, placeholder, true, false, control)
     #else
       let control = SearchFieldTouchInput(frame: .zero)
       (control.placeholder, control.autocapitalizationType, control.autocorrectionType, control.returnKeyType, control.clearButtonMode) = (
-        placeholder, .none, .no, .search, .whileEditing
-      )
+        placeholder, .none, .no, .search, .whileEditing)
       (input, searchField) = (control, control)
     #endif
     super.init(frame: .zero)
@@ -276,9 +244,7 @@ public final class NativeSearchField: NativeLayoutView {
   public var hasMarkedText: Bool { searchField.hasActiveMarkedText }
   /// Moves keyboard focus into the search field.
   public func focus() { searchField.focusKeyboard() }
-  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    searchField.contentSizeThatFits(width: limit.width, height: limit.height)
-  }
+  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize { searchField.contentSizeThatFits(width: limit.width, height: limit.height) }
   public override func arrange(in rect: CGRect) { searchField.place(in: rect) }
 }
 #if os(macOS)
@@ -360,12 +326,12 @@ public final class NativeSearchField: NativeLayoutView {
     }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       if let key = presses.first?.key, markedTextRange == nil {
-        if key.keyCode == .keyboardReturnOrEnter, key.modifierFlags == .shift, let fn = owner?.shiftSubmitted {
-          fn()
+        if key.keyCode == .keyboardReturnOrEnter, key.modifierFlags == .shift, let action = owner?.shiftSubmitted {
+          action()
           return
         }
-        if key.keyCode == .keyboardEscape, key.modifierFlags.isEmpty, let fn = owner?.escaped {
-          fn()
+        if key.keyCode == .keyboardEscape, key.modifierFlags.isEmpty, let action = owner?.escaped {
+          action()
           return
         }
         if key.keyCode == .keyboardTab, key.modifierFlags.isSubset(of: [.shift]),

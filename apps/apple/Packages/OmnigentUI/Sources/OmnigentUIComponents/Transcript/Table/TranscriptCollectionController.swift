@@ -4,16 +4,13 @@
   import UIKit
 
   @MainActor
-  final class TranscriptCollectionController: NSObject, UICollectionViewDataSource,
-    UICollectionViewDelegate
-  {
+  final class TranscriptCollectionController: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
     static let jumpLanding: TimeInterval = 0.6
     private(set) lazy var collectionView: UICollectionView = makeCollectionView()
-    private lazy var cellReg = UICollectionView.CellRegistration<TranscriptCollectionCell, Int> {
-      [weak self] cell, _, idx in self?.configure(cell, at: idx)
+    private lazy var cellReg = UICollectionView.CellRegistration<TranscriptCollectionCell, Int> { [weak self] cell, _, idx in
+      self?.configure(cell, at: idx)
     }
-    lazy var textStyle = TranscriptCollectionTextStyle(
-      environment: environment, disclosures: disclosures)
+    lazy var textStyle = TranscriptCollectionTextStyle(environment: environment, disclosures: disclosures)
     let (layout, environment, disclosures, flashObs, position, scrollFeed) = (
       TranscriptCollectionLayout(), TrEnv(), TranscriptDisclosures(), TranscriptObservation(),
       TranscriptReadingPosition(), TranscriptScrollFeed()
@@ -21,8 +18,7 @@
     var pool = TranscriptTableCellPool<any TrRowView>(
       shownID: { if case .cliText = $0.kind { nil } else { $0.shownID } }, kind: { $0.kind })
     var (model, offsets, prewarmed, historyPrefetch) = (
-      TranscriptTableModel(), TranscriptRowOffsets(), TranscriptPrewarmWindow(),
-      TranscriptHistoryPrefetch()
+      TranscriptTableModel(), TranscriptRowOffsets(), TranscriptPrewarmWindow(), TranscriptHistoryPrefetch()
     )
     var (measHosts, prewarmDef, pendingRows, notes, passes) = (
       [:] as [TrCellKind: any TrRowView], [:] as [String: CFTimeInterval],
@@ -33,34 +29,25 @@
       nil as String?, nil as (id: String, placement: Placement)?, nil as TranscriptReadingPlace?
     )
     var (itemCount, prefetchGen, measurements) = (0, 0, 0)
-    var (
-      loaded, configuring, kindsChanged, isCLI, needsFraming, isShown, isAdjusting, isUserScrolling,
-      isJumpingToEnd
-    ) = (
+    var (loaded, configuring, kindsChanged, isCLI, needsFraming, isShown, isAdjusting, isUserScrolling, isJumpingToEnd) = (
       false, false, false, false, false, true, false, false, false
     )
     var (laidSize, laidOutOffset, visibleRange, prefetchCur, kbdAnim) = (
-      CGSize.zero, CGFloat(0), 0..<0, nil as (above: Int, below: Int)?,
-      nil as (curve: UInt, ends: CFTimeInterval)?
+      CGSize.zero, CGFloat(0), 0..<0, nil as (above: Int, below: Int)?, nil as (curve: UInt, ends: CFTimeInterval)?
     )
     private weak var quoteSheet: UINavigationController?
     var follow = TrFollow() { didSet { if follow.pill != oldValue.pill { schedulePill() } } }
-    var (showPill, visibleRowsChanged): ((TrFollow.Pill) -> Void, (TrIndex, Range<Int>) -> Void) =
-      ({ _ in }, { _, _ in })
+    var (showPill, visibleRowsChanged): ((TrFollow.Pill) -> Void, (TrIndex, Range<Int>) -> Void) = ({ _ in }, { _, _ in })
     var (sourceTopRow, holdRows, releaseRows, linkedMessageID, locateMessage):
-      (() -> String?, () -> Void, () -> Void, () -> String?, (String) -> String?) =
-        ({ nil }, {}, {}, { nil }, { _ in nil })
+      (() -> String?, () -> Void, () -> Void, () -> String?, (String) -> String?) = ({ nil }, {}, {}, { nil }, { _ in nil })
     private func path(_ idx: Int) -> IndexPath { IndexPath(item: idx, section: 0) }
     private func curIdx(of shown: TranscriptTableShown?) -> Int? {
-      guard let shown, let idx = rowOf(shown.id), shown.version == rowVer(idx),
-        abs(shown.width - wid) < 0.5
-      else { return nil }
+      guard let shown, let idx = rowOf(shown.id), shown.version == rowVer(idx), abs(shown.width - wid) < 0.5 else { return nil }
       return idx
     }
     private func setEnv(_ vals: TabCtx, session: String?, isCLI: Bool) {
       var env = vals
-      env.selectAcrossMessages =
-        isCLI ? nil : session.map { SelectTranscriptMessages(controller: self, session: $0) }
+      env.selectAcrossMessages = isCLI ? nil : session.map { SelectTranscriptMessages(controller: self, session: $0) }
       environment.values = env
     }
     private func makeCollectionView() -> UICollectionView {
@@ -71,18 +58,14 @@
         cvw.automaticallyAdjustsScrollIndicatorInsets, cvw.alwaysBounceVertical,
         cvw.showsHorizontalScrollIndicator, cvw.keyboardDismissMode, cvw.isPrefetchingEnabled,
         cvw.allowsSelection, cvw.selfSizingInvalidation, cvw.dataSource, cvw.delegate
-      ) = (
-        self, .clear, .never, false, true, false, .interactive, false, false, .disabled, self, self
-      )
+      ) = (self, .clear, .never, false, true, false, .interactive, false, false, .disabled, self, self)
       _ = cellReg
       NotificationCenter.default.addObserver(
         self, selector: #selector(keyboardWillChangeFrame),
         name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
       return cvw
     }
-    func update(
-      rows: TrRows, state: ConvState, actions: TrActs, isCLI: Bool, environment values: TabCtx
-    ) {
+    func update(rows: TrRows, state: ConvState, actions: TrActs, isCLI: Bool, environment values: TabCtx) {
       _ = collectionView
       let (switched, prev) = (state.header.id != sessionID, self.state)
       if switched { textStyle.cliMessages = BoundedCache(limit: 256) }
@@ -124,8 +107,7 @@
     }
     private func rebuildAndAnchor(keeping anchor: ReadingAnchor?, framing: Bool = false) {
       for case let cell as TranscriptCollectionCell in collectionView.visibleCells {
-        guard let host = cell.host, let id = host.shownID, let idx = rowOf(id), needsMeas(idx)
-        else { continue }
+        guard let host = cell.host, let id = host.shownID, let idx = rowOf(id), needsMeas(idx) else { continue }
         if host.kind == cellKind(at: idx) { measure(idx, with: host) } else { reconfig(idx) }
       }
       rebuildOffsets()
@@ -178,23 +160,21 @@
       offsets.rebuild(count: itemCount) { model.provideHeight(at: $0) }
       layout.invalidateLayout()
     }
-    func frame(ofRow idx: Int) -> CGRect {
-      cgRect(insets.left, offsets.top(of: idx), wid, max(1, offsets.height(of: idx)))
-    }
+    func frame(ofRow idx: Int) -> CGRect { cgRect(insets.left, offsets.top(of: idx), wid, max(1, offsets.height(of: idx))) }
     func collectionView(_: UICollectionView, numberOfItemsInSection _: Int) -> Int {
       loaded = true
       return itemCount
     }
-    func collectionView(_ cvw: UICollectionView, cellForItemAt path: IndexPath)
-      -> UICollectionViewCell
-    { cvw.dequeueConfiguredReusableCell(using: cellReg, for: path, item: path.item) }
+    func collectionView(_ cvw: UICollectionView, cellForItemAt path: IndexPath) -> UICollectionViewCell {
+      cvw.dequeueConfiguredReusableCell(using: cellReg, for: path, item: path.item)
+    }
     func configure(_ cell: TranscriptCollectionCell, at idx: Int) {
       guard hasRow(idx) else { return }
       configuring = true
       defer { configuring = false }
       let id = rowID(idx)
-      if let held = cell.host, held.shownID != id || held.kind != cellKind(at: idx) {
-        if let host = cell.detach() { pool.park(host) }
+      if let held = cell.host, held.shownID != id || held.kind != cellKind(at: idx), let host = cell.detach() {
+        pool.park(host)
       }
       var host = cell.host ?? keptView(at: idx)
       present(idx, in: host)
@@ -205,9 +185,7 @@
       }
       cell.attach(host)
     }
-    func collectionView(
-      _: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt _: IndexPath
-    ) {
+    func collectionView(_: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt _: IndexPath) {
       guard let cell = cell as? TranscriptCollectionCell, let host = cell.detach() else { return }
       host.didLeaveScreen()
       pool.park(host)
@@ -227,17 +205,14 @@
       case .text:
         let txt = TranscriptCollectionTextView(style: textStyle)
         (txt.sizeChanged, txt.drawingLanded, txt.redrawPosition, txt.cannotDraw) = (
-          { [weak self] in self?.scheduleRemeasure($0) },
-          { [weak self] in self?.drawingLanded($0) },
+          { [weak self] in self?.scheduleRemeasure($0) }, { [weak self] in self?.drawingLanded($0) },
           { [weak self] in self?.redrawPosition(ofRow: $0) },
           { [weak self] id in if let self, !configuring, let idx = rowOf(id) { reconfig(idx) } }
         )
         return txt
-      case .native(.header):
-        view = TranscriptHistoryCell(style: textStyle) { [weak self] in self?.requestOlder() }
+      case .native(.header): view = TranscriptHistoryCell(style: textStyle) { [weak self] in self?.requestOlder() }
       case .native(.footer): view = TranscriptWorkingFooterView(style: textStyle)
-      case .native(.activity):
-        view = TranscriptSystemNoticeCell(style: textStyle, disclosures: disclosures)
+      case .native(.activity): view = TranscriptSystemNoticeCell(style: textStyle, disclosures: disclosures)
       case .native(.worked): view = TranscriptFoldCell(style: textStyle, disclosures: disclosures)
       case .native(.answer): view = TranscriptCollectionImageCell(style: textStyle)
       default:
@@ -283,9 +258,7 @@
     private func quickHeight(_ idx: Int, draws: Bool) -> CGFloat? {
       if let cli = textStyle.cliMessage(model.rows[idx], version: rowVer(idx)),
         let hgt = textStyle.cliLayout(for: cli, width: wid)?.height
-      {
-        return hgt
-      }
+      { return hgt }
       guard let msg = txtMsg(idx), msg.usesDrawingHeight else { return nil }
       if let hgt = textStyle.measuredHeight(of: msg, width: wid, draws: draws) { return hgt }
       textStyle.keepHosted(rowID(idx), version: rowVer(idx))
@@ -330,9 +303,7 @@
       }
     }
     func drawingLanded(_ view: TranscriptCollectionTextView) {
-      guard let idx = curIdx(of: view.shown), record(view.idealHeight(at: wid), at: idx) else {
-        return
-      }
+      guard let idx = curIdx(of: view.shown), record(view.idealHeight(at: wid), at: idx) else { return }
       noteHeights([idx], prop: true)
     }
     func prefetch(_ gen: Int, from offset: CGFloat) {
@@ -398,9 +369,7 @@
           if top != laidOutOffset, textStyle.isEnabled {
             let reach = hgt * (Self.lookahead + 2)
             focusPrewarms(at: upward ? top : top + hgt, dir: upward ? -1 : 1)
-            prewarmRows(
-              from: upward ? top - reach : top + hgt, to: upward ? top : top + hgt + reach,
-              upward: upward, scroll: true)
+            prewarmRows(from: upward ? top - reach : top + hgt, to: upward ? top : top + hgt + reach, upward: upward, scroll: true)
           }
           for _ in 0..<3 {
             let (anc, noted) = (readingAnchor(atOffset: top), measureWin(top, hgt, upward, stop))
@@ -423,11 +392,7 @@
     }
     func viewportResized() {
       let anc = readingAnchor(atOffset: laidOutOffset)
-      if syncWidth() {
-        widthChanged(keeping: anc)
-      } else if !frameIfReady(), follow.layoutGrew() {
-        pinBottom()
-      }
+      if syncWidth() { widthChanged(keeping: anc) } else if !frameIfReady(), follow.layoutGrew() { pinBottom() }
     }
     func widthChanged(keeping anchor: ReadingAnchor?) {
       guard itemCount == rowCnt else { return }
@@ -437,18 +402,14 @@
     }
     func scrollViewDidScroll(_: UIScrollView) { if !isAdjusting { didScrollViewport() } }
     func scrollViewWillBeginDragging(_: UIScrollView) { scrollPhaseChanged(isScrolling: true) }
-    func scrollViewDidEndDragging(_: UIScrollView, willDecelerate dec: Bool) {
-      if !dec { scrollPhaseChanged(isScrolling: false) }
-    }
+    func scrollViewDidEndDragging(_: UIScrollView, willDecelerate dec: Bool) { if !dec { scrollPhaseChanged(isScrolling: false) } }
     func scrollViewDidEndDecelerating(_: UIScrollView) { scrollPhaseChanged(isScrolling: false) }
     func scrollViewDidEndScrollingAnimation(_: UIScrollView) {
       isJumpingToEnd = false
       landAtEnd()
     }
     func landAtEnd() {
-      guard follow.layoutGrew(), !collectionView.isDragging, !collectionView.isDecelerating,
-        maximumOffset - offY >= 0.5
-      else { return }
+      guard follow.layoutGrew(), !collectionView.isDragging, !collectionView.isDecelerating, maximumOffset - offY >= 0.5 else { return }
       pinBottom()
     }
     func scrollPhaseChanged(isScrolling: Bool) {
@@ -489,40 +450,28 @@
     func jumpToLatest() {
       stopSeekingTop()
       follow.jumpToLatest()
-      let anim =
-        maximumOffset - offY < visibleHeight * 1.5
-        && !(environment.values?.accessibilityReduceMotion ?? false)
+      let anim = maximumOffset - offY < visibleHeight * 1.5 && !(environment.values?.accessibilityReduceMotion ?? false)
       pinBottom(animated: anim)
       if anim { after(Self.jumpLanding) { $0.landAtEnd() } }
     }
     func setInsets(_ edges: ContentInsets) {
       let rtl = collectionView.effectiveUserInterfaceLayoutDirection == .rightToLeft
-      let next = UIEdgeInsets(
-        top: edges.top, left: rtl ? edges.trailing : edges.leading, bottom: edges.bottom,
-        right: rtl ? edges.leading : edges.trailing)
+      let next = UIEdgeInsets(top: edges.top, left: rtl ? edges.trailing : edges.leading, bottom: edges.bottom, right: rtl ? edges.leading : edges.trailing)
       guard next != insets else { return }
-      let (anc, sides, cvw) = (
-        readingAnchor(), next.left != insets.left || next.right != insets.right, collectionView
-      )
+      let (anc, sides, cvw) = (readingAnchor(), next.left != insets.left || next.right != insets.right, collectionView)
       let apply = { [self] in
         insets = next
         cvw.contentInset = .init(top: next.top, left: 0, bottom: next.bottom, right: 0)
-        cvw.verticalScrollIndicatorInsets = .init(
-          top: next.top, left: 0, bottom: next.bottom, right: next.right)
-        if sides, syncWidth() {
-          widthChanged(keeping: anc)
-        } else {
-          if follow.layoutGrew() { pinBottom() } else { restore(anc) }
-        }
+        cvw.verticalScrollIndicatorInsets = .init(top: next.top, left: 0, bottom: next.bottom, right: next.right)
+        if sides, syncWidth() { widthChanged(keeping: anc) }
+        else if follow.layoutGrew() { pinBottom() }
+        else { restore(anc) }
       }
       let now = nowTime()
       if let kbd = kbdAnim, now < kbd.ends {
         UIView.animate(
           withDuration: kbd.ends - now, delay: 0,
-          options: [
-            .init(rawValue: kbd.curve << 16), .beginFromCurrentState, .allowUserInteraction,
-          ],
-          animations: apply)
+          options: [.init(rawValue: kbd.curve << 16), .beginFromCurrentState, .allowUserInteraction], animations: apply)
       } else {
         apply()
       }
@@ -543,9 +492,7 @@
       checkOlderHistory()
       queuePrefetch()
     }
-    func txtMsg(_ idx: Int) -> TrMsg? {
-      hasRow(idx) ? textStyle.message(for: model.rows[idx], version: rowVer(idx)) : nil
-    }
+    func txtMsg(_ idx: Int) -> TrMsg? { hasRow(idx) ? textStyle.message(for: model.rows[idx], version: rowVer(idx)) : nil }
     func cellKind(at idx: Int) -> TrCellKind {
       let row = model.rows[idx]
       if textStyle.cliMessage(row, version: rowVer(idx)) != nil { return .cliText(row.kind) }
@@ -568,15 +515,12 @@
       return Double(frame(ofRow: idx).midY)
     }
     func reconfig(_ idx: Int) {
-      guard idx < itemCount, let cell = collectionView.cellForItem(at: path(idx)) as? TranscriptCollectionCell
-      else { return }
+      guard idx < itemCount, let cell = collectionView.cellForItem(at: path(idx)) as? TranscriptCollectionCell else { return }
       configure(cell, at: idx)
       noteNextPass(idx)
     }
     func awaitsPrewarm(_ idx: Int, near: Bool = false, track: Bool = true) -> Bool {
-      guard let msg = txtMsg(idx), textStyle.hasPrewarms, textStyle.canPrewarm(msg, width: wid),
-        msg.split.cited.isEmpty
-      else { return false }
+      guard let msg = txtMsg(idx), textStyle.hasPrewarms, textStyle.canPrewarm(msg, width: wid), msg.split.cited.isEmpty else { return false }
       let draws = !track || near || !msg.usesDrawingHeight
       if draws ? textStyle.readyToMeasure(msg, width: wid) : textStyle.isBuilt(msg) { return false }
       if track {
@@ -591,16 +535,12 @@
       return true
     }
     func syncTextStyle(_ values: TabCtx, wrapsCode: Bool) {
-      let prev = (
-        textStyle.cli, textStyle.isEnabled, textStyle.wrapsCode, textStyle.images.generation
-      )
+      let prev = (textStyle.cli, textStyle.isEnabled, textStyle.wrapsCode, textStyle.images.generation)
       let previews = textStyle.images.previews
       guard textStyle.refresh(from: values, wrapsCode: wrapsCode) else { return }
       prewarmed = .init()
       textStyle.notePrewarms(width: wid)
-      let cur = (
-        textStyle.cli, textStyle.isEnabled, textStyle.wrapsCode, textStyle.images.generation
-      )
+      let cur = (textStyle.cli, textStyle.isEnabled, textStyle.wrapsCode, textStyle.images.generation)
       if cur != prev || previews !== textStyle.images.previews { kindsChanged = true }
       deferOnce(.sty) { $0.textStyleChanged() }
     }
@@ -622,25 +562,19 @@
       }
       if chg { rebuildAndAnchor(keeping: anc) } else { noteHeights(noted) }
     }
-    func prewarmRows(
-      from minY: CGFloat, to maxY: CGFloat, upward: Bool = false, scroll: Bool = false
-    ) {
+    func prewarmRows(from minY: CGFloat, to maxY: CGFloat, upward: Bool = false, scroll: Bool = false) {
       guard textStyle.isEnabled, isSynced, minY < maxY else { return }
       prewarmMessages(offsets.rows(from: minY, to: maxY), upward: upward, scroll: scroll) { idx in
         let (id, ver) = (rowID(idx), rowVer(idx))
-        guard prewarmed[id] != ver, let msg = txtMsg(idx), textStyle.canPrewarm(msg, width: wid)
-        else { return nil }
+        guard prewarmed[id] != ver, let msg = txtMsg(idx), textStyle.canPrewarm(msg, width: wid) else { return nil }
         prewarmed[id] = ver
         return msg
       }
     }
     func prepareNextTable(above: Bool, until deadline: CFTimeInterval) {
-      guard !isAdjusting, isShown, textStyle.isEnabled, itemCount == rowCnt,
-        offsets.count == itemCount, nowTime() < deadline
-      else { return }
+      guard !isAdjusting, isShown, textStyle.isEnabled, itemCount == rowCnt, offsets.count == itemCount, nowTime() < deadline else { return }
       let reach = bnd.height * Self.lookahead
-      let start = above ? bnd.minY - reach : bnd.maxY
-      let rows = offsets.rows(from: start, to: start + reach)
+      let rows = offsets.rows(from: above ? bnd.minY - reach : bnd.maxY, to: (above ? bnd.minY - reach : bnd.maxY) + reach)
       for dist in 0..<rows.count {
         let idx = above ? rows.upperBound - 1 - dist : rows.lowerBound + dist
         guard nowTime() < deadline else { return }
@@ -652,9 +586,8 @@
           guard let grid = pendingTable(at: idx) else { continue }
           grid.layoutIfNeeded()
         } else {
-          guard msg.split.cited.isEmpty, realizedHost(at: idx) == nil,
-            textStyle.readyToMeasure(msg, width: wid), cellKind(at: idx) == .text(.answer),
-            nowTime() < deadline
+          guard msg.split.cited.isEmpty, realizedHost(at: idx) == nil, textStyle.readyToMeasure(msg, width: wid),
+            cellKind(at: idx) == .text(.answer), nowTime() < deadline
           else { continue }
           let host = keptView(at: idx)
           host.show(row, version: rowVer(idx), width: wid)
@@ -665,8 +598,7 @@
     }
     private func pendingTable(at idx: Int) -> TranscriptCollectionFigures? {
       guard let view = pool.parkedCell(for: rowID(idx)) as? TranscriptCollectionTextView,
-        view.message?.split.separatesTable == true, let figs = view.figures,
-        figs.height <= bnd.height, figs.layer.needsLayout()
+        view.message?.split.separatesTable == true, let figs = view.figures, figs.height <= bnd.height, figs.layer.needsLayout()
       else { return nil }
       return figs
     }
@@ -682,8 +614,7 @@
     }
     func selectAcrossMessages(_ rowID: String, selection: TranscriptQuoteAnchor?) {
       guard let idx = rowOf(rowID), let sessionID, quoteSheet == nil, collectionView.window != nil,
-        let start = selection.map({ TranscriptQuotePicker.Message(id: rowID, text: $0.text) })
-          ?? quoteMessage(at: idx)
+        let start = selection.map({ TranscriptQuotePicker.Message(id: rowID, text: $0.text) }) ?? quoteMessage(at: idx)
       else { return }
       let picker = TranscriptQuotePicker(start: start, selection: selection?.selection)
       picker.neighbor = { [weak self] id, earlier in
@@ -694,9 +625,7 @@
       func guarded(_ act: (@MainActor (String) -> Void)?) -> (@MainActor (String) -> Void)? {
         act.map { call in { [weak self] in if self?.sessionID == sessionID { call($0) } } }
       }
-      (picker.reply, picker.ask) = (
-        guarded(actions.replyWithSelection), guarded(actions.askInSideChat)
-      )
+      (picker.reply, picker.ask) = (guarded(actions.replyWithSelection), guarded(actions.askInSideChat))
       let nav = UINavigationController(rootViewController: picker)
       nav.setToolbarHidden(false, animated: false)
       quoteSheet = nav
@@ -704,9 +633,7 @@
     }
     private func quoteMessage(at idx: Int) -> TranscriptQuotePicker.Message? {
       let row = model.rows[idx]
-      guard let pal = textStyle.palette,
-        let msg = TrMsg.make(row, ramp: textStyle.ramp, commands: textStyle.promptCommands)
-      else { return nil }
+      guard let pal = textStyle.palette, let msg = TrMsg.make(row, ramp: textStyle.ramp, commands: textStyle.promptCommands) else { return nil }
       let text = msg.entries.compactMap { entry -> String? in
         switch entry {
         case .accessory(.collapsedOrigin(_, let preview)): return preview
@@ -731,12 +658,10 @@
   }
   extension TranscriptCollectionTextStyle {
     func readyToMeasure(_ msg: TrMsg, width: CGFloat) -> Bool {
-      guard let key = documentKey(for: msg), let doc = MessageTextDocuments.shared.cached(key)
-      else { return false }
+      guard let key = documentKey(for: msg), let doc = MessageTextDocuments.shared.cached(key) else { return false }
       let txtW = textWidth(of: msg, width: width)
       return MessageTextSizes.shared.size(document: doc.serial, width: txtW) != nil
-        && (msg.usesDrawingHeight || !canDraw(doc, width: txtW)
-          || MessageTextRasters.shared.contains(rasterKey(for: doc, width: txtW)))
+        && (msg.usesDrawingHeight || !canDraw(doc, width: txtW) || MessageTextRasters.shared.contains(rasterKey(for: doc, width: txtW)))
     }
     func canPrewarm(_ msg: TrMsg, width: CGFloat) -> Bool {
       guard msg.canPrewarmDrawing else { return false }
@@ -750,21 +675,16 @@
     init(document: AttrStr, range: NSRange) {
       let pre = document.messageCopyText(in: nsRange(0, range.location)).utf16.count
       let pick = document.messageCopyText(in: range).utf16.count
-      text = document.messageCopyText(in: nsRange(0, document.length))
-      selection = nsRange(pre, pick)
+      (text, selection) = (document.messageCopyText(in: nsRange(0, document.length)), nsRange(pre, pick))
     }
   }
   struct SelectTranscriptMessages: Equatable {
     weak var controller: TranscriptCollectionController?
     let session: String
     func callAsFunction(_ rowID: String, _ anchor: TranscriptQuoteAnchor?) {
-      if let ctrl = controller, ctrl.sessionID == session {
-        ctrl.selectAcrossMessages(rowID, selection: anchor)
-      }
+      if let ctrl = controller, ctrl.sessionID == session { ctrl.selectAcrossMessages(rowID, selection: anchor) }
     }
-    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-      lhs.controller === rhs.controller && lhs.session == rhs.session
-    }
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.controller === rhs.controller && lhs.session == rhs.session }
   }
   extension NativeViewContext {
     var selectAcrossMessages: SelectTranscriptMessages? {

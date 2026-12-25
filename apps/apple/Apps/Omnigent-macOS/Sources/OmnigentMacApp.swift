@@ -229,14 +229,6 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
       startLocalServer: { super.applicationDidFinishLaunching(notification) },
       startChaos: {
         MainThreadWatch.shared.start()
-        #if DEBUG
-          let srv = { [desktop = self.services.desktop] in
-            Self.demoServerURL ?? desktop.preferences.defaultServerURL
-          }
-          if !ChaosScript.startIfRequested(router: self.services.desktop.router, serverURL: srv) {
-            ChaosDriver.startIfRequested(router: self.services.desktop.router, serverURL: srv)
-          }
-        #endif
       },
       startUpdater: { [self] in
         do { try startUpdates() } catch {
@@ -279,9 +271,6 @@ final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelega
     root: (NativeValue<ServerWindowID>) -> ServerWindowRoot
   ) {
     let (binding, win) = (WindowBinding(id), ServerWindowScene.makeWindow(id))
-    #if DEBUG
-      ChaosDriver.observeToolbar(in: win)
-    #endif
     (win.restorationClass, win.isRestorable) = (Self.self, true)
     registry.attach(win, to: id, restoringSharedFrame: !restoring)
     var content = root(NativeValue.constant(binding).id)

@@ -56,18 +56,15 @@ extension NativeSettingsContent {
 /// Desktop categories shared by the standalone settings window and the workspace sidebar.
 public struct OmnigentSettingsView {
   private let desktop: DesktopController, recentServers: [URL], extraTabs: [SettingsTabItem]
-  private let browserSettings: @MainActor () -> [DesktopSettingsSection], selection: NativeValue<String>?
+  private let browserSettings: @MainActor () -> [DesktopSettingsSection]
   /// Places edition-specific General groups after the built-in server and shortcut controls.
   public init(
     desktop: DesktopController, recentServers: [URL] = [], extraTabs: [SettingsTabItem] = [],
     selection: NativeValue<String>? = nil, browserSettings: @escaping @MainActor () -> [DesktopSettingsSection] = { [] }
   ) {
-    (self.desktop, self.recentServers, self.extraTabs, self.selection, self.browserSettings) =
-      (desktop, recentServers, extraTabs, selection, browserSettings)
-  }
-  /// Builds standalone Settings; the main app uses ``tabs`` directly in its own sidebar.
-  public func makeView(in context: NativeViewContext = .init()) -> SettingsTabWindow {
-    SettingsTabWindow(tabs: tabs, selection: selection, in: context)
+    _ = selection
+    (self.desktop, self.recentServers, self.extraTabs, self.browserSettings) =
+      (desktop, recentServers, extraTabs, browserSettings)
   }
   /// Built-in and app-supplied Settings tabs in display order.
   public var tabs: [SettingsTabItem] {
@@ -167,45 +164,6 @@ public struct SettingsTabItem: Identifiable {
   @MainActor public func makeView(in context: NativeViewContext = .init()) -> NSView { make(context) }
   /// Reapplies search or appearance state without moving focus out of the form.
   @MainActor public func update(_ view: NSView, in context: NativeViewContext) { refresh(view, context) }
-}
-/// Standalone Settings container with a category selector above the active pane.
-public final class SettingsTabWindow: NativeLayoutView {
-  static let formWidth: CGFloat = 580, formHeight: CGFloat = 680
-  private let tabs: [SettingsTabItem], selection: NativeValue<String>?, context: NativeViewContext
-  private let selector = NativeSegments(label: loc("Settings")), observation = NativeObservation()
-  private var selectedIndex: Int?, pane: NSView?
-  init(tabs: [SettingsTabItem], selection: NativeValue<String>?, in context: NativeViewContext) {
-    (self.tabs, self.selection, self.context) = (tabs, selection, context)
-    super.init(frame: .zero)
-    selector.segmentDistribution = .fillEqually
-    selector.show(tabs.map(\.title), selected: 0)
-    for (idx, tab) in tabs.enumerated() { selector.setImage(NSImage(systemSymbolName: tab.systemImage, accessibilityDescription: nil), forSegment: idx) }
-    selector.onSelect = { [weak self] idx in
-      guard let self, self.tabs.indices.contains(idx) else { return }
-      self.selection?.value = self.tabs[idx].id
-      show(idx)
-    }
-    addSubview(selector)
-    observation.bind { selection?.value } update: { [weak self] val in self?.show(tabs.firstIndex { $0.id == val } ?? 0) }
-  }
-  private func show(_ index: Int) {
-    guard tabs.indices.contains(index), selectedIndex != index else { return }
-    (selectedIndex, selector.selectedSegment) = (index, index)
-    pane?.removeFromSuperview()
-    let view = tabs[index].makeView(in: context)
-    addSubview(view)
-    (pane, needsLayout) = (view, true)
-  }
-  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    CGSize(width: limit.width ?? max(Self.formWidth, selector.fittingSize.width + 32), height: limit.height ?? Self.formHeight)
-  }
-  public override func arrange(in rect: CGRect) {
-    let width = min(max(0, rect.width - 24), selector.fittingSize.width)
-    selector.place(x: (rect.width - width) / 2, y: 12, width: width, height: selector.fittingSize.height)
-    guard let idx = selectedIndex else { return }
-    let (avail, top) = (tabs[idx].isWide ? rect.width : min(rect.width, Self.formWidth), selector.frame.maxY + 8)
-    pane?.place(x: (rect.width - avail) / 2, y: top, width: avail, height: max(0, rect.height - top))
-  }
 }
 /// AppKit settings group with either a standard card or a custom layout.
 public struct DesktopSettingsSection {

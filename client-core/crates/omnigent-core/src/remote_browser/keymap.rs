@@ -1,6 +1,6 @@
 //! Physical key tables: macOS virtual key codes (`kVK_*`) and USB HID keyboard usages (`UIKeyboardHIDUsage`) to DOM `KeyboardEvent.code`, plus the DOM `key` of non-printing keys.
 
-use crate::macros::table;
+use crate::macros::{lut, methods, pub_consts, table};
 
 macro_rules! key_table {
     ( $( $k:literal => $v:literal ),* $(,)? ) => { &[ $( ($k, $v) ),* ] };
@@ -77,102 +77,49 @@ const NAMED_IDENTITY_KEYS: &[&str] = &table! {
     "AudioVolumeMute", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
     "F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24"
 };
+pub_consts! { pub const UNIDENTIFIED: &str = "Unidentified" => "The code DOM uses when a key's physical position is unknown."; }
 
-/// The code DOM uses when a key's physical position is unknown.
-pub const UNIDENTIFIED: &str = "Unidentified";
-
-/// The DOM `code` of a macOS virtual key code (`NSEvent.keyCode`).
-#[must_use]
-pub fn dom_code_for_mac(key_code: u16) -> Option<&'static str> {
-    MAC.iter()
-        .find(|(code, _)| *code == key_code)
-        .map(|(_, name)| *name)
-}
-
-/// The DOM `code` of a USB HID keyboard usage: a bare usage id (`UIKeyboardHIDUsage`) or a full `0x0007_xxxx` page-and-usage value.
-#[must_use]
-pub fn dom_code_for_hid(usage: u32) -> Option<&'static str> {
-    let id = match usage >> 16 {
-        0 | 7 => u16::try_from(usage & 0xFFFF).ok()?,
-        _ => return None,
-    };
-    HID.iter()
-        .find(|(code, _)| *code == id)
-        .map(|(_, name)| *name)
-}
-
-/// The DOM `key` of a non-printing physical key, or `None` for keys whose `key` is the character they type.
-#[must_use]
-pub fn named_key_for_code(code: &str) -> Option<&'static str> {
-    match code {
-        "Enter" | "NumpadEnter" => Some("Enter"),
-        "ShiftLeft" | "ShiftRight" => Some("Shift"),
-        "ControlLeft" | "ControlRight" => Some("Control"),
-        "AltLeft" | "AltRight" => Some("Alt"),
-        "MetaLeft" | "MetaRight" => Some("Meta"),
-        other => NAMED_IDENTITY_KEYS.iter().copied().find(|&k| k == other),
+methods! {
+    #[must_use] pub fn dom_code_for_mac(key_code: u16) -> Option<&'static str> => "The DOM `code` of a macOS virtual key code (`NSEvent.keyCode`)." { MAC.iter().find(|(c, _)| *c == key_code).map(|(_, n)| *n) }
+    #[must_use] pub fn dom_code_for_hid(usage: u32) -> Option<&'static str> => "The DOM `code` of a USB HID keyboard usage: a bare usage id (`UIKeyboardHIDUsage`) or a full `0x0007_xxxx` page-and-usage value." {
+        let id = lut! { usage >> 16; 0 | 7 => u16::try_from(usage & 0xFFFF).ok()?; _ => return None; };
+        HID.iter().find(|(c, _)| *c == id).map(|(_, n)| *n)
     }
-}
-
-/// Whether a platform-supplied `key` string is unusable as a DOM `key`: empty, a control character, or an `NSEvent` function-key character from the private-use area (U+F700–U+F8FF).
-#[must_use]
-pub fn is_unusable_key(key: &str) -> bool {
-    key.is_empty()
-        || key.chars().any(|character| {
-            character.is_control() || ('\u{F700}'..='\u{F8FF}').contains(&character)
-        })
-}
-
-/// The DOM `code` and `key` for a key event: an explicit `code` wins, then the mac key code, then the HID usage.
-#[must_use]
-pub fn resolve(
-    code: Option<&str>,
-    mac_key_code: Option<u16>,
-    hid_usage: Option<u32>,
-    key: &str,
-) -> (String, String) {
-    let code = code
-        .filter(|code| !code.is_empty())
-        .map(str::to_owned)
-        .or_else(|| mac_key_code.and_then(dom_code_for_mac).map(str::to_owned))
-        .or_else(|| hid_usage.and_then(dom_code_for_hid).map(str::to_owned))
-        .unwrap_or_else(|| UNIDENTIFIED.to_owned());
-    let key = match named_key_for_code(&code) {
-        Some(named) if is_unusable_key(key) => named.to_owned(),
-        _ if is_unusable_key(key) => "Unidentified".to_owned(),
-        _ => key.to_owned(),
-    };
-    (code, key)
+    #[must_use] pub fn named_key_for_code(code: &str) -> Option<&'static str> => "The DOM `key` of a non-printing physical key, or `None` for keys whose `key` is the character they type." {
+        lut! { code;
+            "Enter" | "NumpadEnter" => Some("Enter"); "ShiftLeft" | "ShiftRight" => Some("Shift");
+            "ControlLeft" | "ControlRight" => Some("Control"); "AltLeft" | "AltRight" => Some("Alt");
+            "MetaLeft" | "MetaRight" => Some("Meta"); other => NAMED_IDENTITY_KEYS.iter().copied().find(|&k| k == other);
+        }
+    }
+    #[must_use] pub fn is_unusable_key(key: &str) -> bool => "Whether a platform-supplied `key` string is unusable as a DOM `key`: empty, a control character, or an `NSEvent` function-key character from the private-use area (U+F700–U+F8FF)." {
+        key.is_empty() || key.chars().any(|c| c.is_control() || ('\u{F700}'..='\u{F8FF}').contains(&c))
+    }
+    #[must_use] pub fn resolve(code: Option<&str>, mac_key_code: Option<u16>, hid_usage: Option<u32>, key: &str) -> (String, String) => "The DOM `code` and `key` for a key event: an explicit `code` wins, then the mac key code, then the HID usage." {
+        let code = code.filter(|c| !c.is_empty()).map(str::to_owned).or_else(|| mac_key_code.and_then(dom_code_for_mac).map(str::to_owned)).or_else(|| hid_usage.and_then(dom_code_for_hid).map(str::to_owned)).unwrap_or_else(|| UNIDENTIFIED.to_owned());
+        let key = lut! { named_key_for_code(&code); Some(named) if is_unusable_key(key) => named.to_owned(); _ if is_unusable_key(key) => "Unidentified".to_owned(); _ => key.to_owned(); };
+        (code, key)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{eqs, for_cases};
 
     #[test]
     fn tables_and_resolve() {
-        for table in [MAC, HID] {
-            let mut codes: Vec<u16> = table.iter().map(|(c, _)| *c).collect();
+        for tbl in [MAC, HID] {
+            let mut codes: Vec<u16> = tbl.iter().map(|(c, _)| *c).collect();
             codes.sort_unstable();
             codes.dedup();
-            assert_eq!(codes.len(), table.len());
+            assert_eq!(codes.len(), tbl.len());
         }
-        assert_eq!(
-            (dom_code_for_mac(0x00), dom_code_for_mac(0x34)),
-            (Some("KeyA"), None)
-        );
-        assert_eq!(
-            (dom_code_for_hid(0x0007_0004), dom_code_for_hid(0x000C_00E9)),
-            (Some("KeyA"), None)
-        );
-        for (exp, m, h, key, wc, wk) in [
-            (None, Some(0x7E), None, "\u{F700}", "ArrowUp", "ArrowUp"),
-            (None, Some(0x24), None, "\r", "Enter", "Enter"),
-            (Some("KeyQ"), Some(0x00), Some(0x04), "q", "KeyQ", "q"),
-            (None, None, Some(0x2A), "", "Backspace", "Backspace"),
-            (None, None, None, "", "Unidentified", "Unidentified"),
-        ] {
-            assert_eq!(resolve(exp, m, h, key), (wc.into(), wk.into()));
-        }
+        eqs! { (dom_code_for_mac(0x00), dom_code_for_mac(0x34)) => (Some("KeyA"), None); (dom_code_for_hid(0x0007_0004), dom_code_for_hid(0x000C_00E9)) => (Some("KeyA"), None); }
+        for_cases! { (exp, m, h, key, wc, wk) in {
+            (None, Some(0x7E), None, "\u{F700}", "ArrowUp", "ArrowUp"); (None, Some(0x24), None, "\r", "Enter", "Enter");
+            (Some("KeyQ"), Some(0x00), Some(0x04), "q", "KeyQ", "q"); (None, None, Some(0x2A), "", "Backspace", "Backspace");
+            (None, None, None, "", "Unidentified", "Unidentified");
+        } { assert_eq!(resolve(exp, m, h, key), (wc.into(), wk.into())); }}
     }
 }

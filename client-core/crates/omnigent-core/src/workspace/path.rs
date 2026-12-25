@@ -1,10 +1,11 @@
 //! Validated paths for workspace resources and explicit owner-directed host browsing.
 
-use crate::macros::pub_enums;
+use crate::macros::{choose, fmt, lut, methods, pub_consts, pub_enums};
 use std::fmt;
 
-/// The longest path accepted, in UTF-8 bytes.
-pub const MAX_PATH_BYTES: usize = 4096;
+pub_consts! {
+    pub const MAX_PATH_BYTES: usize = 4096 => "The longest path accepted, in UTF-8 bytes.";
+}
 
 pub_enums! {
     #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum PathError {
@@ -25,171 +26,72 @@ pub struct WorkspacePath(String);
 uniffi::custom_newtype!(WorkspacePath, String);
 
 impl WorkspacePath {
-    /// The environment root.
-    #[must_use]
-    pub const fn root() -> Self {
-        Self(String::new())
-    }
-
-    /// An absolute filesystem location selected by the viewer. The session server verifies owner access and reach.
-    /// # Errors
-    /// Returns [`PathError`] for a relative location, traversal or malformed path.
-    pub fn host(raw: &str) -> Result<Self, PathError> {
-        let relative = raw.strip_prefix('/').ok_or(PathError::HostExpected)?;
-        if raw.len() > MAX_PATH_BYTES {
-            return Err(PathError::TooLong);
+    methods! {
+        #[must_use] pub const fn root() -> Self => "The environment root." { Self(String::new()) }
+        /// An absolute filesystem location selected by the viewer.
+        /// # Errors
+        /// [`PathError`] for a relative, traversal, or malformed path.
+        pub fn host(raw: &str) -> Result<Self, PathError> {
+            let relative = raw.strip_prefix('/').ok_or(PathError::HostExpected)?;
+            if raw.len() > MAX_PATH_BYTES { return Err(PathError::TooLong); }
+            Ok(Self(fmt! { "/{}", Self::parse(relative)? }))
         }
-        let path = Self::parse(relative)?;
-        Ok(Self(format!("/{path}")))
-    }
-
-    /// Whether this path explicitly addresses the session host.
-    #[must_use]
-    pub fn is_host(&self) -> bool {
-        self.as_str().starts_with('/')
-    }
-
-    /// Parses and normalizes `raw`.
-    /// # Errors
-    /// See [`PathError`].
-    pub fn parse(raw: &str) -> Result<Self, PathError> {
-        if raw.len() > MAX_PATH_BYTES {
-            return Err(PathError::TooLong);
-        }
-        if raw.chars().any(char::is_control) {
-            return Err(PathError::ControlCharacter);
-        }
-        if raw.starts_with('/') {
-            return Err(PathError::Absolute);
-        }
-        let mut segments = Vec::new();
-        for segment in raw.split('/') {
-            match segment {
-                "" | "." => {}
-                ".." => return Err(PathError::Traversal),
-                other => segments.push(other),
+        #[must_use] pub fn is_host(&self) -> bool => "Whether this path addresses the session host." { self.as_str().starts_with('/') }
+        /// Parses and normalizes `raw`.
+        /// # Errors
+        /// See [`PathError`].
+        pub fn parse(raw: &str) -> Result<Self, PathError> {
+            if raw.len() > MAX_PATH_BYTES { return Err(PathError::TooLong); }
+            if raw.chars().any(char::is_control) { return Err(PathError::ControlCharacter); }
+            if raw.starts_with('/') { return Err(PathError::Absolute); }
+            let mut segs = Vec::new();
+            for s in raw.split('/') {
+                lut! { s; "" | "." => {}; ".." => return Err(PathError::Traversal); other => segs.push(other); }
             }
+            Ok(Self(segs.join("/")))
         }
-        Ok(Self(segments.join("/")))
-    }
-
-    /// Parses `raw` and requires a path below the root.
-    /// # Errors
-    /// See [`WorkspacePath::parse`]; [`PathError::Root`] for the root itself.
-    pub fn parse_file(raw: &str) -> Result<Self, PathError> {
-        let path = Self::parse(raw)?;
-        if path.is_root() {
-            return Err(PathError::Root);
+        /// Parses `raw` and requires a path below the root.
+        /// # Errors
+        /// See [`WorkspacePath::parse`]; [`PathError::Root`] for the root itself.
+        pub fn parse_file(raw: &str) -> Result<Self, PathError> {
+            let path = Self::parse(raw)?;
+            choose! { path.is_root() => Err(PathError::Root); Ok(path) }
         }
-        Ok(path)
-    }
-
-    /// The normalized display path. Only a host location starts with a slash.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// Whether this is the environment root.
-    #[must_use]
-    pub const fn is_root(&self) -> bool {
-        matches!(self.0.as_bytes(), [] | [b'/'])
-    }
-
-    /// The segments, outermost first. The root has none.
-    pub fn segments(&self) -> impl Iterator<Item = &str> {
-        self.0.split('/').filter(|segment| !segment.is_empty())
-    }
-
-    /// The number of segments.
-    #[must_use]
-    pub fn depth(&self) -> usize {
-        self.segments().count()
-    }
-
-    /// The last segment; empty for the root.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        self.0.rsplit('/').next().unwrap_or_default()
-    }
-
-    /// The extension of [`WorkspacePath::name`], without the dot.
-    #[must_use]
-    pub fn extension(&self) -> Option<&str> {
-        let name = self.name();
-        let (stem, extension) = name.rsplit_once('.')?;
-        (!stem.is_empty() && !extension.is_empty()).then_some(extension)
-    }
-
-    /// The containing directory; `None` for the root.
-    #[must_use]
-    pub fn parent(&self) -> Option<Self> {
-        if self.is_root() {
-            return None;
+        #[must_use] pub fn as_str(&self) -> &str => "Normalized display path." { &self.0 }
+        #[must_use] pub const fn is_root(&self) -> bool => "Whether this is the environment root." { matches!(self.0.as_bytes(), [] | [b'/']) }
+        pub fn segments(&self) -> impl Iterator<Item = &str> => "Segments, outermost first." { self.0.split('/').filter(|s| !s.is_empty()) }
+        #[must_use] pub fn depth(&self) -> usize => "Number of segments." { self.segments().count() }
+        #[must_use] pub fn name(&self) -> &str => "Last segment; empty for root." { self.0.rsplit('/').next().unwrap_or_default() }
+        #[must_use] pub fn extension(&self) -> Option<&str> => "Extension of [`Self::name`], without the dot." {
+            let (stem, ext) = self.name().rsplit_once('.')?;
+            (!stem.is_empty() && !ext.is_empty()).then_some(ext)
         }
-        Some(
-            self.0
-                .rsplit_once('/')
-                .map_or_else(Self::root, |(parent, _)| {
-                    Self(if parent.is_empty() {
-                        "/".into()
-                    } else {
-                        parent.to_owned()
-                    })
-                }),
-        )
-    }
-
-    /// Every ancestor from the root down to the parent, outermost first.
-    #[must_use]
-    pub fn ancestors(&self) -> Vec<Self> {
-        let mut ancestors = Vec::new();
-        let mut current = self.parent();
-        while let Some(path) = current {
-            current = path.parent();
-            ancestors.push(path);
+        #[must_use] pub fn parent(&self) -> Option<Self> => "Containing directory; `None` for root." {
+            if self.is_root() { return None; }
+            Some(self.0.rsplit_once('/').map_or_else(Self::root, |(p, _)| Self(choose! { p.is_empty() => "/".into(); p.to_owned() })))
         }
-        ancestors.reverse();
-        ancestors
-    }
-
-    /// `relative` resolved under this path.
-    /// # Errors
-    /// See [`WorkspacePath::parse`]; the joined path is checked as a whole.
-    pub fn join(&self, relative: &str) -> Result<Self, PathError> {
-        if relative.starts_with('/') {
-            return Err(PathError::Absolute);
+        #[must_use] pub fn ancestors(&self) -> Vec<Self> => "Ancestors from root down to parent." {
+            let (mut out, mut cur) = (Vec::new(), self.parent());
+            while let Some(p) = cur { cur = p.parent(); out.push(p); }
+            out.reverse();
+            out
         }
-        if self.is_host() {
-            return Self::host(&format!("{}/{relative}", self.0.trim_end_matches('/')));
+        /// `relative` resolved under this path.
+        /// # Errors
+        /// See [`WorkspacePath::parse`].
+        pub fn join(&self, relative: &str) -> Result<Self, PathError> {
+            if relative.starts_with('/') { return Err(PathError::Absolute); }
+            if self.is_host() { return Self::host(&fmt! { "{}/{relative}", self.0.trim_end_matches('/') }); }
+            if self.is_root() { return Self::parse(relative); }
+            Self::parse(&fmt! { "{}/{relative}", self.0 })
         }
-        if self.is_root() {
-            return Self::parse(relative);
+        #[must_use] pub fn is_within(&self, ancestor: &Self) -> bool => "Whether `ancestor` is or contains `self`." { self.strip_ancestor(ancestor).is_some() }
+        #[must_use] pub fn strip_ancestor(&self, ancestor: &Self) -> Option<&str> => "This path relative to `ancestor`." {
+            if self.is_host() != ancestor.is_host() { return None; }
+            if ancestor.is_root() { return Some(self.as_str().trim_start_matches('/')); }
+            if self.0 == ancestor.0 { return Some(""); }
+            self.0.strip_prefix(ancestor.as_str()).and_then(|r| r.strip_prefix('/'))
         }
-        Self::parse(&format!("{}/{relative}", self.0))
-    }
-
-    /// Whether `ancestor` is this path or contains it. Every path is under the root.
-    #[must_use]
-    pub fn is_within(&self, ancestor: &Self) -> bool {
-        self.strip_ancestor(ancestor).is_some()
-    }
-
-    /// This path relative to `ancestor`, when it is within it.
-    #[must_use]
-    pub fn strip_ancestor(&self, ancestor: &Self) -> Option<&str> {
-        if self.is_host() != ancestor.is_host() {
-            return None;
-        }
-        if ancestor.is_root() {
-            return Some(self.as_str().trim_start_matches('/'));
-        }
-        if self.0 == ancestor.0 {
-            return Some("");
-        }
-        self.0
-            .strip_prefix(ancestor.as_str())
-            .and_then(|rest| rest.strip_prefix('/'))
     }
 }
 
@@ -199,21 +101,13 @@ impl fmt::Display for WorkspacePath {
     }
 }
 
-/// The absolute location of `path` on the environment's own filesystem.
-#[must_use]
-pub fn absolute_location(root: &str, path: &WorkspacePath) -> String {
-    if path.is_host() {
-        return path.to_string();
+methods! {
+    #[must_use] pub fn absolute_location(root: &str, path: &WorkspacePath) -> String => "Absolute location of `path` on the environment's filesystem." {
+        if path.is_host() { return path.to_string(); }
+        let root = root.trim_end_matches('/');
+        if path.is_root() { return choose! { root.is_empty() => "/".to_owned(); root.to_owned() }; }
+        fmt! { "{root}/{path}" }
     }
-    let root = root.trim_end_matches('/');
-    if path.is_root() {
-        return if root.is_empty() {
-            "/".to_owned()
-        } else {
-            root.to_owned()
-        };
-    }
-    format!("{root}/{path}")
 }
 
 #[cfg(test)]

@@ -1,20 +1,15 @@
 public import Foundation
 public import QuartzCore
-
 #if os(iOS)
   public import UIKit
 #elseif os(macOS)
   public import AppKit
 #endif
-
 /// ProMotion frame-rate preferences for interactive display links.
 public enum DisplayCadence {
   /// Prefers 120 Hz while allowing slower displays and power modes to reduce rate.
-  public static var interactive: CAFrameRateRange {
-    CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
-  }
+  public static var interactive: CAFrameRateRange { CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120) }
 }
-
 /// Errors reported by platform shims.
 public enum PlatformError: Error, Equatable, CustomStringConvertible {
   case cannotOpenURL(URL)
@@ -25,31 +20,30 @@ public enum PlatformError: Error, Equatable, CustomStringConvertible {
     }
   }
 }
-
 /// Cross-platform access to the general system pasteboard.
 @MainActor
 public enum Pasteboard {
   /// Replaces the pasteboard text with `string`.
   public static func copy(_ string: String) { _ = write(string) }
-  #if os(iOS)
-    /// Replaces the pasteboard text and returns whether the platform accepted it.
-    public static func write(_ string: String) -> Bool {
+  /// Replaces the pasteboard text and returns whether the platform accepted it.
+  public static func write(_ string: String) -> Bool {
+    #if os(iOS)
       UIPasteboard.general.string = string
       return true
-    }
-    /// Current plain text on the pasteboard, if any.
-    public static var string: String? { UIPasteboard.general.string }
-  #elseif os(macOS)
-    /// Replaces the pasteboard text and returns whether the platform accepted it.
-    public static func write(_ string: String) -> Bool {
+    #elseif os(macOS)
       NSPasteboard.general.clearContents()
       return NSPasteboard.general.setString(string, forType: .string)
-    }
-    /// Current plain text on the pasteboard, if any.
-    public static var string: String? { NSPasteboard.general.string(forType: .string) }
-  #endif
+    #endif
+  }
+  /// Current plain text on the pasteboard, if any.
+  public static var string: String? {
+    #if os(iOS)
+      UIPasteboard.general.string
+    #elseif os(macOS)
+      NSPasteboard.general.string(forType: .string)
+    #endif
+  }
 }
-
 /// Application-level cross-platform notification constants.
 public enum NativeApplication {
   /// Notification posted when the application becomes active.
@@ -61,7 +55,6 @@ public enum NativeApplication {
     #endif
   }
 }
-
 /// Opens URLs using the system's default external handler.
 @MainActor
 public enum ExternalURLOpener {
@@ -85,25 +78,18 @@ public enum ExternalURLOpener {
     #endif
   }
 }
-
 extension NativeImage {
   /// Decodes raw image bytes and returns the image with its pixel dimensions.
   public static func decode(_ data: Data) -> (image: NativeImage, size: CGSize)? {
     #if os(macOS)
       guard let image = NSImage(data: data) else { return nil }
-      let pixels = image.representations.first.map {
-        CGSize(width: $0.pixelsWide, height: $0.pixelsHigh)
-      }
-      return (image, pixels ?? image.size)
+      return (image, image.representations.first.map { CGSize(width: $0.pixelsWide, height: $0.pixelsHigh) } ?? image.size)
     #else
       guard let image = UIImage(data: data) else { return nil }
-      return (
-        image, CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
-      )
+      return (image, CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale))
     #endif
   }
 }
-
 #if os(macOS)
   /// Locates and decodes status output from a locally configured Mac sandbox provider CLI.
   public nonisolated enum MacSandboxCLI {
@@ -111,23 +97,18 @@ extension NativeImage {
     public static let executable: URL? = {
       let key = "OmnigentSandboxProvider"
       guard ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] == nil,
-        let provider = UserDefaults.standard.string(forKey: key)
-          ?? (Bundle.main.object(forInfoDictionaryKey: key) as? String),
+        let provider = UserDefaults.standard.string(forKey: key) ?? (Bundle.main.object(forInfoDictionaryKey: key) as? String),
         provider.first?.isLetter == true,
-        provider.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 })
-      else { return nil }
+        provider.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }) else { return nil }
       return ["/usr/local/bin", "/opt/homebrew/bin"]
         .map { URL(filePath: $0).appending(path: provider) }
         .first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }()
     /// Decodes provider-keyed machine status attributes from JSON `data`.
-    public static func decodeStatus<Status: Decodable>(
-      _ type: Status.Type, from data: Data, executable: URL
-    ) throws -> Status {
+    public static func decodeStatus<Status: Decodable>(_ type: Status.Type, from data: Data, executable: URL) throws -> Status {
       let response = try JSONSerialization.jsonObject(with: data) as? [String: Any]
       guard let machine = response?[executable.lastPathComponent] as? [String: Any] else {
-        throw DecodingError.dataCorrupted(
-          .init(codingPath: [], debugDescription: "Missing sandbox status for the local provider."))
+        throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Missing sandbox status for the local provider."))
       }
       let decoder = JSONDecoder()
       decoder.keyDecodingStrategy = .convertFromSnakeCase

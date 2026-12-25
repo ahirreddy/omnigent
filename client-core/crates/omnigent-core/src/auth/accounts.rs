@@ -9,10 +9,15 @@ use super::mode::{
 };
 use super::{SecretString, SecureStore, SecureStoreKey};
 use crate::http::{HttpHeader, HttpRequest, HttpTransport};
-use crate::macros::pub_structs;
+use crate::macros::{build, lut, methods, pub_consts, pub_structs};
+
+pub_consts! {
+    pub const ACCOUNT_RECORD_VERSION: u64 = 1 => "Current version of the saved credential record.";
+}
 
 pub_structs! {
     #[derive(Clone, PartialEq, Eq)] pub struct AccountCredential { pub token: SecretString, pub user_id: String, pub expires_at_ms: u64, pub refresh_token: Option<SecretString> }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] pub struct AccountLoginOptions => "Options for [`login`]." { pub issue_refresh: bool }
 }
 
 impl std::fmt::Debug for AccountCredential {
@@ -21,16 +26,9 @@ impl std::fmt::Debug for AccountCredential {
     }
 }
 
-/// Options for [`login`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct AccountLoginOptions {
-    /// Ask the server for a refresh grant (`issue_refresh`), as unattended clients do.
-    pub issue_refresh: bool,
-}
-
 /// Discovers the server's mode and, only for accounts mode, signs in with a password.
 /// # Errors
-/// [`HostedAuthError::UnsupportedAuthentication`] outside accounts mode, the discovery and response errors of [`check_json_response`], [`HostedAuthError::MalformedResponse`] for a body without a usable token, user id and expiry, and [`HostedAuthError::Transport`].
+/// Unsupported authentication, discovery/response/malformed errors, or transport errors.
 #[allow(
     clippy::future_not_send,
     reason = "Send-ness follows the host transport; WASM transports are !Send by design"
@@ -46,164 +44,21 @@ pub async fn login<T: HttpTransport>(
     if endpoint.databricks_org_id().is_some() {
         return Err(HostedAuthError::UnsupportedAuthentication);
     }
-    let info = info_request(endpoint)?;
-    let response = transport.send(info).await?;
-    let discovery = discovery_from_info_response(endpoint, None, &response)?;
-    if discovery.mode != AuthenticationMode::Accounts {
+    let response = transport.send(info_request(endpoint)?).await?;
+    if discovery_from_info_response(endpoint, None, &response)?.mode != AuthenticationMode::Accounts
+    {
         return Err(HostedAuthError::UnsupportedAuthentication);
     }
-    let request = login_request(endpoint, username, password, options)?;
-    let response = transport.send(request).await?;
+    let response = transport
+        .send(login_request(endpoint, username, password, options)?)
+        .await?;
     check_json_response(&response, false)?;
     credential_from_login(&response.body, now_ms)
 }
 
-/// `POST /auth/login` with the JSON credentials.
+/// Saves `credential` for its account on `endpoint`.
 /// # Errors
-/// See [`ServerEndpoint::request_with`].
-pub fn login_request(
-    endpoint: &ServerEndpoint,
-    username: &str,
-    password: &SecretString,
-    options: AccountLoginOptions,
-) -> Result<HttpRequest, HostedAuthError> {
-    let mut request =
-        endpoint.request_with("POST", "/auth/login", &[], "application/json", None)?;
-    request
-        .headers
-        .push(HttpHeader::new("Content-Type", "application/json"));
-    let mut body = json!({"username": username, "password": password.expose()});
-    if options.issue_refresh
-        && let Some(object) = body.as_object_mut()
-    {
-        object.insert("issue_refresh".into(), Value::Bool(true));
-    }
-    request.body = Some(body.to_string().into_bytes());
-    Ok(request)
-}
-
-/// Decodes the login (or ticket poll) body into a credential.
-/// # Errors
-/// [`HostedAuthError::MalformedResponse`] for a missing field, a blank user id or a non-positive expiry; [`HostedAuthError::Unauthorized`] for a token that is not a valid bearer.
-pub fn credential_from_login(
-    body: &[u8],
-    now_ms: u64,
-) -> Result<AccountCredential, HostedAuthError> {
-    let value: Value = serde_json::from_slice(body).map_err(|error| malformed(&error))?;
-    let token = value
-        .get("token")
-        .and_then(Value::as_str)
-        .ok_or_else(|| malformed(&"login response has no token"))?;
-    validate_bearer(token)?;
-    let user_id = value
-        .get("user")
-        .and_then(|user| user.get("id"))
-        .or_else(|| value.get("user_id"))
-        .and_then(Value::as_str)
-        .filter(|id| !id.trim().is_empty())
-        .ok_or_else(|| malformed(&"login response has no user id"))?;
-    let expires_at_ms = expiry_ms(value.get("expires_in"), now_ms)
-        .ok_or_else(|| malformed(&"login response has no positive expires_in"))?;
-    let refresh_token = value
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .filter(|token| !token.is_empty())
-        .map(SecretString::new);
-    Ok(AccountCredential {
-        token: SecretString::new(token),
-        user_id: user_id.to_owned(),
-        expires_at_ms,
-        refresh_token,
-    })
-}
-
-pub(crate) fn expiry_ms(value: Option<&Value>, now_ms: u64) -> Option<u64> {
-    let seconds = value?.as_f64().filter(|s| s.is_finite() && *s > 0.0)?;
-    Some(now_ms.saturating_add(seconds_to_ms(seconds)))
-}
-
-#[allow(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "float-to-int `as` saturates, which is the wanted behaviour for huge lifetimes"
-)]
-pub(crate) fn seconds_to_ms(seconds: f64) -> u64 {
-    (seconds * 1000.0).floor() as u64
-}
-
-fn malformed(detail: &impl ToString) -> HostedAuthError {
-    HostedAuthError::MalformedResponse {
-        detail: detail.to_string(),
-    }
-}
-
-/// Current version of the saved credential record.
-pub const ACCOUNT_RECORD_VERSION: u64 = 1;
-
-/// The secure-store key for `scope`.
-#[must_use]
-pub fn store_key(scope: &ServerIdentityScope) -> SecureStoreKey {
-    SecureStoreKey::new(SecureStoreKey::ACCOUNTS_NAMESPACE, scope.account_id())
-}
-
-impl AccountCredential {
-    /// The versioned record bytes: `{"version":1,"token","userID","expiresAtMs","refreshToken"?}`.
-    #[must_use]
-    pub fn to_record(&self) -> Vec<u8> {
-        let mut record = Map::new();
-        record.insert("version".into(), json!(ACCOUNT_RECORD_VERSION));
-        record.insert("token".into(), json!(self.token.expose()));
-        record.insert("userID".into(), json!(self.user_id));
-        record.insert("expiresAtMs".into(), json!(self.expires_at_ms));
-        if let Some(refresh) = &self.refresh_token {
-            record.insert("refreshToken".into(), json!(refresh.expose()));
-        }
-        Value::Object(record).to_string().into_bytes()
-    }
-
-    /// Decodes [`AccountCredential::to_record`] output.
-    /// # Errors
-    /// [`HostedAuthError::InvalidCredentialRecord`] for anything else, including another version or an invalid token.
-    pub fn from_record(bytes: &[u8]) -> Result<Self, HostedAuthError> {
-        let invalid = || HostedAuthError::InvalidCredentialRecord;
-        let value: Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
-        if value.get("version").and_then(Value::as_u64) != Some(ACCOUNT_RECORD_VERSION) {
-            return Err(invalid());
-        }
-        let token = value
-            .get("token")
-            .and_then(Value::as_str)
-            .ok_or_else(invalid)?;
-        validate_bearer(token).map_err(|_| invalid())?;
-        let user_id = value
-            .get("userID")
-            .and_then(Value::as_str)
-            .filter(|id| !id.trim().is_empty())
-            .ok_or_else(invalid)?;
-        let expires_at_ms = value
-            .get("expiresAtMs")
-            .and_then(Value::as_u64)
-            .ok_or_else(invalid)?;
-        let refresh_token = match value.get("refreshToken") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(token)) if !token.is_empty() => {
-                Some(SecretString::new(token.clone()))
-            }
-            Some(_) => return Err(invalid()),
-        };
-        Ok(Self {
-            token: SecretString::new(token),
-            user_id: user_id.to_owned(),
-            expires_at_ms,
-            refresh_token,
-        })
-    }
-}
-
-/// Saves `credential` for its account on `endpoint`, after checking it belongs there.
-/// # Errors
-/// [`HostedAuthError::InvalidCredentialRecord`] for a blank user id or an already-expired credential; [`HostedAuthError::Unauthorized`] for an invalid token (nothing is written); [`HostedAuthError::Store`] when the host store fails.
+/// Invalid credential record, unauthorized token, or store error.
 #[allow(
     clippy::future_not_send,
     reason = "Send-ness follows the host store; WASM stores are !Send by design"
@@ -223,9 +78,9 @@ pub async fn save_credential<S: SecureStore>(
     Ok(scope)
 }
 
-/// Loads the credential saved for `scope`; `Ok(None)` when none is saved.
+/// Loads the credential saved for `scope`; `Ok(None)` when absent.
 /// # Errors
-/// [`HostedAuthError::Store`], [`HostedAuthError::InvalidCredentialRecord`] for an unreadable record or one saved for another account, and [`HostedAuthError::CredentialExpired`] once it is past its expiry.
+/// Store, invalid record, or expired credential error.
 #[allow(
     clippy::future_not_send,
     reason = "Send-ness follows the host store; WASM stores are !Send by design"
@@ -238,17 +93,17 @@ pub async fn load_credential<S: SecureStore>(
     let Some(bytes) = store.get(store_key(scope)).await? else {
         return Ok(None);
     };
-    let credential = AccountCredential::from_record(&bytes)?;
-    if credential.user_id != scope.user_id {
+    let cred = AccountCredential::from_record(&bytes)?;
+    if cred.user_id != scope.user_id {
         return Err(HostedAuthError::InvalidCredentialRecord);
     }
-    if credential.expires_at_ms <= now_ms {
+    if cred.expires_at_ms <= now_ms {
         return Err(HostedAuthError::CredentialExpired);
     }
-    Ok(Some(credential))
+    Ok(Some(cred))
 }
 
-/// Deletes the credential saved for `scope` (absent is fine).
+/// Deletes the credential saved for `scope`.
 /// # Errors
 /// [`HostedAuthError::Store`].
 #[allow(
@@ -263,6 +118,74 @@ pub async fn remove_credential<S: SecureStore>(
     Ok(())
 }
 
+impl AccountCredential {
+    methods! {
+        #[must_use] pub fn to_record(&self) -> Vec<u8> => "Versioned JSON record bytes." {
+            let mut rec = Map::from_iter([
+                ("version".into(), json!(ACCOUNT_RECORD_VERSION)), ("token".into(), json!(self.token.expose())),
+                ("userID".into(), json!(self.user_id)), ("expiresAtMs".into(), json!(self.expires_at_ms)),
+            ]);
+            if let Some(r) = &self.refresh_token { rec.insert("refreshToken".into(), json!(r.expose())); }
+            Value::Object(rec).to_string().into_bytes()
+        }
+        /// Decodes [`AccountCredential::to_record`] output.
+        /// # Errors
+        /// [`HostedAuthError::InvalidCredentialRecord`].
+        pub fn from_record(bytes: &[u8]) -> Result<Self, HostedAuthError> {
+            let invalid = || HostedAuthError::InvalidCredentialRecord;
+            let value: Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+            if value.get("version").and_then(Value::as_u64) != Some(ACCOUNT_RECORD_VERSION) { return Err(invalid()); }
+            let token = value.get("token").and_then(Value::as_str).ok_or_else(invalid)?;
+            validate_bearer(token).map_err(|_| invalid())?;
+            let user_id = value.get("userID").and_then(Value::as_str).filter(|id| !id.trim().is_empty()).ok_or_else(invalid)?;
+            let expires_at_ms = value.get("expiresAtMs").and_then(Value::as_u64).ok_or_else(invalid)?;
+            let refresh_token = lut! { value.get("refreshToken");
+                None | Some(Value::Null) => None;
+                Some(Value::String(t)) if !t.is_empty() => Some(SecretString::new(t.clone()));
+                Some(_) => return Err(invalid());
+            };
+            Ok(build! { Self { token: SecretString::new(token), user_id: user_id.to_owned(), expires_at_ms, refresh_token } })
+        }
+    }
+}
+
+methods! {
+    /// `POST /auth/login` with JSON credentials.
+    /// # Errors
+    /// See [`ServerEndpoint::request_with`].
+    pub fn login_request(endpoint: &ServerEndpoint, username: &str, password: &SecretString, options: AccountLoginOptions) -> Result<HttpRequest, HostedAuthError> {
+        let mut req = endpoint.request_with("POST", "/auth/login", &[], "application/json", None)?;
+        req.headers.push(HttpHeader::new("Content-Type", "application/json"));
+        let mut body = json!({"username": username, "password": password.expose()});
+        if options.issue_refresh && let Some(o) = body.as_object_mut() { o.insert("issue_refresh".into(), Value::Bool(true)); }
+        req.body = Some(body.to_string().into_bytes());
+        Ok(req)
+    }
+    /// Decodes a login or ticket poll body into a credential.
+    /// # Errors
+    /// [`HostedAuthError::MalformedResponse`] or [`HostedAuthError::Unauthorized`].
+    pub fn credential_from_login(body: &[u8], now_ms: u64) -> Result<AccountCredential, HostedAuthError> {
+        let value: Value = serde_json::from_slice(body).map_err(|e| malformed(&e))?;
+        let token = value.get("token").and_then(Value::as_str).ok_or_else(|| malformed(&"login response has no token"))?;
+        validate_bearer(token)?;
+        let user_id = value.get("user").and_then(|u| u.get("id")).or_else(|| value.get("user_id")).and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty()).ok_or_else(|| malformed(&"login response has no user id"))?;
+        let expires_at_ms = expiry_ms(value.get("expires_in"), now_ms).ok_or_else(|| malformed(&"login response has no positive expires_in"))?;
+        let refresh_token = value.get("refresh_token").and_then(Value::as_str).filter(|t| !t.is_empty()).map(SecretString::new);
+        Ok(build! { AccountCredential { token: SecretString::new(token), user_id: user_id.to_owned(), expires_at_ms, refresh_token } })
+    }
+    fn expiry_ms(value: Option<&Value>, now_ms: u64) -> Option<u64> {
+        let seconds = value?.as_f64().filter(|s| s.is_finite() && *s > 0.0)?;
+        Some(now_ms.saturating_add(seconds_to_ms(seconds)))
+    }
+    #[allow(clippy::as_conversions, clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "float-to-int `as` saturates, which is the wanted behaviour for huge lifetimes")]
+    pub(crate) fn seconds_to_ms(seconds: f64) -> u64 { (seconds * 1000.0).floor() as u64 }
+    fn malformed(detail: &impl ToString) -> HostedAuthError { HostedAuthError::MalformedResponse { detail: detail.to_string() } }
+    #[must_use] pub fn store_key(scope: &ServerIdentityScope) -> SecureStoreKey => "The secure-store key for `scope`." {
+        SecureStoreKey::new(SecureStoreKey::ACCOUNTS_NAMESPACE, scope.account_id())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,19 +194,17 @@ mod tests {
     use futures::executor::block_on;
     const NOW: u64 = 1_700_000_000_000;
     fn cred(token: &str, user: &str, expires_at_ms: u64) -> AccountCredential {
-        AccountCredential {
-            token: SecretString::new(token),
-            user_id: user.into(),
-            expires_at_ms,
-            refresh_token: None,
-        }
+        build! { AccountCredential { token: SecretString::new(token), user_id: user.into(), expires_at_ms, refresh_token: None } }
     }
 
     #[test]
     fn login_records_and_keychain_isolation() {
         use HostedAuthError as E;
-        let ep = ServerEndpoint::new("https://127.0.0.1:8443/api").unwrap();
-        let t = ScriptedTransport::new();
+        let (ep, t, store) = (
+            ServerEndpoint::new("https://127.0.0.1:8443/api").unwrap(),
+            ScriptedTransport::new(),
+            MemoryStore::default(),
+        );
         t.json(200, r#"{"single_user":false,"accounts_enabled":true}"#)
             .json(
                 200,
@@ -302,7 +223,6 @@ mod tests {
             NOW,
         ))
         .unwrap();
-        let store = MemoryStore::default();
         let (ma, mb) = (
             ServerEndpoint::new("https://omni.example/api/a").unwrap(),
             ServerEndpoint::new("https://omni.example/api/b").unwrap(),

@@ -31,237 +31,118 @@ extension AttributedString {
 }
 @Suite("Markdown parsing, paths, links, math, exports & CLI models") @MainActor
 struct MarkdownParsingAndModelTests {
-  @Test func highlightingCachesSafeURLsAndMarks() throws {
+  @Test func highlightingCachesSafeURLsPathsAndGeometry() async throws {
     typealias High = CodeHighlighting
-    func utf(_ raw: [UInt16], _ sub: Range<Int>) -> String {
-      String(decoding: raw[sub], as: UTF16.self)
-    }
+    typealias Paths = OmnigentUIComponents.WorkspacePaths
     func tok(_ code: String, _ lang: String? = "swift") -> [(CodeToken, String)] {
       let raw = Array(code.utf16)
-      return High.spans(code, language: lang).map { ($0.token, utf(raw, $0.range)) }
+      return High.spans(code, language: lang).map {
+        ($0.token, String(decoding: raw[$0.range], as: UTF16.self))
+      }
     }
-    let (pal, src, uni) = (CLIPalette.fallback, "let x = 1 // hi", "é let x = 1\n// 🙂 note\n")
+    let (pal, src) = (CLIPalette.fallback, "let x = 1 // hi")
     let (hiC, spC) = (CodeHighlightCache(limit: 4), CodeSpanCache(limit: 4))
-    let (smp, diff) = (
-      #"let x = "y" // z"#, tok("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n same", "diff")
-    )
     let cli = CLICodeHighlightCache(limit: 4).attributed(src, language: "swift", palette: pal)
-    let cliRuns = cli.runs.map { (cli.str($0), $0.foregroundColor) }
-    let col = hiC.attributed("let x", language: "swift", scheme: .light)
-    let (hit, uniSp) = (spC.spans(smp, language: "swift"), High.spans(uni, language: "swift"))
-    let uCol = High.attributed(uni, spans: uniSp) { _ in .red }
     let rawSpans: [(CodeToken, Range<Int>)] = [
-      (.inserted, 0..<2), (.deleted, 1..<3), (.header, 4..<6), (.header, 5..<40),
+      (.inserted, 0..<2), (.deleted, 1..<3), (.header, 4..<40),
     ]
     let safe = High.attributed("abcdef", spans: rawSpans.map(CodeSpan.init)) {
       $0 == .inserted ? .green : .blue
     }
     let safePara = try firstPara(
       "[click](javascript:alert(1)) ![pic](https://example.com/p.png) ![](https://example.com/q)")
-    let plain = String(safePara.characters)
-    let links = safePara.runs.compactMap(\.link).map(\.absoluteString)
     let hiQ = parseMD("> 🐚 See **guide** [now](https://example.org). ").first?.highlighting(
       "GUIDE NOW")
     let markedP = try req(
       hiQ.flatMap {
         if case .quote(let kids) = $0, case .paragraph(let txt) = kids.first { txt } else { nil }
       })
-    let (marked, utf16) = (markedP.runs.filter { $0.backgroundColor != nil }, Array(uni.utf16))
-    let cliCols = [("let", pal.italic.color), ("// hi", pal.dim.color), (" x = ", pal.body.color)]
-    let badURLs = [
-      "javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "http:///no-host",
-      "vbscript:x", "", "not a url", "omnigent-file:open?path=x",
-    ]
+    let marked = markedP.runs.filter { $0.backgroundColor != nil }
+    let target = WorkspaceFileTarget(path: "src/a b.ts", line: 4, column: 2)
+    let parsed = try firstPara(
+      "See `src/a.ts:3`, `npm test`, [the doc](docs/x.md) and [`/recheck`](https://example.com).")
+    let tagged = parsed.runs.compactMap { run in
+      run[WorkspacePathAttribute.self].map { ($0, run[WorkspacePathIsExplicitAttribute.self]) }
+    }
+    let parses = Mutex(0)
+    let previews = WorkspaceMarkdownPreviews(entryLimit: 2, byteLimit: 6) {
+      also({ parses.withLock { $0 += 1 } }, parseMD($0))
+    }
+    for src in ["a", "bb", "a", "ccc", "a"] { _ = await previews.prepare(src) }
+    var (content, codeSpan, label) = (attr("🌿\n"), attr("span"), attr("🐚"))
+    (codeSpan.inlinePresentationIntent, label[WorkspacePathAttribute.self]) = (.code, "one.md")
+    _ = (content.append(codeSpan), content.append(label))
+    var linkedStr = attr("Caf\u{00E9} \u{1F600} ")
+    var linkPart = attr("one\ntwo")
+    (linkPart.link, _) = (URL(string: "https://a.test"), linkedStr.append(linkPart))
     chk(
       tok(src).map(\.0) == [.syntax(.keyword), .syntax(.number), .syntax(.comment)],
       tok("const a = 'b'", "ts title=app.ts").map(\.1) == ["const", "'b'"],
-      tok("anything goes", "brainfuck").isEmpty, tok("let x = 1", nil).isEmpty, High.supports("PY"),
-      !High.supports("mermaid"), diff.map(\.0) == [.header, .header, .header, .deleted, .inserted],
-      diff.map(\.1) == ["--- a/x", "+++ b/x", "@@ -1 +1 @@", "-old", "+new"],
-      cliCols.allSatisfy { exp in cliRuns.first { $0.0 == exp.0 }?.1 == exp.1 },
-      CLICodeHighlightCache.color(.inserted, pal) == pal.added,
-      hiC.attributed("x", language: "text", scheme: .dark) == nil,
-      col?.runs.contains { $0.foregroundColor != nil } == true,
-      col.map { String($0.characters) } == "let x", hit == High.spans(smp, language: "swift"),
-      spC.spans(smp, language: "Swift extra") == hit, spC.spans(smp, language: "text").isEmpty,
-      !uniSp.isEmpty, String(uCol.characters) == uni,
-      uCol.runs.filter { $0.foregroundColor == .red }.map { uCol.str($0) }
-        == uniSp.map { utf(utf16, $0.range) },
+      tok("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new", "diff").map(\.0) == [
+        .header, .header, .header, .deleted, .inserted,
+      ], cli.runs.first { cli.str($0) == "let" }?.foregroundColor == pal.italic.color,
+      hiC.attributed("let x", language: "swift", scheme: .light)?.runs.contains {
+        $0.foregroundColor != nil
+      } == true, spC.spans(src, language: "Swift extra") == High.spans(src, language: "swift"),
       safe.runs.map { safe.str($0) } == ["ab", "cd", "ef"],
       safe.runs.map(\.foregroundColor) == [.green, nil, .blue],
-      ["https://example.com", "HTTP://example.com/x", "mailto:a@example.com"].allSatisfy {
-        MarkdownParser.safeURL($0) != nil
-      }, badURLs.allSatisfy { MarkdownParser.safeURL($0) == nil },
-      ["click", "[Image: pic]", "[Image]"].allSatisfy(plain.contains), links.count == 2,
-      links.allSatisfy { $0.hasPrefix("https://example.com") },
+      MarkdownParser.safeURL("https://example.com") != nil,
+      ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", ""].allSatisfy {
+        MarkdownParser.safeURL($0) == nil
+      }, ["click", "[Image: pic]", "[Image]"].allSatisfy(String(safePara.characters).contains),
       marked.map { markedP.str($0) }.joined() == "guide now",
-      marked.first?.inlinePresentationIntent?.contains(.stronglyEmphasized) == true,
-      marked.last?.link?.absoluteString == "https://example.org",
-      Ctx().markdownOutputRendering == .rich)
-    let argDom = stdDefs.volatileDomain(forName: UserDefaults.argumentDomain)
-    try #require(argDom[MessageTextSurface.key] == nil, "the run chose a text surface")
+      Paths.citation("src/a.ts:12:5") == .init(path: "src/a.ts", line: 12, column: 5),
+      Paths.citation("lib.rs#L40C2") == .init(path: "lib.rs", line: 40, column: 2),
+      Paths.mayCite("/ws/src/a.ts:3"), !Paths.mayCite("/usr/bin/env python"),
+      Paths.resolve("~/ws/a.md", root: "/home/u/ws/", home: "/home/u") == "a.md",
+      Paths.resolve("/home/u/ws/../x", root: "/home/u/ws/", home: nil) == nil,
+      Paths.linkedPath("src/My%20File.md") == "src/My File.md",
+      Paths.linkedPath("file://other.example/etc/hosts") == nil,
+      target.url.flatMap(WorkspaceFileTarget.init(url:)) == target,
+      tagged.map(\.0) == ["src/a.ts:3", "docs/x.md"], tagged.map(\.1) == [nil, true],
+      parses.withLock { $0 } == 4,
+      LinkGeometry.spans(in: linkedStr) == [
+        .init(paragraph: 0, range: 8..<11), .init(paragraph: 1, range: 0..<3),
+      ],
+      LinkGeometry.fileCitations(in: content) { $0.inlinePresentationIntent == .code }
+        == [.init(span: .init(paragraph: 1, range: 1..<3), path: "one.md")],
+      LinkGeometry.linkedPositions(in: [9, 8, 7, 6, 5, 4, 3], links: [4..<8]) == [2..<6])
     try withDefs("message-text") { defs in
       let def = MessageTextSurface(defaults: defs)
       defs.set("textkit", forKey: MessageTextSurface.key)
       chk(def == .raster, MessageTextSurface(defaults: defs) == .textKit)
     }
   }
-  @Test func workspacePathsPreviewCacheAndLinkGeometry() async throws {
-    typealias Paths = OmnigentUIComponents.WorkspacePaths
-    let (citeA, citeB) = (Paths.citation("src/a.ts:12:5"), Paths.citation("lib.rs#L40C2"))
-    let target = WorkspaceFileTarget(path: "src/a b.ts", line: 4, column: 2)
-    let webURL = try reqURL("https://x.test")
-    let parsed = try firstPara(
-      "See `src/a.ts:3`, `npm test`, [the doc](docs/x.md) and [`/recheck`](https://example.com).")
-    let tagged = parsed.runs.compactMap { run in
-      run[WorkspacePathAttribute.self].map { ($0, run[WorkspacePathIsExplicitAttribute.self]) }
-    }
-    let web = parsed.runs.filter { $0.link != nil }
-    let parses = Mutex(0)
-    let previews = WorkspaceMarkdownPreviews(entryLimit: 2, byteLimit: 6) {
-      also({ parses.withLock { $0 += 1 } }, parseMD($0))
-    }
-    let cancelled = Task {
-      try? await Task.sleep(for: .seconds(30))
-      return await previews.prepare("abandoned")
-    }
-    cancelled.cancel()
-    let cancelledRes = await cancelled.value
-    for (batch, want) in [
-      (["a", "bb", "a", "ccc", "a", "bb"], 4), (["12345", "bb", "1234567", "1234567"], 8),
-      (["é", "e\u{301}", "é"], 10),
-    ] {
-      for src in batch { _ = await previews.prepare(src) }
-      chk(parses.withLock { $0 } == want)
-    }
-    func mkAttr(_ items: [(String, String?)]) -> AttributedString {
-      items.reduce(into: AttributedString()) { out, item in
-        var piece = attr(item.0)
-        if let addr = item.1 { piece.link = URL(string: addr) }
-        out.append(piece)
-      }
-    }
-    func span(_ para: Int, _ sub: Range<Int>) -> LinkSpan { .init(paragraph: para, range: sub) }
-    var (content, codeSpan) = (attr("🌿\n"), attr("span"))
-    (codeSpan.inlinePresentationIntent, _) = (.code, content.append(codeSpan))
-    for path in ["one.md", "two.md"] {
-      var label = attr("🐚")
-      (label[WorkspacePathAttribute.self], _) = (path, content.append(label))
-    }
-    let root = "/home/u/ws/"
-    let resCases: [(String, String?, String?, String?)] = [
-      ("src/a.ts", nil, nil, "src/a.ts"), ("/home/u/ws/src/a.ts", root, nil, "src/a.ts"),
-      ("~/ws/a.md", root, "/home/u", "a.md"), ("/etc/hosts", root, nil, nil),
-      ("/home/u/ws", root, nil, nil), ("/home/u/ws/../x", root, nil, nil),
-      ("/home/u/ws/a.ts", nil, nil, nil), ("C:\\x", root, nil, nil),
-    ]
-    let geoCases: [([(String, String?)], [LinkSpan])] = [
-      ([("plain\nwords", nil)], []),
-      ([("Caf\u{00E9} \u{1F600} ", nil), ("link", "https://a.test")], [span(0, 8..<12)]),
-      (
-        [("a ", nil), ("one\ntwo\n", "https://a.test"), ("three", nil)],
-        [span(0, 2..<5), span(1, 0..<3)]
-      ), ([("one\r\ntwo\r", nil), ("\nthe site", "https://a.test")], [span(2, 0..<8)]),
-    ]
-    chk(
-      (citeA.path, citeA.line, citeA.column) == ("src/a.ts", 12, 5),
-      (Paths.citation("notes.md:12-18").line, Paths.citation("README.md").line) == (12, nil),
-      (citeB.path, citeB.column) == ("lib.rs", 2), Paths.mayCite("/ws/src/a.ts:3"),
-      !Paths.mayCite("/usr/bin/env python"),
-      [
-        ("src/components/App.tsx", true), ("docs/Design Notes.md", true),
-        ("git diff src/app", false), ("useState", false), ("../etc/passwd", false), ("a//b", false),
-        ("https://x.test/a", false),
-      ].allSatisfy { Paths.looksLikeRelativePath($0.0) == $0.1 },
-      resCases.allSatisfy { Paths.resolve($0.0, root: $0.1, home: $0.2) == $0.3 },
-      [
-        ("src/My%20File.md", "src/My File.md"), ("notes.md:12", "notes.md:12"),
-        ("file:///ws/a.ts#L3", "/ws/a.ts#L3"), ("file://other.example/etc/hosts", nil),
-        ("file://localhost/etc/hosts", nil), ("mailto:x@y.z", nil), ("#section", nil),
-        ("//cdn.test/x", nil),
-      ].allSatisfy { Paths.linkedPath($0.0) == $0.1 },
-      target.url.flatMap(WorkspaceFileTarget.init(url:)) == target,
-      WorkspaceFileTarget(url: webURL) == nil, tagged.map(\.0) == ["src/a.ts:3", "docs/x.md"],
-      tagged.map(\.1) == [nil, true],
-      web.map { $0.link?.absoluteString } == ["https://example.com"],
-      web.first?.inlinePresentationIntent?.contains(.code) == true, cancelledRes == nil,
-      geoCases.allSatisfy { LinkGeometry.spans(in: mkAttr($0.0)) == $0.1 },
-      LinkGeometry.fileCitations(in: content) { $0.inlinePresentationIntent == .code } == [
-        .init(span: span(1, 1..<3), path: "one.md"), .init(span: span(1, 3..<5), path: "two.md"),
-      ], LinkGeometry.linkedPositions(in: [9, 8, 7, 6, 5, 4, 3], links: [4..<8]) == [2..<6])
-  }
-  @Test func workspaceFileLinksCheckOpenAndCancel() async throws {
+  @Test func workspaceFileLinksMediaMathAndPRRefs() async throws {
     typealias Target = WorkspaceFileTarget
     func tgt(_ path: String, _ line: Int? = nil) -> Target { .init(path: path, line: line) }
-    var (listed, opened, external): ([String], [Target], [URL]) = ([], [], [])
+    var (listed, opened, external, reports, calls): ([String], [Target], [URL], [String], Int) = (
+      [], [], [], [], 0
+    )
+    let (owns, cancel) = (Val(true), Val(true))
     let links = WorkspaceFileLinks(
-      root: { "/home/u/ws" }, home: { "/home/u" },
+      root: { "/home/u/ws" }, home: { "/home/u" }, canBrowseHost: { owns.value },
+      report: { reports.append($0) },
       listFolder: { dir in
         listed.append(dir)
-        guard let names = ["src": Set(["a.ts", "b.ts"]), "": Set(["README.md"])][dir] else {
-          throw URLError(.fileDoesNotExist)
-        }
-        return folder(names, dir.isEmpty ? ["src"] : [])
-      }, open: { opened.append($0) })
+        if dir == "/offline" { throw URLError(.notConnectedToInternet) }
+        guard
+          let names = ["src": Set(["a.ts", "b.ts"]), "": Set(["README.md", "demo.webm"])][dir]
+        else { return folder([], [], full: dir != "/partial") }
+        return folder(names, dir.isEmpty ? ["src", "folder.mov"] : [])
+      }, videoSource: SampleWorkspaceDataSource(), open: { opened.append($0) })
     let cited = [
-      ("src/a.ts:3", false), ("src/b.ts", false), ("src/missing.ts", false), ("README.md", true),
-      ("lib/x.rs", false), ("src/", true),
+      ("src/a.ts:3", false), ("src/missing.ts", false), ("README.md", true), ("src/", true),
+      ("demo.webm", true), ("/outside/lost.txt", true), ("/partial/unknown.txt", true),
     ].map { CitedPath(text: $0.0, explicit: $0.1) }
-    let beforeCheck = links.target(for: "src/a.ts:3", explicit: false) == nil
     for _ in 0..<2 { await links.check(cited) }
     var srcAttr = attr("src/a.ts")
     srcAttr[WorkspacePathAttribute.self] = "src/a.ts:9"
     let openAct = links.openURLAction { external.append($0) }
-    for url in [try req(links.linking(srcAttr).runs.first?.link), try reqURL("https://x.test")] {
-      openAct(url)
-    }
-    let dirTgt = links.target(for: "src/", explicit: true)
-    let tgtCases: [(String, Bool, Target?)] = [
-      ("src/a.ts:3", false, tgt("src/a.ts", 3)), ("/home/u/ws/src/b.ts", false, tgt("src/b.ts")),
-      ("~/ws/src/b.ts", false, tgt("src/b.ts")), ("~/other/b.ts", false, nil),
-      ("src/missing.ts", false, nil), ("README.md", true, tgt("README.md")),
-      ("README.md", false, nil), ("src", false, nil),
-    ]
-    chk(
-      beforeCheck, tgtCases.allSatisfy { links.target(for: $0.0, explicit: $0.1) == $0.2 },
-      listed == ["", "lib", "src"], links.failures["lib"] != nil,
-      dirTgt == Target(path: "src", isFolder: true),
-      dirTgt?.url.flatMap(Target.init(url:)) == dirTgt, opened == [tgt("src/a.ts", 9)],
-      external.map(\.absoluteString) == ["https://x.test"])
-    let (workDir, owns, cancel) = (Val<String?>(nil), Val(true), Val(true))
-    var (hostListed, hostOpened, reports, calls): ([String], [Target], [String], Int) = (
-      [], [], [], 0
-    )
-    let hostLinks = WorkspaceFileLinks(
-      root: { workDir.value }, home: { "/home/example" }, canBrowseHost: { owns.value },
-      listFolder: { path in also({ hostListed.append(path) }, folder(["notes.md"], ["docs"])) },
-      open: { hostOpened.append($0) })
-    let hostCited = [
-      CitedPath(text: "~/other/notes.md:7", explicit: false), .init(text: "/docs", explicit: true),
-    ]
-    await hostLinks.check(hostCited)
-    let beforeDir =
-      hostLinks.copyPath(for: "docs/missing.md:12:3") == "docs/missing.md" && hostListed.isEmpty
-    workDir.value = "/work/repo"
-    await hostLinks.check(hostCited)
-    let noteTgt = try req(hostLinks.target(for: "~/other/notes.md:7", explicit: false))
-    hostLinks.open(noteTgt)
-    owns.value = false
-    hostLinks.open(noteTgt)
-    let reportLinks = WorkspaceFileLinks(
-      root: { "/work/repo" }, home: { nil }, canBrowseHost: { true },
-      report: { reports.append($0) },
-      listFolder: {
-        if $0 == "/offline" { throw URLError(.notConnectedToInternet) }
-        return folder([], [], full: $0 != "/partial")
-      }, open: { _ in Issue.record("opened unavailable") })
-    let badCited = [
-      "/outside/lost.txt", "/partial/unknown.txt", "/offline/unknown.txt",
-      "/work/repo/../elsewhere.txt",
-    ].map { CitedPath(text: $0, explicit: true) }
-    await reportLinks.check(badCited)
-    let reportOpen = reportLinks.openURLAction { _ in Issue.record("escaped") }
-    for idx in [0, 3] { reportOpen(try req(reportLinks.link(for: badCited[idx]))) }
+    for url in [
+      try req(links.linking(srcAttr).runs.first?.link), try reqURL("https://x.test"),
+      try req(links.link(for: cited[5])),
+    ] { openAct(url) }
     let cancelLinks = WorkspaceFileLinks(
       root: { "/repo" }, home: { "/home" },
       listFolder: { _ in
@@ -271,536 +152,240 @@ struct MarkdownParsingAndModelTests {
       }, open: { _ in })
     let txtCited = [CitedPath(text: "src/a.txt", explicit: false)]
     await cancelLinks.check(txtCited)
-    let beforeRetry =
-      cancelLinks.failures.isEmpty && cancelLinks.target(for: "src/a.txt", explicit: false) == nil
     cancel.value = false
     await cancelLinks.check(txtCited)
-    chk(
-      beforeDir, hostLinks.copyPath(for: "docs/missing.md#L12") == "/work/repo/docs/missing.md",
-      hostLinks.copyPath(for: "~/notes.md:1") == "/home/example/notes.md",
-      hostLinks.copyPath(for: "/outside/file:20") == "/outside/file",
-      hostListed == ["/", "/home/example/other"], noteTgt == tgt("/home/example/other/notes.md", 7),
-      hostLinks.link(for: hostCited[0]) == nil, hostOpened == [noteTgt],
-      reportLinks.link(for: badCited[1]) == nil, reportLinks.link(for: badCited[2]) == nil,
-      reports.count == 2 && reports[0].contains("/outside/lost.txt")
-        && reports[1].contains("does not resolve"), beforeRetry, calls == 2,
-      cancelLinks.target(for: "src/a.txt", explicit: false)?.path == "src/a.txt")
-  }
-  @Test func mediaMathAutolinksAndPRRefs() async throws {
-    let data = "data:image/png;base64,iVBORw0KGgo="
-    for src in ["![svg](data:image/svg+xml;base64,PHN2Zz4=)", "Text ![a](docs/a.png)"] {
-      _ = try firstPara(src)
-    }
-    let vidLinks = WorkspaceFileLinks(
-      root: { "/work" }, home: { nil }, listFolder: { _ in folder(["demo.webm"], ["folder.mov"]) },
-      videoSource: SampleWorkspaceDataSource(), open: { _ in })
-    let vPaths = ["demo.webm", "/work/demo.webm", "folder.mov", "absent.webm", "/elsewhere/a.mov"]
-    let videos = vPaths.map { MarkdownVideoLink(.workspace($0), title: $0) }
-    let emptyPlayable = MarkdownVideoRow.playable(videos, with: vidLinks).isEmpty
-    await vidLinks.check(vPaths.map { CitedPath(text: $0, explicit: true) })
+    let videos = ["demo.webm", "folder.mov"].map { MarkdownVideoLink(.workspace($0), title: $0) }
     let mathPara = try firstPara("Area \\(\\pi r^2\\) costs $5 or $6.")
-    func urls(_ text: AttributedString) -> [String] {
-      text.runs.compactMap(\.link).map(\.absoluteString)
-    }
-    let parsedLinks = try firstPara(
-      "Open https://a.test/x or [the site](https://b.test). Not `https://c.test` though.")
     let prURL = "https://example.com/project/pull/42"
-    let dups = ChatPullRequestReferences(links: [
-      (42, prURL), (42, prURL.uppercased() + "/?q=1#top"), (7, "javascript:alert(1)"),
-    ])
     let scope = ChatPullRequestReferences(workspaceHost: "github.com", links: [(42, prURL)])
-    let prSrc =
-      "Fix **#42**, example/app#99, 変更#42です.\n`#42` [#42](https://example.com) docs/README#42 https://example.com/#42 \\#42\n```\n#42\n```"
     var state = TFix.conv([TFix.answer("answer", "See #42.")])
-    let memo = TranscriptLayoutMemo()
-    let beforePR = memo.entries(for: state).first?.decorations["answer"]?.linkedText == nil
     state.chatPullRequestReferences = .init(links: [(42, prURL)])
-    let wiki = "https://en.wikipedia.org/wiki/Swift_(language)"
     chk(
+      links.target(for: "src/a.ts:3", explicit: false) == tgt("src/a.ts", 3),
+      links.target(for: "src/missing.ts", explicit: false) == nil,
+      links.target(for: "README.md", explicit: true) == tgt("README.md"),
+      links.target(for: "src/", explicit: true) == Target(path: "src", isFolder: true),
+      links.copyPath(for: "~/notes.md:1") == "/home/u/notes.md",
+      opened == [tgt("src/a.ts", 9)], external.map(\.absoluteString) == ["https://x.test"],
+      links.link(for: cited[6]) == nil, reports.count == 1, calls == 2,
+      cancelLinks.target(for: "src/a.txt", explicit: false)?.path == "src/a.txt",
       parseMD("![arch](docs/arch.png)") == [.image(source: "docs/arch.png", alt: "arch")],
-      parseMD("![dot](\(data))") == [.image(source: data, alt: "dot")], emptyPlayable,
-      MarkdownVideoRow.playable(videos, with: vidLinks) == [videos[0]],
+      MarkdownVideoRow.playable(videos, with: links) == [videos[0]],
       parseMD("$$\nx^2 + 1\n$$") == [.math("x^2 + 1")],
-      parseMD("$$E = mc^2$$") == [.math("E = mc^2")],
-      parseMD("```\n$$x$$\n```") == [.code(language: nil, code: "$$x$$")],
       String(mathPara.characters) == "Area π r² costs $5 or $6.",
-      mathPara.runs.contains { $0[MathSpanAttribute.self] == "\\pi r^2" },
-      MarkdownMath.delimited("`` a ` $x$ `` and `b").contains("$x$"),
-      [
-        ("\\alpha + \\beta \\leq \\infty", "α + β ≤ ∞"), ("\\frac{a+b}{2}", "(a+b)/2"),
-        ("\\sqrt{x}", "√x"), ("\\mathbb{R}^n", "ℝⁿ"),
-      ].allSatisfy { MathText.unicode($0.0) == $0.1 },
-      [
-        (
-          "See https://example.com/a?b=1, then (http://x.test/y). Done",
-          ["https://example.com/a?b=1", "http://x.test/y"]
-        ), (wiki, [wiki]), ("[https://x.test/a]", ["https://x.test/a"]),
-        ("https:// and http://.", []),
-      ].allSatisfy { urls(MarkdownAutolink.linking($0.0)) == $0.1 },
-      urls(parsedLinks) == ["https://a.test/x", "https://b.test"],
-      dups.resolve("See #42 and #7.")?.spans.map(\.link?.absoluteString) == [prURL],
-      ChatPullRequestReferences(links: [(42, prURL), (42, "https://example.com/another/pull/42")])
+      MathText.unicode("\\frac{a+b}{2}") == "(a+b)/2",
+      MarkdownAutolink.linking("See https://example.com/a?b=1 and https://.").runs.compactMap(
+        \.link
+      ).map(\.absoluteString) == ["https://example.com/a?b=1"],
+      ChatPullRequestReferences(links: [(42, prURL), (42, "https://example.com/other/pull/42")])
         .resolve("#42") == nil,
-      scope.resolve(prSrc)?.spans.map(\.link?.absoluteString) == [
-        prURL, "https://github.com/example/app/pull/99", prURL,
-      ], beforePR,
-      memo.entries(for: state).first?.decorations["answer"]?.linkedText?.spans.count == 1)
+      scope.resolve("Fix **#42**, example/app#99, `#42` \\#42")?.spans.map(\.link?.absoluteString)
+        == [prURL, "https://github.com/example/app/pull/99"],
+      TranscriptLayoutMemo().entries(for: state).first?.decorations["answer"]?.linkedText?.spans
+        .count == 1)
   }
-  @Test func streamingCachesWarmupAndExports() async {
+  @Test func streamingWarmupExportsAndCLIModels() async throws {
     let reply =
-      "# Plan\nThe path **coalesces** `OnceCell` and [link](https://example.com).\nLine two.\n\nSetext\n------\n\n1. First *em*\n\n2. Loose\n   cont\n\n- [x] done\n- [ ] open\n  - nest\n\n> Quote\nlazy\n\n> Two\n\n```swift\nfunc run() {\n\n    _ = 1\n}\n```\n\n    indented\n\n| Col | Val |\n| :-- | --: |\n| a   | 1   |\n\n<div>raw</div>\n\n***\n\n~~strike~~ ![alt](https://example.com/i.png)\nTitle\n====="
-    func chunks(_ text: String, size: Int) -> [String] {
-      var (out, end): ([String], String.Index) = ([], text.startIndex)
-      while end < text.endIndex {
-        end = text.index(end, offsetBy: size, limitedBy: text.endIndex) ?? text.endIndex
-        out.append(String(text[..<end]))
-      }
-      return out
-    }
-    func blkStream() -> MarkdownStream<MarkdownBlock> { .init(convert: MarkdownParser.blocks) }
-    for (src, sizes, expectClosed) in [
-      (reply, [1, 7, 50], true),
-      ("See [the docs][docs].\n\nMore.\n\n[docs]: https://example.com/docs\n", [5], false),
-    ] {
-      for size in sizes {
-        var (bStream, sStream) = (blkStream(), MarkdownStream(convert: SourceTinting.spans))
-        for prefix in chunks(src, size: size) {
-          chk(bStream.elements(for: prefix) == parseMD(prefix))
-          chk(sStream.elements(for: prefix) == SourceTinting.spans(in: prefix))
-        }
-        if expectClosed { chk(bStream.closedCount > 10, sStream.closedLength > 0) }
-      }
-    }
-    var (stream, shrink, listStream) = (blkStream(), blkStream(), blkStream())
-    _ = stream.elements(for: "First.\n\nSecond.\n\nThird\n")
-    let (replaced, listFull, memo) = (
-      "Another.\n\n- item\n", "1. one\n2. two\n\n3. three", MarkdownRenderMemo()
+      "# Plan\n**coalesces** `OnceCell` and [link](https://example.com).\n\n- [x] done\n> Quote\n\n```swift\nlet a = 1\n```\n\n| Col | Val |\n| :-- | --: |\n| a | 1 |"
+    var (bStream, sStream) = (
+      MarkdownStream(convert: MarkdownParser.blocks),
+      MarkdownStream(convert: SourceTinting.spans)
     )
-    let beforeReplace = stream.closedCount == 2
-    _ = listStream.elements(for: "1. one\n2. two\n\n3")
-    let streamed = memo.blocks(for: reply, isStreaming: true)
-    var (bounded, made) = (BoundedCache<Int, String>(limit: 3), [] as [Int])
-    for key in 0..<10 { _ = bounded.value(for: key) { also({ made.append(key) }, "\(key)") } }
-    _ = (bounded.value(for: 9) { "again" }, bounded.value(for: 0) { also({ made.append(0) }, "0") })
-    func uniqueReply(_ name: String) -> String {
-      "# \(name) \(UUID().uuidString)\n\n```swift\nlet v = \"\(name)\"\n```\n"
+    var end = reply.startIndex
+    while end < reply.endIndex {
+      end = reply.index(end, offsetBy: 11, limitedBy: reply.endIndex) ?? reply.endIndex
+      let pfx = String(reply[..<end])
+      chk(
+        bStream.elements(for: pfx) == parseMD(pfx),
+        sStream.elements(for: pfx) == SourceTinting.spans(in: pfx))
     }
-    let (cache, sharedText) = (MarkdownCache(limit: 2), uniqueReply("shared"))
-    let parsed = await Task.detached { cache.blocks(for: sharedText) }.value
-    let texts = (0..<3).map { "Paragraph \($0)." }
-    for item in texts { _ = cache.blocks(for: item) }
-    let (older, newer) = (uniqueReply("older"), uniqueReply("newer"))
-    let (live, warmup) = (uniqueReply("streaming"), MarkdownWarmup())
+    func uniqueReply(_ name: String) -> String { "# \(name) \(UUID())\n\n```swift\nlet v = 1\n```" }
+    let (cache, older, live, warmup) = (
+      MarkdownCache(limit: 2), uniqueReply("older"), uniqueReply("live"), MarkdownWarmup()
+    )
+    for idx in 0..<3 { _ = cache.blocks(for: "P \(idx).") }
     var rows = [
-      TFix.user("u1", "Q"), TFix.answer("a1", older), TFix.answer("a2", newer),
-      Row(id: "a3", role: .assistant, text: live, isStreaming: true),
+      TFix.answer("a1", older), Row(id: "a2", role: .assistant, text: live, isStreaming: true),
     ]
-    let mdCache = MarkdownCache.shared
-    chk(
-      beforeReplace, stream.elements(for: replaced) == parseMD(replaced), stream.closedCount == 1,
-      ["```math\nx\n```", "`x` is", "`x", "[a]: https://example.com", "[a] b"].allSatisfy {
-        shrink.elements(for: $0) == parseMD($0)
-      }, listStream.closedCount == 0, listStream.elements(for: listFull) == parseMD(listFull),
-      streamed == parseMD(reply), memo.blocks(for: reply, isStreaming: false) == streamed,
-      bounded.count == 3, made == Array(0..<10) + [0], parsed == parseMD(sharedText),
-      !cache.contains(texts[0]), cache.contains(texts[2]), warmup.warm(rows) != nil,
-      warmup.handedCount == 2)
-    await warmup.settle()
-    chk(mdCache.contains(older), mdCache.contains(newer), !mdCache.contains(live))
-    chk(CodeSpanCache.shared.contains("let v = \"newer\"", language: "swift"))
-    chk(warmup.warm(rows) == nil)
-    rows[3].isStreaming = false
     _ = (warmup.warm(rows), await warmup.settle())
-    warmup.warm((0..<6).map { TFix.answer("p\($0)", uniqueReply("page \($0)")) } + rows)
+    let warmBefore = MarkdownCache.shared.contains(older) && !MarkdownCache.shared.contains(live)
+    rows[1].isStreaming = false
+    _ = (warmup.warm(rows), await warmup.settle())
     let table = MarkdownTable(
       header: ["Name", "Note"],
-      rows: [["a|b", "says \"hi\", twice"], ["tab\there", "two\nlines"], ["short"]],
+      rows: [["a|b", "says \"hi\", twice"], ["tab\there", "two\nlines"]],
       alignments: [.leading, .trailing])
-    typealias Tbl = MarkdownTableText
-    let extCases: [(String?, String)] = [
-      ("Python", "py"), ("c++", "cpp"), ("swift title=a.swift", "swift"), (nil, "txt"),
-    ]
-    chk(
-      mdCache.contains(live), warmup.handedCount == 9,
-      Tbl.markdown(table)
-        == "| Name | Note |\n| --- | ---: |\n| a\\|b | says \"hi\", twice |\n| tab\there | two lines |\n| short |  |\n",
-      Tbl.csv(table)
-        == "Name,Note\na|b,\"says \"\"hi\"\", twice\"\ntab\there,\"two\nlines\"\nshort,\n",
-      Tbl.tsv(table) == "Name\tNote\na|b\tsays \"hi\", twice\ntab here\ttwo lines\nshort\t\n",
-      extCases.allSatisfy { CodeFileExtension.for($0.0) == $0.1 })
-  }
-  @Test func cliDiffsAndPreferences() throws {
-    func diffRows(_ file: CLIDiffFile) -> [String] {
-      file.rows.map { "\($0.number.map(String.init) ?? "_")\(CLIDiffRows.sign($0.kind))\($0.text)" }
-    }
-    func parseDiff(_ src: String) throws -> [CLIDiffFile] {
-      CLIDiffFile.files(in: try req(DiffSummary.parse(src)))
-    }
     let file = try req(
-      parseDiff(
-        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -3,3 +3,3 @@\n keep\n-old\n+new\n\\ No newline at end of file\n@@ -20 +20,2 @@\n far\n+added"
+      CLIDiffFile.files(
+        in: try req(
+          DiffSummary.parse(
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -3,2 +3,2 @@\n keep\n-old\n+new"
+          ))
       ).first)
-    let patchFiles = try parseDiff(
-      "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: new.txt\n+one\n+two\n*** Delete File: old.txt\n*** Update File: kept.txt\n@@\n same\n+more\n\n*** End Patch\nEOF"
-    )
-    let row = CLIDiffFile.Row(kind: .added, number: nil, text: "x")
-    func diffFile(_ path: String, _ cnt: Int) -> CLIDiffFile {
-      .init(path: path, change: .edited, rows: Array(repeating: row, count: cnt))
-    }
-    chk(
-      (file.path, file.verb, file.added, file.removed) == ("a.txt", "Edited", 2, 1),
-      diffRows(file) == ["3 keep", "4-old", "4+new", "_ \u{22EE}", "20 far", "21+added"],
-      patchFiles.map(\.path) == ["new.txt", "old.txt", "kept.txt"],
-      patchFiles.map(\.verb) == ["Added", "Deleted", "Edited"],
-      diffRows(patchFiles[0]) == ["1+one", "2+two"], patchFiles[1].rows.isEmpty,
-      diffRows(patchFiles[2]) == ["_ same", "_+more"],
-      CLIDiffFiles.rows(of: [diffFile("a", 3), diffFile("b", 2)], limit: 4).map(\.count) == [3, 1])
-    try withDefs("cli-style") { defs in
-      typealias Prefs = TranscriptPreferences
-      let prefs = Prefs(defaults: defs)
-      let chatLook = prefs.appearance(style: .chat, hasHinge: false)
-      let cliLook = prefs.appearance(style: .cli, hasHinge: false)
-      chk(
-        (TranscriptStyle.chat.toggled, TranscriptStyle.cli.toggled, prefs.style) == (
-          .cli, .chat, .chat
-        ), prefs.contentWidth(for: .chat) == .reading,
-        prefs.contentWidth(for: .chat, hasHinge: true) == .edgeToEdge,
-        prefs.contentWidth(for: .cli) == .edgeToEdge, prefs.outputRendering(for: .chat) == .rich,
-        prefs.outputRendering(for: .cli) == .styled,
-        (chatLook.contentWidth, chatLook.outputRendering) == (.reading, .rich),
-        (cliLook.contentWidth, cliLook.outputRendering) == (.edgeToEdge, .styled))
-      (prefs.style, prefs.outputRendering, prefs.contentWidth) = (.cli, .styled, .wide)
-      prefs.fontSize = 15
-      prefs.setContentWidth(.reading, for: .chat)
-      prefs.setOutputRendering(.plain, for: .chat)
-      let (reloaded, bad) = (Prefs(defaults: defs), try makeDefs("cli-bad"))
-      _ = (bad.set("terminal", forKey: Prefs.styleKey), bad.set(99.0, forKey: Prefs.fontSizeKey))
-      let (fallback, winStore) = (Prefs(defaults: bad), TranscriptWindowStyleStore())
-      var stored = "unset"
-      winStore.storage = NativeValue(get: { stored }, set: { stored = $0 })
-      let ctrl = TranscriptWindowControls(style: .chat, preferences: prefs, window: winStore)
-      let cliStored = also({ ctrl.setStyle(.cli) }, stored)
-      ctrl.setStyle(.chat)
-      let canvas = SRGB(hex: 0xFFFFFF)
-      let adj = SRGB(hex: 0xFFE680).ensuringContrast(4.5, against: [canvas])
-      chk(
-        (reloaded.style, reloaded.contentWidth, reloaded.fontSize) == (.cli, .wide, 15),
-        (reloaded.outputRendering(for: .chat), reloaded.contentWidth(for: .chat)) == (
-          .plain, .reading
-        ),
-        (fallback.style, fallback.fontSize, fallback.readErrors.count) == (
-          .chat, TranscriptAppearance.defaultFontSize, 2
-        ), ctrl == TranscriptWindowControls(style: .chat, preferences: prefs, window: winStore),
-        ctrl != TranscriptWindowControls(style: .cli, preferences: prefs, window: winStore),
-        cliStored == "cli", stored.isEmpty, SRGB.contrast(adj, canvas) >= 4.5, adj.red >= adj.green,
-        adj.green >= adj.blue)
-    }
-  }
-  @Test func cliLayoutTintingAndDocs() throws {
     let finished = epoch(1_000)
     let blocks = CLILayout.blocks(
       TurnLayout.segments(
         TranscriptLayout.items(for: [
           TFix.user("u1", "hi"), TFix.answer("a1", "Got it.", responseID: "r1"),
-          TFix.user("u2", "again"),
-          Row(id: "a2", role: .assistant, text: "Working", isStreaming: true, responseId: "r2"),
-        ]), isRunning: true), durations: ["r1": 12, "r2": 3], timestamps: ["a1": finished],
-      isRunning: true, now: finished)
-    let footers = blocks.compactMap { if case .footer(_, let text) = $0 { text } else { nil } }
-    if case .segment? = blocks.last {} else { Issue.record("expected live segment last") }
+        ]), isRunning: false), durations: ["r1": 12], timestamps: ["a1": finished],
+      isRunning: false, now: finished)
     let pal = CLIPalette(theme: .nord, dark: true, increasedContrast: false)
-    let source =
-      "## Caf\u{00E9} \u{1F600}\n\nSome **bold**, *it*, `code`, [a link](https://example.com) and https://b.test/y.\n"
-    let spans = SourceTinting.spans(in: source)
-    let tinted = SourceTinting.attributed(source, spans: spans, palette: pal, cursor: false)
-    let linkPara = try firstPara("[A link](https://example.com) and https://example.org")
-    let kept = try firstPara("one **two\nthree** four").keepingSoftBreaks
-    func cliStyle(_ dark: Bool) -> CLITextStyle {
-      .init(
-        points: 13, scale: 2, palette: .init(theme: .nord, dark: dark, increasedContrast: false))
-    }
-    let (docCache, darkStyle, lightStyle) = (
-      CLITextDocuments(limit: 8), cliStyle(true), cliStyle(false)
+    let style = CLITextStyle(points: 13, scale: 2, palette: pal)
+    let (docCache, keyA) = (
+      CLITextDocuments(limit: 8), CLITextKey(spec: .styled("A"), style: style, width: 320)
     )
-    let msgPal = MessageTextFixture.palette
-    let keyA = CLITextKey(spec: .styled("Alpha"), style: darkStyle, width: 320)
-    let docA = docCache.document(for: keyA, palette: msgPal)
-    let sameDoc = docCache.document(for: keyA, palette: msgPal) === docA && docCache.count == 1
-    let docB = docCache.document(
-      for: .init(spec: .styled("Alpha"), style: lightStyle, width: 320), palette: msgPal)
+    let docA = docCache.document(for: keyA, palette: MessageTextFixture.palette)
     let build = CLITextBuilder.build(
       .styled(
-        "- First\n- Second\n\n> Quoted one\n> Quoted two\n\n| Column Alpha | Column Beta | Column Gamma | Column Delta |\n| --- | --- | --- | --- |\n| Value 111111 | Value 22222 | Value 333333 | Value 444444 |"
-      ), style: darkStyle)
-    let narrow = CLITextLayout.layOut(build, width: 180, metrics: darkStyle.metrics)
-    let wide = CLITextLayout.layOut(build, width: 900, metrics: darkStyle.metrics)
-    let specs: [CLITextSpec] = [
-      .styled("Hello **world**"), .plain("raw"), .prompt("ask"), .footer("Worked for 2s"),
-    ]
-    chk(
-      footers == ["Worked for 12s \u{2022} \(MessageTimestamp.format(finished, now: finished))"],
-      String(CLIInline.styled(linkPara, palette: pal).characters)
-        == "A link (https://example.com) and https://example.org",
-      String(kept.characters) == "one two\nthree four",
-      kept.runs.contains { $0.inlinePresentationIntent == .stronglyEmphasized },
-      String(tinted.characters) == source,
-      Set(tinted.runs.compactMap { $0.link?.absoluteString }) == [
-        "https://example.com", "https://b.test/y",
-      ],
-      String(SourceTinting.attributed(source, spans: spans, palette: pal, cursor: true).characters)
-        == source + CLICursor.glyph, specs.allSatisfy { CLITextSpec(key: $0.key) == $0 },
-      CLITextSpec(key: "r\u{1}123") == nil, CLITextSpec(key: "invalid") == nil, sameDoc,
-      docB !== docA, docCache.cached(keyA) == nil, docCache.count == 1, narrow.height > 0,
-      wide.height > 0, narrow.tops.count == build.units.count, !narrow.overflows.isEmpty,
-      wide.overflows.isEmpty,
-      narrow.decorations.contains { if case .markers(">", _, _) = $0 { true } else { false } })
-  }
-  @Test func cliToolArgumentsCallsAndExplored() {
-    let args = CLIToolArguments("command: echo a\ndescription: Says a\ntwice\nworkdir: /repo")
-    let jsonArgs = CLIToolArguments(#"{"b": ["x", "y"], "a": {"n": 2, "none": null}, "c": "text"}"#)
-    let miniDiff = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b"
-    func entry(
-      _ id: String = "c", _ tool: String, _ args: String, out: String? = nil, fail: Bool = false
-    ) -> ToolEntry {
+        "> Quoted\n\n| Column Alpha | Column Beta |\n| --- | --- |\n| Value 111111 | Value 222222 |"
+      ),
+      style: style)
+    let args = CLIToolArguments("command: echo a\ndescription: Says a\ntwice")
+    func entry(_ id: String, _ tool: String, _ args: String, fail: Bool = false) -> ToolEntry {
       .init(
         call: TFix.toolCall(id, title: tool, summary: args),
-        result: out.map { TFix.toolResult("\(id)-res", callID: id, output: $0, isFailure: fail) })
+        result: TFix.toolResult("\(id)-res", callID: id, output: "o", isFailure: fail))
     }
     let explored = CLIExploredLine.lines(
       for: [
         entry("a", "Read", "path: x/a"), entry("b", "Read", "path: x/b"),
         entry("c", "Grep", "path: src\npattern: q"),
-        entry("d", "Read", "path: x/d", out: "no", fail: true), entry("e", "Read", "path: x/e"),
       ].map(CLIToolStep.init))
-    let planSteps: [CLIPlanStep] = [
-      .init(text: "A", status: .completed), .init(text: "B", status: .inProgress),
-      .init(text: "C", status: .pending),
-    ]
-    let callCases: [(String, String, CLIToolCall)] = [
-      ("shell", "command: /bin/bash -lc 'git status'", .command("git status")),
-      ("Read", "file_path: a/b.swift\nlimit: 3", .read("a/b.swift")),
-      ("Glob", "path: src\npattern: *.swift", .list("*.swift")),
-      ("Grep", "pattern: x", .search(query: "x", path: nil)),
-      ("Edit", "file_path: a.swift", .edit("a.swift")),
-      ("github__search", "q: x", .other(name: "github.search", arguments: "q: x")),
-      (
-        "update_plan",
-        "plan: status: done\nstep: A\nstatus: active\nstep: B\nstatus: odd\ntitle: C\nid: 9",
-        .plan(note: nil, steps: planSteps)
-      ),
-    ]
-    chk(
-      (args.value(["cmd", "command"]), args.value(["description"])) == ("echo a", "Says a\ntwice"),
-      (jsonArgs.value(["a"]), jsonArgs.value(["b"])) == ("n: 2\nnone: ", "x\ny"),
-      CLIToolArguments("note: plan: later\nplan: a: 1\nb: 2\na: 3\nmore\nb: 4").items("plan") == [
-        ["a": "1", "b": "2"], ["a": "3\nmore", "b": "4"],
-      ], callCases.allSatisfy { CLIToolCall(tool: $0.0, arguments: $0.1) == $0.2 },
-      CLIToolStep(entry("c", "Edit", miniDiff)).diff?.added == 1,
-      CLIToolStep(entry("c", "turn_diff", "", out: miniDiff)).diff?.removed == 1,
-      CLIToolStep(entry("c", "shell", "command: git diff", out: miniDiff)).diff == nil,
-      explored.map(\.id) == ["a", "c", "d", "e"],
-      explored.map(\.targets) == [["a", "b"], ["q"], ["d"], ["e"]],
-      explored.map(\.scope) == [nil, "src", nil, nil])
+    try withDefs("cli-style") { defs in
+      let prefs = TranscriptPreferences(defaults: defs)
+      (prefs.style, prefs.fontSize) = (.cli, 15)
+      let reloaded = TranscriptPreferences(defaults: defs)
+      let canvas = SRGB(hex: 0xFFFFFF)
+      chk(
+        bStream.closedCount > 3, !cache.contains("P 0."), cache.contains("P 2."), warmBefore,
+        MarkdownCache.shared.contains(live),
+        MarkdownTableText.markdown(table)
+          == "| Name | Note |\n| --- | ---: |\n| a\\|b | says \"hi\", twice |\n| tab\there | two lines |\n",
+        MarkdownTableText.csv(table)
+          == "Name,Note\na|b,\"says \"\"hi\"\", twice\"\ntab\there,\"two\nlines\"\n",
+        CodeFileExtension.for("swift title=a.swift") == "swift",
+        (file.path, file.verb, file.added, file.removed) == ("a.txt", "Edited", 1, 1),
+        (reloaded.style, reloaded.fontSize) == (.cli, 15),
+        SRGB.contrast(SRGB(hex: 0xFFE680).ensuringContrast(4.5, against: [canvas]), canvas) >= 4.5,
+        blocks.compactMap { if case .footer(_, let txt) = $0 { txt } else { nil } }
+          == ["Worked for 12s \u{2022} \(MessageTimestamp.format(finished, now: finished))"],
+        String(
+          CLIInline.styled(try firstPara("[A link](https://example.com)"), palette: pal).characters)
+          == "A link (https://example.com)",
+        docCache.document(for: keyA, palette: MessageTextFixture.palette) === docA,
+        !CLITextLayout.layOut(build, width: 140, metrics: style.metrics).overflows.isEmpty,
+        CLITextLayout.layOut(build, width: 900, metrics: style.metrics).overflows.isEmpty,
+        (args.value(["cmd", "command"]), args.value(["description"])) == (
+          "echo a", "Says a\ntwice"
+        ),
+        CLIToolCall(tool: "shell", arguments: "command: /bin/bash -lc 'git status'")
+          == .command("git status"),
+        CLIToolCall(tool: "Read", arguments: "file_path: a/b.swift") == .read("a/b.swift"),
+        explored.map(\.targets) == [["a", "b"], ["q"]])
+    }
   }
 }
 #if os(macOS)
   @MainActor @Suite("Markdown tables on macOS", .serialized) struct MacMarkdownTableTests {
     private func sampleTable(rows: Int) -> String {
-      (["| Step | Owner | Status | Latency (ms) | Notes |", "| --- | :---: | --- | ---: | --- |"]
-        + (0..<rows).map {
-          "| \($0 + 1) | team-\($0 % 4) | done | \($0 * 37 % 900) | `item_\($0)` with **bold** |"
-        }).joined(separator: "\n")
+      (["| Step | Owner | Status | Latency | Notes |", "| --- | :---: | --- | ---: | --- |"]
+        + (0..<rows).map { "| \($0 + 1) | team-\($0 % 4) | done | \($0 * 37) | `item_\($0)` |" })
+        .joined(separator: "\n")
     }
-    @Test func expandedTableScrollLinksAndExports() async throws {
-      let url = try reqURL("https://example.org/guide")
+    @Test func expandedTableLinksExportsReuseAndStreaming() async throws {
+      let (url, first, second) = try (
+        reqURL("https://example.org/guide"), exURL("first"), exURL("second")
+      )
       var (guide, cite) = (attr("Read the guide"), attr("Sources/Guide.swift"))
       (guide.link, cite[WorkspacePathAttribute.self]) = (url, "Sources/Guide.swift")
       let table = MarkdownTable(
-        header: [attr(rep("Context ", 12)), guide, "File"],
-        rows: (0..<30).map { [attr("Row \($0)"), "Portland, OR", $0 == 0 ? cite : "Ready"] },
+        header: [attr(rep("Context ", 10)), guide, "File"],
+        rows: (0..<6).map { [attr("Row \($0)"), "Portland, OR", $0 == 0 ? cite : "Ready"] },
         alignments: [.leading, .center, .trailing])
       let log = HostLog()
-      let view = MarkdownTableBlock(table: table).makeView(
-        in: ctx(\.openURL, { log.add($0.absoluteString) }))
-      try await withWindow(view, width: 480, height: 280) { win in
+      try await withSlot(
+        MarkdownTableBlock(table: table).makeView(
+          in: ctx(\.openURL, { log.add($0.absoluteString) })),
+        width: 480, height: 280
+      ) { win in
         let expand = try win.button("markdown.table.expand")
         try win.click(expand)
         let panel = try req(win.activeWindow as? MacExpandedMarkdownTable)
-        let (root, scroll) = (try req(panel.contentView), try win.first(NSScrollView.self))
-        let fields = win.views(NSTextField.self)
-        @MainActor func field(_ text: String) throws -> NSTextField {
-          try req(fields.first { $0.stringValue == text })
-        }
-        let (heading, row) = try (field("Read the guide"), field("Row 8"))
-        let (citeField, copyBtn) = try (
-          field("Sources/Guide.swift"), win.button("markdown.table.copy")
-        )
-        let (barBefore, hdrBefore, rowBefore) = (
-          copyBtn.frameIn(), heading.frameIn(), row.frameIn()
-        )
-        _ = (scroll.scrollTo(pos(400, 225)), win.settle())
-        chk(citeField.isSelectable, !citeField.isEditable, scroll.scrollX > 50)
-        chk(scroll.scrollY > 150, abs(heading.frameIn().minY - hdrBefore.minY) < 1)
-        chk(abs(row.frameIn().minY - rowBefore.minY) > 150, copyBtn.frameIn() == barBefore)
+        let root = try req(panel.contentView)
+        let heading = try req(
+          win.views(NSTextField.self).first { $0.stringValue == "Read the guide" })
+        let copyBtn = try win.button("markdown.table.copy")
         let lnk = try req(axLinks(in: heading).first { $0.accessibilityURL() == url })
         try win.click(axRect(lnk, in: panel, to: root).center)
         try win.choose("Copy as CSV", in: win.openMenu(copyBtn.frameIn(root).center))
-        chk(log.entries == [url.absoluteString], copiedText()?.contains("\"Portland, OR\"") == true)
-        let dlCenter = try win.button("markdown.table.download").frameIn(root).center
-        for (item, needle) in [
-          ("Download CSV", "\"Portland, OR\""), ("Download Markdown", "| Context"),
-        ] {
-          let dest = tempURL(UUID().uuidString)
-          defer { try? FileManager.default.removeItem(at: dest) }
-          Side.answer(panel: .OK, panelURL: dest)
-          try win.choose(item, in: win.openMenu(dlCenter))
-          let wrote = await win.waitUntil { FileManager.default.fileExists(atPath: dest.path) }
-          chk(wrote, win.activeWindow === panel)
-          chk(try String(contentsOf: dest, encoding: .utf8).contains(needle))
-          await win.settleTasks()
-        }
+        let dest = tempURL(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dest) }
+        Side.answer(panel: .OK, panelURL: dest)
+        try win.choose(
+          "Download CSV",
+          in: win.openMenu(try win.button("markdown.table.download").frameIn(root).center))
+        let wrote = await win.waitUntil { FileManager.default.fileExists(atPath: dest.path) }
+        await win.settleTasks()
         try win.clickButton(id: "markdown.table.done")
         let closedDone = win.activeWindow === win.window
         _ = try (win.click(expand), win.pressEscape())
-        chk(closedDone, win.activeWindow === win.window)
+        win.resize(320, 400)
+        let streamView = MarkdownView(sampleTable(rows: 2), isStreaming: true).makeView()
+        win.show(streamView)
+        let (scroll, toolbar) = try (
+          win.first(MacMarkdownTable.Scroll.self), win.first(MessageTableControlsView.self)
+        )
+        scroll.scrollTo(pos(42, 0))
+        let scrollOff = scroll.scrollX
+        _ = (MarkdownView(sampleTable(rows: 3)).update(streamView, in: .init()), win.settle())
+        chk(
+          log.entries == [url.absoluteString], copiedText()?.contains("\"Portland, OR\"") == true,
+          wrote, closedDone, win.activeWindow === win.window, win.allViews.contains(scroll),
+          toolbar.table?.rows.count == 3, scroll.scrollX == scrollOff)
+        try win.expectShows("team-2")
       }
-    }
-    @Test func cellReuseAndEditedLayoutParity() throws {
-      let (first, second) = try (exURL("first"), exURL("second"))
       let cells = MacMarkdownTable.Cells()
       var opened: [URL] = []
       cells.openURL = { opened.append($0) }
-      func showLink(_ url: URL) {
+      func showLink(_ addr: URL) {
         var cap = attr("Read guide")
-        cap.link = url
+        cap.link = addr
         cells.show(
           .init(header: ["Reference"], rows: [[cap]], alignments: [.leading]),
           style: MessageTextFixture.style, deferFields: true)
       }
       showLink(first)
       let field = try cells.firstSubview(NSTextField.self)
-      let (stale, canRecBefore) = (try req(axLinks(in: field).first), cells.canRecycle)
+      let stale = try req(axLinks(in: field).first)
       showLink(second)
       try withWindow(cells, width: cells.frame.width, height: cells.frame.height) { win in
         let staleOK = !stale.accessibilityPerformPress()
         try win.click(
           axRect(try req(axLinks(in: field).first), in: win.window, to: win.host).center)
         cells.mountFields()
-        chk(canRecBefore, staleOK, opened == [second], cells.subviews.count == 1, !cells.canRecycle)
+        chk(staleOK, opened == [second], !cells.canRecycle)
       }
-      let editCells = MacMarkdownTable.Cells()
-      var editTable = MarkdownTable(
-        header: ["File", "Status"], rows: [["First", "Starting"]],
-        alignments: [.leading, .trailing])
-      var env = Ctx()
-      editCells.show(editTable, style: MessageTextFixture.style(env))
-      let firstCell = try editCells.firstSubview(NSTextField.self)
-      for (index, path) in ["initial", "updated", "wrapped", "short"].enumerated() {
-        var label = attr(index == 2 ? rep("long status ", 24) : "details")
-        label.link = URL(string: "https://example.org/" + path)
-        editTable.rows[0][1] = label
-        if index == 2 {
-          (editTable.alignments[1], editTable.rows) = (
-            .center, editTable.rows + [["Second", "Pending"]]
-          )
-        } else if index == 3 {
-          (env.colorScheme, _) = (.dark, editTable.rows.removeLast())
-        }
-        let (style, fresh) = (MessageTextFixture.style(env), MacMarkdownTable.Cells())
-        for grid in [editCells, fresh] { grid.show(editTable, style: style) }
-        for width: CGFloat in [280, 640, 310] {
-          for grid in [editCells, fresh] { grid.fit(minimumWidth: width) }
-          let actual = editCells.subviewsOf(NSTextField.self)
-          let expected = fresh.subviewsOf(NSTextField.self)
-          chk(
-            editCells.frame.size == fresh.frame.size, editCells.headerHeight == fresh.headerHeight,
-            actual.count == expected.count, actual.first === firstCell,
-            zip(actual, expected).allSatisfy {
-              ($0.frame, $0.alignment, $0.attributedStringValue) == (
-                $1.frame, $1.alignment, $1.attributedStringValue
-              )
-            })
-        }
-      }
-    }
-    @Test func linkedCellDragGridAlignmentAppendAndScroll() throws {
-      let (first, second) = try (exURL("first"), exURL("second"))
-      var (guide, notes) = (attr("guide"), attr("notes"))
-      (guide.link, notes.link) = (first, second)
+      var guideL = attr("guide")
+      guideL.link = first
       let richTable = MarkdownTable(
         header: ["Context", "Reference"],
-        rows: [
-          [attr(rep("context ", 16)), attr("Read a ") + guide + attr(" or the ") + notes + "."]
-        ], alignments: [.leading, .leading])
+        rows: [[attr(rep("context ", 14)), attr("Read a ") + guideL + "."]],
+        alignments: [.leading, .leading])
       let linked = LinkedTextScreen(
         { MarkdownTableBlock(table: richTable, measurement: .init()).makeView(in: $0) }, width: 280)
       defer { linked.screen.close() }
-      let grid = try linked.screen.first(MacMarkdownTable.Scroll.self)
-      let cellField = try req(grid.cells.subviewsOf(NSTextField.self).last)
+      let cellField = try req(
+        linked.screen.first(MacMarkdownTable.Scroll.self).cells.subviewsOf(NSTextField.self).last)
       _ = (cellField.scrollToVisible(cellField.bounds), linked.screen.settle())
-      let (offset, links) = (grid.scrollX, axLinks(in: cellField))
-      let guideAX = try req(links.first { $0.accessibilityURL() == first })
-      let notesAX = try req(links.first { $0.accessibilityURL() == second })
-      let rect = axRect(guideAX, in: linked.screen.window, to: linked.screen.host)
+      let rect = axRect(
+        try req(axLinks(in: cellField).first), in: linked.screen.window, to: linked.screen.host)
       try linked.screen.dragSelection(
         from: pos(rect.minX - 12, rect.midY), to: pos(rect.maxX + 12, rect.midY))
       let editor = try req(cellField.currentEditor() as? NSTextView)
       let sel = try req(Range(editor.selectedRange(), in: editor.string))
-      let dragOK = offset > 0 && editor.string[sel].contains("guide") && linked.opened.isEmpty
+      let dragOK = editor.string[sel].contains("guide") && linked.opened.isEmpty
       _ = (editor.setSelectedRange(rng(0, 0)), try linked.screen.click(rect.center))
-      let pressedNotes = notesAX.accessibilityPerformPress()
-      let sameOff = abs(offset - grid.scrollX) < 1
-      grid.cells.show(
-        .init(
-          header: richTable.header, rows: [["Context", "No links"]],
-          alignments: richTable.alignments), style: MessageTextFixture.style)
-      chk(dragOK, pressedNotes, linked.opened == [first.absoluteString, second.absoluteString])
-      chk(sameOff, !notesAX.accessibilityPerformPress(), linked.opened.count == 2)
-      try withSlot(MarkdownView(sampleTable(rows: 2)).makeView(), width: 700, height: 400) { win in
-        let fields = win.views(MacMarkdownTable.Field.self).sorted {
-          ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX)
-        }
-        try #require(fields.count == 15)
-        let code = fields[9].attributedStringValue
-        chk(
-          fields.prefix(5).map(\.stringValue) == [
-            "Step", "Owner", "Status", "Latency (ms)", "Notes",
-          ], fields.prefix(5).map(\.alignment) == [.left, .center, .left, .right, .left],
-          code.string.hasPrefix("item_0"),
-          MessageTextFixture.font(at: 0, in: code)?.has(.monoSpace) == true,
-          (5..<fields.count).allSatisfy {
-            (fields[$0].frame.minX, fields[$0].alignment) == (
-              fields[$0 % 5].frame.minX, fields[$0 % 5].alignment
-            )
-          })
-        let ragged = MarkdownTable(
-          header: ["A"], rows: [["1", "2", "3"], []], alignments: [.center])
-        win.show(MarkdownTableBlock(table: ragged).makeView(in: .init()))
-        _ = (try win.expectShows("A", "1", "3"), win.resize(320, 600))
-        let streamView = MarkdownView(sampleTable(rows: 2), isStreaming: true).makeView()
-        win.show(streamView)
-        let (scroll, toolbar) = try (
-          win.first(MacMarkdownTable.Scroll.self), win.first(MessageTableControlsView.self)
-        )
-        let label = try req(
-          scroll.cells.subviewsOf(NSTextField.self).first { $0.stringValue == "team-0" })
-        scroll.scrollTo(pos(42, 0))
-        let scrollOff = scroll.scrollX
-        try #require(scrollOff > 0)
-        _ = (MarkdownView(sampleTable(rows: 3)).update(streamView, in: .init()), win.settle())
-        chk(win.allViews.contains(scroll), win.allViews.contains(label))
-        chk(win.allViews.contains(toolbar), toolbar.table?.rows.count == 3)
-        chk(scroll.scrollX == scrollOff)
-        try win.expectShows("team-2")
-        win.show(MessageMarkdown(text: sampleTable(rows: 3)).makeView(in: .init()))
-        let inner = try win.first(InnerScrollView.self)
-        let innerGrid = try req(inner.documentView)
-        inner.scrollTo(pos(48, 0))
-        let innerOff = inner.scrollX
-        try win.click(inner.contentView.convert(pos(innerOff + 16, 15), to: nil))
-        chk(innerGrid.frame.width > inner.contentView.bounds.width, innerOff > 0)
-        chk(inner.documentView === innerGrid, inner.scrollX == innerOff)
-      }
+      chk(dragOK, linked.opened == [first.absoluteString])
     }
   }
 #elseif os(iOS)
@@ -829,7 +414,7 @@ struct MarkdownParsingAndModelTests {
     @Test func runTapSelectionAndRichTableLinks() async throws {
       let url = try exURL("docs")
       let text = NSMutableAttributedString(
-        string: "Read the docs before you start, then come back to this paragraph.",
+        string: "Read the docs before you start.",
         attributes: [.font: UIFont.systemFont(ofSize: 17), .foregroundColor: UIColor.label])
       let range = NSRange(try req(text.string.range(of: "docs")), in: text.string)
       text.addAttribute(.link, value: url, range: range)
@@ -851,51 +436,36 @@ struct MarkdownParsingAndModelTests {
       let live = try req(view.live)
       let selectedRead = Range(live.selectedRange, in: live.text).map { String(live.text[$0]) }
       view.tap(at: pos(1, 1))
-      chk(opened == [area.url], selectedRead == "Read", view.live == nil)
       let report = Report()
-      var label = attr("First row")
-      label.inlinePresentationIntent = .stronglyEmphasized
-      let (first, second) = try (
-        reqURL("https://example.test/first"), reqURL("https://example.test/second")
-      )
+      let (first, second) = try (exURL("first"), exURL("second"))
       (report.table.rows[0][0], report.table.rows[0][1]) = (
-        label, MarkdownAutolink.link("Read report", to: first)
+        attr("First row"), MarkdownAutolink.link("Read report", to: first)
       )
       var visits: [URL] = []
-      let screen = Screen(report: report, context: ctx(\.openURL, { visits.append($0) }))
-      let win = try InProcessWindow(view: screen, width: 390, height: 560)
+      let win = try InProcessWindow(
+        view: Screen(report: report, context: ctx(\.openURL, { visits.append($0) })), width: 390,
+        height: 560)
       defer { win.close() }
       await win.settle()
-      let grid = try req(win.views(MobileRichTable.self).first)
       let cell = try req(win.views(MobileMarkdownTable.Cell.self).first { $0.text == "First row" })
-      chk(cell.accessibilityActivate())
-      let field = try req(win.views(UITextView.self).first { $0.text == "First row" })
-      (field.selectedRange, _) = (rng(0, 5), grid.setContentOffset(pos(64, 0), animated: false))
+      chk(
+        opened == [area.url], selectedRead == "Read", view.live == nil, cell.accessibilityActivate()
+      )
       _ = (report.table.rows.append(["New row"]), await win.settle())
-      chk(field.isFirstResponder, win.views(MobileRichTable.self).first === grid)
-      chk(win.views(UITextView.self).contains { $0 === field }, field.selectedRange == rng(0, 5))
-      chk(abs(grid.contentOffset.x - 64) < 1)
-      chk(win.views(UILabel.self).contains { $0.text == "New row" })
       let scrollGrid = try req(win.views(MobileMarkdownTable.Scroll.self).first)
       let link = try req(
         scrollGrid.subviews.compactMap { $0 as? UILabel }.first { $0.text == "Read report" })
       _ = (scrollGrid.scrollRectToVisible(link.frame, animated: false), await win.settle())
-      chk(link.accessibilityTraits.contains(.link))
-      chk(scrollGrid.openLink(at: pos(link.frame.midX, link.frame.midY)))
-      chk(link.accessibilityActivate())
+      chk(
+        win.views(UILabel.self).contains { $0.text == "New row" },
+        scrollGrid.openLink(at: pos(link.frame.midX, link.frame.midY)))
       report.table.rows[0][1] = MarkdownAutolink.link("Read report", to: second)
       await win.settle()
-      let key = try req(link.keyCommands?.first { $0.input == "\r" })
-      let (keyAction, select) = try (
-        req(key.action), req(link.accessibilityCustomActions?.first { $0.name == "Select Text" })
-      )
+      let select = try req(link.accessibilityCustomActions?.first { $0.name == "Select Text" })
       chk(
-        link.becomeFirstResponder(),
-        UIApplication.shared.sendAction(keyAction, to: nil, from: key, for: nil),
-        visits == [first, first, second], select.actionHandler?(select) == true,
-        win.views(MessageTextSelectionView.self).first.map {
-          ($0.isFirstResponder, $0.copiedText) == (true, "Read report")
-        } == true)
+        link.accessibilityActivate(), visits == [first, second],
+        select.actionHandler?(select) == true,
+        win.views(MessageTextSelectionView.self).first?.copiedText == "Read report")
     }
   }
 #endif

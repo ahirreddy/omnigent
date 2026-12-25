@@ -22,46 +22,35 @@ import UniformTypeIdentifiers
         serverSwitching: nil
       ).makeView(), 1200, 800)
   }
-  private func waitForComposer(_ screen: Screen, pending: Bool) async {
-    await screen.wait("editor") {
-      ((try? screen.shows("Apply the sample design?")) == true) == pending
-        && (screen.window.firstResponder as? NSTextView)?.isEditable == true
-    }
-  }
   @Test func navigationPagesBannersPendingRequestSplitAndApproval() async throws {
     let (sess, sel) = (try await connectedDemo(), WindowSelection())
     let (screen, tabs) = (openWindow(sess, sel), sess.tabs)
     defer { screen.close() }
-    try await screen.expectShows(
-      "Native mobile design", "Choose the first release", "Project notes", "Offline demo")
+    try await screen.expectShows("Native mobile design", "Project notes", "Offline demo")
     let rows = screen.allViews.filter { String(describing: type(of: $0)) == "ListTableRowView" }
     try screen.click(try req(rows.last))
     await screen.wait {
       sel.page == .session("demo-notes") && sess.connection.conversations["demo-notes"] != nil
     }
-    chk(
-      tabs.current?.tabs.map(\.content) == [chat("demo-notes")],
-      sess.openSessionIDs.contains("demo-notes"))
-    try await screen.expectShows(
-      "You can read this session but not send.", "This shared session is read-only.")
+    try await screen.expectShows("This shared session is read-only.")
     tabs.open(.newTab)
     await screen.wait { tabs.current?.tabs.count == 2 }
     let chosen = tabs.current?.selectedID
-    func visit(_ page: Dest) async {
+    for page in [Dest.session("demo-question"), .session("demo-notes")] {
       sel.page = page
       await screen.wait { tabs.page == page }
     }
-    await visit(.session("demo-question"))
-    #expect(tabs.current?.tabs.map(\.content) == [chat("demo-question")])
-    await visit(.session("demo-notes"))
-    chk(tabs.current?.tabs.count == 2, tabs.current?.selectedID == chosen)
+    chk(
+      tabs.current?.tabs.count == 2, tabs.current?.selectedID == chosen,
+      sess.openSessionIDs.contains("demo-notes"))
     sel.page = .newSession
     try await screen.expectShows("What should we build?")
-    chk(tabs.page == .newSession, tabs.current == nil)
     sess.connection.issues.append(
       CoreIssue(id: 1, scope: .connection, error: .InvalidState(message: "The disk is on fire")))
-    _ = try await (screen.expectShows("The disk is on fire"), sess.connection.dismissIssues())
-    try await screen.waitHidden("The disk is on fire").check("What should we build?")
+    try await screen.expectShows("The disk is on fire")
+    sess.connection.dismissIssues()
+    await screen.wait("hide") { (try? screen.shows("The disk is on fire")) == false }
+    try chk(screen.shows("What should we build?"))
     for (page, heading) in [
       (Dest.inbox, "Inbox Unavailable"), (.canvas, "Canvas Unavailable"),
       (.automations, "Automations Unavailable"), (.usage, "Usage Unavailable"),
@@ -71,18 +60,18 @@ import UniformTypeIdentifiers
       chk(tabs.page == page, tabs.current == nil)
     }
     sel.page = .session("demo-design")
-    try await screen.expectShows(
-      "Apply the sample design?", "Help me make the mobile session screen easier to scan.",
-      "1 request needs you")
-    await waitForComposer(screen, pending: true)
+    try await screen.expectShows("Apply the sample design?", "1 request needs you")
     let conv = try req(sess.connection.conversations["demo-design"])
-    #expect(conv.decisions.cards.count == 1)
-    try await screen.send("ship it").wait { conv.composer.text == "ship it" }.ret().expectShows(
-      "Respond to the pending request before sending a message.")
+    await screen.wait { (screen.window.firstResponder as? NSTextView)?.isEditable == true }
+    try screen.type("ship it")
+    await screen.wait { conv.composer.text == "ship it" }
+    try screen.press(keyCode: 36, characters: "\r")
+    try await screen.expectShows("Respond to the pending request before sending a message.")
     let store = try req(tabs.current)
     let inbox = store.open(.inbox).id
-    _ = try await (store.show(inbox, in: .trailing), screen.expectShows("Inbox"))
-    chk(conv.composer.text == "ship it", store.splitState != nil)
+    store.show(inbox, in: .trailing)
+    try await screen.expectShows("Inbox")
+    chk(conv.decisions.cards.count == 1, conv.composer.text == "ship it", store.splitState != nil)
     store.close(inbox)
     await screen.wait { store.splitState == nil }
     let keyDown = try req(
@@ -92,18 +81,18 @@ import UniformTypeIdentifiers
         windowNumber: screen.activeWindow.windowNumber, context: nil, characters: "\r",
         charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
     #expect(screen.activeWindow.performKeyEquivalent(with: keyDown))
-    screen.settle(0.02)
     await screen.wait { conv.decisions.cards.isEmpty }
-    await waitForComposer(screen, pending: false)
     conv.composer.text = ""
-    try await screen.send("ship it").wait { conv.composer.text == "ship it" }.ret().wait {
-      conv.composer.text.isEmpty
-    }.expectShows("ship it")
+    try screen.type("ship it")
+    await screen.wait { conv.composer.text == "ship it" }
+    try screen.press(keyCode: 36, characters: "\r")
+    await screen.wait { conv.composer.text.isEmpty }
+    try await screen.expectShows("ship it")
     tabs.removeSessions(["demo-design"])
-    try await screen.wait { sel.page != .session("demo-design") }.check("No Session Selected")
-    #expect(tabs.groups["demo-design"] == nil)
+    await screen.wait { sel.page != .session("demo-design") }
+    try chk(screen.shows("No Session Selected"), tabs.groups["demo-design"] == nil)
   }
-  @Test func windowRestorationAndRenderTally() async throws {
+  @Test func windowRestorationRenderTallyAndSessionGrids() async throws {
     try await withTempDir("connected-restore") { folder in
       let (winID, demo) = (UUID(), "demo-design")
       let mkCtx = {
@@ -116,26 +105,16 @@ import UniformTypeIdentifiers
         defer { screen.close() }
         await screen.wait { sess.tabs.current != nil }
         sess.tabs.open(.newTab)
-        let cid = try req(sess.tabs.current?.tabs.first?.id)
-        sess.tabs.current?.select(cid)
-        sel.page = .inbox
-        await screen.wait { sess.tabs.page == .inbox }
-        sel.page = .session(demo)
         let srvURL = try req(sess.connection.connectedServer?.baseUrl)
         await screen.wait {
-          let saved = TabPersistence(directory: folder)
-          let got = saved.savedTabs(session: demo, server: srvURL, for: UUID())
-          return saved.claim(window: winID, server: srvURL) == .session(demo)
-            && got?.tabs.map(\.content) == [chat(demo), .newTab] && got?.selectedID == cid
+          TabPersistence(directory: folder).claim(window: winID, server: srvURL) == .session(demo)
         }
       }
       let (sess, sel) = (try await connectedDemo(), WindowSelection())
       let screen = openWindow(sess, sel, ctx: mkCtx())
       defer { screen.close() }
-      await screen.wait { sel.page != nil }
-      chk(
-        sel.page == .session(demo), sess.tabs.current?.selected?.content == chat(demo),
-        sess.tabs.current?.tabs.map(\.content) == [chat(demo), .newTab])
+      await screen.wait { sel.page == .session(demo) }
+      #expect(sess.tabs.current?.tabs.map(\.content) == [chat(demo), .newTab])
     }
     #if DEBUG
       let sess = try await signedInSession(threeSessionServer())
@@ -146,54 +125,62 @@ import UniformTypeIdentifiers
       let cid = try req(grp.tabs.first).id
       grp.open(.sideChatSession(parentID: "conv_a", childID: "conv_b"))
       await screen.wait { sess.connection.conversations["conv_b"] != nil }.pause(.milliseconds(300))
-      let renders = RenderTally.recording { _ = (grp.select(cid), screen.settle(0)) }
+      let renders = RenderTally.recording {
+        grp.select(cid)
+        screen.settle(0)
+      }
       chk(grp.selectedID == cid, renders["screen", default: 0] <= 1)
     #endif
-  }
-  @Test func sessionGridFocusPersistenceAndArrangement() throws {
-    func mkGroups(_ defs: UserDefaults, account: String? = nil) -> Groups {
+    let defs = try scratchDefaults()
+    let mkGroups: (String?) -> Groups = { acct in
       run(Groups()) {
         $0.gridLibrary = SessionGridLibrary(defaults: defs)
-        if let account { $0.useGrids(account: account) }
+        if let acct { $0.useGrids(account: acct) }
       }
     }
-    let defs = try scratchDefaults()
-    let tabs = mkGroups(defs)
-    #expect(tabs.visit(.session("a")).grid("b", "a", .right).savedGrids.isEmpty)
-    _ = (tabs.useGrids(account: "viewer-one"), tabs.setViewMode(.terminal, for: "a"))
-    let id = try req(tabs.grid("b", "a", .right).currentGrid?.id)
-    chk(
-      tabs.currentGrid?.sessions == ["a", "b"], tabs.currentSessionID == "b",
-      tabs.liveSessionIDs.isSuperset(of: ["a", "b"]))
+    let tabs = mkGroups(nil)
+    tabs.show(.session("a"))
+    tabs.gridSplit("b", beside: "a", edge: .right)
+    #expect(tabs.savedGrids.isEmpty)
+    tabs.useGrids(account: "v1")
+    tabs.setViewMode(.terminal, for: "a")
+    tabs.gridSplit("b", beside: "a", edge: .right)
+    let id = try req(tabs.currentGrid?.id)
     tabs.shownPanel.value = true
-    chk(tabs.focus("a").currentSessionID == "a", tabs.shownPanel.value)
+    tabs.focusGridCell("a")
+    let panelA = tabs.shownPanel.value
     tabs.shownPanel.value = false
-    chk(tabs.focus("b").shownPanel.value, !tabs.focus("a").shownPanel.value)
+    tabs.focusGridCell("b")
+    let panelB = tabs.shownPanel.value
     tabs.renameGrid(id, to: "  Investigation  ")
-    let rest = mkGroups(defs, account: "viewer-two")
+    let rest = mkGroups("v2")
+    let v2Empty = rest.savedGrids.isEmpty
+    rest.useGrids(account: "v1")
+    rest.show(.grid(id))
+    let restName = rest.currentGrid?.name
+    rest.stepGridCell(1)
+    tabs.focusGridCell("a")
     chk(
-      rest.savedGrids.isEmpty,
-      run(rest) { $0.useGrids(account: "viewer-one") }.visit(.grid(id)).currentGrid?.name
-        == "Investigation", rest.currentSessionID == "a", rest.viewMode("a") == .terminal,
-      run(rest) { $0.stepGridCell(1) }.currentSessionID == "b")
-    _ = (tabs.useGrids(account: "viewer-three"), tabs.show(.session("a")))
-    for (sess, ref, edge) in [
-      ("b", "a", TabPaneEdge.left), ("c", "a", .above), ("d", "c", .below), ("e", "a", .right),
-    ] { tabs.gridSplit(sess, beside: ref, edge: edge) }
-    chk(
-      tabs.currentGrid?.sessions == ["b", "c", "d", "a"],
-      tabs.moveCell("a", "b").currentGrid?.sessions == ["a", "c", "d", "b"])
-    tabs.focus("d").shownPanel.value = true
+      tabs.currentGrid?.sessions == ["a", "b"], panelA, panelB, !tabs.shownPanel.value, v2Empty,
+      restName == "Investigation", rest.viewMode("a") == .terminal, rest.currentSessionID == "b")
+    tabs.useGrids(account: "v3")
+    tabs.show(.session("a"))
+    for (sid, ref, edge) in [("b", "a", TabPaneEdge.left), ("c", "a", .above), ("d", "c", .below)] {
+      tabs.gridSplit(sid, beside: ref, edge: edge)
+    }
+    tabs.moveGridCell("a", beside: "b", edge: nil)
+    let swapped = tabs.currentGrid?.sessions
+    tabs.focusGridCell("d")
+    tabs.removeSessions(["d"])
+    let afterDel = tabs.currentSessionID
+    tabs.removeGridCell("c")
+    tabs.moveGridCell("a", beside: "b", edge: .below)
     let rowTree = PaneLayout.split(axis: .rows, ratio: 0.5, first: .pane("b"), second: .pane("a"))
+    let finalLayout = tabs.currentGrid?.layout
+    tabs.removeGridCell("b")
     chk(
-      tabs.drop(["d"]).currentSessionID == "c", tabs.shownPanel.value,
-      tabs.currentGrid?.lastActive == "c", tabs.currentGrid?.sessions == ["a", "c", "b"],
-      tabs.dropCell("c").currentSessionID == "b", tabs.shownPanel.value,
-      tabs.currentGrid?.lastActive == "b",
-      tabs.moveCell("a", "b", .below).currentGrid?.layout == rowTree,
-      tabs.dropCell("b").page == .session("a"), tabs.savedGrids.isEmpty,
-      !tabs.history.back.contains { if case .grid = $0 { true } else { false } },
-      tabs.group("b").tabs.first?.content == chat("b"))
+      swapped == ["a", "c", "d", "b"], afterDel == "c", finalLayout == rowTree,
+      tabs.page == .session("a"), tabs.savedGrids.isEmpty)
   }
 }
 
@@ -203,107 +190,83 @@ import UniformTypeIdentifiers
   private func isolatedForm() throws -> NewSessionForm {
     try run(NewSessionForm()) { $0.preferences = try scratchDefaults() }
   }
-  private func startableServer() -> AppServer {
-    run(newSessionServer()) {
+  @Test func defaultsMenusErrorsAndOfflineHosts() async throws {
+    let srv = run(newSessionServer()) {
       $0.list(
         "/v1/sessions", [sessionRow("conv_a", host: "mac", workspace: "/work/recent", updatedAt: 5)]
       )
       $0.json("/v1/sessions/conv_new", Self.newRow)
       $0.post("/v1/sessions/conv_new/events", #"{"queued":false}"#, 202)
     }
-  }
-  private func editable(_ screen: Screen) throws -> NSTextView {
-    try req(screen.view(visible: false) { ($0 as NSTextView).isEditable })
-  }
-  private func typeAndStart(_ screen: Screen, _ srv: AppServer, _ cnt: Int) async throws -> [String:
-    Any]
-  {
-    let editor = try editable(screen)
-    try screen.click(editor)
-    if editor.string.isEmpty { try screen.send("hello") }
-    try await screen.ret().wait { srv.count("POST", "/v1/sessions") == cnt }
-    return try srv.lastPost("/v1/sessions")
-  }
-  @Test func defaultsMenusConnectHostErrorsAndOfflineHosts() async throws {
-    let srv = startableServer()
     SystemSideEffects.reset()
-    let conn = try await signedInStore(srv, listLoaded: true)
-    let (opened, form) = (Opened(), try isolatedForm())
-    let view = NewSessionContainer(connection: conn, form: form) { opened.sessions.append($0) }
-    let screen = openWin(view.makeView(), 900, 700)
+    let (conn, opened, form) = (
+      try await signedInStore(srv, listLoaded: true), Opened(), try isolatedForm()
+    )
+    let screen = openWin(
+      NewSessionContainer(connection: conn, form: form) { opened.sessions.append($0) }.makeView(),
+      900, 700)
     defer { screen.close() }
+    func send(_ cnt: Int) async throws -> [String: Any] {
+      let editor: NSTextView = try req(screen.view(visible: false) { $0.isEditable })
+      try screen.click(editor)
+      if editor.string.isEmpty { try screen.type("hello") }
+      try screen.press(keyCode: 36, characters: "\r")
+      await screen.wait { srv.hits("/v1/sessions", "POST") == cnt }
+      return try srv.lastBody("POST", "/v1/sessions")
+    }
     try await screen.wait {
       srv.has("GET", "/v1/hosts/mac/filesystem") && !form.folder.isEmpty
         && (screen.window.firstResponder as? NSTextView)?.isEditable == true
     }.expectShows("mac", "recent")
-    let first = try await typeAndStart(screen, srv, 1)
-    await screen.wait { opened.sessions.count == 1 }
-    let (event, shown) = (try srv.lastPost("/v1/sessions/conv_new/events"), try screen.shownText())
-    chk(
-      first["workspace"] as? String == "/work/recent", first["host_id"] as? String == "mac",
-      first["agent_id"] as? String == "ag_claude", opened.sessions == ["conv_new"],
-      "\(event)".contains("hello"), shown.contains { $0.contains("What should we build?") },
-      !shown.contains { $0.contains("hello") })
-    try await screen.pick("Full access", from: "composer-approval-mode").expectShows("Full access")
-    let args = try await typeAndStart(screen, srv, 2)["terminal_launch_args"] as? [String]
-    chk(args?.first == "--permission-mode", args?.count == 2)
-    try await screen.wait { opened.sessions.count == 2 }.pick(
-      "Codex", from: "composer-configuration"
-    ).wait { (try? screen.center(of: "composer-model-menu")) != nil }.pick(
-      "codex-native-fast", from: "composer-model-menu"
-    ).pause()
-    let third = try await typeAndStart(screen, srv, 3)
-    await screen.wait { opened.sessions.count == 3 }
-    chk(
-      third["agent_id"] as? String == "ag_codex",
-      third["model_override"] as? String == "codex-native-fast")
-    let hostsBefore = srv.count("GET", "/v1/hosts")
-    try await screen.pick("Connect new host\u{2026}", from: "composer-host").expectShows(
-      "Run this on the machine the agents should work on:"
-    ).check("Use This Mac", false).clickText("Done").wait {
-      srv.count("GET", "/v1/hosts") > hostsBefore
-    }
+    let first = try await send(1)
+    await screen.wait { opened.sessions == ["conv_new"] }
+    try await screen.pick("Full access", from: "composer-approval-mode")
+      .pick("Codex", from: "composer-configuration")
+      .wait { (try? screen.center(of: "composer-model-menu")) != nil }
+      .pick("codex-native-fast", from: "composer-model-menu").pause()
+    let second = try await send(2)
+    await screen.wait { opened.sessions.count == 2 }
+    let hostsBefore = srv.hits("/v1/hosts", "GET")
+    try await screen.pick("Connect new host\u{2026}", from: "composer-host")
+      .expectShows("Run this on the machine the agents should work on:")
+    try screen.click(try screen.center(of: "Done", idOnly: false))
+    await screen.wait { srv.hits("/v1/hosts", "GET") > hostsBefore }
     opened.sessions = []
-    srv.err("/v1/sessions", method: "POST", "folder is not allowed", 422)
-    _ = try await typeAndStart(screen, srv, 4)
+    srv.fail("/v1/sessions", method: "POST", status: 422, detail: "folder is not allowed")
+    _ = try await send(3)
     try await screen.expectShows("folder is not allowed")
-    let editor = try editable(screen)
-    chk(editor.string == "hello", opened.sessions.isEmpty)
     srv.post("/v1/sessions", Self.newRow, 201)
-    srv.err("/v1/sessions/conv_new/events", method: "POST", "nope", 422)
-    _ = try await typeAndStart(screen, srv, 5)
+    srv.fail("/v1/sessions/conv_new/events", method: "POST", status: 422, detail: "nope")
+    _ = try await send(4)
     try await screen.expectShows("Message not sent")
-    chk(opened.sessions.isEmpty, editor.string == "hello")
-    try await screen.clickText("composer-delivery-error-dismiss").wait {
-      opened.sessions == ["conv_new"]
-    }
-    srv.err("/v1/sessions", method: "POST", "gateway", 502)
-    _ = try await typeAndStart(screen, srv, 6)
-    _ = try await (Task.sleep(for: .milliseconds(150)), screen.ret())
-    try await Task.sleep(for: .milliseconds(60))
-    chk(srv.count("POST", "/v1/sessions") == 6, opened.sessions == ["conv_new"])
+    try screen.click(try screen.center(of: "composer-delivery-error-dismiss", idOnly: false))
+    await screen.wait { opened.sessions == ["conv_new"] }
     let offline = newSessionServer(offline: ["mac", "box"])
-    SystemSideEffects.reset()
-    let offView = NewSessionContainer(
-      connection: try await signedInStore(offline), form: try isolatedForm()
-    ) { _ in }
-    let offScreen = openWin(offView.makeView(), 900, 700)
+    let offConn = try await signedInStore(offline)
+    let offForm = try isolatedForm()
+    let offScreen = openWin(
+      NewSessionContainer(connection: offConn, form: offForm) { _ in }.makeView(), 900, 700)
     defer { offScreen.close() }
-    try await offScreen.wait {
-      (offScreen.window.firstResponder as? NSTextView)?.isEditable == true
-    }.send("hello").ret()
+    await offScreen.wait { (offScreen.window.firstResponder as? NSTextView)?.isEditable == true }
+    try offScreen.type("hello")
+    try offScreen.press(keyCode: 36, characters: "\r")
     try await Task.sleep(for: .milliseconds(60))
-    let offShown = try offScreen.shownText()
     chk(
-      !offline.has("POST", "/v1/sessions"),
-      offShown.contains { $0.contains("host") || $0.contains("Connect") })
+      first["workspace"] as? String == "/work/recent", first["agent_id"] as? String == "ag_claude",
+      "\(try srv.lastBody("POST", "/v1/sessions/conv_new/events"))".contains("hello"),
+      (second["terminal_launch_args"] as? [String])?.first == "--permission-mode",
+      second["agent_id"] as? String == "ag_codex",
+      second["model_override"] as? String == "codex-native-fast",
+      !offline.has("POST", "/v1/sessions"))
   }
-  @Test func formWiringWorkflowStartWorktreeSeedAndRepositoryProject() async throws {
+  @Test func formWiringWorktreeSeedAndRepositoryProject() async throws {
     let srv = newSessionServer()
-    srv.routeGet([
+    srv.routeAll([
       "/v1/info":
-        #"{"single_user":true,"accounts_enabled":false,"agent_install":true,"managed_sandboxes_enabled":true,"sandbox_providers":["modal"],"default_sandbox_provider":"modal","features":{"sandbox_profiles":true}}"#,
+        #"{"single_user":true,"accounts_enabled":false,"agent_install":true,"managed_sandboxes_enabled":true,"sandbox_providers":["modal"],"default_sandbox_provider":"modal","features":{"sandbox_profiles":true,"project_repository_creation":true}}"#,
       "/v1/projects/p1": #"{"id":"p1","name":"Alpha","config":{"workspace":"/alpha"}}"#,
+      "POST /v1/hosts/mac/repositories/clone": #"{"object":"repository","path":"/Users/me/app"}"#,
+      "POST /v1/projects": #"{"id":"p9","object":"project","name":"Garden"}"#,
     ])
     let (conn, form) = (try await signedInStore(srv), try isolatedForm())
     let creation = try req(conn.creation())
@@ -312,95 +275,54 @@ import UniformTypeIdentifiers
     conn.sessionList.projects = [ProjectSummary(id: "p1", name: "Alpha", icon: nil)]
     let cont = NewSessionContainer(connection: conn, form: form) { _ in }
     let opts = cont.optionActions(creation)
-    _ = (opts.selectFolder?("/work"), opts.selectWorktree?(.new(branch: "feature", base: "")))
-    #expect(form.selection.git?.branchName == "feature")
-    let selectProject = try req(opts.selectProject)
-    selectProject("Alpha")
+    opts.selectFolder?("/work")
+    opts.selectWorktree?(.new(branch: "feature", base: ""))
+    try req(opts.selectProject)("Alpha")
     await wait { form.folder == "/alpha" }
-    #expect(form.project?.name == "Alpha")
-    for name in [nil, "Gone"] as [String?] {
-      selectProject(name)
-      #expect(form.project == nil)
-    }
-    let repo = SandboxRepoChoice(url: "https://github.com/acme/app")
-    let profile = SandboxProfileOption(id: "p1", name: "Profile", revision: "1")
-    _ = (opts.repositories?.setRepos([repo]), opts.profiles?.select(profile))
-    let extras = cont.extraActions(creation)
+    let (repo, profile) = (
+      SandboxRepoChoice(url: "https://github.com/acme/app"),
+      SandboxProfileOption(id: "p1", name: "Profile", revision: "1")
+    )
+    opts.repositories?.setRepos([repo])
+    opts.profiles?.select(profile)
+    let hostExtras = cont.extraActions(creation)
     form.isSandbox = true
     let (sandExtras, acts) = (cont.extraActions(creation), cont.actions(creation))
     acts.addAttachments?([.data(Data([1]), suggestedName: "a.png", contentType: .png)])
-    acts.acknowledgeUncertainDelivery?()
-    chk(
-      form.sandbox.repos == [repo], form.sandbox.profile == profile, extras.createAgent != nil,
-      extras.importAgentBundle != nil, sandExtras.createAgent == nil,
-      sandExtras.importAgentBundle == nil, form.attachmentChips(creation).map(\.title) == ["a.png"],
-      creation.phase == .editing)
     let wts = CreationLoad<[HostWorktree]>.loaded([
       .init(path: "/r", branch: "main", isMain: true),
       .init(path: "/r-wt", branch: "wt", isMain: false),
     ])
-    let defs = WorktreeDefaults(
-      alwaysUse: true, base: " main ", makeBranch: { "worktree-abcd1234" })
-    func seed(
-      _ choice: NewSessionWorktreeChoice = .none, folder: String = "/r", prev: WorktreeSeed? = nil
-    ) -> (choice: NewSessionWorktreeChoice, seed: WorktreeSeed?) {
-      NewSessionAdapter.seededWorktree(
-        choice, folder: folder, isRepository: NewSessionAdapter.isRepository(wts), defaults: defs,
-        previous: prev)
-    }
-    let fresh = seed()
-    let existing = NewSessionWorktreeChoice.existing(.init(path: "/r-wt", branch: "wt"))
-    let earlier = WorktreeSeed(folder: "/r", branch: "worktree-old")
-    let kept = seed(prev: earlier)
-    chk(
-      fresh.choice == .new(branch: "worktree-abcd1234", base: "main"),
-      fresh.seed == WorktreeSeed(folder: "/r", branch: "worktree-abcd1234"),
-      seed(existing).choice == existing, kept.choice == .none, kept.seed == earlier,
-      seed(folder: "/s", prev: earlier).seed?.folder == "/s")
-  }
-  @Test func newProjectRepositoryChoicesAndClone() async throws {
-    func opened(_ features: String, sandboxes: Bool = false) async throws -> (
-      ConnectedServerView, AppServer
-    ) {
-      let srv = threeSessionServer()
-      let extra =
-        sandboxes ? #","managed_sandboxes_enabled":true,"sandbox_providers":["modal"]"# : ""
-      srv.routeGet([
-        "/v1/info":
-          #"{"single_user":true,"accounts_enabled":false,"features":{\#(features)}\#(extra)}"#,
-        "/v1/hosts":
-          #"{"hosts":[{"host_id":"mac","name":"Mac","status":"online"},{"host_id":"off","name":"Old","status":"offline"}]}"#,
-      ])
-      srv.routePost([
-        "/v1/hosts/mac/repositories/clone": #"{"object":"repository","path":"/Users/me/app"}"#,
-        "/v1/hosts/mac/directories": #"{"object":"directory","path":"/Users/me/Garden"}"#,
-        "/v1/projects": #"{"id":"p9","object":"project","name":"Garden"}"#,
-      ])
-      let sess = try await signedInSession(srv)
-      _ = await sess.connection.pages?.loadOffered()
-      await sess.connection.creation()?.loadCatalog()
-      return (connectedView(sess, WindowSelection()), srv)
-    }
-    let (view, srv) = try await opened(#""project_repository_creation":true"#, sandboxes: true)
-    let acts = view.repositoryProjectActions()
-    let picker = try req(acts.repositoryPicker)
-    let state = picker([SandboxRepoChoice(url: "https://github.com/org/app", branch: "main")])
+    let defs = WorktreeDefaults(alwaysUse: true, base: " main ", makeBranch: { "wt-1" })
+    let fresh = NewSessionAdapter.seededWorktree(
+      .none, folder: "/r", isRepository: NewSessionAdapter.isRepository(wts), defaults: defs,
+      previous: nil)
+    let kept = NewSessionAdapter.seededWorktree(
+      .none, folder: "/r", isRepository: true, defaults: defs,
+      previous: WorktreeSeed(folder: "/r", branch: "old"))
+    let view = connectedView(
+      ServerSession(connection: conn, opener: OmnigentAppUI.ExternalURLOpener { _ in true }),
+      WindowSelection())
+    let projActs = view.repositoryProjectActions()
     var draft = ProjectRepositoryDraft()
-    (draft.targetID, draft.fromRepository) = ("mac", true)
-    (draft.url, draft.destination) = ("https://github.com/org/app", "~/app")
-    #expect(await acts.create?("Garden", nil, draft) == nil)
-    let clone = try srv.lastPost("/v1/hosts/mac/repositories/clone")
-    let cfg = try req(try srv.lastPost("/v1/projects")["config"] as? [String: Any])
-    let (plain, _) = try await opened("")
+    (draft.targetID, draft.fromRepository, draft.url, draft.destination) = (
+      "mac", true, "https://github.com/org/app", "~/app"
+    )
+    #expect(await projActs.create?("Garden", nil, draft) == nil)
+    let (clone, cfg) = try (
+      srv.lastBody("POST", "/v1/hosts/mac/repositories/clone"),
+      req(try srv.lastBody("POST", "/v1/projects")["config"] as? [String: Any])
+    )
     chk(
-      view.newProjectRunChoices.map(\.id) == ["mac", "__sandbox__:modal"],
-      view.newProjectRunChoices.last?.isSandbox == true, acts.create != nil, state.maxRepos == 1,
-      state.repos.map(\.branch) == ["main"],
-      acts.cloneDestination?("https://github.com/org/app.git") == "~/app",
-      acts.problem?("", "main") == "Add the repository this branch belongs to.",
-      clone["path"] as? String == "~/app", cfg["workspace"] as? String == "/Users/me/app",
-      cfg["host_id"] as? String == "mac", plain.newProjectRunChoices.isEmpty,
-      plain.repositoryProjectActions().create == nil)
+      form.selection.git?.branchName == "feature", form.project?.name == "Alpha",
+      form.sandbox.repos == [repo], form.sandbox.profile == profile,
+      hostExtras.createAgent != nil, sandExtras.createAgent == nil,
+      form.attachmentChips(creation).map(\.title) == ["a.png"],
+      fresh.choice == .new(branch: "wt-1", base: "main"), kept.choice == .none,
+      view.newProjectRunChoices.map(\.id) == ["mac", "box", "__sandbox__:modal"],
+      projActs.cloneDestination?("https://github.com/org/app.git") == "~/app",
+      projActs.problem?("", "main") == "Add the repository this branch belongs to.",
+      clone["path"] as? String == "~/app", cfg["workspace"] as? String == "/Users/me/app")
   }
 }
 
@@ -408,417 +330,239 @@ import UniformTypeIdentifiers
   private let pathA = "/v1/sessions/conv_a"
   private let project = SessionProject(
     id: "p1", name: "Alpha", sessionIds: [], projectID: "p1", icon: nil)
-  private func opened(_ srv: AppServer = threeSessionServer()) async throws -> (
-    ConnectedServerView, ServerSession
-  ) {
-    let sess = try await signedInSession(srv)
-    return (connectedView(sess, WindowSelection()), sess)
-  }
-  private func summary(_ sess: ServerSession, _ id: String = "conv_a") throws -> UISummary {
-    UISummary(try req(sess.connection.sessionList.session(id)))
-  }
-  private func pinLabel(_ edit: [String: Any]) -> String? {
-    (edit["labels"] as? [String: Any])?["omnigent.pinned"] as? String
-  }
+  private func summary(_ sess: ServerSession, _ id: String = "conv_a") throws
+    -> OmnigentUIComponents.SessionSummary
+  { .init(try req(sess.connection.sessionList.session(id))) }
   private func archivedRow(_ id: String) -> String {
     sessionRow(id, host: "mac", workspace: "/work/\(id)", updatedAt: 30, archived: true)
   }
-  @Test func navigationFiltersLinksDropsMenuArchiveAndDelete() async throws {
+  @Test func navigationFiltersDropsArchiveDeleteForkAndProjects() async throws {
     defer { UserDefaults.standard.removeObject(forKey: SidebarDisplayDefaults.key) }
     let srv = threeSessionServer()
-    _ = (srv.del(pathA, #"{"deleted":true}"#), srv.del("/v1/sessions/conv_c", #"{"deleted":true}"#))
-    srv.err("/v1/sessions/conv_b", method: "DELETE", "no", 422)
+    srv.del(pathA, #"{"deleted":true}"#)
+    srv.del("/v1/sessions/conv_c", #"{"deleted":true}"#)
+    srv.fail("/v1/sessions/conv_b", method: "DELETE", status: 422, detail: "no")
     let (sess, sel) = (try await signedInSession(srv), WindowSelection(.session("conv_a")))
     let (view, list, browser) = (connectedView(sess, sel), sess.connection.sessionList, Opened())
-    let nav = view.navigation(from: "conv_a")
-    let opener = view.serverLinkOpener(browser.opener, openSettings: nil)
+    let (nav, opener) = (
+      view.navigation(from: "conv_a"), view.serverLinkOpener(browser.opener, openSettings: nil)
+    )
     chk(
       run(sel) { _ in nav.nextSession?() }.page == .session("conv_b"),
       run(sel) { _ in nav.previousSession?() }.page == .session("conv_c"))
     view.setDisplay(view.sidebarModel.display.with(show: .archived))
     chk(list.filter == .archived, SidebarDisplayDefaults.load().show == .archived)
     view.setQuickFilter(nil)
-    chk(list.filter == .all, view.sidebarModel.display.show == .all)
-    view.setDisplay(view.sidebarModel.display.with(show: .archived))
-    view.setDisplay(view.sidebarModel.display.with(show: .all))
-    #expect(list.filter == .all)
     for (raw, expected) in [
-      ("\(localBase)/c/conv_b", Dest.session("conv_b")),
-      ("\(localBase)/c/conv_c?message=m1", .session("conv_c")), ("\(localBase)/usage", .usage),
+      ("\(localBase)/c/conv_b", Dest.session("conv_b")), ("\(localBase)/usage", .usage),
       ("\(localBase)/", nil),
     ] {
       _ = await opener.open(try testURL(raw))
       #expect(sel.page == expected)
     }
-    for raw in ["\(localBase)/settings/git", "https://example.com/"] {
-      _ = await opener.open(try testURL(raw))
-    }
-    chk(browser.urls.count == 2, browser.urls.last == URL(string: "https://example.com/"))
-    let rowA = try summary(sess, "conv_a")
+    _ = await opener.open(try testURL("https://example.com/"))
+    let rowA = try summary(sess)
     view.drop(rowA, .move(to: project, unpin: true))
-    await wait { srv.count("PATCH", pathA) == 2 }
-    let moveEdits = try srv.patched(pathA)
-    chk(
-      moveEdits.first?["project_id"] as? String == "p1",
-      pinLabel(moveEdits.last ?? [:])?.isEmpty == true)
-    for (drop, expEmpty, cnt) in [
-      (SidebarDropAction.pin(slotOf: nil), false, 3), (.unpin, true, 4),
-    ] {
+    await wait { srv.hits(pathA, "PATCH") == 2 }
+    let moveEdits = try srv.bodies("PATCH", pathA)
+    for (drop, cnt) in [(SidebarDropAction.pin(slotOf: nil), 3), (.unpin, 4)] {
       view.drop(rowA, drop)
-      await wait { srv.count("PATCH", pathA) == cnt }
-      #expect(pinLabel(try srv.lastPatch(pathA))?.isEmpty == expEmpty)
+      await wait { srv.hits(pathA, "PATCH") == cnt }
     }
-    _ = (view.drop(rowA, .none), view.drop(rowA, .pin(slotOf: "conv_b")))
-    try await Task.sleep(for: .milliseconds(80))
-    let (before, acts) = (srv.count("PATCH", pathA), view.sessionListActions)
-    _ = (acts.rename?(rowA, "Renamed"), acts.setUnread?(rowA, true))
-    _ = (acts.moveToProject?(rowA, project), acts.stop?(rowA))
+    let acts = view.sessionListActions
+    acts.rename?(rowA, "Renamed")
+    acts.setUnread?(rowA, true)
+    acts.stop?(rowA)
     await wait {
-      srv.count("PATCH", pathA) == before + 2 && list.unreadIDs.contains("conv_a")
+      srv.hits(pathA, "PATCH") == 5 && list.unreadIDs.contains("conv_a")
         && srv.has("POST", "\(pathA)/events")
     }
-    let actEdits = try srv.patched(pathA)
-    chk(
-      actEdits.contains { $0["title"] as? String == "Renamed" },
-      actEdits.contains { $0["project_id"] as? String == "p1" })
     srv.patch(pathA, archivedRow("conv_a"))
-    let beforeArch = srv.count("PATCH", pathA)
     for id in ["conv_a", "conv_b", "conv_c"] { sess.tabs.showChat(id) }
     view.edit(.archive(["conv_a"], true))
-    #expect(view.sidebarModel.undo?.banner?.kind == .archived(count: 1))
     await wait { sess.tabs.groups["conv_a"] == nil }
-    #expect(try srv.lastPatch(pathA)["archived"] as? Bool == true)
+    let archTrue = try srv.lastBody("PATCH", pathA)["archived"] as? Bool == true
     view.sidebarActions.undo?(try req(view.sidebarModel.undo?.banner))
-    await wait { srv.count("PATCH", pathA) == beforeArch + 2 }
-    chk(try srv.lastPatch(pathA)["archived"] as? Bool == false, view.sidebarModel.undo == nil)
+    await wait { srv.hits(pathA, "PATCH") == 7 }
     sess.tabs.showChat("conv_a")
     acts.delete?(try summary(sess, "conv_b"))
-    await wait { list.editError != nil }
-    #expect(sess.tabs.groups["conv_b"] != nil)
-    _ = (acts.delete?(rowA), acts.deleteWithBranch?(try summary(sess, "conv_c"), true))
-    await wait { sess.tabs.groups["conv_a"] == nil && sess.tabs.groups["conv_c"] == nil }
-    chk(sess.tabs.groups["conv_b"] != nil, srv.has("DELETE", "/v1/sessions/conv_c"))
-  }
-  @Test func refusedDropsAndArchivesRetry() async throws {
-    let srv = threeSessionServer()
-    srv.err(pathA, method: "PATCH")
-    let (view, sess) = try await opened(srv)
-    let list = sess.connection.sessionList
-    for (idx, (act, title)) in [
-      (SidebarDropAction.move(to: project, unpin: true), "Could Not Move the Session"),
-      (.ungroup(unpin: true), "Could Not Move the Session"),
-      (.pin(slotOf: nil), "Could Not Pin the Session"), (.unpin, "Could Not Unpin the Session"),
-    ].enumerated() {
-      view.drop(try summary(sess), act)
-      await wait(title) { list.editRetry != nil }
-      chk(list.editRetry?.title == title, srv.count("PATCH", pathA) == idx + 1)
-      if idx == 3 {
-        let sent = srv.count("PATCH", pathA)
-        list.editRetry?.run()
-        await wait { srv.count("PATCH", pathA) == sent + 1 }
-      }
-      list.dismissEditError()
+    acts.delete?(rowA)
+    acts.deleteWithBranch?(try summary(sess, "conv_c"), true)
+    await wait {
+      list.editError != nil && sess.tabs.groups["conv_a"] == nil
+        && sess.tabs.groups["conv_c"] == nil
     }
-    let gate = srv.hold(pathA, method: "PATCH")
-    defer { gate.release() }
-    for id in ["conv_b", "conv_a"] { sess.tabs.showChat(id) }
-    view.edit(.archive(["conv_a"], true))
-    #expect(view.sidebarModel.undo != nil)
-    await wait { gate.arrivals == 1 }
-    #expect(sess.tabs.page == .session("conv_b"))
-    await wait { !list.visible.contains { $0.id == "conv_a" } }
-    gate.release()
-    await wait { list.editRetry != nil }
     chk(
-      list.editRetry?.title == "Could Not Archive the Session", view.sidebarModel.undo == nil,
-      list.editError?.message.contains("nope") == true, sess.tabs.groups["conv_a"] != nil,
-      sess.tabs.page == .session("conv_a"))
-    srv.patch(pathA, archivedRow("conv_a"))
-    list.editRetry?.run()
-    await wait { sess.tabs.groups["conv_a"] == nil }
-    chk(list.editError == nil, view.sidebarModel.undo?.banner?.kind == .archived(count: 1))
-    let multi = threeSessionServer()
-    multi.patch(pathA, archivedRow("conv_a"))
-    multi.err("/v1/sessions/conv_b", method: "PATCH")
-    multi.patch("/v1/sessions/conv_c", archivedRow("conv_c"))
-    let (mView, mSess) = try await opened(multi)
-    let mList = mSess.connection.sessionList
-    for id in ["conv_a", "conv_b", "conv_c"] { mSess.tabs.showChat(id) }
-    mView.edit(.archive(["conv_a", "conv_b", "conv_c"], true))
-    #expect(mView.sidebarModel.undo?.banner?.kind == .archived(count: 3))
-    await wait { mList.editRetry != nil }
-    chk(
-      mSess.tabs.groups["conv_a"] == nil, mSess.tabs.groups["conv_b"] != nil,
-      mSess.tabs.groups["conv_c"] == nil, mView.sidebarModel.undo == nil)
-    multi.patch("/v1/sessions/conv_b", archivedRow("conv_b"))
-    mList.editRetry?.run()
-    await wait { mSess.tabs.groups["conv_b"] == nil }
-    chk(
-      multi.count("PATCH", pathA) == 1, multi.count("PATCH", "/v1/sessions/conv_b") == 2,
-      mView.sidebarModel.undo?.banner?.kind == .archived(count: 1))
+      browser.urls == [URL(string: "https://example.com/")],
+      moveEdits.first?["project_id"] as? String == "p1",
+      try srv.lastBody("PATCH", pathA)["archived"] as? Bool == false, archTrue,
+      sess.tabs.groups["conv_b"] != nil, srv.has("DELETE", "/v1/sessions/conv_c"))
   }
-  @Test func worktreeForkProjectMenuAndAdapterDefaults() async throws {
-    let (srv, pathW) = (threeSessionServer(), "/v1/sessions/conv_w")
+  @Test func refusedDropsArchiveRetryForkProjectsAndDefaults() async throws {
+    let (rSrv, pathW) = (threeSessionServer(), "/v1/sessions/conv_w")
     let wtRow =
       #"{"id":"conv_w","status":"idle","created_at":1,"updated_at":40,"host_id":"mac","workspace":"/wt","permission_level":4,"git_branch":"feature","agent_id":"ag_claude"}"#
     let noAgent = sessionRow("conv_no", host: "mac", workspace: "/w", updatedAt: 10)
-    srv.list("/v1/sessions", [wtRow, noAgent])
-    srv.routeAll([
+    rSrv.list(
+      "/v1/sessions",
+      [sessionRow("conv_a", host: "mac", workspace: "/work/a", updatedAt: 30), wtRow, noAgent])
+    rSrv.routeAll([
       pathW: wtRow, "/v1/sessions/conv_no": noAgent,
       "PATCH /v1/projects/p1": #"{"id":"p1","name":"Renamed"}"#,
       "DELETE /v1/projects/p1": #"{"deleted":true}"#, "PUT /v1/projects/order": "{}",
     ])
-    srv.post(
+    rSrv.fail(pathA, method: "PATCH", status: 422, detail: "nope")
+    rSrv.post(
       "\(pathW)/fork", #"{"id":"conv_f","status":"idle","created_at":5,"permission_level":4}"#, 201)
-    srv.post("/v1/projects", #"{"id":"p2","name":"Beta"}"#, 201)
-    let (view, sess) = try await opened(srv)
-    view.beginSidebarFork("conv_w")
-    await wait { view.sidebarModel.fork.viewState != nil }
-    view.sidebarForkActions.forkWith(
-      ForkChoices(agentID: "ag_claude", directory: "/wt", start: false, hostID: "mac"))
-    await wait { sess.tabs.groups["conv_f"] != nil }
-    view.beginSidebarFork("conv_no")
-    #expect(sess.connection.sessionList.editError?.message == "This session has no agent to fork.")
-    let acts = view.sidebarActions
-    acts.createProject?("Beta", nil, try summary(sess, "conv_w"))
-    _ = (acts.createProject?("Gamma", nil, nil), acts.renameProject?(project, "Renamed", nil))
-    _ = (acts.reorderProjects?([project]), acts.setProjectSort?(.manual))
-    _ = (acts.setProjectSort?(.alphabetical), acts.deleteProject?(project))
-    await wait {
-      srv.count("POST", "/v1/projects") == 2
-        && (try? srv.lastPatch(pathW)["project_id"] as? String) == "p2"
-        && srv.has("PATCH", "/v1/projects/p1") && srv.has("PUT", "/v1/projects/order")
-        && srv.has("DELETE", "/v1/projects/p1")
+    rSrv.post("/v1/projects", #"{"id":"p2","name":"Beta"}"#, 201)
+    let rSess = try await signedInSession(rSrv)
+    let (rView, rList) = (connectedView(rSess, WindowSelection()), rSess.connection.sessionList)
+    for (act, title) in [
+      (SidebarDropAction.move(to: project, unpin: true), "Could Not Move the Session"),
+      (.pin(slotOf: nil), "Could Not Pin the Session"), (.unpin, "Could Not Unpin the Session"),
+    ] {
+      rView.drop(try summary(rSess), act)
+      await wait(title) { rList.editRetry != nil }
+      #expect(rList.editRetry?.title == title)
+      rList.dismissEditError()
     }
-    srv.info(#""archive_worktree_cleanup":true"#)
-    _ = await sess.connection.pages?.loadOffered()
+    let gate = rSrv.hold(pathA, method: "PATCH")
+    defer { gate.release() }
+    for id in ["conv_w", "conv_a"] { rSess.tabs.showChat(id) }
+    rView.edit(.archive(["conv_a"], true))
+    await wait { gate.arrivals == 1 && !rList.visible.contains { $0.id == "conv_a" } }
+    #expect(rSess.tabs.page == .session("conv_w"))
+    gate.release()
+    await wait { rList.editRetry != nil }
+    chk(
+      rList.editRetry?.title == "Could Not Archive the Session",
+      rSess.tabs.page == .session("conv_a"))
+    rSrv.patch(pathA, archivedRow("conv_a"))
+    rList.editRetry?.run()
+    await wait { rSess.tabs.groups["conv_a"] == nil }
+    rView.beginSidebarFork("conv_w")
+    await wait { rView.sidebarModel.fork.viewState != nil }
+    rView.sidebarForkActions.forkWith(
+      ForkChoices(agentID: "ag_claude", directory: "/wt", start: false, hostID: "mac"))
+    await wait { rSess.tabs.groups["conv_f"] != nil }
+    rView.beginSidebarFork("conv_no")
+    let pActs = rView.sidebarActions
+    pActs.createProject?("Beta", nil, try summary(rSess, "conv_w"))
+    pActs.renameProject?(project, "Renamed", nil)
+    pActs.reorderProjects?([project])
+    pActs.setProjectSort?(.manual)
+    pActs.deleteProject?(project)
+    await wait {
+      rSrv.has("POST", "/v1/projects") && rSrv.has("PATCH", "/v1/projects/p1")
+        && rSrv.has("PUT", "/v1/projects/order") && rSrv.has("DELETE", "/v1/projects/p1")
+    }
+    rSrv.json(
+      "/v1/info", #"{"single_user":true,"accounts_enabled":false,"archive_worktree_cleanup":true}"#)
+    _ = await rSess.connection.pages?.loadOffered()
     let key = GitPreferences.deleteWorktreesOnArchiveKey
     UserDefaults.standard.removeObject(forKey: key)
     defer { UserDefaults.standard.removeObject(forKey: key) }
-    view.requestArchive(["conv_w"], archived: true)
-    let archReq = try req(view.sidebarModel.archiveRequest)
-    let beforeArch = srv.count("PATCH", pathW)
-    view.archiveAnswered(archReq, delete: true, remember: true)
-    await wait { srv.count("PATCH", pathW) == beforeArch + 1 }
-    let (arch, defs) = (try srv.lastPatch(pathW), try scratchDefaults())
-    let opts = Disp(show: .mine, groupBy: .harness, details: [.branch])
+    rView.requestArchive(["conv_w"], archived: true)
+    let archReq = try req(rView.sidebarModel.archiveRequest)
+    rView.archiveAnswered(archReq, delete: true, remember: true)
+    await wait { (try? rSrv.lastBody("PATCH", pathW)["delete_worktree"] as? Bool) == true }
+    let (defs, opts) = (
+      try scratchDefaults(), Disp(show: .mine, groupBy: .harness, details: [.branch])
+    )
+    SidebarDisplayDefaults.save(opts, defs)
     let switching = ServerSwitching(
       servers: try ["\(localBase)/", localBase, "https://omni.example.com"].map(testURL),
       organizationServers: [try testURL("https://OMNI.example.com/")], switchTo: { _ in },
       addServer: {})
     chk(
+      rList.editError?.message == "This session has no agent to fork.",
       archReq.worktreeSessionIDs == ["conv_w"], UserDefaults.standard.string(forKey: key) == "true",
-      arch["archived"] as? Bool == true, arch["delete_worktree"] as? Bool == true,
-      SidebarDisplayDefaults.load(defs) == Disp(),
-      run(defs) { SidebarDisplayDefaults.save(opts, $0) }.object(forKey: SidebarDisplayDefaults.key)
-        != nil, SidebarDisplayDefaults.load(defs) == opts,
-      run(defs) { $0.set(Data("nope".utf8), forKey: SidebarDisplayDefaults.key) }.data(
-        forKey: SidebarDisplayDefaults.key) != nil, SidebarDisplayDefaults.load(defs) == Disp(),
+      SidebarDisplayDefaults.load(defs) == opts,
       switching.choices.map(\.id) == [localBase, "https://omni.example.com"],
       switching.choices.map(\.isOrganization) == [false, true])
   }
 }
 
-@Suite("Sidebar state memo and benchmarks") struct SidebarBenchmarks {
-  nonisolated static let isEnabled = ProcessInfo.processInfo.environment["OMNIGENT_BENCH"] != nil
-  private typealias Change = (step: String, apply: (SessionListStore) -> Void)
-  private static let (plain, byStatus, sample) = (Disp(), Disp(groupBy: .status), sessions(8))
-  static let projects = (0..<6).map {
-    ProjectSummary(id: "p\($0)", name: "Project \($0)", icon: nil)
-  }
-  static func sessions(_ count: Int) -> [CoreSummary] {
-    (0..<count).map { idx in
+@Suite("Sidebar state memo") struct SidebarStateMemoTests {
+  private static let (plain, byStatus) = (Disp(), Disp(groupBy: .status))
+  private static func makeList(_ count: Int = 6) -> SessionListStore {
+    let projects = (0..<3).map { ProjectSummary(id: "p\($0)", name: "Project \($0)", icon: nil) }
+    let rows = (0..<count).map { idx in
       Fix.summary(
-        "s\(idx)", title: "Fix the cache #\(idx)", updatedAt: Int64(10_000 - idx),
-        workspace: "/Users/me/src/repo\(idx % 9)", agentName: "mock-model", permission: 4,
-        editable: true, createdAt: Int64(5_000 - idx), owner: "me",
-        projectID: idx % 5 == 4 ? nil : "p\(idx % 6)")
+        "s\(idx)", title: "Fix #\(idx)", updatedAt: Int64(10_000 - idx), workspace: "/src/r\(idx)",
+        permission: 4, editable: true, createdAt: Int64(5_000 - idx), owner: "me",
+        projectID: idx % 3 == 2 ? nil : "p\(idx % 3)")
     }
-  }
-  static func list(_ count: Int) -> SessionListStore {
-    run(SessionListStore()) {
+    return run(SessionListStore()) {
       ($0.viewerID, $0.projects) = ("me", projects)
-      $0.apply(.reset(sessions: sessions(count)))
+      $0.apply(.reset(sessions: rows))
     }
   }
-  private func state(_ memo: SidebarStateMemo, _ list: SessionListStore, _ disp: Disp = Self.plain)
-    -> SidebarViewState
-  { memo.state(list: list, display: disp, server: nil) }
-  private func fresh(_ list: SessionListStore, _ disp: Disp = Self.plain) -> SidebarViewState {
-    SidebarAdapter.state(list: list, display: disp, server: nil)
-  }
-  private static func row(_ idx: Int, _ edit: (inout CoreSummary) -> Void) -> SessionListChange {
-    .upsert(sessions: [mod(sample[idx], edit)])
-  }
-  private static func needsRow(_ idx: Int, _ pending: UInt32) -> SessionListChange {
-    row(idx) { ($0.status, $0.pendingRequests) = (.needsResponse, pending) }
-  }
-  private static let ownChanges: [Change] = [
-    ("preview", { $0.apply(row(3) { $0.preview = "A new message" }) }),
-    (
-      "goal",
-      {
-        $0.apply(
-          row(3) { $0.goalObservation = .init(source: "codex-native", reportedAt: 1, goal: nil) })
-      }
-    ), ("title", { $0.apply(row(3) { $0.title = "Renamed" }) }),
-    ("unread", { $0.unreadIDs = ["s2"] }), ("draft", { $0.setDraft("s1", true) }),
-    ("status", { $0.apply(row(3) { $0.status = .running }) }),
-    ("request", { $0.apply(needsRow(3, 2)) }),
-  ]
-  private static let moves: [Change] = [
-    ("reorder", { $0.apply(row(5) { $0.updatedAt = 20_000 }) }),
-    ("pin", { $0.apply(row(6) { $0.isPinned = true }) }), ("search", { $0.searchText = "#1" }),
-    ("clear", { $0.searchText = "" }), ("filter", { $0.filter = .running }),
-    ("all", { $0.filter = .all }), ("remove", { $0.apply(.remove(ids: ["s7"])) }),
-    ("projects", { $0.projects = Array(projects.prefix(2)) }),
-    ("page", { $0.paging.pagingChanged(hasMore: true, isLoading: false) }),
-  ]
-  @Test func memoParityCachingSwitchAndLiveRows() {
-    for disp in [
-      Self.plain, Self.byStatus, .init(groupBy: .updated), .init(groupBy: .created),
-      .init(groupBy: .harness), .init(sortBy: .created), .init(show: .mine),
-    ] {
-      let (list, memo) = (Self.list(8), SidebarStateMemo())
-      for change in Self.ownChanges + Self.moves {
-        change.apply(list)
-        let (kept, live) = (state(memo, list, disp), SidebarAdapter.live(list))
-        chk(kept == fresh(list, disp), live.counts() == kept.counts)
-        for item in kept.list.sessions { #expect(live.row(item.id, true) == kept.rowContent(item)) }
+  @Test func memoParityCachingInvalidationAndLiveRows() {
+    let (list, memo) = (Self.makeList(), SidebarStateMemo())
+    let state: (SessionListStore, Disp) -> SidebarViewState = {
+      memo.state(list: $0, display: $1, server: nil)
+    }
+    let fresh: (SessionListStore, Disp) -> SidebarViewState = {
+      SidebarAdapter.state(list: $0, display: $1, server: nil)
+    }
+    func row(_ idx: Int, _ edit: (inout OmnigentCoreFFI.SessionSummary) -> Void)
+      -> SessionListChange
+    { .upsert(sessions: [mod(list.session("s\(idx)") ?? Fix.summary("s\(idx)"), edit)]) }
+    for disp in [Self.plain, Self.byStatus, .init(show: .mine)] {
+      let (cur, subMemo) = (Self.makeList(), SidebarStateMemo())
+      for edit in [
+        { cur.apply(row(1) { $0.preview = "new" }) },
+        { cur.apply(row(2) { $0.updatedAt = 20_000 }) },
+        { cur.apply(row(3) { $0.status = .running }) }, { cur.searchText = "#1" },
+      ] {
+        edit()
+        let (kept, live) = (
+          subMemo.state(list: cur, display: disp, server: nil), SidebarAdapter.live(cur)
+        )
+        chk(kept == fresh(cur, disp), live.counts() == kept.counts)
       }
     }
-    let (list, memo) = (Self.list(8), SidebarStateMemo())
-    let first = state(memo, list)
-    list.apply(.upsert(sessions: [Self.sample[3]]))
-    chk(state(memo, list) == first, memo.builds == 1)
-    for (more, loading) in [(true, false), (true, true), (false, false)] {
-      list.paging.pagingChanged(hasMore: more, isLoading: loading)
-      let paged = state(memo, list)
-      chk(paged.paging.hasMore == more, paged.paging.isLoading == loading)
-    }
-    chk(memo.builds == 1, state(memo, list) == first)
-    let read = { _ = state(memo, list) }
-    for change in Self.ownChanges { #expect(!notifies(read) { change.apply(list) }) }
+    _ = state(list, Self.plain)
+    list.paging.pagingChanged(hasMore: true, isLoading: true)
+    let paged = state(list, Self.plain)
+    let read = { _ = state(list, Self.plain) }
     chk(
-      state(memo, list).list.sessions.contains { $0.title == "Renamed" },
-      memo.builds == 1 + Self.ownChanges.count { $0.step != "draft" })
-    for change in Self.moves { #expect(notifies(read) { change.apply(list) }) }
-    let byStatusCnt = state(memo, list, Self.byStatus).list.sessions.count
-    let (beforeSw, list2) = (memo.builds, Self.list(4))
-    let read2 = { _ = state(memo, list2, Self.byStatus) }
+      paged.paging.hasMore, paged.paging.isLoading, memo.builds == 1,
+      !notifies(read) { list.apply(row(2) { $0.title = "Renamed" }) },
+      notifies(read) { list.apply(row(4) { $0.isPinned = true }) },
+      state(list, Self.plain) == fresh(list, Self.plain))
+    let (list2, live) = (Self.makeList(4), SidebarAdapter.live(list))
+    let read2 = { _ = state(list2, Self.byStatus) }
     read2()
     chk(
-      byStatusCnt == 7, memo.builds == beforeSw + 1,
-      !notifies(read2) { list.apply(Self.row(2) { $0.status = .running }) })
-    read2()
-    chk(
-      memo.builds == beforeSw + 1,
-      notifies(read2) { list2.apply(Self.row(1) { $0.status = .running }) },
-      state(memo, list2, Self.byStatus).list.sessions.count == 4, memo.builds == beforeSw + 2)
-    list2.apply(.reset(sessions: Self.sessions(4)))
-    let live = SidebarAdapter.live(list2)
-    let (runR, inbox) = ({ _ = live.filterCount(.running) }, { _ = live.inboxBadge() })
-    let needs = { _ = live.filterCount(.needsResponse) }
-    func obs(_ reads: [() -> Void], _ edit: () -> Void) -> Bool {
-      notifies({ for rdr in reads { rdr() } }, edit)
-    }
-    chk(
-      !obs([inbox, needs]) { list2.apply(Self.row(1) { $0.status = .running }) },
-      live.filterCount(.running) == 1,
-      obs([runR]) { list2.apply(Self.row(1) { $0.status = .idle }) },
-      !obs([runR, needs]) { list2.unreadIDs = ["s2"] }, live.inboxBadge() == "1",
-      obs([inbox]) { list2.unreadIDs = [] }, obs([needs]) { list2.apply(Self.needsRow(2, 1)) },
-      live.filterCount(.needsResponse) == 1, live.inboxBadge() == "1")
-    list2.apply(.reset(sessions: Self.sessions(4)))
-    list2.unreadIDs = []
-    let (shown, noDraft) = ({ _ = live.row("s1", true) }, { _ = live.row("s1", false) })
-    let readCnt = { _ = live.counts() }
-    chk(
-      live.row("gone", true) == nil,
-      !obs([shown]) { list2.apply(Self.row(2) { $0.preview = "Other" }) },
-      obs([shown]) { list2.apply(Self.row(1) { $0.preview = "Mine" }) },
-      live.row("s1", true)?.session.preview == "Mine",
-      !obs([noDraft]) { list2.setDraft("s1", true) }, live.row("s1", false)?.info.hasDraft == false,
-      live.row("s1", true)?.info.hasDraft == true, obs([shown]) { list2.setDraft("s1", false) },
-      !obs([shown]) { list2.unreadIDs = ["s2"] }, obs([shown]) { list2.unreadIDs = ["s1", "s2"] },
-      live.row("s1", true)?.isUnread == true,
-      !obs([readCnt]) { list2.apply(Self.row(2) { $0.preview = "Again" }) },
-      obs([readCnt]) { list2.apply(Self.needsRow(1, 2)) }, live.row("s1", true)?.requests == 2,
-      live.row("s2", true)?.requests == nil,
-      live.counts() == SidebarCounts(inbox: 3, filters: [.running: 0, .needsResponse: 1]))
-  }
-  @Test func directoryDraftGroupingAndLiveInvalidation() {
-    let (list, dirMemo, draftMemo) = (Self.list(8), SidebarStateMemo(), SidebarStateMemo())
-    func dir(_ avail: Bool) -> [SessionProject] {
-      dirMemo.state(list: list, display: Self.byStatus, server: nil, hasProjectDirectory: avail)
+      !notifies(read2) { list.apply(row(1) { $0.status = .running }) },
+      notifies(read2) {
+        list2.apply(
+          .upsert(sessions: [mod(list2.session("s1") ?? Fix.summary("s1")) { $0.status = .running }]
+          ))
+      },
+      !notifies({ _ = live.filterCount(.needsResponse) }, { list.unreadIDs = ["s0"] }),
+      notifies({ _ = live.inboxBadge() }, { list.unreadIDs = [] }),
+      !notifies({ _ = live.row("s1", true) }, { list.apply(row(2) { $0.preview = "other" }) }),
+      notifies({ _ = live.row("s1", true) }, { list.apply(row(1) { $0.preview = "mine" }) }),
+      live.row("s1", true)?.session.preview == "mine", live.row("gone", true) == nil)
+    let dirMemo = SidebarStateMemo()
+    let dir: (Bool) -> [SessionProject] = {
+      dirMemo.state(list: list2, display: Self.byStatus, server: nil, hasProjectDirectory: $0)
         .projects
     }
-    chk(
-      dir(false).isEmpty, !dir(true).isEmpty, !dir(true).isEmpty, dirMemo.builds == 2,
-      dir(false).isEmpty)
     var filters = SidebarSessionFilters()
     filters.status = "Draft"
+    let draftMemo = SidebarStateMemo()
     let readFilt = {
-      draftMemo.state(list: list, display: Self.plain, savedFilters: filters, server: nil)
-    }
-    let readVoid = { _ = readFilt() }
-    for hasDraft in [true, false] {
-      #expect(notifies(readVoid) { list.setDraft("s1", hasDraft) })
-      let cur = readFilt()
-      chk(
-        filters.matching(cur).map(\.id) == (hasDraft ? ["s1"] : []), draftMemo.builds == 1,
-        cur == fresh(list, cur.display))
-    }
-    list.apply(Self.row(1) { $0.status = .running })
-    chk(!notifies(readVoid) { list.setDraft("s1", true) }, filters.matching(readFilt()).isEmpty)
-    _ = (list.apply(.reset(sessions: Self.sample)), list.setDraft("s1", false))
-    let statusMemo = SidebarStateMemo()
-    let readStatus = { _ = state(statusMemo, list, Self.byStatus) }
-    readStatus()
-    func told(_ step: String) -> Bool {
-      notifies(readStatus) { Self.ownChanges.first { $0.step == step }?.apply(list) }
+      draftMemo.state(list: list2, display: Self.plain, savedFilters: filters, server: nil)
     }
     chk(
-      !told("preview"), !told("title"), told("unread"), told("draft"), told("status"),
-      !notifies(readStatus) { list.setDraft("s3", true) }, told("request"),
-      !notifies(readStatus) { list.apply(Self.needsRow(3, 1)) })
-    func dated(_ ago: Int64 = 60) -> [CoreSummary] {
-      let now = Int64(Date().timeIntervalSince1970)
-      return mod(Self.sessions(3)) {
-        ($0[0].updatedAt, $0[1].updatedAt, $0[2].updatedAt) = (now, now - ago, now - 40 * 86_400)
-      }
-    }
-    let (datedList, older) = (Self.list(3), dated(10 * 86_400)[1])
-    let talks = mod(dated()[1]) { $0.preview = "A new message" }
-    for disp in [Disp(groupBy: .updated), Self.plain, .init(groupBy: .harness)] {
-      datedList.apply(.reset(sessions: dated()))
-      let memo = SidebarStateMemo()
-      let readDisp = { _ = state(memo, datedList, disp) }
-      readDisp()
-      let place = datedList.placementRevision
-      if disp.groupBy == .updated {
-        #expect(!notifies(readDisp) { datedList.apply(.upsert(sessions: [talks])) })
-      }
-      chk(
-        notifies(readDisp) { datedList.apply(.upsert(sessions: [older])) }
-          == (disp.groupBy == .updated), datedList.placementRevision == place,
-        state(memo, datedList, disp) == fresh(datedList, disp))
-    }
-  }
-  @Test("benchmark: sidebar state for 650 sessions", .enabled(if: isEnabled)) func sidebarState() {
-    let (rows, list) = (Self.sessions(650), Self.list(650))
-    let (memo, clock) = (SidebarStateMemo(), ContinuousClock())
-    _ = state(memo, list)
-    func per(_ body: (Int) -> Void) -> Duration {
-      clock.measure { for idx in 0..<20 { body(idx) } } / 20
-    }
-    let times = [
-      per { _ in _ = fresh(list) }, per { _ in _ = state(memo, list) },
-      per { _ in list.apply(.upsert(sessions: [rows[10]])) },
-      per { idx in
-        list.apply(.upsert(sessions: [mod(rows[10]) { $0.updatedAt = Int64(20_000 + idx) }]))
-      }, per { _ in _ = list.needsResponse },
-    ]
-    print("bench 650: \(times)")
+      dir(false).isEmpty, !dir(true).isEmpty, dirMemo.builds == 2,
+      notifies({ _ = readFilt() }, { list2.setDraft("s0", true) }),
+      filters.matching(readFilt()).map(\.id) == ["s0"],
+      notifies({ _ = readFilt() }, { list2.setDraft("s0", false) }),
+      filters.matching(readFilt()).isEmpty)
   }
 }

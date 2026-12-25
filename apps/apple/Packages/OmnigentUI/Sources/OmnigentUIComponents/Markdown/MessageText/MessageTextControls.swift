@@ -6,30 +6,52 @@ import OmnigentPlatform
   public import UniformTypeIdentifiers
   extension NSScrollView {
     func legacyHorizontalBarHeight(overflows: Bool) -> CGFloat {
-      scrollerStyle == .legacy && overflows
-        ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+      scrollerStyle == .legacy && overflows ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+    }
+  }
+  extension NSView {
+    func replaceTrackingArea(_ slot: inout NSTrackingArea?, options: NSTrackingArea.Options) {
+      let prev = slot
+      slot = nil
+      if let prev { removeTrackingArea(prev) }
+      let area = NSTrackingArea(rect: .zero, options: options, owner: self)
+      slot = area
+      addTrackingArea(area)
     }
   }
   class MarkdownSheetPanel: NSPanel {
+    static func dismiss<Window: NSWindow>(_ slot: inout Window?) {
+      let win = slot
+      slot = nil
+      if let win { win.sheetParent?.endSheet(win) }
+    }
     init(owner: NSWindow, maxW: CGFloat, maxH: CGFloat, minW: CGFloat, minH: CGFloat) {
       let size = owner.contentLayoutRect.size
       let rect = cgRect(0, 0, min(maxW, max(minW, size.width)), min(maxH, max(minH, size.height)))
-      super.init(
-        contentRect: rect, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+      super.init(contentRect: rect, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
       (isReleasedWhenClosed, isRestorable) = (false, false)
     }
     @objc func closeSheet() { sheetParent?.endSheet(self) }
     override func cancelOperation(_ sender: Any?) { closeSheet() }
   }
   extension NSButton {
+    var captionWidth: CGFloat { (image?.size.width ?? 0) + Gap.extraSmall + attributedTitle.size().width }
+    func fitHeaderCopyWidth(in fullW: CGFloat, label: NSView?) -> CGFloat {
+      let (target, cap) = (Theme.Control.target, captionWidth)
+      if let label {
+        let room = fullW - 2 * Gap.medium - 2 * target - 3 * Gap.small
+        let pos: NSControl.ImagePosition = room < label.intrinsicContentSize.width + cap ? .imageOnly : .imageLeading
+        if imagePosition != pos { imagePosition = pos }
+      }
+      return max(target, imagePosition != .imageOnly ? cap : 0)
+    }
     func configureIcon(
       _ symbol: String?, label: String, id: String? = nil, tip: String? = nil,
       pointSize: CGFloat? = nil, tint: NSColor? = .secondaryLabelColor,
       accessibleCell: Bool = false, target: AnyObject? = nil, action: Selector? = nil
     ) {
       if accessibleCell { cell = MacPressButton.AccessibleCell() }
-      (isBordered, title, imagePosition) = (false, "", .imageOnly)
-      (contentTintColor, self.target, self.action) = (tint, target, action)
+      (isBordered, title, imagePosition, contentTintColor, self.target, self.action) = (false, "", .imageOnly, tint, target, action)
       if let symbol { image = pointSize.flatMap { .sym(symbol, $0) } ?? .sym(symbol) }
       if let tip { setToolTip(tip) }
       a11y(id: id, label: label)
@@ -45,9 +67,19 @@ import OmnigentPlatform
   typealias MessageTextTableControls = MessageTableControlsView
   extension UITextView {
     func configureReadOnly(scrollable: Bool = false, inset: UIEdgeInsets = .zero) {
-      (isScrollEnabled, isEditable, isSelectable) = (scrollable, false, true)
-      (backgroundColor, textContainerInset) = (.clear, inset)
+      (isScrollEnabled, isEditable, isSelectable, backgroundColor, textContainerInset) = (scrollable, false, true, .clear, inset)
       (textContainer.lineFragmentPadding, contentInsetAdjustmentBehavior) = (0, .never)
+    }
+  }
+  extension UIScrollView {
+    func configureHorizontalStrip() {
+      (contentInsetAdjustmentBehavior, showsVerticalScrollIndicator, isDirectionalLockEnabled) = (.never, false, true)
+    }
+  }
+  extension UITextItem {
+    func linkAction(fallback: UIAction, open: @escaping @MainActor (URL) -> Void) -> UIAction {
+      guard case .link(let url) = content else { return fallback }
+      return UIAction { _ in open(url) }
     }
   }
 #endif
@@ -102,44 +134,28 @@ final class MessageCodeHeaderView: NativeLayoutView {
       }
     }
     init(language: String?, code: String, palette: MTPalette, showsLanguage: Bool = false) {
-      (self.code, self.language) = (code, language)
-      (self.palette, labelFont) = (palette, palette.sectionFont)
-      languageLabel = Self.makeLanguageLabel(language, shows: showsLanguage)
-      copyButton = MessageHoverButton(highlight: palette.hover)
+      (self.code, self.language, self.palette, labelFont) = (code, language, palette, palette.sectionFont)
+      (languageLabel, copyButton) = (Self.makeLanguageLabel(language, shows: showsLanguage), MessageHoverButton(highlight: palette.hover))
       super.init(frame: .zero)
       let (size, tint) = (palette.style.ramp.body, palette.secondary)
-      wrapButton.configureIcon(
-        "text.word.spacing", label: "Wrap code lines", pointSize: size, tint: tint, target: self,
-        action: #selector(toggleWrap))
+      wrapButton.configureIcon("text.word.spacing", label: "Wrap code lines", pointSize: size, tint: tint, target: self, action: #selector(toggleWrap))
       wrapButton.setButtonType(.pushOnPushOff)
-      downloadButton.configureIcon(
-        "arrow.down.circle", label: "Download code", id: "markdown.code.download",
-        tip: "Download code", pointSize: size, tint: tint, target: self, action: #selector(download)
-      )
-      copyButton.configureIcon(
-        nil, label: "Copy code", tip: "Copy code", tint: tint, target: self,
-        action: #selector(copyCode))
-      (copyButton.imagePosition, copyButton.imageHugsTitle) = (.imageLeading, true)
-      (copyButton.font, wrapsLines) = (labelFont, true)
-      languageLabel?.font = labelFont
-      languageLabel?.textColor = tint
+      downloadButton.configureIcon("arrow.down.circle", label: "Download code", id: "markdown.code.download", tip: "Download code", pointSize: size, tint: tint, target: self, action: #selector(download))
+      copyButton.configureIcon(nil, label: "Copy code", tip: "Copy code", tint: tint, target: self, action: #selector(copyCode))
+      (copyButton.imagePosition, copyButton.imageHugsTitle, copyButton.font, wrapsLines) = (.imageLeading, true, labelFont, true)
+      if let languageLabel { (languageLabel.font, languageLabel.textColor) = (labelFont, tint) }
       mountControls()
       showCopied(false)
     }
-    private var copyWidth: CGFloat {
-      (copyButton.image?.size.width ?? 0) + Gap.extraSmall + copyButton.attributedTitle.size().width
-    }
     var preferredWidth: CGFloat {
-      2 * Gap.medium + 5 * Gap.small + 2 * Theme.Control.target
-        + (languageLabel?.intrinsicContentSize.width ?? 0) + max(Theme.Control.target, copyWidth)
+      2 * Gap.medium + 5 * Gap.small + 2 * Theme.Control.target + (languageLabel?.intrinsicContentSize.width ?? 0) + max(Theme.Control.target, copyButton.captionWidth)
     }
     @objc private func toggleWrap() {
       wrapButton.toolTip = wrapsLines ? "Scroll long lines" : "Wrap long lines"
       wrapChanged?(wrapsLines)
     }
   #else
-    let (wrapButton, downloadButton) = (UIButton(type: .system), UIButton(type: .system))
-    let copyButton = UIButton(type: .system)
+    let (wrapButton, downloadButton, copyButton) = (UIButton(type: .system), UIButton(type: .system), UIButton(type: .system))
     private var copied = false
     var wrapsLines: Bool {
       get { wrapButton.isSelected }
@@ -148,36 +164,28 @@ final class MessageCodeHeaderView: NativeLayoutView {
         wrapButton.configureAccessibility(value: newValue ? "On" : "Off", selected: newValue)
       }
     }
-    init(
-      code: String, language: String?, palette: MTPalette, showsLanguage: Bool = false,
-      unwrap: @escaping @MainActor () -> Void
-    ) {
+    init(code: String, language: String?, palette: MTPalette, showsLanguage: Bool = false, unwrap: @escaping @MainActor () -> Void) {
       (self.code, self.language, wrapChanged) = (code, language, { _ in unwrap() })
       languageLabel = Self.makeLanguageLabel(language, shows: showsLanguage)
       super.init(frame: .zero)
       hitTestBehavior = .passThroughBackground
       wrapButton.a11y(id: "markdown.code.wrap", label: "Wrap code lines")
       downloadButton.a11y(id: "markdown.code.download", label: "Download code")
-      for (btn, act) in [
-        (wrapButton, #selector(toggleWrap)), (downloadButton, #selector(download)),
-        (copyButton, #selector(copyCode)),
-      ] { btn.addTarget(self, action: act, for: .primaryActionTriggered) }
+      for (btn, act) in [(wrapButton, #selector(toggleWrap)), (downloadButton, #selector(download)), (copyButton, #selector(copyCode))] {
+        btn.addTarget(self, action: act, for: .primaryActionTriggered)
+      }
       wrapsLines = true
       mountControls()
       apply(palette)
     }
     @objc private func toggleWrap() { wrapChanged?(!wrapsLines) }
     func apply(_ palette: MTPalette) {
-      let size = palette.style.ramp.body
-      let sym = UIImage.SymbolConfiguration(pointSize: size)
-      for (btn, name) in [(wrapButton, "text.word.spacing"), (downloadButton, "arrow.down.circle")]
-      {
+      let (size, sym) = (palette.style.ramp.body, UIImage.SymbolConfiguration(pointSize: palette.style.ramp.body))
+      for (btn, name) in [(wrapButton, "text.word.spacing"), (downloadButton, "arrow.down.circle")] {
         btn.setImage(UIImage(systemName: name, withConfiguration: sym), for: .normal)
       }
       var copy = UIButton.Configuration.plain()
-      (copy.imagePadding, copy.contentInsets, copy.preferredSymbolConfigurationForImage) = (
-        Gap.extraSmall, .zero, sym
-      )
+      (copy.imagePadding, copy.contentInsets, copy.preferredSymbolConfigurationForImage) = (Gap.extraSmall, .zero, sym)
       copy.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
         var attrs = $0
         attrs.uiKit.font = .systemFont(ofSize: size)
@@ -185,11 +193,7 @@ final class MessageCodeHeaderView: NativeLayoutView {
       }
       copyButton.configuration = copy
       for btn in [wrapButton, downloadButton, copyButton] { btn.tintColor = palette.secondary }
-      if let lbl = languageLabel {
-        (lbl.font, lbl.textColor, backgroundColor) = (
-          palette.sectionFont, palette.secondary, palette.hover
-        )
-      }
+      if let lbl = languageLabel { (lbl.font, lbl.textColor, backgroundColor) = (palette.sectionFont, palette.secondary, palette.hover) }
       showCopied(copied)
     }
   #endif
@@ -203,26 +207,16 @@ final class MessageCodeHeaderView: NativeLayoutView {
   override func arrange(in rect: CGRect) {
     let target = Theme.Control.target
     #if os(macOS)
-      if let lbl = languageLabel {
-        let room = rect.width - 2 * Gap.medium - 2 * target - 3 * Gap.small
-        let pos: NSControl.ImagePosition =
-          room < lbl.intrinsicContentSize.width + copyWidth ? .imageOnly : .imageLeading
-        if copyButton.imagePosition != pos { copyButton.imagePosition = pos }
-      }
-      let copyW = max(target, copyButton.imagePosition != .imageOnly ? copyWidth : 0)
-      let (top, rtl) = (((rect.height - target) / 2).rounded(), rightToLeft)
-      let labelY = palette.codeHeaderBaseline - (languageLabel?.firstBaselineOffsetFromTop ?? 0)
-      let labelH = languageLabel?.intrinsicContentSize.height ?? 0
+      let copyW = copyButton.fitHeaderCopyWidth(in: rect.width, label: languageLabel)
+      let (top, rtl, labelY, labelH) = (
+        ((rect.height - target) / 2).rounded(), rightToLeft,
+        palette.codeHeaderBaseline - (languageLabel?.firstBaselineOffsetFromTop ?? 0), languageLabel?.intrinsicContentSize.height ?? 0
+      )
     #else
       let copyW = max(target, copyButton.intrinsicContentSize.width.rounded(.up))
-      let (top, rtl, labelY, labelH) = (
-        Gap.extraSmall, isLayoutRightToLeft, CGFloat(0), rect.height
-      )
+      let (top, rtl, labelY, labelH) = (Gap.extraSmall, isLayoutRightToLeft, CGFloat(0), rect.height)
     #endif
-    placeHeaderBar(
-      width: bounds.maxX, top: top,
-      trailing: [(copyButton, copyW), (downloadButton, target), (wrapButton, target)],
-      label: languageLabel, labelY: labelY, labelHeight: labelH, rtl: rtl)
+    placeHeaderBar(width: bounds.maxX, top: top, trailing: [(copyButton, copyW), (downloadButton, target), (wrapButton, target)], label: languageLabel, labelY: labelY, labelHeight: labelH, rtl: rtl)
   }
   private func showCopied(_ copied: Bool) {
     let (title, icon) = (copied ? "Copied" : "Copy code", copied ? "checkmark" : "doc.on.doc")
@@ -231,7 +225,10 @@ final class MessageCodeHeaderView: NativeLayoutView {
       copyButton.setAccessibilityLabel(title)
     #else
       (self.copied, copyButton.accessibilityLabel) = (copied, title)
-      (copyButton.configuration?.title, copyButton.configuration?.image) = (title, .sym(icon))
+      if var cfg = copyButton.configuration {
+        (cfg.title, cfg.image) = (title, .sym(icon))
+        copyButton.configuration = cfg
+      }
     #endif
     requestLayout()
   }
@@ -242,9 +239,7 @@ final class MessageCodeHeaderView: NativeLayoutView {
     reset.cancel()
     showCopied(false)
   }
-  @objc private func download() {
-    exportText(code, name: "snippet.\(CodeFileExtension.for(language))")
-  }
+  @objc private func download() { exportText(code, name: "snippet.\(CodeFileExtension.for(language))") }
   @objc func copyCode() {
     Pasteboard.copy(code)
     showCopied(true)
@@ -265,8 +260,7 @@ final class MessageTableControlsView: NativeLayoutView {
     #if os(macOS)
       let view = Self(environment: nil)
     #else
-      let view = Self(
-        table: table, environment: nil, size: ctx.typeRamp.body, tint: .secondaryLabel)
+      let view = Self(table: table, environment: nil, size: ctx.typeRamp.body, tint: .secondaryLabel)
     #endif
     view.configure(table: table, in: ctx, showsExpand: showsExpand)
     return view
@@ -298,11 +292,7 @@ final class MessageTableControlsView: NativeLayoutView {
     private func updateExpandVisibility() { subviews.last?.isHidden = !showsExpand }
     func updateStamp(_ image: MTStamp?) {
       guard stamp != nil else { return }
-      if image == nil {
-        mountButtons()
-      } else if stamp?.image !== image?.image {
-        (stamp, needsDisplay) = (image, true)
-      }
+      if image == nil { mountButtons() } else if stamp?.image !== image?.image { (stamp, needsDisplay) = (image, true) }
     }
     func mountButtons() {
       guard subviews.isEmpty else { return }
@@ -311,19 +301,13 @@ final class MessageTableControlsView: NativeLayoutView {
         let btn: NSButton
         if ctrl == .expand {
           btn = NSButton()
-          btn.configureIcon(
-            ctrl.systemImage, label: ctrl.label, id: ctrl.identifier, tip: ctrl.label, target: self,
-            action: #selector(openTable))
+          btn.configureIcon(ctrl.systemImage, label: ctrl.label, id: ctrl.identifier, tip: ctrl.label, target: self, action: #selector(openTable))
           btn.isHidden = !showsExpand
         } else {
           let popup = NSPopUpButton(frame: .zero, pullsDown: true)
           (popup.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
           popup.addItem(withTitle: "")
-          for act in ctrl.actions {
-            popup.menu?.addItem(
-              withTitle: act.rawValue, action: #selector(performItem(_:)), keyEquivalent: ""
-            ).target = self
-          }
+          for act in ctrl.actions { popup.menu?.addItem(withTitle: act.rawValue, action: #selector(performItem(_:)), keyEquivalent: "").target = self }
           popup.configureIcon(nil, label: ctrl.label, id: ctrl.identifier, tip: ctrl.label)
           popup.item(at: 0)?.image = .sym(ctrl.systemImage)
           popup.synchronizeTitleAndSelectedItem()
@@ -334,9 +318,7 @@ final class MessageTableControlsView: NativeLayoutView {
       (needsLayout, needsDisplay) = (true, true)
     }
     override func draw(_ dirtyRect: NSRect) {
-      if let stamp, let ctx = NSGraphicsContext.current?.cgContext {
-        MTRaster.drawImage(stamp.image, in: stamp.frame(in: bounds), context: ctx)
-      }
+      if let stamp, let ctx = NSGraphicsContext.current?.cgContext { MTRaster.drawImage(stamp.image, in: stamp.frame(in: bounds), context: ctx) }
     }
     override func mouseDown(with event: NSEvent) {
       if stamp != nil {
@@ -352,9 +334,7 @@ final class MessageTableControlsView: NativeLayoutView {
     }
     override func arrange(in rect: CGRect) {
       let rtl = direction.map { $0 == .rightToLeft } ?? isLayoutRightToLeft
-      for (ctrl, btn) in zip(Control.allCases, subviews) {
-        btn.place(in: ctrl.frame(in: rect, rightToLeft: rtl))
-      }
+      for (ctrl, btn) in zip(Control.allCases, subviews) { btn.place(in: ctrl.frame(in: rect, rightToLeft: rtl)) }
     }
     @objc private func performItem(_ item: NSMenuItem) {
       guard let table, let act = MarkdownTableAction(rawValue: item.title) else { return }
@@ -362,13 +342,11 @@ final class MessageTableControlsView: NativeLayoutView {
     }
     func presentNativeTable(in values: TabCtx?) -> Bool {
       guard let parent = unsafe window, let table else { return false }
-      parent.beginSheet(
-        MacExpandedMarkdownTable(table: table, values: values ?? TabCtx(view: self), owner: parent))
+      parent.beginSheet(MacExpandedMarkdownTable(table: table, values: values ?? TabCtx(view: self), owner: parent))
       return true
     }
   #else
-    private var (symbolSize, symbolColor) = (nil as CGFloat?, nil as UIColor?)
-    private var overflow: UIScrollView?
+    private var (symbolSize, symbolColor, overflow) = (nil as CGFloat?, nil as UIColor?, nil as UIScrollView?)
     private(set) var buttons: [Control: UIButton] = [:]
     init(table: MDTable, environment: TranscriptTableEnvironment?, size: CGFloat, tint: UIColor) {
       (self.table, self.environment) = (table, environment)
@@ -381,14 +359,11 @@ final class MessageTableControlsView: NativeLayoutView {
         if ctrl == .expand {
           btn.addAction(.init { [weak self] _ in self?.openTable() }, for: .primaryActionTriggered)
         } else {
-          btn.menu = UIMenu(
-            children: ctrl.actions.map { act in
-              UIAction(title: act.rawValue) { [weak self] _ in
-                if let self, let table = self.table {
-                  act.run(on: table) { self.presentTextExport($0) }
-                }
-              }
-            })
+          btn.menu = UIMenu(children: ctrl.actions.map { act in
+            UIAction(title: act.rawValue) { [weak self] _ in
+              if let self, let table = self.table { act.run(on: table) { self.presentTextExport($0) } }
+            }
+          })
           btn.showsMenuAsPrimaryAction = true
         }
         buttons[ctrl] = btn
@@ -398,9 +373,7 @@ final class MessageTableControlsView: NativeLayoutView {
       updateSymbols(size: size, tint: tint)
     }
     convenience init(table: MDTable, environment: TableEnv, palette: MTPalette) {
-      self.init(
-        table: table, environment: environment, size: palette.style.ramp.body,
-        tint: palette.secondary)
+      self.init(table: table, environment: environment, size: palette.style.ramp.body, tint: palette.secondary)
     }
     private func updateExpandVisibility() {
       buttons[.expand]?.isHidden = !showsExpand
@@ -417,32 +390,21 @@ final class MessageTableControlsView: NativeLayoutView {
       }
     }
     private func setReadingOrder() {
-      accessibilityElements =
-        Control.allCases.compactMap { buttons[$0] }.filter { !$0.isHidden } as [UIButton]
+      accessibilityElements = Control.allCases.compactMap { buttons[$0] }.filter { !$0.isHidden } as [UIButton]
     }
     override func arrange(in rect: CGRect) {
       guard rect.width > 0 else { return }
-      let rtl =
-        (direction ?? environment?.values?.layoutDirection).map { $0 == .rightToLeft }
-        ?? isLayoutRightToLeft
+      let rtl = (direction ?? environment?.values?.layoutDirection).map { $0 == .rightToLeft } ?? isLayoutRightToLeft
       let barW = max(rect.width, Self.barSize(showsExpand: showsExpand).width)
       let (canvas, views) = (cgRect(0, 0, barW, rect.height), Array(buttons.values))
       if barW > rect.width {
-        let scroll: UIScrollView
-        if let cur = overflow {
-          scroll = cur
-        } else {
-          let made = UIScrollView().tabWith {
-            ($0.contentInsetAdjustmentBehavior, $0.delaysContentTouches) = (.never, false)
-            ($0.showsHorizontalScrollIndicator, $0.showsVerticalScrollIndicator) = (false, false)
-            $0.addSubviews(views)
-          }
-          overflow = made
-          addSubview(made)
-          scroll = made
+        let scroll = overflow ?? UIScrollView().tabWith {
+          ($0.contentInsetAdjustmentBehavior, $0.delaysContentTouches, $0.showsHorizontalScrollIndicator, $0.showsVerticalScrollIndicator) = (.never, false, false, false)
+          $0.addSubviews(views)
+          overflow = $0
+          addSubview($0)
         }
-        let pinned =
-          rtl && scroll.contentOffset.x >= scroll.contentSize.width - scroll.bounds.width - 0.5
+        let pinned = rtl && scroll.contentOffset.x >= scroll.contentSize.width - scroll.bounds.width - 0.5
         (scroll.frame, scroll.contentSize) = (rect, canvas.size)
         if pinned { scroll.contentOffset.x = barW - rect.width }
       } else if let old = overflow {
@@ -454,9 +416,7 @@ final class MessageTableControlsView: NativeLayoutView {
     }
     func presentTable(in ctx: TabCtx?) {
       guard let table else { return }
-      let nav = UINavigationController(
-        rootViewController: ExpandedTableController(table: table, context: ctx ?? .init(view: self))
-      )
+      let nav = UINavigationController(rootViewController: ExpandedTableController(table: table, context: ctx ?? .init(view: self)))
       nav.modalPresentationStyle = .fullScreen
       presentFromFront(nav)
     }
@@ -474,12 +434,9 @@ final class MessageTableControlsView: NativeLayoutView {
   }
 }
 #if os(macOS)
-  @MainActor protocol MessageTextKeyScrolling: AnyObject {
-    func scrollsForKey(_ event: NSEvent) -> Bool
-  }
+  @MainActor protocol MessageTextKeyScrolling: AnyObject { func scrollsForKey(_ event: NSEvent) -> Bool }
   final class MessageTextKitView: NSTextView {
-    var (fileMenu, linkAt) = (nil as ((CGPoint) -> NSMenu?)?, nil as ((CGPoint) -> URL?)?)
-    var resigned: (() -> Void)?
+    var (fileMenu, linkAt, resigned) = (nil as ((CGPoint) -> NSMenu?)?, nil as ((CGPoint) -> URL?)?, nil as (() -> Void)?)
     private(set) var dragSelection: TranscriptDragSelection?
     private weak var trackingSelection: TranscriptDragSelection?
     private var pointerArea: NSTrackingArea?
@@ -487,12 +444,10 @@ final class MessageTableControlsView: NativeLayoutView {
       if let self, let loc = unsafe turns.restingLocation(in: window) { pointerMoved(to: loc) }
     }
     private(set) var isOverLinkNow = false { didSet { turns.isWatching = isOverLinkNow } }
-    static let viewportCoversText =
-      UserDefaults.standard.string(forKey: "omnigent:message-text-viewport") == "full"
+    static let viewportCoversText = UserDefaults.standard.string(forKey: "omnigent:message-text-viewport") == "full"
     func acceptScrollSelection(_ selection: TranscriptDragSelection) { dragSelection = selection }
     override func autoscroll(with event: NSEvent) -> Bool {
-      trackingSelection?.autoscroll(with: event) { super.autoscroll(with: event) }
-        ?? super.autoscroll(with: event)
+      trackingSelection?.autoscroll(with: event) { super.autoscroll(with: event) } ?? super.autoscroll(with: event)
     }
     private func endDragSelection() {
       dragSelection?.clear()
@@ -503,25 +458,14 @@ final class MessageTableControlsView: NativeLayoutView {
       get { Self.viewportCoversText ? bounds : super.preparedContentRect }
       set { super.preparedContentRect = newValue }
     }
-    private static func isStringType(_ type: NSPasteboard.PasteboardType) -> Bool {
-      type == .string || type.rawValue == "NSStringPboardType"
-    }
-    override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
-      super.writablePasteboardTypes.filter(Self.isStringType)
-    }
-    func copiedText(in range: NSRange) -> String {
-      textContentStorage?.attributedString?.messageCopyText(in: range) ?? ""
-    }
-    var copiedSelection: String { selectedRanges.map { copiedText(in: $0.rangeValue) }.nlJoined }
-    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType])
-      -> Bool
-    {
+    private static func isStringType(_ type: NSPasteboard.PasteboardType) -> Bool { type == .string || type.rawValue == "NSStringPboardType" }
+    override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { super.writablePasteboardTypes.filter(Self.isStringType) }
+    func copiedText(in range: NSRange) -> String { textContentStorage?.attributedString?.messageCopyText(in: range) ?? "" }
+    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
       let (plain, cross) = (types.filter(Self.isStringType), dragSelection?.text)
-      guard !plain.isEmpty, selectedRange().length > 0 || cross?.isEmpty == false else {
-        return false
-      }
+      guard !plain.isEmpty, selectedRange().length > 0 || cross?.isEmpty == false else { return false }
       pboard.declareTypes(plain, owner: nil)
-      let text = cross?.nilIfEmpty ?? copiedSelection
+      let text = cross?.nilIfEmpty ?? selectedRanges.map { copiedText(in: $0.rangeValue) }.nlJoined
       return plain.allSatisfy { pboard.setString(text, forType: $0) }
     }
     override func resignFirstResponder() -> Bool {
@@ -535,31 +479,21 @@ final class MessageTableControlsView: NativeLayoutView {
       return didResign
     }
     override func menu(for event: NSEvent) -> NSMenu? {
-      fileMenu?(convert(event.locationInWindow, from: nil))
-        ?? (selectedRange().length > 0 ? super.menu(for: event) : nil)
+      fileMenu?(convert(event.locationInWindow, from: nil)) ?? (selectedRange().length > 0 ? super.menu(for: event) : nil)
     }
     override func rightMouseDown(with event: NSEvent) {
       if let menu = fileMenu?(convert(event.locationInWindow, from: nil)) {
         NSMenu.popUpContextMenu(menu, with: event, for: self)
         return
       }
-      if selectedRange().length > 0 {
-        super.rightMouseDown(with: event)
-      } else {
-        unsafe nextResponder?.rightMouseDown(with: event)
-      }
+      if selectedRange().length > 0 { super.rightMouseDown(with: event) } else { unsafe nextResponder?.rightMouseDown(with: event) }
     }
     override func keyDown(with event: NSEvent) {
-      if !(event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "c") {
-        endDragSelection()
-      }
+      if !(event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "c") { endDragSelection() }
       if !isEditable, let root = unsafe superview,
-        let hit = sequence(first: root, next: { unsafe $0.superview }).first(where: {
-          $0 is any MessageTextKeyScrolling
-        }) as? any MessageTextKeyScrolling, hit.scrollsForKey(event)
-      {
-        return
-      }
+        let hit = sequence(first: root, next: { unsafe $0.superview }).first(where: { $0 is any MessageTextKeyScrolling }) as? any MessageTextKeyScrolling,
+        hit.scrollsForKey(event)
+      { return }
       super.keyDown(with: event)
     }
     override func mouseDown(with event: NSEvent) {
@@ -568,31 +502,17 @@ final class MessageTableControlsView: NativeLayoutView {
       let drag = TranscriptDragSelection(origin: self, event: event)
       (dragSelection, trackingSelection) = (drag, drag)
       super.mouseDown(with: event)
-      if let rel = NSApp.currentEvent, rel.type == .leftMouseUp, rel.timestamp >= event.timestamp,
-        let drag
-      {
+      if let rel = NSApp.currentEvent, rel.type == .leftMouseUp, rel.timestamp >= event.timestamp, let drag {
         drag.finish(with: rel, originalSelection: dragSelection === drag)
         if unsafe window?.firstResponder !== self { dragSelection = nil }
-        NotificationCenter.default.post(
-          name: NSTextView.didChangeSelectionNotification,
-          object: unsafe drag.watcher?.window?.firstResponder)
+        NotificationCenter.default.post(name: NSTextView.didChangeSelectionNotification, object: unsafe drag.watcher?.window?.firstResponder)
       }
       trackingSelection = nil
       if drag?.text.isEmpty != false { dragSelection = nil }
     }
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      let prev = pointerArea
-      pointerArea = nil
-      if let prev { removeTrackingArea(prev) }
-      let area = NSTrackingArea(
-        rect: .zero,
-        options: [
-          .mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect,
-        ],
-        owner: self)
-      pointerArea = area
-      addTrackingArea(area)
+      replaceTrackingArea(&pointerArea, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect])
     }
     override func mouseMoved(with event: NSEvent) {
       super.mouseMoved(with: event)
@@ -628,9 +548,7 @@ final class MessageTableControlsView: NativeLayoutView {
         (isOwnText(at: loc) ? NSCursor.iBeam : NSCursor.arrow).set()
       }
     }
-    func isOverLink(_ loc: NSPoint) -> Bool {
-      linkAt?(convert(loc, from: nil)) != nil && isOwnText(at: loc)
-    }
+    func isOverLink(_ loc: NSPoint) -> Bool { linkAt?(convert(loc, from: nil)) != nil && isOwnText(at: loc) }
     private func isOwnText(at loc: NSPoint) -> Bool {
       guard let content = unsafe window?.contentView else { return false }
       let hit = unsafe content.hitTest(content.superview?.convert(loc, from: nil) ?? loc)
@@ -638,24 +556,14 @@ final class MessageTableControlsView: NativeLayoutView {
     }
     func configureForMessage(palette: MTPalette) {
       (isEditable, isSelectable, isRichText, importsGraphics) = (false, true, true, false)
-      (drawsBackground, textContainerInset, usesFindBar, usesFindPanel) = (
-        false, .zero, false, false
-      )
-      (isVerticallyResizable, isHorizontallyResizable, isIncrementalSearchingEnabled) = (
-        false, false, false
-      )
-      (displaysLinkToolTips, enabledTextCheckingTypes) = (false, 0)
-      linkTextAttributes = [
-        .foregroundColor: palette.link, .underlineStyle: singleUnderline,
-        .cursor: NSCursor.pointingHand,
-      ]
+      (drawsBackground, textContainerInset, usesFindBar, usesFindPanel) = (false, .zero, false, false)
+      (isVerticallyResizable, isHorizontallyResizable, isIncrementalSearchingEnabled, displaysLinkToolTips, enabledTextCheckingTypes) = (false, false, false, false, 0)
+      linkTextAttributes = [.foregroundColor: palette.link, .underlineStyle: singleUnderline, .cursor: NSCursor.pointingHand]
     }
   }
   final class MessageHoverButton: NSButton {
     private let highlight: NSColor
-    private(set) var isHovered = false {
-      didSet { if isHovered != oldValue { needsDisplay = true } }
-    }
+    private(set) var isHovered = false { didSet { if isHovered != oldValue { needsDisplay = true } } }
     init(highlight: NSColor) {
       self.highlight = highlight
       super.init(frame: .zero)
@@ -674,20 +582,15 @@ final class MessageTableControlsView: NativeLayoutView {
   }
   /// Saves text or data via `NSSavePanel` and reports write failures.
   @MainActor public enum MessageTextExport {
-    static func save(_ text: String, name: String, type: UTType? = nil, from view: NSView) {
-      save(Data(text.utf8), name: name, type: type, from: view)
-    }
+    static func save(_ text: String, name: String, type: UTType? = nil, from view: NSView) { save(Data(text.utf8), name: name, type: type, from: view) }
     /// Presents a save panel in the originating window and reports write failures.
     public static func save(
       _ data: Data, name: String, type: UTType?, from view: NSView,
-      allowsWrite: (() -> Bool)? = nil,
-      finished: (@MainActor (Result<URL, any Error>) -> Void)? = nil
+      allowsWrite: (() -> Bool)? = nil, finished: (@MainActor (Result<URL, any Error>) -> Void)? = nil
     ) {
       let panel = NSSavePanel()
       (panel.nameFieldStringValue, panel.allowsOtherFileTypes) = (name, true)
-      if let kind = type ?? UTType(filenameExtension: URL(filePath: name).pathExtension) {
-        panel.allowedContentTypes = [kind]
-      }
+      if let kind = type ?? UTType(filenameExtension: URL(filePath: name).pathExtension) { panel.allowedContentTypes = [kind] }
       let win = unsafe view.window
       let finish: (NSApplication.ModalResponse) -> Void = { resp in
         guard resp == .OK, allowsWrite?() != false, let url = panel.url else { return }
@@ -700,23 +603,16 @@ final class MessageTableControlsView: NativeLayoutView {
             return
           }
           let alert = NSAlert()
-          (alert.messageText, alert.informativeText) = (
-            "Could Not Save", error.localizedDescription
-          )
+          (alert.messageText, alert.informativeText) = ("Could Not Save", error.localizedDescription)
           alert.addButton(withTitle: "OK")
           if let win { alert.beginSheetModal(for: win) } else { alert.runModal() }
         }
       }
-      if let win {
-        panel.beginSheetModal(for: win, completionHandler: finish)
-      } else {
-        panel.begin(completionHandler: finish)
-      }
+      if let win { panel.beginSheetModal(for: win, completionHandler: finish) } else { panel.begin(completionHandler: finish) }
     }
   }
   @MainActor enum MessageTextChromeStamps {
-    static let isEnabled =
-      UserDefaults.standard.string(forKey: "omnigent:message-text-chrome") != "views"
+    static let isEnabled = UserDefaults.standard.string(forKey: "omnigent:message-text-chrome") != "views"
     struct Stamps { var code, table: MTStamp? }
     private static var made: [KeyPair<MTStyle, CGFloat>: Stamps] = [:]
     static func stamps(for palette: MTPalette, scale: CGFloat) -> Stamps {
@@ -724,43 +620,29 @@ final class MessageTableControlsView: NativeLayoutView {
       let key = KeyPair(first: palette.style, second: scale)
       if let kept = made[key] { return kept }
       let dark = palette.style.isDark
-      let codeView = CodeHdr(language: nil, code: "", palette: palette)
-      let tableView = TableCtrls(
-        table: MDTable(header: [], rows: [], alignments: []), palette: palette)
       let stamps = Stamps(
-        code: stamp(
-          codeView, size: cgSize(240, MTMetrics.codeHeaderHeight), scale: scale, isDark: dark,
-          isTrailing: true),
-        table: stamp(
-          tableView, size: cgSize(MTMetrics.tableButtonWidth, MTMetrics.tableControlsHeight),
-          scale: scale, isDark: dark, isTrailing: false))
+        code: stamp(CodeHdr(language: nil, code: "", palette: palette), size: cgSize(240, MTMetrics.codeHeaderHeight), scale: scale, isDark: dark, isTrailing: true),
+        table: stamp(TableCtrls(table: MDTable(header: [], rows: [], alignments: []), palette: palette), size: cgSize(MTMetrics.tableButtonWidth, MTMetrics.tableControlsHeight), scale: scale, isDark: dark, isTrailing: false))
       if made.count >= 8 { made.removeAll() }
       made[key] = stamps
       return stamps
     }
-    static func stamp(
-      _ view: NSView, size: CGSize, scale: CGFloat, isDark: Bool, isTrailing: Bool
-    ) -> MTStamp? {
-      let win = NSWindow(
-        contentRect: zeroRect(size), styleMask: [.borderless], backing: .buffered, defer: true)
+    static func stamp(_ view: NSView, size: CGSize, scale: CGFloat, isDark: Bool, isTrailing: Bool) -> MTStamp? {
+      let win = NSWindow(contentRect: zeroRect(size), styleMask: [.borderless], backing: .buffered, defer: true)
       (win.isReleasedWhenClosed, win.appearance) = (false, .aqua(dark: isDark))
       let host = NSTableCellView(frame: zeroRect(size))
       (win.contentView, view.frame) = (host, host.bounds)
       host.addSubview(view)
       host.layoutSubtreeIfNeeded()
       defer { win.contentView = nil }
-      guard
-        let rep = unsafe NSBitmapImageRep(
-          bitmapDataPlanes: nil, pixelsWide: Int((size.width * scale).rounded(.up)),
-          pixelsHigh: Int((size.height * scale).rounded(.up)), bitsPerSample: 8, samplesPerPixel: 4,
-          hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
-          bitsPerPixel: 0)
+      guard let rep = unsafe NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: Int((size.width * scale).rounded(.up)), pixelsHigh: Int((size.height * scale).rounded(.up)),
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
       else { return nil }
       rep.size = size
       view.cacheDisplay(in: view.bounds, to: rep)
       guard let data = unsafe rep.bitmapData,
-        (0..<rep.pixelsWide * rep.pixelsHigh).contains(where: { unsafe data[$0 * 4 + 3] > 0 }),
-        let image = rep.cgImage
+        (0..<rep.pixelsWide * rep.pixelsHigh).contains(where: { unsafe data[$0 * 4 + 3] > 0 }), let image = rep.cgImage
       else { return nil }
       return MTStamp(image: image, size: size, isTrailing: isTrailing)
     }

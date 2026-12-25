@@ -8,11 +8,9 @@
   final class MessageTextRunView: UIView, UITextViewDelegate, UIGestureRecognizerDelegate {
     let run: MTRun
     private(set) var raster: MTRaster
-    let image = MessageTextRunImageView()
+    let image = MessageTextImageView()
     private(set) var live: MTSelView?
-    var (copyFileCitation, openURL) = (
-      nil as (@MainActor (String) -> Void)?, nil as ((URL) -> Void)?
-    )
+    var (copyFileCitation, openURL) = (nil as (@MainActor (String) -> Void)?, nil as ((URL) -> Void)?)
     var selectionActions: ((String, NSRange) -> [UIMenuElement])?
     var makeChrome: ((Int) -> UIView?)?
     var accessibilityActions: () -> [UIAccessibilityCustomAction] = { [] }
@@ -26,10 +24,7 @@
       (backgroundColor, isAccessibilityElement) = (.clear, false)
       addSubview(image)
       show(raster)
-      for gesture in [
-        UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:))),
-        UITapGestureRecognizer(target: self, action: #selector(tapped(_:))),
-      ] {
+      for gesture in [UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:))), UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))] {
         gesture.delegate = self
         addGestureRecognizer(gesture)
       }
@@ -50,9 +45,7 @@
     }
     func refreshChrome() {
       elementsAreBuilt = false
-      for block in chromeViews.keys where raster.chromeFrames[block] == nil {
-        chromeViews.removeValue(forKey: block)?.removeFromSuperview()
-      }
+      for block in chromeViews.keys where raster.chromeFrames[block] == nil { chromeViews.removeValue(forKey: block)?.removeFromSuperview() }
       for block in raster.chromeFrames.keys.sorted() where chromeViews[block] == nil {
         if let view = makeChrome?(block) {
           chromeViews[block] = view
@@ -68,8 +61,7 @@
     }
     func restoreBitmap(document: UInt64) -> Bool {
       guard isReleased else { return true }
-      let key = MTRasterKey(document: document, width: raster.width, scale: raster.scale)
-      guard let drawing = MessageTextRasters.shared.raster(for: key) else { return false }
+      guard let drawing = MessageTextRasters.shared.raster(for: MTRasterKey(document: document, width: raster.width, scale: raster.scale)) else { return false }
       show(drawing)
       return true
     }
@@ -81,21 +73,15 @@
       live?.place(in: cgRect(0, 0, raster.width, bounds.height))
     }
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-      if live == nil, let touchWidth, point.x > touchWidth { return false }
-      return super.point(inside: point, with: event)
+      live == nil && touchWidth.map { point.x > $0 } == true ? false : super.point(inside: point, with: event)
     }
     func textPoint(_ pos: CGPoint) -> CGPoint { cgPoint(pos.x, pos.y - raster.topInset) }
     func gestureRecognizer(_ rec: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-      touch.view.map { target in !chromeViews.values.contains { target.isDescendant(of: $0) } }
-        ?? true
+      touch.view.map { target in !chromeViews.values.contains { target.isDescendant(of: $0) } } ?? true
     }
     @objc private func tapped(_ rec: UITapGestureRecognizer) { tap(at: rec.location(in: self)) }
     func tap(at point: CGPoint) {
-      if live != nil {
-        endSelecting()
-      } else if let url = raster.link(at: textPoint(point)) {
-        openURL?(url)
-      }
+      if live != nil { endSelecting() } else if let url = raster.link(at: textPoint(point)) { openURL?(url) }
     }
     @objc private func pressed(_ rec: UILongPressGestureRecognizer) {
       if rec.state == .began { beginSelecting(at: rec.location(in: self)) }
@@ -120,29 +106,18 @@
     }
     private func makeLive() -> MTSelView {
       let view = MTSelView(usingTextLayoutManager: true)
-      view.configureReadOnly(
-        scrollable: false, inset: UIEdgeInsets(top: raster.topInset, left: 0, bottom: 0, right: 0))
-      view.frame = cgRect(0, 0, raster.width, bounds.height)
-      (view.isSelectable, view.delegate) = (true, self)
+      view.configureReadOnly(inset: UIEdgeInsets(top: raster.topInset, left: 0, bottom: 0, right: 0))
+      (view.frame, view.isSelectable, view.delegate) = (cgRect(0, 0, raster.width, bounds.height), true, self)
       setSelectableText(in: view)
       view.resigned = { [weak self] in self?.endSelecting() }
-      if let first = chromeViews.values.first {
-        insertSubview(view, belowSubview: first)
-      } else {
-        addSubview(view)
-      }
+      if let first = chromeViews.values.first { insertSubview(view, belowSubview: first) } else { addSubview(view) }
       live = view
       return view
     }
-    func textView(
-      _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
-    ) -> UIMenu? {
+    func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
       guard let selected = run.text.messageCopyText(in: range).trimmedNonEmpty else { return nil }
       var own = selectionActions?(selected, range) ?? []
-      if let copyFileCitation,
-        let path = run.fileCitations.first(where: { NSIntersectionRange($0.range, range) == range }
-        )?.path
-      {
+      if let copyFileCitation, let path = run.fileCitations.first(where: { NSIntersectionRange($0.range, range) == range })?.path {
         own.insert(FileCitationMenu.action { copyFileCitation(path) }, at: 0)
       }
       return UIMenu.insertingInline(own, into: suggestedActions)
@@ -156,23 +131,19 @@
       set { (elements, elementsAreBuilt) = (newValue ?? [], newValue != nil) }
     }
     private func makeAccessibilityElements() -> [Any] {
-      let items = Item.items(in: run.text, chrome: chrome)
-      let stk = MTKit2.makeStack(text: run.text(for: raster.width), width: raster.width)
-      stk.manager.ensureLayout(for: stk.manager.documentRange)
-      let actions = accessibilityActions()
-      func element(_ item: Item) -> MessageTextRunElement {
-        let elem = MessageTextRunElement(item: item, container: self)
-        let rect = MTKit2.boundingRect(of: item.range, in: stk.manager) ?? .zero
-        elem.accessibilityFrameInContainerSpace = rect.offsetBy(dx: 0, dy: run.topInset)
-        elem.accessibilityCustomActions = actions
-        return elem
-      }
-      func chromeView(_ block: Int) -> [Any] { chromeViews[block].map { [$0] } ?? [] }
-      return withExtendedLifetime(stk.storage) {
-        items.flatMap { item -> [Any] in
+      let (items, actions) = (Item.items(in: run.text, chrome: chrome), accessibilityActions())
+      return MTKit2.withLayout(text: run.text(for: raster.width), width: raster.width) { manager in
+        manager.ensureLayout(for: manager.documentRange)
+        func element(_ item: Item) -> MessageTextRunElement {
+          let elem = MessageTextRunElement(item: item, container: self)
+          elem.accessibilityFrameInContainerSpace = (MTKit2.boundingRect(of: item.range, in: manager) ?? .zero).offsetBy(dx: 0, dy: run.topInset)
+          elem.accessibilityCustomActions = actions
+          return elem
+        }
+        func chromeView(_ block: Int) -> [Any] { chromeViews[block].map { [$0] } ?? [] }
+        return items.flatMap { item -> [Any] in
           switch item.role {
-          case .codeBlock(let block):
-            [element(item)] + chromeView(block) + item.children.dropFirst().map(element)
+          case .codeBlock(let block): [element(item)] + chromeView(block) + item.children.dropFirst().map(element)
           case .table(let block): chromeView(block) + item.children.map(element)
           case .text: [element(item)] + item.children.map(element)
           case .heading, .link, .image: [element(item)]
@@ -188,13 +159,12 @@
       (self.item, run) = (item, container)
       super.init(accessibilityContainer: container)
       accessibilityLabel = item.label ?? item.value
-      accessibilityTraits =
-        switch item.role {
-        case .heading: [.staticText, .header]
-        case .text, .codeBlock, .table: .staticText
-        case .link: .link
-        case .image: .image
-        }
+      accessibilityTraits = switch item.role {
+      case .heading: [.staticText, .header]
+      case .text, .codeBlock, .table: .staticText
+      case .link: .link
+      case .image: .image
+      }
     }
     override func accessibilityActivate() -> Bool {
       guard case .link(let url) = item.role, let openURL = run?.openURL else { return false }
@@ -207,8 +177,7 @@
     var copiedText: String { attributedText.messageCopyText(in: selectedRange) }
     @discardableResult func selectWord(at point: CGPoint) -> Bool {
       guard let pos = closestPosition(to: point),
-        let word = tokenizer.rangeEnclosingPosition(
-          pos, with: .word, inDirection: .storage(.forward))
+        let word = tokenizer.rangeEnclosingPosition(pos, with: .word, inDirection: .storage(.forward))
           ?? tokenizer.rangeEnclosingPosition(pos, with: .word, inDirection: .storage(.backward))
       else { return false }
       selectedTextRange = word
@@ -226,31 +195,22 @@
     }
   }
   extension UIMenu {
-    static func insertingInline(_ own: [UIMenuElement], into suggested: [UIMenuElement]) -> UIMenu?
-    {
+    static func insertingInline(_ own: [UIMenuElement], into suggested: [UIMenuElement]) -> UIMenu? {
       guard !own.isEmpty else { return nil }
-      return UIMenu(
-        children: Array(suggested.prefix(1)) + [UIMenu(options: .displayInline, children: own)]
-          + suggested.dropFirst())
+      return UIMenu(children: Array(suggested.prefix(1)) + [UIMenu(options: .displayInline, children: own)] + suggested.dropFirst())
     }
   }
   extension UIView {
     /// Presents `controller` over the front-most controller of this view's window.
     public func presentFromFront(_ controller: UIViewController, animated: Bool = true) {
       var front = window?.rootViewController
-      while let presented = front?.presentedViewController, !presented.isBeingDismissed {
-        front = presented
-      }
+      while let presented = front?.presentedViewController, !presented.isBeingDismissed { front = presented }
       guard let front else { return }
-      if let pop = controller.popoverPresentationController {
-        (pop.sourceView, pop.sourceRect) = (self, bounds)
-      }
+      if let pop = controller.popoverPresentationController { (pop.sourceView, pop.sourceRect) = (self, bounds) }
       front.present(controller, animated: animated)
     }
     func presentTextExport(_ item: TextExport) { presentExport { try Export(item) } }
-    func presentImageExport(_ document: ChatImageExport) {
-      presentExport { try Export(data: document.data, filename: document.filename) }
-    }
+    func presentImageExport(_ document: ChatImageExport) { presentExport { try Export(data: document.data, filename: document.filename) } }
     /// Exports a file using this view's scene document picker.
     public func exportDocument(_ data: Data, filename: String) throws {
       guard window?.rootViewController != nil else { throw CocoaError(.fileWriteUnknown) }
@@ -259,26 +219,19 @@
     private func presentExport(_ prepare: () throws -> Export) {
       guard window?.rootViewController != nil else { return }
       do { presentFromFront(try prepare().picker()) } catch {
-        let alert = UIAlertController(
-          title: "Could Not Save", message: error.localizedDescription, preferredStyle: .alert)
+        let alert = UIAlertController(title: "Could Not Save", message: error.localizedDescription, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .cancel))
         presentFromFront(alert)
       }
     }
   }
   final class MessageTextExportFile: NSObject, UIDocumentPickerDelegate {
-    private static let pending = NSMapTable<UIDocumentPickerViewController, Export>
-      .weakToStrongObjects()
+    private static let pending = NSMapTable<UIDocumentPickerViewController, Export>.weakToStrongObjects()
     let url: URL
-    convenience init(_ export: TextExport) throws {
-      try self.init(data: Data(export.text.utf8), filename: export.name)
-    }
+    convenience init(_ export: TextExport) throws { try self.init(data: Data(export.text.utf8), filename: export.name) }
     init(data: Data, filename: String) throws {
-      guard !filename.isEmpty, ![".", ".."].contains(filename), !filename.contains("/"),
-        !filename.contains("\0")
-      else { throw CocoaError(.fileWriteInvalidFileName) }
-      let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
-        UUID().uuidString, isDirectory: true)
+      guard !filename.isEmpty, ![".", ".."].contains(filename), !filename.contains("/"), !filename.contains("\0") else { throw CocoaError(.fileWriteInvalidFileName) }
+      let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
       url = dir.appendingPathComponent(filename)
       try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
       do { try data.write(to: url) } catch {
@@ -293,9 +246,7 @@
       Self.pending.setObject(self, forKey: picker)
       return picker
     }
-    func documentPicker(_ ctrl: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-      finish(ctrl)
-    }
+    func documentPicker(_ ctrl: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { finish(ctrl) }
     func documentPickerWasCancelled(_ ctrl: UIDocumentPickerViewController) { finish(ctrl) }
     private func finish(_ ctrl: UIDocumentPickerViewController) {
       try? FileManager.default.removeItem(at: url.deletingLastPathComponent())

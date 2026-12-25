@@ -1,18 +1,8 @@
-public import AppKit
+import AppKit
 import Observation
-public import OmnigentPlatform
+import OmnigentPlatform
 import UniformTypeIdentifiers
 
-/// Local Server preferences for apps that build their own Settings window.
-public struct LocalServerSettingsView {
-  private let desktop: DesktopController
-  /// Creates the view with this desktop's services.
-  public init(desktop: DesktopController) { self.desktop = desktop }
-  /// Builds the scrolling, native settings form.
-  public func makeView(in context: NativeViewContext = .init()) -> NSView {
-    LocalServerSettingsTab(manager: desktop.localServer, preferences: desktop.localServerPreferences, showLogs: desktop.showServerLogs).makeView(in: context)
-  }
-}
 @Observable final class LocalServerSettingsTab {
   let manager: LocalServerManager
   let preferences: LocalServerPreferences

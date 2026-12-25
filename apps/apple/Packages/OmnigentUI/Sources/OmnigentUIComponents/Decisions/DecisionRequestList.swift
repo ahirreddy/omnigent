@@ -146,9 +146,7 @@ class DecisionSummaryPairView<Trailing: NativeView>: NativeLayoutView {
   }
 }
 struct DecisionApprovalSummaryRow: NativeControlConfiguration {
-  let row: DecisionSummaryRow
-  let summary: DecisionSummary
-  let codeFont: MessageCodeFont
+  let (row, summary, codeFont): (DecisionSummaryRow, DecisionSummary, MessageCodeFont)
   typealias Control = DecisionApprovalSummaryView
   typealias Coordinator = Void
   func makeControl(context: Context) -> Control { Control(frame: .zero) }
@@ -179,9 +177,7 @@ final class DecisionApprovalSummaryView: DecisionSummaryPairView<NativeWrapRow> 
   }
 }
 struct DecisionChoiceSummaryRow: NativeControlConfiguration {
-  let row: DecisionSummaryRow
-  let summary: DecisionSummary
-  let options: [String]
+  let (row, summary, options): (DecisionSummaryRow, DecisionSummary, [String])
   typealias Control = DecisionChoiceSummaryView
   typealias Coordinator = Void
   func makeControl(context: Context) -> Control { Control(frame: .zero) }
@@ -416,9 +412,7 @@ private final class DecisionRequestRowView: NativeLayoutView {
   #endif
 }
 struct DecisionOptions: NativeControlConfiguration {
-  let options: [String]
-  let cardID: String
-  let (expanded, enabled): (Bool, Bool)
+  let (options, cardID, expanded, enabled): ([String], String, Bool, Bool)
   let act: (DecisionResponse) -> Void
   typealias Control = DecisionOptionsView
   typealias Coordinator = Void

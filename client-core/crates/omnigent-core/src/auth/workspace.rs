@@ -4,10 +4,10 @@ use url::Url;
 
 use super::mode::ServerAuthentication;
 use crate::http::{HttpRequest, HttpResponse, HttpTransport, TransportError};
+use crate::macros::{build, choose, fmt, methods, pub_consts};
 use crate::server_url;
 
-/// Same-origin redirects followed before giving up.
-pub const MAX_PROBE_REDIRECTS: usize = 5;
+pub_consts! { pub const MAX_PROBE_REDIRECTS: usize = 5 => "Same-origin redirects followed before giving up."; }
 
 /// The workspace UI URL for `url`, or `url` unchanged.
 /// # Errors
@@ -27,51 +27,29 @@ pub async fn expand_if_needed<T: HttpTransport>(
         return Ok(url.clone());
     }
     let origin = server_url::origin(url);
-    let mut target = format!("{origin}/");
+    let mut target = fmt! { "{origin}/" };
     for _ in 0..=MAX_PROBE_REDIRECTS {
         let response = transport.send(probe_request(&target)).await?;
-        match next_probe_target(&origin, &target, &response) {
-            Some(next) => target = next,
-            None => {
-                return Ok(if is_databricks_response(&response) {
-                    server_url::with_workspace_mount(url)
-                } else {
-                    url.clone()
-                });
-            }
-        }
+        let Some(next) = next_probe_target(&origin, &target, &response) else {
+            return Ok(
+                choose! { is_databricks_response(&response) => server_url::with_workspace_mount(url); url.clone() },
+            );
+        };
+        target = next;
     }
     Ok(url.clone())
 }
 
-/// `HEAD target`, no cookies.
-#[must_use]
-pub fn probe_request(target: &str) -> HttpRequest {
-    HttpRequest {
-        method: "HEAD".into(),
-        url: target.to_owned(),
-        headers: Vec::new(),
-        body: None,
+methods! {
+    #[must_use] pub fn probe_request(target: &str) -> HttpRequest => "`HEAD target`, no cookies." { build! { HttpRequest { method: "HEAD".into(), url: target.to_owned(), headers: Vec::new(), body: None } } }
+    #[must_use] pub fn next_probe_target(origin: &str, current: &str, response: &HttpResponse) -> Option<String> => "The same-origin target a 3xx points at, or `None` when the response is final (not a redirect, no usable `Location`, or a different origin)." {
+        if !(300..=399).contains(&response.status) { return None; }
+        let next = Url::parse(current).ok()?.join(response.header("Location")?).ok()?;
+        (server_url::origin(&next) == origin).then(|| next.into())
     }
-}
-
-/// The same-origin target a 3xx points at, or `None` when the response is final (not a redirect, no usable `Location`, or a different origin).
-#[must_use]
-pub fn next_probe_target(origin: &str, current: &str, response: &HttpResponse) -> Option<String> {
-    if !(300..=399).contains(&response.status) {
-        return None;
+    #[must_use] pub fn is_databricks_response(response: &HttpResponse) -> bool => "Whether the response came from Databricks: `server: databricks`, any case." {
+        response.header("server").is_some_and(|s| s.eq_ignore_ascii_case("databricks"))
     }
-    let location = response.header("Location")?;
-    let next = Url::parse(current).ok()?.join(location).ok()?;
-    (server_url::origin(&next) == origin).then(|| next.into())
-}
-
-/// Whether the response came from Databricks: `server: databricks`, any case.
-#[must_use]
-pub fn is_databricks_response(response: &HttpResponse) -> bool {
-    response
-        .header("server")
-        .is_some_and(|server| server.eq_ignore_ascii_case("databricks"))
 }
 
 #[cfg(test)]
@@ -83,20 +61,14 @@ mod tests {
         testing::eqs,
     };
     use futures::executor::block_on;
-    #[allow(clippy::unnecessary_wraps, reason = "matches ScriptedTransport::push")]
-    fn head(status: u16, headers: &[(&str, &str)]) -> Result<HttpResponse, TransportError> {
-        Ok(HttpResponse {
-            status,
-            headers: headers
-                .iter()
-                .map(|(n, v)| HttpHeader::new(*n, *v))
-                .collect(),
-            body: Vec::new(),
-        })
-    }
 
     #[test]
     fn probe_expansion_skips_redirects_and_timeouts() {
+        let head = |status, hdrs: &[(&str, &str)]| {
+            Ok(
+                build! { HttpResponse { status, headers: hdrs.iter().map(|(n, v)| HttpHeader::new(*n, *v)).collect(), body: Vec::new() } },
+            )
+        };
         let exp = |t: &ScriptedTransport, u: &str| {
             block_on(expand_if_needed(t, &Url::parse(u).unwrap()))
                 .unwrap()
@@ -104,8 +76,7 @@ mod tests {
         };
         let (t, skipped) = (ScriptedTransport::new(), ScriptedTransport::new());
         t.push(head(200, &[("server", "databricks")]));
-        let w1 = exp(&t, "https://workspace.example.com");
-        let req = t.take().remove(0);
+        let (w1, req) = (exp(&t, "https://workspace.example.com"), t.take().remove(0));
         t.push(head(200, &[("server", "nginx")]));
         let w2 = exp(&t, "https://app.example.com");
         let (mounted, app, fake) = (
@@ -119,16 +90,18 @@ mod tests {
         t.take();
         t.push(head(302, &[("location", "https://localhost:9999/")]));
         let (r1, r1_n) = (exp(&t, "https://localhost:8443"), t.take().len());
-        t.push(head(302, &[("location", "/elsewhere")]));
-        t.push(head(200, &[("server", "databricks")]));
+        t.push(head(302, &[("location", "/elsewhere")]))
+            .push(head(200, &[("server", "databricks")]));
         let (r2, r2_url) = (exp(&t, "https://localhost:8443"), t.take()[1].url.clone());
         for _ in 0..=MAX_PROBE_REDIRECTS {
             t.push(head(302, &[("location", "/loop")]));
         }
-        let looped = exp(&t, "https://h.example.com");
-        let to = TransportError::Timeout {
-            message: "8s".into(),
-        };
+        let (looped, to) = (
+            exp(&t, "https://h.example.com"),
+            TransportError::Timeout {
+                message: "8s".into(),
+            },
+        );
         t.fail(to.clone());
         eqs! {
             (w1.as_str(), req.method.as_str(), req.headers, w2.as_str()) => ("https://workspace.example.com/omnigent", "HEAD", vec![], "https://app.example.com/");

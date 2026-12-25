@@ -33,65 +33,49 @@ nonisolated public struct ShortcutGroup: Hashable, Sendable, Identifiable {
 enum ShortcutGuide {
   private typealias Keys = AppShortcuts
   private typealias Row = ShortcutRow
-  static func groups(
-    submitWithCommandReturn: Bool, isMac: Bool, nestedAgents: Bool = false,
-    terminalSplit: Bool = false, quickPick: Bool = false
-  ) -> [ShortcutGroup] {
+  static func groups(submitWithCommandReturn: Bool, isMac: Bool, nestedAgents: Bool = false, terminalSplit: Bool = false, quickPick: Bool = false) -> [ShortcutGroup] {
     let navTail = isMac ? [Row("Switch recent sessions", keys(Keys.recentSessions, Keys.recentSessionsBack) + (quickPick ? " / ⌃] / ⌃[" : ""))] : []
     return [
       general(nestedAgents: nestedAgents), chats(submitWithCommandReturn: submitWithCommandReturn || !isMac),
       ShortcutGroup(title: "Navigation", rows: [
-        row("Go back", Keys.goBack), row("Go forward", Keys.goForward),
-        row("Previous session", Keys.previousSession), row("Next session", Keys.nextSession),
+        row("Go back", Keys.goBack), row("Go forward", Keys.goForward), row("Previous session", Keys.previousSession), row("Next session", Keys.nextSession),
         Row("Jump to a sidebar session (1–10)", "\(txt(Keys.sidebarSession(0)))–9 / \(txt(Keys.sidebarSession(9)))"),
       ] + navTail),
       view(isMac: isMac),
       ShortcutGroup(title: "Tabs", rows: [
         row("New tab", Keys.newTab), row("Close tab", Keys.closeTab), row("Reopen closed tab", Keys.reopenClosedTab),
         Row("Select tab 1–8 / last tab", "\(txt(Keys.selectTab(0)))–8 / \(txt(Keys.selectTab(8)))"),
-        Row("Next / previous tab", keys(Keys.nextTab, Keys.previousTab)),
-        row("Show all tabs", Keys.showAllTabs), row("Session terminal / chat", Keys.showTerminal),
+        Row("Next / previous tab", keys(Keys.nextTab, Keys.previousTab)), row("Show all tabs", Keys.showAllTabs), row("Session terminal / chat", Keys.showTerminal),
       ]),
       panes(terminalSplit: terminalSplit),
-      ShortcutGroup(title: "Inbox", note: "when the list has focus", rows: [
-        Row("Next / previous item", "J / K or ↓ / ↑"), Row("Open session", "Return"),
-        Row("Approve / mark read", "E"), Row("Search", "/"),
-      ]),
-      ShortcutGroup(title: "Command palette", rows: [
-        Row("Navigate results", "↓ / ↑"), Row("Open selected result", "Return"), Row("Close", "Esc"),
-      ]),
+      ShortcutGroup(title: "Inbox", note: "when the list has focus", rows: [Row("Next / previous item", "J / K or ↓ / ↑"), Row("Open session", "Return"), Row("Approve / mark read", "E"), Row("Search", "/")]),
+      ShortcutGroup(title: "Command palette", rows: [Row("Navigate results", "↓ / ↑"), Row("Open selected result", "Return"), Row("Close", "Esc")]),
     ] + (isMac ? [windows] : [])
   }
   private static func general(nestedAgents: Bool) -> ShortcutGroup {
     var rows = [
-      row("Start a new session", Keys.newSession), row("Open command palette", Keys.commandPalette),
-      row("Find a session by name", Keys.findSession), row("Rename current session", Keys.renameSession),
-      row("Mark current session unread or read", Keys.toggleUnread), row("Pin or unpin current session", Keys.togglePin),
-      row("Archive current session", Keys.archiveSession), row("Fork current session", Keys.forkSession),
-      row("Open Settings", Keys.settings), row("Show keyboard shortcuts", Keys.keyboardShortcuts),
+      row("Start a new session", Keys.newSession), row("Open command palette", Keys.commandPalette), row("Find a session by name", Keys.findSession),
+      row("Rename current session", Keys.renameSession), row("Mark current session unread or read", Keys.toggleUnread),
+      row("Pin or unpin current session", Keys.togglePin), row("Archive current session", Keys.archiveSession),
+      row("Fork current session", Keys.forkSession), row("Open Settings", Keys.settings), row("Show keyboard shortcuts", Keys.keyboardShortcuts),
     ]
     if nestedAgents { rows.insert(row("Add a nested agent to the current session", Keys.addNestedAgent), at: 1) }
     return ShortcutGroup(title: "General", rows: rows)
   }
   private static func chats(submitWithCommandReturn: Bool) -> ShortcutGroup {
     ShortcutGroup(title: "In chats", rows: [
-      Row("Send message", submitWithCommandReturn ? txt(Keys.send) : "Return"),
-      row("Send now or queue, while the agent works", Keys.sendAlternative),
-      Row("New line in message", submitWithCommandReturn ? "Return" : "⇧Return or ⌥Return"),
-      row("Accept approval prompt", Keys.send), row("Open model picker", Keys.chooseModel),
-      row("Cycle model", Keys.cycleModel), row("Cycle reasoning effort", Keys.cycleEffort),
-      Row("Cycle approval mode", "⇧Tab"), row("Focus chat input", Keys.focusComposer),
-      row("Toggle voice dictation", Keys.dictate), row("Expand or collapse the editor", Keys.expandEditor),
-      Row("Stop response", "Esc or \(txt(Keys.stopAgent))"), row("Jump to latest", Keys.jumpToLatest),
-      row("Previous / next message", Keys.previousMessage, Keys.nextMessage),
+      Row("Send message", submitWithCommandReturn ? txt(Keys.send) : "Return"), row("Send now or queue, while the agent works", Keys.sendAlternative),
+      Row("New line in message", submitWithCommandReturn ? "Return" : "⇧Return or ⌥Return"), row("Accept approval prompt", Keys.send),
+      row("Open model picker", Keys.chooseModel), row("Cycle model", Keys.cycleModel), row("Cycle reasoning effort", Keys.cycleEffort),
+      Row("Cycle approval mode", "⇧Tab"), row("Focus chat input", Keys.focusComposer), row("Toggle voice dictation", Keys.dictate),
+      row("Expand or collapse the editor", Keys.expandEditor), Row("Stop response", "Esc or \(txt(Keys.stopAgent))"),
+      row("Jump to latest", Keys.jumpToLatest), row("Previous / next message", Keys.previousMessage, Keys.nextMessage),
     ])
   }
   private static func view(isMac: Bool) -> ShortcutGroup {
     var rows = [
-      row("Toggle Chat / Terminal view", Keys.toggleViewMode),
-      row("Toggle right panel", Keys.toggleInspector, Keys.rightPanel, or: true),
-      row("Search workspace contents", Keys.searchWorkspace),
-      Row("Select a right panel tab", "\(txt(Keys.rightPanelTab(0)))–\(InspectorTab.allCases.count)"),
+      row("Toggle Chat / Terminal view", Keys.toggleViewMode), row("Toggle right panel", Keys.toggleInspector, Keys.rightPanel, or: true),
+      row("Search workspace contents", Keys.searchWorkspace), Row("Select a right panel tab", "\(txt(Keys.rightPanelTab(0)))–\(InspectorTab.allCases.count)"),
       row("Open a new shell", Keys.newShell),
     ]
     if isMac {
@@ -101,20 +85,14 @@ enum ShortcutGuide {
     return ShortcutGroup(title: "View", rows: rows)
   }
   private static func panes(terminalSplit: Bool) -> ShortcutGroup {
-    let split = terminalSplit ? [
-      row("Focus previous / next terminal pane", Keys.previousPane, Keys.nextPane),
-      row("Split terminal right", Keys.splitTerminalRight), row("Split terminal down", Keys.splitTerminalDown),
-    ] : []
-    return ShortcutGroup(
-      title: "Panes", note: terminalSplit ? "in split view and split terminals" : "in split view",
-      rows: [row("Show or hide split view", Keys.toggleSplit), row("Switch between panes", Keys.focusLeftPane, Keys.focusRightPane)] + split)
+    let split = terminalSplit ? [row("Focus previous / next terminal pane", Keys.previousPane, Keys.nextPane), row("Split terminal right", Keys.splitTerminalRight), row("Split terminal down", Keys.splitTerminalDown)] : []
+    return ShortcutGroup(title: "Panes", note: terminalSplit ? "in split view and split terminals" : "in split view", rows: [row("Show or hide split view", Keys.toggleSplit), row("Switch between panes", Keys.focusLeftPane, Keys.focusRightPane)] + split)
   }
   private static var windows: ShortcutGroup {
     ShortcutGroup(title: "Windows and search", rows: [
       row("New window", Keys.newWindow), row("Close window", Keys.closeWindow), row("Reconnect", Keys.reconnect),
       Row("Reset text size", "⌃0"), Row("Zoom in / out / actual size", "⌘+ / ⌘− / ⌘0"), row("Find", Keys.find),
-      row("Find next / previous", Keys.findNext, Keys.findPrevious),
-      row("Use selection for Find", Keys.useSelectionForFind), row("Undo sidebar action", Keys.undo),
+      row("Find next / previous", Keys.findNext, Keys.findPrevious), row("Use selection for Find", Keys.useSelectionForFind), row("Undo sidebar action", Keys.undo),
     ])
   }
   private static func txt(_ shortcut: AppShortcut) -> String { Keys.text(shortcut) }
@@ -123,19 +101,14 @@ enum ShortcutGuide {
   }
   private static func keys(_ first: AppShortcut, _ second: AppShortcut) -> String { "\(txt(first)) / \(txt(second))" }
 }
-private struct ShortcutGuideRowID: Hashable, Sendable {
-  let groupID: String
-  let title: String
-}
+private struct ShortcutGuideRowID: Hashable, Sendable { let (groupID, title): (String, String) }
 private final class ShortcutGuideList: NativeLayoutView {
   let list = NativeListView<String, ShortcutGuideRowID>(style: TabPlatform.shortcutListStyle, scrolls: true, rowHeight: .fixed(32))
   let done = NativeButton("", role: .primary, id: "shortcuts-done")
   private let title = NativeLabel(font: .preferredFont(forTextStyle: .headline), lines: 1)
-  private let header = NativeStack(
-    .horizontal, spacing: 12, insets: .init(top: 12, leading: 16, bottom: 10, trailing: 16), alignment: .center)
+  private let header = NativeStack(.horizontal, spacing: 12, insets: .init(top: 12, leading: 16, bottom: 10, trailing: 16), alignment: .center)
   private let showsHeader: Bool
-  private var (groups, headingsByID): ([ShortcutGroup], [String: String]) = ([], [:])
-  private var (rowsByID, locale): ([ShortcutGuideRowID: ShortcutRow], Locale?) = ([:], nil)
+  private var (groups, headingsByID, rowsByID, locale): ([ShortcutGroup], [String: String], [ShortcutGuideRowID: ShortcutRow], Locale?) = ([], [:], [:], nil)
   var dismiss: (() -> Void)?
   init(showsHeader: Bool) {
     self.showsHeader = showsHeader
@@ -151,18 +124,14 @@ private final class ShortcutGuideList: NativeLayoutView {
       header.append(title, share: 1)
       header.append(done)
       list.makeHeader = { _ in ShortcutRowView(heading: true) }
-      list.configureHeader = { [weak self] view, groupID in
-        if let cell = view as? ShortcutRowView, let heading = self?.headingsByID[groupID] { cell.show(title: heading, keys: nil) }
-      }
+      list.configureHeader = { [weak self] view, groupID in if let cell = view as? ShortcutRowView, let heading = self?.headingsByID[groupID] { cell.show(title: heading, keys: nil) } }
       addSubview(header)
     } else {
       list.rowHeight = .automatic(estimated: 44)
       list.tableView.identify("keyboard-shortcuts")
     }
     list.makeRow = { _ in ShortcutRowView(heading: false) }
-    list.configureRow = { [weak self] view, rowID, _ in
-      if let cell = view as? ShortcutRowView, let row = self?.rowsByID[rowID] { cell.show(title: row.title, keys: row.keys) }
-    }
+    list.configureRow = { [weak self] view, rowID, _ in if let cell = view as? ShortcutRowView, let row = self?.rowsByID[rowID] { cell.show(title: row.title, keys: row.keys) } }
     addSubview(list)
   }
   func show(_ next: [ShortcutGroup], locale: Locale) {
@@ -184,9 +153,7 @@ private final class ShortcutGuideList: NativeLayoutView {
         rows[id] = row
         return id
       }
-      return NativeListSection(
-        id: group.id, header: showsHeader ? .custom(reuseID: "heading") : .title(heading),
-        footer: index == next.indices.last ? TabPlatform.shortcutFooterText : nil, rows: ids)
+      return NativeListSection(id: group.id, header: showsHeader ? .custom(reuseID: "heading") : .title(heading), footer: index == next.indices.last ? TabPlatform.shortcutFooterText : nil, rows: ids)
     }
     (headingsByID, rowsByID) = (headings, rows)
     list.apply(sections: sections)
@@ -205,8 +172,7 @@ private final class ShortcutRowView: NativeLayoutView {
   private let label: NativeLabel
   private let keys = NativeLabel(secondary: true, lines: 0)
   init(heading: Bool) {
-    self.heading = heading
-    label = NativeLabel(font: .preferredFont(forTextStyle: heading ? .headline : .body), lines: 0)
+    (self.heading, label) = (heading, NativeLabel(font: .preferredFont(forTextStyle: heading ? .headline : .body), lines: 0))
     super.init(frame: .zero)
     keys.font = Self.keysFont
     for field in [label, keys] {
@@ -216,31 +182,23 @@ private final class ShortcutRowView: NativeLayoutView {
     configureAccessibility(role: heading ? .header : .staticText, isElement: true)
   }
   func show(title: String, keys text: String?) {
-    (label.font, label.value) = (.preferredFont(forTextStyle: heading ? .headline : .body), title)
-    (keys.font, keys.value, keys.isHidden) = (Self.keysFont, text ?? "", text == nil || text?.isEmpty == true)
+    (label.font, label.value, keys.font, keys.value, keys.isHidden) = (.preferredFont(forTextStyle: heading ? .headline : .body), title, Self.keysFont, text ?? "", text == nil || text?.isEmpty == true)
     configureAccessibility(label: title, value: text)
     requestLayout()
   }
   static func height(title: String, keys: String, width: CGFloat) -> CGFloat {
     let inner = max(1, width - 2 * horizontalInset)
-    (measureKeys.font, measureKeys.value) = (keysFont, keys)
+    (measureKeys.font, measureKeys.value, measureLabel.font, measureLabel.value) = (keysFont, keys, .preferredFont(forTextStyle: .body), title)
     let (keysWidth, stacked) = (measureKeys.lineWidth, inner - measureKeys.lineWidth - gap < 120)
-    (measureLabel.font, measureLabel.value) = (.preferredFont(forTextStyle: .body), title)
-    let (labelHeight, keysHeight) = (
-      measureLabel.height(for: stacked ? inner : inner - keysWidth - gap),
-      measureKeys.height(for: stacked ? inner : keysWidth))
+    let (labelHeight, keysHeight) = (measureLabel.height(for: stacked ? inner : inner - keysWidth - gap), measureKeys.height(for: stacked ? inner : keysWidth))
     return ceil((stacked ? labelHeight + 4 + keysHeight : max(labelHeight, keysHeight)) + 12)
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? 320
-    let height = heading
-      ? ceil(label.height(for: max(1, width - 2 * Self.horizontalInset)) + 12)
-      : Self.height(title: label.value, keys: keys.value, width: width)
-    return CGSize(width: width, height: height)
+    return CGSize(width: width, height: heading ? ceil(label.height(for: max(1, width - 2 * Self.horizontalInset)) + 12) : Self.height(title: label.value, keys: keys.value, width: width))
   }
   override func arrange(in rect: CGRect) {
-    let inset = Self.horizontalInset
-    let (inner, top) = (max(0, rect.width - 2 * inset), CGFloat(heading ? 8 : 6))
+    let (inset, inner, top) = (Self.horizontalInset, max(0, rect.width - 2 * Self.horizontalInset), CGFloat(heading ? 8 : 6))
     if keys.isHidden {
       label.place(x: rect.minX + inset, y: rect.minY + top, width: inner, height: label.height(for: max(1, inner)))
       return
@@ -261,17 +219,11 @@ private final class ShortcutRowView: NativeLayoutView {
 public final class KeyboardShortcutsSheet: NativeLayoutView {
   fileprivate var (nestedAgents, terminalSplit, standalone) = (false, false, true)
   fileprivate let (quickPick, defaults): (Bool, UserDefaults)
-  fileprivate var context: NativeViewContext
-  private var changes: NativeDefaultsObservation?
+  fileprivate var (context, changes, platformHost): (NativeViewContext, NativeDefaultsObservation?, AnyObject?) = (.init(), nil, nil)
   fileprivate lazy var guide = ShortcutGuideList(showsHeader: true)
-  fileprivate var platformHost: AnyObject?
   /// Creates shortcut help for the server features available in this window.
-  public init(
-    nestedAgents: Bool = false, terminalSplit: Bool = false, quickPick: Bool = false,
-    defaults: UserDefaults = .standard, context: NativeViewContext = .init()
-  ) {
-    (self.nestedAgents, self.terminalSplit, self.quickPick, self.defaults, self.context) = (
-      nestedAgents, terminalSplit, quickPick, defaults, context)
+  public init(nestedAgents: Bool = false, terminalSplit: Bool = false, quickPick: Bool = false, defaults: UserDefaults = .standard, context: NativeViewContext = .init()) {
+    (self.nestedAgents, self.terminalSplit, self.quickPick, self.defaults, self.context) = (nestedAgents, terminalSplit, quickPick, defaults, context)
     super.init(frame: .zero)
     changes = NativeDefaultsObservation(defaults) { [weak self] in self?.refresh() }
     configurePlatformHost()
@@ -287,9 +239,7 @@ public final class KeyboardShortcutsSheet: NativeLayoutView {
     self.context = context
     presentPlatformSheet(in: context, onDismiss: onDismiss)
   }
-  fileprivate func refresh() {
-    refreshPlatformHost(submitWithCommandReturn: defaults.bool(forKey: ComposerPreferences.submitWithCommandReturnKey))
-  }
+  fileprivate func refresh() { refreshPlatformHost(submitWithCommandReturn: defaults.bool(forKey: ComposerPreferences.submitWithCommandReturnKey)) }
 }
 #if os(macOS)
   private final class MacShortcutPanel: NSPanel {
@@ -297,8 +247,7 @@ public final class KeyboardShortcutsSheet: NativeLayoutView {
     init(_ content: KeyboardShortcutsSheet) {
       guide = content.guide
       super.init(contentRect: NSRect(x: 0, y: 0, width: 540, height: 620), styleMask: [.titled, .docModalWindow], backing: .buffered, defer: false)
-      (isReleasedWhenClosed, isRestorable, contentView) = (false, false, content)
-      (initialFirstResponder, defaultButtonCell) = (guide.list.tableView, guide.done.cell as? NSButtonCell)
+      (isReleasedWhenClosed, isRestorable, contentView, initialFirstResponder, defaultButtonCell) = (false, false, content, guide.list.tableView, guide.done.cell as? NSButtonCell)
     }
     override func cancelOperation(_ sender: Any?) { guide.dismiss?() }
   }
@@ -313,17 +262,12 @@ public final class KeyboardShortcutsSheet: NativeLayoutView {
     }
     fileprivate func refreshPlatformHost(submitWithCommandReturn: Bool) {
       guide.dismiss = context.dismiss
-      guide.show(
-        ShortcutGuide.groups(
-          submitWithCommandReturn: submitWithCommandReturn, isMac: true, nestedAgents: nestedAgents,
-          terminalSplit: terminalSplit, quickPick: quickPick), locale: context.locale)
+      guide.show(ShortcutGuide.groups(submitWithCommandReturn: submitWithCommandReturn, isMac: true, nestedAgents: nestedAgents, terminalSplit: terminalSplit, quickPick: quickPick), locale: context.locale)
     }
   }
 #else
   private struct MobileShortcutGuide: NativeControlConfiguration {
-    let groups: [ShortcutGroup]
-    let dismiss: () -> Void
-    let standalone: Bool
+    let (groups, dismiss, standalone): ([ShortcutGroup], () -> Void, Bool)
     typealias Coordinator = Controller
     typealias Control = UIViewController
     func makeCoordinator() -> Controller { Controller() }
@@ -333,9 +277,7 @@ public final class KeyboardShortcutsSheet: NativeLayoutView {
       nav.navigationBar.prefersLargeTitles = true
       return nav
     }
-    func refresh(_ navigation: UIViewController, context: Context) {
-      context.coordinator.update(groups, locale: context.environment.locale, dismiss: dismiss)
-    }
+    func refresh(_ navigation: UIViewController, context: Context) { context.coordinator.update(groups, locale: context.environment.locale, dismiss: dismiss) }
     final class Controller: UIViewController {
       let guide = ShortcutGuideList(showsHeader: false)
       override func loadView() { view = guide }
@@ -358,10 +300,7 @@ public final class KeyboardShortcutsSheet: NativeLayoutView {
       attachmentDidChange = { [weak self] attached in if attached { self?.refresh() } }
     }
     fileprivate func presentPlatformSheet(in context: NativeViewContext, onDismiss: @escaping @MainActor () -> Void) {
-      context.presentSheet(
-        String(localized: "Keyboard shortcuts", locale: context.locale),
-        size: CGSize(width: 540, height: 620), onDismiss: onDismiss
-      ) { sheet in
+      context.presentSheet(String(localized: "Keyboard shortcuts", locale: context.locale), size: CGSize(width: 540, height: 620), onDismiss: onDismiss) { sheet in
         (self.context, self.standalone) = (sheet, false)
         self.refresh()
         return self
@@ -369,9 +308,7 @@ public final class KeyboardShortcutsSheet: NativeLayoutView {
     }
     fileprivate func refreshPlatformHost(submitWithCommandReturn: Bool) {
       let content = MobileShortcutGuide(
-        groups: ShortcutGuide.groups(
-          submitWithCommandReturn: submitWithCommandReturn, isMac: false, nestedAgents: nestedAgents,
-          terminalSplit: terminalSplit && traitCollection.horizontalSizeClass == .regular),
+        groups: ShortcutGuide.groups(submitWithCommandReturn: submitWithCommandReturn, isMac: false, nestedAgents: nestedAgents, terminalSplit: terminalSplit && traitCollection.horizontalSizeClass == .regular),
         dismiss: context.dismiss, standalone: standalone)
       if let host = platformHost as? BoundControl<MobileShortcutGuide>, host.configuration.standalone == standalone {
         host.apply(content, in: context)

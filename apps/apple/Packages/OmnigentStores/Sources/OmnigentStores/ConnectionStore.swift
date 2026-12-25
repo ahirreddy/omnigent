@@ -38,8 +38,6 @@ public import os
   }
   /// Identifies this uninterrupted sign-in, including when the same user signs back in.
   public private(set) var signedInGeneration: UInt64 = 0
-  @ObservationIgnored private var sharedConversationIDs: Set<String> = []
-  @ObservationIgnored private var sharedOnlyIDs: Set<String> = []
   /// The session-updates socket's state.
   public internal(set) var updatesLink: LinkState = .idle
   /// Whether the server can be reached, which every connection warning shows, and "Reconnected".
@@ -48,8 +46,7 @@ public import os
   public internal(set) var issues: [CoreIssue] = []
   /// A browser-ticket sign-in waiting for approval.
   public internal(set) var browserLogin: BrowserLoginInfo?
-  /// The server whose saved sessions show because it could not be reached.
-  public internal(set) var offlineServerURL: String?
+  var offlineServerURL: String?
   /// The server whose saved sessions show while the app connects to it.
   public internal(set) var savedListServerURL: String?
   /// The owner reported by the displayed saved list. Older caches may omit it.
@@ -62,12 +59,8 @@ public import os
   @ObservationIgnored var fileChangeCounts: [String: Int] = [:]
   /// Bumped when the bearer was renewed in place (no reconnect).
   public internal(set) var credentialRotations = 0
-  /// When the current credential expires, in ms since the Unix epoch, after a renewal.
-  public internal(set) var credentialExpiresAtMs: UInt64?
   /// A Databricks sign-in waiting for the sign-in sheet's callback.
   public internal(set) var databricksChallenge: DatabricksChallenge?
-  /// Update frame types this client did not know, newest last.
-  public internal(set) var unknownUpdates: [String] = []
   /// Muted sessions with activity the user has not seen (`mutedUnseenChanged`).
   public internal(set) var mutedUnseenIDs: Set<String> = []
   /// Events applied so far.
@@ -85,12 +78,11 @@ public import os
   public internal(set) var workspaceStores: [String: WorkspaceStore] = [:]
   /// Terminal lists of open sessions, by session id.
   public internal(set) var terminalStores: [String: SessionTerminalsStore] = [:]
-  /// The Tasks tab's journals of open sessions, by session id.
-  public internal(set) var tasksStores: [String: SessionTasksStore] = [:]
+  var tasksStores: [String: SessionTasksStore] = [:]
   @ObservationIgnored var panelFeatureRevision: UInt64 = 0
   /// The new-session form, once created.
   public internal(set) var creationStore: CreationStore?
-  /// Server capabilities, sidebar Inbox badge feeds, and deep-link requests; `nil` when the core did not start.
+  /// Server capabilities, sidebar Inbox badge feeds, and deep-link requests.
   public let pages: PagesStore?
   /// Saved workflows; `nil` when the core did not start.
   public let workflows: WorkflowsStore?
@@ -161,10 +153,11 @@ public import os
         entropy: services.entropy, config: config)
       let transports = LocalWebAppBridge.Transports(
         http: (http as? URLSessionHttpTransport) ?? services.http,
-        eventStreams: services.eventStreams,
-        webSockets: services.webSockets)
+        eventStreams: services.eventStreams, webSockets: services.webSockets)
       self.init(core: core, uploadTransport: http, webTransports: transports, startupError: nil)
-    } catch { self.init(core: nil, uploadTransport: nil, webTransports: nil, startupError: coreError(error)) }
+    } catch {
+      self.init(core: nil, uploadTransport: nil, webTransports: nil, startupError: coreError(error))
+    }
   }
   isolated deinit {
     pump?.cancel()
@@ -254,7 +247,8 @@ public import os
     (attempt, state) = (attempt + 1, .idle)
     disconnect()
   }
-  private func ensureConversation(_ sessionID: String) -> ConversationStore? {
+  /// The store of `sessionID`, opening the conversation (stream and history) on first use.
+  public func conversation(_ sessionID: String) -> ConversationStore? {
     if let existing = conversations[sessionID] { return existing }
     guard let core else { return nil }
     let pending = pendingComposers.removeValue(forKey: sessionID)
@@ -295,10 +289,6 @@ public import os
   private subscript(open sessionID: String) -> ConversationStore? { _conversations[sessionID] }
   /// Closes the stream while preserving the identity of any send still being resolved.
   public func closeConversation(_ sessionID: String) {
-    if sharedConversationIDs.contains(sessionID) {
-      sharedOnlyIDs.insert(sessionID)
-      return
-    }
     if let composer = conversations[sessionID]?.composer, composer.needsSendReceipt {
       pendingComposers[sessionID] = composer
       composer.sendFinished = { [weak self, weak composer] in
@@ -323,34 +313,12 @@ public import os
   public func setView(sessionID: String?, focused: Bool) {
     core?.setView(activeSessionId: sessionID, windowFocused: focused)
   }
-  /// Marks `sessionID` seen, as opening it does.
-  @discardableResult public func markSeen(_ sessionID: String) async -> Bool {
-    await callCore(scope: .session(sessionId: sessionID)) {
-      try await $0.markSessionSeen(sessionId: sessionID)
-    } != nil
-  }
-  /// The store of `sessionID`, opening the conversation (stream and history) on first use.
-  public func conversation(_ sessionID: String) -> ConversationStore? {
-    sharedOnlyIDs.remove(sessionID)
-    return ensureConversation(sessionID)
-  }
-  /// Shares an open stream or starts one owned by the Mac's phone sharing session.
-  public func sharedConversation(_ sessionID: String) -> ConversationStore? {
-    if conversations[sessionID] == nil { sharedOnlyIDs.insert(sessionID) }
-    sharedConversationIDs.insert(sessionID)
-    return ensureConversation(sessionID)
-  }
-  /// Releases the phone's stream without closing a conversation open in a Mac window.
-  public func releaseSharedConversation(_ sessionID: String) {
-    sharedConversationIDs.remove(sessionID)
-    if sharedOnlyIDs.remove(sessionID) != nil { closeConversation(sessionID) }
-  }
   /// Starts a Databricks workspace sign-in.
   @discardableResult public func beginDatabricksSignIn(loopbackPort: UInt16? = nil)
     -> DatabricksChallenge?
   {
-    syncCore { core in
-      let challenge = try core.beginDatabricksSignIn(loopbackPort: loopbackPort)
+    syncCore {
+      let challenge = try $0.beginDatabricksSignIn(loopbackPort: loopbackPort)
       databricksChallenge = challenge
       return challenge
     }
@@ -443,7 +411,6 @@ public import os
   }
   private func forgetAccount() {
     sessionList.clear()
-    (sharedConversationIDs, sharedOnlyIDs) = ([], [])
     for sessionID in conversations.keys { closeConversation(sessionID) }
     for composer in pendingComposers.values {
       (composer.draftChanged, composer.draftStored, composer.sendFinished) = (nil, nil, nil)
@@ -470,13 +437,14 @@ public import os
   static func watchBackgroundTitles(
     in defaults: UserDefaults, apply: @escaping @MainActor (Bool) -> Void
   ) -> Task<Void, Never> {
-    var applied = SessionPreferences.backgroundTitles(in: defaults)
+    let key = "omnigent:background-session-titles"
+    var applied = defaults.object(forKey: key) as? Bool ?? true
     apply(applied)
     return Task {
       for await _ in NotificationCenter.default.notifications(
         named: UserDefaults.didChangeNotification)
       {
-        let enabled = SessionPreferences.backgroundTitles(in: defaults)
+        let enabled = defaults.object(forKey: key) as? Bool ?? true
         guard enabled != applied else { continue }
         applied = enabled
         apply(enabled)
@@ -502,8 +470,17 @@ public import os
   /// Turns the admin view on or off for this server and connects again with it.
   public func setAdminView(_ enabled: Bool) async {
     guard let server = connectedServer else { return }
-    AdminViewPreference.set(enabled, for: server.baseUrl)
+    if let key = Self.adminViewKey(for: server.baseUrl) {
+      UserDefaults.standard.set(enabled ? nil : true, forKey: key)
+    }
     await connect(serverURL: server.baseUrl, expectedUserID: server.userId)
+  }
+  private static func adminViewKey(for serverURL: String) -> String? {
+    guard let comps = URLComponents(string: serverURL), let host = comps.host, !host.isEmpty
+    else { return nil }
+    let scheme = comps.scheme?.lowercased() ?? "https"
+    let port = comps.port.map { ":\($0)" } ?? ""
+    return "omnigent.admin-view-off.\(scheme)://\(host.lowercased())\(port)"
   }
 }
 extension ConnectionStore {
@@ -575,8 +552,8 @@ extension ConnectionStore {
     case .projectFoldersChanged(let folders): sessionList.paging.foldersChanged(folders)
     case .projectFolderFailed(let folderID, let error):
       sessionList.paging.folderFailed(folderID, error)
-    case .credentialRotated(let expiresAt):
-      (credentialExpiresAtMs, credentialRotations) = (expiresAt, credentialRotations + 1)
+    case .credentialRotated:
+      credentialRotations += 1
       reloadOfferedPages()
     case .browserActionRequested(let id, let actionID, let action, let args):
       guard let browserActions else { return }
@@ -584,27 +561,27 @@ extension ConnectionStore {
         sessionId: id, actionId: actionID, action: action, argsJson: args)
       Task { await browserActions.handle(req) }
     case .notification(let notification): notifications?.notify(notification)
-    case .badgeChanged(let ids): notifications?.badge(ids)
+    case .badgeChanged, .unknownUpdate: break
     case .hostsChanged:
       hostsRevision += 1
       reloadHosts()
     case .projectsChanged: projectsRevision += 1
-    case .unknownUpdate(let frameType): unknownUpdates.appendCapped(frameType, limit: 20)
     case .error(let scope, let error):
       if isSignedIn && error.isAwaitingConnection { return }
       if case .session(let id) = scope, let conv = conversations[id] {
         conv.recordStreamFailure(error)
       } else {
         record(scope: scope, error)
+        if scope == .sessionList { sessionList.failed(error) }
       }
-      if scope == .sessionList { sessionList.failed(error) }
     }
   }
   /// Discovers `serverURL`, then connects.
   public func connect(serverURL: String, expectedUserID: String? = nil) async {
     await discover(serverURL: serverURL)
     guard let core, discovery != nil else { return }
-    core.setAdminView(enabled: AdminViewPreference.isOn(for: serverURL))
+    let adminOn = Self.adminViewKey(for: serverURL).map { !UserDefaults.standard.bool(forKey: $0) }
+    core.setAdminView(enabled: adminOn ?? true)
     do {
       let connected = try await core.connect(serverUrl: serverURL, expectedUserId: expectedUserID)
       await eventsSentSoFarApplied()
@@ -620,11 +597,9 @@ extension ConnectionStore {
   }
   private func connectionChanged(_ phase: ConnectionPhase) {
     setIfChanged(self, \.phase, phase)
-    if case .awaitingBrowserLogin(_, let login) = phase {
-      browserLogin = login
-    } else if browserLogin != nil {
-      browserLogin = nil
-    }
+    let login: BrowserLoginInfo? =
+      if case .awaitingBrowserLogin(_, let info) = phase { info } else { nil }
+    setIfChanged(self, \.browserLogin, login)
     if phase == .disconnected { sessionList.clear() }
     if case .connected(let server) = phase {
       clearConnectivityErrors()
@@ -646,9 +621,11 @@ extension ConnectionStore {
     let signal: ReachabilitySignal =
       if isOffline {
         .disrupted(.offline)
-      } else if case .failed(_, let err) = phase,
-        err.isConnectivityProblem
-      { .disrupted(.unreachable(err)) } else if !isSignedIn { .unsettled } else {
+      } else if case .failed(_, let err) = phase, err.isConnectivityProblem {
+        .disrupted(.unreachable(err))
+      } else if !isSignedIn {
+        .unsettled
+      } else {
         switch updatesLink {
         case .live: .reachable
         case .reconnecting(let reason, let failures, _):
@@ -657,15 +634,15 @@ extension ConnectionStore {
         case .idle, .connecting, .closed, .stopped: .unsettled
         }
       }
-    let server: String? =
-      if let offlineServerURL { offlineServerURL } else {
-        switch phase {
-        case .discovering(let url), .failed(let url, _), .connecting(let url): url
-        case .connected(let srv): srv.baseUrl
-        case .disconnected, .signInRequired, .signingIn, .awaitingBrowserLogin: nil
-        }
+    let phaseServer: String? =
+      switch phase {
+      case .discovering(let url), .failed(let url, _), .connecting(let url): url
+      case .connected(let srv): srv.baseUrl
+      case .disconnected, .signInRequired, .signingIn, .awaitingBrowserLogin: nil
       }
-    if health.observe(server: server, signal: signal) { connectionRecovered() }
+    if health.observe(server: offlineServerURL ?? phaseServer, signal: signal) {
+      connectionRecovered()
+    }
   }
   private func clearConnectivityErrors() {
     issues.removeAll { $0.error.isConnectivityProblem }
@@ -708,9 +685,8 @@ extension ConnectionStore {
   }
   func offlineChanged(_ serverURL: String?) {
     if serverURL != offlineServerURL {
-      (offlineListAccountID, offlineServerURL) = (
-        serverURL == savedListServerURL ? savedListAccountID : nil, serverURL
-      )
+      offlineListAccountID = serverURL == savedListServerURL ? savedListAccountID : nil
+      offlineServerURL = serverURL
     }
     syncListDisplay(serverURL: serverURL)
   }
@@ -726,7 +702,6 @@ extension ConnectionStore {
   public func forgetSavedServer(_ serverURL: String) {
     core?.forgetSavedServer(serverUrl: serverURL)
   }
-  private static let quietOfferedPagesRetries = 2
   /// Reads the offered pages again now.
   public func reloadOfferedPages() {
     panelFeatureRevision &+= 1
@@ -755,12 +730,12 @@ extension ConnectionStore {
         case .failed(let err):
           guard isSignedIn else { return }
           failures += 1
-          if pages.offered == nil || failures > Self.quietOfferedPagesRetries {
-            if let id = offeredPagesIssueID {
-              if let idx = issues.firstIndex(where: { $0.id == id }) {
-                issues[idx] = CoreIssue(id: id, scope: .connection, error: err)
-              }
-            } else {
+          if pages.offered == nil || failures > 2 {
+            if let id = offeredPagesIssueID,
+              let idx = issues.firstIndex(where: { $0.id == id })
+            {
+              issues[idx] = CoreIssue(id: id, scope: .connection, error: err)
+            } else if offeredPagesIssueID == nil {
               offeredPagesIssueID = record(scope: .connection, err)
             }
           }
@@ -790,35 +765,6 @@ extension ConnectionStore {
     let split: (String) -> [Substring] = { $0.split { $0 == "/" || $0 == "\\" } }
     let (firstPath, secondPath) = (split(first.workspace), split(second.workspace))
     return firstPath.starts(with: secondPath) || secondPath.starts(with: firstPath)
-  }
-}
-/// Device preferences the core applies to its requests, under the web's local-storage keys.
-public enum SessionPreferences {
-  /// "Automatically name new sessions".
-  public static let backgroundTitlesKey = "omnigent:background-session-titles"
-  /// The stored value of ``backgroundTitlesKey``.
-  public static func backgroundTitles(in defaults: UserDefaults = .standard) -> Bool {
-    defaults.object(forKey: backgroundTitlesKey) as? Bool ?? true
-  }
-}
-/// Whether an admin uses the admin view on a server.
-public enum AdminViewPreference {
-  static func key(for serverURL: String) -> String? {
-    guard let comps = URLComponents(string: serverURL), let host = comps.host, !host.isEmpty
-    else { return nil }
-    let scheme = comps.scheme?.lowercased() ?? "https"
-    let port = comps.port.map { ":\($0)" } ?? ""
-    return "omnigent.admin-view-off.\(scheme)://\(host.lowercased())\(port)"
-  }
-  /// Whether the admin view is on for `serverURL`: on unless the admin turned it off there.
-  public static func isOn(for serverURL: String, defaults: UserDefaults = .standard) -> Bool {
-    key(for: serverURL).map { !defaults.bool(forKey: $0) } ?? true
-  }
-  /// Keeps the admin view on or off for `serverURL`'s origin.
-  public static func set(_ enabled: Bool, for serverURL: String, defaults: UserDefaults = .standard)
-  {
-    guard let key = key(for: serverURL) else { return }
-    if enabled { defaults.removeObject(forKey: key) } else { defaults.set(true, forKey: key) }
   }
 }
 /// Previews and the offline sample use the core's demo server.

@@ -4,7 +4,6 @@
   import OmnigentPlatform
   import QuartzCore
 
-
   final class TranscriptTableTextCell: TranscriptNativeCellView, TranscriptTableCell {
     static let drawsNowBelow = 1_200
     static var assistive = TranscriptTableAssistive()
@@ -14,36 +13,28 @@
     let (style, folds, bubbleView, linkWatcher):
       (TranscriptTableTextStyle, TranscriptTableFolds, TranscriptTableBubbleView, TranscriptLinkWatcher)
     private(set) var (kind, message, accessoryViews) = (
-      nil as TranscriptTableCellKind?, nil as TranscriptTableTextMessage?, [] as [any TranscriptTableAccessorySurface]
+      nil as TrCellKind?, nil as TrMsg?, [] as [any TranscriptTableAccessorySurface]
     )
     var (runs, nextResizeWidth, workedLabel, actionsView, awaitingPrompt, submissionChanges) = (
       [] as [TranscriptTableTextRun], nil as ResizeWidth?, nil as NativeLabel?, nil as TranscriptMessageActionsView?,
       nil as TranscriptAwaitingPrompt?, nil as NativeObservation?
     )
-    var (actionsTop, actionsLineHeight, actionsTrailing, contentFrame) = (
-      CGFloat(0), CGFloat(0), CGFloat(0), CGRect.zero
-    )
-    var (avatarView, isHovered, hoverArea) = (
-      nil as TranscriptAvatarView?, false, nil as NSTrackingArea?
-    )
+    var (actionsTop, actionsLineHeight, actionsTrailing, contentFrame) = (CGFloat(0), CGFloat(0), CGFloat(0), CGRect.zero)
+    var (avatarView, isHovered, hoverArea) = (nil as TranscriptAvatarView?, false, nil as NSTrackingArea?)
     private var (styleSerial, laidOut, shownRow, isLayingOut, awaitsLayout, typesetting) = (
-      -1, nil as (metrics: TranscriptTableTextMetrics, textWidth: CGFloat)?, nil as TranscriptTableRow?, false, false,
+      -1, nil as (metrics: TranscriptTableTextMetrics, textWidth: CGFloat)?, nil as TrRow?, false, false,
       nil as Task<Void, Never>?
     )
-    var texts: [MessageTextContentView] {
-      runs.compactMap { if case .live(let view) = $0 { view } else { nil } }
-    }
+    var texts: [MessageTextContentView] { runs.compactMap { if case .live(let view) = $0 { view } else { nil } } }
     init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds = TranscriptTableFolds()) {
-      (self.style, self.folds, bubbleView, linkWatcher) = (
-        style, folds, TranscriptTableBubbleView(), TranscriptLinkWatcher()
-      )
+      (self.style, self.folds, bubbleView, linkWatcher) = (style, folds, TranscriptTableBubbleView(), TranscriptLinkWatcher())
       super.init(frame: .zero)
       bubbleView.isHidden = true
       addSubview(bubbleView)
       configureAccessibility(role: .group, isElement: true)
     }
     required init?(coder: NSCoder) { nil }
-    func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
+    func show(_ row: TrRow, version: Int, width: CGFloat) {
       isLayingOut = true
       defer { isLayingOut = false }
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
@@ -52,11 +43,12 @@
       let isRestyle = next == shown
       guard
         let msg = style.streaming.message(for: row, style: style)
-          ?? TranscriptTableTextMessage.make(
+          ?? TrMsg.make(
             row, ramp: style.ramp, expandsPrompt: folds.isExpanded(row.id, isLive: false),
             expandsOrigin: folds.isExpanded(SessionOrigin.disclosureKey(row.id), isLive: false),
             commands: style.promptCommands, attachmentOnlyAnswers: style.usesNativeTableGrid,
-            awaitingPrompts: style.usesNativeTableGrid), let textStyle = style.style
+            awaitingPrompts: style.usesNativeTableGrid),
+        let textStyle = style.style
       else {
         releaseContent()
         return
@@ -64,18 +56,14 @@
       let isNewRow = next.id != shown?.id || next.version != shown?.version
       if isNewRow { nextResizeWidth = nil } else { prepareResize(to: width) }
       let (prevMsg, sameStyle) = (message, styleSerial == style.serial)
-      (shown, shownRow, kind, styleSerial, message) = (
-        next, row, .text(row.kind), style.serial, msg
-      )
+      (shown, shownRow, kind, styleSerial, message) = (next, row, .text(row.kind), style.serial, msg)
       if isNewRow { restartLinkCheck() }
       let metrics = style.metrics(width: width)
       let textW = msg.textWidth(metrics, layoutWidth: style.layoutWidth)
       laidOut = (metrics, textW)
       showRuns(for: msg, previous: prevMsg, sameStyle: sameStyle, in: textStyle, width: textW)
       adoptAccessories(msg.accessories, rowID: msg.row.id, width: textW)
-      let (openURL, copy) = (
-        style.environment.values.map(Self.openURL(in:)), style.environment.values?.copyFileCitation
-      )
+      let (openURL, copy) = (style.environment.values.map(Self.openURL(in:)), style.environment.values?.copyFileCitation)
       for run in runs {
         run.setOpenURL(openURL)
         run.setCopyFileCitation(copy)
@@ -84,26 +72,23 @@
       if msg.role == .answer { runs.first?.view.identify("message-text-\(msg.row.id)") }
       let grew = layoutMessage(msg, metrics: metrics, textWidth: textW)
       configureActions(for: msg.row)
-      showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
+      showCurrentFlash()
       if isRestyle, grew { notifyRowSizeChanged() }
     }
-    private func layoutMessage(_ msg: TranscriptTableTextMessage, metrics: TranscriptTableTextMetrics, textWidth: CGFloat) -> Bool {
+    private func layoutMessage(_ msg: TrMsg, metrics: TranscriptTableTextMetrics, textWidth: CGFloat) -> Bool {
       let prev = idealHeight
       awaitingPrompt = TranscriptAwaitingPrompt(msg, style: style, width: metrics.columnWidth)
-      idealHeight =
-        msg.role == .answer
+      idealHeight = msg.role == .answer
         ? layOutAnswer(metrics: metrics, textWidth: textWidth, message: msg)
         : layOutPrompt(metrics: metrics, textWidth: textWidth, message: msg)
       return abs(prev - idealHeight) >= 0.5
     }
-    func documents(for msg: TranscriptTableTextMessage, in textStyle: MessageTextStyle, shown: TranscriptTableShown) -> [Int: MessageTextDocument] {
+    func documents(for msg: TrMsg, in textStyle: MessageTextStyle, shown: TranscriptTableShown) -> [Int: MessageTextDocument] {
       let links = style.environment.values?.workspaceFileLinks
-      let linked = linkWatcher.linkedPaths(
-        for: msg.split.cited, links: links,
-        onChange: { [weak self] recheck in
-          if recheck { self?.restartLinkCheck() }
-          self?.showAgain()
-        })
+      let linked = linkWatcher.linkedPaths(for: msg.split.cited, links: links) { [weak self] recheck in
+        if recheck { self?.restartLinkCheck() }
+        self?.showAgain()
+      }
       var (docs, untypeset) = ([:] as [Int: MessageTextDocument], [] as [String])
       for run in msg.runs {
         let math = TranscriptTableTextStyle.typesetMath(run.inlineMath, ramp: textStyle.ramp)
@@ -128,16 +113,11 @@
       for piece in pieces {
         guard let doc = documents[piece.id] else {
           if case .block(let blk) = piece.content {
-            adopted.append(
-              .block(
-                blockView(
-                  showing: blk, piece: piece.id, width: width,
-                  reusing: keptBlocks.removeValue(forKey: piece.id))))
+            adopted.append(.block(blockView(showing: blk, piece: piece.id, width: width, reusing: keptBlocks.removeValue(forKey: piece.id))))
           }
           continue
         }
-        let ras =
-          style.liveDocuments.contains(doc.serial) ? nil : style.raster(for: doc, width: width)
+        let ras = style.liveDocuments.contains(doc.serial) ? nil : style.raster(for: doc, width: width)
         if let run = kept.removeValue(forKey: doc.serial) {
           if run.keeps(ras, width: width, style: style) {
             adopted.append(run)
@@ -189,7 +169,7 @@
         self?.blockSizeChanged()
       }
     }
-    private func toggleFold(_ fold: TranscriptTableTextMessage.PromptFold?, key: String) {
+    private func toggleFold(_ fold: TrMsg.PromptFold?, key: String) {
       guard let fold else { return }
       folds.setExpanded(fold == .collapsed, for: key)
       MainRunLoop.onMain { [weak self] in self?.showAgain() }
@@ -202,41 +182,32 @@
       if abs(prev - idealHeight) >= 0.5 { notifyRowSizeChanged() }
     }
     func releaseContent() {
-      typesetting?.cancel()
+      cancelTask(&typesetting)
       linkWatcher.stop()
       endFlash()
       for run in runs { run.release() }
       for view in accessoryViews { release(view) }
-      (nextResizeWidth, typesetting, shownRow, runs, accessoryViews, shown, message) = (
-        nil, nil, nil, [], [], nil, nil
-      )
+      (nextResizeWidth, shownRow, runs, accessoryViews, shown, message) = (nil, nil, [], [], nil, nil)
     }
     private var awaitsRasters: Bool {
-      message?.row.isStreaming != true && style.drawsAhead
-        && runs.contains {
-          switch $0 {
-          case .live: true
-          case .raster(let view): view.isReleased
-          case .block: false
-          }
+      message?.row.isStreaming != true && style.drawsAhead && runs.contains {
+        switch $0 {
+        case .live: true
+        case .raster(let view): view.isReleased
+        case .block: false
         }
+      }
     }
   }
   extension TranscriptTableTextCell {
-    static func openURL(in ctx: TabCtx) -> @MainActor (URL) -> Void {
-      TranscriptTableEnvironment.openURLAction(in: ctx)
-    }
+    static func openURL(in ctx: TabCtx) -> @MainActor (URL) -> Void { TrEnv.openURLAction(in: ctx) }
     func releaseBitmaps() { for case .raster(let view) in runs { view.releaseBitmap() } }
     fileprivate func takeBitmapsBack() -> Bool {
       var restored = true
       for run in runs {
         switch run {
         case .raster(let view) where view.isReleased:
-          if let ras = MessageTextRasters.shared.raster(for: view.key) {
-            view.show(ras)
-          } else {
-            restored = false
-          }
+          if let ras = MessageTextRasters.shared.raster(for: view.key) { view.show(ras) } else { restored = false }
         case .live: restored = false
         case .raster, .block: break
         }
@@ -245,18 +216,14 @@
     }
     func showLive(_ doc: MessageTextDocument, block: Int, wraps: Bool) {
       style.liveDocuments.insert(doc.serial)
-      guard let idx = runs.firstIndex(where: { $0.document === doc }),
-        case .raster(let drawn) = runs[idx], let laidOut
-      else { return }
+      guard let idx = runs.firstIndex(where: { $0.document === doc }), case .raster(let drawn) = runs[idx], let laidOut else { return }
       let (openURL, copy) = (drawn.openURL, drawn.copyFileCitation)
       runs[idx].release()
       let view = MessageTextViews.shared.checkOut(doc)
       (view.openURL, view.copyFileCitation) = (openURL, copy)
       addSubview(view)
       runs[idx] = .live(view)
-      if idx == 0, message?.role == .answer, let id = message?.row.id {
-        view.identify("message-text-\(id)")
-      }
+      if idx == 0, message?.role == .answer, let id = message?.row.id { view.identify("message-text-\(id)") }
       view.setWraps(wraps, block: block)
       _ = view.measurement(for: laidOut.textWidth)
       (view.chromeViews[block] as? MessageCodeHeaderView)?.wrapsLines = wraps
@@ -271,58 +238,41 @@
       let changes = submissionChanges ?? NativeObservation()
       submissionChanges = changes
       changes.bind(
-        { [env = style.environment, id = row.id] in
-          TranscriptAwaitingPrompt.Submission(rowID: id, values: env.values)
-        },
-        update: { [weak self] act in
-          if let self, act != awaitingPrompt?.submission { blockSizeChanged() }
-        })
+        { [env = style.environment, id = row.id] in TranscriptAwaitingPrompt.Submission(rowID: id, values: env.values) },
+        update: { [weak self] act in if let self, act != awaitingPrompt?.submission { blockSizeChanged() } })
     }
     private func notePrewarm(_ prewarm: MessageTextPrewarm, width: CGFloat) {
-      guard let palette = style.palette, width >= MessageTextContentView.minimumWidth else {
-        return
-      }
-      prewarm.note(
-        palette: palette, width: width, scale: style.drawsAhead ? style.scale : 0,
-        raster: style.drawsAhead ? style.rasterStyle : nil)
+      guard let palette = style.palette, width >= MessageTextContentView.minimumWidth else { return }
+      prewarm.note(palette: palette, width: width, scale: style.drawsAhead ? style.scale : 0, raster: style.drawsAhead ? style.rasterStyle : nil)
     }
-    private func layOutAnswer(metrics: TranscriptTableTextMetrics, textWidth: CGFloat, message msg: TranscriptTableTextMessage)
-      -> CGFloat
-    {
+    private func layOutAnswer(metrics: TranscriptTableTextMetrics, textWidth: CGFloat, message msg: TrMsg) -> CGFloat {
       bubbleView.isHidden = true
       avatarView?.isHidden = true
       if !msg.row.isStreaming { notePrewarm(.shared, width: textWidth) }
       let frames = TranscriptTableTextFrames(
-        role: .answer, gaps: msg.gaps,
-        sizes: entrySizes(of: msg, textWidth: textWidth, fillsWidth: true), metrics: metrics,
-        workedHeight: msg.row.isStreaming
-          ? nil : msg.decoration.workedFor.map { _ in Self.workedLabelHeight },
+        role: .answer, gaps: msg.gaps, sizes: entrySizes(of: msg, textWidth: textWidth, fillsWidth: true), metrics: metrics,
+        workedHeight: msg.row.isStreaming ? nil : msg.decoration.workedFor.map { _ in Self.workedLabelHeight },
         hasFooter: !msg.row.isStreaming)
       place(frames, message: msg)
       if let worked = msg.decoration.workedFor, let frame = frames.worked {
         let lbl = mount(&workedLabel) {
-          let lbl = NativeLabel(
-            "", font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
+          let lbl = NativeLabel("", font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
           lbl.identify("worked-for")
           return lbl
         }
         (lbl.value, lbl.frame, lbl.isHidden) = (TurnElapsed.worked(worked), frame, false)
-        lbl.setToolTip(
-          msg.decoration.timestamp.map { "Finished \(MessageTimestamp.format($0, now: Date()))" })
+        lbl.setToolTip(msg.decoration.timestamp.map { "Finished \(MessageTimestamp.format($0, now: Date()))" })
       } else {
         workedLabel?.isHidden = true
       }
       return frames.height
     }
-    private func layOutPrompt(metrics: TranscriptTableTextMetrics, textWidth: CGFloat, message msg: TranscriptTableTextMessage)
-      -> CGFloat
-    {
+    private func layOutPrompt(metrics: TranscriptTableTextMetrics, textWidth: CGFloat, message msg: TrMsg) -> CGFloat {
       workedLabel?.isHidden = true
       if msg.avatar == nil { notePrewarm(.prompts, width: textWidth) }
       let below = msg.belowBubble == nil ? nil : accessoryViews.last
       let frames = TranscriptTableTextFrames(
-        role: .user, gaps: msg.gaps,
-        sizes: entrySizes(of: msg, textWidth: textWidth, fillsWidth: false), metrics: metrics,
+        role: .user, gaps: msg.gaps, sizes: entrySizes(of: msg, textWidth: textWidth, fillsWidth: false), metrics: metrics,
         workedHeight: nil, belowBubbleSize: below?.idealSize, hasAvatar: msg.avatar != nil,
         awaitingHeight: awaitingPrompt?.height ?? 0)
       place(frames, message: msg)
@@ -337,26 +287,22 @@
       let state = msg.promptBubbleAppearance(in: style.environment.values ?? TabCtx())
       if let bubble = frames.bubble {
         (bubbleView.frame, bubbleView.color, bubbleView.isHidden) = (bubble, style.bubble, false)
-        (bubbleView.tintFill, bubbleView.borderColor, bubbleView.borderWidth) = (
-          state.tintFill, state.border, state.borderWidth
-        )
+        (bubbleView.tintFill, bubbleView.borderColor, bubbleView.borderWidth) = (state.tintFill, state.border, state.borderWidth)
       }
       return frames.height
     }
-    private func entrySizes(of msg: TranscriptTableTextMessage, textWidth: CGFloat, fillsWidth: Bool) -> [CGSize] {
+    private func entrySizes(of msg: TrMsg, textWidth: CGFloat, fillsWidth: Bool) -> [CGSize] {
       var (runIter, accIter) = (runs.makeIterator(), accessoryViews.makeIterator())
       return msg.entries.map { entry in
         switch entry {
         case .piece: runIter.next()?.size(for: textWidth, fillsWidth: fillsWidth) ?? .zero
         case .accessory:
-          accIter.next().map {
-            cgSize(fillsWidth ? textWidth : min(textWidth, $0.idealSize.width), $0.idealSize.height)
-          } ?? .zero
+          accIter.next().map { cgSize(fillsWidth ? textWidth : min(textWidth, $0.idealSize.width), $0.idealSize.height) } ?? .zero
         case .empty: .zero
         }
       }
     }
-    private func place(_ frames: TranscriptTableTextFrames, message msg: TranscriptTableTextMessage) {
+    private func place(_ frames: TranscriptTableTextFrames, message msg: TrMsg) {
       var (runIter, accIter) = (runs.makeIterator(), accessoryViews.makeIterator())
       if msg.role == .user { bubbleView.setOpacity(msg.row.awaitingAgentSince == nil ? 1 : 0.9) }
       for (entry, frame) in zip(msg.entries, frames.entries) {
@@ -370,13 +316,11 @@
         view.frame = frame
         if msg.role == .user { view.setOpacity(bubbleView.alphaValue) }
       }
-      (actionsTop, actionsLineHeight, actionsTrailing) = (
-        frames.actionsTop, frames.actionsLineHeight, frames.actionsTrailing
-      )
+      (actionsTop, actionsLineHeight, actionsTrailing) = (frames.actionsTop, frames.actionsLineHeight, frames.actionsTrailing)
       if contentFrame != frames.content {
         contentFrame = frames.content
         noteFocusRingMaskChanged()
-        if flashingRowID != nil { flashView?.frame = flashFrame }
+        syncFlashFrame()
       }
     }
     override func settle() {
@@ -388,9 +332,8 @@
       init(_ width: CGFloat) { self.width = width }
     }
     func prepareResize(to width: CGFloat) {
-      guard style.isLiveResizing, MessageTextPrewarm.isEnabled, style.drawsAhead,
-        let rasStyle = style.rasterStyle, let old = shown?.width, message?.role == .answer,
-        message?.row.isStreaming == false, isAttachedToWindow
+      guard style.isLiveResizing, MessageTextPrewarm.isEnabled, style.drawsAhead, let rasStyle = style.rasterStyle,
+        let old = shown?.width, message?.role == .answer, message?.row.isStreaming == false, isAttachedToWindow
       else {
         nextResizeWidth = nil
         return
@@ -402,24 +345,17 @@
       nextResizeWidth = nil
       guard next > 0, next != style.metrics(width: width).columnWidth else { return }
       for run in runs {
-        guard let doc = run.document, doc.text.length >= Self.drawsNowBelow,
-          !style.liveDocuments.contains(doc.serial)
-        else { continue }
+        guard let doc = run.document, doc.text.length >= Self.drawsNowBelow, !style.liveDocuments.contains(doc.serial) else { continue }
         let target = nextResizeWidth ?? ResizeWidth(next)
         nextResizeWidth = target
-        MessageTextPrewarm.shared.draw(
-          doc, width: next, scale: style.scale, style: rasStyle,
-          ifNeeded: { [weak target] in target != nil })
+        MessageTextPrewarm.shared.draw(doc, width: next, scale: style.scale, style: rasStyle) { [weak target] in target != nil }
       }
     }
     func makeRun(_ doc: MessageTextDocument, raster: MessageTextRaster?, width: CGFloat) -> TranscriptTableTextRun {
       var ras = raster
       let canDraw = style.drawsAhead && !style.liveDocuments.contains(doc.serial)
       let key = MessageTextRasterKey(document: doc.serial, width: width, scale: style.scale)
-      if ras == nil, canDraw, let rasStyle = style.rasterStyle,
-        doc.text.length < Self.drawsNowBelow,
-        !MessageTextRasters.shared.contains(key)
-      {
+      if ras == nil, canDraw, let rasStyle = style.rasterStyle, doc.text.length < Self.drawsNowBelow, !MessageTextRasters.shared.contains(key) {
         let drawn = MessageTextRaster.make(doc.run, width: width, scale: style.scale, style: rasStyle)
         MessageTextRasters.shared.store(drawn, for: key)
         MessageTextSizes.shared.store(drawn.size, document: doc.serial, width: width)
@@ -427,9 +363,7 @@
       }
       if let ras {
         let view = MessageTextRasterView(document: doc, raster: ras)
-        view.wrapChanged = { [weak self, weak doc] blk, wraps in
-          if let doc { self?.showLive(doc, block: blk, wraps: wraps) }
-        }
+        view.wrapChanged = { [weak self, weak doc] blk, wraps in if let doc { self?.showLive(doc, block: blk, wraps: wraps) } }
         addSubview(view)
         return .raster(view)
       }
@@ -446,36 +380,24 @@
       func reuse<View: TranscriptTableBlockSurface>(_ make: () -> View) -> View { kept as? View ?? make() }
       let view: any TranscriptTableBlockSurface
       let math = kept as? TranscriptTableMathView
-      if let eqn = TranscriptTableMathView.Equation.cached(
-        blk, style: style, keeping: math?.equation)
-      {
+      if let eqn = TranscriptTableMathView.Equation.cached(blk, style: style, keeping: math?.equation) {
         let target = math ?? TranscriptTableMathView(frame: .zero)
         target.show(eqn, piece: piece, width: width, tint: style.palette?.text)
         view = target
-      } else if let lnk = MacPullRequestImage.unscoped(blk, style: style),
-        let ctx = style.environment.values
-      {
+      } else if let lnk = MacPullRequestImage.unscoped(blk, style: style), let ctx = style.environment.values {
         let target = reuse { MacPullRequestImage.Card(frame: .zero) }
         (target.piece, target.offeredWidth) = (piece, width)
         target.show(lnk, in: ctx, ramp: style.ramp)
         view = target
       } else if let shown, let img = TranscriptTableImageView.Image(blk) {
         let target = reuse { TranscriptTableImageView(frame: .zero) }
-        target.show(
-          img, key: .init(row: shown.id, version: shown.version, piece: piece), width: width,
-          style: style)
+        target.show(img, key: .init(row: shown.id, version: shown.version, piece: piece), width: width, style: style)
         view = target
-      } else if let shown,
-        let diag = diagramView(blk, piece: piece, shown: shown, width: width, kept: kept)
-      {
+      } else if let shown, let diag = diagramView(blk, piece: piece, shown: shown, width: width, kept: kept) {
         view = diag
-      } else if case .table(let tbl) = blk, style.usesNativeTableGrid,
-        MacMarkdownTable.supports(tbl)
-      {
+      } else if case .table(let tbl) = blk, style.usesNativeTableGrid, MacMarkdownTable.supports(tbl) {
         let grid = reuse { TranscriptTableGridView.take(style: style) }
-        grid.show(
-          blk, rowID: shown?.id, piece: piece, width: width,
-          deferFields: !isAttachedToWindow || style.defersTableFields)
+        grid.show(blk, rowID: shown?.id, piece: piece, width: width, deferFields: !isAttachedToWindow || style.defersTableFields)
         view = grid
       } else {
         let host = reuse { TranscriptTableBlockView.make(environment: style.environment) }
@@ -495,33 +417,22 @@
       guard let req = MacMermaidCard.request(for: blk, style: style) else { return nil }
       let key = MacMermaidCard.sourceKey(rowID: shown.id, piece: piece)
       let showsCode = folds.isExpanded(key, isLive: false)
-      let matches: @MainActor (TranscriptTableTextCell) -> Bool = {
-        $0.shown?.id == shown.id && $0.shown?.version == shown.version
-      }
-      let refresh = { [weak self] in
-        MainRunLoop.onMain { [weak self] in if let self, matches(self) { showAgain() } }
-      }
+      let matches: @MainActor (TranscriptTableTextCell) -> Bool = { $0.shown?.id == shown.id && $0.shown?.version == shown.version }
+      let refresh = { [weak self] in MainRunLoop.onMain { [weak self] in if let self, matches(self) { showAgain() } } }
       let choose = { [weak self] (code: Bool) in
         guard let self, matches(self) else { return }
         folds.setExpanded(code, for: key)
         refresh()
       }
-      if !showsCode, let img = RichBlockRenderer.shared.cached(req),
-        let ctx = style.environment.values
-      {
+      if !showsCode, let img = RichBlockRenderer.shared.cached(req), let ctx = style.environment.values {
         let card = kept as? MacMermaidCard.Card ?? MacMermaidCard.Card(frame: .zero)
         (card.piece, card.offeredWidth) = (piece, width)
         card.show(MacMermaidCard(diagram: img, source: req.source) { choose(true) }, in: ctx)
         return card
       }
-      let host =
-        kept as? TranscriptTableBlockView
-        ?? TranscriptTableBlockView.make(environment: style.environment)
-      let state = MermaidBlockView.Presentation(
-        key: key, showsCode: showsCode, setShowsCode: choose, rendered: refresh)
-      host.show(
-        blk, piece: piece, width: width,
-        mermaid: MermaidBlockView(source: req.source, presentation: state))
+      let host = kept as? TranscriptTableBlockView ?? TranscriptTableBlockView.make(environment: style.environment)
+      let state = MermaidBlockView.Presentation(key: key, showsCode: showsCode, setShowsCode: choose, rendered: refresh)
+      host.show(blk, piece: piece, width: width, mermaid: MermaidBlockView(source: req.source, presentation: state))
       return host
     }
     func makeAccessoryView(_ renderer: TranscriptTableAccessoryRenderer) -> any TranscriptTableAccessorySurface {
@@ -538,42 +449,32 @@
       addSubview(view)
       return view
     }
-    func showRuns(
-      for msg: TranscriptTableTextMessage, previous: TranscriptTableTextMessage?, sameStyle: Bool, in textStyle: MessageTextStyle,
-      width textW: CGFloat
-    ) {
+    func showRuns(for msg: TrMsg, previous: TrMsg?, sameStyle: Bool, in textStyle: MessageTextStyle, width textW: CGFloat) {
       if msg.row.isStreaming, let palette = style.palette {
         showStreaming(msg, previous: previous, sameStyle: sameStyle, palette: palette, width: textW)
       } else if let shown {
         let docs = documents(for: msg, in: textStyle, shown: shown)
         if previous?.row.isStreaming == true, previous?.row.id == msg.row.id {
           for (idx, run) in runs.enumerated() {
-            if let doc = docs[idx], case .live(let view) = run {
-              view.updateTranscript(doc, streaming: false, appends: false)
-            }
+            if let doc = docs[idx], case .live(let view) = run { view.updateTranscript(doc, streaming: false, appends: false) }
           }
         }
         adopt(msg.split.pieces, documents: docs, width: textW)
       }
     }
-    private func showStreaming(
-      _ msg: TranscriptTableTextMessage, previous: TranscriptTableTextMessage?, sameStyle: Bool, palette: MessageTextPalette,
-      width: CGFloat
-    ) {
+    private func showStreaming(_ msg: TrMsg, previous: TrMsg?, sameStyle: Bool, palette: MessageTextPalette, width: CGFloat) {
       let continues = previous?.row.isStreaming == true && previous?.row.id == msg.row.id
       if !continues {
         for run in runs { run.release() }
         runs.removeAll()
       }
-      let appends =
-        continues && sameStyle && previous.map { msg.markdown.hasPrefix($0.markdown) } == true
+      let appends = continues && sameStyle && previous.map { msg.markdown.hasPrefix($0.markdown) } == true
       var next: [TranscriptTableTextRun] = []
       for piece in msg.split.pieces {
         let old = piece.id < runs.count ? runs[piece.id] : nil
         switch piece.content {
         case .text(let blocks):
-          let doc = style.streaming.document(
-            for: blocks, piece: piece.id, in: msg, palette: palette)
+          let doc = style.streaming.document(for: blocks, piece: piece.id, in: msg, palette: palette)
           if case .live(let view) = old {
             view.updateTranscript(doc, streaming: true, appends: appends)
             next.append(.live(view))
@@ -596,34 +497,24 @@
   extension TranscriptTableTextCell: TranscriptFlashRow {
     var flashFrame: CGRect { contentFrame.insetBy(dx: -Gap.small, dy: -Gap.small) }
     var revealsActions: Bool {
-      awaitingPrompt != nil || isHovered || message?.decoration.showsActions == true
-        || hasKeyboardFocus || Self.assistive.voiceOverIsOn()
+      awaitingPrompt != nil || isHovered || message?.decoration.showsActions == true || hasKeyboardFocus || Self.assistive.voiceOverIsOn()
     }
     func refreshActions(animated: Bool = false) {
       let fades = animated && !(style.environment.values?.accessibilityReduceMotion ?? false)
-      guard let msg = message, !msg.row.isStreaming, revealsActions,
-        let ctx = style.environment.values
-      else {
+      guard let msg = message, !msg.row.isStreaming, revealsActions, let ctx = style.environment.values else {
         actionsView?.setShown(false, animated: fades)
         return
       }
       let view = mount(&actionsView) {
         let view = TranscriptMessageActionsView()
         view.focusChanged = { [weak self] in self?.focusMoved() }
-        view.submitPending = { [weak self] in
-          self?.message?.submitPendingIfEnabled(in: self?.style.environment.values)
-        }
+        view.submitPending = { [weak self] in self?.message?.submitPendingIfEnabled(in: self?.style.environment.values) }
         return view
       }
-      let items = MessageActionItem.items(
-        for: msg.row, actions: ctx.conversationActions, copy: ctx.copyWithConfirmation)
-      view.show(
-        items, timestamp: msg.decoration.timestamp ?? msg.row.awaitingAgentSince,
-        hover: style.palette?.hover, awaiting: awaitingPrompt)
+      let items = MessageActionItem.items(for: msg.row, actions: ctx.conversationActions, copy: ctx.copyWithConfirmation)
+      view.show(items, timestamp: msg.decoration.timestamp ?? msg.row.awaitingAgentSince, hover: style.palette?.hover, awaiting: awaitingPrompt)
       let size = view.frame.size
-      let top =
-        actionsLineHeight > 0
-        ? actionsTop + ((actionsLineHeight - size.height) / 2).rounded() : actionsTop
+      let top = actionsLineHeight > 0 ? actionsTop + ((actionsLineHeight - size.height) / 2).rounded() : actionsTop
       view.frame = cgRect(actionsTrailing - size.width, top, size.width, size.height)
       view.setShown(true, animated: fades)
     }
@@ -641,41 +532,26 @@
     }
     override func menu(for event: NSEvent) -> NSMenu? {
       guard let msg = message, let ctx = style.environment.values else { return nil }
-      func icon(_ name: String, _ desc: String) -> NSImage? {
-        NSImage(systemSymbolName: name, accessibilityDescription: desc)
-      }
+      func icon(_ name: String, _ desc: String) -> NSImage? { NSImage(systemSymbolName: name, accessibilityDescription: desc) }
       let menu = NSMenu()
       menu.autoenablesItems = false
-      for item in MessageActionItem.items(
-        for: msg.row, actions: ctx.conversationActions, copy: ctx.copyWithConfirmation)
-      {
-        let entry = NSMenuItem.action(
-          title: item.menuTitle, symbol: item.systemImage, perform: item.perform)
-        (entry.isEnabled, entry.image) = (
-          item.unavailableReason == nil, icon(item.systemImage, item.menuTitle)
-        )
-        if let reason = item.unavailableReason {
-          (entry.subtitle, entry.toolTip) = (reason, reason)
-        }
+      for item in MessageActionItem.items(for: msg.row, actions: ctx.conversationActions, copy: ctx.copyWithConfirmation) {
+        let entry = NSMenuItem.action(title: item.menuTitle, symbol: item.systemImage, perform: item.perform)
+        (entry.isEnabled, entry.image) = (item.unavailableReason == nil, icon(item.systemImage, item.menuTitle))
+        if let reason = item.unavailableReason { (entry.subtitle, entry.toolTip) = (reason, reason) }
         menu.addItem(entry)
       }
       let share = NSSharingServicePicker(items: [msg.row.text]).standardShareMenuItem
-      (share.title, share.image, share.isEnabled) = (
-        "Share", icon("square.and.arrow.up", "Share"), !msg.row.text.isEmpty
-      )
+      (share.title, share.image, share.isEnabled) = ("Share", icon("square.and.arrow.up", "Share"), !msg.row.text.isEmpty)
       menu.addItem(share)
       menu.addItem(.separator())
       let (id, copy) = (msg.row.id, ctx.copyWithConfirmation)
-      let copyID = NSMenuItem.action(title: "Copy Message ID", symbol: "number") {
-        copy(id, confirmation: "Message ID copied")
-      }
+      let copyID = NSMenuItem.action(title: "Copy Message ID", symbol: "number") { copy(id, confirmation: "Message ID copied") }
       copyID.image = icon("number", "Copy Message ID")
       menu.addItem(copyID)
       return menu
     }
-    override var acceptsFirstResponder: Bool {
-      message != nil && Self.assistive.keyboardNavigates()
-    }
+    override var acceptsFirstResponder: Bool { message != nil && Self.assistive.keyboardNavigates() }
     override var canBecomeKeyView: Bool { acceptsFirstResponder }
     override func becomeFirstResponder() -> Bool {
       let became = super.becomeFirstResponder()
@@ -694,41 +570,32 @@
     }
     override var focusRingMaskBounds: NSRect { contentFrame }
     override func drawFocusRingMask() {
-      NSBezierPath(
-        roundedRect: contentFrame, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small
-      ).fill()
+      NSBezierPath(roundedRect: contentFrame, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small).fill()
     }
-    private var watchedCited: [CitedPath] {
-      message?.row.isStreaming == true ? [] : (message?.split.cited ?? [])
-    }
+    private var watchedCited: [CitedPath] { message?.row.isStreaming == true ? [] : (message?.split.cited ?? []) }
     func restartLinkCheck() {
-      linkWatcher.restart(
-        attached: isAttachedToWindow, cited: watchedCited,
-        links: style.environment.values?.workspaceFileLinks)
+      linkWatcher.restart(attached: isAttachedToWindow, cited: watchedCited, links: style.environment.values?.workspaceFileLinks)
     }
     override func attachmentChanged() {
-      linkWatcher.syncAttachment(
-        isAttachedToWindow, cited: watchedCited, links: style.environment.values?.workspaceFileLinks
-      )
+      linkWatcher.syncAttachment(isAttachedToWindow, cited: watchedCited, links: style.environment.values?.workspaceFileLinks)
     }
     // swiftlint:disable:next discouraged_optional_collection
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
       guard let msg = message, let ctx = style.environment.values else { return nil }
-      return MessageActionItem.items(
-        for: msg.row, actions: ctx.conversationActions, copy: ctx.copyWithConfirmation
-      ).filter { $0.unavailableReason == nil }.map { item in
-        let perform = item.perform
-        return NSAccessibilityCustomAction(name: item.title) {
-          MainActor.assumeIsolated { perform() }
-          return true
+      return MessageActionItem.items(for: msg.row, actions: ctx.conversationActions, copy: ctx.copyWithConfirmation)
+        .filter { $0.unavailableReason == nil }
+        .map { item in
+          let perform = item.perform
+          return NSAccessibilityCustomAction(name: item.title) {
+            MainActor.assumeIsolated { perform() }
+            return true
+          }
         }
-      }
     }
   }
   extension TranscriptTableStreamingText {
-    func message(for row: TranscriptTableRow, style: TranscriptTableTextStyle) -> TranscriptTableTextMessage? {
-      style.isEnabled && style.usesNativeTableGrid
-        ? message(for: row, ramp: style.ramp, serial: style.serial) : nil
+    func message(for row: TrRow, style: TranscriptTableTextStyle) -> TrMsg? {
+      style.isEnabled && style.usesNativeTableGrid ? message(for: row, ramp: style.ramp, serial: style.serial) : nil
     }
   }
   extension MessageTextContentView {
@@ -745,19 +612,17 @@
       }
     }
   }
-  final class TranscriptTableBubbleView: TranscriptFlippedView {
+  final class TranscriptTableBubbleView: TranscriptPassiveView {
     var color = NSColor.clear { didSet { if color != oldValue { setNeedsRedraw() } } }
     var tintFill: NSColor? { didSet { if tintFill != oldValue { setNeedsRedraw() } } }
     var borderColor: NSColor? { didSet { if borderColor != oldValue { setNeedsRedraw() } } }
     var borderWidth: CGFloat = 0 { didSet { if borderWidth != oldValue { setNeedsRedraw() } } }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
       bounds.fillRounded(radius: Theme.Radius.bubble, color: color)
       if let tintFill { bounds.fillRounded(radius: Theme.Radius.bubble, color: tintFill) }
       guard let borderColor, borderWidth > 0 else { return }
       let (inset, rad) = (borderWidth / 2, max(0, Theme.Radius.bubble - borderWidth / 2))
-      let stroke = NSBezierPath(
-        roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: rad, yRadius: rad)
+      let stroke = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: rad, yRadius: rad)
       stroke.lineWidth = borderWidth
       borderColor.setStroke()
       stroke.stroke()
@@ -766,15 +631,11 @@
   final class TranscriptMessageActionsView: TranscriptFlippedView {
     private(set) var (buttons, isShown) = ([] as [TranscriptMessageActionButton], false)
     var (focusChanged, submitPending): ((() -> Void)?, (() -> Void)?) = (nil, nil)
-    private let (timestamp, copyReset) = (
-      NativeLabel("", secondary: true, lines: 1), TranscriptCopyReset()
-    )
+    private let (timestamp, copyReset) = (NativeLabel("", secondary: true, lines: 1), TranscriptCopyReset())
     private var (performs, submitButton, awaitingLabel, shownAwaiting) = (
       [] as [@MainActor () -> Void], nil as NSButton?, nil as NSTextField?, nil as TranscriptAwaitingPrompt?
     )
-    private var (copyIndex, shownItems, shownTimestamp) = (
-      nil as Int?, [] as [ShownItem], nil as String?
-    )
+    private var (copyIndex, shownItems, shownTimestamp) = (nil as Int?, [] as [ShownItem], nil as String?)
     private struct ShownItem: Equatable {
       var systemImage, title, identifier: String
       var unavailableReason: String?
@@ -801,25 +662,17 @@
         setOpacity(0)
         isHidden = false
       }
-      fadeOpacity(
-        to: shown ? 1 : 0, duration: TranscriptMessageActionButton.hoverFade, animated: true,
-        completion: { [weak self] in
-          guard let self, !isShown else { return }
-          isHidden = true
-          setOpacity(1)
-        })
+      fadeOpacity(to: shown ? 1 : 0, duration: TranscriptMessageActionButton.hoverFade, animated: true) { [weak self] in
+        guard let self, !isShown else { return }
+        isHidden = true
+        setOpacity(1)
+      }
     }
-    func show(
-      _ items: [MessageActionItem], timestamp date: Date?, hover: NSColor? = nil, awaiting: TranscriptAwaitingPrompt? = nil
-    ) {
+    func show(_ items: [MessageActionItem], timestamp date: Date?, hover: NSColor? = nil, awaiting: TranscriptAwaitingPrompt? = nil) {
       performs = items.map(\.perform)
       for btn in buttons { btn.hoverColor = hover }
       copyIndex = items.firstIndex { $0.kind == .copy }
-      let looks = items.map {
-        ShownItem(
-          systemImage: $0.systemImage, title: $0.title, identifier: $0.identifier,
-          unavailableReason: $0.unavailableReason)
-      }
+      let looks = items.map { ShownItem(systemImage: $0.systemImage, title: $0.title, identifier: $0.identifier, unavailableReason: $0.unavailableReason) }
       let stamp = date.map { MessageTimestamp.format($0, now: Date()) }
       let captionChanged = shownAwaiting != awaiting
       shownAwaiting = awaiting
@@ -832,8 +685,7 @@
       for btn in buttons { btn.removeFromSuperview() }
       buttons = items.enumerated().map { idx, item in
         let btn = TranscriptMessageActionButton(
-          image: Self.symbol(item.systemImage, title: item.title), target: self,
-          action: #selector(press(_:)))
+          image: Self.symbol(item.systemImage, title: item.title), target: self, action: #selector(press(_:)))
         btn.focusChanged = { [weak self] in self?.focusChanged?() }
         (btn.hoverColor, btn.isBordered, btn.contentTintColor, btn.tag, btn.isEnabled) = (
           hover, false, .secondaryLabel, idx, item.unavailableReason == nil
@@ -887,9 +739,7 @@
           ctrl.setPrimaryAction(target: self, action: #selector(submitNow))
           return ctrl
         }
-        (btn.title, btn.isEnabled, btn.frame, btn.isHidden) = (
-          sub.title, sub.isEnabled, frame.offsetBy(dx: offset, dy: 0), false
-        )
+        (btn.title, btn.isEnabled, btn.frame, btn.isHidden) = (sub.title, sub.isEnabled, frame.offsetBy(dx: offset, dy: 0), false)
         btn.setToolTip(sub.unavailableReason)
         btn.identify(sub.identifier)
         btn.setAccessibilityHelpOptional(sub.unavailableReason)
@@ -918,9 +768,7 @@
     }
   }
   @MainActor struct TranscriptTableAssistive {
-    var keyboardNavigates: @MainActor () -> Bool = {
-      NSApplication.shared.isFullKeyboardAccessEnabled
-    }
+    var keyboardNavigates: @MainActor () -> Bool = { NSApplication.shared.isFullKeyboardAccessEnabled }
     var voiceOverIsOn: @MainActor () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled }
   }
   extension TranscriptTableController {
@@ -929,9 +777,7 @@
       voiceOverWatch = NSWorkspace.shared.observe(\.isVoiceOverEnabled) { [weak self] _, _ in
         MainRunLoop.onMain {
           self?.tableView.enumerateAvailableRowViews { rowView, _ in
-            if rowView.numberOfColumns > 0 {
-              (rowView.view(atColumn: 0) as? TranscriptTableTextCell)?.refreshActions()
-            }
+            if rowView.numberOfColumns > 0 { (rowView.view(atColumn: 0) as? TranscriptTableTextCell)?.refreshActions() }
           }
         }
       }
@@ -942,9 +788,7 @@
     var (focusChanged, hoverColor): ((() -> Void)?, NSColor?) = (nil, nil)
     private var hoverArea: NSTrackingArea?
     private(set) var isHovered = false
-    override func accessibilityPerformPress() -> Bool {
-      isEnabled && sendAction(action, to: target)
-    }
+    override func accessibilityPerformPress() -> Bool { isEnabled && sendAction(action, to: target) }
     override func becomeFirstResponder() -> Bool {
       let became = super.becomeFirstResponder()
       if became { focusChanged?() }
@@ -972,8 +816,7 @@
       guard let layer else { return }
       (layer.cornerRadius, layer.cornerCurve) = (Theme.Radius.small, .continuous)
       CATransaction.begin()
-      CATransaction.setDisableActions(
-        !Theme.Motion.isEnabled || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+      CATransaction.setDisableActions(!Theme.Motion.isEnabled || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
       CATransaction.setAnimationDuration(Self.hoverFade)
       CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
       layer.backgroundColor = ((hovered && isEnabled ? hoverColor : nil) ?? .clear).cgColor

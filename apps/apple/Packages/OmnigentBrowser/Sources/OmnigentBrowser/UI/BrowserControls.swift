@@ -16,10 +16,6 @@ extension String {
 }
 extension URL {
   nonisolated var cleanHost: String? { host(percentEncoded: false) }
-  nonisolated var originString: String? {
-    guard let scheme = scheme?.lowercased(), let host = cleanHost?.lowercased() else { return nil }
-    return "\(scheme)://\(host)\(port.map { ":\($0)" } ?? "")"
-  }
 }
 extension Logger { nonisolated static func browser(_ category: String) -> Self { Self(subsystem: "ai.omnigent.browser", category: category) } }
 final class BrowserProgressBar: NativeLayoutView {

@@ -243,7 +243,6 @@ nonisolated public enum AgentKey: Sendable, Hashable {
     return Self.specialSpecs[self] ?? (0, 0)
   }
   var nativeKeyCode: UInt16 { keySpec.code }
-  var characterUnit: UInt16 { keySpec.unit }
   private static let charCodes: [Character: UInt16] = [
     "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
     "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25,

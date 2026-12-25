@@ -1,20 +1,16 @@
 public import Foundation
-
 #if os(macOS)
   import AppKit
 #else
   import UIKit
 #endif
-
 /// Shared timing for native reconnect notices and terminal status rows.
 public enum HostReconnectNotice {
   /// Grace period before showing reconnect chrome for brief disconnects.
   public static let gracePeriod = Duration.seconds(3)
 }
-
 /// Visual size variant for ``NativeSpinner``.
 public nonisolated enum NativeSpinnerSize: Equatable, Sendable { case mini, small, regular }
-
 /// Cross-platform indeterminate activity spinner that pauses while detached from a window.
 @MainActor
 public final class NativeSpinner: NativeLayoutView {
@@ -35,9 +31,7 @@ public final class NativeSpinner: NativeLayoutView {
     #endif
     super.init(frame: .zero)
     #if os(macOS)
-      (indicator.style, indicator.controlSize, indicator.isDisplayedWhenStopped) = (
-        .spinning, size == .mini ? .mini : (size == .small ? .small : .regular), false
-      )
+      (indicator.style, indicator.controlSize, indicator.isDisplayedWhenStopped) = (.spinning, size == .mini ? .mini : (size == .small ? .small : .regular), false)
       indicator.sizeToFit()
     #else
       indicator.hidesWhenStopped = true
@@ -50,27 +44,21 @@ public final class NativeSpinner: NativeLayoutView {
   private var preferredDimension: CGFloat {
     let raw = indicator.intrinsicContentSize.width
     #if os(macOS)
-      return raw > 0 && raw.isFinite
-        ? ceil(raw) : (spinnerSize == .mini ? 12 : (spinnerSize == .small ? 16 : 32))
+      return raw > 0 && raw.isFinite ? ceil(raw) : (spinnerSize == .mini ? 12 : (spinnerSize == .small ? 16 : 32))
     #else
       let base = raw > 0 && raw.isFinite ? raw : (spinnerSize == .regular ? 37 : 20)
       return ceil(spinnerSize == .mini ? base * 0.75 : base)
     #endif
   }
-  public override var intrinsicContentSize: CGSize {
-    CGSize(width: preferredDimension, height: preferredDimension)
-  }
+  public override var intrinsicContentSize: CGSize { CGSize(width: preferredDimension, height: preferredDimension) }
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize { intrinsicContentSize }
   public override func arrange(in rect: CGRect) {
     let side = min(preferredDimension, min(rect.width, rect.height))
     #if os(macOS)
-      indicator.place(
-        in: CGRect(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side))
+      indicator.place(in: CGRect(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side))
     #else
       indicator.center = CGPoint(x: rect.midX, y: rect.midY)
-      if spinnerSize != .mini {
-        indicator.bounds = CGRect(origin: .zero, size: CGSize(width: side, height: side))
-      }
+      if spinnerSize != .mini { indicator.bounds = CGRect(origin: .zero, size: CGSize(width: side, height: side)) }
     #endif
   }
   private func syncAnimation() {
@@ -83,7 +71,6 @@ public final class NativeSpinner: NativeLayoutView {
     #endif
   }
 }
-
 /// Centered progress indicator with a caption that stays visible at narrow widths.
 @MainActor
 public final class LoadingCaptionView: NativeLayoutView {
@@ -103,14 +90,10 @@ public final class LoadingCaptionView: NativeLayoutView {
     addSubview(stack)
     applyTitle()
   }
-  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    stack.preferredSize(in: limit)
-  }
+  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize { stack.preferredSize(in: limit) }
   public override func arrange(in rect: CGRect) {
     let height = min(rect.height, stack.preferredSize(in: .init(width: rect.width)).height)
-    stack.place(
-      x: rect.minX, y: floor(rect.minY + (rect.height - height) / 2), width: rect.width,
-      height: height)
+    stack.place(x: rect.minX, y: floor(rect.minY + (rect.height - height) / 2), width: rect.width, height: height)
   }
   private func applyTitle() {
     label.value = title
@@ -118,7 +101,6 @@ public final class LoadingCaptionView: NativeLayoutView {
     invalidateMeasurement()
   }
 }
-
 /// Overlay capsule prompting to retry a reconnecting host without obstructing the last frame.
 @MainActor
 public final class HostReconnectView: NativeLayoutView {
@@ -130,13 +112,9 @@ public final class HostReconnectView: NativeLayoutView {
   public init(wasAttached: Bool, retry: @escaping @MainActor () -> Void) {
     self.retry = retry
     let button = NativeButton("Retry")
-    let content = NativeStack(
-      .horizontal, spacing: 8, insets: .init(top: 8, leading: 12, bottom: 8, trailing: 10),
-      alignment: .center)
+    let content = NativeStack(.horizontal, spacing: 8, insets: .init(top: 8, leading: 12, bottom: 8, trailing: 10), alignment: .center)
     content.append(NativeSpinner(size: .small))
-    content.append(
-      NativeLabel("Reconnecting to the host…", font: .preferredFont(forTextStyle: .callout)),
-      share: 1)
+    content.append(NativeLabel("Reconnecting to the host…", font: .preferredFont(forTextStyle: .callout)), share: 1)
     content.append(button)
     capsule = NativeBlurSurface(style: .popover, cornerRadius: 18, content: content)
     super.init(frame: .zero)
@@ -145,19 +123,13 @@ public final class HostReconnectView: NativeLayoutView {
     addSubview(capsule)
     guard wasAttached else { return }
     capsule.isHidden = true
-    delay = Task { [weak self] in
-      if (try? await Task.sleep(for: HostReconnectNotice.gracePeriod)) != nil {
-        self?.capsule.isHidden = false
-      }
-    }
+    delay = Task { [weak self] in if (try? await Task.sleep(for: HostReconnectNotice.gracePeriod)) != nil { self?.capsule.isHidden = false } }
   }
   deinit { delay?.cancel() }
   public override func arrange(in rect: CGRect) {
     let maxWidth = max(0, rect.width)
     let size = capsule.contentSizeThatFits(width: maxWidth)
     let (width, height) = (min(maxWidth, size.width), max(40, size.height))
-    capsule.place(
-      x: floor(rect.minX + (rect.width - width) / 2),
-      y: floor(rect.minY + (rect.height - height) / 2), width: width, height: height)
+    capsule.place(x: floor(rect.minX + (rect.width - width) / 2), y: floor(rect.minY + (rect.height - height) / 2), width: width, height: height)
   }
 }

@@ -6,8 +6,6 @@ public import OmnigentCoreFFI
 @Observable public final class NotificationsStore {
   /// Notifications not yet taken by the presenter, oldest first.
   public private(set) var pending: [AttentionNotification] = []
-  /// Sessions the core's notification tracker counts: waiting for input and not being viewed.
-  public private(set) var badgeSessionIDs: [String] = []
   /// Whether the app may show notifications.
   public private(set) var isAllowed = false
   /// Hosts that went offline, for the runner-offline notification.
@@ -36,7 +34,8 @@ public import OmnigentCoreFFI
     for idx in previewed.sorted() where notifications.indices.contains(idx) {
       do {
         if let preview = try await core.latestOutput(sessionId: notifications[idx].sessionId)?
-          .preview, !preview.isEmpty
+          .preview,
+          !preview.isEmpty
         {
           notifications[idx].body = preview
         }
@@ -60,47 +59,34 @@ public import OmnigentCoreFFI
       notification, to: &pending, parent: parent,
       childTitle: list.session(notification.sessionId)?.title)
   }
-  func badge(_ ids: [String]) { badgeSessionIDs = ids }
 }
-/// Rolls sub-agent notifications into their parent, as Warp and the roadmap describe.
-public struct ChildNotificationRollup: Sendable {
-  /// A child's parent, as the session list knows it.
-  public struct Parent: Hashable, Sendable {
-    /// The parent session.
-    public var id: String
-    /// Its title, when known.
-    public var title: String?
-    /// Creates a parent.
-    public init(id: String, title: String?) { (self.id, self.title) = (id, title) }
-  }
+private struct ChildNotificationRollup: Sendable {
+  struct Parent: Hashable, Sendable { var id, title: String? }
   private struct Key: Hashable {
     let parent: String
     let kind: NotificationKind
   }
   private var children: [Key: [String]] = [:]
-  /// Creates an empty rollup.
-  public init() {}
-  /// Adds `notification` to `pending`, rolled into its parent when it comes from a child.
-  public mutating func add(
+  mutating func add(
     _ notification: AttentionNotification, to pending: inout [AttentionNotification],
     parent: Parent?, childTitle: String? = nil
   ) {
-    guard let parent, parent.id != notification.sessionId else {
+    guard let parent, let parentID = parent.id, parentID != notification.sessionId else {
       pending.append(notification)
       return
     }
-    let key = Key(parent: parent.id, kind: notification.kind)
+    let key = Key(parent: parentID, kind: notification.kind)
     let (name, prev) = (notification.title ?? childTitle ?? "A subagent", children[key] ?? [])
     var names = prev
     if !names.contains(name) { names.append(name) }
     children[key] = names
     let rolled = AttentionNotification(
-      sessionId: parent.id, kind: notification.kind, title: parent.title,
+      sessionId: parentID, kind: notification.kind, title: parent.title,
       body: Self.body(kind: notification.kind, names: names))
     let earlier = prev.isEmpty ? nil : Self.body(kind: notification.kind, names: prev)
     if let earlier,
       let idx = pending.firstIndex(where: {
-        $0.sessionId == parent.id && $0.kind == notification.kind && $0.body == earlier
+        $0.sessionId == parentID && $0.kind == notification.kind && $0.body == earlier
       })
     {
       pending[idx] = rolled
@@ -108,8 +94,7 @@ public struct ChildNotificationRollup: Sendable {
       pending.append(rolled)
     }
   }
-  /// The presenter took everything pending; the next child notification starts a new group.
-  public mutating func reset() { children = [:] }
+  mutating func reset() { children = [:] }
   static func body(kind: NotificationKind, names: [String]) -> String {
     let subject =
       names.count == 1 ? "Subagent \u{201C}\(names[0])\u{201D}" : "\(names.count) subagents"
@@ -206,10 +191,11 @@ struct HostOfflineWatch: Equatable {
     errors = errors.filter { ids.contains($0.key) }
     for id in answers.keys where !ids.contains(id) { answers[id] = nil }
     for card in cards where answers[card.id] != nil {
-      guard let delivery = card.permissions.nativeDelivery, delivery.state == .unconfirmed,
+      if let delivery = card.permissions.nativeDelivery, delivery.state == .unconfirmed,
         delivery.attempt != answeredAttempts[card.id]
-      else { continue }
-      answers[card.id] = nil
+      {
+        answers[card.id] = nil
+      }
     }
     answeredAttempts = answeredAttempts.filter { answers[$0.key] != nil }
   }
@@ -261,8 +247,6 @@ struct HostOfflineWatch: Equatable {
     (lastGoalObservation, goalRevision) = (observation, goalRevision &+ 1)
     setGoal(observation.goal)
   }
-  /// Reads the goal.
-  public func loadGoal() async { await refreshGoal(quietly: false) }
   /// Reads the live Codex goal without taking the mutation lock.
   @discardableResult public func refreshGoal(quietly: Bool) async -> Bool {
     guard !isBusy else { return false }
@@ -363,9 +347,8 @@ struct HostOfflineWatch: Equatable {
   public private(set) var journal = Journal.idle
   /// A task the tab should scroll to and flash, from its chat marker; the tab clears it.
   public var taskToShow: String?
-  /// The plan's latest Stop pressed here.
-  public private(set) var planStop: PlanStop?
   let core: ClientCore
+  private var planStop: PlanStop?
   @ObservationIgnored weak var panel: SessionPanelStore?
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var catchingUp = false
@@ -393,33 +376,28 @@ struct HostOfflineWatch: Equatable {
     guard cur == generation else { return }
     if features.sessionJournal { await read() } else { set(\.journal, .unsupported) }
   }
-  func entryAppended(_ entry: JournalEntry?) async {
-    guard case .loaded(let rows) = journal else { return }
-    guard let entry else {
-      await catchUp()
-      return
+  func journalAppended(_ entry: JournalEntry?) {
+    Task {
+      guard case .loaded(let rows) = journal else { return }
+      guard let entry else { return await catchUp() }
+      journal = .loaded(mergeJournalEntries(entries: rows, added: [entry]))
     }
-    journal = .loaded(mergeJournalEntries(entries: rows, added: [entry]))
   }
-  func streamReopened() async { await catchUp() }
-  func journalAppended(_ entry: JournalEntry?) { Task { await entryAppended(entry) } }
-  func linkChanged(_ state: LinkState) { if state == .live { Task { await streamReopened() } } }
+  func linkChanged(_ state: LinkState) { if state == .live { Task { await catchUp() } } }
   private func read() async {
     let cur = bump(\.generation)
     journal = .loading
     let res = await tryCore { try await $0.sessionJournal(sessionId: sessionID) }
     guard cur == generation else { return }
-    switch res {
-    case .success(let rows): journal = .loaded(rows)
-    case .failure(let err): journal = .failed(err)
-    }
+    journal =
+      switch res {
+      case .success(let rows): .loaded(rows)
+      case .failure(let err): .failed(err)
+      }
   }
   private func catchUp() async {
     guard !catchingUp, case .loaded(let rows) = journal else { return }
-    guard let newest = rows.last else {
-      await read()
-      return
-    }
+    guard let newest = rows.last else { return await read() }
     catchingUp = true
     defer { catchingUp = false }
     let cur = generation
@@ -459,7 +437,8 @@ struct HostOfflineWatch: Equatable {
 }
 extension ConnectionStore {
   func dropStores(of sessionID: String) {
-    (workspaceStores[sessionID], terminalStores[sessionID]) = (nil, nil)
+    workspaceStores[sessionID] = nil
+    terminalStores[sessionID] = nil
     tasksStores[sessionID] = nil
   }
   /// The Tasks tab's journal of `sessionID`, created on first use.
@@ -534,8 +513,6 @@ extension ConnectionStore {
       core: core, sessionID: sessionID, terminalID: terminalID, permissionLevel: permissionLevel,
       hostID: hostID)
   }
-  /// Clears ``lastError`` after the user has seen it.
-  public func dismissError() { lastError = nil }
   func apply(terminals: [TerminalRow], harness: HarnessTerminal) {
     (rows, self.harness) = (terminals, harness)
   }

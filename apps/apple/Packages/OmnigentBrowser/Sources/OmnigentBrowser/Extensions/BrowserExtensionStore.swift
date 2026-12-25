@@ -232,8 +232,6 @@ nonisolated public struct BrowserExtension: Identifiable, Hashable, Sendable {
   public var iconURL: URL? { manifest?.iconPath.map { folder.appending(path: $0) } }
   /// The toolbar popup's address.
   public var popupURL: URL? { manifest?.popupPath.flatMap { pageURL($0) } }
-  /// The options page's address.
-  public var optionsURL: URL? { manifest?.optionsPath.flatMap { pageURL($0) } }
   /// A page of the extension, as Chromium addresses it.
   public func pageURL(_ path: String) -> URL? { URL(string: "chrome-extension://\(id)/\(path)") }
 }
@@ -366,8 +364,6 @@ nonisolated public struct BrowserExtensionCandidate: Identifiable, Hashable, Sen
     public static var standardDirectory: URL { FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/Google/Chrome", directoryHint: .isDirectory) }
     /// Creates an importer for `chromeDirectory`.
     public init(chromeDirectory: URL = Self.standardDirectory) { self.chromeDirectory = chromeDirectory }
-    /// Whether Chrome's data folder exists.
-    public var chromeIsInstalled: Bool { FileManager.default.fileExists(atPath: chromeDirectory.path) }
     /// Every extension in every profile, the newest installed version of each, by name.
     public func installedExtensions() -> ChromeExtensionListing {
       var (found, problems): ([ChromeInstalledExtension], [String]) = ([], [])

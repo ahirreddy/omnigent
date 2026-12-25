@@ -183,18 +183,10 @@ public struct RemoteHostProviderSource: Sendable {
   }
 }
 extension NativeViewContext {
-  private enum RemoteHostProviderSourceTag {}
-  private enum SSHHostConnectorTag {}
   /// Local host management source when supported by the current edition.
-  public var remoteHostProviderSource: RemoteHostProviderSource? {
-    get { self[NilContextKey<RemoteHostProviderSourceTag, RemoteHostProviderSource>.self] }
-    set { self[NilContextKey<RemoteHostProviderSourceTag, RemoteHostProviderSource>.self] = newValue }
-  }
+  public var remoteHostProviderSource: RemoteHostProviderSource? { get { self[NilContextKey<RemoteHostProviderSource, RemoteHostProviderSource>.self] } set { self[NilContextKey<RemoteHostProviderSource, RemoteHostProviderSource>.self] = newValue } }
   /// Desktop edition's generic SSH connector.
-  public var sshHostConnector: SSHHostConnector? {
-    get { self[NilContextKey<SSHHostConnectorTag, SSHHostConnector>.self] }
-    set { self[NilContextKey<SSHHostConnectorTag, SSHHostConnector>.self] = newValue }
-  }
+  public var sshHostConnector: SSHHostConnector? { get { self[NilContextKey<SSHHostConnector, SSHHostConnector>.self] } set { self[NilContextKey<SSHHostConnector, SSHHostConnector>.self] = newValue } }
 }
 private func remoteHostSection(provider: RemoteHostProvider, records: [RemoteHostRecord], run: @escaping (RemoteHostOperation, String) -> Void, in ctx: NativeViewContext) -> NativeView {
   let instanceType = NativeValue.local(provider.instanceTypes.first ?? "")
@@ -355,10 +347,7 @@ private struct RemoteHostList {
     ])
     return form
   }
-  private enum Entry: Equatable {
-    case machine(String)
-    case alias(RemoteHostAlias)
-  }
+  private enum Entry: Equatable { case machine(String), alias(RemoteHostAlias) }
   private struct Matches: Equatable {
     var active: [Entry] = []
     var archived: [Entry] = []
@@ -472,19 +461,10 @@ private struct RemoteHostList {
   private func displayName(_ name: String) -> String { name.isEmpty ? "Default instance" : name }
 }
 private struct RemoteHostSummary: Equatable {
-  let title: String
-  let hostname: String?
-  private let live: Bool
-  private let report: RemoteHostInventory.Status?
-  private let error: String?
-  init(title: String, live: Bool, hostname: String?, reading: RemoteHostReading) {
-    (self.title, self.live, self.hostname, report, error) = (title, live, hostname, reading.report, reading.failure)
-  }
+  let (title, hostname, live, report, error): (String, String?, Bool, RemoteHostInventory.Status?, String?)
+  init(title: String, live: Bool, hostname: String?, reading: RemoteHostReading) { (self.title, self.live, self.hostname, report, error) = (title, live, hostname, reading.report, reading.failure) }
   var status: String? { live ? (error == nil ? report?.state.capitalized ?? "Checking…" : "Status unavailable") : nil }
-  var hardware: String? {
-    let parts = [report?.type, report?.region].compactMap(\.self).joined(separator: " · ")
-    return parts.isEmpty ? nil : parts
-  }
+  var hardware: String? { [report?.type, report?.region].compactMap(\.self).joined(separator: " · ").nilIfEmpty }
   var shutdown: String? { report?.shutdown.map { "Scheduled shutdown: \(Self.localTime($0))" } }
   var launched: String? { report?.launched.map { "Started \(Self.localTime($0))" } }
   var failure: String? { error.map { error in report.map { "Last known: \($0.state). \(error)" } ?? error } }
@@ -494,9 +474,7 @@ private struct RemoteHostSummary: Equatable {
     formatter.formatOptions.insert(.withFractionalSeconds)
     return formatter
   }()
-  private static func localTime(_ raw: String) -> String {
-    (plainDate.date(from: raw) ?? fractionalDate.date(from: raw))?.formatted(date: .abbreviated, time: .shortened) ?? raw
-  }
+  private static func localTime(_ raw: String) -> String { (plainDate.date(from: raw) ?? fractionalDate.date(from: raw))?.formatted(date: .abbreviated, time: .shortened) ?? raw }
 }
 private final class RemoteHostSummaryView: NativeSlot {
   private let (observation, stack) = (NativeObservation(), NativeStack(.vertical, spacing: 3))

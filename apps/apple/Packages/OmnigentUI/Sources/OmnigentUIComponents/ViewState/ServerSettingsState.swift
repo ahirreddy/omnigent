@@ -9,16 +9,10 @@ nonisolated public enum ServerSettingsPane: String, Hashable, Sendable, CaseIter
   public var id: Self { self }
   /// Display title.
   public var title: String {
-    pick(
-      "Account", "Harnesses", "Custom Agents", "MCP", "Sandbox Integrations", "Sessions",
-      "Omni Advisor", "Git", "Import Sessions", "General", "Members", "Policies", "Sharing",
-      "Archived Sessions")
+    pick("Account", "Harnesses", "Custom Agents", "MCP", "Sandbox Integrations", "Sessions", "Omni Advisor", "Git", "Import Sessions", "General", "Members", "Policies", "Sharing", "Archived Sessions")
   }
   var systemImage: String {
-    pick(
-      "person.crop.circle", "cpu", "person.crop.rectangle.stack", "powerplug", "square.grid.2x2",
-      "text.bubble", "lightbulb", "arrow.triangle.branch", "square.and.arrow.down", "gearshape.2",
-      "person.2", "hand.raised", "person.badge.plus", "archivebox")
+    pick("person.crop.circle", "cpu", "person.crop.rectangle.stack", "powerplug", "square.grid.2x2", "text.bubble", "lightbulb", "arrow.triangle.branch", "square.and.arrow.down", "gearshape.2", "person.2", "hand.raised", "person.badge.plus", "archivebox")
   }
   var isAdmin: Bool { [.adminGeneral, .members, .policies, .sharing].contains(self) }
 }
@@ -26,10 +20,7 @@ nonisolated public enum ServerSettingsPane: String, Hashable, Sendable, CaseIter
 nonisolated public struct ServerHarness: Hashable, Sendable, Identifiable {
   /// Stable identifier.
   public var id: String
-  var name: String
-  var harness: String
-  var isEnabled: Bool
-  var note: String?
+  var (name, harness, isEnabled, note): (String, String, Bool, String?)
 }
 typealias ServerSettingRow = DefaultPolicyRecord
 typealias MCPServiceRow = McpServiceRecord
@@ -54,9 +45,7 @@ nonisolated extension ProviderConnectionRecord {
   /// Provider identifier.
   public var id: String { provider }
   var isConnected: Bool { connected }
-  var name: String {
-    provider == "github" ? "GitHub" : provider == "databricks" ? "Databricks" : provider
-  }
+  var name: String { provider == "github" ? "GitHub" : provider == "databricks" ? "Databricks" : provider }
 }
 nonisolated extension ServerMemberRecord {
   func lastSignedInDetail(now: Date = .now) -> String {
@@ -67,9 +56,7 @@ nonisolated extension ServerMemberRecord {
     } ?? "Never signed in"
   }
   func canResetPassword(accountsEnabled: Bool) -> Bool { accountsEnabled && hasPassword }
-  func canRemove(accountsEnabled: Bool, currentUserID: String?) -> Bool {
-    accountsEnabled && id != currentUserID
-  }
+  func canRemove(accountsEnabled: Bool, currentUserID: String?) -> Bool { accountsEnabled && id != currentUserID }
 }
 nonisolated extension PolicyRegistryEntry {
   typealias Param = PolicyParam
@@ -77,17 +64,12 @@ nonisolated extension PolicyRegistryEntry {
   public var id: String { handler }
   var detail: String { description }
   /// Convenience initializer for unit tests.
-  public init(
-    id: String, name: String, detail: String, suggestedName: String, params: [PolicyParam]
-  ) {
-    self.init(
-      handler: id, name: name, description: detail, isFactory: !params.isEmpty, params: params,
-      suggestedName: suggestedName)
+  public init(id: String, name: String, detail: String, suggestedName: String, params: [PolicyParam]) {
+    self.init(handler: id, name: name, description: detail, isFactory: !params.isEmpty, params: params, suggestedName: suggestedName)
   }
   func matches(_ filter: String) -> Bool {
     let query = filter.trimmingCharacters(in: .whitespaces)
-    return query.isEmpty || name.localizedCaseInsensitiveContains(query)
-      || description.localizedCaseInsensitiveContains(query)
+    return query.isEmpty || name.localizedCaseInsensitiveContains(query) || description.localizedCaseInsensitiveContains(query)
   }
 }
 nonisolated extension PolicyParam {
@@ -106,33 +88,21 @@ nonisolated public struct SettingChoice: Hashable, Sendable, Identifiable {
 nonisolated extension SharingSettingsRecord {
   var modeChoices: [SettingChoice] { Self.choices(modeOptions, current: mode) }
   var publicLevel: String? { publicMaxLevel }
-  var publicLevelChoices: [SettingChoice] {
-    Self.choices(publicMaxLevelOptions, current: publicMaxLevel)
-  }
+  var publicLevelChoices: [SettingChoice] { Self.choices(publicMaxLevelOptions, current: publicMaxLevel) }
   var publicLevelEditable: Bool { publicMaxLevelEditable }
   var defaultPublic: String? { defaultPublicSessions }
-  var defaultPublicChoices: [SettingChoice] {
-    Self.choices(defaultPublicSessionsOptions, current: defaultPublicSessions)
-  }
+  var defaultPublicChoices: [SettingChoice] { Self.choices(defaultPublicSessionsOptions, current: defaultPublicSessions) }
   var defaultPublicEditable: Bool { defaultPublicSessionsEditable }
-  var nestedAgentDestinationChoices: [SettingChoice] {
-    Self.choices(nestedAgentDestinationsOptions, current: nestedAgentDestinations)
-  }
+  var nestedAgentDestinationChoices: [SettingChoice] { Self.choices(nestedAgentDestinationsOptions, current: nestedAgentDestinations) }
   static func choices(_ options: [String], current: String?) -> [SettingChoice] {
-    ((current.map { options.contains($0) ? [] : [$0] } ?? []) + options).map {
-      SettingChoice(id: $0, title: title($0))
-    }
+    ((current.map { options.contains($0) ? [] : [$0] } ?? []) + options).map { SettingChoice(id: $0, title: title($0)) }
   }
   private static let titles = [
-    "on": "Anyone can share", "read_only": "Read-only sharing",
-    "restricted_read_only": "Read-only, with people on this server", "off": "Off", "read": "Read",
-    "edit": "Edit", "sandbox": "Cloud sandbox sessions", "all": "All sessions",
-    "current_host": "Current host only", "any_host": "Any available host",
-    "current_host_or_new_sandbox": "Current host or new sandbox",
+    "on": "Anyone can share", "read_only": "Read-only sharing", "restricted_read_only": "Read-only, with people on this server",
+    "off": "Off", "read": "Read", "edit": "Edit", "sandbox": "Cloud sandbox sessions", "all": "All sessions",
+    "current_host": "Current host only", "any_host": "Any available host", "current_host_or_new_sandbox": "Current host or new sandbox",
   ]
-  static func title(_ value: String) -> String {
-    titles[value] ?? value.replacingOccurrences(of: "_", with: " ").capitalized
-  }
+  static func title(_ value: String) -> String { titles[value] ?? value.replacingOccurrences(of: "_", with: " ").capitalized }
 }
 /// One server sharing setting mutation.
 nonisolated public enum SharingChange: Hashable, Sendable {
@@ -144,9 +114,7 @@ nonisolated public enum SharingChange: Hashable, Sendable {
 }
 /// Server administration view state loaded per pane.
 nonisolated public struct ServerSettingsViewState: Hashable, Sendable {
-  var servers: [ServerChoice]
-  var panes: [ServerSettingsPane]
-  var harnesses: [ServerHarness]
+  var (servers, panes, harnesses): ([ServerChoice], [ServerSettingsPane], [ServerHarness])
   /// MCP registry services.
   public var mcpServices: [McpServiceRecord]
   /// Provider connections.
@@ -164,11 +132,7 @@ nonisolated public struct ServerSettingsViewState: Hashable, Sendable {
   var hasMoreArchived: Bool
   /// Hosts supporting local session import.
   public var importHosts: [SettingChoice]
-  var importSources: [SettingChoice]
-  var archiveWorktreeCleanup: Bool
-  var isAdmin: Bool
-  var isLoading: Bool
-  var isSaving: Bool
+  var (importSources, archiveWorktreeCleanup, isAdmin, isLoading, isSaving): ([SettingChoice], Bool, Bool, Bool, Bool)
   /// Load or save error message.
   public var errorMessage: String?
   /// Signed-in account summary for the Account pane.
@@ -189,20 +153,15 @@ nonisolated public struct ServerSettingsViewState: Hashable, Sendable {
   public var advisor: AdvisorViewState?
   /// Creates server settings state.
   public init(
-    servers: [ServerChoice], panes: [ServerSettingsPane] = ServerSettingsPane.allCases,
-    harnesses: [ServerHarness] = [], mcpServices: [McpServiceRecord] = [],
-    connections: [ProviderConnectionRecord] = [], members: [ServerMemberRecord] = [],
-    policies: [DefaultPolicyRecord] = [], sharing: SharingSettingsRecord? = nil,
-    archived: [SessionSummary] = [], hasMoreArchived: Bool = false,
-    importHosts: [SettingChoice] = [], importSources: [SettingChoice] = [],
-    archiveWorktreeCleanup: Bool = false, isAdmin: Bool = false, isLoading: Bool = false,
-    isSaving: Bool = false, errorMessage: String? = nil
+    servers: [ServerChoice], panes: [ServerSettingsPane] = ServerSettingsPane.allCases, harnesses: [ServerHarness] = [],
+    mcpServices: [McpServiceRecord] = [], connections: [ProviderConnectionRecord] = [], members: [ServerMemberRecord] = [],
+    policies: [DefaultPolicyRecord] = [], sharing: SharingSettingsRecord? = nil, archived: [SessionSummary] = [],
+    hasMoreArchived: Bool = false, importHosts: [SettingChoice] = [], importSources: [SettingChoice] = [],
+    archiveWorktreeCleanup: Bool = false, isAdmin: Bool = false, isLoading: Bool = false, isSaving: Bool = false, errorMessage: String? = nil
   ) {
-    (self.servers, self.panes, self.harnesses) = (servers, panes, harnesses)
-    (self.mcpServices, self.connections, self.members) = (mcpServices, connections, members)
-    (self.policies, self.sharing, self.archived) = (policies, sharing, archived)
-    (self.hasMoreArchived, self.importHosts, self.isAdmin) = (hasMoreArchived, importHosts, isAdmin)
-    (self.importSources, self.archiveWorktreeCleanup) = (importSources, archiveWorktreeCleanup)
+    (self.servers, self.panes, self.harnesses, self.mcpServices, self.connections) = (servers, panes, harnesses, mcpServices, connections)
+    (self.members, self.policies, self.sharing, self.archived, self.hasMoreArchived) = (members, policies, sharing, archived, hasMoreArchived)
+    (self.importHosts, self.importSources, self.archiveWorktreeCleanup, self.isAdmin) = (importHosts, importSources, archiveWorktreeCleanup, isAdmin)
     (self.isLoading, self.isSaving, self.errorMessage) = (isLoading, isSaving, errorMessage)
   }
 }
@@ -266,45 +225,26 @@ public struct ServerSettingsActions {
 }
 /// Signed-in account summary for the Account pane.
 nonisolated public struct ServerAccountState: Hashable, Sendable {
-  var userID: String
-  var isAdmin: Bool
-  var canChangePassword: Bool
-  var offersAdminView: Bool
-  var adminViewOn: Bool
+  var (userID, isAdmin, canChangePassword, offersAdminView, adminViewOn): (String, Bool, Bool, Bool, Bool)
   /// Creates account state.
-  public init(
-    userID: String, isAdmin: Bool = false, canChangePassword: Bool = false,
-    offersAdminView: Bool = false, adminViewOn: Bool = true
-  ) {
-    (self.userID, self.isAdmin, self.canChangePassword) = (userID, isAdmin, canChangePassword)
-    (self.offersAdminView, self.adminViewOn) = (offersAdminView, adminViewOn)
+  public init(userID: String, isAdmin: Bool = false, canChangePassword: Bool = false, offersAdminView: Bool = false, adminViewOn: Bool = true) {
+    (self.userID, self.isAdmin, self.canChangePassword, self.offersAdminView, self.adminViewOn) = (userID, isAdmin, canChangePassword, offersAdminView, adminViewOn)
   }
 }
 /// Extra metadata for an archived session row.
 nonisolated public struct ArchivedSessionInfo: Hashable, Sendable {
-  var projectID: String?
-  var archivedAt: Int64
-  var canDelete: Bool
+  var (projectID, archivedAt, canDelete): (String?, Int64, Bool)
   /// Creates archived session info.
-  public init(projectID: String? = nil, archivedAt: Int64, canDelete: Bool) {
-    (self.projectID, self.archivedAt, self.canDelete) = (projectID, archivedAt, canDelete)
-  }
+  public init(projectID: String? = nil, archivedAt: Int64, canDelete: Bool) { (self.projectID, self.archivedAt, self.canDelete) = (projectID, archivedAt, canDelete) }
 }
 nonisolated enum ArchivedRetention {
-  static let key = "omnigent:archived-retention-days"
-  static let choices: [Int?] = [nil, 7, 30, 60, 90]
-  static func days(_ stored: String?) -> Int? {
-    stored.flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil }
-  }
+  static let (key, choices): (String, [Int?]) = ("omnigent:archived-retention-days", [nil, 7, 30, 60, 90])
+  static func days(_ stored: String?) -> Int? { stored.flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil } }
   static func title(_ days: Int?) -> String { days.map { "After \($0) days" } ?? "Never" }
-  static func expired(
-    _ sessions: [SessionSummary], info: [String: ArchivedSessionInfo], days: Int?, now: Date
-  ) -> [String] {
-    guard let days, case (let span, false) = Int64(days).multipliedReportingOverflow(by: 86_400)
-    else { return [] }
+  static func expired(_ sessions: [SessionSummary], info: [String: ArchivedSessionInfo], days: Int?, now: Date) -> [String] {
+    guard let days, case (let span, false) = Int64(days).multipliedReportingOverflow(by: 86_400) else { return [] }
     let cutoff = now.unixSeconds - span
-    return sessions.filter { info[$0.id].map { $0.canDelete && $0.archivedAt < cutoff } == true }
-      .map(\.id)
+    return sessions.filter { info[$0.id].map { $0.canDelete && $0.archivedAt < cutoff } == true }.map(\.id)
   }
 }
 /// Destination or command offered by the command palette.
@@ -334,11 +274,7 @@ nonisolated public enum SidebarViewCommand: Hashable, Sendable {
 nonisolated public struct PaletteEntry: Hashable, Sendable, Identifiable {
   /// Stable result identity.
   public var id: String
-  var title: String
-  var detail: String
-  var symbol: String
-  var shortcut: String
-  var isEnabled: Bool
+  var (title, detail, symbol, shortcut, isEnabled): (String, String, String, String, Bool)
   /// Hidden search keywords.
   public var keywords: [String]
   public var target: PaletteTarget
@@ -350,25 +286,19 @@ nonisolated public struct PaletteEntry: Hashable, Sendable, Identifiable {
   /// Creates a palette entry.
   public init(
     id: String, title: String, detail: String = "", symbol: String, shortcut: String = "",
-    isEnabled: Bool = true, keywords: [String] = [], target: PaletteTarget,
-    breadcrumb: PaletteBreadcrumb? = nil
+    isEnabled: Bool = true, keywords: [String] = [], target: PaletteTarget, breadcrumb: PaletteBreadcrumb? = nil
   ) {
-    (self.id, self.title, self.detail, self.symbol) = (id, title, detail, symbol)
-    (self.shortcut, self.isEnabled, self.keywords) = (shortcut, isEnabled, keywords)
-    (self.target, self.breadcrumb) = (target, breadcrumb)
+    (self.id, self.title, self.detail, self.symbol, self.shortcut) = (id, title, detail, symbol, shortcut)
+    (self.isEnabled, self.keywords, self.target, self.breadcrumb) = (isEnabled, keywords, target, breadcrumb)
   }
 }
 /// Server-backed session search results for the command palette.
 nonisolated public struct PaletteSearchResults: Hashable, Sendable {
-  var titles: [PaletteEntry]
-  var messages: [PaletteEntry]
-  var failure: String?
+  var (titles, messages, failure): ([PaletteEntry], [PaletteEntry], String?)
   /// Whether more results exist on the server.
   public var hasMore = false
   /// Creates palette search results.
-  public init(titles: [PaletteEntry] = [], messages: [PaletteEntry] = [], failure: String? = nil) {
-    (self.titles, self.messages, self.failure) = (titles, messages, failure)
-  }
+  public init(titles: [PaletteEntry] = [], messages: [PaletteEntry] = [], failure: String? = nil) { (self.titles, self.messages, self.failure) = (titles, messages, failure) }
 }
 /// Window-local data powering the command palette.
 nonisolated public struct PaletteViewState: Hashable, Sendable {
@@ -384,12 +314,10 @@ nonisolated public struct PaletteViewState: Hashable, Sendable {
   public var pullRequestCommands: [PaletteEntry] = []
   /// Whether Discard review is offered.
   public var canDiscardReview = false
-  var scope: String
-  var sessions: [PaletteEntry]
+  var (scope, sessions): (String, [PaletteEntry])
   /// Saved view commands for this account.
   public var sidebarViewCommands: [PaletteEntry] = []
-  var servers: [PaletteEntry]
-  var hasNextRequest: Bool
+  var (servers, hasNextRequest): ([PaletteEntry], Bool)
   /// Whether Automations is offered.
   public var showsAutomations = false
   /// Whether Workflows is offered.
@@ -401,12 +329,8 @@ nonisolated public struct PaletteViewState: Hashable, Sendable {
   /// Whether Terminal split shortcuts are offered.
   public var offersTerminalSplit = false
   /// Creates palette view state.
-  public init(
-    scope: String, sessions: [PaletteEntry], servers: [PaletteEntry] = [],
-    hasNextRequest: Bool = false
-  ) {
-    (self.scope, self.sessions, self.servers) = (scope, sessions, servers)
-    self.hasNextRequest = hasNextRequest
+  public init(scope: String, sessions: [PaletteEntry], servers: [PaletteEntry] = [], hasNextRequest: Bool = false) {
+    (self.scope, self.sessions, self.servers, self.hasNextRequest) = (scope, sessions, servers, hasNextRequest)
   }
 }
 /// Navigation and search callbacks for the command palette.
@@ -415,30 +339,21 @@ public struct PaletteActions {
   var search: (@MainActor (String, Int) async -> PaletteSearchResults)?
   var recent: (@MainActor (Int) async -> PaletteSearchResults?)?
   /// Creates palette actions.
-  public init(
-    perform: @escaping @MainActor (PaletteTarget) -> Void,
-    search: (@MainActor (String, Int) async -> PaletteSearchResults)? = nil,
-    recent: (@MainActor (Int) async -> PaletteSearchResults?)? = nil
-  ) { (self.perform, self.search, self.recent) = (perform, search, recent) }
+  public init(perform: @escaping @MainActor (PaletteTarget) -> Void, search: (@MainActor (String, Int) async -> PaletteSearchResults)? = nil, recent: (@MainActor (Int) async -> PaletteSearchResults?)? = nil) {
+    (self.perform, self.search, self.recent) = (perform, search, recent)
+  }
 }
 /// Sidebar navigation entry contributed by an extension.
 nonisolated public struct SidebarExtensionEntry: Hashable, Sendable, Identifiable {
   /// Entry id.
   public var id: String
-  var label: String
-  var systemImage: String
-  var destination: SidebarDestination
+  var (label, systemImage, destination): (String, String, SidebarDestination)
   /// Creates a sidebar extension entry.
   public init(id: String, label: String, icon: String?, extensionID: String, route: String) {
-    (self.id, self.label) = (id, label)
-    systemImage = Self.systemImage(forIcon: icon)
-    destination = .extensionPage(extensionID: extensionID, route: route)
+    (self.id, self.label, systemImage, destination) = (id, label, Self.systemImage(forIcon: icon), .extensionPage(extensionID: extensionID, route: route))
   }
   static func systemImage(forIcon icon: String?) -> String {
-    [
-      "dashboard": "rectangle.3.group", "panels-top-left": "sidebar.left",
-      "search": "magnifyingglass",
-    ][icon ?? ""] ?? "puzzlepiece.extension"
+    ["dashboard": "rectangle.3.group", "panels-top-left": "sidebar.left", "search": "magnifyingglass"][icon ?? ""] ?? "puzzlepiece.extension"
   }
 }
 /// Lifecycle state of a mounted extension page.
@@ -451,21 +366,15 @@ nonisolated public struct ExtensionPageState: Hashable, Sendable {
   var title: String
   /// Current startup phase.
   public var phase: Phase
-  var hostPage: String?
-  var mountID: String
+  var (hostPage, mountID): (String?, String)
   /// Creates extension page state.
-  public init(title: String, phase: Phase, hostPage: String? = nil, mountID: String = "") {
-    (self.title, self.phase, self.hostPage, self.mountID) = (title, phase, hostPage, mountID)
-  }
+  public init(title: String, phase: Phase, hostPage: String? = nil, mountID: String = "") { (self.title, self.phase, self.hostPage, self.mountID) = (title, phase, hostPage, mountID) }
   var failureTitle: String { "\(title) could not start" }
 }
 /// Host callbacks for an extension page.
 public struct ExtensionPageActions {
-  var retry: @MainActor () -> Void
-  var themeChanged: @MainActor (Bool) -> Void
+  var (retry, themeChanged): (@MainActor () -> Void, @MainActor (Bool) -> Void)
   /// Creates extension page actions.
-  public init(
-    retry: @escaping @MainActor () -> Void, themeChanged: @escaping @MainActor (Bool) -> Void
-  ) { (self.retry, self.themeChanged) = (retry, themeChanged) }
+  public init(retry: @escaping @MainActor () -> Void, themeChanged: @escaping @MainActor (Bool) -> Void) { (self.retry, self.themeChanged) = (retry, themeChanged) }
   public static let inert = Self(retry: {}, themeChanged: { _ in })
 }

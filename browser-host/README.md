@@ -212,25 +212,10 @@ rest of the host. The stdout shim is our own code, preloaded into the encoder pr
 ## Tests and tools
 
 - `build/*/rb_core_tests`: unit tests, including `FixturesTest` which round-trips every file in
-  `client-core/fixtures/remote_browser/` (messages, runner-host requests and responses,
-  `host.json`, binary media frames, socket frames and the H.264 samples) and an encoder test that
-  runs the installed x264 and ffmpeg.
-- `tools/smoke_test.py --host <binary>`: the end-to-end check (start the host, create a tab,
-  attach, IDR first, idle page encodes nothing, click and typing change the page, the stream
-  decodes with ffmpeg to the expected pixels, tab close sends 4404, clean shutdown).
-- `tools/shutdown_test.py --host <binary>`: SIGTERM exits cleanly, leaving no child process or
-  `host.json`. Add `--stall-network-service` to verify the watchdog exit status and cleanup.
-- `tools/click_test.py --host <binary> --runs 20`: clicks right after load land every time.
-- `tools/back_test.py --host <binary> --leftover 25`: Back repaints the first page even with
-  many other tabs open on the same site (macOS; decodes JPEG frames with `sips`).
-- `tools/idle_cpu.py --host <binary>`: host CPU with open tabs and nobody (or one idle viewer)
-  watching.
-- `tools/cdp_spike.py --host <binary> --node-modules DIR`: Playwright `connectOverCDP` against
-  the host (needs `npm install playwright-core` in DIR's parent).
-- `tools/rb_client.py`: a small client (`health`, `list`, `create`, `close`, `watch`,
-  `shutdown`) and the library the tests use.
-- `tools/encode_bench.cc` (`rb_encode_bench`) and `tools/m0_bench.py`: the M0 encoder and
-  render benchmarks (`apps/apple/docs/remote-browser-m0.md`).
+  `client-core/fixtures/remote_browser/` and an encoder test that runs the installed x264 and
+  ffmpeg.
+- `tools/encode_bench.cc` (`rb_encode_bench`): replays a raw BGRA recording through the encoder
+  backend.
 
 ## Relation to the Mac app's web host
 

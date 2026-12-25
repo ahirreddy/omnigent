@@ -2,11 +2,9 @@ import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
 
-
 extension TranscriptTableCLIText {
   fileprivate var promptLabel: String? {
-    kind == .prompt
-      ? (decoration.showsAvatar ? "\(message?.author ?? "Someone") said" : "You said") : nil
+    kind == .prompt ? (decoration.showsAvatar ? "\(message?.author ?? "Someone") said" : "You said") : nil
   }
   fileprivate var markerGlyph: String { kind == .prompt ? "\u{203A}" : CLIBullet.glyph }
   fileprivate var verticalPadding: CGFloat { kind == .prompt ? CLIMetrics.bandPadding : 0 }
@@ -18,14 +16,12 @@ extension TranscriptTableCLIText {
     let (style, expansions): (TranscriptTableCLIStyle, CLIWorkExpansions)
     private var (styleSerial, contentSerial) = (-1, -1)
     private(set) var (kind, shownRow, block, document, run) = (
-      nil as TranscriptTableCellKind?, nil as TranscriptTableRow?, nil as TranscriptTableCLIText?,
+      nil as TrCellKind?, nil as TrRow?, nil as TranscriptTableCLIText?,
       nil as CLITextDocument?, nil as TranscriptTableTextRun?
     )
     let (band, decorations) = (TranscriptTableCLIFillView(), TranscriptTableCLIDecorationsView())
     private let marker = TranscriptTableCLIDecorationsView()
-    private var (cluster, clusterActions) = (
-      nil as TranscriptFlippedView?, nil as TranscriptMessageActionsView?
-    )
+    private var (cluster, clusterActions) = (nil as TranscriptFlippedView?, nil as TranscriptMessageActionsView?)
     var overflowViews: [MessageTextOverflowView] = []
     weak var overflowsDocument: CLITextDocument?
     var workElements: (document: CLITextDocument?, elements: [TranscriptTableCLIRegionElement]) = (nil, [])
@@ -43,14 +39,13 @@ extension TranscriptTableCLIText {
       }
     }
     required init?(coder: NSCoder) { nil }
-    func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
+    func show(_ row: TrRow, version: Int, width: CGFloat) {
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       guard next != shown || styleSerial != style.serial || awaitsRaster else { return }
       if next == shown, styleSerial == style.serial, takeBitmapBack() { return }
       let (isRestyle, col) = (next == shown, style.column(width: width))
       guard let palette = style.text?.palette,
-        let blk = TranscriptTableCLIText.make(
-          row, rendering: style.rendering, palette: palette, expansions: expansions),
+        let blk = TranscriptTableCLIText.make(row, rendering: style.rendering, palette: palette, expansions: expansions),
         let doc = document(for: blk, shown: next, width: col.width)
       else {
         releaseContent()
@@ -71,27 +66,19 @@ extension TranscriptTableCLIText {
     private func document(for blk: TranscriptTableCLIText, shown next: TranscriptTableShown, width: CGFloat) -> CLITextDocument? {
       if next.id == shown?.id, next.version == shown?.version, contentSerial == style.contentSerial,
         blk.spec == block?.spec, let document, let minW = document.unwrappedWidth, width >= minW
-      {
-        return document
-      }
+      { return document }
       return style.document(for: blk.spec, width: width)
     }
     private func adopt(_ doc: CLITextDocument) {
       var ras = style.raster(for: doc)
-      if let run, run.document === doc.text,
-        run.keeps(ras, width: doc.width, style: style.textStyle)
-      {
-        return
-      }
+      if let run, run.document === doc.text, run.keeps(ras, width: doc.width, style: style.textStyle) { return }
       run?.release()
       let scale = style.textStyle.scale
       if ras == nil, style.drawsAhead, let rStyle = style.rasterStyle,
         doc.text.text.length < TranscriptTableTextCell.drawsNowBelow
       {
-        let drawn = MessageTextRaster.make(
-          doc.text.run, width: doc.width, scale: scale, style: rStyle)
-        MessageTextRasters.shared.store(
-          drawn, for: MessageTextRasterKey(document: doc.text.serial, width: doc.width, scale: scale))
+        let drawn = MessageTextRaster.make(doc.text.run, width: doc.width, scale: scale, style: rStyle)
+        MessageTextRasters.shared.store(drawn, for: MessageTextRasterKey(document: doc.text.serial, width: doc.width, scale: scale))
         ras = drawn
       }
       let nextRun: TranscriptTableTextRun
@@ -120,9 +107,7 @@ extension TranscriptTableCLIText {
       (run, shown, shownRow, block, document) = (nil, nil, nil, nil, nil)
       cluster?.isHidden = true
     }
-    private func layOut(_ blk: TranscriptTableCLIText, doc: CLITextDocument, col: TranscriptTableCLIColumn, width: CGFloat)
-      -> CGFloat
-    {
+    private func layOut(_ blk: TranscriptTableCLIText, doc: CLITextDocument, col: TranscriptTableCLIColumn, width: CGFloat) -> CGFloat {
       let cli = style.text?.palette ?? .fallback
       let (lineH, top) = (style.text?.metrics.lineHeight ?? 16, blk.verticalPadding)
       textFrame = cgRect(col.leading, top, col.width, doc.height)
@@ -131,22 +116,15 @@ extension TranscriptTableCLIText {
       decorations.show(doc.decorations, style: style)
       placeOverflows(doc)
       actionsTrailing = col.leading + col.width
-      let markerW =
-        (style.text?.points ?? 13) * CLIFontSize.characterRatio * CGFloat(CLIMetrics.markerColumns)
+      let markerW = (style.text?.points ?? 13) * CLIFontSize.characterRatio * CGFloat(CLIMetrics.markerColumns)
       marker.frame = cgRect(col.leading - markerW, top, markerW, doc.height)
       let isPrompt = blk.kind == .prompt
       band.isHidden = !isPrompt
       if isPrompt {
-        band.frame = cgRect(0, 0, width, doc.height + 2 * top)
-        band.color = cli.band.platformColor
+        (band.frame, band.color) = (cgRect(0, 0, width, doc.height + 2 * top), cli.band.platformColor)
       }
-      let decs: [CLITextDecoration] =
-        isPrompt || blk.kind == .answer
-        ? [
-          .markers(
-            blk.markerGlyph, cgRect(0, 0, markerW, lineH), isPrompt ? cli.prompt : cli.bullet)
-        ]
-        : []
+      let decs: [CLITextDecoration] = isPrompt || blk.kind == .answer
+        ? [.markers(blk.markerGlyph, cgRect(0, 0, markerW, lineH), isPrompt ? cli.prompt : cli.bullet)] : []
       marker.show(decs, style: style)
       return (doc.height + 2 * top + CLIMetrics.blockGap).rounded(.up)
     }
@@ -179,8 +157,7 @@ extension TranscriptTableCLIText {
     }
     static func measuredHeight(of blk: TranscriptTableCLIText, style: TranscriptTableCLIStyle, width: CGFloat) -> CGFloat? {
       let col = style.column(width: width)
-      guard let doc = style.document(for: blk.spec, width: col.width) else { return nil }
-      return (doc.height + 2 * blk.verticalPadding + CLIMetrics.blockGap).rounded(.up)
+      return style.document(for: blk.spec, width: col.width).map { ($0.height + 2 * blk.verticalPadding + CLIMetrics.blockGap).rounded(.up) }
     }
     func refreshActions() {
       guard isHovered, let block, let msg = block.message, let ctx = style.environment.values else {
@@ -195,45 +172,30 @@ extension TranscriptTableCLIText {
         box.addSubview(actions)
         return box
       }
-      let items = MessageActionItem.items(
-        for: msg, actions: ctx.conversationActions, copy: ctx.copyWithConfirmation)
-      actions.show(items, timestamp: block.decoration.timestamp)
+      actions.show(MessageActionItem.items(for: msg, actions: ctx.conversationActions, copy: ctx.copyWithConfirmation), timestamp: block.decoration.timestamp)
       let pal = style.text?.palette ?? .fallback
-      view.setSurface(
-        background: pal.composerBand.platformColor, border: pal.rule.platformColor, borderWidth: 1,
-        cornerRadius: 6)
+      view.setSurface(background: pal.composerBand.platformColor, border: pal.rule.platformColor, borderWidth: 1, cornerRadius: 6)
       let size = cgSize(actions.frame.width + 2 * pad, actions.frame.height)
       actions.frame.origin = cgPoint(pad, 0)
-      view.frame = cgRect(
-        actionsTrailing - size.width, -(size.height / 2).rounded(), size.width, size.height)
-      view.isHidden = false
+      (view.frame, view.isHidden) = (cgRect(actionsTrailing - size.width, -(size.height / 2).rounded(), size.width, size.height), false)
     }
     override func menu(for event: NSEvent) -> NSMenu? {
       if block?.kind == .work { return workMenu(at: convert(event.locationInWindow, from: nil)) }
       guard let msg = block?.message, let ctx = style.environment.values else { return nil }
       let (copy, id) = (ctx.copyWithConfirmation, msg.id)
-      let items = MessageActionItem.items(for: msg, actions: ctx.conversationActions, copy: copy)
-        .map {
-          NativeMenuItem(
-            title: $0.menuTitle, isEnabled: $0.unavailableReason == nil, perform: $0.perform)
-        }
-      let copyID = NativeMenuItem(title: "Copy Message ID", separatorBefore: true) {
-        copy(id, confirmation: "Message ID copied")
+      let items = MessageActionItem.items(for: msg, actions: ctx.conversationActions, copy: copy).map {
+        NativeMenuItem(title: $0.menuTitle, isEnabled: $0.unavailableReason == nil, perform: $0.perform)
       }
-      return NativeMenu.makeNSMenu(items + [copyID])
+      return NativeMenu.makeNSMenu(items + [NativeMenuItem(title: "Copy Message ID", separatorBefore: true) { copy(id, confirmation: "Message ID copied") }])
     }
     func workRegion(at point: CGPoint) -> String? {
       guard block?.kind == .work, let document else { return nil }
       let local = cgPoint(point.x - textFrame.minX, point.y - textFrame.minY)
-      for case .region(let rect, let id) in document.decorations where rect.contains(local) {
-        return id
-      }
+      for case .region(let rect, let id) in document.decorations where rect.contains(local) { return id }
       return nil
     }
     private func moreAction(at point: CGPoint) -> String? {
-      guard let id = workRegion(at: point), id.hasPrefix(CLITextDecoration.morePrefix) else {
-        return nil
-      }
+      guard let id = workRegion(at: point), id.hasPrefix(CLITextDecoration.morePrefix) else { return nil }
       return String(id.dropFirst(CLITextDecoration.morePrefix.count))
     }
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -253,35 +215,25 @@ extension TranscriptTableCLIText {
         if let id = workRegion(at: point), let target = block.work?.targets[id] {
           switch target {
           case .steps(let steps):
-            CLIToolStep.actions(for: steps, isExpanded: expansions.isOpen(id)) { [weak self] in
-              self?.toggle(id)
-            }
+            CLIToolStep.actions(for: steps, isExpanded: expansions.isOpen(id)) { [weak self] in self?.toggle(id) }
           case .activity(let row):
-            CLIActivityLine.actions(
-              for: row, isExpanded: expansions.isOpen(id), in: style.environment.values
-            ) { [weak self] in self?.toggle(row.id) }
+            CLIActivityLine.actions(for: row, isExpanded: expansions.isOpen(id), in: style.environment.values) { [weak self] in self?.toggle(row.id) }
           }
         } else if let group = block.group {
           [
             CLIAction(
               title: expansions.isCollapsed(group) ? "Expand work" : "Collapse work",
               systemImage: expansions.isCollapsed(group) ? "chevron.down" : "chevron.up",
-              identifier: "worked-fold-\(group)",
-              perform: { [weak self] in self?.toggle(group, collapsing: true) })
+              identifier: "worked-fold-\(group)", perform: { [weak self] in self?.toggle(group, collapsing: true) })
           ]
         } else { [] }
-      return actions.isEmpty
-        ? nil
-        : NativeMenu.makeNSMenu(
-          actions.map { NativeMenuItem(title: $0.title, perform: $0.perform) })
+      return actions.isEmpty ? nil : NativeMenu.makeNSMenu(actions.map { NativeMenuItem(title: $0.title, perform: $0.perform) })
     }
     func placeOverflows(_ doc: CLITextDocument) {
       if overflowsDocument !== doc {
         removeOverflows()
         overflowViews = doc.overflows.map { item in
-          let view = MessageTextOverflowView(
-            text: item.text, palette: doc.text.palette, trailingPadding: 0,
-            minimumWidth: item.contentWidth)
+          let view = MessageTextOverflowView(text: item.text, palette: doc.text.palette, trailingPadding: 0, minimumWidth: item.contentWidth)
           let rules = TranscriptTableCLIDecorationsView()
           rules.frame = cgRect(0, 0, view.contentWidth, item.frame.height)
           rules.show(item.rules, style: style)
@@ -328,15 +280,13 @@ extension TranscriptTableCLIText {
     }
     func screenFrame(ofTextRect rect: CGRect) -> NSRect {
       guard let win = unsafe window else { return .zero }
-      return win.convertToScreen(
-        convert(rect.offsetBy(dx: textFrame.minX, dy: textFrame.minY), to: nil))
+      return win.convertToScreen(convert(rect.offsetBy(dx: textFrame.minX, dy: textFrame.minY), to: nil))
     }
   }
-  final class TranscriptTableCLIFillView: TranscriptFlippedView {
+  final class TranscriptTableCLIFillView: TranscriptPassiveView {
     var color = NSColor.clear { didSet { if color != oldValue { setSurface(background: color) } } }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
   }
-  final class TranscriptTableCLIDecorationsView: TranscriptFlippedView {
+  final class TranscriptTableCLIDecorationsView: TranscriptPassiveView {
     private let root = CALayer()
     private(set) var shown: [CLITextDecoration] = []
     private var shownSerial = -1
@@ -346,37 +296,30 @@ extension TranscriptTableCLIText {
       (layer, wantsLayer) = (root, true)
     }
     required init?(coder: NSCoder) { nil }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
     func show(_ decorations: [CLITextDecoration], style: TranscriptTableCLIStyle) {
       guard decorations != shown || style.serial != shownSerial else { return }
       (shown, shownSerial) = (decorations, style.serial)
-      CATransaction.withoutActions {
-        root.sublayers = decorations.compactMap { layer(for: $0, style: style) }
-      }
+      CATransaction.withoutActions { root.sublayers = decorations.compactMap { layer(for: $0, style: style) } }
     }
     private func layer(for dec: CLITextDecoration, style: TranscriptTableCLIStyle) -> CALayer? {
       switch dec {
       case .fill(let rect, let color, let opacity):
         let layer = CALayer()
-        (layer.frame, layer.backgroundColor) = (
-          rect, color.platformColor.withAlphaComponent(opacity).cgColor
-        )
+        (layer.frame, layer.backgroundColor) = (rect, color.platformColor.withAlphaComponent(opacity).cgColor)
         return layer
       case .region: return nil
       case .markers(let glyph, let rect, let color):
         guard let text = style.text else { return nil }
         let metrics = text.metrics
-        let lines = max(1, Int((rect.height / metrics.pitch).rounded(.up)))
-        let scale = style.textStyle.scale > 0 ? style.textStyle.scale : 2
         let key = CLIGlyphDrawings.Key(
-          glyph: glyph, lines: lines, color: color, style: text, width: rect.width, scale: scale)
+          glyph: glyph, lines: max(1, Int((rect.height / metrics.pitch).rounded(.up))),
+          color: color, style: text, width: rect.width, scale: style.textStyle.scale > 0 ? style.textStyle.scale : 2)
         let drawing = CLIGlyphDrawings.shared.drawing(key)
         let (clip, img) = (CALayer(), CALayer())
-        clip.frame = cgRect(rect.minX, rect.minY, rect.width, max(rect.height, metrics.lineHeight))
-        clip.masksToBounds = true
-        img.frame = cgRect(
-          0, drawing.topInset, drawing.width, max(0, drawing.size.height - drawing.topInset))
-        (img.contents, img.contentsScale) = (drawing.surface, drawing.scale)
+        (clip.frame, clip.masksToBounds) = (cgRect(rect.minX, rect.minY, rect.width, max(rect.height, metrics.lineHeight)), true)
+        (img.frame, img.contents, img.contentsScale) = (
+          cgRect(0, drawing.topInset, drawing.width, max(0, drawing.size.height - drawing.topInset)), drawing.surface, drawing.scale
+        )
         clip.addSublayer(img)
         return clip
       }
@@ -385,9 +328,7 @@ extension TranscriptTableCLIText {
   extension MessageTextRasterStyle {
     fileprivate static func clear(link: CGColor = CGColor(gray: 0, alpha: 0)) -> Self {
       let none = CGColor(gray: 0, alpha: 0)
-      return Self(
-        codeSurface: none, codeHeader: none, separator: none, border: none, quoteBar: none,
-        link: link, codeRadius: 0)
+      return Self(codeSurface: none, codeHeader: none, separator: none, border: none, quoteBar: none, link: link, codeRadius: 0)
     }
   }
   @MainActor final class CLIGlyphDrawings {
@@ -397,49 +338,36 @@ extension TranscriptTableCLIText {
       var lines: Int
       var color: SRGB
       var style: CLITextStyle
-      var width: CGFloat
-      var scale: CGFloat
+      var width, scale: CGFloat
     }
     private var drawings = BoundedCache<Key, MessageTextRaster>(limit: 256)
     func drawing(_ key: Key) -> MessageTextRaster {
       drawings.value(for: key) {
-        let text = CLITextBuilder.glyphs(
-          key.glyph, lines: key.lines, color: key.color, style: key.style)
-        return MessageTextRaster.make(
-          MessageTextRun(text: text, topInset: 0, links: []), width: max(key.width, 1),
-          scale: key.scale, style: .clear())
+        let text = CLITextBuilder.glyphs(key.glyph, lines: key.lines, color: key.color, style: key.style)
+        return MessageTextRaster.make(MessageTextRun(text: text, topInset: 0, links: []), width: max(key.width, 1), scale: key.scale, style: .clear())
       }
     }
   }
   @MainActor final class TranscriptTableCLIStyle {
-    let (environment, textStyle): (TranscriptTableEnvironment, TranscriptTableTextStyle)
-    private(set) var (text, palette, rasterStyle) = (
-      nil as CLITextStyle?, nil as MessageTextPalette?, nil as MessageTextRasterStyle?
-    )
+    let (environment, textStyle): (TrEnv, TranscriptTableTextStyle)
+    private(set) var (text, palette, rasterStyle) = (nil as CLITextStyle?, nil as MessageTextPalette?, nil as MessageTextRasterStyle?)
     private(set) var (rendering, isEnabled, layoutWidth, maxWidth, contentSerial) = (
       OutputRendering.styled, false, LayoutWidth.regular, CGFloat.infinity, 0
     )
     var contentCeiling: CGFloat?
-    init(environment: TranscriptTableEnvironment, textStyle: TranscriptTableTextStyle) {
-      (self.environment, self.textStyle) = (environment, textStyle)
-    }
+    init(environment: TrEnv, textStyle: TranscriptTableTextStyle) { (self.environment, self.textStyle) = (environment, textStyle) }
     var serial: Int { contentSerial &* 1_000_003 &+ textStyle.serial }
     @discardableResult func refresh() -> Bool {
       guard let ctx = environment.values else { return false }
       let app = ctx.transcriptAppearance
-      let enabled = app.isCLI && app.outputRendering != .rich
-      let nextText = CLITextStyle(resolved: ctx, points: CGFloat(app.fontSize))
-      let nextMax = app.contentWidth.maxWidth
-      guard
-        nextText != text || enabled != isEnabled || app.outputRendering != rendering
-          || ctx.layoutWidth != layoutWidth || nextMax != maxWidth
-      else { return false }
+      let (enabled, nextText, nextMax) = (
+        app.isCLI && app.outputRendering != .rich, CLITextStyle(resolved: ctx, points: CGFloat(app.fontSize)), app.contentWidth.maxWidth
+      )
+      guard nextText != text || enabled != isEnabled || app.outputRendering != rendering || ctx.layoutWidth != layoutWidth || nextMax != maxWidth else { return false }
       if nextText != text || palette == nil {
         var style = MessageTextStyle(environment: ctx, code: MessageCodeFont())
         style.link = nextText.palette.link.color.resolved(in: ctx)
-        (palette, rasterStyle) = (
-          MessageTextPalette(style), .clear(link: nextText.palette.link.platformColor.cgColor)
-        )
+        (palette, rasterStyle) = (MessageTextPalette(style), .clear(link: nextText.palette.link.platformColor.cgColor))
       }
       (text, isEnabled, rendering, layoutWidth, maxWidth, contentSerial) = (
         nextText, enabled, app.outputRendering, ctx.layoutWidth, nextMax, contentSerial + 1
@@ -450,35 +378,28 @@ extension TranscriptTableCLIText {
       let pts = text?.points ?? CGFloat(TranscriptAppearance.defaultFontSize)
       let snap = textStyle.isLiveResizing && !exact ? TranscriptTableTextStyle.liveResizeSnap : nil
       return TranscriptTableCLIColumn(
-        rowWidth: width, points: pts, layoutWidth: layoutWidth, maxWidth: maxWidth,
-        scale: textStyle.scale, snap: snap, contentCeiling: contentCeiling)
+        rowWidth: width, points: pts, layoutWidth: layoutWidth, maxWidth: maxWidth, scale: textStyle.scale, snap: snap, contentCeiling: contentCeiling)
     }
     var drawsAhead: Bool { textStyle.drawsAhead && rasterStyle != nil }
     func document(for spec: CLITextSpec, width: CGFloat) -> CLITextDocument? {
       guard let text, let palette, width > 0 else { return nil }
-      return CLITextDocuments.shared.document(
-        for: CLITextKey(spec: spec, style: text, width: width), palette: palette)
+      return CLITextDocuments.shared.document(for: CLITextKey(spec: spec, style: text, width: width), palette: palette)
     }
     func builtDocument(for spec: CLITextSpec, width: CGFloat) -> CLITextDocument? {
       text.flatMap { CLITextDocuments.shared.cached(.init(spec: spec, style: $0, width: width)) }
     }
     func raster(for doc: CLITextDocument) -> MessageTextRaster? {
       guard drawsAhead else { return nil }
-      return MessageTextRasters.shared.raster(
-        for: MessageTextRasterKey(document: doc.text.serial, width: doc.width, scale: textStyle.scale))
+      return MessageTextRasters.shared.raster(for: MessageTextRasterKey(document: doc.text.serial, width: doc.width, scale: textStyle.scale))
     }
     func prewarmContext(width: CGFloat) -> CLITextPrewarm.Context? {
       guard let text, let palette else { return nil }
       return CLITextPrewarm.Context(
-        style: text, width: width, palette: palette, scale: drawsAhead ? textStyle.scale : 0,
-        raster: drawsAhead ? rasterStyle : nil)
+        style: text, width: width, palette: palette, scale: drawsAhead ? textStyle.scale : 0, raster: drawsAhead ? rasterStyle : nil)
     }
   }
   nonisolated final class TranscriptTableCLIRegionElement: NSAccessibilityElement {
-    enum Role {
-      case line(String)
-      case button(String)
-    }
+    enum Role { case line(String), button(String) }
     weak var cell: TranscriptTableCLICell?
     let rect: CGRect
     let role: Role
@@ -488,13 +409,9 @@ extension TranscriptTableCLIText {
       super.init()
     }
     override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityRole() -> NSAccessibility.Role? {
-      if case .line = role { .group } else { .button }
-    }
+    override func accessibilityRole() -> NSAccessibility.Role? { if case .line = role { .group } else { .button } }
     override func accessibilityLabel() -> String? { label }
-    override func accessibilityIdentifier() -> String {
-      if case .line(let ident) = role { ident } else { "" }
-    }
+    override func accessibilityIdentifier() -> String { if case .line(let ident) = role { ident } else { "" } }
     override func accessibilityParent() -> Any? { cell }
     override func accessibilityFrame() -> NSRect {
       let (cell, rect) = (cell, rect)
@@ -510,14 +427,15 @@ extension TranscriptTableCLIText {
   final class TranscriptCLIWorkingCell: TranscriptNativeCellView, TranscriptTableCell {
     private let style: TranscriptTableCLIStyle
     private let (caption, indicator) = (NSTextView(), LoopingLayerHost())
-    private var working: TranscriptTableFooter.Working?
+    private var working: TrFtr.Working?
     private let (clock, observer) = (TranscriptSecondClock(), TranscriptObservation())
-    var kind: TranscriptTableCellKind? { .cliText(.footer) }
+    var kind: TrCellKind? { .cliText(.footer) }
     init(style: TranscriptTableCLIStyle) {
       self.style = style
       super.init(frame: .zero)
-      (caption.drawsBackground, caption.isEditable, caption.isSelectable) = (false, false, true)
-      (caption.isVerticallyResizable, caption.textContainerInset) = (false, .zero)
+      (caption.drawsBackground, caption.isEditable, caption.isSelectable, caption.isVerticallyResizable, caption.textContainerInset) = (
+        false, false, true, false, .zero
+      )
       unsafe caption.textContainer?.lineFragmentPadding = 0
       unsafe caption.textContainer?.widthTracksTextView = false
       caption.identify(WorkingIndicator.identifier)
@@ -525,10 +443,8 @@ extension TranscriptTableCLIText {
       addSubviews([caption, indicator])
     }
     required init?(coder: NSCoder) { nil }
-    func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
-      guard case .footer(let ftr) = row.content, let working = ftr.standaloneCLIWorking else {
-        return
-      }
+    func show(_ row: TrRow, version: Int, width: CGFloat) {
+      guard case .footer(let ftr) = row.content, let working = ftr.standaloneCLIWorking else { return }
       (shown, self.working) = (.init(id: row.id, version: version, width: width), working)
       refresh()
       updateClock()
@@ -546,18 +462,13 @@ extension TranscriptTableCLIText {
       guard let working, let shown, let text = style.text else { return }
       let ctx = observer.track(
         when: isAttachedToWindow, { style.environment.values },
-        onChange: { [weak self] in
-          if let self, isAttachedToWindow { resizeIfHeightChanged { self.refresh() } }
-        })
+        onChange: { [weak self] in if let self, isAttachedToWindow { resizeIfHeightChanged { self.refresh() } } })
       guard let ctx else { return }
-      let line = CLIWorkingLine.line(
-        isBlocked: false, startedAt: working.startedAt, now: Date(),
-        layout: ctx.composerLayoutStyle, palette: text.palette)
+      let line = CLIWorkingLine.line(isBlocked: false, startedAt: working.startedAt, now: Date(), layout: ctx.composerLayoutStyle, palette: text.palette)
       let shape = LoopingShape.glyph(CLIBullet.glyph, size: text.points)
       indicator.configure(
         shape: shape, motion: .fade(low: 0.25, duration: 0.6),
-        colors: LoopingColors(.system(text.palette.marker.color), for: shape, in: ctx),
-        isAnimating: ctx.isLiveAnimating)
+        colors: LoopingColors(.system(text.palette.marker.color), for: shape, in: ctx), isAnimating: ctx.isLiveAnimating)
       let (metrics, col) = (text.metrics, style.column(width: shown.width))
       let value = MutAttrStr(attributedString: CLITextBuilder(style: text).text(line))
       let para = NSMutableParagraphStyle()
@@ -569,20 +480,14 @@ extension TranscriptTableCLIText {
         let start = min(sel.location, value.length)
         caption.setSelectedRange(nsRange(start, min(sel.length, value.length - start)))
       }
-      guard let box = unsafe caption.textContainer, let layout = unsafe caption.layoutManager else {
-        return
-      }
+      guard let box = unsafe caption.textContainer, let layout = unsafe caption.layoutManager else { return }
       box.containerSize = cgSize(max(1, col.width), .greatestFiniteMagnitude)
       layout.ensureLayout(for: box)
       var count = 0
-      unsafe layout.enumerateLineFragments(forGlyphRange: nsRange(0, layout.numberOfGlyphs)) {
-        _, _, _, _, _ in count += 1
-      }
+      unsafe layout.enumerateLineFragments(forGlyphRange: nsRange(0, layout.numberOfGlyphs)) { _, _, _, _, _ in count += 1 }
       let hgt = metrics.ceiled(metrics.lineHeight + CGFloat(max(1, count) - 1) * metrics.pitch)
       caption.frame = cgRect(col.leading, 0, col.width, hgt)
-      indicator.frame = cgRect(
-        col.leading - metrics.character * CGFloat(CLIMetrics.markerColumns), 0, metrics.character,
-        metrics.lineHeight)
+      indicator.frame = cgRect(col.leading - metrics.character * CGFloat(CLIMetrics.markerColumns), 0, metrics.character, metrics.lineHeight)
       idealHeight = hgt + TranscriptTableFooterView.bottomPadding(isCLI: true, hasContent: true)
     }
   }
@@ -593,10 +498,8 @@ extension TranscriptTableCLIText {
     TranscriptCollectionMessageActions, UITextViewDelegate, UIContextMenuInteractionDelegate
   {
     let style: TranscriptCollectionTextStyle
-    let (textView, band, marker) = (
-      MessageTextSelectionView(usingTextLayoutManager: true), UIView(), NativeLabel("", lines: 1)
-    )
-    private(set) var (kind, actionRow) = (nil as TranscriptTableCellKind?, nil as Row?)
+    let (textView, band, marker) = (MessageTextSelectionView(usingTextLayoutManager: true), UIView(), NativeLabel("", lines: 1))
+    private(set) var (kind, actionRow) = (nil as TrCellKind?, nil as Row?)
     private var (document, styleSerial) = (nil as CLITextDocument?, -1)
     var selectionDocument: AttrStr? { document?.text.text }
     var flashFrame: CGRect { band.frame }
@@ -611,21 +514,18 @@ extension TranscriptTableCLIText {
       addInteraction(UIContextMenuInteraction(delegate: self))
     }
     required init?(coder: NSCoder) { nil }
-    func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
+    func show(_ row: TrRow, version: Int, width: CGFloat) {
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       guard next != shown || style.serial != styleSerial, let cli = style.cli,
         let blk = style.cliMessage(row, version: version), let msg = blk.message,
         let layout = style.cliLayout(for: blk, width: width)
       else { return }
       let (col, nextDoc) = (layout.column, layout.document)
-      let sameText = shown?.id == row.id && actionRow?.text == msg.text
-      let sel = textView.selectedRange
+      let (sameText, sel) = (shown?.id == row.id && actionRow?.text == msg.text, textView.selectedRange)
       if !sameText { endMessageSelection() }
       if document !== nextDoc {
         textView.attributedText = nextDoc.text.text
-        if sameText, sel.length > 0, NSMaxRange(sel) <= textView.textStorage.length {
-          textView.selectedRange = sel
-        }
+        if sameText, sel.length > 0, NSMaxRange(sel) <= textView.textStorage.length { textView.selectedRange = sel }
         document = nextDoc
       }
       (shown, styleSerial, kind, actionRow) = (next, style.serial, .cliText(row.kind), msg)
@@ -635,21 +535,17 @@ extension TranscriptTableCLIText {
       textView.accessibilityCustomActions = messageAccessibilityActions()
       let (prompt, top) = (blk.kind == .prompt, layout.verticalPadding)
       let textX = cli.rtl ? width - col.leading - col.width : col.leading
-      textView.textContainerInset = UIEdgeInsets(
-        top: nextDoc.text.topInset, left: 0, bottom: 0, right: 0)
+      textView.textContainerInset = UIEdgeInsets(top: nextDoc.text.topInset, left: 0, bottom: 0, right: 0)
       textView.frame = cgRect(textX, top, col.width, nextDoc.height)
       let markerW = cli.text.metrics.character * CGFloat(CLIMetrics.markerColumns)
-      let color = prompt ? cli.text.palette.prompt : cli.text.palette.bullet
-      marker.attributedText = CLITextBuilder.glyphs(
-        blk.markerGlyph, lines: 1, color: color, style: cli.text)
-      marker.align(cli.rtl ? .right : .left)
-      marker.frame = cgRect(
-        cli.rtl ? textView.frame.maxX : textX - markerW, top, markerW, cli.text.metrics.lineHeight)
-      band.backgroundColor = prompt ? cli.text.palette.band.platformColor : .clear
-      band.frame = cgRect(0, 0, width, nextDoc.height + 2 * top)
-      idealHeight = layout.height
-      if flashingRowID != nil { flashView?.frame = flashFrame }
-      showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
+      marker.attributedText = CLITextBuilder.glyphs(blk.markerGlyph, lines: 1, color: prompt ? cli.text.palette.prompt : cli.text.palette.bullet, style: cli.text)
+      marker.align(alignRTL(cli.rtl))
+      marker.frame = cgRect(cli.rtl ? textView.frame.maxX : textX - markerW, top, markerW, cli.text.metrics.lineHeight)
+      (band.backgroundColor, band.frame, idealHeight) = (
+        prompt ? cli.text.palette.band.platformColor : .clear, cgRect(0, 0, width, nextDoc.height + 2 * top), layout.height
+      )
+      syncFlashFrame()
+      showCurrentFlash()
       if let flashView { insertSubview(flashView, aboveSubview: band) }
     }
     func endMessageSelection() { textView.clearSelection() }
@@ -657,20 +553,14 @@ extension TranscriptTableCLIText {
       super.didLeaveScreen()
       endMessageSelection()
     }
-    func contextMenuInteraction(
-      _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation loc: CGPoint
-    ) -> UIContextMenuConfiguration? {
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation loc: CGPoint) -> UIContextMenuConfiguration? {
       guard actionRow != nil, !textView.frame.contains(loc) else { return nil }
-      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-        UIMenu(children: self?.messageMenu() ?? [])
-      }
+      return .menu { [weak self] in UIMenu(children: self?.messageMenu() ?? []) }
     }
-    func textView(
-      _ textView: UITextView, primaryActionFor item: UITextItem, defaultAction: UIAction
-    ) -> UIAction? { linkPrimaryAction(for: item, defaultAction: defaultAction) }
-    func textView(
-      _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
-    ) -> UIMenu? {
+    func textView(_ textView: UITextView, primaryActionFor item: UITextItem, defaultAction: UIAction) -> UIAction? {
+      linkPrimaryAction(for: item, defaultAction: defaultAction)
+    }
+    func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
       selectionEditMenu(for: range, in: selectionDocument, suggestedActions: suggestedActions)
     }
   }
@@ -691,19 +581,15 @@ extension TranscriptTableCLIText {
       )
     }
     func message(_ row: Row, decoration: MessageDecoration) -> TranscriptTableCLIText? {
-      guard !decoration.showsActions,
-        let blk = TranscriptTableCLIText.settledMessage(row, decoration: decoration, rendering: rendering)
-      else { return nil }
+      guard !decoration.showsActions, let blk = TranscriptTableCLIText.settledMessage(row, decoration: decoration, rendering: rendering) else { return nil }
       switch blk.spec {
       case .prompt(let text):
         let runs = UserPrompt.runs(text)
-        guard runs.count == 1, let run = runs.first, !run.isQuote, !run.isNote, !run.isQuestion
-        else { return nil }
+        guard runs.count == 1, let run = runs.first, !run.isQuote, !run.isNote, !run.isQuestion else { return nil }
       case .styled(let text):
-        let simple = MarkdownCache.shared.blocks(for: text).allSatisfy {
+        guard MarkdownCache.shared.blocks(for: text).allSatisfy({
           if case .paragraph = $0 { true } else if case .heading = $0 { true } else { false }
-        }
-        guard simple else { return nil }
+        }) else { return nil }
       case .plain, .linkedPlain: break
       case .blocks, .source, .footer, .work, .detail: return nil
       }
@@ -717,7 +603,7 @@ extension TranscriptTableCLIText {
     var height: CGFloat { ceil(document.height + 2 * verticalPadding + CLIMetrics.blockGap) }
   }
   extension TranscriptCollectionTextStyle {
-    func cliMessage(_ row: TranscriptTableRow, version: Int) -> TranscriptTableCLIText? {
+    func cliMessage(_ row: TrRow, version: Int) -> TranscriptTableCLIText? {
       guard let cli, !cli.showsVoiceOverActions, case .block(let entry) = row.content,
         case .segment(.item(.message(let msg))) = entry.block
       else { return nil }
@@ -728,17 +614,11 @@ extension TranscriptTableCLIText {
       return blk
     }
     func cliColumn(width: CGFloat) -> TranscriptTableCLIColumn? {
-      cli.map {
-        TranscriptTableCLIColumn(
-          rowWidth: width, points: $0.text.points, layoutWidth: layoutWidth, maxWidth: maxWidth,
-          scale: $0.text.scale, hasHinge: hasHinge)
-      }
+      cli.map { TranscriptTableCLIColumn(rowWidth: width, points: $0.text.points, layoutWidth: layoutWidth, maxWidth: maxWidth, scale: $0.text.scale, hasHinge: hasHinge) }
     }
     func cliLayout(for blk: TranscriptTableCLIText, width: CGFloat) -> TranscriptCollectionCLIMessageLayout? {
       guard let cli, let palette, width > 0, let col = cliColumn(width: width) else { return nil }
-      let doc = CLITextDocuments.shared.document(
-        for: CLITextKey(spec: blk.spec, style: cli.text, width: max(1, col.width)), palette: palette
-      )
+      let doc = CLITextDocuments.shared.document(for: CLITextKey(spec: blk.spec, style: cli.text, width: max(1, col.width)), palette: palette)
       return TranscriptCollectionCLIMessageLayout(column: col, document: doc, verticalPadding: blk.verticalPadding)
     }
   }
@@ -746,7 +626,7 @@ extension TranscriptTableCLIText {
     let style: TranscriptCollectionTextStyle
     private let label = NativeLabel()
     private var styleSerial = -1
-    var kind: TranscriptTableCellKind? { .native(.cliFooter) }
+    var kind: TrCellKind? { .native(.cliFooter) }
     var flashFrame: CGRect { cgRect(0, 0, shown?.width ?? 0, label.frame.height) }
     init(style: TranscriptCollectionTextStyle) {
       self.style = style
@@ -754,24 +634,21 @@ extension TranscriptTableCLIText {
       addSubview(label)
     }
     required init?(coder: NSCoder) { nil }
-    func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
-      guard case .block(let entry) = row.content, case .footer(_, let text) = entry.block,
-        let cli = style.cli
-      else { return }
+    func show(_ row: TrRow, version: Int, width: CGFloat) {
+      guard case .block(let entry) = row.content, case .footer(_, let text) = entry.block, let cli = style.cli else { return }
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       guard next != shown || style.serial != styleSerial else { return }
       if next.id != shown?.id || next.version != shown?.version || style.serial != styleSerial {
         label.attributedText = CLITextBuilder.build(.footer(text), style: cli.text).text
-        label.align(cli.rtl ? .right : .left)
+        label.align(alignRTL(cli.rtl))
       }
       (styleSerial, shown) = (style.serial, next)
       guard let col = style.cliColumn(width: width) else { return }
       let size = label.sizeThatFits(cgSize(col.width, .greatestFiniteMagnitude))
-      label.frame = cgRect(
-        cli.rtl ? width - col.leading - col.width : col.leading, 0, col.width, ceil(size.height))
+      label.frame = cgRect(cli.rtl ? width - col.leading - col.width : col.leading, 0, col.width, ceil(size.height))
       idealHeight = label.frame.height + CLIMetrics.blockGap
-      if flashingRowID != nil { flashView?.frame = flashFrame }
-      showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
+      syncFlashFrame()
+      showCurrentFlash()
     }
   }
 #endif

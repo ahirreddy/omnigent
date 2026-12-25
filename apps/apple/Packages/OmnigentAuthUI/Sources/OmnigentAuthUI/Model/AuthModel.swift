@@ -522,8 +522,6 @@ public nonisolated struct LocalSetupState: Hashable, Sendable {
   /// Creates a local setup state snapshot.
   public init(cli: CLI, server: Server, log: [String] = [], install: Install = .idle) { (self.cli, self.server, self.log, self.install) = (cli, server, log, install) }
 }
-/// How the user chooses to join a remote server from the runner step.
-public nonisolated enum RunnerChoice: Hashable, Sendable { case join, host, installFirst }
 /// App callbacks for local server setup and CLI installation screens.
 public struct LocalSetupActions {
   /// Starts or reuses the local server and connects the window.

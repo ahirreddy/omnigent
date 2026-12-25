@@ -24,7 +24,7 @@ public struct NativeMenuItem {
   /// Inserts a separator immediately before this item.
   public var separatorBefore: Bool
   /// Nested submenu items.
-  public var children: [NativeMenuItem]
+  public var children: [Self]
   /// Optional keyboard shortcut character on macOS.
   public var keyEquivalent: String
   /// Action executed on the main actor when selected.
@@ -33,13 +33,11 @@ public struct NativeMenuItem {
   public init(
     title: String, symbol: String? = nil, identifier: String? = nil, isEnabled: Bool = true,
     isSelected: Bool = false, isDestructive: Bool = false, help: String? = nil,
-    group: String? = nil, separatorBefore: Bool = false, children: [NativeMenuItem] = [],
+    group: String? = nil, separatorBefore: Bool = false, children: [Self] = [],
     keyEquivalent: String = "", perform: @escaping @MainActor () -> Void = {}
   ) {
-    (self.title, self.symbol, self.identifier, self.isEnabled, self.isSelected, self.isDestructive) =
-      (title, symbol, identifier, isEnabled, isSelected, isDestructive)
-    (self.help, self.group, self.separatorBefore, self.children, self.keyEquivalent, self.perform) =
-      (help, group, separatorBefore, children, keyEquivalent, perform)
+    (self.title, self.symbol, self.identifier, self.isEnabled, self.isSelected, self.isDestructive) = (title, symbol, identifier, isEnabled, isSelected, isDestructive)
+    (self.help, self.group, self.separatorBefore, self.children, self.keyEquivalent, self.perform) = (help, group, separatorBefore, children, keyEquivalent, perform)
   }
 }
 /// Converts ``NativeMenuItem`` trees into `NSMenu` or `UIMenu`.
@@ -56,28 +54,23 @@ public enum NativeMenu {
     static func populate(_ menu: NSMenu, with items: [NativeMenuItem]) {
       var currentGroup: String?
       for entry in items {
-        if currentGroup != entry.group, let group = entry.group {
-          currentGroup = group
-          menu.addItem(.sectionHeader(title: group))
-        } else {
-          currentGroup = entry.group
-          if entry.separatorBefore && !menu.items.isEmpty { menu.addItem(.separator()) }
-        }
+        if currentGroup != entry.group, let group = entry.group { menu.addItem(.sectionHeader(title: group)) }
+        else if entry.separatorBefore && !menu.items.isEmpty { menu.addItem(.separator()) }
+        currentGroup = entry.group
         menu.addItem(entry.makeNSMenuItem())
       }
     }
   #else
     /// Builds a `UIMenu` honoring groups, separators, and nested submenus.
-    public static func makeUIMenu(_ items: [NativeMenuItem], title: String = "") -> UIMenu {
-      UIMenu(title: title, children: makeUIElements(items))
-    }
+    public static func makeUIMenu(_ items: [NativeMenuItem], title: String = "") -> UIMenu { UIMenu(title: title, children: makeUIElements(items)) }
     static func makeUIElements(_ items: [NativeMenuItem]) -> [UIMenuElement] {
       guard !items.isEmpty else { return [] }
       guard items.contains(where: { $0.group != nil || $0.separatorBefore }) else { return items.map(makeUIElement) }
       var sections: [(title: String?, entries: [NativeMenuItem])] = []
       for entry in items {
-        let startsNew = sections.last.map { entry.group != $0.title || (entry.separatorBefore && !$0.entries.isEmpty) } ?? true
-        if startsNew { sections.append((entry.group, [entry])) } else { sections[sections.count - 1].entries.append(entry) }
+        if sections.last.map({ entry.group != $0.title || (entry.separatorBefore && !$0.entries.isEmpty) }) ?? true {
+          sections.append((entry.group, [entry]))
+        } else { sections[sections.count - 1].entries.append(entry) }
       }
       if sections.count == 1 && sections[0].title == nil { return sections[0].entries.map(makeUIElement) }
       return sections.map { UIMenu(title: $0.title ?? "", options: .displayInline, children: $0.entries.map(makeUIElement)) }
@@ -90,10 +83,7 @@ public enum NativeMenu {
       var attributes: UIMenuElement.Attributes = []
       if !entry.isEnabled { attributes.insert(.disabled) }
       if entry.isDestructive { attributes.insert(.destructive) }
-      return UIAction(
-        title: entry.title, subtitle: entry.help, image: image, attributes: attributes,
-        state: entry.isSelected ? .on : .off
-      ) { _ in entry.perform() }
+      return UIAction(title: entry.title, subtitle: entry.help, image: image, attributes: attributes, state: entry.isSelected ? .on : .off) { _ in entry.perform() }
     }
   #endif
 }
@@ -111,10 +101,7 @@ extension NativeView {
 #if os(macOS)
   private nonisolated final class ClosureMenuItem: NSMenuItem {
     private let performAction: @MainActor () -> Void
-    @MainActor init(
-      title: String, symbol: String? = nil, identifier: String? = nil, keyEquivalent: String = "",
-      perform: @escaping @MainActor () -> Void
-    ) {
+    @MainActor init(title: String, symbol: String? = nil, identifier: String? = nil, keyEquivalent: String = "", perform: @escaping @MainActor () -> Void) {
       performAction = perform
       super.init(title: title, action: #selector(choose), keyEquivalent: keyEquivalent)
       target = self
@@ -124,7 +111,7 @@ extension NativeView {
     @MainActor @objc private func choose() { performAction() }
   }
   extension NSMenuItem {
-    @MainActor fileprivate func configurePresentation(symbol: String?, identifier: String?) {
+    @MainActor func configurePresentation(symbol: String?, identifier: String?) {
       image = NativeImage.plainSymbol(symbol)
       if let identifier {
         self.identifier = NSUserInterfaceItemIdentifier(identifier)
@@ -203,20 +190,18 @@ extension NativeView {
   private final class NativeContextMenuDelegate: NSObject, UIContextMenuInteractionDelegate {
     let builder: @MainActor () -> [NativeMenuItem]
     init(builder: @escaping @MainActor () -> [NativeMenuItem]) { self.builder = builder }
-    func contextMenuInteraction(
-      _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
-    ) -> UIContextMenuConfiguration? {
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
       let items = builder()
       return items.isEmpty ? nil : UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in NativeMenu.makeUIMenu(items) }
     }
   }
   @MainActor
   private final class RetainingContextMenuInteraction: UIContextMenuInteraction {
-    let retainedDelegate: NativeContextMenuDelegate
+    let menuHandler: NativeContextMenuDelegate
     init(builder: @escaping @MainActor () -> [NativeMenuItem]) {
-      let menuDelegate = NativeContextMenuDelegate(builder: builder)
-      retainedDelegate = menuDelegate
-      super.init(delegate: menuDelegate)
+      let handler = NativeContextMenuDelegate(builder: builder)
+      menuHandler = handler
+      super.init(delegate: handler)
     }
   }
   /// Pull-down menu button whose items are evaluated lazily on open.
@@ -227,9 +212,7 @@ extension NativeView {
     public override init(frame: CGRect) {
       super.init(frame: frame)
       showsMenuAsPrimaryAction = true
-      menu = UIMenu(children: [
-        UIDeferredMenuElement.uncached { [weak self] complete in complete(NativeMenu.makeUIElements(self?.items() ?? [])) }
-      ])
+      menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] complete in complete(NativeMenu.makeUIElements(self?.items() ?? [])) }])
       accessibilityActivateBlock = { [weak self] in
         guard let self, isEnabled, !isHidden else { return false }
         performPrimaryAction()
@@ -249,9 +232,7 @@ extension NativeView {
     public func show(_ label: String, symbol: String, iconOnly: Bool = false, help: String? = nil) {
       var presentation = UIButton.Configuration.plain()
       (presentation.title, presentation.image, presentation.imagePadding, presentation.titleLineBreakMode, presentation.contentInsets) = (
-        iconOnly ? nil : label, NativeImage.plainSymbol(symbol), 4, .byTruncatingMiddle,
-        .init(top: 2, leading: 2, bottom: 2, trailing: 2)
-      )
+        iconOnly ? nil : label, NativeImage.plainSymbol(symbol), 4, .byTruncatingMiddle, .init(top: 2, leading: 2, bottom: 2, trailing: 2))
       (configuration, accessibilityLabel, accessibilityHint) = (presentation, label, help)
     }
     /// Flat list of `UIAction` entries for programmatic or test inspection.

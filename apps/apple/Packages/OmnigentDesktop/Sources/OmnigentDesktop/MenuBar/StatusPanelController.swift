@@ -1,23 +1,17 @@
 public import AppKit
 public import Foundation
 public import Observation
-public import OmnigentPlatform
+import OmnigentPlatform
 
 struct ServiceRowState {
   let tone: NSColor, summary: String, startTitle: String.LocalizationValue, canStart: Bool, canStop: Bool
 }
 final class StatusPanelController: NSViewController {
   private static let panelWidth: CGFloat = 340
-  private let desktop: DesktopController, sessions: (any MenuBarSessionSource)?, observation = NativeObservation()
-  private let column = NativeStack(.vertical, spacing: 8, insets: ContentInsets(14)), attention = NativeStack(.vertical, spacing: 3)
-  private let badge = NativeLabel.styled("", .caption1, lines: 1)
-  private let serverRow = ServiceRow(title: "Local Server"), hostRow = ServiceRow(title: "Host on This Mac")
+  private let desktop: DesktopController, sessions: (any MenuBarSessionSource)?, observation = NativeObservation(), column = NativeStack(.vertical, spacing: 8, insets: ContentInsets(14)), attention = NativeStack(.vertical, spacing: 3), badge = NativeLabel.styled("", .caption1, lines: 1), serverRow = ServiceRow(title: "Local Server"), hostRow = ServiceRow(title: "Host on This Mac")
   private var attentionRows: [AttentionSession] = []
   var openWorkspace: (ServerWindowID) -> Void, showSettings: () -> Void
-  init(
-    desktop: DesktopController, sessions: (any MenuBarSessionSource)?,
-    openWorkspace: @escaping (ServerWindowID) -> Void, showSettings: @escaping () -> Void
-  ) {
+  init(desktop: DesktopController, sessions: (any MenuBarSessionSource)?, openWorkspace: @escaping (ServerWindowID) -> Void, showSettings: @escaping () -> Void) {
     (self.desktop, self.sessions, self.openWorkspace, self.showSettings) = (desktop, sessions, openWorkspace, showSettings)
     super.init(nibName: nil, bundle: nil)
   }
@@ -245,26 +239,6 @@ extension AttentionSession {
     return img
   }
 }
-/// Alias for ``OmnigentStatusItem``.
-public typealias OmnigentMenuBarExtra = OmnigentStatusItem
-/// Standalone view hosting the status panel and its controller.
-public final class OmnigentMenuBarContent: NativeLayoutView {
-  private let panel: StatusPanelController
-  /// Creates a status panel with optional workspace and settings actions.
-  public init(
-    desktop: DesktopController, sessions: (any MenuBarSessionSource)?,
-    openWorkspace: ((ServerWindowID) -> Void)? = nil, showSettings: (() -> Void)? = nil
-  ) {
-    let router = desktop.router
-    panel = StatusPanelController(
-      desktop: desktop, sessions: sessions,
-      openWorkspace: openWorkspace ?? router.primaryWindowOpener ?? { [weak router] _ in router?.requestWindow() },
-      showSettings: showSettings ?? { [weak router] in router?.showSettings() })
-    super.init(frame: .zero)
-    addSubview(panel.view)
-  }
-  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize { panel.preferredContentSize }
-}
 /// Conversation listed in the menu bar extra because it needs user attention.
 nonisolated public struct AttentionSession: Identifiable, Hashable, Sendable {
   /// Reason a session needs user attention.
@@ -288,33 +262,4 @@ nonisolated public struct AttentionSession: Identifiable, Hashable, Sendable {
 public protocol MenuBarSessionSource: AnyObject, Observable {
   var sessionsNeedingAttention: [AttentionSession] { get }
   var unreadCount: Int { get }
-}
-/// Mutable session source for previews, examples, and tests.
-@Observable public final class FakeMenuBarSessionSource: MenuBarSessionSource {
-  /// Sessions needing attention.
-  public var sessionsNeedingAttention: [AttentionSession]
-  /// Unread count displayed beside the menu bar icon.
-  public var unreadCount: Int
-  /// Creates a mutable session source.
-  public init(sessions: [AttentionSession] = [], unreadCount: Int = 0) { (sessionsNeedingAttention, self.unreadCount) = (sessions, unreadCount) }
-  /// Representative sample sessions on `serverURL`.
-  public static func sample(serverURL: URL, now: Date = Date()) -> FakeMenuBarSessionSource {
-    FakeMenuBarSessionSource(sessions: [
-      .init(id: "conv_review", title: "Approve the database migration plan", serverURL: serverURL, reason: .awaitingInput, updatedAt: now.addingTimeInterval(-90)),
-      .init(id: "conv_tests", title: "Fix flaky checkout tests", serverURL: serverURL, reason: .failed, updatedAt: now.addingTimeInterval(-1_200)),
-      .init(id: "conv_docs", title: "Draft the 0.9 release notes", serverURL: serverURL, reason: .unread(count: 3), updatedAt: now.addingTimeInterval(-3_600)),
-    ], unreadCount: 1)
-  }
-}
-@Observable final class DeferredObservedValue<Value: Equatable> {
-  private(set) var value: Value
-  @ObservationIgnored private let read: () -> Value
-  init(_ read: @escaping () -> Value) {
-    (self.read, value) = (read, read())
-    observe()
-  }
-  private func observe() {
-    let cur = withObservationTracking(read) { [weak self] in Task { @MainActor in self?.observe() } }
-    if cur != value { value = cur }
-  }
 }

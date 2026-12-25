@@ -1,42 +1,40 @@
 //! Reconnect backoff with injected jitter.
 
 use super::link::{Disposition, LinkError};
-use crate::macros::pub_structs;
+use crate::macros::{build, methods, pub_enums, pub_structs};
 
 pub_structs! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct BackoffConfig { pub base_ms: u64, pub max_ms: u64 }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct RetryConfig { pub backoff: BackoffConfig, pub healthy_after_ms: u64, pub max_not_found_retries: u32 }
+    #[derive(Debug, Clone)] pub struct SplitMix64 { state: u64 }
+    #[derive(Debug, Clone)] pub(crate) struct Retry { config: RetryConfig, failures: u32, not_found: u32 }
+}
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub(crate) enum RetryDecision { Reconnect { delay_ms: u64, failures: u32 }, GiveUp }
 }
 
 impl Default for BackoffConfig {
     fn default() -> Self {
-        Self {
-            base_ms: 250,
-            max_ms: 5_000,
-        }
+        build! { Self { base_ms: 250, max_ms: 5_000 } }
+    }
+}
+impl Default for RetryConfig {
+    fn default() -> Self {
+        build! { Self { backoff: BackoffConfig::default(), healthy_after_ms: 5_000, max_not_found_retries: 10 } }
     }
 }
 
 impl BackoffConfig {
-    /// The un-jittered cap after `failures` consecutive failures (`failures >= 1`).
-    #[must_use]
-    pub fn cap_ms(&self, failures: u32) -> u64 {
-        if failures == 0 {
-            return 0;
+    methods! {
+        #[must_use] pub fn cap_ms(&self, failures: u32) -> u64 => "The un-jittered cap after `failures` consecutive failures (`failures >= 1`)." {
+            if failures == 0 { return 0; }
+            self.base_ms.saturating_mul(2_u64.saturating_pow(failures - 1)).min(self.max_ms)
         }
-        let factor = 2_u64.saturating_pow(failures - 1);
-        self.base_ms.saturating_mul(factor).min(self.max_ms)
-    }
-
-    /// The jittered delay after `failures` consecutive failures: uniform in `[cap/2, cap)`, and exactly `cap/2` when `cap` is 0 or 1.
-    pub fn delay_ms(&self, failures: u32, jitter: &mut impl JitterSource) -> u64 {
-        let cap = self.cap_ms(failures);
-        let half = cap / 2;
-        let span = cap - half;
-        // (sample / 2^32) × span, in integers: `span` is at most `max_ms`, so this cannot
-        // overflow for any realistic cap.
-        let offset = u64::from(jitter.next_u32()).saturating_mul(span) >> 32;
-        half + offset
+        pub fn delay_ms(&self, failures: u32, jitter: &mut impl JitterSource) -> u64 => "The jittered delay after `failures` consecutive failures: uniform in `[cap/2, cap)`, and exactly `cap/2` when `cap` is 0 or 1." {
+            let cap = self.cap_ms(failures);
+            let half = cap / 2;
+            half + (u64::from(jitter.next_u32()).saturating_mul(cap - half) >> 32)
+        }
     }
 }
 
@@ -46,20 +44,11 @@ pub trait JitterSource {
     fn next_u32(&mut self) -> u32;
 }
 
-/// `SplitMix64`, a small, fast, non-cryptographic generator.
-#[derive(Debug, Clone)]
-pub struct SplitMix64 {
-    state: u64,
-}
-
 impl SplitMix64 {
-    /// A generator starting from `seed`.
-    #[must_use]
-    pub const fn new(seed: u64) -> Self {
-        Self { state: seed }
+    methods! {
+        #[must_use] pub const fn new(seed: u64) -> Self => "A generator starting from `seed`." { Self { state: seed } }
     }
 }
-
 impl JitterSource for SplitMix64 {
     fn next_u32(&mut self) -> u32 {
         self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -72,74 +61,26 @@ impl JitterSource for SplitMix64 {
     }
 }
 
-impl Default for RetryConfig {
-    fn default() -> Self {
-        Self {
-            backoff: BackoffConfig::default(),
-            healthy_after_ms: 5_000,
-            max_not_found_retries: 10,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RetryDecision {
-    Reconnect { delay_ms: u64, failures: u32 },
-    GiveUp,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct Retry {
-    config: RetryConfig,
-    failures: u32,
-    not_found: u32,
-}
-
 impl Retry {
-    pub(crate) const fn new(config: RetryConfig) -> Self {
-        Self {
-            config,
-            failures: 0,
-            not_found: 0,
-        }
-    }
-
-    pub(crate) const fn reset(&mut self) {
-        self.failures = 0;
-        self.not_found = 0;
-    }
-
-    pub(crate) const fn on_live(&mut self) {
-        self.not_found = 0;
-    }
-
-    pub(crate) fn after_loss(
-        &mut self,
-        error: &LinkError,
-        live_for_ms: Option<u64>,
-        jitter: &mut impl JitterSource,
-    ) -> RetryDecision {
-        match error.disposition() {
-            Disposition::GiveUp => return RetryDecision::GiveUp,
-            Disposition::RetryNotFound => {
-                self.not_found = self.not_found.saturating_add(1);
-                if self.not_found > self.config.max_not_found_retries {
-                    return RetryDecision::GiveUp;
+    methods! {
+        pub(crate) const fn new(config: RetryConfig) -> Self { Self { config, failures: 0, not_found: 0 } }
+        pub(crate) const fn reset(&mut self) { self.failures = 0; self.not_found = 0; }
+        pub(crate) const fn on_live(&mut self) { self.not_found = 0; }
+        pub(crate) fn after_loss(&mut self, error: &LinkError, live_for_ms: Option<u64>, jitter: &mut impl JitterSource) -> RetryDecision {
+            match error.disposition() {
+                Disposition::GiveUp => return RetryDecision::GiveUp,
+                Disposition::RetryNotFound => {
+                    self.not_found = self.not_found.saturating_add(1);
+                    if self.not_found > self.config.max_not_found_retries { return RetryDecision::GiveUp; }
                 }
+                Disposition::Retry => self.not_found = 0,
             }
-            Disposition::Retry => self.not_found = 0,
-        }
-        if live_for_ms.is_some_and(|live| live >= self.config.healthy_after_ms) {
-            self.failures = 0;
-            return RetryDecision::Reconnect {
-                delay_ms: 0,
-                failures: 0,
-            };
-        }
-        self.failures = self.failures.saturating_add(1);
-        RetryDecision::Reconnect {
-            delay_ms: self.config.backoff.delay_ms(self.failures, jitter),
-            failures: self.failures,
+            if live_for_ms.is_some_and(|live| live >= self.config.healthy_after_ms) {
+                self.failures = 0;
+                return RetryDecision::Reconnect { delay_ms: 0, failures: 0 };
+            }
+            self.failures = self.failures.saturating_add(1);
+            RetryDecision::Reconnect { delay_ms: self.config.backoff.delay_ms(self.failures, jitter), failures: self.failures }
         }
     }
 }
@@ -164,10 +105,9 @@ mod tests {
             assert!(d == cfg.delay_ms(n, &mut b) && (cap / 2..cap).contains(&d));
         }
         assert_ne!(SplitMix64::new(1).next_u32(), SplitMix64::new(2).next_u32());
-        let mut retry = Retry::new(RetryConfig {
-            max_not_found_retries: 2,
-            ..RetryConfig::default()
-        });
+        let mut retry = Retry::new(
+            build! { RetryConfig { max_not_found_retries: 2, ..RetryConfig::default() } },
+        );
         let (mut j, eof, nf) = (
             FixedJitter(0),
             LinkError::EndOfStream,

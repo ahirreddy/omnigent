@@ -19,9 +19,7 @@ public enum PerformanceSignposts {
   /// Signposter for transcript layout and markdown hot paths.
   public static let transcript = OSSignposter(subsystem: subsystem, category: "transcript")
   /// Runs `body` inside a signposted interval.
-  public static func measure<Result>(
-    _ signposter: OSSignposter, _ name: StaticString, _ body: () throws -> Result
-  ) rethrows -> Result {
+  public static func measure<Result>(_ signposter: OSSignposter, _ name: StaticString, _ body: () throws -> Result) rethrows -> Result {
     let state = signposter.beginInterval(name)
     defer { signposter.endInterval(name, state) }
     return try body()
@@ -53,9 +51,7 @@ nonisolated public struct FrameStats: Sendable, Equatable {
   /// Records one display frame interval against its expected refresh duration.
   public mutating func record(interval: TimeInterval, expected: TimeInterval) {
     guard interval > 0, expected > 0 else { return }
-    (frames, duration, worst, refresh) = (
-      frames + 1, duration + interval, max(worst, interval), refresh == 0 ? expected : min(refresh, expected)
-    )
+    (frames, duration, worst, refresh) = (frames + 1, duration + interval, max(worst, interval), refresh == 0 ? expected : min(refresh, expected))
     if interval > 1.0 / 120 + Self.tolerance { over8ms += 1 }
     if interval > 1.0 / 60 + Self.tolerance { over16ms += 1 }
     if interval > 1.0 / 30 + Self.tolerance { over33ms += 1 }
@@ -104,8 +100,7 @@ nonisolated public struct RunLoopPassStats: Sendable, Equatable {
   public func percentile(_ fraction: Double) -> TimeInterval {
     guard !durations.isEmpty else { return 0 }
     let sorted = durations.sorted()
-    let rank = Int((fraction * Double(sorted.count)).rounded(.up)) - 1
-    return sorted[min(max(rank, 0), sorted.count - 1)]
+    return sorted[min(max(Int((fraction * Double(sorted.count)).rounded(.up)) - 1, 0), sorted.count - 1)]
   }
   /// Single-line log summary.
   public var summary: String {
@@ -159,8 +154,7 @@ nonisolated public struct RunLoopPassStats: Sendable, Equatable {
     #endif
     private func update(attached: Bool) {
       cancel()
-      guard attached else { return }
-      tokens = names.map { name in DarwinNotifications.observe("ai.omnigent.perf.\(name)") { [weak self] in self?.action(name) } }
+      if attached { tokens = names.map { name in DarwinNotifications.observe("ai.omnigent.perf.\(name)") { [weak self] in self?.action(name) } } }
     }
     private func cancel() {
       for token in tokens { DarwinNotifications.cancel(token) }
@@ -174,9 +168,7 @@ nonisolated public struct RunLoopPassStats: Sendable, Equatable {
     private var lastSequence: Int?
     private var timer: Timer?
     func start() {
-      timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-        MainActor.assumeIsolated { self?.check() }
-      }
+      timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.check() } }
     }
     private func check() {
       let text: String
@@ -188,9 +180,7 @@ nonisolated public struct RunLoopPassStats: Sendable, Equatable {
       guard let newest = commands.map(\.sequence).max() else { return }
       defer { lastSequence = newest }
       if lastSequence == nil, let modified = Self.modified(file), modified < Date().addingTimeInterval(-2) { return }
-      for command in commands where command.sequence > (lastSequence ?? 0) {
-        unsafe notify_post("ai.omnigent.perf.\(command.name)")
-      }
+      for command in commands where command.sequence > (lastSequence ?? 0) { unsafe notify_post("ai.omnigent.perf.\(command.name)") }
     }
     static func commands(in text: String) -> [(sequence: Int, name: String)] {
       text.split(whereSeparator: \.isNewline).compactMap { line in
@@ -209,12 +199,8 @@ nonisolated public struct RunLoopPassStats: Sendable, Equatable {
   }
   final class MetricKitLog: NSObject, MXMetricManagerSubscriber {
     private static let logger = Logger(subsystem: FrameMonitor.subsystem, category: "metrickit")
-    func didReceive(_ payloads: [MXMetricPayload]) {
-      for payload in payloads { Self.log("metrics", payload.jsonRepresentation()) }
-    }
-    func didReceive(_ payloads: [MXDiagnosticPayload]) {
-      for payload in payloads { Self.log("diagnostics", payload.jsonRepresentation()) }
-    }
+    func didReceive(_ payloads: [MXMetricPayload]) { for payload in payloads { Self.log("metrics", payload.jsonRepresentation()) } }
+    func didReceive(_ payloads: [MXDiagnosticPayload]) { for payload in payloads { Self.log("diagnostics", payload.jsonRepresentation()) } }
     private static func log(_ kind: String, _ json: Data) {
       guard let line = logLine(kind, json) else {
         logger.error("\(kind, privacy: .public): a payload that is not UTF-8 JSON")
@@ -222,9 +208,7 @@ nonisolated public struct RunLoopPassStats: Sendable, Equatable {
       }
       logger.notice("\(line, privacy: .public)")
     }
-    static func logLine(_ kind: String, _ json: Data) -> String? {
-      String(bytes: json, encoding: .utf8).map { "\(kind) \($0)" }
-    }
+    static func logLine(_ kind: String, _ json: Data) -> String? { String(bytes: json, encoding: .utf8).map { "\(kind) \($0)" } }
   }
   /// Logs main-thread frame pacing and run-loop pass stats in debug builds.
   @MainActor
@@ -277,9 +261,7 @@ nonisolated public struct RunLoopPassStats: Sendable, Equatable {
       guard let shared, let interval = shared.interval else { return }
       shared.interval = nil
       let cpu = Int(((mainThreadCPU() - interval.startCPU) * 1000).rounded())
-      logger.notice(
-        "interval \(interval.name, privacy: .public): \(interval.stats.summary, privacy: .public) cpu=\(cpu)ms \(interval.passes.summary, privacy: .public)\(Self.describe(interval.counts), privacy: .public)"
-      )
+      logger.notice("interval \(interval.name, privacy: .public): \(interval.stats.summary, privacy: .public) cpu=\(cpu)ms \(interval.passes.summary, privacy: .public)\(Self.describe(interval.counts), privacy: .public)")
     }
     nonisolated private static func mainThreadCPU() -> TimeInterval {
       var info = thread_basic_info()
@@ -287,9 +269,7 @@ nonisolated public struct RunLoopPassStats: Sendable, Equatable {
       let thread = mach_thread_self()
       defer { unsafe mach_port_deallocate(mach_task_self_, thread) }
       let status = withUnsafeMutablePointer(to: &info) { pointer in
-        unsafe pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-          unsafe thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), $0, &count)
-        }
+        unsafe pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { unsafe thread_info(thread, thread_flavor_t(THREAD_BASIC_INFO), $0, &count) }
       }
       guard status == KERN_SUCCESS else { return 0 }
       let sec: (time_value_t) -> TimeInterval = { TimeInterval($0.seconds) + TimeInterval($0.microseconds) / 1e6 }
@@ -317,14 +297,12 @@ nonisolated public struct RunLoopPassStats: Sendable, Equatable {
       ]
       commands.start()
       observeRunLoopPasses()
-      activation = NotificationCenter.default.addObserver(
-        forName: NativeApplication.didBecomeActiveNotification, object: nil, queue: .main
-      ) { [weak self] _ in MainActor.assumeIsolated { self?.previous = nil } }
+      activation = NotificationCenter.default.addObserver(forName: NativeApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.previous = nil }
+      }
       Self.logger.notice("frame monitor started")
     }
-    @objc func tick(_ link: CADisplayLink) {
-      recordFrame(timestamp: link.timestamp, expected: link.targetTimestamp - link.timestamp)
-    }
+    @objc func tick(_ link: CADisplayLink) { recordFrame(timestamp: link.timestamp, expected: link.targetTimestamp - link.timestamp) }
     func recordFrame(timestamp: CFTimeInterval, expected: CFTimeInterval) {
       defer { previous = (timestamp, expected) }
       guard let previous else { return }
@@ -332,24 +310,19 @@ nonisolated public struct RunLoopPassStats: Sendable, Equatable {
       second.record(interval: elapsed, expected: previous.expected)
       interval?.stats.record(interval: elapsed, expected: previous.expected)
       guard second.duration >= 1 else { return }
-      Self.logger.notice(
-        "second: \(self.second.summary, privacy: .public) \(self.secondPasses.summary, privacy: .public)\(Self.describe(self.secondCounts), privacy: .public)"
-      )
+      Self.logger.notice("second: \(self.second.summary, privacy: .public) \(self.secondPasses.summary, privacy: .public)\(Self.describe(self.secondCounts), privacy: .public)")
       (second, secondPasses, secondCounts) = (FrameStats(), RunLoopPassStats(), [:])
     }
     private func observeRunLoopPasses() {
-      let specs: [(CFRunLoopActivity, CFIndex, @MainActor (FrameMonitor) -> Void)] = [
-        (.afterWaiting, .min, { $0.passStart = CACurrentMediaTime() }),
-        (.beforeWaiting, .max, { $0.passEnded(at: CACurrentMediaTime()) }),
-      ]
-      for (activity, order, handler) in specs {
-        let observer = CFRunLoopObserverCreateWithHandler(nil, activity.rawValue, true, order) { [weak self] _, _ in
-          MainActor.assumeIsolated { if let self { handler(self) } }
-        }
-        guard let observer else { continue }
-        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
-        runLoopObservers.append(observer)
-      }
+      addRunLoopObserver(.afterWaiting, order: .min) { $0.passStart = CACurrentMediaTime() }
+      addRunLoopObserver(.beforeWaiting, order: .max) { $0.passEnded(at: CACurrentMediaTime()) }
+    }
+    private func addRunLoopObserver(_ activity: CFRunLoopActivity, order: CFIndex, _ handler: @escaping @MainActor (FrameMonitor) -> Void) {
+      guard let observer = CFRunLoopObserverCreateWithHandler(nil, activity.rawValue, true, order, { [weak self] _, _ in
+        MainActor.assumeIsolated { if let self { handler(self) } }
+      }) else { return }
+      CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+      runLoopObservers.append(observer)
     }
     func passEnded(at now: CFTimeInterval) {
       guard let start = passStart else { return }
@@ -358,9 +331,7 @@ nonisolated public struct RunLoopPassStats: Sendable, Equatable {
       interval?.passes.record(now - start)
     }
     private static func describe(_ counts: [String: Int]) -> String {
-      counts.isEmpty
-        ? ""
-        : " renders=" + counts.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: ",")
+      counts.isEmpty ? "" : " renders=" + counts.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: ",")
     }
   }
 #endif

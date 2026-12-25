@@ -87,8 +87,8 @@
     public private(set) var presentedAt: [CGPoint] = []
     /// How many times the menu was dismissed.
     public private(set) var dismissals = 0
-    override public func presentEditMenu(with configuration: UIEditMenuConfiguration) {
-      presentedAt.append(configuration.sourcePoint)
+    override public func presentEditMenu(with config: UIEditMenuConfiguration) {
+      presentedAt.append(config.sourcePoint)
     }
     override public func dismissMenu() { dismissals += 1 }
   }

@@ -556,9 +556,8 @@ private final class AgentBrowserMirror: NativeLayoutView {
         do {
           let data = try await tab.takeSnapshotPNG()
           guard !Task.isCancelled else { break }
-          if let image = NativeImage(data: data) {
-            self?.snapshot.image = image
-            self?.body.content = self?.snapshot
+          if let image = NativeImage(data: data), let self {
+            (snapshot.image, body.content) = (image, snapshot)
           } else {
             self?.showFailure("The page's picture could not be read.")
           }

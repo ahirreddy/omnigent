@@ -5,151 +5,80 @@ use omnigent_protocol::items::{FunctionCallData, ToolOutput};
 use serde_json::{Map, Value};
 
 use super::DetailSection;
+use crate::macros::{lut, methods};
 
-fn object(value: &Value) -> Option<&Map<String, Value>> {
-    let map = value.as_object()?;
-    (!display::is_hidden_object(map)
-        && !map
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(display::is_private_content_type))
-    .then_some(map)
-}
-
-fn text(map: &Map<String, Value>, field: &str) -> Option<String> {
-    let value = map.get(field)?.as_str()?;
-    let rendered = display::safe_display_str(value);
-    (!rendered.trim().is_empty()).then_some(rendered)
-}
-
-fn section(id: &str, values: Map<String, Value>) -> Option<DetailSection> {
-    (!values.is_empty()).then(|| {
-        DetailSection::new(
-            id,
-            "Session message",
-            Value::Object(values).to_string(),
-            true,
-        )
-    })
-}
-
-fn parse(text: &str) -> Option<Value> {
-    (text.len() <= display::MAX_NESTED_JSON_BYTES)
-        .then(|| serde_json::from_str(text).ok())
-        .flatten()
-}
-
-pub(super) fn message(call: &FunctionCallData) -> Option<DetailSection> {
-    let name = call
-        .name
-        .strip_prefix("mcp__omnigent__")
-        .or_else(|| call.name.strip_prefix("omnigent__"))
-        .unwrap_or(&call.name);
-    if !matches!(name, "sys_session_message" | "sys_session_create") {
-        return None;
+methods! {
+    fn object(value: &Value) -> Option<&Map<String, Value>> {
+        let map = value.as_object()?;
+        (!display::is_hidden_object(map) && !map.get("type").and_then(Value::as_str).is_some_and(display::is_private_content_type)).then_some(map)
     }
-    let input = parse(&call.arguments)?;
-    let map = object(&input)?;
-    let mut fields = Map::new();
-    fields.insert("message".into(), text(map, "message")?.into());
-    for key in ["placement", "session_id"] {
-        if let Some(value) = text(map, key) {
-            fields.insert(key.into(), value.into());
-        }
+    fn text(map: &Map<String, Value>, field: &str) -> Option<String> {
+        let rendered = display::safe_display_str(map.get(field)?.as_str()?);
+        (!rendered.trim().is_empty()).then_some(rendered)
     }
-    section("session-message-input", fields)
-}
-
-fn wrapped_text(value: &Value) -> Option<String> {
-    if let Some(map) = object(value) {
-        return (map.len() == 1)
-            .then(|| map.get("result")?.as_str().map(str::to_owned))
-            .flatten();
+    fn section(id: &str, values: Map<String, Value>) -> Option<DetailSection> {
+        (!values.is_empty()).then(|| DetailSection::new(id, "Session message", Value::Object(values).to_string(), true))
     }
-    let blocks = value.as_array()?;
-    let mut text = String::new();
-    for block in blocks {
-        let block = object(block)?;
-        if block.get("type")?.as_str()? == "text" {
-            let part = block.get("text")?.as_str()?;
-            if text.len() + part.len() > display::MAX_NESTED_JSON_BYTES {
-                return None;
+    fn parse(text: &str) -> Option<Value> { (text.len() <= display::MAX_NESTED_JSON_BYTES).then(|| serde_json::from_str(text).ok()).flatten() }
+    pub(super) fn message(call: &FunctionCallData) -> Option<DetailSection> {
+        let name = call.name.strip_prefix("mcp__omnigent__").or_else(|| call.name.strip_prefix("omnigent__")).unwrap_or(&call.name);
+        if !matches!(name, "sys_session_message" | "sys_session_create") { return None; }
+        let input = parse(&call.arguments)?;
+        let map = object(&input)?;
+        let mut fields = Map::new();
+        fields.insert("message".into(), text(map, "message")?.into());
+        for key in ["placement", "session_id"] { if let Some(v) = text(map, key) { fields.insert(key.into(), v.into()); } }
+        section("session-message-input", fields)
+    }
+    fn wrapped_text(value: &Value) -> Option<String> {
+        if let Some(map) = object(value) { return (map.len() == 1).then(|| map.get("result")?.as_str().map(str::to_owned)).flatten(); }
+        let mut out = String::new();
+        for block in value.as_array()? {
+            let block = object(block)?;
+            if block.get("type")?.as_str()? == "text" {
+                let part = block.get("text")?.as_str()?;
+                if out.len() + part.len() > display::MAX_NESTED_JSON_BYTES { return None; }
+                if !out.is_empty() { out.push_str("\n\n"); }
+                out.push_str(part);
             }
-            if !text.is_empty() {
-                text.push_str("\n\n");
+        }
+        (!out.is_empty()).then_some(out)
+    }
+    fn acknowledgement(map: &Map<String, Value>) -> Map<String, Value> {
+        let mut fields = Map::new();
+        for key in ["queued", "denied"] { if let Some(v) = map.get(key).and_then(Value::as_bool) { fields.insert(key.into(), v.into()); } }
+        for key in ["delivery", "reason"] { if let Some(v) = text(map, key) { fields.insert(key.into(), v.into()); } }
+        let unnamed = || "The tool reported an error.".to_owned();
+        let error = lut! { map.get("error");
+            Some(Value::String(_)) => text(map, "error");
+            Some(Value::Object(e)) => Some(text(e, "message").unwrap_or_else(unnamed));
+            Some(Value::Bool(true)) => Some(text(map, "message").unwrap_or_else(unnamed));
+            _ if map.get("isError").and_then(Value::as_bool) == Some(true) => Some(map.get("content").and_then(wrapped_text).map_or_else(unnamed, |v| display::safe_display_str(&v)));
+            _ => None;
+        };
+        if let Some(err) = error { fields.insert("error".into(), err.into()); }
+        fields
+    }
+    pub(super) fn receipt(output: &ToolOutput) -> Option<DetailSection> {
+        let parsed;
+        let mut value = match output {
+            ToolOutput::Structured(v) => v,
+            ToolOutput::Text(t) => {
+                if !["queued", "denied", "delivery", "conversation_id", "error", "isError"].iter().any(|f| t.contains(f)) { return None; }
+                parsed = parse(t)?;
+                &parsed
             }
-            text.push_str(part);
+        };
+        let inner;
+        if let Some(wrapped) = wrapped_text(value) { inner = parse(&wrapped)?; value = &inner; }
+        let map = object(value)?;
+        let mut fields = acknowledgement(map);
+        if let Some(id) = text(map, "conversation_id") {
+            fields.insert("conversation_id".into(), id.into());
+            if let Some(init) = map.get("initial_message").and_then(object) { fields.insert("initial_message".into(), acknowledgement(init).into()); }
         }
+        section("session-message-receipt", fields)
     }
-    (!text.is_empty()).then_some(text)
-}
-
-fn acknowledgement(map: &Map<String, Value>) -> Map<String, Value> {
-    let mut fields = Map::new();
-    for key in ["queued", "denied"] {
-        if let Some(value) = map.get(key).and_then(Value::as_bool) {
-            fields.insert(key.into(), value.into());
-        }
-    }
-    for key in ["delivery", "reason"] {
-        if let Some(value) = text(map, key) {
-            fields.insert(key.into(), value.into());
-        }
-    }
-    let unnamed = || "The tool reported an error.".to_owned();
-    let error = match map.get("error") {
-        Some(Value::String(_)) => text(map, "error"),
-        Some(Value::Object(error)) => Some(text(error, "message").unwrap_or_else(unnamed)),
-        Some(Value::Bool(true)) => Some(text(map, "message").unwrap_or_else(unnamed)),
-        _ if map.get("isError").and_then(Value::as_bool) == Some(true) => Some(
-            map.get("content")
-                .and_then(wrapped_text)
-                .map_or_else(unnamed, |value| display::safe_display_str(&value)),
-        ),
-        _ => None,
-    };
-    if let Some(error) = error {
-        fields.insert("error".into(), error.into());
-    }
-    fields
-}
-
-pub(super) fn receipt(output: &ToolOutput) -> Option<DetailSection> {
-    let parsed;
-    let mut value = match output {
-        ToolOutput::Structured(value) => value,
-        ToolOutput::Text(text) => {
-            if ![
-                "queued",
-                "denied",
-                "delivery",
-                "conversation_id",
-                "error",
-                "isError",
-            ]
-            .iter()
-            .any(|field| text.contains(field))
-            {
-                return None;
-            }
-            parsed = parse(text)?;
-            &parsed
-        }
-    };
-    let inner;
-    if let Some(wrapped) = wrapped_text(value) {
-        inner = parse(&wrapped)?;
-        value = &inner;
-    }
-    let map = object(value)?;
-    let mut fields = acknowledgement(map);
-    if let Some(id) = text(map, "conversation_id") {
-        fields.insert("conversation_id".into(), id.into());
-        if let Some(initial) = map.get("initial_message").and_then(object) {
-            fields.insert("initial_message".into(), acknowledgement(initial).into());
-        }
-    }
-    section("session-message-receipt", fields)
 }
 
 #[cfg(test)]

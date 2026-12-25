@@ -7,121 +7,14 @@ use url::Url;
 use super::error::DatabricksError;
 use crate::auth::mode::ServerAuthentication;
 use crate::http::{HttpHeader, HttpRequest, HttpResponse};
+use crate::macros::{build, choose, fmt, methods};
 
 const ACCOUNT_PREFIX: &str = "/oidc/accounts/";
 
-/// A supported Databricks issuer: `https://<workspace host>/oidc` or `https://<workspace host>/oidc/accounts/<account-id>`.
+/// A supported Databricks issuer: `https://<workspace host>/oidc` or `.../oidc/accounts/<id>`.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct OAuthIssuer {
     url: Url,
-}
-
-impl OAuthIssuer {
-    /// Validates an issuer string.
-    /// # Errors
-    /// [`DatabricksError::InvalidIssuer`] for anything but an https Databricks workspace-domain issuer without userinfo, port, query or fragment, whose path is `/oidc` or `/oidc/accounts/<[A-Za-z0-9_-]+>`.
-    pub fn parse(raw: &str) -> Result<Self, DatabricksError> {
-        let url = Url::parse(raw).map_err(|_| DatabricksError::InvalidIssuer)?;
-        if url.as_str() != raw {
-            return Err(DatabricksError::InvalidIssuer);
-        }
-        Self::from_url(url)
-    }
-
-    /// The workspace issuer `https://<host>/oidc` for a workspace origin.
-    /// # Errors
-    /// [`DatabricksError::InvalidIssuer`] when the origin is not a supported workspace.
-    pub fn workspace(workspace_origin: &Url) -> Result<Self, DatabricksError> {
-        let mut url = workspace_origin.clone();
-        url.set_path("/oidc");
-        url.set_query(None);
-        url.set_fragment(None);
-        Self::from_url(url)
-    }
-
-    fn from_url(url: Url) -> Result<Self, DatabricksError> {
-        let supported = url.scheme() == "https"
-            && ServerAuthentication::for_url(&url) == ServerAuthentication::DatabricksWorkspace
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.port().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
-            && is_supported_path(url.path());
-        if supported {
-            Ok(Self { url })
-        } else {
-            Err(DatabricksError::InvalidIssuer)
-        }
-    }
-
-    /// The issuer URL.
-    #[must_use]
-    pub const fn url(&self) -> &Url {
-        &self.url
-    }
-
-    /// The issuer string, exactly as discovery must report it.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        self.url.as_str()
-    }
-
-    /// Whether this is an account issuer (`/oidc/accounts/...`).
-    #[must_use]
-    pub fn is_account(&self) -> bool {
-        self.url.path().starts_with(ACCOUNT_PREFIX)
-    }
-
-    /// `<issuer>/.well-known/openid-configuration`.
-    #[must_use]
-    pub fn discovery_url(&self) -> String {
-        format!("{}/.well-known/openid-configuration", self.url)
-    }
-
-    /// `<issuer>/v1/token`.
-    #[must_use]
-    pub fn token_endpoint(&self) -> String {
-        format!("{}/v1/token", self.url)
-    }
-
-    /// The discovery request: a credential-free `GET` (hosts must not follow redirects).
-    #[must_use]
-    pub fn discovery_request(&self) -> HttpRequest {
-        HttpRequest {
-            method: "GET".into(),
-            url: self.discovery_url(),
-            headers: vec![HttpHeader::new("Accept", "application/json")],
-            body: None,
-        }
-    }
-
-    /// Checks the discovery response: HTTP 200 whose JSON `issuer` equals this issuer exactly and whose `token_endpoint` equals [`OAuthIssuer::token_endpoint`].
-    /// # Errors
-    /// [`DatabricksError::InvalidDiscovery`] for any other status or document.
-    pub fn validate_discovery(&self, response: &HttpResponse) -> Result<(), DatabricksError> {
-        if response.status != 200 {
-            return Err(DatabricksError::InvalidDiscovery);
-        }
-        self.validate_discovery_document(&response.body)
-    }
-
-    /// Checks a discovery document body (see [`OAuthIssuer::validate_discovery`]).
-    /// # Errors
-    /// [`DatabricksError::InvalidDiscovery`].
-    pub fn validate_discovery_document(&self, body: &[u8]) -> Result<(), DatabricksError> {
-        let document: serde_json::Value =
-            serde_json::from_slice(body).map_err(|_| DatabricksError::InvalidDiscovery)?;
-        let issuer = document.get("issuer").and_then(serde_json::Value::as_str);
-        let token_endpoint = document
-            .get("token_endpoint")
-            .and_then(serde_json::Value::as_str);
-        if issuer == Some(self.as_str()) && token_endpoint == Some(self.token_endpoint().as_str()) {
-            Ok(())
-        } else {
-            Err(DatabricksError::InvalidDiscovery)
-        }
-    }
 }
 
 impl fmt::Debug for OAuthIssuer {
@@ -132,50 +25,95 @@ impl fmt::Debug for OAuthIssuer {
     }
 }
 
-fn is_supported_path(path: &str) -> bool {
-    if path == "/oidc" {
-        return true;
+impl OAuthIssuer {
+    methods! {
+        /// Validates an issuer string.
+        /// # Errors
+        /// [`DatabricksError::InvalidIssuer`].
+        pub fn parse(raw: &str) -> Result<Self, DatabricksError> {
+            let url = Url::parse(raw).map_err(|_| DatabricksError::InvalidIssuer)?;
+            if url.as_str() != raw { return Err(DatabricksError::InvalidIssuer); }
+            Self::from_url(url)
+        }
+        /// The workspace issuer `https://<host>/oidc`.
+        /// # Errors
+        /// [`DatabricksError::InvalidIssuer`].
+        pub fn workspace(workspace_origin: &Url) -> Result<Self, DatabricksError> {
+            let mut url = workspace_origin.clone();
+            url.set_path("/oidc");
+            url.set_query(None);
+            url.set_fragment(None);
+            Self::from_url(url)
+        }
+        fn from_url(url: Url) -> Result<Self, DatabricksError> {
+            let ok = url.scheme() == "https" && ServerAuthentication::for_url(&url) == ServerAuthentication::DatabricksWorkspace
+                && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+                && url.query().is_none() && url.fragment().is_none() && is_supported_path(url.path());
+            choose! { ok => Ok(Self { url }); Err(DatabricksError::InvalidIssuer) }
+        }
+        #[must_use] pub const fn url(&self) -> &Url => "Issuer URL." { &self.url }
+        #[must_use] pub fn as_str(&self) -> &str => "Issuer string." { self.url.as_str() }
+        #[must_use] pub fn is_account(&self) -> bool => "Whether account issuer (`/oidc/accounts/...`)." { self.url.path().starts_with(ACCOUNT_PREFIX) }
+        #[must_use] pub fn discovery_url(&self) -> String => "`<issuer>/.well-known/openid-configuration`." { fmt! { "{}/.well-known/openid-configuration", self.url } }
+        #[must_use] pub fn token_endpoint(&self) -> String => "`<issuer>/v1/token`." { fmt! { "{}/v1/token", self.url } }
+        #[must_use] pub fn discovery_request(&self) -> HttpRequest => "Credential-free discovery `GET`." {
+            build! { HttpRequest { method: "GET".into(), url: self.discovery_url(), headers: vec![HttpHeader::new("Accept", "application/json")], body: None } }
+        }
+        /// Checks discovery response status and JSON document.
+        /// # Errors
+        /// [`DatabricksError::InvalidDiscovery`].
+        pub fn validate_discovery(&self, response: &HttpResponse) -> Result<(), DatabricksError> {
+            if response.status != 200 { return Err(DatabricksError::InvalidDiscovery); }
+            self.validate_discovery_document(&response.body)
+        }
+        /// Checks a discovery document body.
+        /// # Errors
+        /// [`DatabricksError::InvalidDiscovery`].
+        pub fn validate_discovery_document(&self, body: &[u8]) -> Result<(), DatabricksError> {
+            let doc: serde_json::Value = serde_json::from_slice(body).map_err(|_| DatabricksError::InvalidDiscovery)?;
+            let ok = doc.get("issuer").and_then(serde_json::Value::as_str) == Some(self.as_str())
+                && doc.get("token_endpoint").and_then(serde_json::Value::as_str) == Some(self.token_endpoint().as_str());
+            choose! { ok => Ok(()); Err(DatabricksError::InvalidDiscovery) }
+        }
     }
-    path.strip_prefix(ACCOUNT_PREFIX).is_some_and(|account| {
-        !account.is_empty()
-            && account
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-    })
+}
+
+methods! {
+    fn is_supported_path(path: &str) -> bool {
+        path == "/oidc" || path.strip_prefix(ACCOUNT_PREFIX).is_some_and(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::auth::testing::{APPS_DOMAIN, AZURE_WORKSPACE_DOMAIN, WORKSPACE_DOMAIN, response};
-
+    use crate::testing::eqs;
     #[test]
     fn issuer_parsing_and_discovery_validation() {
-        let ws = format!("https://workspace.cloud.{WORKSPACE_DOMAIN}");
-        let acc = "https://accounts.cloud.databricks.com/oidc/accounts/test-account";
-        let az = format!("https://accounts.{AZURE_WORKSPACE_DOMAIN}/oidc/accounts/test-account");
-        for raw in [format!("{ws}/oidc"), acc.into(), az] {
+        let (ws, acc, az) = (
+            fmt! { "https://workspace.cloud.{WORKSPACE_DOMAIN}" },
+            "https://accounts.cloud.databricks.com/oidc/accounts/test-account",
+            fmt! { "https://accounts.{AZURE_WORKSPACE_DOMAIN}/oidc/accounts/test-account" },
+        );
+        for raw in [fmt! { "{ws}/oidc" }, acc.into(), az] {
             let iss = OAuthIssuer::parse(&raw).unwrap();
-            assert_eq!(
-                iss.discovery_url(),
-                format!("{raw}/.well-known/openid-configuration")
-            );
-            assert_eq!(iss.token_endpoint(), format!("{raw}/v1/token"));
+            eqs! { iss.discovery_url() => fmt! { "{raw}/.well-known/openid-configuration" }; iss.token_endpoint() => fmt! { "{raw}/v1/token" }; }
         }
         assert!(
             !OAuthIssuer::workspace(&Url::parse(&ws).unwrap())
                 .unwrap()
                 .is_account()
         );
-        let host = format!("workspace.cloud.{WORKSPACE_DOMAIN}");
+        let host = fmt! { "workspace.cloud.{WORKSPACE_DOMAIN}" };
         for bad in [
-            format!("http://{host}/oidc"),
+            fmt! { "http://{host}/oidc" },
             "https://example.com/oidc".into(),
-            format!("https://my-app.{APPS_DOMAIN}/oidc"),
-            format!("https://{host}:8443/oidc"),
+            fmt! { "https://my-app.{APPS_DOMAIN}/oidc" },
+            fmt! { "https://{host}:8443/oidc" },
             "https://accounts.cloud.databricks.com/oidc/accounts/a/b".into(),
             "https://accounts.cloud.databricks.com/x/../oidc".into(),
-            format!("https://WORKSPACE.cloud.{WORKSPACE_DOMAIN}/oidc"),
+            fmt! { "https://WORKSPACE.cloud.{WORKSPACE_DOMAIN}/oidc" },
         ] {
             assert_eq!(
                 OAuthIssuer::parse(&bad),
@@ -184,19 +122,11 @@ mod tests {
             );
         }
         let iss = OAuthIssuer::parse(acc).unwrap();
-        let valid = format!(
-            r#"{{"issuer":"{}","token_endpoint":"{}"}}"#,
-            iss.as_str(),
-            iss.token_endpoint()
-        );
+        let valid = fmt! { r#"{{"issuer":"{}","token_endpoint":"{}"}}"#, iss.as_str(), iss.token_endpoint() };
         let disc = |st| iss.validate_discovery(&response(st, "application/json", &valid));
-        assert_eq!(disc(200), Ok(()));
-        assert_eq!(disc(302), Err(DatabricksError::InvalidDiscovery));
-        let bad =
-            br#"{"issuer":"https://example.com/oidc","token_endpoint":"https://example.com/t"}"#;
-        assert_eq!(
-            iss.validate_discovery_document(bad),
-            Err(DatabricksError::InvalidDiscovery)
-        );
+        eqs! {
+            (disc(200), disc(302)) => (Ok(()), Err(DatabricksError::InvalidDiscovery));
+            iss.validate_discovery_document(br#"{"issuer":"https://example.com/oidc","token_endpoint":"https://example.com/t"}"#) => Err(DatabricksError::InvalidDiscovery);
+        }
     }
 }

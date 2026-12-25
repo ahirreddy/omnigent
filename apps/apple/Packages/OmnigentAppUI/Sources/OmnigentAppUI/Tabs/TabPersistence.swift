@@ -93,9 +93,8 @@ public struct TabGroupState {
   public func savedTabs(
     session sessionID: String, server: String, for window: UUID, viewerID: String? = nil
   ) -> TabWindowSnapshot? {
-    let (key, scope) = (
-      Self.key(server, viewerID: viewerID), "\(Self.key(server, viewerID: viewerID))/\(sessionID)"
-    )
+    let key = Self.key(server, viewerID: viewerID)
+    let scope = "\(key)/\(sessionID)"
     let stored = load(key, server: server)
     guard stored?.unavailable[sessionID] == nil else { return nil }
     var newest: (snapshot: TabWindowSnapshot?, date: Date)? = [mergedAt[scope], removedAt[scope]]
@@ -144,11 +143,10 @@ public struct TabGroupState {
     groupProviders[key]?[window] = nil
     sharedReceivers[key]?[window] = nil
     claimed.remove(window)
-    if !keepRecord, var file = load(key, server: server) {
-      file.windows.removeAll { $0.window == window }
-      files[key] = file
-      write(key, server: server)
-    }
+    guard !keepRecord, var file = load(key, server: server) else { return }
+    file.windows.removeAll { $0.window == window }
+    files[key] = file
+    write(key, server: server)
   }
   /// Saves `server`'s windows after the debounce interval.
   public func scheduleSave(server: String, viewerID: String? = nil) {
@@ -185,7 +183,8 @@ public struct TabGroupState {
   }
   /// Writes every pending change now, for example when the app quits or moves to the background.
   public func flush() {
-    for (key, server) in failedWrites.merging(pending.mapValues(\.server), uniquingKeysWith: { $1 }) {
+    for (key, server) in failedWrites.merging(pending.mapValues(\.server), uniquingKeysWith: { $1 })
+    {
       write(key, server: server)
     }
   }
@@ -259,7 +258,9 @@ public struct TabGroupState {
     _ records: inout [String: TabGroupRecord], limit: Int, onDrop: (String) -> Void = { _ in }
   ) {
     guard records.count > limit else { return }
-    for id in records.sorted(by: { $0.value.savedAt > $1.value.savedAt }).dropFirst(limit).map(\.key) {
+    for id in records.sorted(by: { $0.value.savedAt > $1.value.savedAt }).dropFirst(limit).map(
+      \.key)
+    {
       records[id] = nil
       onDrop(id)
     }
@@ -408,14 +409,11 @@ public struct TabGroupState {
     return changed
   }
   static func key(_ server: String, viewerID: String? = nil) -> String {
-    let text: String
-    if let viewerID {
-      var root = server
-      while root.hasSuffix("/") { root.removeLast() }
-      text = root + "\n" + viewerID
-    } else {
-      text = ServerChoice.normalizedID(server)
-    }
+    let text: String =
+      if let viewerID {
+        server.replacingOccurrences(of: #"/+$"#, with: "", options: .regularExpression) + "\n"
+          + viewerID
+      } else { ServerChoice.normalizedID(server) }
     return SHA256.hash(data: Data(text.utf8)).prefix(12).lowerHexString
   }
 }
@@ -770,12 +768,9 @@ extension SessionTabGroups {
     for tab in group.tabs { _ = group.retire(tab) }
   }
   func releaseGroup(_ group: TabStore) {
-    if let releaseOnReset {
-      group.onChange = nil
-      for tab in group.tabs { releaseOnReset(tab) }
-    } else {
-      retire(group)
-    }
+    guard let releaseOnReset else { return retire(group) }
+    group.onChange = nil
+    for tab in group.tabs { releaseOnReset(tab) }
   }
   func restoreUntouchedGroups() {
     for (id, group) in groups where group.changedAt == nil && Self.isDefault(group.snapshot) {

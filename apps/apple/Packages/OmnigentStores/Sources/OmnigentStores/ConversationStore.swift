@@ -117,8 +117,6 @@ public import OmnigentCoreFFI
   public var displayRevision: UInt64 { revision &+ pendingMessages.generation }
   /// Rows that belong in the transcript.
   public var transcriptRows: [Row] { rows.filter { !$0.isActivityOnly } }
-  /// Routine bookkeeping rows for an activity drawer.
-  public var activityRows: [Row] { rows.filter(\.isActivityOnly) }
   /// Whether a turn is running.
   public var isRunning: Bool { header?.status == .running }
   /// Stops the active turn.
@@ -143,11 +141,10 @@ public import OmnigentCoreFFI
   public func recoverTurn(_ recovery: FailureRecovery) async {
     do {
       guard try await !core.recoverTurn(sessionId: sessionID, recovery: recovery) else { return }
-      record(
-        .InvalidState(
-          message: recovery == .resume
-            ? "The session is already connected; nothing was recovered."
-            : "The retry was not accepted."))
+      let msg =
+        recovery == .resume
+        ? "The session is already connected; nothing was recovered." : "The retry was not accepted."
+      record(.InvalidState(message: msg))
     } catch { record(coreError(error)) }
   }
   /// Reads the Agent info of this session's agent `agentID`. A failure is kept in ``errors``.
@@ -196,13 +193,13 @@ public import OmnigentCoreFFI
     retireEchoedMessages()
     if !change.rows.isEmpty { publishRowChanges(.patch(change.rows)) }
     if !rowWatches.isEmpty {
-      var touched = Set<String>()
-      for operation in change.rows {
-        switch operation {
-        case .insert(_, let row), .update(_, let row): touched.insert(row.id)
-        case .remove(let id): touched.insert(id)
-        }
-      }
+      let touched = Set(
+        change.rows.map {
+          switch $0 {
+          case .insert(_, let row), .update(_, let row): row.id
+          case .remove(let id): id
+          }
+        })
       for id in touched { rowWatches[id]?.refresh(from: rows) }
     }
     timeTurn(observed: true)
@@ -252,10 +249,7 @@ public import OmnigentCoreFFI
     if !isLoading { olderHistoryReads += 1 }
   }
   func failure(_ message: String) { set(\.lastFailure, message) }
-  func closed() {
-    set(\.isClosed, true)
-    set(\.isHydrated, false)
-  }
+  func closed() { (isClosed, isHydrated) = (true, false) }
   func superseded(by target: String) { set(\.supersededBy, target) }
   func recordStreamFailure(_ error: CoreError) {
     if error.isSessionNotFound {
@@ -287,7 +281,7 @@ public import OmnigentCoreFFI
   func offlineChanged(_ offline: Bool) { set(\.isOffline, offline) }
   func connectionRecovered() {
     if errors.contains(where: \.isConnectivityProblem) {
-      errors.removeAll { $0.isConnectivityProblem }
+      errors.removeAll(where: \.isConnectivityProblem)
     }
     if let err = composer.lastError, err.isConnectivityProblem, !composer.isBlocked {
       composer.lastError = nil
@@ -410,10 +404,10 @@ public struct TranscriptDigest: Equatable, Sendable {
   /// The latest in-progress tool's title.
   public var activityTitle: String?
   static func isAffected(by ops: [RowOp], in rows: [Row]) -> Bool {
-    ops.contains { operation in
-      guard case .update(let index, let updated) = operation, rows.indices.contains(Int(index))
+    ops.contains { op in
+      guard case .update(let idx, let updated) = op, rows.indices.contains(Int(idx))
       else { return true }
-      let prev = rows[Int(index)]
+      let prev = rows[Int(idx)]
       if prev.role == .user || updated.role == .user { return prev != updated }
       return prev.isActivityOnly != updated.isActivityOnly
         || prev.interrupted != updated.interrupted
@@ -482,13 +476,13 @@ public func applyRowOps<Value>(
   _ ops: [RowOp], to rows: inout [Value], id: KeyPath<Value, String>, project: (Row) -> Value
 ) throws(RowOpMismatch) {
   var prefix: [Value] = []
-  for operation in ops {
-    guard case .insert(let index, let row) = operation, Int(index) == prefix.count else { break }
+  for op in ops {
+    guard case .insert(let index, let row) = op, Int(index) == prefix.count else { break }
     prefix.append(project(row))
   }
   if !prefix.isEmpty { rows.insert(contentsOf: prefix, at: 0) }
-  for operation in ops.dropFirst(prefix.count) {
-    switch operation {
+  for op in ops.dropFirst(prefix.count) {
+    switch op {
     case .insert(let index, let row):
       let pos = Int(index)
       guard pos <= rows.count
@@ -514,8 +508,7 @@ public func applyRowOps<Value>(
 public struct PlanStop: Equatable, Sendable {
   /// Tells one Stop from the next.
   public let id: Int
-  /// The transcript's latest request when Stop was pressed.
-  public let baselineRequestID: String?
+  let baselineRequestID: String?
   /// The session took the stop message.
   public var sent = false
 }

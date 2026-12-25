@@ -25,9 +25,7 @@ final class PullRequestImagePage {
     if let page { cache.release(page) }
     page = reader.map { cache.retain($0.scope) }
   }
-  func context(_ parent: TabCtx) -> TabCtx {
-    parent.setting(\.pullRequestImageReader, scopedReader)
-  }
+  func context(_ parent: TabCtx) -> TabCtx { parent.setting(\.pullRequestImageReader, scopedReader) }
   private var scopedReader: Reader? {
     guard var result = reader else { return nil }
     guard let page, page.scope == result.scope else {
@@ -65,9 +63,7 @@ public struct PullRequestImageReader {
     readsThroughHost: Bool = true, isCurrent: @escaping @MainActor () -> Bool = { true },
     read: @escaping @MainActor (String) async throws -> Data
   ) {
-    scope = [
-      server, user, session, Self.pageURL(pullRequest), readsThroughHost ? "host" : "public",
-    ]
+    scope = [server, user, session, Self.pageURL(pullRequest), readsThroughHost ? "host" : "public"]
     (self.readsThroughHost, self.isCurrent, self.read) = (readsThroughHost, isCurrent, read)
   }
   private static func pageURL(_ address: String) -> String {
@@ -103,18 +99,13 @@ nonisolated public struct PullRequestMarkdownAttachment {
     let (prefix, addr) = ("https://github.com/user-attachments/assets/", source.lowercased())
     guard source.utf8.count == prefix.utf8.count + 36, addr.hasPrefix(prefix) else { return nil }
     let rawID = String(addr.dropFirst(prefix.count))
-    guard let uuid = UUID(uuidString: rawID), uuid.uuidString.lowercased() == rawID,
-      let url = URL(string: addr)
-    else { return nil }
+    guard let uuid = UUID(uuidString: rawID), uuid.uuidString.lowercased() == rawID, let url = URL(string: addr) else { return nil }
     (self.url, self.id) = (url, uuid)
   }
 }
 nonisolated private final class PullRequestAttachmentAttributes: NSObject, XMLParserDelegate {
   var (source, alt) = (nil as String?, "")
-  func parser(
-    _ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
-    qualifiedName: String?, attributes: [String: String]
-  ) {
+  func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) {
     for (name, val) in attributes {
       let key = name.lowercased()
       if key == "src" { source = val } else if key == "alt" { alt = val }
@@ -127,8 +118,7 @@ nonisolated enum PullRequestAttachmentTag {
     guard tag.prefix(4).lowercased() == "<img", tag.dropFirst(4).first?.isWhitespace == true,
       tag.last == ">", !tag.dropFirst().contains("<")
     else { return nil }
-    let parser = XMLParser(
-      data: Data((tag.hasSuffix("/>") ? tag : String(tag.dropLast()) + "/>").utf8))
+    let parser = XMLParser(data: Data((tag.hasSuffix("/>") ? tag : String(tag.dropLast()) + "/>").utf8))
     let attrs = PullRequestAttachmentAttributes()
     unsafe parser.delegate = attrs
     guard parser.parse(), let src = attrs.source, let att = Attachment(src) else { return nil }
@@ -141,13 +131,10 @@ struct PullRequestMarkdownImage {
   func makeView(in ctx: TabCtx) -> NativeView {
     let (reader, slot) = (ctx.pullRequestImageReader, NativeSlot(frame: .zero))
     func render() -> NativeView {
-      func link() -> NativeView {
-        ContentAction(alt.nilIfEmpty ?? "View attachment", in: ctx) { ctx.openURL(attachment.url) }
-      }
+      func link() -> NativeView { ContentAction(alt.nilIfEmpty ?? "View attachment", in: ctx) { ctx.openURL(attachment.url) } }
       guard let reader, reader.isCurrent() else { return link() }
       let addr = attachment.url.absoluteString
-      let id =
-        "\(addr)|\(reader.scope.joined(separator: "\0"))|\(reader.generation?.uuidString ?? "")"
+      let id = "\(addr)|\(reader.scope.joined(separator: "\0"))|\(reader.generation?.uuidString ?? "")"
       return LoadedImageView(
         id: id, alt: alt, isCurrent: reader.isCurrent, load: { try await reader.read(addr) },
         unavailable: { [weak slot] reason in
@@ -155,14 +142,10 @@ struct PullRequestMarkdownImage {
           btn.a11y(help: reason)
           btn.setToolTip(reason)
           guard reader.readsThroughHost, reader.isCurrent() else { return btn }
-          return NativeStack.spread(
-            btn,
-            [
-              ContentAction("Try Again", in: ctx) { [weak slot] in
-                reader.forget?(addr)
-                slot?.content = render()
-              }
-            ], spacing: 8)
+          return NativeStack.spread(btn, [ContentAction("Try Again", in: ctx) { [weak slot] in
+            reader.forget?(addr)
+            slot?.content = render()
+          }], spacing: 8)
         }
       ).makeView(in: ctx)
     }
@@ -174,30 +157,20 @@ struct PullRequestMarkdownImage {
   struct MacPullRequestImage {
     let attachment: PullRequestMarkdownAttachment
     let alt: String
-    var title: String { alt.nilIfEmpty ?? String(localized: "View attachment") }
+    var title: String { alt.nilIfEmpty ?? sloc("View attachment") }
     static func unscoped(_ block: MDBlock, style: TTStyle) -> Self? {
-      guard case .image(let src, let alt) = block,
-        style.environment.values?.pullRequestImageReader == nil, let att = Attachment(src)
-      else { return nil }
+      guard case .image(let src, let alt) = block, style.environment.values?.pullRequestImageReader == nil, let att = Attachment(src) else { return nil }
       return Self(attachment: att, alt: alt)
     }
-    func linkSize(width: CGFloat, ramp: TypeRamp) -> CGSize {
-      Self.textSize(title, width: width, ramp: ramp)
-    }
     static func linkHeight(_ block: MDBlock, width: CGFloat, style: TTStyle) -> CGFloat? {
-      unscoped(block, style: style)?.linkSize(width: width, ramp: style.ramp).height
+      unscoped(block, style: style).map { Self.textSize($0.title, width: width, ramp: style.ramp).height }
     }
     static func textSize(_ text: String, width: CGFloat, ramp: TypeRamp) -> CGSize {
-      let font = NSFont.systemFont(ofSize: ramp.body)
-      let (lineH, room) = (ceil(ramp.bodyLineHeight), max(0, width))
+      let (font, lineH, room) = (NSFont.systemFont(ofSize: ramp.body), ceil(ramp.bodyLineHeight), max(0, width))
       let nat = ceil(text.size(withAttributes: [.font: font]).width)
       if nat <= room || room == 0 { return cgSize(min(nat, room), lineH) }
-      let rect = text.boundingRect(
-        with: cgSize(room, .greatestFiniteMagnitude),
-        options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
-      return cgSize(
-        room,
-        max(1, (rect.height / NSLayoutManager().defaultLineHeight(for: font)).rounded()) * lineH)
+      let rect = text.boundingRect(with: cgSize(room, .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+      return cgSize(room, max(1, (rect.height / NSLayoutManager().defaultLineHeight(for: font)).rounded()) * lineH)
     }
     final class Card: NativeLayoutView, TranscriptTableBlockSurface {
       var (offeredWidth, piece) = (CGFloat(0), -1)
@@ -205,12 +178,10 @@ struct PullRequestMarkdownImage {
       var sizeChanged: (() -> Void)?
       var idealHeight: CGFloat { size(width: offeredWidth).height }
       private let link = MacPressButton()
-      private var (content, openURL) = (nil as MacPullRequestImage?, nil as ((URL) -> Void)?)
-      private var (ramp, rightToLeft) = (TypeRamp(body: TypeRamp.defaultBody), false)
+      private var (content, openURL, ramp, rightToLeft) = (nil as MacPullRequestImage?, nil as ((URL) -> Void)?, TypeRamp(body: TypeRamp.defaultBody), false)
       override init(frame: CGRect) {
         super.init(frame: frame)
-        (link.cell, link.isBordered) = (MacPressButton.AccessibleCell(), false)
-        (link.target, link.action) = (self, #selector(openLink))
+        (link.cell, link.isBordered, link.target, link.action) = (MacPressButton.AccessibleCell(), false, self, #selector(openLink))
         link.cell?.wraps = true
         link.cell?.lineBreakMode = .byWordWrapping
         link.setAccessibilityRole(.link)
@@ -218,33 +189,21 @@ struct PullRequestMarkdownImage {
       }
       func show(_ content: MacPullRequestImage, in values: TabCtx, ramp: TypeRamp) {
         let (rtl, tint) = (values.isRightToLeft, values.tint(.link))
-        (self.content, self.ramp, rightToLeft) = (content, ramp, rtl)
-        (link.isEnabled, link.alignment) = (values.isEnabled, rtl ? .right : .left)
+        (self.content, self.ramp, rightToLeft, link.isEnabled, link.alignment) = (content, ramp, rtl, values.isEnabled, alignRTL(rtl))
         openURL = TranscriptTableTextCell.openURL(in: values)
-        if link.title != content.title || link.font?.pointSize != ramp.body
-          || link.contentTintColor != tint
-        {
-          (link.title, link.font, link.contentTintColor) = (
-            content.title, .systemFont(ofSize: ramp.body), tint
-          )
+        if link.title != content.title || link.font?.pointSize != ramp.body || link.contentTintColor != tint {
+          (link.title, link.font, link.contentTintColor) = (content.title, .systemFont(ofSize: ramp.body), tint)
           link.setAccessibilityLabel(content.title)
         }
         requestLayout()
       }
-      private func size(width: CGFloat) -> CGSize {
-        content?.linkSize(width: width, ramp: ramp) ?? .zero
-      }
-      override func preferredSize(in limit: CtrlLimit) -> CGSize {
-        size(width: limit.width ?? .greatestFiniteMagnitude)
-      }
+      private func size(width: CGFloat) -> CGSize { content.map { MacPullRequestImage.textSize($0.title, width: width, ramp: ramp) } ?? .zero }
+      override func preferredSize(in limit: CtrlLimit) -> CGSize { size(width: limit.width ?? .greatestFiniteMagnitude) }
       override func arrange(in rect: CGRect) {
         let fit = size(width: rect.width)
-        link.place(
-          x: rightToLeft ? rect.width - fit.width : 0, y: 0, width: fit.width, height: fit.height)
+        link.place(x: rightToLeft ? rect.width - fit.width : 0, y: 0, width: fit.width, height: fit.height)
       }
-      @objc private func openLink() {
-        if link.isEnabled, let addr = content?.attachment.url { openURL?(addr) }
-      }
+      @objc private func openLink() { if link.isEnabled, let addr = content?.attachment.url { openURL?(addr) } }
     }
   }
 #endif
@@ -262,8 +221,7 @@ nonisolated public struct ChatPullRequestReferences: Hashable, Sendable {
         parts.user == nil, parts.password == nil
       else { continue }
       (parts.query, parts.fragment) = (nil, nil)
-      let key = (parts.string ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        .lowercased()
+      let key = (parts.string ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
       if let known = ids[num] {
         if known != key { ambiguous.insert(num) }
       } else {
@@ -276,16 +234,13 @@ nonisolated public struct ChatPullRequestReferences: Hashable, Sendable {
     guard githubWorkspace || !urls.isEmpty, source.contains("#") else { return nil }
     var (markdown, prev, spans) = ("", source.startIndex, [] as [SourceTinting.Span])
     for cand in ChatPullRequestScanner.references(in: source) {
-      let url =
-        cand.repository.flatMap {
-          githubWorkspace ? URL(string: "https://github.com/\($0)/pull/\(cand.number)") : nil
-        } ?? (cand.repository == nil ? urls[cand.number] : nil)
+      let url = cand.repository.flatMap { githubWorkspace ? URL(string: "https://github.com/\($0)/pull/\(cand.number)") : nil }
+        ?? (cand.repository == nil ? urls[cand.number] : nil)
       guard let url else { continue }
       let utf8 = source.utf8
       let start = utf8.index(utf8.startIndex, offsetBy: cand.range.lowerBound)
       let end = utf8.index(start, offsetBy: cand.range.count)
-      markdown +=
-        source[prev..<start] + "[" + source[start..<end] + "](<" + url.absoluteString + ">)"
+      markdown += source[prev..<start] + "[" + source[start..<end] + "](<" + url.absoluteString + ">)"
       spans.append(.init(range: cand.range, tint: .link, link: url))
       prev = end
     }
@@ -300,14 +255,11 @@ nonisolated struct LinkedChatText: Hashable, Sendable {
   typealias Reference = (range: Range<Int>, number: UInt64, repository: String?)
   private static var cache = BoundedCache<String, [Reference]>(limit: 512)
   private static let nonOwners: Set<String> = [
-    "origin", "upstream", "and", "or", "src", "lib", "doc", "docs", "test", "tests", "feature",
-    "fix", "bugfix", "hotfix", "release", "chore",
+    "origin", "upstream", "and", "or", "src", "lib", "doc", "docs", "test", "tests", "feature", "fix", "bugfix", "hotfix", "release", "chore",
   ]
-  private static let unspaced =
-    #"\p{script=Han}\p{script=Hiragana}\p{script=Katakana}\p{script=Hangul}"#
+  private static let unspaced = #"\p{script=Han}\p{script=Hiragana}\p{script=Katakana}\p{script=Hangul}"#
   private static let token = try? NSRegularExpression(
-    pattern:
-      "(^|[^\\p{L}\\p{N}\\p{M}_&/#.\\\\-]|[\(unspaced)])"
+    pattern: "(^|[^\\p{L}\\p{N}\\p{M}_&/#.\\\\-]|[\(unspaced)])"
       + "((?:([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100}))?#([0-9]+))"
       + "(?!(?![\(unspaced)])[\\p{L}\\p{N}\\p{M}_]|\\.[\\p{L}\\p{N}])")
   private static let opaqueTag = #/<(/?)(a|code|pre|kbd|samp)(?=[\s/>])/#.ignoresCase()
@@ -316,22 +268,14 @@ nonisolated struct LinkedChatText: Hashable, Sendable {
       let lines = SourceTinting.lineStartOffsets(source[...])
       var refs: [Reference] = []
       @MainActor func visit(_ node: any Markup) {
-        if node is Markdown.Link || node is Markdown.Image || node is InlineCode
-          || node is CodeBlock
-        {
-          return
-        }
+        if node is Markdown.Link || node is Markdown.Image || node is InlineCode || node is CodeBlock { return }
         if node is Markdown.Text, let rng = node.range,
-          lines.indices.contains(rng.lowerBound.line - 1),
-          lines.indices.contains(rng.upperBound.line - 1)
+          lines.indices.contains(rng.lowerBound.line - 1), lines.indices.contains(rng.upperBound.line - 1)
         {
-          let start = lines[rng.lowerBound.line - 1] + rng.lowerBound.column - 1
-          let end = lines[rng.upperBound.line - 1] + rng.upperBound.column - 1
-          let bytes = source.utf8
+          let (start, end, bytes) = (lines[rng.lowerBound.line - 1] + rng.lowerBound.column - 1, lines[rng.upperBound.line - 1] + rng.upperBound.column - 1, source.utf8)
           guard start >= 0, end > start, end <= bytes.count else { return }
           let low = bytes.index(bytes.startIndex, offsetBy: start)
-          refs += matches(
-            String(source[low..<bytes.index(low, offsetBy: end - start)]), base: start)
+          refs += matches(String(source[low..<bytes.index(low, offsetBy: end - start)]), base: start)
           return
         }
         var opaque: [String: Int] = [:]
@@ -354,25 +298,18 @@ nonisolated struct LinkedChatText: Hashable, Sendable {
     guard text.contains("#"), let token else { return [] }
     let addrs = MarkdownAutolink.addresses(in: text)
     return token.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { hit in
-      guard let rng = Range(hit.range(at: 2), in: text),
-        let digits = Range(hit.range(at: 5), in: text), text[digits].first != "0",
-        text[digits].count <= 10, let num = UInt64(text[digits]),
+      guard let rng = Range(hit.range(at: 2), in: text), let digits = Range(hit.range(at: 5), in: text),
+        text[digits].first != "0", text[digits].count <= 10, let num = UInt64(text[digits]),
         !addrs.contains(where: { $0.range.overlaps(rng) })
       else { return nil }
       if let pre = Range(hit.range(at: 1), in: text), let chr = text[pre].first, chr.isLetter,
-        text[..<pre.upperBound].firstMatch(
-          of: #/[/\\][\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]+$/#) != nil
-      {
-        return nil
-      }
+        text[..<pre.upperBound].firstMatch(of: #/[/\\][\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]+$/#) != nil
+      { return nil }
       var repo: String?
-      if let ownerRng = Range(hit.range(at: 3), in: text),
-        let nameRng = Range(hit.range(at: 4), in: text)
-      {
+      if let ownerRng = Range(hit.range(at: 3), in: text), let nameRng = Range(hit.range(at: 4), in: text) {
         let (owner, name) = (text[ownerRng], text[nameRng])
-        guard owner.last != "-", !owner.allSatisfy(\.isNumber),
-          !nonOwners.contains(owner.lowercased()), name != ".", name != "..",
-          name.firstMatch(of: /[^.]\.[A-Za-z0-9]+$/) == nil
+        guard owner.last != "-", !owner.allSatisfy(\.isNumber), !nonOwners.contains(owner.lowercased()),
+          name != ".", name != "..", name.firstMatch(of: /[^.]\.[A-Za-z0-9]+$/) == nil
         else { return nil }
         repo = "\(owner)/\(name)"
       }
@@ -384,7 +321,6 @@ nonisolated struct LinkedChatText: Hashable, Sendable {
 struct SideAnswerMarkdown {
   let answer: String
   func makeView(in ctx: TabCtx) -> NativeView {
-    MarkdownView(answer, isStreaming: false, linkedText: ctx.chatPullRequestScope.resolve(answer))
-      .makeView(in: ctx)
+    MarkdownView(answer, isStreaming: false, linkedText: ctx.chatPullRequestScope.resolve(answer)).makeView(in: ctx)
   }
 }

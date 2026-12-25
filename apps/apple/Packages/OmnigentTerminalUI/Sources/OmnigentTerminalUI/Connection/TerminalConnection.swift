@@ -16,12 +16,7 @@ public struct TerminalGridSize: Hashable, Sendable, CustomStringConvertible {
 }
 
 /// Why an attach closed without an error. Mirrors the core's `ClosedReason`.
-public enum TerminalCloseReason: Hashable, Sendable {
-  case terminalEnded(reason: String)
-  case detached(reason: String)
-  case serverClosed(code: Int, reason: String)
-  case stopped
-}
+public enum TerminalCloseReason: Hashable, Sendable { case terminalEnded(reason: String), detached(reason: String), serverClosed(code: Int, reason: String), stopped }
 
 /// A failure that stops the attach until it is started again.
 public struct TerminalFailure: Hashable, Sendable, Error, CustomStringConvertible {
@@ -33,9 +28,7 @@ public struct TerminalFailure: Hashable, Sendable, Error, CustomStringConvertibl
   public let readOnlyMayWork: Bool
   /// A failure.
   public init(message: String, requiresSignIn: Bool = false, readOnlyMayWork: Bool = false) {
-    (self.message, self.requiresSignIn, self.readOnlyMayWork) = (
-      message, requiresSignIn, readOnlyMayWork
-    )
+    (self.message, self.requiresSignIn, self.readOnlyMayWork) = (message, requiresSignIn, readOnlyMayWork)
   }
   /// A readable description.
   public var description: String { message }
@@ -43,26 +36,16 @@ public struct TerminalFailure: Hashable, Sendable, Error, CustomStringConvertibl
 
 /// The attach state the terminal view shows. Mirrors the core's `AttachState`.
 public enum TerminalConnectionState: Hashable, Sendable {
-  case idle, connecting
-  case attached(readOnly: Bool)
-  case reconnecting(failures: Int, retryInMilliseconds: Int, reason: String)
-  case closed(TerminalCloseReason)
-  case failed(TerminalFailure)
+  case idle, connecting, attached(readOnly: Bool), reconnecting(failures: Int, retryInMilliseconds: Int, reason: String), closed(TerminalCloseReason), failed(TerminalFailure)
   /// Whether keystrokes reach the terminal in this state.
-  public var acceptsInput: Bool {
-    if case .attached(let readOnly) = self { !readOnly } else { false }
-  }
+  public var acceptsInput: Bool { if case .attached(let readOnly) = self { !readOnly } else { false } }
 }
 
 /// One item for the renderer, in order.
 public enum TerminalOutput: Hashable, Sendable {
-  case bytes([UInt8])
-  case resetScreen
-  case clipboardWrite(String)
+  case bytes([UInt8]), resetScreen, clipboardWrite(String)
   static let deliveryLimit = 512 * 1024
-  @MainActor static func deliver(
-    _ output: AsyncStream<Self>, pause: () async -> Void, render: (Self) -> Void
-  ) async {
+  @MainActor static func deliver(_ output: AsyncStream<Self>, pause: () async -> Void, render: (Self) -> Void) async {
     var remaining = deliveryLimit
     for await item in output {
       guard !Task.isCancelled else { return }
@@ -87,8 +70,7 @@ public enum TerminalOutput: Hashable, Sendable {
 }
 
 /// The I/O surface of one attached terminal: either a session shell or the session's harness TUI.
-@MainActor
-public protocol TerminalConnection: AnyObject {
+@MainActor public protocol TerminalConnection: AnyObject {
   var output: AsyncStream<TerminalOutput> { get }
   var states: AsyncStream<TerminalConnectionState> { get }
   var state: TerminalConnectionState { get }
@@ -113,18 +95,11 @@ public final class EchoTerminalConnection: TerminalConnection {
   public private(set) var sizes: [TerminalGridSize] = []
   /// The prompt printed after each command.
   public let prompt: String
-  private let outputContinuation: AsyncStream<TerminalOutput>.Continuation
-  private let stateContinuation: AsyncStream<TerminalConnectionState>.Continuation
-  private let readOnly: Bool
-  private let banner: String
-  private var line: [UInt8] = []
-  private var escape = EscapeState.none
+  private let outputContinuation: AsyncStream<TerminalOutput>.Continuation, stateContinuation: AsyncStream<TerminalConnectionState>.Continuation, readOnly: Bool, banner: String
+  private var line: [UInt8] = [], escape = EscapeState.none
   private enum EscapeState { case none, escape, csi, ss3 }
   /// An echo shell. `readOnly` makes it behave like a viewer attach: input is dropped.
-  public init(
-    prompt: String = "omnigent:~$ ",
-    banner: String = "Omnigent echo shell. Type help for commands.", readOnly: Bool = false
-  ) {
+  public init(prompt: String = "omnigent:~$ ", banner: String = "Omnigent echo shell. Type help for commands.", readOnly: Bool = false) {
     (self.prompt, self.banner, self.readOnly) = (prompt, banner, readOnly)
     (output, outputContinuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
     (states, stateContinuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
@@ -149,7 +124,7 @@ public final class EchoTerminalConnection: TerminalConnection {
   /// Receives encoded input bytes.
   public func send(_ bytes: [UInt8]) {
     received += bytes
-    if state.acceptsInput { for byte in bytes { feed(byte) } }
+    if state.acceptsInput { bytes.forEach(feed) }
   }
   /// Ends the fake session as if the remote program exited.
   public func simulateExit() {
@@ -157,9 +132,7 @@ public final class EchoTerminalConnection: TerminalConnection {
     set(.closed(.terminalEnded(reason: "terminal session ended")))
   }
   /// Simulates a dropped connection that is being retried.
-  public func simulateDrop() {
-    set(.reconnecting(failures: 1, retryInMilliseconds: 500, reason: "connection lost"))
-  }
+  public func simulateDrop() { set(.reconnecting(failures: 1, retryInMilliseconds: 500, reason: "connection lost")) }
   /// Simulates a failed attach.
   public func simulateFailure(_ failure: TerminalFailure) { set(.failed(failure)) }
   /// Writes raw bytes to the renderer, as remote output.
@@ -199,8 +172,7 @@ public final class EchoTerminalConnection: TerminalConnection {
   private func consumeEscape(_ byte: UInt8) -> Bool {
     switch escape {
     case .none: return false
-    case .escape:
-      escape = byte == UInt8(ascii: "[") ? .csi : (byte == UInt8(ascii: "O") ? .ss3 : .none)
+    case .escape: escape = byte == UInt8(ascii: "[") ? .csi : (byte == UInt8(ascii: "O") ? .ss3 : .none)
     case .csi: if (0x40...0x7E).contains(byte) { escape = .none }
     case .ss3: escape = .none
     }
@@ -210,12 +182,10 @@ public final class EchoTerminalConnection: TerminalConnection {
     let trimmed = command.trimmingCharacters(in: .whitespaces)
     switch trimmed {
     case "": return
-    case "help": write("commands: echo <text>, clear, colors, tui, help\r\n")
+    case "help": write("commands: echo <text>, clear, tui, help\r\n")
     case "clear": write("\u{1b}[H\u{1b}[2J")
-    case "colors": write(TerminalDemoContent.colorSwatches)
     case "tui": write(TerminalDemoContent.harnessTUI(columns: sizes.last?.columns ?? 80))
-    default:
-      write(trimmed.hasPrefix("echo ") ? "\(trimmed.dropFirst(5))\r\n" : "echo: \(trimmed)\r\n")
+    default: write(trimmed.hasPrefix("echo ") ? "\(trimmed.dropFirst(5))\r\n" : "echo: \(trimmed)\r\n")
     }
   }
 }
@@ -224,8 +194,7 @@ public final class EchoTerminalConnection: TerminalConnection {
 public final class ReplayTerminalConnection: TerminalConnection {
   /// Why a recording could not be read.
   public enum RecordingError: Error, Equatable, CustomStringConvertible {
-    case missingResource(String)
-    case malformedLine(number: Int, detail: String)
+    case missingResource(String), malformedLine(number: Int, detail: String)
     /// A readable description.
     public var description: String {
       switch self {
@@ -244,24 +213,18 @@ public final class ReplayTerminalConnection: TerminalConnection {
   public private(set) var received: [UInt8] = []
   /// Every grid size the renderer reported.
   public private(set) var sizes: [TerminalGridSize] = []
-  private let frames: [TerminalOutput]
-  private let outputContinuation: AsyncStream<TerminalOutput>.Continuation
-  private let stateContinuation: AsyncStream<TerminalConnectionState>.Continuation
+  private let frames: [TerminalOutput], outputContinuation: AsyncStream<TerminalOutput>.Continuation, stateContinuation: AsyncStream<TerminalConnectionState>.Continuation
   /// A replay of the server → client frames in `jsonl`.
   public init(jsonl: String) throws {
     var frames: [TerminalOutput] = []
     for (index, line) in jsonl.split(separator: "\n").enumerated() {
       let bad: (String) -> RecordingError = { .malformedLine(number: index + 1, detail: $0) }
       let decoded: Recorded
-      do { decoded = try JSONDecoder().decode(Recorded.self, from: Data(line.utf8)) } catch {
-        throw bad("\(error)")
-      }
+      do { decoded = try JSONDecoder().decode(Recorded.self, from: Data(line.utf8)) } catch { throw bad("\(error)") }
       guard decoded.direction == "recv" else { continue }
       switch decoded.kind {
       case "binary":
-        guard let b64 = decoded.base64, let data = Data(base64Encoded: b64) else {
-          throw bad("bad base64 payload")
-        }
+        guard let b64 = decoded.base64, let data = Data(base64Encoded: b64) else { throw bad("bad base64 payload") }
         frames.append(.bytes(Array(data)))
       case "text": continue
       default: throw bad("unknown kind \(decoded.kind ?? "nil")")
@@ -273,13 +236,9 @@ public final class ReplayTerminalConnection: TerminalConnection {
     stateContinuation.yield(.idle)
   }
   /// The recorded embedded Omnigent REPL TUI (`recorded-attach-repl-tui.jsonl`).
-  public static func recordedReplTUI() throws -> ReplayTerminalConnection {
-    try recordedReplTUI(resources: .module)
-  }
+  public static func recordedReplTUI() throws -> ReplayTerminalConnection { try recordedReplTUI(resources: .module) }
   static func recordedReplTUI(resources: Bundle) throws -> ReplayTerminalConnection {
-    guard let url = resources.url(forResource: "repl-tui", withExtension: "jsonl") else {
-      throw RecordingError.missingResource("repl-tui.jsonl")
-    }
+    guard let url = resources.url(forResource: "repl-tui", withExtension: "jsonl") else { throw RecordingError.missingResource("repl-tui.jsonl") }
     return try Self(jsonl: try String(contentsOf: url, encoding: .utf8))
   }
   /// Attaches.
@@ -287,7 +246,7 @@ public final class ReplayTerminalConnection: TerminalConnection {
     guard state == .idle else { return }
     state = .attached(readOnly: true)
     stateContinuation.yield(state)
-    for frame in frames { outputContinuation.yield(frame) }
+    frames.forEach { outputContinuation.yield($0) }
   }
   /// Detaches.
   public func stop() {
@@ -309,32 +268,13 @@ public final class ReplayTerminalConnection: TerminalConnection {
 /// Synthesized terminal byte streams for previews, the gallery and tests.
 public enum TerminalDemoContent {
   private static let esc = "\u{1b}"
-  /// The 16 ANSI colors, the 256-color cube and a truecolor ramp.
-  public static var colorSwatches: String {
-    let ansi = (0..<2).map { row in
-      (0..<8).map { "\(esc)[48;5;\(row * 8 + $0)m   " }.joined() + "\(esc)[0m\r\n"
-    }.joined()
-    let cube = (0..<6).map { block in
-      (0..<36).map { "\(esc)[48;5;\(16 + block * 36 + $0)m " }.joined() + "\(esc)[0m\r\n"
-    }.joined()
-    let ramp = (0..<72).map { "\(esc)[48;2;\(255 - $0 * 255 / 71);96;\($0 * 255 / 71)m " }.joined()
-    return ansi + cube + ramp + "\(esc)[0m\r\n"
-      + "\(esc)[1mbold\(esc)[0m \(esc)[3mitalic\(esc)[0m \(esc)[4munderline\(esc)[0m "
-      + "\(esc)[4:3mcurly\(esc)[0m \(esc)[9mstrike\(esc)[0m \(esc)[7minverse\(esc)[0m\r\n"
-  }
   /// A full-screen harness-style TUI.
   public static func harnessTUI(columns: Int = 80, rows: Int = 24) -> String {
     let (inner, rows) = (max(40, min(columns, 120)) - 2, max(rows, 0))
     let (rule, gap) = (String(repeating: "─", count: inner), String(repeating: " ", count: inner - 3))
-    let (accent, green, dim, rst) = (
-      "\(esc)[38;2;204;120;92m", "\(esc)[38;2;80;200;120m", "\(esc)[38;2;110;110;110m", "\(esc)[0m"
-    )
-    func box(_ text: String, _ count: Int) -> String {
-      "\(accent)│\(rst)\(text)\(String(repeating: " ", count: max(0, inner - count)))\(accent)│\(rst)\r\n"
-    }
-    let (title, cwd) = (
-      " ✻ Harness TUI demo (synthesized fixture)", "   cwd: ~/src/omnigent  model: example-model"
-    )
+    let (accent, green, dim, rst) = ("\(esc)[38;2;204;120;92m", "\(esc)[38;2;80;200;120m", "\(esc)[38;2;110;110;110m", "\(esc)[0m")
+    func box(_ text: String, _ count: Int) -> String { "\(accent)│\(rst)\(text)\(String(repeating: " ", count: max(0, inner - count)))\(accent)│\(rst)\r\n" }
+    let (title, cwd) = (" ✻ Harness TUI demo (synthesized fixture)", "   cwd: ~/src/omnigent  model: example-model")
     return [
       "\(esc)[?1049h\(esc)[?25l\(esc)[?1000h\(esc)[?1006h\(esc)[?2004h\(esc)[>1u\(esc)[H\(esc)[2J",
       "\(accent)╭\(rule)╮\(rst)\r\n", box("\(esc)[1;38;2;204;120;92m\(title)\(rst)", title.count),
@@ -350,7 +290,5 @@ public enum TerminalDemoContent {
     ].joined()
   }
   /// Leaves ``harnessTUI(columns:rows:)``'s modes and screen.
-  public static var leaveHarnessTUI: String {
-    "\(esc)[<u\(esc)[?2004l\(esc)[?1006l\(esc)[?1000l\(esc)[?1049l\(esc)[?25h"
-  }
+  public static var leaveHarnessTUI: String { "\(esc)[<u\(esc)[?2004l\(esc)[?1006l\(esc)[?1000l\(esc)[?1049l\(esc)[?25h" }
 }

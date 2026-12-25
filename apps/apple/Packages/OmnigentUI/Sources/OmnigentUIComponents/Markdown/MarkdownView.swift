@@ -28,13 +28,9 @@ extension NativeControlConfiguration {
     self.init(text, isStreaming: isStreaming, linkedText: nil)
     findQuery = query
   }
-  init(_ text: String, isStreaming: Bool, linkedText: LinkedChatText?) {
-    (self.linkedText, self.text, self.isStreaming) = (linkedText, text, isStreaming)
-  }
+  init(_ text: String, isStreaming: Bool, linkedText: LinkedChatText?) { (self.linkedText, self.text, self.isStreaming) = (linkedText, text, isStreaming) }
   /// Creates a selectable document view that can be updated in place while streaming.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    NativeMarkdownContent(frame: .zero).tabWith { update($0, in: context) }
-  }
+  public func makeView(in context: NativeViewContext = .init()) -> NativeView { NativeMarkdownContent(frame: .zero).tabWith { update($0, in: context) } }
   /// Updates an existing markdown view with the latest text, appearance, and links.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     guard let view = view as? NativeMarkdownContent else { return }
@@ -44,16 +40,13 @@ extension NativeControlConfiguration {
       let spans = linkedText?.spans ?? []
       view.showCLI(spans.isEmpty ? .plain(text) : .linkedPlain(text, spans), in: context)
     case .styled:
-      view.showCLI(
-        isStreaming
-          ? .blocks(CLIStyledMarkdown.withCursor(view.memo.blocks(for: source, isStreaming: true)))
-          : .styled(source), in: context)
+      view.showCLI(isStreaming ? .blocks(CLIStyledMarkdown.withCursor(view.memo.blocks(for: source, isStreaming: true))) : .styled(source), in: context)
     case .rich:
       let blocks = view.memo.blocks(for: source, isStreaming: isStreaming)
-      let marked = findQuery.map { qry in blocks.map { $0.highlighting(qry) } } ?? blocks
       view.show(
-        blocks: marked, source: findQuery == nil ? source : nil, previous: nil,
-        isStreaming: isStreaming, sharesCodeWrapPreference: sharesCodeWrapPreference, in: context)
+        blocks: findQuery.map { qry in blocks.map { $0.highlighting(qry) } } ?? blocks,
+        source: findQuery == nil ? source : nil, previous: nil, isStreaming: isStreaming,
+        sharesCodeWrapPreference: sharesCodeWrapPreference, in: context)
     }
   }
 }
@@ -75,9 +68,7 @@ struct MarkdownBlocksView {
   var lastIsOpen = false
   func makeView(in ctx: TabCtx) -> NativeView {
     NativeMarkdownContent(frame: .zero).tabWith {
-      $0.show(
-        blocks: blocks, source: nil, previous: precedingBlock,
-        isStreaming: lastIsOpen || ctx.markdownBlockIsOpen, in: ctx)
+      $0.show(blocks: blocks, source: nil, previous: precedingBlock, isStreaming: lastIsOpen || ctx.markdownBlockIsOpen, in: ctx)
     }
   }
 }
@@ -86,42 +77,27 @@ struct MarkdownBlockView {
   func makeView(in ctx: TabCtx, reusing prev: NativeView? = nil) -> NativeView {
     switch block {
     case .code(let lang, let code):
-      if CodeHighlighting.fenceName(lang) == "mermaid" {
-        return MermaidBlockView(source: code).makeView(in: ctx)
-      }
+      if CodeHighlighting.fenceName(lang) == "mermaid" { return MermaidBlockView(source: code).makeView(in: ctx) }
       let cfg = CodeBlockView(code: code, language: lang)
-      return (prev as? MarkdownCodePanel).map { $0.tabWith { cfg.update($0, in: ctx) } }
-        ?? cfg.makeView(in: ctx)
+      return (prev as? MarkdownCodePanel).map { $0.tabWith { cfg.update($0, in: ctx) } } ?? cfg.makeView(in: ctx)
     case .quote(let blocks):
-      return MarkdownGutterLayout(
-        gutter: .fullHeightRule, spacing: 10,
-        marker: ThemeBackdrop(.card(tint: .border), in: ctx, radius: 1),
-        content: MarkdownBlocksView(blocks: blocks).makeView(in: ctx))
+      return MarkdownGutterLayout(gutter: .fullHeightRule, spacing: 10, marker: ThemeBackdrop(.card(tint: .border), in: ctx, radius: 1), content: MarkdownBlocksView(blocks: blocks).makeView(in: ctx))
     case .list(let ordered, let start, let items):
       let ramp = ctx.typeRamp
       let font = NativeFont.monospacedDigit(size: ramp.body, weight: .regular)
       let base = (ramp.bodyLineHeight - font.ascender + font.descender) / 2 + font.ascender
-      return NativeStack(
-        spacing: 4,
-        views: items.enumerated().map { idx, item in
-          let mark =
-            item.task != .none
-            ? (item.task == .checked ? "☑" : "☐") : ordered ? "\(start + idx)." : "•"
-          let marker = contentLabel(mark, font: font, color: .secondaryText, lines: 1)
-          if item.task != .none { marker.a11y(label: item.task == .checked ? "Done" : "Not done") }
-          let body = MarkdownBlocksView(blocks: item.blocks).makeView(
-            in: ctx.setting(
-              \.markdownBlockIsOpen, ctx.markdownBlockIsOpen && idx == items.count - 1))
-          return MarkdownGutterLayout(
-            gutter: .baselineMarker, spacing: 6, marker: marker, content: body, baseline: base)
-        })
+      return NativeStack(spacing: 4, views: items.enumerated().map { idx, item in
+        let mark = item.task != .none ? (item.task == .checked ? "☑" : "☐") : ordered ? "\(start + idx)." : "•"
+        let marker = contentLabel(mark, font: font, color: .secondaryText, lines: 1)
+        if item.task != .none { marker.a11y(label: item.task == .checked ? "Done" : "Not done") }
+        let body = MarkdownBlocksView(blocks: item.blocks).makeView(in: ctx.setting(\.markdownBlockIsOpen, ctx.markdownBlockIsOpen && idx == items.count - 1))
+        return MarkdownGutterLayout(gutter: .baselineMarker, spacing: 6, marker: marker, content: body, baseline: base)
+      })
     case .table(let tbl): return MarkdownTableBlock(table: tbl).makeView(in: ctx, reusing: prev)
-    case .image(let src, let alt):
-      return MarkdownImageView(source: src, alt: alt).makeView(in: ctx, reusing: prev)
+    case .image(let src, let alt): return MarkdownImageView(source: src, alt: alt).makeView(in: ctx, reusing: prev)
     case .math(let tex): return MathBlockView(tex: tex).makeView(in: ctx)
     case .videos(let vids): return MarkdownVideoRow(videos: vids).makeView(in: ctx)
-    case .paragraph, .heading, .rule, .html:
-      return MarkdownBlocksView(blocks: [block]).makeView(in: ctx)
+    case .paragraph, .heading, .rule, .html: return MarkdownBlocksView(blocks: [block]).makeView(in: ctx)
     }
   }
 }
@@ -130,9 +106,7 @@ struct CodeBlockView {
   let code: String
   let language: String?
   var maxLines: Int?
-  func makeView(in ctx: TabCtx) -> NativeView {
-    MarkdownCodePanel(frame: .zero).tabWith { update($0, in: ctx) }
-  }
+  func makeView(in ctx: TabCtx) -> NativeView { MarkdownCodePanel(frame: .zero).tabWith { update($0, in: ctx) } }
   func update(_ view: NativeView, in ctx: TabCtx) { (view as? MarkdownCodePanel)?.show(self, ctx) }
 }
 private final class MarkdownCodePanel: NativeSlot {
@@ -151,41 +125,29 @@ private final class MarkdownCodePanel: NativeSlot {
       cur = wraps
       render(block, in: ctx)
     }
-    if observer == nil {
-      observer = NativeDefaultsObservation(defaults) { [weak self] in self?.applyWrap?() }
-    }
+    if observer == nil { observer = NativeDefaultsObservation(defaults) { [weak self] in self?.applyWrap?() } }
   }
   private func render(_ block: CodeBlockView, in ctx: TabCtx) {
-    let wrapVal = NativeValue(
-      get: { [weak self] in self?.wraps ?? true }, set: { [weak self] in self?.wraps = $0 })
-    let panel = NativeCodeBlock(
-      code: block.code, language: block.language, maxLines: block.maxLines, wraps: wrapVal,
-      isOpen: ctx.markdownBlockIsOpen, codeFont: MessageCodeFont())
+    let wrapVal = NativeValue(get: { [weak self] in self?.wraps ?? true }, set: { [weak self] in self?.wraps = $0 })
+    let panel = NativeCodeBlock(code: block.code, language: block.language, maxLines: block.maxLines, wraps: wrapVal, isOpen: ctx.markdownBlockIsOpen, codeFont: MessageCodeFont())
     let view = panel.applyOrMake(reusing: content, in: ctx)
     if content === view { invalidateMeasurement() } else { content = view }
   }
 }
 final class NativeMarkdownContent: NativeLayoutView {
-  private struct LinkKey: Equatable {
-    let first: ObjectIdentifier
-    let second: WorkspaceFileLinks.Scope
-    let third: [CitedPath]
-  }
+  private typealias LinkKey = KeyTriple<ObjectIdentifier, WorkspaceFileLinks.Scope, [CitedPath]>
   private typealias Slot = (gap: CGFloat, view: NativeView, block: MDBlock?, open: Bool, rev: Int)
   let memo = MarkdownRenderMemo()
   private let observation = NativeObservation()
   private var (resolution, typesetting) = (nil as Task<Void, Never>?, nil as Task<Void, Never>?)
   private var (ready, requests, pieces) = ([:] as [RichReq: RichImg], [] as [RichReq], [] as [Slot])
-  private var (check, context) = (nil as LinkKey?, TabCtx())
-  private var split = MTSplit([], ramp: .init(body: TypeRamp.defaultBody))
+  private var (check, context, split) = (nil as LinkKey?, TabCtx(), MTSplit([], ramp: .init(body: TypeRamp.defaultBody)))
   private var (source, isStreaming, revision) = (nil as String?, false, 0)
   isolated deinit {
     typesetting?.cancel()
     resolution?.cancel()
   }
-  private func mathReq(_ tex: String) -> RichReq {
-    .init(kind: .math(display: false, size: context.typeRamp.body), source: tex)
-  }
+  private func mathReq(_ tex: String) -> RichReq { .init(kind: .math(display: false, size: context.typeRamp.body), source: tex) }
   func showCLI(_ spec: CLITextSpec, in ctx: TabCtx) {
     observation.cancel()
     checkLinks(nil, paths: [])
@@ -195,25 +157,16 @@ final class NativeMarkdownContent: NativeLayoutView {
     cli.show(spec, in: ctx)
     install([(0, cli, nil, false, 0)])
   }
-  func show(
-    blocks: [MDBlock], source: String?, previous: MDBlock?, isStreaming: Bool,
-    sharesCodeWrapPreference: Bool = false, in ctx: TabCtx
-  ) {
+  func show(blocks: [MDBlock], source: String?, previous: MDBlock?, isStreaming: Bool, sharesCodeWrapPreference: Bool = false, in ctx: TabCtx) {
     (self.source, context, self.isStreaming) = (source, ctx, isStreaming)
     revision &+= 1
     let (ramp, sep) = (ctx.typeRamp, platformValue(mac: sharesCodeWrapPreference, ios: true))
-    split =
-      source.flatMap {
-        isStreaming ? nil : MessageTextSplits.shared.split($0, ramp: ramp, separatesControls: sep)
-      } ?? MTSplit(blocks, ramp: ramp, separatesControls: sep)
+    split = source.flatMap { isStreaming ? nil : MessageTextSplits.shared.split($0, ramp: ramp, separatesControls: sep) }
+      ?? MTSplit(blocks, ramp: ramp, separatesControls: sep)
     if let previous, let first = blocks.first, let piece = split.pieces.first {
-      split.pieces[0] = MTPiece(
-        id: piece.id, gapAbove: ramp.spacing(above: first, after: previous),
-        content: piece.content, inlineMath: piece.inlineMath)
+      split.pieces[0] = MTPiece(id: piece.id, gapAbove: ramp.spacing(above: first, after: previous), content: piece.content, inlineMath: piece.inlineMath)
     }
-    if let links = ctx.workspaceFileLinks {
-      context.openURL = links.openURLAction(fallback: ctx.openURL)
-    }
+    if let links = ctx.workspaceFileLinks { context.openURL = links.openURLAction(fallback: ctx.openURL) }
     let last = lastSourcePieceID
     var math: [RichReq] = []
     for idx in split.pieces.indices {
@@ -228,61 +181,39 @@ final class NativeMarkdownContent: NativeLayoutView {
     typeset(math)
     observation.observe { [weak self] in self?.render(last: last) }
   }
-  private var lastSourcePieceID: Int? {
-    split.pieces.last { if case .block(.videos) = $0.content { false } else { true } }?.id
-  }
+  private var lastSourcePieceID: Int? { split.pieces.last { if case .block(.videos) = $0.content { false } else { true } }?.id }
   private func render(last: Int?) {
     let links = isStreaming ? nil : context.workspaceFileLinks
     checkLinks(links, paths: split.cited)
-    let (linked, code) = (
-      links.map { lks in split.cited.map(lks.link(for:)) } ?? [], MessageCodeFont()
-    )
-    install(
-      split.pieces.map { piece -> Slot in
-        let (prev, open) = (
-          pieces.indices.contains(piece.id) ? pieces[piece.id] : nil,
-          isStreaming && piece.id == last
-        )
-        switch piece.content {
-        case .text(let blocks):
-          let sep = split.separatesControls && split.pieces.count > 1
-          let src = source.map {
-            MessageTextSource(text: $0, piece: piece.id, separatesControls: sep)
-          }
-          let math = Dictionary(
-            uniqueKeysWithValues: piece.inlineMath.compactMap { tex -> (String, RichImg)? in
-              let req = mathReq(tex)
-              return (ready[req] ?? RichBlockRenderer.shared.cached(req)).map { (tex, $0) }
-            })
-          let run = MessageTextBlocksView(
-            source: src, blocks: blocks, linked: linked, math: math, code: code,
-            fillsWidth: context.markdownFillsWidth, isStreaming: isStreaming, lastBlockIsOpen: open)
-          let view = run.applyOrMake(reusing: prev?.view, in: context)
-          #if os(macOS)
-            view.control.content?.wrappingChanged = { [weak self] in self?.invalidateMeasurement() }
-          #endif
-          return (piece.gapAbove, view, nil, false, 0)
-        case .block(let block):
-          if let prev, prev.block == block, prev.open == open, prev.rev == revision,
-            !(prev.view is TableCardView)
-          {
-            return prev
-          }
-          let view = MarkdownBlockView(block: block).makeView(
-            in: context.setting(\.markdownBlockIsOpen, open), reusing: prev?.view)
-          return (piece.gapAbove, view, block, open, revision)
-        }
-      })
+    let (linked, code) = (links.map { lks in split.cited.map(lks.link(for:)) } ?? [], MessageCodeFont())
+    install(split.pieces.map { piece -> Slot in
+      let (prev, open) = (pieces.indices.contains(piece.id) ? pieces[piece.id] : nil, isStreaming && piece.id == last)
+      switch piece.content {
+      case .text(let blocks):
+        let sep = split.separatesControls && split.pieces.count > 1
+        let src = source.map { MessageTextSource(text: $0, piece: piece.id, separatesControls: sep) }
+        let math = Dictionary(uniqueKeysWithValues: piece.inlineMath.compactMap { tex -> (String, RichImg)? in
+          let req = mathReq(tex)
+          return (ready[req] ?? RichBlockRenderer.shared.cached(req)).map { (tex, $0) }
+        })
+        let view = MessageTextBlocksView(
+          source: src, blocks: blocks, linked: linked, math: math, code: code,
+          fillsWidth: context.markdownFillsWidth, isStreaming: isStreaming, lastBlockIsOpen: open
+        ).applyOrMake(reusing: prev?.view, in: context)
+        #if os(macOS)
+          view.control.content?.wrappingChanged = { [weak self] in self?.invalidateMeasurement() }
+        #endif
+        return (piece.gapAbove, view, nil, false, 0)
+      case .block(let block):
+        if let prev, prev.block == block, prev.open == open, prev.rev == revision, !(prev.view is TableCardView) { return prev }
+        let view = MarkdownBlockView(block: block).makeView(in: context.setting(\.markdownBlockIsOpen, open), reusing: prev?.view)
+        return (piece.gapAbove, view, block, open, revision)
+      }
+    })
   }
   private func install(_ rendered: [Slot]) {
-    for (idx, piece) in pieces.enumerated()
-    where !rendered.indices.contains(idx) || rendered[idx].view !== piece.view {
-      piece.view.removeFromSuperview()
-    }
-    for (idx, piece) in rendered.enumerated()
-    where !pieces.indices.contains(idx) || pieces[idx].view !== piece.view {
-      addSubview(piece.view)
-    }
+    for (idx, piece) in pieces.enumerated() where !rendered.indices.contains(idx) || rendered[idx].view !== piece.view { piece.view.removeFromSuperview() }
+    for (idx, piece) in rendered.enumerated() where !pieces.indices.contains(idx) || pieces[idx].view !== piece.view { addSubview(piece.view) }
     pieces = rendered
     invalidateMeasurement()
   }
@@ -290,13 +221,13 @@ final class NativeMarkdownContent: NativeLayoutView {
     let next = links.map { LinkKey(first: ObjectIdentifier($0), second: $0.scope, third: paths) }
     guard check != next else { return }
     check = next
-    resolution?.cancel()
+    cancelTask(&resolution)
     if let links, !paths.isEmpty { resolution = Task { await links.check(paths) } }
   }
   private func typeset(_ math: [RichReq]) {
     guard math != requests else { return }
     requests = math
-    typesetting?.cancel()
+    cancelTask(&typesetting)
     ready = ready.filter { math.contains($0.key) }
     let missing = math.filter { ready[$0] == nil && RichBlockRenderer.shared.cached($0) == nil }
     guard !missing.isEmpty else { return }
@@ -312,9 +243,7 @@ final class NativeMarkdownContent: NativeLayoutView {
       observation.observe { [weak self] in self?.render(last: last) }
     }
   }
-  override func preferredSize(in limit: CtrlLimit) -> CGSize {
-    measure(width: limit.width, place: false)
-  }
+  override func preferredSize(in limit: CtrlLimit) -> CGSize { measure(width: limit.width, place: false) }
   override func arrange(in rect: CGRect) { _ = measure(width: rect.width, place: true) }
   private func measure(width: CGFloat?, place: Bool) -> CGSize {
     var (size, fills) = (CGSize.zero, context.markdownFillsWidth)
@@ -323,9 +252,7 @@ final class NativeMarkdownContent: NativeLayoutView {
       size.height += piece.gap
       if place {
         let len = fills ? width ?? content.width : content.width
-        piece.view.place(
-          x: isLayoutRightToLeft ? (width ?? len) - len : 0, y: size.height, width: len,
-          height: content.height)
+        piece.view.place(x: isLayoutRightToLeft ? (width ?? len) - len : 0, y: size.height, width: len, height: content.height)
       }
       (size.width, size.height) = (max(size.width, content.width), size.height + content.height)
     }
@@ -338,19 +265,12 @@ final class MarkdownGutterLayout: NativeLayoutView {
   let spacing: CGFloat
   let marker, body: NativeView
   private let baseline: CGFloat?
-  init(
-    gutter: Gutter, spacing: CGFloat, marker: NativeView, content: NativeView,
-    baseline: CGFloat? = nil
-  ) {
-    (self.gutter, self.spacing, self.marker, body, self.baseline) = (
-      gutter, spacing, marker, content, baseline
-    )
+  init(gutter: Gutter, spacing: CGFloat, marker: NativeView, content: NativeView, baseline: CGFloat? = nil) {
+    (self.gutter, self.spacing, self.marker, body, self.baseline) = (gutter, spacing, marker, content, baseline)
     super.init(frame: .zero)
     addSubviews([marker, body])
   }
-  override func preferredSize(in limit: CtrlLimit) -> CGSize {
-    layoutContent(limit.width, placing: false)
-  }
+  override func preferredSize(in limit: CtrlLimit) -> CGSize { layoutContent(limit.width, placing: false) }
   override func arrange(in rect: CGRect) { _ = layoutContent(rect.width, placing: true) }
   private func layoutContent(_ width: CGFloat?, placing: Bool) -> CGSize {
     let rule = gutter == .fullHeightRule
@@ -366,11 +286,8 @@ final class MarkdownGutterLayout: NativeLayoutView {
     let off = rule ? 0 : (baseline ?? start) - start
     let hgt = max(max(0, off) + mark.height, max(0, -off) + content.height)
     if placing, let width, let prop {
-      marker.place(
-        x: isLayoutRightToLeft ? width - mark.width : 0, y: max(0, off), width: mark.width,
-        height: rule ? hgt : mark.height)
-      body.place(
-        x: isLayoutRightToLeft ? 0 : leading, y: max(0, -off), width: prop, height: content.height)
+      marker.place(x: isLayoutRightToLeft ? width - mark.width : 0, y: max(0, off), width: mark.width, height: rule ? hgt : mark.height)
+      body.place(x: isLayoutRightToLeft ? 0 : leading, y: max(0, -off), width: prop, height: content.height)
     }
     return cgSize(leading + content.width, hgt)
   }
@@ -378,16 +295,11 @@ final class MarkdownGutterLayout: NativeLayoutView {
 nonisolated enum QuestionReplyMarkdown {
   static let (prefix, quotePrefix) = ("\u{0}omnigent-question-reply\u{0}", "\u{21AA} Re: ")
   static func text(_ replies: [QuestionReply]) -> String? {
-    guard !replies.isEmpty,
-      let data = try? JSONEncoder().encode(replies.map { [$0.question, $0.answer] })
-    else { return nil }
+    guard !replies.isEmpty, let data = try? JSONEncoder().encode(replies.map { [$0.question, $0.answer] }) else { return nil }
     return String(bytes: data, encoding: .utf8).map { prefix + $0 }
   }
   static func replies(in text: String) -> [QuestionReply] {
-    guard text.hasPrefix(prefix),
-      let pairs = try? JSONDecoder().decode(
-        [[String?]].self, from: Data(text.dropFirst(prefix.count).utf8))
-    else { return [] }
+    guard text.hasPrefix(prefix), let pairs = try? JSONDecoder().decode([[String?]].self, from: Data(text.dropFirst(prefix.count).utf8)) else { return [] }
     var res: [QuestionReply] = []
     for pair in pairs {
       guard pair.count == 2, let ans = pair[1] else { return [] }
@@ -424,10 +336,7 @@ struct MessageMarkdown {
   var isStreaming = false
   var fillsWidth = true
   var linkedText: LinkedChatText?
-  func makeView(in ctx: TabCtx) -> NativeView {
-    MarkdownView(text, isStreaming: isStreaming, linkedText: linkedText)
-      .makeView(in: ctx.setting(\.markdownFillsWidth, fillsWidth))
-  }
+  func makeView(in ctx: TabCtx) -> NativeView { MarkdownView(text, isStreaming: isStreaming, linkedText: linkedText).makeView(in: ctx.setting(\.markdownFillsWidth, fillsWidth)) }
 }
 struct MessageTextBlocksView: NativeControlConfiguration {
   typealias Control = NativeMessageRun
@@ -443,38 +352,18 @@ struct MessageTextBlocksView: NativeControlConfiguration {
   func makeControl(context: Context) -> Control { Control(frame: .zero) }
   func refresh(_ view: Control, context: Context) {
     let (env, style) = (context.environment, MTStyle(environment: context.environment, code: code))
-    let doc =
-      source.flatMap { isStreaming ? nil : $0 }.map {
-        Self.document(
-          source: $0, blocks: blocks, linked: linked, math: math, style: style,
-          links: env.workspaceFileLinks)
-      }
-      ?? Self.build(
-        blocks, style: style, math: math, links: isStreaming ? nil : env.workspaceFileLinks,
-        open: lastBlockIsOpen)
-    view.show(
-      doc, fillsWidth: fillsWidth, isStreaming: isStreaming, copyFileCitation: env.copyFileCitation,
-      openURL: env.openURL)
+    let doc = source.flatMap { isStreaming ? nil : $0 }.map {
+      Self.document(source: $0, blocks: blocks, linked: linked, math: math, style: style, links: env.workspaceFileLinks)
+    } ?? Self.build(blocks, style: style, math: math, links: isStreaming ? nil : env.workspaceFileLinks, open: lastBlockIsOpen)
+    view.show(doc, fillsWidth: fillsWidth, isStreaming: isStreaming, copyFileCitation: env.copyFileCitation, openURL: env.openURL)
   }
-  func measure(_ limit: CtrlLimit, control view: Control, context: Context) -> CGSize? {
-    view.fittingSize(for: limit.width)
-  }
+  func measure(_ limit: CtrlLimit, control view: Control, context: Context) -> CGSize? { view.fittingSize(for: limit.width) }
   static func releaseControl(_ view: Control, coordinator: Void) { view.releaseContent() }
-  static func document(
-    source: MessageTextSource, blocks: [MDBlock], linked: [URL?], math: [String: RichImg] = [:],
-    style: MTStyle, links: WorkspaceFileLinks?
-  ) -> MsgDoc {
-    let key = MsgDocKey(
-      text: source.text, piece: source.piece, style: style, linked: linked,
-      math: math.keys.sorted(), separatesControls: source.separatesControls)
-    return MessageTextDocuments.shared.document(for: key) {
-      build(blocks, style: style, math: math, links: linked.isEmpty ? nil : links)
-    }
+  static func document(source: MessageTextSource, blocks: [MDBlock], linked: [URL?], math: [String: RichImg] = [:], style: MTStyle, links: WorkspaceFileLinks?) -> MsgDoc {
+    let key = MsgDocKey(text: source.text, piece: source.piece, style: style, linked: linked, math: math.keys.sorted(), separatesControls: source.separatesControls)
+    return MessageTextDocuments.shared.document(for: key) { build(blocks, style: style, math: math, links: linked.isEmpty ? nil : links) }
   }
-  private static func build(
-    _ blocks: [MDBlock], style: MTStyle, math: [String: RichImg], links: WorkspaceFileLinks?,
-    open: Bool = false
-  ) -> MsgDoc {
+  private static func build(_ blocks: [MDBlock], style: MTStyle, math: [String: RichImg], links: WorkspaceFileLinks?, open: Bool = false) -> MsgDoc {
     var builder = MessageTextBuilder(palette: MTPalette(style))
     (builder.typesetMath, builder.lastBlockIsOpen) = (math, open)
     return builder.document(links.map { lks in blocks.map { $0.linking(with: lks) } } ?? blocks)
@@ -491,9 +380,7 @@ struct MessageTextBlocksView: NativeControlConfiguration {
     init(limit: Int) { idle = .init(limit: limit) }
     func checkOut(_ doc: MsgDoc) -> MTContent {
       let style = doc.palette.style
-      if let last = self.style, !last.hasSameLook(as: style) {
-        idle.removeAll { _, view in !view.document.palette.style.hasSameLook(as: style) }
-      }
+      if let last = self.style, !last.hasSameLook(as: style) { idle.removeAll { _, view in !view.document.palette.style.hasSameLook(as: style) } }
       self.style = style
       if let view = idle.take(doc.serial) { return view }
       made += 1
@@ -505,32 +392,21 @@ struct MessageTextBlocksView: NativeControlConfiguration {
     private(set) var content: MTContent?
     private var fillsWidth = true
     override var isFlipped: Bool { true }
-    func show(
-      _ doc: MsgDoc, fillsWidth: Bool, isStreaming: Bool = false,
-      copyFileCitation: (@MainActor (String) -> Void)? = nil,
-      openURL: @escaping @MainActor (URL) -> Void
-    ) {
+    func show(_ doc: MsgDoc, fillsWidth: Bool, isStreaming: Bool = false, copyFileCitation: (@MainActor (String) -> Void)? = nil, openURL: @escaping @MainActor (URL) -> Void) {
       self.fillsWidth = fillsWidth
-      if let content, content.isStreaming, content.document !== doc {
-        content.show(doc, isStreaming: isStreaming)
-      }
+      if let content, content.isStreaming, content.document !== doc { content.show(doc, isStreaming: isStreaming) }
       if content?.document !== doc {
         releaseContent()
-        let adopted =
-          isStreaming
-          ? MTContent(document: doc, isStreaming: true) : MessageTextViews.shared.checkOut(doc)
+        let adopted = isStreaming ? MTContent(document: doc, isStreaming: true) : MessageTextViews.shared.checkOut(doc)
         adopted.frame = bounds
         addSubview(adopted)
         content = adopted
       }
-      content?.openURL = openURL
-      content?.copyFileCitation = copyFileCitation
+      if let content { (content.openURL, content.copyFileCitation) = (openURL, copyFileCitation) }
     }
     func fittingSize(for wid: CGFloat?) -> CGSize? {
       guard let content else { return nil }
-      if fillsWidth, let wid, wid.isFinite, wid >= MTContent.minimumWidth {
-        MessageTextPrewarm.shared.note(palette: content.document.palette, width: wid)
-      }
+      if fillsWidth, let wid, wid.isFinite, wid >= MTContent.minimumWidth { MessageTextPrewarm.shared.note(palette: content.document.palette, width: wid) }
       return content.fittingSize(for: wid, fillsWidth: fillsWidth)
     }
     func releaseContent() {
@@ -551,35 +427,22 @@ struct MessageTextBlocksView: NativeControlConfiguration {
     private typealias Fit = (width: CGFloat, size: CGSize, shapes: [MTShape])
     private let text = MTSelView(usingTextLayoutManager: true)
     private var (document, fillsWidth, streaming) = (nil as MsgDoc?, true, false)
-    private var openLink: (@MainActor (URL) -> Void)?
-    private var copyCitation: (@MainActor (String) -> Void)?
-    private var measured: Fit?
-    private var decorations: MessageTextLayersView?
-    private var fragmentFit = MessageTextFragmentFit()
+    private var (openLink, copyCitation) = (nil as (@MainActor (URL) -> Void)?, nil as (@MainActor (String) -> Void)?)
+    private var (measured, decorations, fragmentFit) = (nil as Fit?, nil as MessageTextLayersView?, MessageTextFragmentFit())
     override init(frame: CGRect) {
       super.init(frame: frame)
-      text.configureReadOnly(scrollable: false, inset: .zero)
-      (text.textContainer.widthTracksTextView, text.textContainer.heightTracksTextView) = (
-        false, false
-      )
-      (text.contentInsetAdjustmentBehavior, text.delegate) = (.never, self)
+      text.configureReadOnly()
+      (text.textContainer.widthTracksTextView, text.textContainer.heightTracksTextView, text.delegate) = (false, false, self)
       addSubview(text)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-    func show(
-      _ doc: MsgDoc, fillsWidth: Bool, isStreaming: Bool = false,
-      copyFileCitation: (@MainActor (String) -> Void)?, openURL: @escaping @MainActor (URL) -> Void
-    ) {
+    func show(_ doc: MsgDoc, fillsWidth: Bool, isStreaming: Bool = false, copyFileCitation: (@MainActor (String) -> Void)?, openURL: @escaping @MainActor (URL) -> Void) {
       (openLink, copyCitation, self.fillsWidth) = (openURL, copyFileCitation, fillsWidth)
       guard document !== doc || streaming != isStreaming else { return }
       let (prev, store, sel) = (document, text.textStorage, text.selectedRange)
-      let prefix =
-        streaming
-        ? prev.map { MsgDoc.unchangedPrefix(of: $0, and: doc, upTo: store.length) } ?? 0 : 0
+      let prefix = streaming ? prev.map { MsgDoc.unchangedPrefix(of: $0, and: doc, upTo: store.length) } ?? 0 : 0
       (document, streaming, measured) = (doc, isStreaming, nil)
-      text.linkTextAttributes = [
-        .foregroundColor: doc.palette.link, .underlineStyle: singleUnderline,
-      ]
+      text.linkTextAttributes = [.foregroundColor: doc.palette.link, .underlineStyle: singleUnderline]
       store.replaceTail(from: prefix, with: doc.text)
       if sel.length > 0, NSMaxRange(sel) <= prefix { text.selectedRange = sel }
       fragmentFit.keep(through: prefix)
@@ -588,67 +451,48 @@ struct MessageTextBlocksView: NativeControlConfiguration {
     func fittingSize(for wid: CGFloat?) -> CGSize? {
       let fitW = max(1, wid ?? Theme.transcriptWidth)
       guard let document, let fit = measure(document, at: fitW) else { return nil }
-      return cgSize(
-        fillsWidth || document.hasWideBlocks ? fitW : min(fit.size.width, fitW), fit.size.height)
+      return cgSize(fillsWidth || document.hasWideBlocks ? fitW : min(fit.size.width, fitW), fit.size.height)
     }
     private func measure(_ doc: MsgDoc, at wid: CGFloat) -> Fit? {
       if let measured, measured.width == wid { return measured }
       guard let manager = text.textLayoutManager else { return nil }
       let size = cgSize(wid, MTKit2.unlimitedHeight)
       if text.textContainer.size != size { text.textContainer.size = size }
-      let fit = fragmentFit.measure(
-        manager, width: wid, closedThrough: streaming ? doc.tailStart : 0)
-      let fitSize = cgSize(
-        ceil(fit.usedWidth), ceil(max(fit.height, fit.collector.bottom) + doc.topInset))
-      let res = (wid, fitSize, fit.collector.shapes)
+      let fit = fragmentFit.measure(manager, width: wid, closedThrough: streaming ? doc.tailStart : 0)
+      let measuredSize = fit.size(topInset: doc.topInset)
+      let res = (wid, cgSize(measuredSize.usedWidth, measuredSize.height), fit.collector.shapes)
       measured = res
       return res
     }
     override func layoutSubviews() {
       super.layoutSubviews()
       guard let document, bounds.width > 0 else { return }
-      let useMeasured =
-        !fillsWidth && !document.hasWideBlocks
+      let useMeasured = !fillsWidth && !document.hasWideBlocks
         && measured.map { $0.size.width <= bounds.width + 0.5 && $0.width > bounds.width } == true
-      let wid = useMeasured ? (measured?.width ?? bounds.width) : bounds.width
-      guard let fit = measure(document, at: wid) else { return }
-      let frame = cgRect(
-        0, document.topInset, bounds.width, max(0, bounds.height - document.topInset))
+      guard let fit = measure(document, at: useMeasured ? (measured?.width ?? bounds.width) : bounds.width) else { return }
+      let frame = cgRect(0, document.topInset, bounds.width, max(0, bounds.height - document.topInset))
       text.place(in: frame)
       if fit.shapes.isEmpty {
-        let old = decorations
-        decorations = nil
-        old?.removeFromSuperview()
+        detachView(&decorations)
         return
       }
-      let layers =
-        decorations
-        ?? MessageTextLayersView().tabWith {
-          insertSubview($0, belowSubview: text)
-          decorations = $0
-        }
+      let layers = decorations ?? MessageTextLayersView().tabWith {
+        insertSubview($0, belowSubview: text)
+        decorations = $0
+      }
       layers.place(in: frame)
       layers.show(fit.shapes, palette: document.palette)
     }
     func releaseContent() {
-      (openLink, copyCitation, text.attributedText, measured, document) = (nil, nil, nil, nil, nil)
-      (fragmentFit, streaming) = (MessageTextFragmentFit(), false)
-      let old = decorations
-      decorations = nil
-      old?.removeFromSuperview()
+      (openLink, copyCitation, text.attributedText, measured, document, fragmentFit, streaming) = (nil, nil, nil, nil, nil, MessageTextFragmentFit(), false)
+      detachView(&decorations)
     }
-    func textView(
-      _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
-    ) -> UIMenu? {
+    func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
       guard let document, let copyCitation else { return nil }
-      return FileCitationMenu.selection(
-        range, in: document.fileCitations, copy: copyCitation, suggestions: suggestedActions)
+      return FileCitationMenu.selection(range, in: document.fileCitations, copy: copyCitation, suggestions: suggestedActions)
     }
-    func textView(
-      _ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction
-    ) -> UIAction? {
-      guard case .link(let url) = textItem.content else { return defaultAction }
-      return UIAction { [weak self] _ in self?.openLink?(url) }
+    func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+      textItem.linkAction(fallback: defaultAction) { [weak self] in self?.openLink?($0) }
     }
   }
 #endif

@@ -60,8 +60,7 @@ enum TrueContextKey<Tag>: NativeContextKey { static var defaultValue: Bool { tru
 }
 /// Slot constraining its child to an optional fixed width or height.
 @MainActor public final class SizedContent: NativeSlot {
-  let width: CGFloat?
-  let height: CGFloat?
+  let (width, height): (CGFloat?, CGFloat?)
   /// Constrains the supplied view to the requested width, height, or both.
   public init(_ view: NativeView, width: CGFloat? = nil, height: CGFloat? = nil) {
     (self.width, self.height) = (width, height)
@@ -98,7 +97,6 @@ extension NativeView {
     backingLayer?.addSublayer(sublayer)
     if let masksToBounds { backingLayer?.masksToBounds = masksToBounds }
   }
-  func setLayerZPosition(_ value: CGFloat) { backingLayer?.zPosition = value }
   func setLayerShadow(opacity: Float, radius: CGFloat, offset: CGSize = CGSize(width: 0, height: 1), path: CGPath? = nil) {
     guard let target = backingLayer else { return }
     (target.shadowColor, target.shadowOpacity, target.shadowRadius, target.shadowOffset) = (NativeColor.black.cgColor, opacity, radius, offset)
@@ -142,11 +140,7 @@ class InteractiveRowButton: ContentButton, NativeMeasuring {
   func updateHighlight() {}
   @objc fileprivate func pressed() { if isEnabled { onPress?() } }
 }
-@MainActor func contentErrorState(
-  symbol: String, symbolSize: CGFloat = 36, title: String, message: String,
-  retryTitle: String = "Retry", retryID: String? = nil, in context: NativeViewContext,
-  retry: (@MainActor () -> Void)? = nil
-) -> NativeView {
+@MainActor func contentErrorState(symbol: String, symbolSize: CGFloat = 36, title: String, message: String, retryTitle: String = "Retry", retryID: String? = nil, in context: NativeViewContext, retry: (@MainActor () -> Void)? = nil) -> NativeView {
   let stack = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large), alignment: .center, views: [
     contentIcon(symbol, size: symbolSize), context.formHeading(title),
     contentLabel(message, font: context.font(.body), color: .secondaryText),
@@ -159,10 +153,7 @@ class InteractiveRowButton: ContentButton, NativeMeasuring {
   return NativeScrollPane(content: stack, centersShortContent: true)
 }
 /// Creates a button that presents a contextual menu of entries.
-@MainActor public func contentMenu(
-  _ title: String, symbol: String? = "ellipsis", iconOnly: Bool = true, sectionTitle: String? = nil,
-  in context: NativeViewContext, entries: @escaping @MainActor () -> [TabMenuEntry]
-) -> ContentAction {
+@MainActor public func contentMenu(_ title: String, symbol: String? = "ellipsis", iconOnly: Bool = true, sectionTitle: String? = nil, in context: NativeViewContext, entries: @escaping @MainActor () -> [TabMenuEntry]) -> ContentAction {
   let button = ContentAction(title, symbol: symbol, iconOnly: iconOnly, in: context) {}
   button.attachTabMenu(title: title, sectionTitle: sectionTitle, entries: entries)
   return button
@@ -184,10 +175,7 @@ public final class PressableContent: NativeSlot {
   }
 }
 /// Creates an expandable disclosure section bound to `expanded`.
-@MainActor public func contentDisclosure(
-  _ title: String, identifier: String? = nil, expanded: NativeValue<Bool>,
-  in context: NativeViewContext, detail: @escaping @MainActor () -> NativeView
-) -> NativeView {
+@MainActor public func contentDisclosure(_ title: String, identifier: String? = nil, expanded: NativeValue<Bool>, in context: NativeViewContext, detail: @escaping @MainActor () -> NativeView) -> NativeView {
   ObservedContent({ expanded.value }, { open in
     let button = ContentAction(title, symbol: open ? "chevron.down" : "chevron.right", in: context) { expanded.value.toggle() }
     button.alignLeading()
@@ -204,8 +192,7 @@ public final class PressableContent: NativeSlot {
 }
 /// Creates a button that copies text and shows brief confirmation feedback.
 @MainActor public func contentCopy(_ text: String, label: String = "Copy", showsLabel: Bool = false, in context: NativeViewContext) -> ContentAction {
-  let button = ContentAction(label, symbol: "doc.on.doc", iconOnly: !showsLabel, in: context) {}
-  let copy = context.copyWithConfirmation
+  let (button, copy) = (ContentAction(label, symbol: "doc.on.doc", iconOnly: !showsLabel, in: context) {}, context.copyWithConfirmation)
   var restore: Task<Void, Never>?
   func show(_ copied: Bool, on target: ContentAction) {
     let title = copied ? "Copied" : label
@@ -227,8 +214,7 @@ public final class PressableContent: NativeSlot {
 }
 /// A bound checkbox on macOS or a labeled switch on iOS.
 public final class ContentToggle: NativeSlot {
-  private let selection: NativeValue<Bool>
-  private let observer = NativeObservation()
+  private let (selection, observer): (NativeValue<Bool>, NativeObservation)
   #if os(macOS)
     private let toggle = NSButton()
   #else
@@ -236,12 +222,12 @@ public final class ContentToggle: NativeSlot {
   #endif
   /// Creates a toggle with a visible label and optional accessibility identifier.
   public init(_ title: String, isOn selection: NativeValue<Bool>, identifier: String? = nil, in context: NativeViewContext) {
-    self.selection = selection
+    (self.selection, observer) = (selection, NativeObservation())
     super.init(frame: .zero)
     toggle.configureAccessibility(id: identifier, label: title)
     toggle.isEnabled = context.isEnabled
     configurePlatformToggle(title, in: context)
-    observer.bind({ selection.value }, update: { [weak self] value in self?.syncToggle(value) })
+    observer.bind({ selection.value }, update: { [weak self] in self?.syncToggle($0) })
   }
   /// Controls whether the user can change the selection.
   public func setEnabled(_ enabled: Bool) { toggle.isEnabled = enabled }
@@ -254,34 +240,23 @@ extension NativeViewContext {
     return heading
   }
   /// Displays supporting text in the form's caption style.
-  public func formDetail(_ text: String, color: NativeColor = .secondaryText) -> NativeView {
-    contentLabel(text, font: font(.caption1), color: color)
-  }
+  public func formDetail(_ text: String, color: NativeColor = .secondaryText) -> NativeView { contentLabel(text, font: font(.caption1), color: color) }
   /// Groups controls on a card under an optional heading.
   public func formSection(_ title: String? = nil, views: [NativeView] = []) -> NativeStack {
     let section = NativeStack(.vertical, spacing: Theme.Spacing.medium, insets: ContentInsets(Theme.Spacing.large), views: (title.map { [formHeading($0)] } ?? []) + views)
     section.backdrop = ThemeBackdrop(.card(tint: .surface, stroke: .border), in: self, radius: 12)
     return section
   }
-  func stackedField(_ title: String, _ control: NativeView) -> NativeView {
-    NativeStack(spacing: Theme.Spacing.small, views: [contentLabel(title, font: font(.callout), color: .secondaryText), control])
-  }
+  func stackedField(_ title: String, _ control: NativeView) -> NativeView { NativeStack(spacing: Theme.Spacing.small, views: [contentLabel(title, font: font(.callout), color: .secondaryText), control]) }
   /// Presents a labeled choice menu with each option's current availability.
-  public func formChoice<Value: Equatable>(
-    _ title: String, selection: NativeValue<Value>, options: [(Value, String)],
-    identifier: String? = nil, stacked: Bool = false,
-    enabled: @escaping @MainActor (Value) -> Bool = { _ in true }
-  ) -> NativeView {
+  public func formChoice<Value: Equatable>(_ title: String, selection: NativeValue<Value>, options: [(Value, String)], identifier: String? = nil, stacked: Bool = false, enabled: @escaping @MainActor (Value) -> Bool = { _ in true }) -> NativeView {
     let control = BoundChoicePicker(title, selection: selection, options: options, identifier: identifier, stacked: stacked, isEnabled: isEnabled && !options.isEmpty, enabled: enabled)
     return stacked ? stackedField(title, control) : ContentPair(contentLabel(title, font: font(.body)), control)
   }
 }
 private final class BoundChoicePicker: NativeSlot {
   private let observer = NativeObservation()
-  init<Value: Equatable>(
-    _ title: String, selection: NativeValue<Value>, options: [(Value, String)], identifier: String?,
-    stacked: Bool, isEnabled: Bool, enabled: @escaping @MainActor (Value) -> Bool
-  ) {
+  init<Value: Equatable>(_ title: String, selection: NativeValue<Value>, options: [(Value, String)], identifier: String?, stacked: Bool, isEnabled: Bool, enabled: @escaping @MainActor (Value) -> Bool) {
     let items = options.enumerated().map { NativeMenuItem(title: $1.1, identifier: String($0), isEnabled: enabled($1.0)) }
     let picker = NativeChoicePicker(items: items, label: title, id: identifier) { chosen in
       if let index = Int(chosen), options.indices.contains(index), enabled(options[index].0) { selection.value = options[index].0 }
@@ -307,7 +282,7 @@ public final class ContentLoad: NativeSlot {
     self.operation = operation
     super.init(frame: .zero)
     content = placeholder
-    attachmentDidChange = { [weak self] attached in self?.activate(attached) }
+    attachmentDidChange = { [weak self] in self?.activate($0) }
   }
   private func activate(_ attached: Bool) {
     pending?.cancel()
@@ -372,10 +347,7 @@ class ContentMenuHost: NativeSlot {
   #endif
 }
 final class ContentPair: NativeLayoutView {
-  private let leading: NativeView
-  private let trailing: NativeView
-  private let minimumLeading: CGFloat
-  private let spacing: CGFloat
+  private let (leading, trailing, minimumLeading, spacing): (NativeView, NativeView, CGFloat, CGFloat)
   init(_ leading: NativeView, _ trailing: NativeView, minimumLeading: CGFloat = 150, spacing: CGFloat = Theme.Spacing.medium) {
     (self.leading, self.trailing, self.minimumLeading, self.spacing) = (leading, trailing, minimumLeading, spacing)
     super.init(frame: .zero)
@@ -420,11 +392,10 @@ final class ContentColumn: NativeSlot {
 }
 /// Segmented picker bound to an integer index.
 @MainActor public final class ContentSegments: NativeSlot {
-  private let observation = NativeObservation()
-  private let picker: NativeSegments
+  private let (observation, picker): (NativeObservation, NativeSegments)
   /// Binds a row of labeled segments to the index of the selected option.
   public init(_ title: String, labels: [String], selection: NativeValue<Int>, in context: NativeViewContext) {
-    picker = NativeSegments(label: title)
+    (observation, picker) = (NativeObservation(), NativeSegments(label: title))
     super.init(frame: .zero)
     picker.isEnabled = context.isEnabled
     picker.show(labels, selected: -1)
@@ -441,9 +412,7 @@ final class ContentColumn: NativeSlot {
     /// Supplies a tooltip on macOS or an accessibility hint on iOS.
     public func explain(_ hint: String?) { toolTip = hint }
     /// Opens the system share interface for the supplied text.
-    public func shareContent(_ text: String) {
-      NSSharingServicePicker(items: [text]).show(relativeTo: bounds, of: self, preferredEdge: .minY)
-    }
+    public func shareContent(_ text: String) { NSSharingServicePicker(items: [text]).show(relativeTo: bounds, of: self, preferredEdge: .minY) }
     var backingLayer: CALayer? {
       wantsLayer = true
       return layer
@@ -451,10 +420,7 @@ final class ContentColumn: NativeSlot {
     var currentGraphicsContext: CGContext? { NSGraphicsContext.current?.cgContext }
     func setTransparentForRedraw() {}
     func setCustomAccessibilityActions(_ actions: [(name: String, perform: @MainActor @Sendable () -> Bool)]) {
-      setAccessibilityCustomActions(actions.map { item in
-        let perform = item.perform
-        return NSAccessibilityCustomAction(name: item.name) { MainActor.assumeIsolated { perform() } }
-      })
+      setAccessibilityCustomActions(actions.map { item in NSAccessibilityCustomAction(name: item.name) { MainActor.assumeIsolated { item.perform() } } })
     }
   }
   extension ContentLabel {
@@ -475,10 +441,7 @@ final class ContentColumn: NativeSlot {
     fileprivate static let minimumIntrinsicSide: CGFloat = 22
     fileprivate func configurePlatformAction(_ label: String, symbol: String?, iconOnly: Bool, in context: NativeViewContext) {
       (isBordered, title, font, contentTintColor, target, action) = (false, iconOnly ? "" : label, context.font(.body), context.controlAccent, self, #selector(pressed))
-      if let symbol {
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        imagePosition = iconOnly ? .imageOnly : .imageLeading
-      }
+      if let symbol { (image, imagePosition) = (NSImage(systemSymbolName: symbol, accessibilityDescription: nil), iconOnly ? .imageOnly : .imageLeading) }
       if iconOnly { toolTip = label }
     }
     func setPresentation(title: String? = nil, symbol: String? = nil) {
@@ -506,21 +469,16 @@ final class ContentColumn: NativeSlot {
         guard let self else { return }
         let menu = NSMenu(title: title)
         MacTabMenu.append(entries(), to: menu)
-        if let sectionTitle, let index = menu.items.firstIndex(where: \.isSeparatorItem) {
-          menu.insertItem(.sectionHeader(title: sectionTitle), at: index + 1)
-        }
+        if let sectionTitle, let index = menu.items.firstIndex(where: \.isSeparatorItem) { menu.insertItem(.sectionHeader(title: sectionTitle), at: index + 1) }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.maxY), in: self)
       }
     }
   }
-  extension InteractiveRowButton {
-    fileprivate func configureInteractiveRowButton() { (title, isBordered, target, action) = ("", false, self, #selector(pressed)) }
-  }
+  extension InteractiveRowButton { fileprivate func configureInteractiveRowButton() { (title, isBordered, target, action) = ("", false, self, #selector(pressed)) } }
   extension ContentToggle {
     fileprivate func configurePlatformToggle(_ title: String, in context: NativeViewContext) {
       toggle.setButtonType(.switch)
-      (toggle.title, toggle.font, toggle.target, toggle.action) = (title, context.font(.body), self, #selector(changed))
-      content = toggle
+      (toggle.title, toggle.font, toggle.target, toggle.action, content) = (title, context.font(.body), self, #selector(changed), toggle)
     }
     fileprivate func syncToggle(_ value: Bool) { toggle.state = value ? .on : .off }
     @objc private func changed() { selection.value = toggle.state == .on }
@@ -535,9 +493,7 @@ final class ContentColumn: NativeSlot {
   /// Keeps the responder in place while tracking a press in a hosted view.
   public class MacPressButton: NSButton {
     final class AccessibleCell: NSButtonCell {
-      override func accessibilityPerformPress() -> Bool {
-        (unsafe controlView as? MacPressButton)?.accessibilityPerformPress() ?? false
-      }
+      override func accessibilityPerformPress() -> Bool { (unsafe controlView as? MacPressButton)?.accessibilityPerformPress() ?? false }
     }
     private var trackingPress = false
     public override var isEnabled: Bool { didSet { if !isEnabled { cancelPress() } } }
@@ -551,9 +507,7 @@ final class ContentColumn: NativeSlot {
       trackingPress = true
       highlight(true)
     }
-    public override func mouseDragged(with event: NSEvent) {
-      if trackingPress { highlight(bounds.contains(convert(event.locationInWindow, from: nil))) }
-    }
+    public override func mouseDragged(with event: NSEvent) { if trackingPress { highlight(bounds.contains(convert(event.locationInWindow, from: nil))) } }
     public override func mouseUp(with event: NSEvent) {
       guard trackingPress else { return }
       cancelPress()
@@ -585,17 +539,12 @@ final class ContentColumn: NativeSlot {
     /// Supplies a tooltip on macOS or an accessibility hint on iOS.
     public func explain(_ hint: String?) { accessibilityHint = hint }
     /// Opens the system share interface for the supplied text.
-    public func shareContent(_ text: String) {
-      presentFromFront(UIActivityViewController(activityItems: [text], applicationActivities: nil))
-    }
+    public func shareContent(_ text: String) { presentFromFront(UIActivityViewController(activityItems: [text], applicationActivities: nil)) }
     var backingLayer: CALayer? { layer }
     var currentGraphicsContext: CGContext? { UIGraphicsGetCurrentContext() }
     func setTransparentForRedraw() { (isOpaque, contentMode) = (false, .redraw) }
     func setCustomAccessibilityActions(_ actions: [(name: String, perform: @MainActor @Sendable () -> Bool)]) {
-      accessibilityCustomActions = actions.map { item in
-        let perform = item.perform
-        return UIAccessibilityCustomAction(name: item.name) { _ in perform() }
-      }
+      accessibilityCustomActions = actions.map { item in UIAccessibilityCustomAction(name: item.name) { _ in item.perform() } }
     }
   }
   extension ContentLabel {
@@ -635,9 +584,7 @@ final class ContentColumn: NativeSlot {
     func applyLinkStyle(title: String? = nil, font: NativeFont, color: NativeColor, rtl: Bool? = nil) {
       var config = configuration ?? .plain()
       (config.contentInsets, config.titleLineBreakMode) = (.zero, .byTruncatingTail)
-      if let text = title ?? config.title {
-        config.attributedTitle = AttributedString(text, attributes: AttributeContainer().font(font))
-      }
+      if let text = title ?? config.title { config.attributedTitle = AttributedString(text, attributes: AttributeContainer().font(font)) }
       (configuration, contentHorizontalAlignment, tintColor) = (config, rtl.map { $0 ? .right : .left } ?? .leading, color)
     }
     fileprivate func makeTransparentOverlay() {
@@ -645,13 +592,10 @@ final class ContentColumn: NativeSlot {
       setTitle(nil, for: .normal)
     }
     fileprivate func attachTabMenu(title: String, sectionTitle: String?, entries: @escaping @MainActor () -> [TabMenuEntry]) {
-      showsMenuAsPrimaryAction = true
-      menu = .deferred { MobileTabMenu.elements(entries()) }
+      (showsMenuAsPrimaryAction, menu) = (true, .deferred { MobileTabMenu.elements(entries()) })
     }
   }
-  extension InteractiveRowButton {
-    fileprivate func configureInteractiveRowButton() { addTarget(self, action: #selector(pressed), for: .primaryActionTriggered) }
-  }
+  extension InteractiveRowButton { fileprivate func configureInteractiveRowButton() { addTarget(self, action: #selector(pressed), for: .primaryActionTriggered) } }
   extension ContentToggle {
     fileprivate func configurePlatformToggle(_ title: String, in context: NativeViewContext) {
       toggle.onChange = { [selection] in selection.value = $0 }

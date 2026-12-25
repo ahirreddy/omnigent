@@ -85,13 +85,18 @@ fns! {
         let (raw_path, raw_query) = path_and_query.split_once('?').map_or((path_and_query, None), |(p, q)| (p, Some(q)));
         if raw_path.split('/').any(|s| s == "." || s == "..") { return Err(SessionError::Forbidden); }
         let mount = endpoint.mount();
-        let logical_path = if !mount.is_empty() && raw_path == mount {
-            "/".to_owned()
-        } else if !mount.is_empty() && raw_path.starts_with(&format!("{mount}/")) {
-            raw_path[mount.len()..].to_owned()
+        let logical_path = if mount.is_empty() {
+            raw_path
+        } else if raw_path == mount {
+            "/"
+        } else if let Some(rest) = raw_path.strip_prefix(mount)
+            && rest.starts_with('/')
+        {
+            rest
         } else {
-            raw_path.to_owned()
-        };
+            raw_path
+        }
+        .to_owned();
         let base_root = if kind == PairedRequestKind::WebSocket { endpoint.websocket_url("/", &[])? } else { endpoint.url("/", &[])? };
         let expected_origin = Url::parse(&base_root).map_err(|_| SessionError::Forbidden)?.origin();
         let mut full = format!("{}{logical_path}", base_root.trim_end_matches('/'));

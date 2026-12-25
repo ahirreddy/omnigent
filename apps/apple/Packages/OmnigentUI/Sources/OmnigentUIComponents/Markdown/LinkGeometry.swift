@@ -25,18 +25,12 @@ nonisolated enum LinkGeometry {
     }
     return counter.spans
   }
-  static func fileCitations(
-    in text: AStr, imageRuns: (AStr.Runs.Run) -> Bool = { _ in false }
-  ) -> [FileCitation] {
+  static func fileCitations(in text: AStr, imageRuns: (AStr.Runs.Run) -> Bool = { _ in false }) -> [FileCitation] {
     guard text.runs.contains(where: { $0[WorkspacePathAttribute.self] != nil }) else { return [] }
     var (counter, res) = (SpanCounter(), [] as [FileCitation])
     for run in text.runs {
       let path = run[WorkspacePathAttribute.self]
-      if imageRuns(run) {
-        counter.countImage(isLinked: path != nil)
-      } else {
-        counter.count(text.utf16[run.range], isLinked: path != nil)
-      }
+      if imageRuns(run) { counter.countImage(isLinked: path != nil) } else { counter.count(text.utf16[run.range], isLinked: path != nil) }
       if let path {
         res += counter.spans.map { FileCitation(span: $0, path: path) }
         counter.spans.removeAll(keepingCapacity: true)
@@ -67,9 +61,7 @@ nonisolated enum LinkGeometry {
     }
     private mutating func keep(_ range: Range<Int>) {
       guard !range.isEmpty else { return }
-      if let last = spans.last, last.paragraph == paragraph,
-        last.range.upperBound == range.lowerBound
-      {
+      if let last = spans.last, last.paragraph == paragraph, last.range.upperBound == range.lowerBound {
         spans[spans.count - 1].range = last.range.lowerBound..<range.upperBound
       } else {
         spans.append(.init(paragraph: paragraph, range: range))
@@ -108,9 +100,9 @@ nonisolated enum LinkGeometry {
         guard isWatching != oldValue else { return }
         if isWatching {
           let turnEnded = turnEnded
-          let obs = CFRunLoopObserverCreateWithHandler(
-            nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max
-          ) { _, _ in MainActor.assumeIsolated { turnEnded() } }
+          let obs = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max) { _, _ in
+            MainActor.assumeIsolated { turnEnded() }
+          }
           CFRunLoopAddObserver(CFRunLoopGetMain(), obs, .commonModes)
           observer = obs
         } else {
@@ -120,8 +112,7 @@ nonisolated enum LinkGeometry {
       }
     }
     func restingLocation(in window: NSWindow?) -> NSPoint? {
-      NSEvent.pressedMouseButtons == 0 && window?.isKeyWindow == true
-        ? window?.mouseLocationOutsideOfEventStream : nil
+      NSEvent.pressedMouseButtons == 0 && window?.isKeyWindow == true ? window?.mouseLocationOutsideOfEventStream : nil
     }
   }
   protocol MacMarkdownLinkOwner: AnyObject { var openURL: ((URL) -> Void)? { get } }
@@ -141,17 +132,14 @@ nonisolated enum LinkGeometry {
   private final class MacMarkdownLinkFieldCell: NSTextFieldCell {
     override func accessibilityChildren() -> [Any] {
       guard let field = unsafe controlView as? MacMarkdownLinkField else { return [] }
-      return MsgDoc.links(in: attributedStringValue).map {
-        FieldLink(url: $0.url, range: $0.range, field: field, parent: self)
-      }
+      return MsgDoc.links(in: attributedStringValue).map { FieldLink(url: $0.url, range: $0.range, field: field, parent: self) }
     }
   }
   private nonisolated final class FieldLink: NSAccessibilityElement {
     private let url: URL
     private let range: NSRange
     private weak var field: MacMarkdownLinkField?
-    @MainActor init(url: URL, range: NSRange, field: MacMarkdownLinkField, parent: NSTextFieldCell)
-    {
+    @MainActor init(url: URL, range: NSRange, field: MacMarkdownLinkField, parent: NSTextFieldCell) {
       (self.url, self.range, self.field) = (url, range, field)
       super.init()
       setAccessibilityRole(.link)
@@ -171,9 +159,7 @@ nonisolated enum LinkGeometry {
       let (field, url, rng) = (field, url, range)
       return MainActor.assumeIsolated {
         guard let field, unsafe field.window != nil, let openURL = field.openURL,
-          MsgDoc.links(in: field.attributedStringValue).contains(where: {
-            $0.range == rng && $0.url == url
-          })
+          MsgDoc.links(in: field.attributedStringValue).contains(where: { $0.range == rng && $0.url == url })
         else { return false }
         openURL(url)
         return true
@@ -182,16 +168,9 @@ nonisolated enum LinkGeometry {
   }
 #else
   enum FileCitationMenu {
-    static func action(_ copy: @escaping @MainActor () -> Void) -> UIAction {
-      UIAction(title: "Copy Path", image: .sym("doc.on.doc")) { _ in copy() }
-    }
-    static func selection(
-      _ range: NSRange, in citations: [(range: NSRange, path: String)],
-      copy: @escaping @MainActor (String) -> Void, suggestions: [UIMenuElement]
-    ) -> UIMenu? {
-      guard range.length > 0,
-        let path = citations.first(where: { NSIntersectionRange($0.range, range) == range })?.path
-      else { return nil }
+    static func action(_ copy: @escaping @MainActor () -> Void) -> UIAction { UIAction(title: "Copy Path", image: .sym("doc.on.doc")) { _ in copy() } }
+    static func selection(_ range: NSRange, in citations: [(range: NSRange, path: String)], copy: @escaping @MainActor (String) -> Void, suggestions: [UIMenuElement]) -> UIMenu? {
+      guard range.length > 0, let path = citations.first(where: { NSIntersectionRange($0.range, range) == range })?.path else { return nil }
       return UIMenu.insertingInline([action { copy(path) }], into: suggestions)
     }
   }

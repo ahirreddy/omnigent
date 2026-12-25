@@ -1,6 +1,13 @@
-//! The string formats an MCP form field can require (`format`): `email`, `uri`, `date` and `date-time`, the four MCP's `StringSchema` allows.
+//! The string formats an MCP form field can require (`email`, `uri`, `date`, `date-time`).
 
-use crate::macros::{enum_table, pub_enums};
+use crate::macros::{enum_table, lut, methods, pub_consts, pub_enums};
+
+pub_consts! {
+    const MAX_EMAIL_LENGTH: usize = 254;
+    const MAX_LOCAL_PART_LENGTH: usize = 64;
+    const MAX_DOMAIN_LENGTH: usize = 253;
+    const MAX_LABEL_LENGTH: usize = 63;
+}
 
 pub_enums! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TextFormat { Email, Uri, Date, DateTime }
@@ -24,175 +31,78 @@ enum_table! {
 }
 
 impl TextFormat {
-    /// Whether `text` is in this format.
-    #[must_use]
-    pub fn matches(self, text: &str) -> bool {
-        text.is_ascii()
-            && match self {
-                Self::Email => is_email(text),
-                Self::Uri => is_uri(text),
-                Self::Date => is_full_date(text),
-                Self::DateTime => is_date_time(text),
+    methods! {
+        #[must_use] pub fn matches(self, text: &str) -> bool => "Whether `text` is in this format." {
+            text.is_ascii() && lut! { self;
+                Self::Email => is_email(text); Self::Uri => is_uri(text);
+                Self::Date => is_full_date(text); Self::DateTime => is_date_time(text);
             }
+        }
     }
 }
 
-const MAX_EMAIL_LENGTH: usize = 254;
-const MAX_LOCAL_PART_LENGTH: usize = 64;
-const MAX_DOMAIN_LENGTH: usize = 253;
-const MAX_LABEL_LENGTH: usize = 63;
-
-fn is_email(text: &str) -> bool {
-    let Some((local, domain)) = text.rsplit_once('@') else {
-        return false;
-    };
-    text.len() <= MAX_EMAIL_LENGTH
-        && local.len() <= MAX_LOCAL_PART_LENGTH
-        && is_dot_atom(local)
-        && domain.contains('.')
-        && is_hostname(domain)
-}
-
-fn is_atext(character: char) -> bool {
-    character.is_ascii_alphanumeric() || "!#$%&'*+/=?^_`{|}~-".contains(character)
-}
-
-fn is_dot_atom(text: &str) -> bool {
-    text.split('.')
-        .all(|atom| !atom.is_empty() && atom.chars().all(is_atext))
-}
-
-fn is_hostname(domain: &str) -> bool {
-    domain.len() <= MAX_DOMAIN_LENGTH
-        && domain.split('.').all(|label| {
-            (1..=MAX_LABEL_LENGTH).contains(&label.len())
-                && label
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || character == '-')
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-        })
-}
-
-fn is_uri(text: &str) -> bool {
-    let Some((scheme, _)) = text.split_once(':') else {
-        return false;
-    };
-    let mut scheme_characters = scheme.chars();
-    scheme_characters
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic())
-        && scheme_characters.all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '+' | '-' | '.')
-        })
-        && has_only_uri_characters(text)
-        && url::Url::parse(text).is_ok()
-}
-
-fn has_only_uri_characters(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    while let Some(&byte) = bytes.get(index) {
-        if byte == b'%' {
-            let escaped = bytes
-                .get(index + 1..index + 3)
-                .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit));
-            if !escaped {
-                return false;
+methods! {
+    fn is_email(text: &str) -> bool {
+        let Some((local, domain)) = text.rsplit_once('@') else { return false; };
+        text.len() <= MAX_EMAIL_LENGTH && local.len() <= MAX_LOCAL_PART_LENGTH
+            && local.split('.').all(|a| !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "!#$%&'*+/=?^_`{|}~-".contains(c)))
+            && domain.contains('.') && domain.len() <= MAX_DOMAIN_LENGTH
+            && domain.split('.').all(|l| (1..=MAX_LABEL_LENGTH).contains(&l.len()) && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !l.starts_with('-') && !l.ends_with('-'))
+    }
+    fn is_uri(text: &str) -> bool {
+        let Some((scheme, _)) = text.split_once(':') else { return false; };
+        let mut chars = scheme.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            && has_only_uri_characters(text) && url::Url::parse(text).is_ok()
+    }
+    fn has_only_uri_characters(text: &str) -> bool {
+        let (bytes, mut i) = (text.as_bytes(), 0);
+        while let Some(&b) = bytes.get(i) {
+            if b == b'%' {
+                if !bytes.get(i + 1..i + 3).is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit)) { return false; }
+                i += 3;
+                continue;
             }
-            index += 3;
-            continue;
+            if !(b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=".contains(&b)) { return false; }
+            i += 1;
         }
-        if !(byte.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=".contains(&byte)) {
-            return false;
+        true
+    }
+    fn two_digits(bytes: &[u8], start: usize) -> Option<u32> {
+        let digit = |i| bytes.get(i).filter(|byte: &&u8| byte.is_ascii_digit()).map(|byte| u32::from(*byte - b'0'));
+        Some(digit(start)? * 10 + digit(start + 1)?)
+    }
+    const fn days_in_month(year: u32, month: u32) -> u32 {
+        let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        lut! { month; 2 if leap => 29; 2 => 28; 4 | 6 | 9 | 11 => 30; _ => 31; }
+    }
+    fn is_full_date(text: &str) -> bool {
+        let bytes = text.as_bytes();
+        if bytes.len() != 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') { return false; }
+        let (Some(century), Some(year), Some(month), Some(day)) = (two_digits(bytes, 0), two_digits(bytes, 2), two_digits(bytes, 5), two_digits(bytes, 8)) else { return false; };
+        (1..=12).contains(&month) && (1..=days_in_month(century * 100 + year, month)).contains(&day)
+    }
+    fn is_hours_minutes(bytes: &[u8], start: usize) -> bool {
+        matches!((two_digits(bytes, start), bytes.get(start + 2), two_digits(bytes, start + 3)), (Some(h), Some(b':'), Some(m)) if h < 24 && m < 60)
+    }
+    fn is_date_time(text: &str) -> bool {
+        let Some((date, time)) = text.split_once('T') else { return false; };
+        let b = time.as_bytes();
+        let Some(mut offset) = b.get(8..) else { return false; };
+        if !is_full_date(date) || !is_hours_minutes(b, 0) || b.get(5) != Some(&b':') || two_digits(b, 6).is_none_or(|s| s >= 60) { return false; }
+        if let Some(frac) = offset.strip_prefix(b".") {
+            let digits = frac.iter().take_while(|byte| byte.is_ascii_digit()).count();
+            if digits == 0 { return false; }
+            offset = frac.get(digits..).unwrap_or_default();
         }
-        index += 1;
-    }
-    true
-}
-
-fn digit(bytes: &[u8], index: usize) -> Option<u32> {
-    bytes
-        .get(index)
-        .filter(|byte| byte.is_ascii_digit())
-        .map(|byte| u32::from(*byte - b'0'))
-}
-
-fn two_digits(bytes: &[u8], start: usize) -> Option<u32> {
-    Some(digit(bytes, start)? * 10 + digit(bytes, start + 1)?)
-}
-
-const fn is_leap_year(year: u32) -> bool {
-    year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
-}
-
-const fn days_in_month(year: u32, month: u32) -> u32 {
-    match month {
-        2 if is_leap_year(year) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
-}
-
-fn is_full_date(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    if bytes.len() != 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
-        return false;
-    }
-    let (Some(century), Some(year_of_century), Some(month), Some(day)) = (
-        two_digits(bytes, 0),
-        two_digits(bytes, 2),
-        two_digits(bytes, 5),
-        two_digits(bytes, 8),
-    ) else {
-        return false;
-    };
-    let year = century * 100 + year_of_century;
-    (1..=12).contains(&month) && (1..=days_in_month(year, month)).contains(&day)
-}
-
-fn is_hours_minutes(bytes: &[u8], start: usize) -> bool {
-    matches!(
-        (two_digits(bytes, start), bytes.get(start + 2), two_digits(bytes, start + 3)),
-        (Some(hours), Some(b':'), Some(minutes)) if hours < 24 && minutes < 60
-    )
-}
-
-fn is_date_time(text: &str) -> bool {
-    let Some((date, time)) = text.split_once('T') else {
-        return false;
-    };
-    let bytes = time.as_bytes();
-    let has_seconds =
-        bytes.get(5) == Some(&b':') && two_digits(bytes, 6).is_some_and(|seconds| seconds < 60);
-    let Some(mut offset) = bytes.get(8..) else {
-        return false;
-    };
-    if !is_full_date(date) || !is_hours_minutes(bytes, 0) || !has_seconds {
-        return false;
-    }
-    if let Some(fraction) = offset.strip_prefix(b".") {
-        let digits = fraction
-            .iter()
-            .take_while(|byte| byte.is_ascii_digit())
-            .count();
-        if digits == 0 {
-            return false;
-        }
-        offset = fraction.get(digits..).unwrap_or_default();
-    }
-    match offset {
-        b"Z" => true,
-        [b'+' | b'-', ..] => offset.len() == 6 && is_hours_minutes(offset, 1),
-        _ => false,
+        lut! { offset; b"Z" => true; [b'+' | b'-', ..] => offset.len() == 6 && is_hours_minutes(offset, 1); _ => false; }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn formats_parse_and_validate_inputs() {
         use TextFormat as F;
@@ -206,16 +116,18 @@ mod tests {
         for bad in ["time", "uuid", "hostname", "ipv4", "Email", ""] {
             assert_eq!(F::parse(bad), None, "{bad}");
         }
-        let check = |f: F, ok: &str, bad: &str, extra_bad: &[&str]| {
+        let check = |f: F, ok: &str, bad: &str, extra: &[&str]| {
             for v in ok.split(' ') {
                 assert!(f.matches(v), "{v}");
             }
-            for v in bad.split(' ').chain(extra_bad.iter().copied()) {
+            for v in bad.split(' ').chain(extra.iter().copied()) {
                 assert!(!f.matches(v), "{v}");
             }
         };
-        let long_local = format!("{}@example.com", "a".repeat(65));
-        let long_label = format!("a@{}.com", "b".repeat(64));
+        let (long_local, long_label) = (
+            format!("{}@example.com", "a".repeat(65)),
+            format!("a@{}.com", "b".repeat(64)),
+        );
         check(
             F::Email,
             "name@example.com first.last+tag@mail.example.org o'brien@example.co a@b-c.example",

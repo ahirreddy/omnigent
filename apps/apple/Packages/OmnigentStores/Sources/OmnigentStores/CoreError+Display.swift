@@ -48,15 +48,13 @@ extension CoreError {
   public var isHostOffline: Bool {
     if case .Session(.hostOffline, _, _, _, _) = self { true } else { false }
   }
-  /// Whether this failure only says the server could not be reached.
-  public var isSessionNotFound: Bool {
+  var isSessionNotFound: Bool {
     switch self {
     case .Session(.sessionNotFound, _, _, _, _), .Link(.notFound, _, _): true
     default: false
     }
   }
-  /// Whether a terminal or remote-browser read found the session's runner offline (HTTP 503).
-  public var isRunnerUnavailable: Bool {
+  var isRunnerUnavailable: Bool {
     switch self {
     case .Terminal(.runnerUnavailable, _, _), .RemoteBrowser(.runnerUnavailable, _, _): true
     default: false
@@ -219,13 +217,11 @@ extension CoreBackedStore {
     guard let token = self[keyPath: slot.cursor], !self[keyPath: slot.loading] else { return }
     self[keyPath: slot.loading] = true
     defer { self[keyPath: slot.loading] = false }
-    do {
-      let page = try await fetch(core, token)
-      self[keyPath: slot.items] = .loaded(
-        (self[keyPath: slot.items].value ?? []).appendingUnseen(page[keyPath: items], by: id))
-      let next = page[keyPath: cursor]
-      self[keyPath: slot.cursor] = next == token ? nil : next
-    } catch { self[keyPath: slot.error] = coreError(error) }
+    guard let page = try? await fetch(core, token) else { return }
+    self[keyPath: slot.items] = .loaded(
+      (self[keyPath: slot.items].value ?? []).appendingUnseen(page[keyPath: items], by: id))
+    let next = page[keyPath: cursor]
+    self[keyPath: slot.cursor] = next == token ? nil : next
   }
   func call<Value>(_ body: (Core) async throws -> Value) async throws(CoreError) -> Value {
     try await mapCoreError { try await body(core) }
@@ -238,7 +234,6 @@ struct PagedSlot<Root: AnyObject, Item: Sendable & Equatable> {
   let items: RWKey<Root, Load<[Item]>>
   let cursor: RWKey<Root, String?>
   let loading: RWKey<Root, Bool>
-  let error: RWKey<Root, CoreError?>
 }
 nonisolated func sleepUnlessCancelled(for duration: Duration) async {
   do { try await Task.sleep(for: duration) } catch {
@@ -393,8 +388,6 @@ struct ConnectionRecovery: Equatable {
 }
 /// The connection's reachability, as every warning shows it.
 @Observable public final class ConnectionHealth {
-  /// How long "Reconnected" shows.
-  public static let reconnectedNoticeDuration: Duration = .seconds(2)
   /// What the connection warnings show.
   public private(set) var reachability: ConnectionReachability = .online
   /// "Reconnected" shows: the connection came back after a disruption the user could see.
@@ -406,7 +399,7 @@ struct ConnectionRecovery: Equatable {
   @ObservationIgnored var warningDelay: Duration = .seconds(4)
   @ObservationIgnored private var warningTask: Task<Void, Never>?
   @ObservationIgnored private var recovery = ConnectionRecovery()
-  @ObservationIgnored var noticeDuration = ConnectionHealth.reconnectedNoticeDuration
+  @ObservationIgnored var noticeDuration: Duration = .seconds(2)
   @ObservationIgnored private var noticeTask: Task<Void, Never>?
   /// Creates a health with nothing observed.
   public init() {}
@@ -426,9 +419,9 @@ struct ConnectionRecovery: Equatable {
       if visibleDisruption != nil || warningDelay == .zero || reachability == .offline {
         visibleDisruption = reachability
       } else if warningTask == nil {
-        warningTask = after(warningDelay) { store in
-          if store.reachability.isDisrupted { store.visibleDisruption = store.reachability }
-          store.warningTask = nil
+        warningTask = after(warningDelay) {
+          if $0.reachability.isDisrupted { $0.visibleDisruption = $0.reachability }
+          $0.warningTask = nil
         }
       }
       hideReconnected()
@@ -490,8 +483,7 @@ nonisolated public enum SupervisionAction: String, CaseIterable, Hashable, Senda
 }
 /// What a supervision notification carries in `userInfo["omnigent"]`.
 nonisolated public struct SupervisionPayload: Hashable, Sendable {
-  /// The `userInfo` key.
-  public static let userInfoKey = "omnigent"
+  private static let userInfoKey = "omnigent"
   /// The only version this client reads.
   public static let version = 1
   static let maximumIdentifierLength = 256
@@ -538,29 +530,22 @@ nonisolated public struct SupervisionPayload: Hashable, Sendable {
   }
   /// Reads a payload written by ``userInfo`` or sent by a server.
   public init(userInfo: [AnyHashable: Any]) throws(SupervisionError) {
-    guard let payload = userInfo[Self.userInfoKey] as? [String: Any] else {
-      throw .malformedPayload("no omnigent payload")
-    }
-    guard payload["version"] as? Int == Self.version else {
-      throw .malformedPayload("unsupported version")
-    }
-    guard let serverURL = payload["server_url"] as? String, URL(string: serverURL) != nil else {
-      throw .malformedPayload("no server_url")
-    }
+    guard let payload = userInfo[Self.userInfoKey] as? [String: Any]
+    else { throw .malformedPayload("no omnigent payload") }
+    guard payload["version"] as? Int == Self.version
+    else { throw .malformedPayload("unsupported version") }
+    guard let serverURL = payload["server_url"] as? String, URL(string: serverURL) != nil
+    else { throw .malformedPayload("no server_url") }
     guard let rawKind = payload["kind"] as? String, let kind = SupervisionKind(rawValue: rawKind)
     else { throw .malformedPayload("unknown kind") }
-    let openID: String? =
-      if let raw = payload["open_session_id"] {
-        try Self.identifier(raw, field: "open_session_id")
-      } else { nil }
-    let decisionID: String? =
-      if let raw = payload["decision_id"] { try Self.identifier(raw, field: "decision_id") } else {
-        nil
-      }
+    func optionalID(_ field: String) throws(SupervisionError) -> String? {
+      if let raw = payload[field] { try Self.identifier(raw, field: field) } else { nil }
+    }
     self.init(
       serverURL: serverURL,
       sessionID: try Self.identifier(payload["session_id"], field: "session_id"),
-      openSessionID: openID, decisionID: decisionID, kind: kind)
+      openSessionID: try optionalID("open_session_id"), decisionID: try optionalID("decision_id"),
+      kind: kind)
   }
   private static func identifier(_ value: Any?, field: String) throws(SupervisionError) -> String {
     guard let str = value as? String, !str.isEmpty, str.count <= maximumIdentifierLength,
@@ -711,9 +696,8 @@ public enum SupervisionActionRouter {
         == payload.serverURL.lowercased().withoutTrailingSlashes
     else { throw .notConnected }
     let cards = try await source.pendingDecisions(sessionID: payload.sessionID)
-    guard let card = cards.first(where: { $0.id == decisionID && !$0.answered }) else {
-      throw .requestGone
-    }
+    guard let card = cards.first(where: { $0.id == decisionID && !$0.answered })
+    else { throw .requestGone }
     guard SupervisionCategory.of(card).actions.contains(action) else { throw .actionNotOffered }
     let response: DecisionResponse =
       switch action {

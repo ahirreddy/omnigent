@@ -3,7 +3,6 @@
 #else
   public import UIKit
 #endif
-
 /// Frame-based horizontal or vertical stack layout container.
 @MainActor public final class NativeStack: NativeLayoutView {
   /// Direction along which the stack arranges its children.
@@ -14,7 +13,7 @@
     let view: NativeView
     var share: CGFloat
     var fixed: CGFloat?
-    var hugs: Bool = false
+    var hugs = false
   }
   /// Primary stack direction, fixed for the stack's lifetime.
   public let axis: Axis
@@ -36,20 +35,13 @@
     }
   }
   /// Creates a stack with the given axis, spacing, insets, alignment, and initial views.
-  public init(
-    _ axis: Axis = .vertical, spacing: CGFloat = 0, insets: ContentInsets = .zero,
-    alignment: Alignment? = nil, views: [NativeView] = []
-  ) {
-    (self.axis, self.alignment, self.spacing, self.insets) = (
-      axis, alignment ?? (axis == .vertical ? .fill : .center), spacing, insets
-    )
+  public init(_ axis: Axis = .vertical, spacing: CGFloat = 0, insets: ContentInsets = .zero, alignment: Alignment? = nil, views: [NativeView] = []) {
+    (self.axis, self.alignment, self.spacing, self.insets) = (axis, alignment ?? (axis == .vertical ? .fill : .center), spacing, insets)
     super.init(frame: .zero)
     for view in views { append(view) }
   }
   /// Appends `view` with optional flexible share weight, fixed primary-axis length, or hugging cap.
-  public func append(
-    _ view: NativeView, share: CGFloat = 0, fixed: CGFloat? = nil, hugs: Bool = false
-  ) {
+  public func append(_ view: NativeView, share: CGFloat = 0, fixed: CGFloat? = nil, hugs: Bool = false) {
     items.append(Item(view: view, share: max(0, share), fixed: fixed.map { max(0, $0) }, hugs: hugs))
     addSubview(view)
     invalidateMeasurement()
@@ -87,18 +79,14 @@
     items.remove(at: index).view.removeFromSuperview()
     invalidateMeasurement()
   }
-  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    compute(limit, placing: nil)
-  }
+  public override func preferredSize(in limit: ControlSizeLimit) -> CGSize { compute(limit, placing: nil) }
   public override func arrange(in rect: CGRect) {
     backdrop?.place(in: rect)
     _ = compute(.init(rect.size), placing: rect)
   }
   private func compute(_ limit: ControlSizeLimit, placing rect: CGRect?) -> CGSize {
-    let vertical = axis == .vertical
-    let children = items.filter { !$0.view.isHidden }
-    let width = limit.width.map { max(0, $0 - insets.horizontal) }
-    let height = limit.height.map { max(0, $0 - insets.vertical) }
+    let (vertical, children) = (axis == .vertical, items.filter { !$0.view.isHidden })
+    let (width, height) = (limit.width.map { max(0, $0 - insets.horizontal) }, limit.height.map { max(0, $0 - insets.vertical) })
     let available = (vertical ? height : width).flatMap { $0.isFinite ? $0 : nil }
     var (lengths, breadths) = ([CGFloat](repeating: 0, count: children.count), [CGFloat](repeating: 0, count: children.count))
     var (occupied, shares, widest) = (CGFloat(max(0, children.count - 1)) * spacing, CGFloat(0), CGFloat(0))
@@ -108,34 +96,23 @@
         continue
       }
       let measured = item.view.contentSizeThatFits(width: vertical ? width : item.fixed)
-      let length = item.fixed ?? (vertical ? measured.height : measured.width)
-      let breadth = vertical ? measured.width : measured.height
+      let (length, breadth) = (item.fixed ?? (vertical ? measured.height : measured.width), vertical ? measured.width : measured.height)
       (lengths[index], breadths[index], widest, occupied) = (length, breadth, max(widest, breadth), occupied + length)
     }
     if shares > 0, let available {
       let free = max(0, available - occupied)
       for (index, item) in children.enumerated() where item.share > 0 && item.fixed == nil {
         let budget = free * item.share / shares
-        let length: CGFloat =
-          if item.hugs {
-            min(
-              budget,
-              vertical
-                ? item.view.contentSizeThatFits(width: width, height: nil).height
-                : item.view.contentSizeThatFits(width: nil, height: height).width)
-          } else {
-            budget
-          }
-        let measured = item.view.contentSizeThatFits(
-          width: vertical ? width : length, height: vertical ? length : nil)
+        let length = item.hugs
+          ? min(budget, vertical ? item.view.contentSizeThatFits(width: width, height: nil).height : item.view.contentSizeThatFits(width: nil, height: height).width)
+          : budget
+        let measured = item.view.contentSizeThatFits(width: vertical ? width : length, height: vertical ? length : nil)
         let breadth = vertical ? measured.width : measured.height
         (lengths[index], breadths[index], widest, occupied) = (length, breadth, max(widest, breadth), occupied + length)
       }
     }
     if let rect { place(children, lengths: lengths, breadths: breadths, rect: rect) }
-    return CGSize(
-      width: (vertical ? widest : occupied) + insets.horizontal,
-      height: (vertical ? occupied : widest) + insets.vertical)
+    return CGSize(width: (vertical ? widest : occupied) + insets.horizontal, height: (vertical ? occupied : widest) + insets.vertical)
   }
   private func place(_ children: [Item], lengths: [CGFloat], breadths: [CGFloat], rect: CGRect) {
     let (rtl, vertical) = (isLayoutRightToLeft, axis == .vertical)
@@ -144,18 +121,15 @@
     var cursor: CGFloat = 0
     for index in children.indices {
       let breadth = alignment == .fill ? span : min(span, breadths[index])
-      let offset: CGFloat =
-        switch alignment {
-        case .fill, .start: 0
-        case .center: floor((span - breadth) / 2)
-        case .end: span - breadth
-        }
+      let offset: CGFloat = switch alignment {
+      case .fill, .start: 0
+      case .center: floor((span - breadth) / 2)
+      case .end: span - breadth
+      }
       let (leading, width) = (vertical ? offset : cursor, vertical ? breadth : lengths[index])
-      children[index].view.place(
-        in: CGRect(
-          x: rtl ? area.maxX - leading - width : area.minX + leading,
-          y: area.minY + (vertical ? cursor : offset),
-          width: width, height: vertical ? lengths[index] : breadth))
+      children[index].view.place(in: CGRect(
+        x: rtl ? area.maxX - leading - width : area.minX + leading,
+        y: area.minY + (vertical ? cursor : offset), width: width, height: vertical ? lengths[index] : breadth))
       cursor += lengths[index] + spacing
     }
   }

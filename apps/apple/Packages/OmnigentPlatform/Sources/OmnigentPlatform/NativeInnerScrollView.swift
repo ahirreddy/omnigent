@@ -1,6 +1,5 @@
 #if os(macOS)
   public import AppKit
-
   /// A scroll view that participates in ``ScrollGestureRouter`` gesture routing.
   @MainActor
   public protocol RoutedScroller: NSView {
@@ -11,7 +10,6 @@
     /// Scrolls this scroller using `event`.
     func scroll(for event: NSEvent)
   }
-
   /// Routes wheel and trackpad gestures to the innermost scroller able to scroll along the axis.
   @MainActor
   public enum ScrollGestureRouter {
@@ -74,20 +72,14 @@
       advance(past: event)
       return .here(replaying: nil)
     }
-    private static func claim(
-      _ event: NSEvent, by scroller: any RoutedScroller, replaying began: NSEvent?
-    ) -> Route {
+    private static func claim(_ event: NSEvent, by scroller: any RoutedScroller, replaying began: NSEvent?) -> Route {
       guard scroller.isOutermost || scroller.accepts(event) else { return .onward }
       (owner, stage) = (scroller, .touching)
       return .here(replaying: began)
     }
-    private static func moves(_ event: NSEvent) -> Bool {
-      event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0
-    }
+    private static func moves(_ event: NSEvent) -> Bool { event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 }
     private static func liveOwner(beside scroller: any RoutedScroller) -> (any RoutedScroller)? {
-      guard let owner, let window = unsafe owner.window, unsafe window === scroller.window else {
-        return nil
-      }
+      guard let owner, let window = unsafe owner.window, unsafe window === scroller.window else { return nil }
       return owner
     }
     private static func continues(_ event: NSEvent) -> Bool {
@@ -103,13 +95,11 @@
       let momentum = event.momentumPhase
       if momentum.contains(.ended) || momentum.contains(.cancelled) { end() }
       else if !momentum.isEmpty { stage = .coasting }
-      else if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
-        stage = .lifted(event.timestamp)
-      } else { stage = .touching }
+      else if event.phase.contains(.ended) || event.phase.contains(.cancelled) { stage = .lifted(event.timestamp) }
+      else { stage = .touching }
     }
     private static func end() { (stage, owner) = (.idle, nil) }
   }
-
   /// Nested scroll view that claims a gesture only along an axis it can still scroll.
   @MainActor
   open class NativeInnerScrollView: NSScrollView, RoutedScroller {
@@ -118,9 +108,7 @@
     public required init?(coder: NSCoder) { super.init(coder: coder) }
     /// Nested scroll views are not outermost by default.
     open var isOutermost: Bool { false }
-    open override func scrollWheel(with event: NSEvent) {
-      ScrollGestureRouter.deliver(event, to: self)
-    }
+    open override func scrollWheel(with event: NSEvent) { ScrollGestureRouter.deliver(event, to: self) }
     /// Forwards `event` to AppKit's default scroll-wheel implementation.
     open func scroll(for event: NSEvent) { super.scrollWheel(with: event) }
     /// Yields vertically at edges and claims horizontal gestures when content overflows.
@@ -130,8 +118,7 @@
       let (visible, content) = (contentView.bounds, document.frame)
       if abs(down) >= abs(across) {
         guard down != 0 else { return false }
-        return ((down > 0) == contentView.isFlipped)
-          ? visible.minY > content.minY + 0.5 : visible.maxY < content.maxY - 0.5
+        return ((down > 0) == contentView.isFlipped) ? visible.minY > content.minY + 0.5 : visible.maxY < content.maxY - 0.5
       }
       if !event.phase.isEmpty { return content.width > visible.width + 0.5 }
       guard across != 0 else { return false }

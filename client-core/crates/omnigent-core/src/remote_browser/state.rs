@@ -1,11 +1,20 @@
-//! The tab state one attach knows: navigation, control, cursor, text input, viewport, settings, stats and open dialogs, kept current from host messages.
+//! Tab state kept current from host messages.
 
-use crate::macros::{pub_structs, table};
+use crate::macros::{build, choose, fmt, lut, methods, pub_consts, pub_structs, table};
 use omnigent_protocol::remote_browser::{
     AttachMode, ControlState, CursorUpdate, DialogOpened, Holder, HostHello, HostMessage,
     MobileEmulation, NavState, Owner, ScrollMetrics, SelectionState, Settings, Stats,
     TabClosedReason, TextInputMode, TextInputUpdate, Viewport, ViewportScope,
 };
+
+pub_consts! {
+    pub const KNOWN_CURSORS: [&str; 27] = table! {
+        "default", "pointer", "text", "crosshair", "wait", "progress", "help", "move", "not-allowed",
+        "grab", "grabbing", "none", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize",
+        "col-resize", "row-resize", "zoom-in", "zoom-out", "copy", "alias", "cell", "context-menu",
+        "vertical-text", "all-scroll", "custom"
+    } => "The CSS cursor keywords of protocol v1.";
+}
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq)] pub struct TabState {
@@ -22,156 +31,73 @@ pub_structs! {
 
 impl Default for TabState {
     fn default() -> Self {
-        Self {
-            profile: None,
-            host_version: None,
-            mode: None,
-            features: Vec::new(),
-            codecs: Vec::new(),
-            nav: None,
-            control: None,
-            cursor: CursorUpdate {
-                cursor: "default".to_owned(),
-                custom: None,
-            },
-            text_input: TextInputUpdate {
-                mode: TextInputMode::None,
-                caret_rect: None,
-            },
-            viewport: None,
-            viewport_scope: ViewportScope::Tab,
-            mobile: MobileEmulation::Off,
-            agent_viewport: None,
-            selection: None,
-            scroll: None,
-            settings: None,
-            stats: None,
-            dialogs: Vec::new(),
-            closed: None,
-        }
+        build! { Self {
+            profile: None, host_version: None, mode: None, features: Vec::new(), codecs: Vec::new(),
+            nav: None, control: None, cursor: build! { CursorUpdate { cursor: "default".to_owned(), custom: None } },
+            text_input: build! { TextInputUpdate { mode: TextInputMode::None, caret_rect: None } },
+            viewport: None, viewport_scope: ViewportScope::Tab, mobile: MobileEmulation::Off,
+            agent_viewport: None, selection: None, scroll: None, settings: None, stats: None,
+            dialogs: Vec::new(), closed: None,
+        } }
     }
 }
 
 impl TabState {
-    /// Applies `hello`.
-    pub fn apply_hello(&mut self, hello: &HostHello) {
-        self.profile = Some(hello.profile.clone());
-        self.host_version = Some(hello.host_version.clone());
-        self.mode = Some(hello.mode.clone());
-        self.features.clone_from(&hello.features);
-        self.codecs.clone_from(&hello.codecs);
-        self.viewport = Some(hello.viewport);
-        // The `viewport` message right after setup carries the v1.1 fields.
-        self.viewport_scope = ViewportScope::Tab;
-        self.mobile = MobileEmulation::Off;
-        self.agent_viewport = None;
-        self.selection = None;
-        self.scroll = None;
-        self.control = Some(hello.control.clone());
-        self.settings = Some(hello.settings.clone());
-        // Dialogs are re-sent after setup on every connection.
-        self.dialogs.clear();
-    }
-
-    /// Applies one host message. Returns whether anything visible changed.
-    pub fn apply(&mut self, message: &HostMessage) -> bool {
-        let before = self.clone();
-        match message {
-            HostMessage::Hello(hello) => self.apply_hello(hello),
-            HostMessage::Nav(nav) => self.nav = Some(nav.clone()),
-            HostMessage::Cursor(cursor) => self.cursor = cursor.clone(),
-            HostMessage::TextInput(input) => self.text_input = input.clone(),
-            HostMessage::Control(update) => self.control = Some(update.state.clone()),
-            HostMessage::Dialog(dialog) => {
-                self.dialogs.retain(|open| open.id != dialog.id);
-                self.dialogs.push(dialog.clone());
-            }
-            HostMessage::DialogClosed { id } => self.dialogs.retain(|open| &open.id != id),
-            HostMessage::Viewport(update) => {
-                self.viewport = Some(update.viewport);
-                self.viewport_scope = update.scope.clone().unwrap_or(ViewportScope::Tab);
-                self.mobile = update.mobile.clone().unwrap_or(MobileEmulation::Off);
-                self.agent_viewport = update.agent;
-            }
-            HostMessage::Selection(selection) => self.selection = Some(*selection),
-            HostMessage::Scroll(scroll) => self.scroll = Some(*scroll),
-            HostMessage::Settings(settings) => self.settings = Some(settings.clone()),
-            HostMessage::Stats(stats) => self.stats = Some(stats.clone()),
-            HostMessage::TabClosed { reason } => self.closed = Some(reason.clone()),
-            HostMessage::Pong { .. }
-            | HostMessage::Error(_)
-            | HostMessage::Clipboard(_)
-            | HostMessage::Unknown { .. } => {}
+    methods! {
+        pub fn apply_hello(&mut self, hello: &HostHello) => "Applies `hello`." {
+            (self.profile, self.host_version, self.mode) = (Some(hello.profile.clone()), Some(hello.host_version.clone()), Some(hello.mode.clone()));
+            self.features.clone_from(&hello.features);
+            self.codecs.clone_from(&hello.codecs);
+            (self.viewport, self.viewport_scope, self.mobile, self.agent_viewport, self.selection, self.scroll) = (Some(hello.viewport), ViewportScope::Tab, MobileEmulation::Off, None, None, None);
+            (self.control, self.settings) = (Some(hello.control.clone()), Some(hello.settings.clone()));
+            self.dialogs.clear();
         }
-        *self != before
-    }
-
-    /// Whether the host announced a protocol v1.1 feature ([`omnigent_protocol::remote_browser::features`]).
-    #[must_use]
-    pub fn has_feature(&self, feature: &str) -> bool {
-        self.features.iter().any(|known| known == feature)
-    }
-
-    /// Whether this connection holds the user's control.
-    #[must_use]
-    pub fn holds_control(&self) -> bool {
-        self.control.as_ref().is_some_and(|control| {
-            control.owner == Owner::User && control.holder == Some(Holder::This)
-        })
-    }
-
-    /// Whether the user owns the tab but no connection holds control (the grace period after the holder left).
-    #[must_use]
-    pub fn in_grace_period(&self) -> bool {
-        self.control
-            .as_ref()
-            .is_some_and(|control| control.owner == Owner::User && control.holder.is_none())
-    }
-
-    /// The CSS cursor to draw; unknown keywords draw as `default`.
-    #[must_use]
-    pub fn cursor_keyword(&self) -> &str {
-        let cursor = self.cursor.cursor.as_str();
-        if KNOWN_CURSORS.contains(&cursor) {
-            cursor
-        } else {
-            "default"
+        pub fn apply(&mut self, message: &HostMessage) -> bool => "Applies one host message; returns whether visible state changed." {
+            let before = self.clone();
+            lut! { message;
+                HostMessage::Hello(h) => self.apply_hello(h);
+                HostMessage::Nav(n) => self.nav = Some(n.clone());
+                HostMessage::Cursor(c) => self.cursor = c.clone();
+                HostMessage::TextInput(i) => self.text_input = i.clone();
+                HostMessage::Control(u) => self.control = Some(u.state.clone());
+                HostMessage::Dialog(d) => { self.dialogs.retain(|o| o.id != d.id); self.dialogs.push(d.clone()); };
+                HostMessage::DialogClosed { id } => self.dialogs.retain(|o| &o.id != id);
+                HostMessage::Viewport(u) => {
+                    self.viewport = Some(u.viewport);
+                    self.viewport_scope = u.scope.clone().unwrap_or(ViewportScope::Tab);
+                    self.mobile = u.mobile.clone().unwrap_or(MobileEmulation::Off);
+                    self.agent_viewport = u.agent;
+                };
+                HostMessage::Selection(s) => self.selection = Some(*s);
+                HostMessage::Scroll(s) => self.scroll = Some(*s);
+                HostMessage::Settings(s) => self.settings = Some(s.clone());
+                HostMessage::Stats(s) => self.stats = Some(s.clone());
+                HostMessage::TabClosed { reason } => self.closed = Some(reason.clone());
+                HostMessage::Pong { .. } | HostMessage::Error(_) | HostMessage::Clipboard(_) | HostMessage::Unknown { .. } => {};
+            }
+            *self != before
+        }
+        #[must_use] pub fn has_feature(&self, feature: &str) -> bool => "Whether host announced `feature`." { self.features.iter().any(|f| f == feature) }
+        #[must_use] pub fn holds_control(&self) -> bool => "Whether this connection holds user control." {
+            self.control.as_ref().is_some_and(|c| c.owner == Owner::User && c.holder == Some(Holder::This))
+        }
+        #[must_use] pub fn in_grace_period(&self) -> bool => "Whether user owns tab with no active holder." {
+            self.control.as_ref().is_some_and(|c| c.owner == Owner::User && c.holder.is_none())
+        }
+        #[must_use] pub fn cursor_keyword(&self) -> &str => "CSS cursor to draw; unknown draws as `default`." {
+            let c = self.cursor.cursor.as_str();
+            choose! { KNOWN_CURSORS.contains(&c) => c; "default" }
+        }
+        pub const fn reset_connection(&mut self) => "Forgets per-connection data before reconnect." { self.stats = None; }
+        #[must_use] pub fn custom_cursor(&self) -> Option<Result<CursorImage, String>> => "Decoded custom cursor image." {
+            use base64::Engine;
+            let c = self.cursor.custom.as_ref()?;
+            Some(base64::engine::general_purpose::STANDARD.decode(&c.png_base64)
+                .map(|png| build! { CursorImage { png, hotspot_x: c.hotspot_x, hotspot_y: c.hotspot_y, scale: c.scale } })
+                .map_err(|e| fmt! { "the custom cursor image is not base64: {e}" }))
         }
     }
-
-    /// Forgets per-connection data before a reconnect (stats stop until asked again).
-    pub const fn reset_connection(&mut self) {
-        self.stats = None;
-    }
 }
-
-impl TabState {
-    /// The custom cursor image, when the cursor is `custom`.
-    #[must_use]
-    pub fn custom_cursor(&self) -> Option<Result<CursorImage, String>> {
-        use base64::Engine;
-        let custom = self.cursor.custom.as_ref()?;
-        Some(
-            base64::engine::general_purpose::STANDARD
-                .decode(&custom.png_base64)
-                .map(|png| CursorImage {
-                    png,
-                    hotspot_x: custom.hotspot_x,
-                    hotspot_y: custom.hotspot_y,
-                    scale: custom.scale,
-                })
-                .map_err(|error| format!("the custom cursor image is not base64: {error}")),
-        )
-    }
-}
-
-/// The CSS cursor keywords of protocol v1.
-pub const KNOWN_CURSORS: [&str; 27] = table! {
-    "default", "pointer", "text", "crosshair", "wait", "progress", "help", "move", "not-allowed",
-    "grab", "grabbing", "none", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize",
-    "col-resize", "row-resize", "zoom-in", "zoom-out", "copy", "alias", "cell", "context-menu",
-    "vertical-text", "all-scroll", "custom"
-};
 
 #[cfg(test)]
 mod tests {
@@ -181,7 +107,6 @@ mod tests {
     fn host(name: &str) -> HostMessage {
         HostMessage::decode(&message_text(&format!("host_to_client/{name}"))).unwrap()
     }
-
     #[test]
     fn applies_every_fixture_message() {
         let mut s = TabState::default();

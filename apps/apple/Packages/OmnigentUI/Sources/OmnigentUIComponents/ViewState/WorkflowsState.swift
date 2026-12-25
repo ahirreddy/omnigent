@@ -4,8 +4,7 @@ public import OmnigentCoreFFI
 /// One saved workflow row in the Workflows list, backed by ``SavedWorkflow``.
 @dynamicMemberLookup
 nonisolated public struct WorkflowRowState: Hashable, Sendable, Identifiable, CoreRecordWrapping {
-  var workflow: SavedWorkflow
-  var isBusy: Bool
+  var (workflow, isBusy): (SavedWorkflow, Bool)
   /// Core key path for dynamic member lookup.
   public static var coreKeyPath: WritableKeyPath<Self, SavedWorkflow> { \.workflow }
   /// Workflow id.
@@ -16,16 +15,11 @@ nonisolated public struct WorkflowRowState: Hashable, Sendable, Identifiable, Co
   }
   var isReadOnly: Bool { workflow.sharedWithMe }
   /// Creates a row from a core workflow record.
-  public init(_ workflow: SavedWorkflow, isBusy: Bool = false) {
-    (self.workflow, self.isBusy) = (workflow, isBusy)
-  }
+  public init(_ workflow: SavedWorkflow, isBusy: Bool = false) { (self.workflow, self.isBusy) = (workflow, isBusy) }
 }
 /// One step of a workflow or run, backed by ``PlanStep``, ``StepNode``, and ``RunStep``.
 nonisolated public struct WorkflowStepState: Hashable, Sendable, Identifiable {
-  var step: PlanStep
-  var node: StepNode
-  var runStep: RunStep?
-  var goalPreview: String?
+  var (step, node, runStep, goalPreview): (PlanStep, StepNode, RunStep?, String?)
   /// Step id.
   public var id: String { step.id }
   var number: Int { Int(node.number) }
@@ -33,14 +27,10 @@ nonisolated public struct WorkflowStepState: Hashable, Sendable, Identifiable {
   var goal: String? { step.goal }
   var state: StepState? { runStep?.state }
   var action: TaskMenuItem? {
-    get {
-      runStep?.action.flatMap { kind in runStep?.actionTitle.map { .init(kind: kind, title: $0) } }
-    }
+    get { runStep?.action.flatMap { kind in runStep?.actionTitle.map { .init(kind: kind, title: $0) } } }
     set {
       if runStep == nil, let newValue {
-        runStep = RunStep(
-          id: step.id, number: node.number, name: step.name, state: .waiting, goal: step.goal,
-          action: newValue.kind, actionTitle: newValue.title)
+        runStep = RunStep(id: step.id, number: node.number, name: step.name, state: .waiting, goal: step.goal, action: newValue.kind, actionTitle: newValue.title)
       } else {
         runStep?.action = newValue?.kind
         runStep?.actionTitle = newValue?.title
@@ -50,8 +40,7 @@ nonisolated public struct WorkflowStepState: Hashable, Sendable, Identifiable {
   var row: Int { Int(node.row) }
   var halfColumn: Int { Int(node.halfColumn) }
   init(step: PlanStep, node: StepNode, runStep: RunStep? = nil) {
-    (self.step, self.node, self.runStep) = (step, node, runStep)
-    goalPreview = step.goal.map { markdownPreviewText(markdown: $0) }
+    (self.step, self.node, self.runStep, goalPreview) = (step, node, runStep, step.goal.map { markdownPreviewText(markdown: $0) })
   }
 }
 /// Workflow step graph backed by ``StepsLayout``.
@@ -67,14 +56,10 @@ nonisolated public struct WorkflowGraphState: Hashable, Sendable {
   public init(steps planSteps: [PlanStep], runSteps: [RunStep] = []) {
     let layout = layoutWorkflowSteps(steps: planSteps)
     let (byID, running) = (planSteps.keyed(by: \.id), runSteps.keyed(by: \.id))
-    steps = layout.nodes.compactMap { node in
-      byID[node.id].map { WorkflowStepState(step: $0, node: node, runStep: running[$0.id]) }
-    }
+    steps = layout.nodes.compactMap { node in byID[node.id].map { WorkflowStepState(step: $0, node: node, runStep: running[$0.id]) } }
     self.layout = layout
   }
 }
-/// Plan run control state.
-public typealias WorkflowRunControl = PlanRunControl
 nonisolated extension RunStarter {
   var sessionID: String { sessionId }
   init(sessionID: String, title: String) { self.init(sessionId: sessionID, title: title) }
@@ -83,11 +68,7 @@ nonisolated extension RunStarter {
 nonisolated public struct WorkflowRunRowState: Hashable, Sendable, Identifiable {
   /// Run id.
   public var id: String
-  var sessionID: String
-  var title: String
-  var startedAt: Date
-  var glyph: StepState
-  var stateLabel: String
+  var (sessionID, title, startedAt, glyph, stateLabel): (String, String, Date, StepState, String)
   /// Whether the run waits for user attention.
   public var isWaiting = false
   /// Whether the run's session is archived.
@@ -95,7 +76,7 @@ nonisolated public struct WorkflowRunRowState: Hashable, Sendable, Identifiable 
   /// Parent session that launched this run, if any.
   public var startedBy: RunStarter?
   /// Stop, continue, or stopping control.
-  public var control: WorkflowRunControl?
+  public var control: PlanRunControl?
   /// Whether a Stop or Continue action is in flight.
   public var isActing = false
   /// Step states for this run.
@@ -107,27 +88,19 @@ nonisolated public struct WorkflowRunRowState: Hashable, Sendable, Identifiable 
   /// Descendant workflow runs started below this run.
   public var descendants: WorkflowDescendantsState?
   /// Creates a workflow run row.
-  public init(
-    id: String, sessionID: String, title: String, startedAt: Date, glyph: StepState,
-    stateLabel: String
-  ) {
-    (self.id, self.sessionID, self.title, self.startedAt) = (id, sessionID, title, startedAt)
-    (self.glyph, self.stateLabel) = (glyph, stateLabel)
+  public init(id: String, sessionID: String, title: String, startedAt: Date, glyph: StepState, stateLabel: String) {
+    (self.id, self.sessionID, self.title, self.startedAt, self.glyph, self.stateLabel) = (id, sessionID, title, startedAt, glyph, stateLabel)
   }
 }
 /// Descendant workflow runs listed under a parent run.
 nonisolated public struct WorkflowDescendantsState: Hashable, Sendable {
-  var label: String
-  var startsOpen: Bool
-  var rows: [WorkflowRunRowState]
+  var (label, startsOpen, rows): (String, Bool, [WorkflowRunRowState])
   /// Whether more descendant runs can be loaded.
   public var hasMore = false
   /// Whether another page is loading.
   public var isLoadingMore = false
   /// Creates descendant runs state.
-  public init(label: String, startsOpen: Bool, rows: [WorkflowRunRowState]) {
-    (self.label, self.startsOpen, self.rows) = (label, startsOpen, rows)
-  }
+  public init(label: String, startsOpen: Bool, rows: [WorkflowRunRowState]) { (self.label, self.startsOpen, self.rows) = (label, startsOpen, rows) }
 }
 /// Actions for workflow run rows embedded in the Tasks tab.
 public struct WorkflowDetailActions {
@@ -138,7 +111,7 @@ public struct WorkflowDetailActions {
   /// Open another workflow's detail page.
   public var openWorkflow: (@MainActor (String) -> Void)?
   /// Stop or continue a run by id.
-  public var runControl: (@MainActor (String, WorkflowRunControl) -> Void)?
+  public var runControl: (@MainActor (String, PlanRunControl) -> Void)?
   /// Perform a task action on a run step.
   public var taskAction: (@MainActor (String, String, TaskAction) -> Void)?
   /// Load more descendant runs under a run id.
@@ -178,30 +151,19 @@ public struct WorkflowRunSource {
   var draft: @MainActor () -> String
   /// Creates a workflow run source.
   public init(
-    choices: @escaping @MainActor (String) -> RunWorkflowChoices,
-    loadMore: (@MainActor () -> Void)? = nil, refresh: @escaping @MainActor () -> Void = {},
-    blockedReason: @escaping @MainActor () -> String? = { nil },
-    run: @escaping @MainActor (RunWorkflowRequest) -> Void,
-    draft: @escaping @MainActor () -> String = { "" }
-  ) {
-    (self.choices, self.loadMore, self.refresh) = (choices, loadMore, refresh)
-    (self.blockedReason, self.run, self.draft) = (blockedReason, run, draft)
-  }
+    choices: @escaping @MainActor (String) -> RunWorkflowChoices, loadMore: (@MainActor () -> Void)? = nil,
+    refresh: @escaping @MainActor () -> Void = {}, blockedReason: @escaping @MainActor () -> String? = { nil },
+    run: @escaping @MainActor (RunWorkflowRequest) -> Void, draft: @escaping @MainActor () -> String = { "" }
+  ) { (self.choices, self.loadMore, self.refresh, self.blockedReason, self.run, self.draft) = (choices, loadMore, refresh, blockedReason, run, draft) }
 }
 /// Source powering Save as workflow from the Tasks tab.
 public struct WorkflowSaveSource {
-  var initialName: String
-  var disabledReason: String?
+  var (initialName, disabledReason): (String, String?)
   var blockedReason: @MainActor () -> String?
   var save: @MainActor (String) -> Void
   /// Creates a workflow save source.
-  public init(
-    initialName: String, disabledReason: String? = nil,
-    blockedReason: @escaping @MainActor () -> String? = { nil },
-    save: @escaping @MainActor (String) -> Void
-  ) {
-    (self.initialName, self.disabledReason) = (initialName, disabledReason)
-    (self.blockedReason, self.save) = (blockedReason, save)
+  public init(initialName: String, disabledReason: String? = nil, blockedReason: @escaping @MainActor () -> String? = { nil }, save: @escaping @MainActor (String) -> Void) {
+    (self.initialName, self.disabledReason, self.blockedReason, self.save) = (initialName, disabledReason, blockedReason, save)
   }
 }
 /// How the sidebar orders projects.
@@ -215,20 +177,15 @@ nonisolated enum ProjectMove: String, Hashable, Sendable, CaseIterable, Identifi
   var title: String { pick("Move up", "Move down", "Move to top", "Move to bottom") }
 }
 extension SessionProject {
-  static func moved(_ projects: [Self], id: String, _ move: ProjectMove) -> [Self] {
-    projects.moved(id, move)
-  }
+  static func moved(_ projects: [Self], id: String, _ move: ProjectMove) -> [Self] { projects.moved(id, move) }
 }
 /// One choice in a Project settings picker.
 nonisolated public struct ProjectSettingsChoice: Hashable, Sendable, Identifiable {
   /// Stored option value.
   public var id: String
-  var title: String
-  var isDisabled: Bool
+  var (title, isDisabled): (String, Bool)
   /// Creates a picker choice.
-  public init(id: String, title: String, isDisabled: Bool = false) {
-    (self.id, self.title, self.isDisabled) = (id, title, isDisabled)
-  }
+  public init(id: String, title: String, isDisabled: Bool = false) { (self.id, self.title, self.isDisabled) = (id, title, isDisabled) }
 }
 /// Editable Project settings fields backed by ``ProjectSettings``.
 @dynamicMemberLookup
@@ -262,17 +219,11 @@ nonisolated public struct ProjectSettingsDraft: Hashable, Sendable, CoreRecordWr
   /// Creates a draft from stored settings, applying `alwaysUseWorktree` when unset.
   public init(_ settings: ProjectSettings, alwaysUseWorktree: Bool = false) {
     var resolved = settings
-    resolved.workspace = settings.workspace ?? ""
-    resolved.useWorktree = settings.useWorktree ?? alwaysUseWorktree
-    resolved.baseBranch = settings.baseBranch ?? ""
+    (resolved.workspace, resolved.useWorktree, resolved.baseBranch) = (settings.workspace ?? "", settings.useWorktree ?? alwaysUseWorktree, settings.baseBranch ?? "")
     self.settings = resolved
   }
   /// Creates an empty draft.
-  public init() {
-    settings = ProjectSettings(
-      hostId: nil, workspace: "", useWorktree: false, baseBranch: "", agentId: nil, model: nil,
-      effort: nil)
-  }
+  public init() { settings = ProjectSettings(hostId: nil, workspace: "", useWorktree: false, baseBranch: "", agentId: nil, model: nil, effort: nil) }
 }
 /// Project settings sheet view state.
 nonisolated public struct ProjectSettingsViewState: Hashable, Sendable {
@@ -281,8 +232,7 @@ nonisolated public struct ProjectSettingsViewState: Hashable, Sendable {
     case loading, loaded
     case failed(String)
   }
-  var projectName: String
-  var phase: Phase
+  var (projectName, phase): (String, Phase)
   /// Available host choices.
   public var hosts: [ProjectSettingsChoice] = []
   /// Whether the chosen host takes a directory path.
@@ -304,20 +254,16 @@ nonisolated public struct ProjectSettingsViewState: Hashable, Sendable {
   /// Last save error message.
   public var saveError: String?
   /// Creates project settings state.
-  public init(projectName: String, phase: Phase) {
-    (self.projectName, self.phase) = (projectName, phase)
-  }
+  public init(projectName: String, phase: Phase) { (self.projectName, self.phase) = (projectName, phase) }
 }
 /// Actions for the Project settings sheet.
 public struct ProjectSettingsActions {
-  var save: @MainActor () -> Void
-  var cancel: @MainActor () -> Void
+  var (save, cancel): (@MainActor () -> Void, @MainActor () -> Void)
   var browse: (@MainActor (String, String?) async -> Result<FolderListing, FolderBrowseError>)?
   /// Creates project settings actions.
-  public init(
-    save: @escaping @MainActor () -> Void, cancel: @escaping @MainActor () -> Void,
-    browse: (@MainActor (String, String?) async -> Result<FolderListing, FolderBrowseError>)? = nil
-  ) { (self.browse, self.save, self.cancel) = (browse, save, cancel) }
+  public init(save: @escaping @MainActor () -> Void, cancel: @escaping @MainActor () -> Void, browse: (@MainActor (String, String?) async -> Result<FolderListing, FolderBrowseError>)? = nil) {
+    (self.browse, self.save, self.cancel) = (browse, save, cancel)
+  }
 }
 typealias TaskState = OmnigentCoreFFI.StepState
 typealias TaskMenuAction = OmnigentCoreFFI.TaskAction
@@ -328,20 +274,14 @@ typealias TaskRowState = OmnigentCoreFFI.TaskRow
 typealias TaskListState = OmnigentCoreFFI.TasksView
 nonisolated extension TaskAction {
   static var resume: Self { .`continue` }
-  var rawValue: String {
-    [.run: "run", .`continue`: "resume", .proceed: "proceed", .retry: "retry"][self] ?? "stop"
-  }
+  var rawValue: String { [.run: "run", .`continue`: "resume", .proceed: "proceed", .retry: "retry"][self] ?? "stop" }
 }
 nonisolated extension TaskDetail {
   static func text(_ text: String) -> Self { .text(text: text) }
-  static func started(since: Date, text: String?) -> Self {
-    .started(at: since.unixSeconds, text: text)
-  }
+  static func started(since: Date, text: String?) -> Self { .started(at: since.unixSeconds, text: text) }
 }
 nonisolated extension TaskHistoryEntry: @retroactive Identifiable {
-  var state: StepState {
-    [.started: .running, .done: .done, .needsInput: .needsInput][status] ?? .failed
-  }
+  var state: StepState { [.started: .running, .done: .done, .needsInput: .needsInput][status] ?? .failed }
   var date: Date { createdAt.unixDate }
 }
 nonisolated extension TaskRow: @retroactive Identifiable {
@@ -354,9 +294,7 @@ nonisolated extension TaskRow: @retroactive Identifiable {
     get { countsUp ? startedAt?.unixDate : nil }
     set { (startedAt, countsUp) = (newValue?.unixSeconds, newValue != nil) }
   }
-  var menuItem: TaskMenuItem? {
-    action.flatMap { kind in actionTitle.map { .init(kind: kind, title: $0) } }
-  }
+  var menuItem: TaskMenuItem? { action.flatMap { kind in actionTitle.map { .init(kind: kind, title: $0) } } }
   var markerRowID: String? { markerId }
   var dependsOn: [String] { dependsOnNames }
 }
@@ -367,10 +305,7 @@ nonisolated extension TasksView {
     set { stopping = newValue }
   }
 }
-nonisolated struct TaskMenuItem: Hashable, Sendable {
-  var kind: TaskAction
-  var title: String
-}
+nonisolated struct TaskMenuItem: Hashable, Sendable { var (kind, title): (TaskAction, String) }
 /// Load state for the Tasks tab.
 nonisolated public enum TasksPanelState: Hashable, Sendable {
   case loading, empty
@@ -408,20 +343,16 @@ public struct TasksPanelContent {
   public var workflowRunActions = WorkflowDetailActions()
   /// Reload the session's workflow run while visible.
   public var loadWorkflowRun: (@MainActor () async -> Void)?
-  func markerRowID(for row: TaskRow) -> String? {
-    row.markerId.flatMap { marker in markerRows.map { $0[marker] } ?? marker }
-  }
+  func markerRowID(for row: TaskRow) -> String? { row.markerId.flatMap { marker in markerRows.map { $0[marker] } ?? marker } }
   /// Creates Tasks panel content.
   public init(
     state: TasksPanelState, markerRows: [String: String]? = nil, taskToShow: String? = nil,
-    perform: @escaping @MainActor (TaskAction, TaskRow) -> Void = { _, _ in },
-    stop: @escaping @MainActor () -> Void = {}, continuePlan: @escaping @MainActor () -> Void = {},
-    showInChat: @escaping @MainActor (String) -> Void = { _ in },
+    perform: @escaping @MainActor (TaskAction, TaskRow) -> Void = { _, _ in }, stop: @escaping @MainActor () -> Void = {},
+    continuePlan: @escaping @MainActor () -> Void = {}, showInChat: @escaping @MainActor (String) -> Void = { _ in },
     retry: @escaping @MainActor () -> Void = {}, shown: @escaping @MainActor () -> Void = {}
   ) {
-    (self.state, self.markerRows, self.taskToShow) = (state, markerRows, taskToShow)
-    (self.perform, self.stop, self.continuePlan) = (perform, stop, continuePlan)
-    (self.showInChat, self.retry, self.shown) = (showInChat, retry, shown)
+    (self.state, self.markerRows, self.taskToShow, self.perform, self.stop) = (state, markerRows, taskToShow, perform, stop)
+    (self.continuePlan, self.showInChat, self.retry, self.shown) = (continuePlan, showInChat, retry, shown)
   }
 }
 /// Live Tasks tab slot evaluated when the right panel draws.
@@ -429,19 +360,16 @@ public struct TasksSlot {
   var isShown: @MainActor () -> Bool
   var content: @MainActor () -> TasksPanelContent
   /// Creates a Tasks tab slot.
-  public init(
-    isShown: @escaping @MainActor () -> Bool = { true },
-    content: @escaping @MainActor () -> TasksPanelContent
-  ) { (self.isShown, self.content) = (isShown, content) }
+  public init(isShown: @escaping @MainActor () -> Bool = { true }, content: @escaping @MainActor () -> TasksPanelContent) {
+    (self.isShown, self.content) = (isShown, content)
+  }
 }
 /// Set of tasks currently listed in the Tasks tab, for chat task markers.
 nonisolated public enum ListedTasks: Hashable, Sendable {
   case hidden
   case shown(Set<String>)
   var isShown: Bool { self != .hidden }
-  func contains(_ task: String) -> Bool {
-    if case .shown(let tasks) = self { tasks.contains(task) } else { false }
-  }
+  func contains(_ task: String) -> Bool { if case .shown(let tasks) = self { tasks.contains(task) } else { false } }
 }
 /// Reference-stable link target connecting chat task markers to the Tasks tab.
 public final class TaskMarkerLinks {
@@ -450,11 +378,8 @@ public final class TaskMarkerLinks {
   /// Opens the Tasks tab, optionally focusing a task id.
   public var open: @MainActor (String?) -> Void
   /// Creates dynamic task marker links.
-  public init(
-    listed: @escaping @MainActor () -> ListedTasks = { .hidden },
-    open: @escaping @MainActor (String?) -> Void = { _ in }
-  ) { (self.listed, self.open) = (listed, open) }
-  convenience init(taskIDs: Set<String>, open: @escaping @MainActor (String?) -> Void) {
-    self.init(listed: { .shown(taskIDs) }, open: open)
+  public init(listed: @escaping @MainActor () -> ListedTasks = { .hidden }, open: @escaping @MainActor (String?) -> Void = { _ in }) {
+    (self.listed, self.open) = (listed, open)
   }
+  convenience init(taskIDs: Set<String>, open: @escaping @MainActor (String?) -> Void) { self.init(listed: { .shown(taskIDs) }, open: open) }
 }

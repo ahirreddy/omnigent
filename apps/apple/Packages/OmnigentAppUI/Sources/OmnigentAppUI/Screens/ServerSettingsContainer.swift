@@ -60,50 +60,49 @@ public struct ServerSettingsContainer {
     func show(_ container: ServerSettingsContainer, in context: ViewContext) {
       changes.observe { [weak self] in
         guard let self else { return }
-        let servers = container.connections()
-        _ = container.fields.reload
+        let (servers, fields, navigator) = (
+          container.connections(), container.fields, container.navigator
+        )
+        _ = fields.reload
         let ids = servers.compactMap(\.supervisedServerURL)
-        if let request = container.navigator.takeServerRequest() {
+        if let request = navigator.takeServerRequest() {
           if let match = ServerSettingsContainer.server(request.url, in: ids),
-            container.fields.selected != match
+            fields.selected != match
           {
-            container.fields.selected = match
+            fields.selected = match
           }
-          container.fields.pane = request.pane
+          fields.pane = request.pane
         }
-        if container.fields.selected.map(ids.contains) != true {
+        if fields.selected.map(ids.contains) != true {
           let next =
-            ServerSettingsContainer.server(container.navigator.settingsServerURL, in: ids)
-            ?? ids.first
-          if container.fields.selected != next { container.fields.selected = next }
+            ServerSettingsContainer.server(navigator.settingsServerURL, in: ids) ?? ids.first
+          if fields.selected != next { fields.selected = next }
         }
         let accounts = Set(servers.compactMap(SettingsSearchAccount.init))
-        container.fields.stores = container.fields.stores.filter { accounts.contains($0.key) }
-        let connection = servers.first { $0.supervisedServerURL == container.fields.selected }
+        fields.stores = fields.stores.filter { accounts.contains($0.key) }
+        let connection = servers.first { $0.supervisedServerURL == fields.selected }
         let account = SettingsSearchAccount(connection)
         if let account {
-          if container.fields.stores[account] == nil {
-            container.fields.stores[account] = connection?.serverSettings()
-          }
-          if container.navigator.settingsServerURL != account.serverURL {
-            container.navigator.settingsServerURL = account.serverURL
+          if fields.stores[account] == nil { fields.stores[account] = connection?.serverSettings() }
+          if navigator.settingsServerURL != account.serverURL {
+            navigator.settingsServerURL = account.serverURL
           }
         }
-        let store = account.flatMap { container.fields.stores[$0] }
+        let store = account.flatMap { fields.stores[$0] }
         if let account, let info = store?.info.value {
-          container.navigator.recordServerPanes(ServerSettingsAdapter.panes(info), for: account)
+          navigator.recordServerPanes(ServerSettingsAdapter.panes(info), for: account)
         }
         var state = ServerSettingsAdapter.state(
           store, servers: servers.map(ServerSettingsContainer.choice),
           projects: connection?.sessionList.projects ?? [],
           advisor: connection?.pages?.feeds.advisor)
-        if let failure = container.fields.openFailure { state.errorMessage = failure }
-        let selected = NativeValue.constant(container.fields)
+        if let failure = fields.openFailure { state.errorMessage = failure }
+        let selected = NativeValue.constant(fields)
         let config = ServerSettingsView(
           state: state, selectedServer: selected.selected, selectedPane: selected.pane,
           actions: store.map {
             let open: IDAction? = container.openSession.flatMap { open in
-              container.fields.selected.flatMap(URL.init(string:)).map { url in { open(url, $0) } }
+              fields.selected.flatMap(URL.init(string:)).map { url in { open(url, $0) } }
             }
             return ServerSettingsWiring(
               store: $0, connection: connection, openSession: open,
@@ -115,8 +114,8 @@ public struct ServerSettingsContainer {
             guard let connection else { return nil }
             switch pane {
             case .harnesses:
-              return HarnessesSettingsView(connection: connection, navigator: container.navigator)
-                .makeView(in: context)
+              return HarnessesSettingsView(connection: connection, navigator: navigator).makeView(
+                in: context)
             case .customAgents:
               return ObservedContent(
                 reading: {
@@ -344,34 +343,24 @@ public struct ServerSettingsRequest: Hashable, Sendable {
   public static let appearanceTab = "Appearance"
   /// Terminal.
   public static let terminalTab = "Terminal"
-  /// Notifications (iPhone and iPad; the Mac notifies through its own system settings).
-  public static let notificationsTab = "Notifications"
+  static let notificationsTab = "Notifications"
   /// Each signed-in server's settings.
   public static let serversTab = "Servers"
   /// The shown tab's id.
   public var tab = SettingsNavigator.generalTab
-  /// The server pane the Servers tab shows next; it clears it once shown.
-  public private(set) var serverRequest: ServerSettingsRequest?
-  /// The host and harness the Harnesses pane shows next; it clears it once shown.
-  public private(set) var harnessFocus: HarnessSettingsFocus?
+  private(set) var serverRequest: ServerSettingsRequest?
+  private(set) var harnessFocus: HarnessSettingsFocus?
   /// Whether a Mac window shows its Settings page over its content.
   public private(set) var isPresented = false
   /// Settings search takes the keyboard; its field clears this once it has.
   public var focusesSearch = false
-  /// The panes the shown server's settings offer, once they have shown (``hasServerPanes``).
+  /// The panes the shown server's settings offer, once they have shown.
   public private(set) var serverPanes: [ServerSettingsPane] = []
-  /// Whether a server's settings have shown and said which panes they offer.
-  public private(set) var hasServerPanes = false
   var settingsServerURL: String?
   var indexedSettingsAccount: SettingsSearchAccount?
-  /// Records the panes the shown server's settings offer, for Settings search.
-  public func recordServerPanes(_ panes: [ServerSettingsPane]) {
-    if serverPanes != panes { serverPanes = panes }
-    if !hasServerPanes { hasServerPanes = true }
-  }
   func recordServerPanes(_ panes: [ServerSettingsPane], for account: SettingsSearchAccount) {
     (settingsServerURL, indexedSettingsAccount) = (account.serverURL, account)
-    recordServerPanes(panes)
+    if serverPanes != panes { serverPanes = panes }
   }
   /// Creates a navigator on General.
   public init() {}
@@ -389,8 +378,7 @@ public struct ServerSettingsRequest: Hashable, Sendable {
     }
   }
   func focusHarness(_ focus: HarnessSettingsFocus) { harnessFocus = focus }
-  /// Takes the pending host and harness, clearing them.
-  public func takeHarnessFocus() -> HarnessSettingsFocus? {
+  func takeHarnessFocus() -> HarnessSettingsFocus? {
     defer { harnessFocus = nil }
     return harnessFocus
   }
@@ -840,11 +828,7 @@ struct PhoneSettingsRoute: Equatable {
           focus.bind(
             { [router] in router.isSearching },
             update: { [weak self] active in
-              if active {
-                self?.search.becomeFirstResponder()
-              } else {
-                self?.search.resignFirstResponder()
-              }
+              _ = active ? self?.search.becomeFirstResponder() : self?.search.resignFirstResponder()
             })
         }
       }

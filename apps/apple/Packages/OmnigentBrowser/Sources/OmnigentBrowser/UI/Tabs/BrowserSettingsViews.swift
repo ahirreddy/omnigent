@@ -2,12 +2,14 @@ internal import OmnigentPlatform
 #if os(macOS)
   internal import AppKit
 #else
-  public import UIKit
+  internal import UIKit
 #endif
-private enum BrowserSettingsMenus {
-  static func engines(_ offered: [BrowserEngineKind], select: @escaping @MainActor (BrowserEngineKind) -> Void) -> [NativeMenuItem] { offered.map { kind in NativeMenuItem(title: kind.displayName, identifier: kind.rawValue) { select(kind) } } }
-  static func searchEngines(locale: Locale = .current, select: @escaping @MainActor (String) -> Void) -> [NativeMenuItem] { BrowserSearchEngine.builtIn.map { engine in NativeMenuItem(title: engine.name, identifier: engine.id) { select(engine.id) } } + [NativeMenuItem(title: String(localized: "Custom", locale: locale), identifier: "custom") { select("custom") }] }
-}
+#if os(macOS)
+  private enum BrowserSettingsMenus {
+    static func engines(_ offered: [BrowserEngineKind], select: @escaping @MainActor (BrowserEngineKind) -> Void) -> [NativeMenuItem] { offered.map { kind in NativeMenuItem(title: kind.displayName, identifier: kind.rawValue) { select(kind) } } }
+    static func searchEngines(locale: Locale = .current, select: @escaping @MainActor (String) -> Void) -> [NativeMenuItem] { BrowserSearchEngine.builtIn.map { engine in NativeMenuItem(title: engine.name, identifier: engine.id) { select(engine.id) } } + [NativeMenuItem(title: String(localized: "Custom", locale: locale), identifier: "custom") { select("custom") }] }
+  }
+#endif
 final class DownloadSettingsControls: NativeLayoutView {
   private let folder = NativeLabel.browser(style: .callout), askLabel = NativeLabel.browser("Ask where to save each download", lines: 0, style: .callout), ask = NativeToggle(id: "browser.downloads.ask"), change: NativeButton? = browserValue(mac: .bordered(""), touch: nil), stack = NativeStack(.vertical, spacing: 6)
   private var settings: BrowserDownloadSettings?, locale: Locale?
@@ -199,71 +201,5 @@ final class DownloadSettingsControls: NativeLayoutView {
       requestLayout()
     }
     override func preferredSize(in limit: ControlSizeLimit) -> CGSize { CGSize(width: limit.width ?? row.contentSizeThatFits().width, height: 28) }
-  }
-#else
-  /// Native iPhone and iPad settings for the engines and profiles available in this edition.
-  public final class BrowserSettingsController: UITableViewController {
-    private let browser: BrowserEnvironment, observation = NativeObservation(), engine = UITableViewCell(), search = UITableViewCell(), custom = UITableViewCell(), bookmarks = UITableViewCell(), agents = UITableViewCell(), advanced = UITableViewCell(), profiles = UITableViewCell(), enginePicker = NativeChoicePicker(label: "Browser engine", id: "settings.browserEngine"), searchPicker = NativeChoicePicker(label: "Search engine", id: "settings.browser.searchEngine"), template = NativeTextField("Search URL with %s", id: "settings.browser.searchTemplate", contentType: .URL)
-    private var sections: [[UITableViewCell]] = []
-    /// Edits a browser environment's persisted choices.
-    public init(environment: BrowserEnvironment) {
-      browser = environment
-      super.init(style: .insetGrouped)
-      title = "Browser"
-    }
-    @available(*, unavailable) required init?(coder: NSCoder) { nil }
-    public override func viewDidLoad() {
-      super.viewDidLoad()
-      tableView.keyboardDismissMode = .onDrag
-      [(engine, enginePicker), (search, searchPicker)].forEach { ($0.selectionStyle, $0.accessoryView) = (.none, $1) }
-      setSwitch(bookmarks, title: "Show bookmarks bar", setting: \.showsBookmarksBar, id: "bookmarksBar")
-      setSwitch(agents, title: "Let agents use this browser", setting: \.agentDevTools, id: "agentDevTools", detail: String(localized: BrowserSettingsSections.agentDetail))
-      setSwitch(advanced, title: "Advanced browser tools for agents", setting: \.advancedAgentTools, id: "advancedAgentTools", detail: String(localized: BrowserSettingsSections.advancedHelp))
-      (template.frame.size, template.changed, custom.accessoryView, profiles.accessoryType) = (CGSize(width: 166, height: 38), { [weak browser] in browser?.settings.customSearchTemplate = $0 }, template, .disclosureIndicator)
-      observation.observe { [weak self] in self?.updateSettings() }
-    }
-    private func configure(_ cell: UITableViewCell, title: String, detail: String? = nil, isError: Bool = false, image: UIImage? = nil) {
-      var config = cell.defaultContentConfiguration()
-      (config.text, config.secondaryText, config.image) = (title, detail, image)
-      if isError { config.secondaryTextProperties.color = .systemRed }
-      cell.contentConfiguration = config
-    }
-    private func updateSettings() {
-      let (preferences, settings) = (browser.preferences, browser.settings)
-      let unavailable: String? = if case .unavailable(let error) = browser.provider.availability(of: preferences.engine) { error.localizedDescription } else { nil }
-      configure(engine, title: "Browser engine", detail: unavailable, isError: unavailable != nil)
-      (enginePicker.items, enginePicker.selectedID) = (BrowserSettingsMenus.engines(browser.provider.offeredEngines) { preferences.engine = $0 }, preferences.engine.rawValue)
-      enginePicker.sizeToFit()
-      configure(search, title: "Search engine")
-      (searchPicker.items, searchPicker.selectedID) = (BrowserSettingsMenus.searchEngines { settings.searchEngineID = $0 }, settings.searchEngineID)
-      searchPicker.sizeToFit()
-      let editing = settings.searchEngineID == "custom"
-      if editing {
-        template.value = settings.customSearchTemplate
-        configure(custom, title: "Search URL", detail: BrowserSearchEngine.isValidTemplate(template.value) ? nil : String(localized: BrowserSettingsSections.invalidTemplate))
-      }
-      [(bookmarks, settings.showsBookmarksBar), (agents, settings.agentDevTools), (advanced, settings.advancedAgentTools)].forEach { ($0.0.accessoryView as? NativeToggle)?.isOn = $0.1 }
-      configure(profiles, title: "Manage Profiles…", detail: browser.profiles.defaultProfile.name, image: BrowserProfileAvatar.image(for: browser.profiles.defaultProfile, size: 24))
-      let next = [[engine], [search] + (editing ? [custom] : []) + [bookmarks, agents, advanced, profiles]]
-      if sections != next {
-        sections = next
-        tableView.reloadData()
-      } else { tableView.performBatchUpdates(nil) }
-    }
-    private func setSwitch(_ cell: UITableViewCell, title: String, setting: ReferenceWritableKeyPath<BrowserSettings, Bool>, id: String, detail: String? = nil) {
-      configure(cell, title: title, detail: detail)
-      let toggle = NativeToggle(label: title, id: "settings.browser.\(id)") { [weak browser] in browser?.settings[keyPath: setting] = $0 }
-      toggle.configureAccessibility(help: detail)
-      (cell.selectionStyle, cell.accessoryView) = (.none, toggle)
-    }
-    public override func numberOfSections(in tableView: UITableView) -> Int { sections.count }
-    public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { sections[section].count }
-    public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell { sections[indexPath.section][indexPath.row] }
-    public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? { section == 0 ? "Browser" : "Browsing" }
-    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? { section == 0 ? BrowserSettingsSections.engineFooter(preferences: browser.preferences) : nil }
-    public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-      tableView.deselectRow(at: indexPath, animated: true)
-      if sections[indexPath.section][indexPath.row] === profiles { BrowserSheets.present(BrowserProfileManagerView(environment: browser), from: view, width: 520, height: 420) }
-    }
   }
 #endif

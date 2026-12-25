@@ -381,22 +381,15 @@ final class PagePaletteSources {
   }
 }
 extension NativeViewContext {
-  private enum PaletteSourceTag {}
-  var pagePaletteSources: PagePaletteSources? {
-    get { self[NilContextKey<PaletteSourceTag, PagePaletteSources>.self] }
-    set { self[NilContextKey<PaletteSourceTag, PagePaletteSources>.self] = newValue }
-  }
+  var pagePaletteSources: PagePaletteSources? { get { self[NilContextKey<PagePaletteSources, PagePaletteSources>.self] } set { self[NilContextKey<PagePaletteSources, PagePaletteSources>.self] = newValue } }
   /// Registers palette actions while `view` is mounted in the active pane.
-  public func pagePaletteActions(on view: NativeView, _ actions: @escaping @MainActor () -> [PagePaletteAction]) {
-    pagePaletteSources?.update(view, actions: isActiveTabPane && !isTabContentHidden ? actions : nil)
-  }
+  public func pagePaletteActions(on view: NativeView, _ actions: @escaping @MainActor () -> [PagePaletteAction]) { pagePaletteSources?.update(view, actions: isActiveTabPane && !isTabContentHidden ? actions : nil) }
   /// Registers session palette actions for a window even when its sidebar is hidden.
   public func sessionPaletteActions(state: @escaping @MainActor () -> SidebarViewState, actions: SidebarActions, row: @escaping @MainActor (String) -> SidebarRowContent?) {
     guard let sources = pagePaletteSources else { return }
     let host = SessionPaletteHost(state: state, actions: actions, row: row, context: setting(\.pagePaletteSources, nil))
     let source = sources.windowSessions ?? PagePaletteSource()
-    source.sessionActions = host.commands
-    sources.windowSessions = source
+    (source.sessionActions, sources.windowSessions) = (host.commands, source)
   }
 }
 private final class SessionPaletteHost {
@@ -430,28 +423,21 @@ private final class SessionPaletteHost {
         presentProject()
       }
     } else { nil }
+    let show: (@escaping @MainActor () -> Void) -> (@MainActor () -> Void) = { [self] update in
+      {
+        update()
+        self.presentSession()
+      }
+    }
     let menu = SessionRowMenu(
       session: session, isUnread: row.isUnread, isShared: row.info.isShared, pinLimitReached: state.pinnedCount >= state.pinLimit,
       projects: state.filingProjects, actions: actions.sessions,
-      rename: { [self] in
-        (renameText, renaming) = (session.title, session)
-        presentSession()
-      },
-      confirmDelete: {
-        self.deleting = session
-        self.presentSession()
-      },
-      confirmLeave: {
-        self.leaving = session
-        self.presentSession()
-      },
-      confirmStop: {
-        self.stopping = session
-        self.presentSession()
-      },
-      project: state.filingProjects.first {
-        $0.sessionIds.contains(id) || (row.info.projectID != nil && row.info.projectID == $0.projectID) || (row.info.projectID == nil && row.info.projectLabel == $0.name)
-      }, newProject: newProject, shareUnavailableReason: actions.sessions.shareUnavailableReason)
+      rename: show { (self.renameText, self.renaming) = (session.title, session) },
+      confirmDelete: show { self.deleting = session },
+      confirmLeave: show { self.leaving = session },
+      confirmStop: show { self.stopping = session },
+      project: state.filingProjects.first { $0.sessionIds.contains(id) || (row.info.projectID != nil && row.info.projectID == $0.projectID) || (row.info.projectID == nil && row.info.projectLabel == $0.name) },
+      newProject: newProject, shareUnavailableReason: actions.sessions.shareUnavailableReason)
     return menu.paletteActions(ownerIsUnknown: row.info.ownerIsUnknown)
   }
 }

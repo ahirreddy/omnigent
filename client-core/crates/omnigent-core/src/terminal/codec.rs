@@ -1,34 +1,18 @@
 //! The attach WebSocket wire format.
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value};
 
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{choose, fmt, lut, methods, pub_consts, pub_enums, pub_structs};
 use crate::realtime::SocketMessage;
 
-/// Largest clipboard payload accepted, in decoded bytes.
-pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
-
-/// Largest grid dimension sent in a resize.
-pub const MAX_GRID_DIMENSION: u16 = 2_000;
-
+pub_consts! {
+    pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024 => "Largest clipboard payload accepted, in decoded bytes.";
+    pub const MAX_GRID_DIMENSION: u16 = 2_000 => "Largest grid dimension sent in a resize.";
+}
 pub_structs! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct GridSize { pub cols: u16, pub rows: u16 }
 }
-
-impl GridSize {
-    /// A grid size, if both dimensions are in `1..=MAX_GRID_DIMENSION`.
-    #[must_use]
-    pub const fn new(cols: u16, rows: u16) -> Option<Self> {
-        if cols == 0 || rows == 0 || cols > MAX_GRID_DIMENSION || rows > MAX_GRID_DIMENSION {
-            None
-        } else {
-            Some(Self { cols, rows })
-        }
-    }
-}
-
 pub_enums! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub enum ClientFrame { Input(Vec<u8>), Resize(GridSize) }
     #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum FrameError {
@@ -42,97 +26,59 @@ pub_enums! {
     }
 }
 
+impl GridSize {
+    methods! {
+        #[must_use] pub const fn new(cols: u16, rows: u16) -> Option<Self> => "A grid size, if both dimensions are in `1..=MAX_GRID_DIMENSION`." {
+            choose! { cols == 0 || rows == 0 || cols > MAX_GRID_DIMENSION || rows > MAX_GRID_DIMENSION => None; Some(Self { cols, rows }) }
+        }
+    }
+}
 impl ClientFrame {
-    /// The WebSocket message for this frame.
-    #[must_use]
-    pub fn encode(&self) -> SocketMessage {
-        match self {
-            Self::Input(bytes) => SocketMessage::Binary(bytes.clone()),
-            Self::Resize(size) => SocketMessage::Text(format!(
-                "{{\"type\":\"resize\",\"cols\":{},\"rows\":{}}}",
-                size.cols, size.rows
-            )),
+    methods! {
+        #[must_use] pub fn encode(&self) -> SocketMessage => "The WebSocket message for this frame." {
+            lut! { self; Self::Input(bytes) => SocketMessage::Binary(bytes.clone()); Self::Resize(s) => SocketMessage::Text(fmt! { "{{\"type\":\"resize\",\"cols\":{},\"rows\":{}}}", s.cols, s.rows }); }
         }
     }
 }
-
 impl ServerFrame {
-    /// Decodes one WebSocket message.
-    /// # Errors
-    /// [`FrameError`] for a text frame that is not a JSON object with a string `type`, or a known control frame with an invalid payload.
-    pub fn decode(message: SocketMessage) -> Result<Self, FrameError> {
-        match message {
-            SocketMessage::Binary(bytes) => Ok(Self::Output(bytes)),
-            SocketMessage::Text(text) => Self::decode_text(&text),
+    methods! {
+        pub fn decode(message: SocketMessage) -> Result<Self, FrameError> => "Decodes one WebSocket message.\n# Errors\n[`FrameError`] for a text frame that is not a JSON object with a string `type`, or a known control frame with an invalid payload." {
+            lut! { message; SocketMessage::Binary(bytes) => Ok(Self::Output(bytes)); SocketMessage::Text(text) => Self::decode_text(&text); }
         }
-    }
-
-    fn decode_text(text: &str) -> Result<Self, FrameError> {
-        let value: Value = serde_json::from_str(text).map_err(|error| FrameError::NotJson {
-            message: error.to_string(),
-        })?;
-        let Value::Object(raw) = value else {
-            return Err(FrameError::MissingType);
-        };
-        let Some(Value::String(frame_type)) = raw.get("type") else {
-            return Err(FrameError::MissingType);
-        };
-        match frame_type.as_str() {
-            "tmux-replies" => decode_replies(&raw),
-            "clipboard-write" => decode_clipboard(&raw),
-            other => Ok(Self::Unknown {
-                frame_type: other.to_owned(),
-                raw: raw.clone(),
-            }),
+        fn decode_text(text: &str) -> Result<Self, FrameError> {
+            let value: Value = serde_json::from_str(text).map_err(|e| FrameError::NotJson { message: e.to_string() })?;
+            let Value::Object(raw) = value else { return Err(FrameError::MissingType); };
+            let Some(Value::String(frame_type)) = raw.get("type") else { return Err(FrameError::MissingType); };
+            lut! { frame_type.as_str();
+                "tmux-replies" => decode_replies(&raw);
+                "clipboard-write" => decode_clipboard(&raw);
+                other => Ok(Self::Unknown { frame_type: other.to_owned(), raw: raw.clone() });
+            }
         }
     }
 }
 
-fn decode_replies(raw: &Map<String, Value>) -> Result<ServerFrame, FrameError> {
-    let invalid = |message: &str| FrameError::Invalid {
-        frame_type: "tmux-replies",
-        message: message.to_owned(),
-    };
-    let Some(Value::Array(values)) = raw.get("queries") else {
-        return Err(invalid("queries is not an array"));
-    };
-    let queries = values
-        .iter()
-        .map(|value| value.as_str().map(str::to_owned))
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| invalid("a query is not a string"))?;
-    Ok(ServerFrame::TmuxReplies { queries })
-}
-
-fn decode_clipboard(raw: &Map<String, Value>) -> Result<ServerFrame, FrameError> {
-    let invalid = |message: String| FrameError::Invalid {
-        frame_type: "clipboard-write",
-        message,
-    };
-    match raw.get("encoding") {
-        Some(Value::String(encoding)) if encoding == "base64" => {}
-        other => return Err(invalid(format!("encoding is {other:?}, not base64"))),
+methods! {
+    fn decode_replies(raw: &Map<String, Value>) -> Result<ServerFrame, FrameError> {
+        let invalid = |m: &str| FrameError::Invalid { frame_type: "tmux-replies", message: m.to_owned() };
+        let Some(Value::Array(values)) = raw.get("queries") else { return Err(invalid("queries is not an array")); };
+        let queries = values.iter().map(|v| v.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>().ok_or_else(|| invalid("a query is not a string"))?;
+        Ok(ServerFrame::TmuxReplies { queries })
     }
-    let Some(Value::String(encoded)) = raw.get("data") else {
-        return Err(invalid("data is not a string".to_owned()));
-    };
-    let limit = MAX_CLIPBOARD_BYTES.div_ceil(3) * 4;
-    if encoded.is_empty() || encoded.len() > limit {
-        return Err(invalid(format!(
-            "data is {} base64 characters, outside 1..={limit}",
-            encoded.len()
-        )));
+    fn decode_clipboard(raw: &Map<String, Value>) -> Result<ServerFrame, FrameError> {
+        let invalid = |message: String| FrameError::Invalid { frame_type: "clipboard-write", message };
+        match raw.get("encoding") {
+            Some(Value::String(e)) if e == "base64" => {}
+            other => return Err(invalid(fmt! { "encoding is {other:?}, not base64" })),
+        }
+        let Some(Value::String(encoded)) = raw.get("data") else { return Err(invalid("data is not a string".to_owned())); };
+        let limit = MAX_CLIPBOARD_BYTES.div_ceil(3) * 4;
+        if encoded.is_empty() || encoded.len() > limit { return Err(invalid(fmt! { "data is {} base64 characters, outside 1..={limit}", encoded.len() })); }
+        let data = STANDARD.decode(encoded).map_err(|e| invalid(fmt! { "data is not canonical base64: {e}" }))?;
+        if data.is_empty() || data.len() > MAX_CLIPBOARD_BYTES { return Err(invalid(fmt! { "decoded {} bytes", data.len() })); }
+        if std::str::from_utf8(&data).is_err() { return Err(invalid("data is not UTF-8 text".to_owned())); }
+        Ok(ServerFrame::ClipboardWrite { data })
     }
-    let data = STANDARD
-        .decode(encoded)
-        .map_err(|error| invalid(format!("data is not canonical base64: {error}")))?;
-    if data.is_empty() || data.len() > MAX_CLIPBOARD_BYTES {
-        return Err(invalid(format!("decoded {} bytes", data.len())));
-    }
-    if std::str::from_utf8(&data).is_err() {
-        return Err(invalid("data is not UTF-8 text".to_owned()));
-    }
-    Ok(ServerFrame::ClipboardWrite { data })
 }
 
 #[cfg(test)]
@@ -153,8 +99,7 @@ mod tests {
         let past_limit = STANDARD.encode(vec![b'a'; MAX_CLIPBOARD_BYTES + 1]);
         asserts! {
             GridSize::new(0, 24).is_none(); GridSize::new(80, 0).is_none();
-            GridSize::new(MAX_GRID_DIMENSION + 1, 24).is_none();
-            GridSize::new(MAX_GRID_DIMENSION, MAX_GRID_DIMENSION).is_some();
+            GridSize::new(MAX_GRID_DIMENSION + 1, 24).is_none(); GridSize::new(MAX_GRID_DIMENSION, MAX_GRID_DIMENSION).is_some();
             past_limit.len() <= MAX_CLIPBOARD_BYTES.div_ceil(3) * 4;
         }
         eqs! {

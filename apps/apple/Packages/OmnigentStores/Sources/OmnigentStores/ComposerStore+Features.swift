@@ -170,10 +170,8 @@ extension ComposerStore {
       refreshBlocked()
       sendFinished?()
     }
-    let (pendingRow, withdrawFork) = (
-      showSending(message.text, extras: message.extras),
-      awaitsFork(message.text, extras: message.extras)
-    )
+    let pendingRow = showSending(message.text, extras: message.extras)
+    let withdrawFork = awaitsFork(message.text, extras: message.extras)
     do {
       let sent = try await postMessage(
         message.text, extras: message.extras, harness: configuration?.harness, timing: nativeTiming)
@@ -348,10 +346,8 @@ extension ComposerStore {
       return nil
     } catch {
       await eventsBeforeAnswer()
-      inFlight = nil
-      let failure = coreError(error)
-      lastError = failure
-      return failure
+      (inFlight, lastError) = (nil, coreError(error))
+      return lastError
     }
   }
   @discardableResult private func giveBack(_ unsent: UnsentSend, failure: CoreError) -> Bool {
@@ -374,9 +370,8 @@ extension ComposerStore {
     refreshBlocked()
   }
   @discardableResult func settleConfirmedSend() -> Bool {
-    guard let settle = onSendConfirmed, core.confirmReceivedSend(sessionId: sessionID) else {
-      return false
-    }
+    guard let settle = onSendConfirmed, core.confirmReceivedSend(sessionId: sessionID)
+    else { return false }
     onSendConfirmed = nil
     settle()
     if lastError?.isDeliveryUncertain == true { lastError = nil }
@@ -786,13 +781,12 @@ struct SessionRuntimeIdentity: Equatable {
     (agent, harness, wrapper) = (settings.agentId, settings.harness, settings.wrapper)
   }
   init(_ configuration: SessionConfiguration) {
-    (agent, harness) = (configuration.agentId, configuration.harness)
-    wrapper = configuration.wrapper
+    (agent, harness, wrapper) = (
+      configuration.agentId, configuration.harness, configuration.wrapper
+    )
   }
   func conflicts(with other: Self) -> Bool {
-    func differ(_ first: String?, _ second: String?) -> Bool {
-      first != nil && second != nil && first != second
-    }
+    func differ(_ lhs: String?, _ rhs: String?) -> Bool { lhs != nil && rhs != nil && lhs != rhs }
     return differ(agent, other.agent) || differ(harness, other.harness)
       || differ(wrapper, other.wrapper)
   }

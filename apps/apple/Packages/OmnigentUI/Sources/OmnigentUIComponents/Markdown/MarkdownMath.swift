@@ -8,9 +8,7 @@ nonisolated enum MarkdownMath {
     var (output, fence, idx) = ([] as [String], nil as Substring?, 0)
     while idx < lines.count {
       let (line, trimmed) = (lines[idx], lines[idx].drop(while: { $0 == " " }))
-      let run =
-        trimmed.first == "`" || trimmed.first == "~"
-        ? trimmed.prefix(while: { $0 == trimmed.first }) : ""
+      let run = trimmed.first == "`" || trimmed.first == "~" ? trimmed.prefix(while: { $0 == trimmed.first }) : ""
       let marker: Substring? = run.count >= 3 ? run : nil
       if let marker {
         if fence == nil {
@@ -19,33 +17,24 @@ nonisolated enum MarkdownMath {
           fence = nil
         }
       }
-      if fence == nil, marker == nil, trimmed.first == "$" || trimmed.first == "\\",
-        let (tex, end) = displayMath(lines, from: idx)
-      {
+      if fence == nil, marker == nil, trimmed.first == "$" || trimmed.first == "\\", let (tex, end) = displayMath(lines, from: idx) {
         let indent = String(line.prefix(while: { $0 == " " }))
         output += [indent + "```math"] + tex.rawLines.map { indent + $0 } + [indent + "```"]
         idx = end + 1
       } else {
-        output.append(
-          fence == nil && marker == nil && mayContainMath(line)
-            ? inlineMath(String(line)) : String(line))
+        output.append(fence == nil && marker == nil && mayContainMath(line) ? inlineMath(String(line)) : String(line))
         idx += 1
       }
     }
     return output.nlJoined
   }
-  static func inlineSource(_ code: String) -> String? {
-    code.first == inlineMarker ? String(code.dropFirst()) : nil
-  }
+  static func inlineSource(_ code: String) -> String? { code.first == inlineMarker ? String(code.dropFirst()) : nil }
   private static func mayContainMath(_ text: some StringProtocol) -> Bool {
-    zip(text.utf8, text.utf8.dropFirst()).contains {
-      ($0 == 36 && $1 == 36) || ($0 == 92 && ($1 == 40 || $1 == 91))
-    }
+    zip(text.utf8, text.utf8.dropFirst()).contains { ($0 == 36 && $1 == 36) || ($0 == 92 && ($1 == 40 || $1 == 91)) }
   }
   private static func displayMath(_ lines: [Substring], from start: Int) -> (String, Int)? {
     let first = lines[start].trimmedSpaces
-    let (open, close) =
-      first.hasPrefix("$$") ? ("$$", "$$") : first.hasPrefix("\\[") ? ("\\[", "\\]") : ("", "")
+    let (open, close) = first.hasPrefix("$$") ? ("$$", "$$") : first.hasPrefix("\\[") ? ("\\[", "\\]") : ("", "")
     guard !open.isEmpty else { return nil }
     let rest = first.dropFirst(open.count)
     if rest.count >= close.count, rest.hasSuffix(close), !rest.dropLast(close.count).isEmpty {
@@ -81,16 +70,12 @@ nonisolated enum MarkdownMath {
         (output, idx) = (output + String(chars[idx..<pos]), pos)
       } else if idx + 1 < chars.count, char == "\\" {
         let next = chars[idx + 1]
-        if let closer: Character = next == "(" ? ")" : next == "[" ? "]" : nil,
-          let end = find("\\", closer, in: chars, from: idx + 2)
-        {
+        if let closer: Character = next == "(" ? ")" : next == "[" ? "]" : nil, let end = find("\\", closer, in: chars, from: idx + 2) {
           (output, idx) = (output + code(String(chars[idx + 2..<end])), end + 2)
         } else {
           (output, idx) = (output + String([char, next]), idx + 2)
         }
-      } else if idx + 1 < chars.count, char == "$", chars[idx + 1] == "$",
-        let end = find("$", "$", in: chars, from: idx + 2), end > idx + 2
-      {
+      } else if idx + 1 < chars.count, char == "$", chars[idx + 1] == "$", let end = find("$", "$", in: chars, from: idx + 2), end > idx + 2 {
         (output, idx) = (output + code(String(chars[idx + 2..<end])), end + 2)
       } else {
         output.append(char)
@@ -99,16 +84,12 @@ nonisolated enum MarkdownMath {
     }
     return output
   }
-  private static func find(
-    _ first: Character, _ second: Character, in chars: [Character], from start: Int
-  ) -> Int? {
+  private static func find(_ first: Character, _ second: Character, in chars: [Character], from start: Int) -> Int? {
     (start..<max(start, chars.count - 1)).first { chars[$0] == first && chars[$0 + 1] == second }
   }
   private static func code(_ tex: String) -> String {
-    let fence = String(
-      repeating: "`", count: (tex.split(whereSeparator: { $0 != "`" }).map(\.count).max() ?? 0) + 1)
-    let suffix = tex.hasSuffix("`") ? " " : ""
-    return fence + String(inlineMarker) + tex.trimmedSpaces + suffix + fence
+    let fence = String(repeating: "`", count: (tex.split(whereSeparator: { $0 != "`" }).map(\.count).max() ?? 0) + 1)
+    return fence + String(inlineMarker) + tex.trimmedSpaces + (tex.hasSuffix("`") ? " " : "") + fence
   }
 }
 nonisolated struct MathText {
@@ -159,8 +140,7 @@ nonisolated struct MathText {
     switch name {
     case "frac", "dfrac", "tfrac": return Self.grouped(argument()) + "/" + Self.grouped(argument())
     case "sqrt": return "√" + Self.grouped(argument())
-    case "text", "textrm", "mathrm", "mathbf", "mathit", "mathsf", "mathtt", "operatorname",
-      "boldsymbol", "mathcal", "textbf", "textit", "mathbb":
+    case "text", "textrm", "mathrm", "mathbf", "mathit", "mathsf", "mathtt", "operatorname", "boldsymbol", "mathcal", "textbf", "textit", "mathbb":
       let content = argument()
       return name == "mathbb" ? String(content.map { Self.doubleStruck[$0] ?? $0 }) : content
     case "begin", "end":
@@ -170,27 +150,17 @@ nonisolated struct MathText {
     default: return Self.symbols[name] ?? "\\" + name
     }
   }
-  private static func grouped(_ text: String) -> String {
-    text.count > 1 && text.contains(where: { "+-−*/ =".contains($0) }) ? "(\(text))" : text
-  }
-  private static func script(_ text: String, map: [Character: Character], marker: String) -> String
-  {
+  private static func grouped(_ text: String) -> String { text.count > 1 && text.contains(where: { "+-−*/ =".contains($0) }) ? "(\(text))" : text }
+  private static func script(_ text: String, map: [Character: Character], marker: String) -> String {
     let mapped = text.compactMap { map[$0] }
-    return mapped.count == text.count
-      ? String(mapped) : marker + (text.count == 1 ? text : "(\(text))")
+    return mapped.count == text.count ? String(mapped) : marker + (text.count == 1 ? text : "(\(text))")
   }
-  private static func charMap(_ keys: String, _ values: String) -> [Character: Character] {
-    Dictionary(uniqueKeysWithValues: zip(keys, values))
-  }
+  private static func charMap(_ keys: String, _ values: String) -> [Character: Character] { Dictionary(uniqueKeysWithValues: zip(keys, values)) }
   private static let spacing: [Character: String] = [
-    ",": "\u{2009}", ";": " ", ":": " ", "!": "", " ": " ", "\\": "\n", "{": "{", "}": "}",
-    "%": "%", "$": "$", "#": "#", "&": "&", "_": "_", "|": "‖",
+    ",": "\u{2009}", ";": " ", ":": " ", "!": "", " ": " ", "\\": "\n", "{": "{", "}": "}", "%": "%", "$": "$", "#": "#", "&": "&", "_": "_", "|": "‖",
   ]
-  private static let superscripts = charMap(
-    "0123456789+-−=()niabcdefghjklmoprstuvwxyzT′*",
-    "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ⁿⁱᵃᵇᶜᵈᵉᶠᵍʰʲᵏˡᵐᵒᵖʳˢᵗᵘᵛʷˣʸᶻᵀ′*")
-  private static let subscripts = charMap(
-    "0123456789+-−=()aehijklmnoprstuvx", "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ")
+  private static let superscripts = charMap("0123456789+-−=()niabcdefghjklmoprstuvwxyzT′*", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ⁿⁱᵃᵇᶜᵈᵉᶠᵍʰʲᵏˡᵐᵒᵖʳˢᵗᵘᵛʷˣʸᶻᵀ′*")
+  private static let subscripts = charMap("0123456789+-−=()aehijklmnoprstuvx", "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ")
   private static let doubleStruck = charMap("RNZQCPE", "ℝℕℤℚℂℙ𝔼")
   private static let symbols: [String: String] = {
     let raw =
@@ -205,13 +175,11 @@ nonisolated struct MathText {
       + "vdots:⋮ ddots:⋱ hbar:ℏ ell:ℓ Re:ℜ Im:ℑ to:→ rightarrow:→ leftarrow:← Rightarrow:⇒ "
       + "Leftarrow:⇐ leftrightarrow:↔ Leftrightarrow:⇔ iff:⇔ implies:⇒ mapsto:↦ uparrow:↑ "
       + "downarrow:↓ langle:⟨ rangle:⟩ lceil:⌈ rceil:⌉ lfloor:⌊ rfloor:⌋ mid:∣ quad:\u{2003} "
-      + "qquad:\u{2003}\u{2003} log ln exp sin cos tan lim max min det therefore:∴ because:∵ "
-      + "star:⋆ bullet:• checkmark:✓"
-    return Dictionary(
-      uniqueKeysWithValues: raw.split(separator: " ").map { entry in
-        let pair = entry.split(separator: ":", maxSplits: 1)
-        return (String(pair[0]), String(pair.count > 1 ? pair[1] : pair[0]))
-      })
+      + "qquad:\u{2003}\u{2003} log ln exp sin cos tan lim max min det therefore:∴ because:∵ star:⋆ bullet:• checkmark:✓"
+    return Dictionary(uniqueKeysWithValues: raw.split(separator: " ").map { entry in
+      let pair = entry.split(separator: ":", maxSplits: 1)
+      return (String(pair[0]), String(pair.count > 1 ? pair[1] : pair[0]))
+    })
   }()
 }
 nonisolated enum MathSpanAttribute: AttributedStringKey {

@@ -87,9 +87,8 @@ public final class PhoneRelayRoutes: Sendable {
   func removeRequest(_ id: UUID, for target: Target) { state.withLock { $0.traffic[target]?.requests[id] = nil } }
   struct Target: Hashable {
     let origin: String
-    private let isPlaintext: Bool
+    private let isPlaintext, hasRootDot: Bool
     private let defaultSecureOrigin: String?
-    private let hasRootDot: Bool
     init?(_ url: URL?) throws(TransportError) {
       guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw .Other(message: "Missing request URL.") }
       hasRootDot = parts.host?.hasSuffix(".") == true
@@ -428,13 +427,11 @@ private final class WorkspaceSocketOutput: Sendable {
       guard state.open else { return exchange.cancel() }
       let prev = state.lastWrite
       Task { [exchange] in
-        let deadline = afterDelay(.seconds(2)) { exchange.cancel() }
-        defer {
-          deadline.cancel()
-          exchange.cancel()
-        }
-        _ = try? await prev?.value
-        _ = try? await exchange.write(.closed(code: code, reason: reason))
+        defer { exchange.cancel() }
+        await withDeadline(.seconds(2), onTimeout: { exchange.cancel() }, body: {
+          _ = try? await prev?.value
+          _ = try? await exchange.write(.closed(code: code, reason: reason))
+        })
       }
     }
   }
@@ -479,11 +476,7 @@ public enum PairedWorkspaceReply: Codable, Sendable, Equatable {
 }
 enum PairedWorkspaceChannel {
   static let serviceType = "_omni-share._tcp"
-  static let requestLimit = 128 * 1024
-  static let chunkLimit = 64 * 1024
-  static let transportLimit = 12 * 1024 * 1024
-  static let httpBodyLimit = 64 * 1024 * 1024
-  static let replyLimit = 8 * 1024 * 1024
+  static let (requestLimit, chunkLimit, transportLimit, httpBodyLimit, replyLimit) = (128 * 1024, 64 * 1024, 12 * 1024 * 1024, 64 * 1024 * 1024, 8 * 1024 * 1024)
   static let queue = DispatchQueue(label: "ai.omnigent.paired-workspace", qos: .userInitiated)
   static func nearbyEndpoint(id: UUID, interface: NWInterface? = nil) -> NWEndpoint { .service(name: id.uuidString, type: serviceType, domain: "local.", interface: interface) }
   static func exchange(_ request: PairedWorkspaceRequest, link: PhoneRelayLink, host: NWEndpoint.Host, route: PairedWorkspaceRoute = PairedWorkspaceRoute()) async throws -> PairedWorkspaceReply {
@@ -492,11 +485,11 @@ enum PairedWorkspaceChannel {
       defer { channel.cancel() }
       let conn = try await channel.open()
       let timeout: Duration = if case .identity = request { .seconds(8) } else { .seconds(30) }
-      let deadline = afterDelay(timeout) { conn.forceCancel() }
-      defer { deadline.cancel() }
-      try Task.checkCancellation()
-      try await write(request, to: conn, limit: requestLimit)
-      return try await read(PairedWorkspaceReply.self, from: conn, limit: replyLimit)
+      return try await withDeadline(timeout, onTimeout: { conn.forceCancel() }, body: {
+        try Task.checkCancellation()
+        try await write(request, to: conn, limit: requestLimit)
+        return try await read(PairedWorkspaceReply.self, from: conn, limit: replyLimit)
+      })
     }, onCancel: { channel.cancel() })
   }
   @concurrent static func read<Value: Decodable & Sendable>(_ type: Value.Type, from connection: NWConnection, limit: Int) async throws -> Value {
@@ -525,9 +518,7 @@ enum PairedWorkspaceChannel {
       default: .Offline(message: localizedDescription)
       }
     }
-    var errorDescription: String? {
-      Self.messages[self]
-    }
+    var errorDescription: String? { Self.messages[self] }
     private static let messages: [Self: String] = [
       .closed: "The Mac sharing connection closed.",
       .size: "The workspace response exceeds the sharing limit.",
@@ -636,22 +627,22 @@ final class PairedWorkspaceConnection: Sendable {
       })
     }
     browser.stateUpdateHandler = { if case .cancelled = $0 { result.finish() } else if case .failed = $0 { result.finish() } }
-    let deadline = afterDelay(.seconds(3)) { result.finish() }
     defer {
-      deadline.cancel()
       result.finish()
       browser.cancel()
       state.withLock { $0.browser = nil }
     }
     browser.start(queue: Channel.queue)
-    var fallback: NWEndpoint?
-    for await interfaces in events where !interfaces.isEmpty {
-      let alternate = lan.flatMap { failed in interfaces.first { $0 != failed } }
-      fallback = Channel.nearbyEndpoint(id: id, interface: alternate)
-      if alternate != nil { break }
-    }
-    try Task.checkCancellation()
-    return fallback
+    return try await withDeadline(.seconds(3), onTimeout: { result.finish() }, body: {
+      var fallback: NWEndpoint?
+      for await interfaces in events where !interfaces.isEmpty {
+        let alternate = lan.flatMap { failed in interfaces.first { $0 != failed } }
+        fallback = Channel.nearbyEndpoint(id: id, interface: alternate)
+        if alternate != nil { break }
+      }
+      try Task.checkCancellation()
+      return fallback
+    })
   }
   private func makeCandidate(_ endpoint: NWEndpoint) throws -> NWConnection {
     let params = NWParameters(tls: link.tlsOptions(), tcp: NWProtocolTCP.Options())
@@ -678,20 +669,14 @@ final class PairedWorkspaceConnection: Sendable {
       default: break
       }
     }
-    let deadline = afterDelay(timeout) { result.finish(throwing: Channel.ChannelError.unreachable) }
-    defer { deadline.cancel() }
     connection.start(queue: Channel.queue)
-    for try await _ in events {}
+    try await withDeadline(timeout, onTimeout: { result.finish(throwing: Channel.ChannelError.unreachable) }, body: { for try await _ in events {} })
   }
 }
 /// Account metadata supplied by the Mac that authenticated the pairing.
 public struct PairedWorkspaceIdentity: Codable, Sendable, Equatable {
-  private let baseURL: String
-  private let name: String?
-  private let userID: String
-  private let accountID: String
-  private let mode: String
-  private let unsupportedMode: String?
+  private let baseURL, userID, accountID, mode: String
+  private let name, unsupportedMode: String?
   /// Older sharing hosts omit this capability.
   public let sandboxChromeProvider: String?
   /// Copies the display and account identity fields from the core.
@@ -720,8 +705,7 @@ public struct PairedTransportRequest: Codable, Sendable {
     var scheme: String { self == .socket ? "wss" : "https" }
   }
   let kind: Kind
-  private let method: String
-  private let route: String
+  private let method, route: String
   private let headers: [PairedTransportHeader]
   let bodyLength: Int?
   init(request: HttpRequest, kind: Kind, serverURL: URL) throws {
@@ -763,8 +747,7 @@ public struct PairedTransportRequest: Codable, Sendable {
   }
 }
 struct PairedTransportHeader: Codable, Sendable {
-  let name: String
-  let value: String
+  let name, value: String
   init(_ header: HttpHeader) { (name, value) = (header.name, header.value) }
   var httpHeader: HttpHeader { HttpHeader(name: name, value: value) }
   static let requestNames: Set<String> = [

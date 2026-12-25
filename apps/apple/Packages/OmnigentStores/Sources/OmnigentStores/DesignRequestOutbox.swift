@@ -53,8 +53,7 @@ nonisolated public struct DesignOutboxRequest: Identifiable, Hashable, Sendable 
   public let text: String
   /// The files it carries (its screenshot).
   public let files: [File]
-  /// When it was made.
-  public let madeAt: Date
+  let madeAt: Date
   /// Where it stands.
   public internal(set) var status: Status
   /// Sending, and the server hasn't answered for a while.
@@ -192,7 +191,8 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
           fail(next.id, Copy.accountChanged, canRetry: true)
           continue
         }
-        (requests[idx].owner, requests[idx].status) = (signedIn, .sending)
+        requests[idx].owner = signedIn
+        requests[idx].status = .sending
         persisted(next.id)
         switch await attempt(requests[idx]) {
         case .sent:
@@ -215,7 +215,8 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
   }
   func set(_ id: UUID, _ status: DesignOutboxRequest.Status) {
     guard let idx = requestIndex(id) else { return }
-    (requests[idx].status, requests[idx].isSlow) = (status, false)
+    requests[idx].status = status
+    requests[idx].isSlow = false
     persisted(id)
   }
   private func wait(until condition: () -> Bool, atMost: Duration? = nil) async -> Bool {
@@ -242,19 +243,17 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
       var pending: CheckedContinuation<DesignOutboxAttempt, Never>?
       var timers: [Task<Void, Never>] = []
       var delivery: Task<Void, Never>?
-      init(_ continuation: CheckedContinuation<DesignOutboxAttempt, Never>) {
-        pending = continuation
-      }
+      init(_ cont: CheckedContinuation<DesignOutboxAttempt, Never>) { pending = cont }
       func finish(_ result: DesignOutboxAttempt) {
-        guard let continuation = pending else { return }
+        guard let cont = pending else { return }
         pending = nil
         for timer in timers { timer.cancel() }
         if case .stalled = result { delivery?.cancel() }
-        continuation.resume(returning: result)
+        cont.resume(returning: result)
       }
     }
-    return await withCheckedContinuation { continuation in
-      let race = Race(continuation)
+    return await withCheckedContinuation { cont in
+      let race = Race(cont)
       race.timers = [
         Task { [weak self] in
           if await sleepIfNotCancelled(for: timing.slow), let self,
@@ -785,20 +784,22 @@ nonisolated public enum WorkspaceMapping {
   }
   static func preview(_ preview: OmnigentCoreFFI.FilePreview) -> OmnigentWorkspaceUI.FilePreview {
     switch preview {
-    case .text(let text): return .text(text)
-    case .image(let format, let data): return .image(format: format, data: data)
-    case .pdf(let data, let truncated): return .pdf(data: data, truncated: truncated)
+    case .text(let text): .text(text)
+    case .image(let format, let data): .image(format: format, data: data)
+    case .pdf(let data, let truncated): .pdf(data: data, truncated: truncated)
     case .model(let format, let data, let truncated):
-      return .model(format: format, data: data, truncated: truncated)
+      .model(format: format, data: data, truncated: truncated)
     case .spreadsheet(let format, let data, let truncated):
-      let kind: OmnigentWorkspaceUI.SpreadsheetFormat = format == .xlsx ? .xlsx : .parquet
-      return .spreadsheet(
-        format: kind,
-        preview: SpreadsheetReader.read(
-          data, format: kind, truncated: truncated, decompressLZO: workspaceDecompressLzo
-        ) { spreadsheetTable($0) })
-    case .video: return .video
-    case .binary(let reason, _): return .binary(reason: reason)
+      {
+        let kind: OmnigentWorkspaceUI.SpreadsheetFormat = format == .xlsx ? .xlsx : .parquet
+        return .spreadsheet(
+          format: kind,
+          preview: SpreadsheetReader.read(
+            data, format: kind, truncated: truncated, decompressLZO: workspaceDecompressLzo
+          ) { spreadsheetTable($0) })
+      }()
+    case .video: .video
+    case .binary(let reason, _): .binary(reason: reason)
     }
   }
   static func dataTable(_ table: WorkspaceDataTable) -> DataTablePreview {
@@ -821,9 +822,9 @@ nonisolated public enum WorkspaceMapping {
       records: records.records, totalRows: UInt64(clamping: records.totalRows),
       totalColumns: UInt64(clamping: records.totalColumns), description: records.description,
       textCut: records.textCut
-    ).map { table in
-      var preview = dataTable(table)
-      preview.format = table.description
+    ).map {
+      var preview = dataTable($0)
+      preview.format = $0.description
       return preview
     }
   }

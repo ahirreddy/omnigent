@@ -144,7 +144,8 @@ private final class ServerSettingsList: NativeSlot {
               if let push = source.pushPane { push(pane) } else {
                 ctx.presentSheet(pane.title) { sheet in
                   let view = source.makePane(pane, in: sheet)
-                  (self?.presentedPane, self?.presented) = (pane, view)
+                  self?.presentedPane = pane
+                  self?.presented = view
                   return view
                 }
               }

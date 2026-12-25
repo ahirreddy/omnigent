@@ -1,13 +1,13 @@
-public import Foundation
+import Foundation
 import OSLog
 import Observation
-public import OmnigentCoreFFI
+import OmnigentCoreFFI
 import OmnigentPlatform
-public import OmnigentRemoteBrowser
+import OmnigentRemoteBrowser
 import OmnigentStores
 import OmnigentTerminalStores
 import OmnigentTerminalUI
-public import OmnigentUIComponents
+import OmnigentUIComponents
 
 struct TabRestorationBinding {
   let session: ServerSession
@@ -222,8 +222,7 @@ struct TabRestorationBinding {
   }
 }
 extension ServerSession {
-  /// Restores the saved tab page when navigation hasn't already selected a destination.
-  public func restoreTabPage(
+  func restoreTabPage(
     _ saved: SidebarDestination?, current: SidebarDestination?, select: (SidebarDestination) -> Void
   ) {
     if current == nil, let saved { select(saved) }
@@ -309,37 +308,26 @@ enum TabAdapter {
       item.title =
         store?.controllers[terminalID]?.title ?? row?.terminal.displayLabel ?? tab.title
         ?? "Terminal"
-      (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
       item.status = row.map(terminalStatus) ?? .none
-    case .pullRequest(let sessionID, let url, let commit):
+    case .pullRequest(_, let url, let commit):
       if let url, let address = URL(string: url) {
         let title = "PR #" + address.lastPathComponent
-        item.title = tab.title ?? (commit.map { title + " · " + $0.prefix(7) } ?? title)
-        item.link = address
+        (item.title, item.link) = (
+          tab.title ?? (commit.map { title + " · " + $0.prefix(7) } ?? title), address
+        )
       } else {
         item.title = tab.title ?? TabKind.pullRequest.label
       }
-      (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
-    case .workspaceFiles(let sessionID, let path, _, _):
-      let fallback = path.map { ($0 as NSString).lastPathComponent } ?? TabKind.files.label
-      item.title = tab.title ?? fallback
-      (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
-    case .workspaceChanges(let sessionID, let path, _):
-      let fallback =
-        path.map { "\(($0 as NSString).lastPathComponent) (Diff)" } ?? TabKind.changes.label
-      item.title = tab.title ?? fallback
-      (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
-    case .workspaceTasks(let sessionID):
-      item.title = tab.title ?? TabKind.tasks.label
-      (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
-    case .workspaceAgents(let sessionID):
-      item.title = tab.title ?? TabKind.agents.label
-      (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
-    case .workspaceSearch(let sessionID, _):
-      item.title = tab.title ?? TabKind.search.label
-      (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
+    case .workspaceFiles(_, let path, _, _):
+      item.title =
+        tab.title ?? path.map { ($0 as NSString).lastPathComponent } ?? TabKind.files.label
+    case .workspaceChanges(_, let path, _):
+      item.title =
+        tab.title ?? path.map { "\(($0 as NSString).lastPathComponent) (Diff)" }
+        ?? TabKind.changes.label
+    case .workspaceTasks, .workspaceAgents, .workspaceSearch:
+      item.title = tab.title ?? tab.content.kind.label
     case .remoteBrowser(let sessionID, let tabID):
-      (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
       if let store = session.remoteBrowsers?.existingStore(sessionID: sessionID, tabID: tabID) {
         let navigation = store.navigation
         let url = URL(string: navigation.url)
@@ -360,13 +348,19 @@ enum TabAdapter {
     case .browser(let browserID):
       if let status = browser?.status(of: browserID) {
         (item.title, item.link) = (pageTitle(status.title, url: status.url), status.url)
-        item.isPlayingAudio = status.isAudible
+        (item.isPlayingAudio, item.agentControl) = (status.isAudible, status.agentControl)
         (item.favicon, item.profileColor) = (status.favicon, status.profileColor)
-        item.agentControl = status.agentControl
         item.status = status.hasError ? .failed : (status.isLoading ? .loading : .none)
       } else {
         item.title = tab.title ?? "Browser"
       }
+    }
+    switch tab.content {
+    case .terminal(let id, _), .pullRequest(let id, _, _), .workspaceFiles(let id, _, _, _),
+      .workspaceChanges(let id, _, _), .workspaceTasks(let id), .workspaceAgents(let id),
+      .workspaceSearch(let id, _), .remoteBrowser(let id, _):
+      (item.subtitle, item.canDuplicate) = (list.title(of: id), false)
+    default: break
     }
     (item.groupID, item.leadsGroup) = (sessionID, tab.content.isPrimaryChat)
     item.canMoveToNewWindow = tab.content.ownWindowSessionID != nil
@@ -648,22 +642,18 @@ struct AgentBrowserTabContainer: PageAdapter {
   func stop() { local.hide(host: host) }
 }
 private let remoteBrowserLogger = Logger(subsystem: "ai.omnigent.remote-browser", category: "tabs")
-/// Which remote browser connector this build uses, and whether the new-tab menus offer remote tabs.
-public enum RemoteBrowserAvailability {
-  /// The user default that offers remote browser tabs whatever the server says.
-  public static let enabledDefault = "OmnigentRemoteBrowser"
-  /// The user default that turns on the fixture host.
-  public static let fixtureDefault = "OmnigentRemoteBrowserFixture"
-  /// The connector for a connection: the fixture host when its default is on, else the core's.
-  public static func connector(
+enum RemoteBrowserAvailability {
+  static let enabledDefault = "OmnigentRemoteBrowser"
+  static let fixtureDefault = "OmnigentRemoteBrowserFixture"
+  static func connector(
     core: ClientCore?, sandbox: (any SandboxChromeTransport)? = nil,
     defaults: UserDefaults = .standard
   ) -> (any RemoteBrowserConnecting)? {
-    if defaults.bool(forKey: fixtureDefault) { return FixtureRemoteBrowser.shared }
-    return core.map { CoreRemoteBrowserConnector(core: $0, sandbox: sandbox) }
+    defaults.bool(forKey: fixtureDefault)
+      ? FixtureRemoteBrowser.shared
+      : core.map { CoreRemoteBrowserConnector(core: $0, sandbox: sandbox) }
   }
-  /// Whether a development default offers remote tabs without asking the server.
-  public static func forced(defaults: UserDefaults = .standard) -> Bool {
+  static func forced(defaults: UserDefaults = .standard) -> Bool {
     defaults.bool(forKey: enabledDefault) || defaults.bool(forKey: fixtureDefault)
   }
 }

@@ -6,7 +6,6 @@ import OSLog
 public import OmnigentCoreFFI
 import Security
 import Synchronization
-
 #if os(macOS)
   import AppKit
 #else
@@ -46,8 +45,7 @@ public final class KeychainSecureStore: SecureStore, Sendable {
   }
   /// Stores `value` under `key`, replacing any existing value.
   public func set(key: SecureStoreKey, value: Data) throws(SecureStoreError) {
-    let query = baseQuery(for: key)
-    let attrs: [CFString: Any] = [kSecValueData: value, kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
+    let (query, attrs): ([CFString: Any], [CFString: Any]) = (baseQuery(for: key), [kSecValueData: value, kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly])
     switch SecItemUpdate(query as CFDictionary, attrs as CFDictionary) {
     case errSecSuccess: return
     case errSecItemNotFound:
@@ -340,11 +338,6 @@ public final class LoopbackRedirectListener: Sendable {
     var callbackWaiter: CallbackWaiter?
     var outcome: Result<URL, LoopbackRedirectError>?
   }
-  private struct Pending {
-    let listener: NWListener?
-    let callback: CallbackWaiter?
-    let start: StartWaiter?
-  }
   private let state = Mutex(State())
   private let queue = DispatchQueue(label: "ai.omnigent.loopback-redirect")
   private let makeListener: @Sendable (NWParameters) throws -> NWListener
@@ -398,6 +391,11 @@ public final class LoopbackRedirectListener: Sendable {
   }
   /// Stops listening and fails any pending wait with ``LoopbackRedirectError/cancelled``.
   public func cancel() { finish(.failure(.cancelled)) }
+  private struct Pending {
+    let listener: NWListener?
+    let callback: CallbackWaiter?
+    let start: StartWaiter?
+  }
   private func finish(_ outcome: Result<URL, LoopbackRedirectError>, startFailure: LoopbackRedirectError = .cancelled) {
     guard let pending = state.withLock({ state -> Pending? in
       guard state.outcome == nil else { return nil }
@@ -415,8 +413,7 @@ public final class LoopbackRedirectListener: Sendable {
     switch newState {
     case .ready:
       let (port, waiter) = state.withLock { ($0.listener?.port?.rawValue, $0.listener?.port != nil ? exchange(&$0.startWaiter, nil) : nil) }
-      if let port { waiter?.resume(returning: .success(port)) }
-      else {
+      if let port { waiter?.resume(returning: .success(port)) } else {
         let err = LoopbackRedirectError.failed(message: "The listener is ready without a port.")
         finish(.failure(err), startFailure: err)
       }
@@ -467,10 +464,7 @@ public final class LoopbackRedirectListener: Sendable {
     case complete(URL)
     case refuse(status: Int, reason: String, body: String)
   }
-  struct RequestLine: Equatable {
-    let method: String
-    let target: String
-  }
+  struct RequestLine: Equatable { let method, target: String }
   static func decision(for line: RequestLine, expectedPath: String?, port: UInt16?, host: String) -> RequestDecision {
     let malformed = RequestDecision.refuse(status: 400, reason: "Bad Request", body: "Malformed request.")
     guard !line.method.isEmpty else { return malformed }
@@ -480,7 +474,7 @@ public final class LoopbackRedirectListener: Sendable {
   }
   private static func callbackURL(host: String, port: UInt16?, target: String) -> URL? { port.flatMap { URL(string: "http://\(host):\($0)\(target)") } }
   static func requestLine(in buffer: Data) -> RequestLine? {
-    guard buffer.firstRange(of: Data("\r\n\r\n".utf8)) != nil else { return nil }
+    guard buffer.firstRange(of: crlfDelimiter) != nil else { return nil }
     let parts = String(bytes: buffer, encoding: .utf8)?.components(separatedBy: "\r\n").first?.split(separator: " ") ?? []
     return parts.count == 3 ? RequestLine(method: String(parts[0]), target: String(parts[1])) : RequestLine(method: "", target: "")
   }
@@ -559,11 +553,10 @@ private final class OutcomeWaiter: Sendable {
   private let state = Mutex(State.idle)
   func wait(_ cont: OutcomeContinuation) -> Bool {
     guard let early = state.withLock({ state -> Result<URL, WebAuthenticationError>? in
-      if case .ready(let res) = state {
+      if case .ready(let res) = exchange(&state, .waiting(cont)) {
         state = .done
         return res
       }
-      state = .waiting(cont)
       return nil
     }) else { return true }
     cont.resume(returning: early)

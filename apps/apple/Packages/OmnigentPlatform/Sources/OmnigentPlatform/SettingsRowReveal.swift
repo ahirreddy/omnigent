@@ -1,11 +1,9 @@
 import Foundation
-
 #if os(macOS)
   public import AppKit
 #else
   public import UIKit
 #endif
-
 /// One selection in Settings search targeting an indexed row anchor.
 public struct SettingsRowRequest: Equatable, Sendable {
   /// Identifier shared by the search index and destination control.
@@ -14,7 +12,6 @@ public struct SettingsRowRequest: Equatable, Sendable {
   /// Creates a fresh request for `anchor`.
   public init(anchor: String) { self.anchor = anchor }
 }
-
 /// Cross-platform Settings search highlight and scroll-reveal coordinator.
 @MainActor public final class NativeSettingsRowReveal {
   private let anchor: String
@@ -25,10 +22,7 @@ public struct SettingsRowRequest: Equatable, Sendable {
     private let appKit: AppKitSettingsRow
   #endif
   /// Coordinates search highlight and focus reveal for `row` and its `control`.
-  public init(
-    _ anchor: String, row: NativeView, control: NativeControl,
-    reveal: @escaping (NativeView) -> Void = { _ in }
-  ) {
+  public init(_ anchor: String, row: NativeView, control: NativeControl, reveal: @escaping (NativeView) -> Void = { _ in }) {
     (self.anchor, self.row, self.control, self.reveal) = (anchor, row, control, reveal)
     #if os(macOS)
       appKit = AppKitSettingsRow(anchor, row: row, control: control)
@@ -57,7 +51,6 @@ public struct SettingsRowRequest: Equatable, Sendable {
     #endif
   }
 }
-
 #if os(macOS)
   /// Connects an AppKit settings control to Settings search reveal and focus.
   @MainActor public final class AppKitSettingsRow {
@@ -69,9 +62,7 @@ public struct SettingsRowRequest: Equatable, Sendable {
     private var enabled = true
     private var scheduled: Task<Void, Never>?
     /// Creates a reveal coordinator for `row` and `control` matching `anchor`.
-    public init(_ anchor: String, row: NSView, control: NSControl) {
-      (self.anchor, self.row, self.control) = (anchor, row, control)
-    }
+    public init(_ anchor: String, row: NSView, control: NSControl) { (self.anchor, self.row, self.control) = (anchor, row, control) }
     /// Applies search reveal state from `context` and returns any active highlight color.
     public func update(in context: NativeViewContext) -> NSColor? {
       let next = context.requestedSettingsRow.flatMap { $0.anchor == anchor ? $0 : nil }
@@ -85,9 +76,7 @@ public struct SettingsRowRequest: Equatable, Sendable {
     }
     /// Retries a pending reveal once the control attaches to a window.
     public func revealIfMounted() {
-      guard let request, scheduled == nil, let row, let control, unsafe control.window != nil else {
-        return
-      }
+      guard let request, scheduled == nil, let row, let control, unsafe control.window != nil else { return }
       scheduled = Task { @MainActor [weak self, weak row, weak control] in
         guard let self, !Task.isCancelled, self.request == request else { return }
         guard let row, let control, let window = unsafe control.window else {
@@ -100,7 +89,6 @@ public struct SettingsRowRequest: Equatable, Sendable {
       }
     }
   }
-
   /// Type-erased AppKit settings section view, updater, and height measurer.
   public struct NativeSettingsContent: Sendable {
     /// Stable identity for rebinding a settings control across presentations.
@@ -127,9 +115,7 @@ public struct SettingsRowRequest: Equatable, Sendable {
       viewType = ObjectIdentifier(Content.self)
       self.reuseID = reuseID.map { ReuseID(name: $0, type: ObjectIdentifier(Content.self)) }
       self.makeView = makeView
-      self.update = { view, environment in
-        if let view = view as? Content { update(view, environment) }
-      }
+      self.update = { view, environment in if let view = view as? Content { update(view, environment) } }
       self.height = { view, width in (view as? Content).map { height($0, width) } ?? 0 }
     }
   }

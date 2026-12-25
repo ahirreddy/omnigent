@@ -1,38 +1,22 @@
 //! Byte-level server-sent events parser.
 
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{build, choose, lut, methods, pub_consts, pub_enums, pub_structs};
 use thiserror::Error;
 
-/// Default cap on one line, in bytes, excluding the line terminator. It matches `NativeLab`.
-pub const DEFAULT_MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
-
-/// Default cap on one event: the bytes of all its non-comment lines. It matches `NativeLab`.
-pub const DEFAULT_MAX_EVENT_BYTES: usize = 4 * 1024 * 1024;
-
-/// The `data` payload the server sends to close the stream on purpose.
-pub const DONE_SENTINEL: &str = "[DONE]";
-
-const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+pub_consts! {
+    pub const DEFAULT_MAX_LINE_BYTES: usize = 4 * 1024 * 1024 => "Default cap on one line, in bytes.";
+    pub const DEFAULT_MAX_EVENT_BYTES: usize = 4 * 1024 * 1024 => "Default cap on one event, in bytes.";
+    pub const DONE_SENTINEL: &str = "[DONE]" => "`data` payload the server sends to close the stream intentionally.";
+    const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+}
 
 pub_structs! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct SseLimits { pub max_line_bytes: usize, pub max_event_bytes: usize }
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct SseEvent { pub event: Option<String>, pub data: String, pub id: Option<String> }
-}
-
-impl Default for SseLimits {
-    fn default() -> Self {
-        Self {
-            max_line_bytes: DEFAULT_MAX_LINE_BYTES,
-            max_event_bytes: DEFAULT_MAX_EVENT_BYTES,
-        }
-    }
-}
-
-impl SseEvent {
-    /// Whether this is the server's intentional-close sentinel, `data: [DONE]`.
-    #[must_use]
-    pub fn is_done(&self) -> bool {
-        self.data.trim() == DONE_SENTINEL
+    /// Incremental parser from SSE body bytes to [`SseEvent`]s.
+    #[derive(Debug, Clone)] pub struct SseParser {
+        limits: SseLimits, bom: BomState, line: Vec<u8>, after_cr: bool, line_number: u64,
+        event_type: Option<String>, data: String, event_bytes: usize, last_event_id: Option<String>, failed: Option<SseError>,
     }
 }
 
@@ -45,90 +29,24 @@ pub_enums! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)] enum BomState { Matching(usize), Done }
 }
 
-pub_structs! {
-    /// Incremental parser from SSE body bytes to [`SseEvent`]s. Create one per connection.
-    #[derive(Debug, Clone)] pub struct SseParser {
-        limits: SseLimits, bom: BomState, line: Vec<u8>, after_cr: bool, line_number: u64,
-        event_type: Option<String>, data: String, event_bytes: usize,
-        last_event_id: Option<String>, failed: Option<SseError>,
+impl Default for SseLimits {
+    fn default() -> Self {
+        build! { Self { max_line_bytes: DEFAULT_MAX_LINE_BYTES, max_event_bytes: DEFAULT_MAX_EVENT_BYTES } }
     }
 }
-
 impl Default for SseParser {
     fn default() -> Self {
         Self::new()
     }
 }
 
+impl SseEvent {
+    methods! {
+        #[must_use] pub fn is_done(&self) -> bool => "Whether this is `data: [DONE]`." { self.data.trim() == DONE_SENTINEL }
+    }
+}
+
 impl SseParser {
-    /// A parser with the [`SseLimits::default`] caps.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::with_limits(SseLimits::default())
-    }
-
-    /// A parser with explicit caps.
-    #[must_use]
-    pub const fn with_limits(limits: SseLimits) -> Self {
-        Self {
-            limits,
-            bom: BomState::Matching(0),
-            line: Vec::new(),
-            after_cr: false,
-            line_number: 0,
-            event_type: None,
-            data: String::new(),
-            event_bytes: 0,
-            last_event_id: None,
-            failed: None,
-        }
-    }
-
-    /// Feeds the next body chunk and appends every event it completes to `out`, in order.
-    /// # Errors
-    /// Returns an [`SseError`] when a cap is exceeded or a line is not UTF-8.
-    pub fn push(&mut self, chunk: &[u8], out: &mut Vec<SseEvent>) -> Result<(), SseError> {
-        if let Some(error) = &self.failed {
-            return Err(error.clone());
-        }
-        let result = self.feed(chunk, out);
-        if let Err(error) = &result {
-            self.failed = Some(error.clone());
-        }
-        result
-    }
-
-    /// Whether bytes of an incomplete line or an undispatched event are buffered.
-    #[must_use]
-    pub const fn has_partial_event(&self) -> bool {
-        !self.line.is_empty()
-            || !self.data.is_empty()
-            || self.event_type.is_some()
-            || matches!(self.bom, BomState::Matching(matched) if matched > 0)
-    }
-
-    fn feed(&mut self, chunk: &[u8], out: &mut Vec<SseEvent>) -> Result<(), SseError> {
-        let mut bytes = self.skip_bom(chunk)?;
-        while let Some((&first, rest)) = bytes.split_first() {
-            if self.after_cr {
-                self.after_cr = false;
-                if first == b'\n' {
-                    bytes = rest;
-                    continue;
-                }
-            }
-            let Some((content, terminator, rest)) = split_line(bytes) else {
-                self.append(bytes)?;
-                break;
-            };
-            self.append(content)?;
-            self.after_cr = terminator == b'\r';
-            bytes = rest;
-            self.end_line(out)?;
-        }
-        Ok(())
-    }
-
     fn skip_bom<'a>(&mut self, chunk: &'a [u8]) -> Result<&'a [u8], SseError> {
         let mut bytes = chunk;
         while let BomState::Matching(matched) = self.bom {
@@ -137,11 +55,7 @@ impl SseParser {
             };
             if BOM.get(matched) == Some(&byte) {
                 bytes = rest;
-                self.bom = if matched + 1 == BOM.len() {
-                    BomState::Done
-                } else {
-                    BomState::Matching(matched + 1)
-                };
+                self.bom = choose! { matched + 1 == BOM.len() => BomState::Done; BomState::Matching(matched + 1) };
             } else {
                 self.bom = BomState::Done;
                 self.append(BOM.get(..matched).unwrap_or_default())?;
@@ -150,68 +64,68 @@ impl SseParser {
         Ok(bytes)
     }
 
-    fn append(&mut self, content: &[u8]) -> Result<(), SseError> {
-        if self.line.len().saturating_add(content.len()) > self.limits.max_line_bytes {
-            return Err(SseError::LineTooLong {
-                line: self.line_number + 1,
-                limit: self.limits.max_line_bytes,
-            });
+    methods! {
+        #[must_use] pub fn new() -> Self => "Parser with [`SseLimits::default`] caps." { Self::with_limits(SseLimits::default()) }
+        #[must_use] pub const fn with_limits(limits: SseLimits) -> Self => "Parser with explicit caps." {
+            build! { Self { limits, bom: BomState::Matching(0), line: Vec::new(), after_cr: false, line_number: 0, event_type: None, data: String::new(), event_bytes: 0, last_event_id: None, failed: None } }
         }
-        self.line.extend_from_slice(content);
-        Ok(())
-    }
-
-    fn end_line(&mut self, out: &mut Vec<SseEvent>) -> Result<(), SseError> {
-        self.line_number += 1;
-        let bytes = std::mem::take(&mut self.line);
-        let line = String::from_utf8(bytes).map_err(|error| SseError::InvalidUtf8 {
-            line: self.line_number,
-            valid_up_to: error.utf8_error().valid_up_to(),
-        })?;
-        if line.is_empty() {
-            self.dispatch(out);
-            return Ok(());
+        /// Feeds the next body chunk and appends completed events to `out`.
+        /// # Errors
+        /// [`SseError`] when a cap is exceeded or a line is invalid UTF-8.
+        pub fn push(&mut self, chunk: &[u8], out: &mut Vec<SseEvent>) -> Result<(), SseError> {
+            if let Some(error) = &self.failed { return Err(error.clone()); }
+            let result = self.feed(chunk, out);
+            if let Err(error) = &result { self.failed = Some(error.clone()); }
+            result
         }
-        if line.starts_with(':') {
-            return Ok(());
+        #[must_use] pub const fn has_partial_event(&self) -> bool => "Whether an incomplete line or undispatched event is buffered." {
+            !self.line.is_empty() || !self.data.is_empty() || self.event_type.is_some() || matches!(self.bom, BomState::Matching(m) if m > 0)
         }
-        self.event_bytes = self.event_bytes.saturating_add(line.len());
-        if self.event_bytes > self.limits.max_event_bytes {
-            return Err(SseError::EventTooLarge {
-                line: self.line_number,
-                limit: self.limits.max_event_bytes,
-            });
-        }
-        let (field, value) = match line.split_once(':') {
-            Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
-            None => (line.as_str(), ""),
-        };
-        match field {
-            "event" => self.event_type = Some(value.to_owned()),
-            "data" => {
-                self.data.push_str(value);
-                self.data.push('\n');
+        fn feed(&mut self, chunk: &[u8], out: &mut Vec<SseEvent>) -> Result<(), SseError> {
+            let mut bytes = self.skip_bom(chunk)?;
+            while let Some((&first, rest)) = bytes.split_first() {
+                if self.after_cr { self.after_cr = false; if first == b'\n' { bytes = rest; continue; } }
+                let Some((content, terminator, rest)) = split_line(bytes) else { self.append(bytes)?; break; };
+                self.append(content)?;
+                self.after_cr = terminator == b'\r';
+                bytes = rest;
+                self.end_line(out)?;
             }
-            // The spec ignores an id containing NUL rather than failing the stream.
-            "id" if !value.contains('\0') => self.last_event_id = Some(value.to_owned()),
-            _ => {}
+            Ok(())
         }
-        Ok(())
-    }
-
-    fn dispatch(&mut self, out: &mut Vec<SseEvent>) {
-        let event_type = self.event_type.take();
-        self.event_bytes = 0;
-        if self.data.is_empty() {
-            return;
+        fn append(&mut self, content: &[u8]) -> Result<(), SseError> {
+            if self.line.len().saturating_add(content.len()) > self.limits.max_line_bytes {
+                return Err(build! { SseError::LineTooLong { line: self.line_number + 1, limit: self.limits.max_line_bytes } });
+            }
+            self.line.extend_from_slice(content);
+            Ok(())
         }
-        let mut data = std::mem::take(&mut self.data);
-        data.pop();
-        out.push(SseEvent {
-            event: event_type.filter(|name| !name.is_empty()),
-            data,
-            id: self.last_event_id.clone(),
-        });
+        fn end_line(&mut self, out: &mut Vec<SseEvent>) -> Result<(), SseError> {
+            self.line_number += 1;
+            let line = String::from_utf8(std::mem::take(&mut self.line)).map_err(|e| build! { SseError::InvalidUtf8 { line: self.line_number, valid_up_to: e.utf8_error().valid_up_to() } })?;
+            if line.is_empty() { self.dispatch(out); return Ok(()); }
+            if line.starts_with(':') { return Ok(()); }
+            self.event_bytes = self.event_bytes.saturating_add(line.len());
+            if self.event_bytes > self.limits.max_event_bytes {
+                return Err(build! { SseError::EventTooLarge { line: self.line_number, limit: self.limits.max_event_bytes } });
+            }
+            let (field, value) = line.split_once(':').map_or((line.as_str(), ""), |(f, v)| (f, v.strip_prefix(' ').unwrap_or(v)));
+            lut! { field;
+                "event" => self.event_type = Some(value.to_owned());
+                "data" => { self.data.push_str(value); self.data.push('\n'); };
+                "id" if !value.contains('\0') => self.last_event_id = Some(value.to_owned());
+                _ => {};
+            }
+            Ok(())
+        }
+        fn dispatch(&mut self, out: &mut Vec<SseEvent>) {
+            let event = self.event_type.take();
+            self.event_bytes = 0;
+            if self.data.is_empty() { return; }
+            let mut data = std::mem::take(&mut self.data);
+            data.pop();
+            out.push(build! { SseEvent { event: event.filter(|n| !n.is_empty()), data, id: self.last_event_id.clone() } });
+        }
     }
 }
 
@@ -243,8 +157,12 @@ mod tests {
     #[test]
     fn framing_bom_limits_poisoning_and_recorded_stream() {
         use crate::testing::{chk, eqs};
-        let raw = "\u{FEFF}event: test\r\ndata: héllo 🌎\r\n\r\ndata: [DONE]\n\n";
-        let (bytewise, err) = run(&mut SseParser::default(), raw.as_bytes().chunks(1));
+        let (bytewise, err) = run(
+            &mut SseParser::default(),
+            "\u{FEFF}event: test\r\ndata: héllo 🌎\r\n\r\ndata: [DONE]\n\n"
+                .as_bytes()
+                .chunks(1),
+        );
         let (mut p, mut out) = (SseParser::new(), Vec::new());
         let inv = SseError::InvalidUtf8 {
             line: 3,
@@ -271,7 +189,6 @@ mod tests {
     }
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
-
         #[test]
         fn chunking_never_changes_events_or_errors(
             bytes in prop::collection::vec(prop::sample::select(vec![b'd', b'a', b't', b'e', b':', b' ', b'\n', b'\r', b'x', 0xEF, 0xBB, 0xBF, 0xFF]), 0..128),

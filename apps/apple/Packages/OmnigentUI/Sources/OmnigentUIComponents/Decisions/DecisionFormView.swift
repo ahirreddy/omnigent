@@ -18,19 +18,19 @@ struct FormDraft: Hashable {
   var isComposingFeedback = false
   func text(for field: FormField) -> String {
     if let typed = text[field.key] { return typed }
-    switch field.defaultValue {
-    case .text(let value): return value
-    case .integer(let value): return String(value)
-    case .number(let value): return String(value)
-    case .bool, .textList, .null, nil: return ""
+    return switch field.defaultValue {
+    case .text(let value): value
+    case .integer(let value): String(value)
+    case .number(let value): String(value)
+    case .bool, .textList, .null, nil: ""
     }
   }
   func selection(for field: FormField) -> [String] {
     if let chosen = selected[field.key] { return chosen }
-    switch field.defaultValue {
-    case .text(let value): return [value]
-    case .textList(let values): return values
-    case .bool, .integer, .number, .null, nil: return []
+    return switch field.defaultValue {
+    case .text(let value): [value]
+    case .textList(let values): values
+    case .bool, .integer, .number, .null, nil: []
     }
   }
   func booleanAnswer(for field: FormField) -> ElicitationValue? {
@@ -165,9 +165,7 @@ struct DecisionFormFields {
     if field.allowsCustom { column.append(otherAnswer(field, in: ctx)) }
     if let hint = choicesHint(field) { column.append(ctx.muted(hint)) }
     if field.options.contains(where: { !$0.preview.isEmpty }) {
-      column.append(ObservedContent {
-        draft.previewedOption(for: field).map { optionPreview($0, in: ctx).named("\(prefix)request-field-preview-\(cardID)-\(field.key)") }
-      })
+      column.append(ObservedContent { draft.previewedOption(for: field).map { optionPreview($0, in: ctx).named("\(prefix)request-field-preview-\(cardID)-\(field.key)") } })
     }
     if field.acceptsNotes {
       let notes = ContentField("Notes (optional)", text: NativeValue({ draft.notes[field.key, default: ""] }, { draft.notes[field.key] = $0 }), lines: 1...4, in: ctx).navigatingWithTab()
@@ -180,22 +178,18 @@ struct DecisionFormFields {
     let (column, line) = (vCol(Theme.Spacing.small, []), hRow(Theme.Spacing.small, alignment: .fill, []))
     let binding = NativeValue({ draft.text(for: field) }, { draft.text[field.key] = $0 })
     let editor: ContentField
-    if field.isSecret {
-      editor = ContentField(field.title, text: binding, secure: true, in: ctx)
-    } else if let format = field.format {
+    if field.isSecret { editor = ContentField(field.title, text: binding, secure: true, in: ctx) }
+    else if let format = field.format {
       editor = ContentField(formatPlaceholder(format), text: binding, in: ctx)
       editor.textEntry(for: format)
-    } else if field.kind == .text {
-      editor = ContentField(field.title, text: binding, lines: field.exactText ? 4...12 : 1...6, in: ctx).navigatingWithTab()
-    } else {
+    } else if field.kind == .text { editor = ContentField(field.title, text: binding, lines: field.exactText ? 4...12 : 1...6, in: ctx).navigatingWithTab() }
+    else {
       editor = ContentField(field.kind == .integer ? "Whole number" : "Number", text: binding, in: ctx)
       editor.setNumericKeyboard(integer: field.kind == .integer)
     }
     editor.describeContent(field.title)
     line.append(editor, share: 1)
-    if let format = field.format, format == .date || format == .dateTime {
-      line.append(FormDateEntry(format: format, title: field.title, text: binding, in: ctx))
-    }
+    if let format = field.format, format == .date || format == .dateTime { line.append(FormDateEntry(format: format, title: field.title, text: binding, in: ctx)) }
     column.append(line)
     if let maxLength = field.maxLength, field.kind == .text {
       column.append(ObservedContent {
@@ -216,9 +210,7 @@ struct DecisionFormFields {
     let row = hRow(Theme.Spacing.small, alignment: .fill, [])
     row.append(ObservedContent({ draft.custom[field.key] != nil }, { selected in
       optionRow(FormOption(value: "Other"), isMultiple: field.kind == .multipleChoice, isSelected: selected, in: ctx) {
-        if field.kind == .multipleChoice, draft.custom[field.key] != nil {
-          draft.setCustom(nil, for: field)
-        } else {
+        if field.kind == .multipleChoice, draft.custom[field.key] != nil { draft.setCustom(nil, for: field) } else {
           editor.onActivate?()
           editor.focus()
         }
@@ -226,9 +218,7 @@ struct DecisionFormFields {
     }))
     if !field.isSecret, isQuestion, let directory = ctx.answerSessionDirectory {
       row.append(AnswerSessionField(editor: editor, text: text, tags: NativeValue({ draft.sessionTags[field.key, default: []] }, { draft.sessionTags[field.key] = $0 }), directory: directory), share: 1)
-    } else {
-      row.append(editor, share: 1)
-    }
+    } else { row.append(editor, share: 1) }
     return row
   }
   func appendOptions(for field: FormField, to column: NativeStack, in ctx: NativeViewContext) {
@@ -239,18 +229,14 @@ struct DecisionFormFields {
         })
         let label = field.options.first { $0.value == binding.value }?.label ?? "Choose…"
         let button = contentMenu(label, symbol: "chevron.up.chevron.down", iconOnly: false, in: ctx) {
-          [.item("Choose…") { binding.value = nil }] + field.options.map { option in
-            .item(option.label, symbol: binding.value == option.value ? "checkmark" : nil) { binding.value = option.value }
-          }
+          [.item("Choose…") { binding.value = nil }] + field.options.map { option in .item(option.label, symbol: binding.value == option.value ? "checkmark" : nil) { binding.value = option.value } }
         }
         button.describeContent(field.title)
         return vCol(0, alignment: .start, [button])
       })
     } else {
       for option in field.options {
-        column.append(ObservedContent({ draft.selection(for: field).contains(option.value) }, {
-          optionRow(option, isMultiple: field.kind == .multipleChoice, isSelected: $0, in: ctx) { toggle(option.value, in: field) }
-        }))
+        column.append(ObservedContent({ draft.selection(for: field).contains(option.value) }, { optionRow(option, isMultiple: field.kind == .multipleChoice, isSelected: $0, in: ctx) { toggle(option.value, in: field) } }))
       }
     }
   }
@@ -259,16 +245,10 @@ struct DecisionFormFields {
     if field.kind == .singleChoice {
       current = [value]
       draft.setCustom(nil, for: field)
-    } else if let index = current.firstIndex(of: value) {
-      current.remove(at: index)
-    } else {
-      current.append(value)
-    }
+    } else if let index = current.firstIndex(of: value) { current.remove(at: index) } else { current.append(value) }
     draft.selected[field.key] = current
   }
-  static func choosesFromMenu(_ field: FormField) -> Bool {
-    field.kind == .singleChoice && field.options.count > menuThreshold && field.options.allSatisfy { $0.detail.isEmpty && $0.preview.isEmpty }
-  }
+  static func choosesFromMenu(_ field: FormField) -> Bool { field.kind == .singleChoice && field.options.count > menuThreshold && field.options.allSatisfy { $0.detail.isEmpty && $0.preview.isEmpty } }
 }
 private func formatPlaceholder(_ format: TextFormat) -> String {
   switch format {
@@ -327,26 +307,22 @@ enum FormDateText {
   static func date(from text: String, format: TextFormat) -> Date? { formatter(format).date(from: text.trimmedSpaces) }
 }
 private final class FormDateEntry: NativeSlot {
-  private let text: NativeValue<String>
-  private let format: TextFormat
-  private let observation = NativeObservation()
+  private let (text, format, observation): (NativeValue<String>, TextFormat, NativeObservation)
   fileprivate let picker = FormDateEntry.makePlatformPicker()
   init(format: TextFormat, title: String, text: NativeValue<String>, in context: NativeViewContext) {
-    (self.format, self.text) = (format, text)
+    (self.format, self.text, observation) = (format, text, NativeObservation())
     super.init(frame: .zero)
     picker.describeContent(title)
     picker.isEnabled = context.isEnabled
     configurePlatformPicker(format: format)
-    observation.bind { FormDateText.date(from: text.value, format: format) } update: { [weak self] date in
+    observation.bind({ FormDateText.date(from: text.value, format: format) }, update: { [weak self] date in
       guard let self else { return }
-      if let date {
-        (pickerDate, content) = (date, picker)
-      } else {
+      if let date { (pickerDate, content) = (date, picker) } else {
         let today = ContentAction(format == .date ? "Today" : "Now", in: context) { text.value = FormDateText.string(from: Date(), format: format) }
         today.describeContent(format == .date ? "Use today for \(title)" : "Use now for \(title)")
         content = today
       }
-    }
+    })
   }
   @objc fileprivate func picked() { text.value = FormDateText.string(from: pickerDate, format: format) }
 }
@@ -370,26 +346,18 @@ nonisolated public struct AnswerSession: Identifiable, Hashable, Sendable {
     (self.id, self.title, self.isSubagent) = (id, words.isEmpty ? "Untitled session" : words.joined(separator: " "), isSubagent)
   }
   var marker: String { "[Session: \"\(title)\" id=\(id) subagent=\(isSubagent ? "yes" : "no")]" }
-  var hasValidID: Bool {
-    !id.isEmpty && id.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [45, 58, 95].contains($0) }
-  }
+  var hasValidID: Bool { !id.isEmpty && id.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || [45, 58, 95].contains($0) } }
 }
 /// Local session list and server title search for question answers.
 public struct AnswerSessionDirectory: Sendable {
   let loaded: @MainActor @Sendable () -> [AnswerSession]
   let search: @MainActor @Sendable (String) async -> [AnswerSession]
   /// Creates a session directory backed by loaded rows and remote title search.
-  public init(loaded: @escaping @MainActor @Sendable () -> [AnswerSession], search: @escaping @MainActor @Sendable (String) async -> [AnswerSession]) {
-    (self.loaded, self.search) = (loaded, search)
-  }
+  public init(loaded: @escaping @MainActor @Sendable () -> [AnswerSession], search: @escaping @MainActor @Sendable (String) async -> [AnswerSession]) { (self.loaded, self.search) = (loaded, search) }
 }
 extension NativeViewContext {
-  private enum AnswerSessionDirectoryTag {}
   /// Current conversation's session picker for question answers.
-  public var answerSessionDirectory: AnswerSessionDirectory? {
-    get { self[NilContextKey<AnswerSessionDirectoryTag, AnswerSessionDirectory>.self] }
-    set { self[NilContextKey<AnswerSessionDirectoryTag, AnswerSessionDirectory>.self] = newValue }
-  }
+  public var answerSessionDirectory: AnswerSessionDirectory? { get { self[NilContextKey<AnswerSessionDirectory, AnswerSessionDirectory>.self] } set { self[NilContextKey<AnswerSessionDirectory, AnswerSessionDirectory>.self] = newValue } }
 }
 nonisolated struct AnswerSessionTag: Hashable {
   let session: AnswerSession
@@ -453,19 +421,13 @@ nonisolated struct AnswerSessionTag: Hashable {
 final class AnswerSessionField: NativeSlot {
   @NativeValue private var text: String
   @NativeValue private var tags: [AnswerSessionTag]
-  private let directory: AnswerSessionDirectory
-  private let editor: ContentField
-  private let results = AnswerSuggestions(frame: .zero)
-  private var (dismissed, query, needle): (String?, NSRange?, String?) = (nil, nil, nil)
-  private var search: Task<Void, Never>?
+  private let (directory, editor, results): (AnswerSessionDirectory, ContentField, AnswerSuggestions)
+  private var (dismissed, query, needle, search): (String?, NSRange?, String?, Task<Void, Never>?) = (nil, nil, nil, nil)
   init(editor: ContentField, text: NativeValue<String>, tags: NativeValue<[AnswerSessionTag]>, directory: AnswerSessionDirectory) {
-    (_text, _tags, self.directory, self.editor) = (text, tags, directory, editor)
+    (_text, _tags, self.directory, self.editor, results) = (text, tags, directory, editor, AnswerSuggestions(frame: .zero))
     super.init(frame: .zero)
-    content = NativeStack(spacing: Theme.Spacing.tiny, views: [editor, results])
-    results.isHidden = true
-    editor.onSelection = { [weak self] in self?.refresh($0) }
-    editor.keyPressed = { [weak self] in self?.handle($0) == true }
-    results.pick = { [weak self] in self?.pick($0) }
+    (content, results.isHidden) = (NativeStack(spacing: Theme.Spacing.tiny, views: [editor, results]), true)
+    (editor.onSelection, editor.keyPressed, results.pick) = ({ [weak self] in self?.refresh($0) }, { [weak self] in self?.handle($0) == true }, { [weak self] in self?.pick($0) })
   }
   deinit { search?.cancel() }
   static func mention(in text: String, at caret: String.Index, titles: [String]) -> Range<String.Index>? {

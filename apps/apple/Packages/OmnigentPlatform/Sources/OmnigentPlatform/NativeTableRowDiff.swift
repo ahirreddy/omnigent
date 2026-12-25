@@ -51,9 +51,7 @@ public nonisolated struct NativeTableRowDiff: Equatable, Sendable {
     let old, new: Int
     let previous: Int?
   }
-  private static func diffUniqueRows<ID: Hashable>(
-    from old: ArraySlice<ID>, to new: ArraySlice<ID>
-  ) -> (removed: IndexSet, inserted: IndexSet)? {
+  private static func diffUniqueRows<ID: Hashable>(from old: ArraySlice<ID>, to new: ArraySlice<ID>) -> (removed: IndexSet, inserted: IndexSet)? {
     var oldOffsets: [ID: Int] = [:]
     for index in old.indices where oldOffsets.updateValue(index, forKey: old[index]) != nil { return nil }
     var (seen, matches, tails) = (Set<ID>(), [Match](), [Int]())

@@ -28,15 +28,9 @@ struct PermissionChoice: Hashable {
       return [Self(response: .approveDirectories, label: "Approve and allow \(scope) for this session", systemImage: "folder.badge.plus")]
     }
     var choices: [Self] = []
-    if permissions.allowAllEdits {
-      choices.append(Self(response: .approveAllEdits, label: "Approve and accept all edits for this session", systemImage: "pencil.and.list.clipboard"))
-    }
-    if permissions.allowAutoMode {
-      choices.append(Self(response: .approveAutoMode, label: "Approve and use auto mode for this session", systemImage: "bolt"))
-    }
-    if let label = permissions.rememberLabel {
-      choices.append(Self(response: .approveRemembering, label: "Approve and don\u{2019}t ask again for \(label) this session", systemImage: "checkmark.seal"))
-    }
+    if permissions.allowAllEdits { choices.append(Self(response: .approveAllEdits, label: "Approve and accept all edits for this session", systemImage: "pencil.and.list.clipboard")) }
+    if permissions.allowAutoMode { choices.append(Self(response: .approveAutoMode, label: "Approve and use auto mode for this session", systemImage: "bolt")) }
+    if let label = permissions.rememberLabel { choices.append(Self(response: .approveRemembering, label: "Approve and don\u{2019}t ask again for \(label) this session", systemImage: "checkmark.seal")) }
     return choices
   }
   static func planChoice(_ mode: PermissionMode) -> Self? {
@@ -51,9 +45,7 @@ struct PermissionChoice: Hashable {
     let suggestions = permissions.suggestions
     guard !suggestions.isEmpty else { return [] }
     let labels = suggestions.map(\.label)
-    let label = labels.count == 1
-      ? "Approve and \(labels[0].prefix(1).lowercased())\(labels[0].dropFirst())"
-      : "Approve and apply: \(labels.joined(separator: "; "))"
+    let label = labels.count == 1 ? "Approve and \(labels[0].prefix(1).lowercased())\(labels[0].dropFirst())" : "Approve and apply: \(labels.joined(separator: "; "))"
     return [Self(response: .approveSuggestions, label: label, systemImage: suggestions.contains(where: \.persists) ? "infinity" : "checkmark.seal")]
   }
   static func oneLinePrefix(_ prefix: String, limit: Int = 40) -> String {
@@ -63,22 +55,15 @@ struct PermissionChoice: Hashable {
   static func commandChoices(_ permissions: PermissionOptions) -> [Self] {
     var choices: [Self] = []
     if let policy = permissions.execPolicyAmendment, !policy.isEmpty {
-      let prefix = policy.joined(separator: " ")
-      let approve = "Approve and don\u{2019}t ask again for commands starting with "
+      let (prefix, approve) = (policy.joined(separator: " "), "Approve and don\u{2019}t ask again for commands starting with ")
       choices.append(Self(response: .approveCommandPolicy(policy: policy), label: approve + prefix, systemImage: "terminal", shortLabel: approve + oneLinePrefix(prefix)))
     }
     let pattern = permissions.antigravity?.alwaysAllowPattern
     if permissions.offersPersist(.session) {
-      choices.append(Self(
-        response: .approvePersist(mode: .session),
-        label: pattern.map { "Allow commands starting with \($0) for this session" } ?? "Approve this tool for this session",
-        systemImage: "clock", shortLabel: pattern.map { "Allow commands starting with \(oneLinePrefix($0)) for this session" }))
+      choices.append(Self(response: .approvePersist(mode: .session), label: pattern.map { "Allow commands starting with \($0) for this session" } ?? "Approve this tool for this session", systemImage: "clock", shortLabel: pattern.map { "Allow commands starting with \(oneLinePrefix($0)) for this session" }))
     }
     if permissions.offersPersist(.always) {
-      choices.append(Self(
-        response: .approvePersist(mode: .always),
-        label: pattern.map { "Always allow commands starting with \($0)" } ?? "Always allow this tool",
-        systemImage: "infinity", shortLabel: pattern.map { "Always allow commands starting with \(oneLinePrefix($0))" }))
+      choices.append(Self(response: .approvePersist(mode: .always), label: pattern.map { "Always allow commands starting with \($0)" } ?? "Always allow this tool", systemImage: "infinity", shortLabel: pattern.map { "Always allow commands starting with \(oneLinePrefix($0))" }))
     }
     return choices
   }
@@ -198,41 +183,18 @@ extension NativeViewContext {
   private enum ShortcutCardTag {}
   private enum ShortcutLiveTag {}
   private enum DockExpandedTag {}
-  private enum DecisionBrowserTag {}
-  var decisionIDPrefix: String {
-    get { self[DecisionIDPrefixOption.self] }
-    set { self[DecisionIDPrefixOption.self] = newValue }
-  }
-  var decisionShortcutCardID: String? {
-    get { self[NilContextKey<ShortcutCardTag, String>.self] }
-    set { self[NilContextKey<ShortcutCardTag, String>.self] = newValue }
-  }
-  var decisionShortcutIsLive: Bool {
-    get { self[TrueContextKey<ShortcutLiveTag>.self] }
-    set { self[TrueContextKey<ShortcutLiveTag>.self] = newValue }
-  }
-  var decisionDockStartsExpanded: Bool {
-    get { self[FalseContextKey<DockExpandedTag>.self] }
-    set { self[FalseContextKey<DockExpandedTag>.self] = newValue }
-  }
-  var decisionCodeLayout: DecisionCodeLayout {
-    get { self[DecisionCodeLayoutOption.self] }
-    set { self[DecisionCodeLayoutOption.self] = newValue }
-  }
+  var decisionIDPrefix: String { get { self[DecisionIDPrefixOption.self] } set { self[DecisionIDPrefixOption.self] = newValue } }
+  var decisionShortcutCardID: String? { get { self[NilContextKey<ShortcutCardTag, String>.self] } set { self[NilContextKey<ShortcutCardTag, String>.self] = newValue } }
+  var decisionShortcutIsLive: Bool { get { self[TrueContextKey<ShortcutLiveTag>.self] } set { self[TrueContextKey<ShortcutLiveTag>.self] = newValue } }
+  var decisionDockStartsExpanded: Bool { get { self[FalseContextKey<DockExpandedTag>.self] } set { self[FalseContextKey<DockExpandedTag>.self] = newValue } }
+  var decisionCodeLayout: DecisionCodeLayout { get { self[DecisionCodeLayoutOption.self] } set { self[DecisionCodeLayoutOption.self] = newValue } }
   /// Assigns the Command-Return approve shortcut and highlight to `cardID`.
-  public func decisionApproveShortcut(_ cardID: String?, isLive: Bool = true) -> NativeViewContext {
-    setting(\.decisionShortcutCardID, cardID).setting(\.decisionShortcutIsLive, isLive)
-  }
+  public func decisionApproveShortcut(_ cardID: String?, isLive: Bool = true) -> NativeViewContext { setting(\.decisionShortcutCardID, cardID).setting(\.decisionShortcutIsLive, isLive) }
   /// Opens the pending request's browser tab in the current app.
-  public var openDecisionBrowser: DecisionBrowserAction? {
-    get { self[NilContextKey<DecisionBrowserTag, DecisionBrowserAction>.self] }
-    set { self[NilContextKey<DecisionBrowserTag, DecisionBrowserAction>.self] = newValue }
-  }
+  public var openDecisionBrowser: DecisionBrowserAction? { get { self[NilContextKey<DecisionBrowserAction, DecisionBrowserAction>.self] } set { self[NilContextKey<DecisionBrowserAction, DecisionBrowserAction>.self] = newValue } }
 }
 enum DecisionCode {
-  static func font(_ width: LayoutWidth) -> NativeFont {
-    platformValue(mac: Theme.codeFont, ios: width == .compact ? .monospaced(size: 13) : Theme.codeFont)
-  }
+  static func font(_ width: LayoutWidth) -> NativeFont { platformValue(mac: Theme.codeFont, ios: width == .compact ? .monospaced(size: 13) : Theme.codeFont) }
 }
 enum DecisionPayloadSize {
   static let compactLines = 6
@@ -593,8 +555,7 @@ nonisolated enum ToolInputPreview {
     case "r": return ""
     case "u":
       let digits = String((0..<4).compactMap { _ in rest.next() })
-      guard digits.count == 4, let value = UInt32(digits, radix: 16), let scalar = Unicode.Scalar(value) else { return "\\u" + digits }
-      return String(Character(scalar))
+      return digits.count == 4 ? UInt32(digits, radix: 16).flatMap(Unicode.Scalar.init).map { String(Character($0)) } ?? "\\u" + digits : "\\u" + digits
     default: return String(escaped)
     }
   }
@@ -621,26 +582,20 @@ nonisolated enum ToolInputPreview {
     }
     return dictionary.keys.sorted().flatMap { key in dictionary[key].map { diffTexts(in: $0, path: path) } ?? [] }
   }
-  private static func string(_ dictionary: [String: Any], _ keys: [String]) -> String? {
-    keys.lazy.compactMap { dictionary[$0] as? String }.first
-  }
+  private static func string(_ dictionary: [String: Any], _ keys: [String]) -> String? { keys.lazy.compactMap { dictionary[$0] as? String }.first }
   static func pairLines(old: String, new: String) -> [String] {
     let (before, after) = (old.isEmpty ? [] : old.components(separatedBy: "\n"), new.isEmpty ? [] : new.components(separatedBy: "\n"))
     var (prefix, suffix) = (0, 0)
     while prefix < min(before.count, after.count), before[prefix] == after[prefix] { prefix += 1 }
     while suffix < min(before.count, after.count) - prefix, before[before.count - 1 - suffix] == after[after.count - 1 - suffix] { suffix += 1 }
     let trailingEnd = min(before.count, before.count - suffix + contextLines)
-    return before[max(0, prefix - contextLines)..<prefix].map { " " + $0 }
-      + before[prefix..<(before.count - suffix)].map { "-" + $0 }
-      + after[prefix..<(after.count - suffix)].map { "+" + $0 }
-      + before[(before.count - suffix)..<trailingEnd].map { " " + $0 }
+    return before[max(0, prefix - contextLines)..<prefix].map { " " + $0 } + before[prefix..<(before.count - suffix)].map { "-" + $0 } + after[prefix..<(after.count - suffix)].map { "+" + $0 } + before[(before.count - suffix)..<trailingEnd].map { " " + $0 }
   }
   private static func headed(_ text: String, path: String?) -> String { path.map { "--- a/\($0)\n+++ b/\($0)\n" + text } ?? text }
 }
 func decisionPreviewBlock(_ text: String, in ctx: NativeViewContext) -> NativeView {
   let (width, layout) = (ctx.layoutWidth, ctx.decisionCodeLayout)
-  let foldedLines = width == .compact ? DecisionPayloadSize.compactLines : 12
-  let (wraps, code, host) = (layout.wraps(width), DecisionCode.font(width), NativeSlot())
+  let (foldedLines, wraps, code, host) = (width == .compact ? DecisionPayloadSize.compactLines : 12, layout.wraps(width), DecisionCode.font(width), NativeSlot())
   if let diff = ToolInputPreview.diff(in: text) {
     let expanded = DiffView(diff: diff, codeFont: code, wrapsLines: wraps)
     if layout.isFullScreen { return expanded.makeView(in: ctx) }
@@ -659,25 +614,16 @@ func decisionPreviewBlock(_ text: String, in ctx: NativeViewContext) -> NativeVi
     return layout.isFullScreen && !wraps ? NativeScrollPane(content: inner, axis: .horizontal) : inner
   }
   if !layout.isFullScreen && lines.count > foldedLines {
-    let button = ShowAllButton(hidden: lines.count - foldedLines) { [weak host] in
-      host?.content = NativeScrollPane(content: block(plain), maximumHeight: 480)
-    }
+    let button = ShowAllButton(hidden: lines.count - foldedLines) { [weak host] in host?.content = NativeScrollPane(content: block(plain), maximumHeight: 480) }
     host.content = vCol(0, [block(lines.prefix(foldedLines).joined(separator: "\n")), button.makeView(in: ctx)])
-  } else {
-    host.content = block(plain)
-  }
+  } else { host.content = block(plain) }
   return host
 }
 enum DecisionCodeLayout: Hashable {
   case automatic
   case fullScreen(wraps: Bool)
   var isFullScreen: Bool { if case .fullScreen = self { true } else { false } }
-  func wraps(_ width: LayoutWidth) -> Bool {
-    switch self {
-    case .automatic: width == .compact
-    case .fullScreen(let wraps): wraps
-    }
-  }
+  func wraps(_ width: LayoutWidth) -> Bool { if case .fullScreen(let wraps) = self { wraps } else { width == .compact } }
 }
 struct ShowAllButton {
   let hidden: Int

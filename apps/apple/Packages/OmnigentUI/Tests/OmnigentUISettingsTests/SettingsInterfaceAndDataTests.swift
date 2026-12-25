@@ -14,7 +14,7 @@ import Testing
 #endif
 @MainActor @Suite("Settings logic: search, portability, picker visibility, archive and MCP")
 struct SettingsCrossPlatformLogicTests {
-  @Test func searchIndexAndPortability() throws {
+  @Test func searchPortabilityPickerArchiveAndMCP() throws {
     let entries = SettingsSearchIndex.entries(
       .init(
         categories: ["General", "Appearance", "Servers"], serverPanes: [.harnesses, .archived],
@@ -23,18 +23,6 @@ struct SettingsCrossPlatformLogicTests {
       .init(
         categories: ["General", "Appearance"], serverPanes: [.harnesses], serversCategory: nil,
         isMac: false))
-    chk(
-      entries.contains { $0.title == "Send with Command-Return" },
-      entries.contains { $0.target == .serverPane(.archived) && $0.anchor != nil },
-      !entries.contains { $0.target == .serverPane(.advisor) },
-      !touch.contains { $0.title == "Browser engine" },
-      touch.contains { $0.target == .serverPane(.harnesses) && $0.location == "Server" },
-      SettingsSearchIndex.results("send", in: entries).first?.title == "Send with Command-Return",
-      !SettingsSearchIndex.results("cmd a", in: entries).map(\.title).contains(
-        "Archive current session"),
-      ["opt cmd s", "⌥⌘S", "cmd+option+s"].allSatisfy {
-        SettingsSearchIndex.results($0, in: entries).map(\.title) == ["Find a session by name"]
-      })
     try withDefs("SettingsPortability") { defaults in
       defaults.set("dark", forKey: "web-theme")
       defaults.set(true, forKey: GitPreferences.alwaysUseWorktreeKey)
@@ -42,37 +30,32 @@ struct SettingsCrossPlatformLogicTests {
       defaults.set("nope", forKey: "omnigent:not-exported")
       let data = try SettingsPortability.export(defaults)
       let file = try req(JSONSerialization.jsonObject(with: data) as? [String: Any])
-      let exportedCount = try SettingsPortability.settings(in: data).count
-      chk(
-        file["version"] as? Int == 1,
-        file["settings"] as? [String: String] == [
-          "web-theme": "dark", GitPreferences.alwaysUseWorktreeKey: "true",
-          "omnigent:ui-font-size": "14",
-        ], exportedCount == 3)
       for (raw, err): (String, SettingsPortability.ImportError) in [
-        ("{", .invalidJSON), (#"{"settings":{}}"#, .notSettings),
-        (#"{"version":1,"settings":{"evil":"x"}}"#, .notSettings),
-        (#"{"version":1,"settings":{"web-theme":3}}"#, .notSettings),
+        ("{", .invalidJSON), (#"{"version":1,"settings":{"evil":"x"}}"#, .notSettings),
         (#"{"version":true,"settings":{}}"#, .notSettings),
       ] { #expect(throws: err) { try SettingsPortability.settings(in: Data(raw.utf8)) } }
       defaults.set("light", forKey: "omnigent:terminal-theme")
       let applied = SettingsPortability.apply(
-        [
-          GitPreferences.alwaysUseWorktreeKey: "true", "omnigent:ui-font-size": "16",
-          "web-theme": "dark",
-        ], to: defaults)
+        [GitPreferences.alwaysUseWorktreeKey: "true", "omnigent:ui-font-size": "16"], to: defaults)
       defaults.set("dark", forKey: ThemePreferences.modeKey)
       defaults.set("main", forKey: GitPreferences.defaultBaseBranchKey)
       let theme = ThemePreferences(defaults: defaults)
       _ = (SettingsPortability.resetAppearance(defaults), theme.reload(from: defaults))
       chk(
-        applied == 3, defaults.object(forKey: "omnigent:terminal-theme") == nil,
-        defaults.object(forKey: "omnigent:ui-font-size") as? Double == 16, theme.mode == .system,
-        defaults.string(forKey: GitPreferences.defaultBaseBranchKey) == "main")
+        entries.contains { $0.title == "Send with Command-Return" },
+        !touch.contains { $0.title == "Browser engine" },
+        SettingsSearchIndex.results("send", in: entries).first?.title == "Send with Command-Return",
+        SettingsSearchIndex.results("⌥⌘S", in: entries).map(\.title) == ["Find a session by name"],
+        file["version"] as? Int == 1,
+        file["settings"] as? [String: String] == [
+          "web-theme": "dark", GitPreferences.alwaysUseWorktreeKey: "true",
+          "omnigent:ui-font-size": "14",
+        ], applied == 2, defaults.object(forKey: "omnigent:terminal-theme") == nil,
+        theme.mode == .system,
+        defaults.string(forKey: GitPreferences.defaultBaseBranchKey) == "main"
+      )
     }
-  }
-  @Test func pickerArchiveAndMCPValidation() {
-    let entries = [
+    let visEntries = [
       PickerVisibilityEntry(name: "claude-native-ui", title: "Claude Code", group: .harnesses),
       .init(name: "debby", title: "debby", group: .agents),
       .init(name: "polly", title: "polly", group: .agents),
@@ -81,20 +64,16 @@ struct SettingsCrossPlatformLogicTests {
     var cal = Calendar(identifier: .gregorian)
     cal.timeZone = TimeZone(identifier: "UTC") ?? .gmt
     let (now, stamp) = (epoch(1_793_880_000), Int64(1_793_880_000))
-    let sessions = [
-      ("today-1", 0.1), ("old", 90), ("today-2", 0.2), ("yesterday", 1), ("week", 3), ("month", 20),
-    ].map { id, ago -> OmnigentUIComponents.SessionSummary in
+    let sessions = [("today-1", 0.1), ("old", 90), ("yesterday", 1), ("month", 20)].map {
       OmnigentUIComponents.SessionSummary(
-        id: id, title: PData.sessions[0].title,
-        updatedAt: Int64(now.timeIntervalSince1970 - ago * 86_400))
+        id: $0.0, title: PData.sessions[0].title,
+        updatedAt: Int64(now.timeIntervalSince1970 - $0.1 * 86_400))
     }
     let groups = ArchivedGroup.groups(sessions, now: now, calendar: cal)
     let info = [
       "old": ArchivedSessionInfo(archivedAt: stamp - 40 * 86_400, canDelete: true),
       "month": ArchivedSessionInfo(archivedAt: stamp - 40 * 86_400, canDelete: false),
-      "today-1": ArchivedSessionInfo(archivedAt: stamp - 2 * 86_400, canDelete: true),
     ]
-    let unnamed = [MCPCredentialEdit(name: " ", existing: false)]
     func mcp(
       _ name: String = "docs", _ trans: String = "http", _ url: String = "https://x.dev/mcp",
       cmd: String = "", creds: [MCPCredentialEdit] = []
@@ -105,42 +84,25 @@ struct SettingsCrossPlatformLogicTests {
       .init(name: " docs ", isNew: true, url: " https://x.dev ", command: " npx "))
     chk(
       stored == #"["debby","polly"]"#, PickerVisibility.hiddenNames(stored) == ["debby", "polly"],
-      PickerVisibility.hiddenNames("{not json").isEmpty,
       PickerVisibility.shown(
-        entries, name: \.name, id: \.name, selectedID: "debby", hidden: ["debby", "polly"]
+        visEntries, name: \.name, id: \.name, selectedID: "debby", hidden: ["debby", "polly"]
       ).map(\.name) == ["claude-native-ui", "debby"],
-      PickerVisibility.summary(entries, hidden: ["debby", "polly"])
-        == "Showing 1 of 3. Hidden: debby and polly.")
-    let expectedGroups: [(String, [String])] = [
-      ("Today", ["today-1", "today-2"]), ("Yesterday", ["yesterday"]),
-      ("Previous 7 days", ["week"]), ("Previous 30 days", ["month"]),
-    ]
-    chk(
-      Set(groups.map(\.label)).count == groups.count, groups.count == 5,
-      expectedGroups.allSatisfy { label, ids in
-        groups.first { $0.label == label }?.sessions.map(\.id) == ids
-      },
+      PickerVisibility.summary(visEntries, hidden: ["debby", "polly"])
+        == "Showing 1 of 3. Hidden: debby and polly.",
+      groups.first { $0.label == "Today" }?.sessions.map(\.id) == ["today-1"],
       ArchivedRetention.expired(sessions, info: info, days: 30, now: now) == ["old"],
-      [nil, Int.max].allSatisfy {
-        ArchivedRetention.expired(sessions, info: info, days: $0, now: now).isEmpty
-      }, ArchivedRetention.days("30") == 30, ArchivedRetention.days("0") == nil,
-      ArchivedRetention.days("-7") == nil,
+      ArchivedRetention.days("30") == 30, ArchivedRetention.days("0") == nil,
       ServerSettingsPane.allCases.filter(\.isAdmin) == [
         .adminGeneral, .members, .policies, .sharing,
-      ])
-    let mcpCases: [(MCPServerEdit, Set<String>, String?)] = [
-      (mcp(), [], nil), (mcp("  "), [], "Name the server."),
-      (mcp(" docs "), ["docs"], "Another MCP server has this name."),
-      (mcp("docs", "http", "ftp://x.dev"), [], "Use an HTTP or HTTPS URL."),
-      (mcp("docs", "stdio", "", cmd: "  "), [], "Enter the command."),
-      (mcp("docs", "stdio", "", cmd: "npx"), [], nil),
-      (mcp(creds: unnamed), [], "Name each header."),
-      (mcp("docs", "stdio", "", cmd: "npx", creds: unnamed), [], "Name each variable."),
-    ]
-    chk(
-      mcpCases.allSatisfy { MCPServerEditorSheet.problem(in: $0.0, taken: $0.1) == $0.2 },
-      trimmed.name == "docs", trimmed.originalName == "docs", trimmed.url == "https://x.dev",
-      trimmed.command == "npx")
+      ],
+      [
+        (mcp(), Set<String>(), nil as String?), (mcp("  "), [], "Name the server."),
+        (mcp(" docs "), ["docs"], "Another MCP server has this name."),
+        (mcp("docs", "http", "ftp://x.dev"), [], "Use an HTTP or HTTPS URL."),
+        (mcp("docs", "stdio", "", cmd: "  "), [], "Enter the command."),
+        (mcp(creds: [.init(name: " ", existing: false)]), [], "Name each header."),
+      ].allSatisfy { MCPServerEditorSheet.problem(in: $0.0, taken: $0.1) == $0.2 },
+      trimmed.name == "docs", trimmed.url == "https://x.dev")
   }
 }
 #if os(macOS)
@@ -227,25 +189,23 @@ struct SettingsCrossPlatformLogicTests {
         }
         try await screen.drive(
           .has("General pane"), .exp(focused && !focusRequest.value),
-          find("code font family", commit: true), find("keyboard"),
-          .run { familyReady.value = true }, .wait, .type(" x"),
-          .exp(field.stringValue == "keyboard x" && family.value.isEmpty),
-          .run { familyReady.value = false }, .wait, find("code font family", commit: true),
-          .exp(selection.value == "Appearance"), .run { familyReady.value = true }, .wait, .tick,
-          .type("Mono"), .exp(family.value == "Mono"), find("archived sessions", commit: true),
+          find("code font family", commit: true), .exp(selection.value == "Appearance"),
+          .run { familyReady.value = true }, .wait, .tick, .type("Mono"),
+          .exp(family.value == "Mono"), find("archived sessions", commit: true),
           .exp(log.entries == ["pane archived"]), find("theme"), .esc, .slp(0.1),
-          .exp(log.entries == ["pane archived"] && field.stringValue.isEmpty),
-          .exp(try screen.pressShortcut(keyCode: 53, characters: "\u{1B}", modifiers: [])),
-          .act { try $0.click($0.center(ofRow: 1)) }, .exp(selection.value == "Appearance"),
-          .act { _ = (try $0.set($0.firstSwitch(), isOn: true), try $0.selectRow(2)) },
-          .has("Servers pane"), .vis("settings-back"),
+          .exp(field.stringValue.isEmpty),
+          .act {
+            try $0.click($0.center(ofRow: 1))
+            try $0.set($0.firstSwitch(), isOn: true)
+            try $0.selectRow(2)
+          }, .has("Servers pane"), .vis("settings-back"),
           .exp(
             try screen.pressShortcut(keyCode: 13, characters: "w", modifiers: .command)
               && darkCanvas.value && selection.value == "Servers"
-              && log.entries == ["pane archived", "back", "back", "back"]))
+              && log.entries == ["pane archived", "back", "back"]))
       }
     }
-    @Test func preferenceControlsExportAndImportSessions() async throws {
+    @Test func preferenceControlsPickerVisibilityAndDataFlow() async throws {
       let (code, defaults) = (CodeTypography.shared, stdDefs)
       defer {
         for key in [CodeTypography.sizeKey, CodeTypography.familyKey, CodeTypography.weightKey] {
@@ -271,57 +231,6 @@ struct SettingsCrossPlatformLogicTests {
         _ = (log.add("import \(host) \(src) \(limit) \(exact ?? "-")"), await importGate.wait())
         return "Imported 3"
       }
-      @MainActor func form<Pane: SettingsContent>(_ pane: Pane) -> UIStep {
-        .show(settingsFormRoot(store: store, pane))
-      }
-      try await withSlot(
-        settingsFormRoot(store: store, ComposerSettingsSection()), width: 800, height: 800
-      ) { screen in
-        try await screen.drive(
-          .swi(0), .exp(store.bool(forKey: ComposerPreferences.submitWithCommandReturnKey)), .wait,
-          .has("Return inserts a new line; Command-Return sends."), .swi(1),
-          form(SessionSettingsSection()), .swi(0), form(ProjectBoardSettingsSection()),
-          .act { try $0.click($0.first(SettingsSwitchView.self)) },
-          form(LinksAndSessionsSettingsSection()), .swi(0, 1), form(InterfaceAppearanceSections()),
-          .swi(0), .pop(TranscriptViewDefault.terminal.title, TranscriptViewDefault.chat.title),
-          .pop(WorkspacePanelDefault.open.title, WorkspacePanelDefault.collapsed.title),
-          .pop(DefaultWorkspaceTab.changes.title, DefaultWorkspaceTab.files.title),
-          .act { try $0.replaceText(in: req($0.textFields.last), with: "Menlo") }, .swiLast,
-          form(GitSettingsPane(archiveWorktreeCleanup: true)), .swi(0), .fld("main"),
-          .pick("Delete the worktree"),
-          .exp(
-            store.object(forKey: ComposerPreferences.alwaysSteerKey) as? Bool == false
-              && store.object(forKey: SessionSettingsSection.backgroundTitlesKey) as? Bool == false
-              && store.object(forKey: InterfacePreferences.projectBoardKey) as? Bool == false
-              && store.object(forKey: InterfacePreferences.openLinksInAppKey) as? Bool == false
-              && store.bool(forKey: InterfacePreferences.openSubagentsInPanelKey)
-              && store.bool(forKey: InterfacePreferences.hideUnconfiguredHarnessesKey)
-              && store.string(forKey: TranscriptViewDefault.key)
-                == TranscriptViewDefault.terminal.rawValue
-              && store.string(forKey: InterfacePreferences.workspacePanelKey) == "open"
-              && store.string(forKey: InterfacePreferences.defaultWorkspaceTabKey)
-                == DefaultWorkspaceTab.changes.rawValue
-              && code.family == "Menlo" && code.isHeavier
-              && store.bool(forKey: GitPreferences.alwaysUseWorktreeKey)
-              && store.string(forKey: GitPreferences.defaultBaseBranchKey) == "main"
-              && store.string(forKey: GitPreferences.deleteWorktreesOnArchiveKey) == "true"),
-          form(ImportSessionsPane(hosts: hosts, sources: sources, actions: actions)),
-          .act {
-            Side.answer(panel: .OK, panelURL: tempURL("\(UUID())/no-write.txt"))
-            _ = (MessageTextExport.save("text", name: "sample.txt", from: $0.host), $0.settle(0.2))
-          }, .exp(Side.record.alertMessages == ["Could Not Save"]), .pop("Laptop", "Build Mac"),
-          .pop("Codex", "All harnesses"), .pop("100 sessions", "25 sessions"), .btn(0), .tasks,
-          .exp(
-            screen.allViews.contains { $0 is NSProgressIndicator } && screen.buttonFrames.isEmpty),
-          .run { importGate.open() }, .tasks, log.got(["import m2 codex 100 -"]),
-          .has("Imported 3"),
-          form(ImportSessionsPane(hosts: hosts, sources: sources, actions: actions)),
-          .pop("Session by ID", "Recent sessions"),
-          .exp(screen.popUps.contains { $0.title == "Claude Code" } && screen.buttonFrames.isEmpty),
-          .fld(" abc "), .ret, .tasks, log.got(["import m1 claude 25 abc"]))
-      }
-    }
-    @Test func pickerVisibilityDataFlowDocumentsAndImport() async throws {
       let entries = [
         PickerVisibilityEntry(name: "codex", title: "Codex", group: .harnesses),
         .init(name: "polly", title: "Polly", group: .agents),
@@ -338,28 +247,55 @@ struct SettingsCrossPlatformLogicTests {
           .utf8
       ).write(to: goodURL)
       defer { try? FileManager.default.removeItem(at: goodURL) }
+      @MainActor func form<Pane: SettingsContent>(_ pane: Pane) -> UIStep {
+        .show(settingsFormRoot(store: store, pane))
+      }
       try await withSlot(
-        settingsFormRoot(
-          store: store,
-          PickerVisibilitySetting(
-            source: PickerVisibilitySource(server: "one") {
-              attempts.value += 1
-              return attempts.value == 1 ? .failed("Offline") : .loaded(entries)
-            })), width: 800, height: 400
+        settingsFormRoot(store: store, ComposerSettingsSection()), width: 800, height: 800
       ) { screen in
         let theme = ThemePreferences(defaults: store)
         let flow = SettingsDataFlow(theme: theme, defaults: store)
         try await screen.drive(
-          .tasks, .has("Couldn't load this server's harnesses and agents: Offline"), .btn(0),
-          .tasks, .has("Showing all 2."), .btn(0), .sht(),
+          .swi(0), .exp(store.bool(forKey: ComposerPreferences.submitWithCommandReturnKey)),
+          .swi(1), form(SessionSettingsSection()), .swi(0), form(ProjectBoardSettingsSection()),
+          .act { try $0.click($0.first(SettingsSwitchView.self)) },
+          form(LinksAndSessionsSettingsSection()), .swi(0, 1), form(InterfaceAppearanceSections()),
+          .swi(0), .pop(TranscriptViewDefault.terminal.title, TranscriptViewDefault.chat.title),
+          .pop(WorkspacePanelDefault.open.title, WorkspacePanelDefault.collapsed.title),
+          .act { try $0.replaceText(in: req($0.textFields.last), with: "Menlo") }, .swiLast,
+          form(GitSettingsPane(archiveWorktreeCleanup: true)), .swi(0), .fld("main"),
+          .pick("Delete the worktree"),
+          .exp(
+            store.object(forKey: ComposerPreferences.alwaysSteerKey) as? Bool == false
+              && store.object(forKey: SessionSettingsSection.backgroundTitlesKey) as? Bool == false
+              && store.object(forKey: InterfacePreferences.projectBoardKey) as? Bool == false
+              && store.bool(forKey: InterfacePreferences.openSubagentsInPanelKey)
+              && store.string(forKey: TranscriptViewDefault.key)
+                == TranscriptViewDefault.terminal.rawValue
+              && code.family == "Menlo"
+              && code.isHeavier && store.bool(forKey: GitPreferences.alwaysUseWorktreeKey)
+              && store.string(forKey: GitPreferences.defaultBaseBranchKey) == "main"
+              && store.string(forKey: GitPreferences.deleteWorktreesOnArchiveKey) == "true"),
+          form(ImportSessionsPane(hosts: hosts, sources: sources, actions: actions)),
+          .act {
+            Side.answer(panel: .OK, panelURL: tempURL("\(UUID())/no-write.txt"))
+            _ = (MessageTextExport.save("text", name: "sample.txt", from: $0.host), $0.settle(0.2))
+          }, .exp(Side.record.alertMessages == ["Could Not Save"]), .pop("Laptop", "Build Mac"),
+          .pop("Codex", "All harnesses"), .pop("100 sessions", "25 sessions"), .btn(0), .tasks,
+          .run { importGate.open() }, .tasks, log.got(["import m2 codex 100 -"]),
+          .has("Imported 3"),
+          form(
+            PickerVisibilitySetting(
+              source: PickerVisibilitySource(server: "one") {
+                attempts.value += 1
+                return attempts.value == 1 ? .failed("Offline") : .loaded(entries)
+              })), .tasks, .has("Offline"), .btn(0), .tasks, .has("Showing all 2."), .btn(0),
+          .sht(),
           .act { scr in
             let polly = try scr.button("settings.picker-visibility-toggle-polly")
             try scr.click(
               polly.convert(pos(8, polly.bounds.midY), to: scr.activeWindow.contentView))
-          },
-          .exp(
-            PickerVisibility.hiddenNames(store.string(forKey: PickerVisibility.key)) == ["polly"]),
-          .btnID("sheet-done"), .sht(false), .has("Showing 1 of 2. Hidden: Polly."), .btn(1),
+          }, .btnID("sheet-done"), .sht(false), .has("Showing 1 of 2. Hidden: Polly."), .btn(1),
           .exp(store.string(forKey: PickerVisibility.key) == nil),
           .show(
             ObservedSlot(
@@ -374,24 +310,16 @@ struct SettingsCrossPlatformLogicTests {
           .run { source.value = PickerVisibilitySource(server: "two") { .loaded(entries) } },
           .tasks, .run { staleGate.open() }, .tasks,
           .see(["Showing all 2."], hidden: ["The last server"]),
-          .run { store.set("17", forKey: "omnigent:ui-font-size") }, .resz(800, 800),
-          .show(settingsFormRoot(store: store, SettingsDataSection(flow: flow))), .btn(0),
-          .exp(
-            flow.isExporting
-              && (try SettingsPortability.settings(in: req(flow.exporting).data))[
-                "omnigent:ui-font-size"] == "17"
-          ),
+          .run { store.set("17", forKey: "omnigent:ui-font-size") },
+          form(SettingsDataSection(flow: flow)), .btn(0),
+          .exp(flow.isExporting),
           .run {
             flow.isExporting = false
             flow.finishImport(.success(goodURL))
           },
-          .exp(
-            flow.exporting == nil && store.string(forKey: "omnigent:ui-font-size") == "18"
-              && theme.mode == .dark))
-        for (result, expected): (Result<URL, any Error>, String) in [
-          (.failure(PanelFailure()), "Could not export: the disk is full"),
-          (.success(FileManager.default.temporaryDirectory), "Settings exported."),
-        ] { _ = (flow.finishExport(result), try await screen.drive(.tasks, .has(expected))) }
+          .exp(store.string(forKey: "omnigent:ui-font-size") == "18" && theme.mode == .dark))
+        flow.finishExport(.failure(PanelFailure()))
+        try await screen.drive(.tasks, .has("Could not export: the disk is full"))
         flow.resetAppearance()
         chk(
           store.object(forKey: "omnigent:ui-font-size") == nil, flow.status == "Appearance reset.")

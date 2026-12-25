@@ -7,10 +7,8 @@ public import OmnigentUIComponents
 @Observable public final class TabStore {
   /// Where a new tab goes.
   public enum Placement: Sendable { case afterSelected, end, endOfStrip }
-  /// How many closed tabs Reopen Closed Tab remembers.
-  public static let closedLimit = 25
-  /// How many conversations stay built at most, shown ones included.
-  public static let keptAliveLimit = AppPlatform.isMac ? 8 : 3
+  static let closedLimit = 25
+  static let keptAliveLimit = AppPlatform.isMac ? 8 : 3
   private static let recentLimit = 16
   @ObservationIgnored weak var previews: TabPreviewCapture?
   /// Tabs in strip order: per pane (left first), pinned first.
@@ -20,8 +18,7 @@ public import OmnigentUIComponents
     willSet { if newValue != selectedID, let selectedID { previews?.capture(selectedID) } }
     didSet { if let selectedID, selectedID != oldValue { noteShown(selectedID) } }
   }
-  /// Tabs in the order they were last selected, the most recent first.
-  @ObservationIgnored public internal(set) var recentIDs: [String] = []
+  @ObservationIgnored var recentIDs: [String] = []
   /// Closed tabs, oldest first.
   public internal(set) var closed: [AppTab]
   /// Tabs whose content has been built: shown at least once since launch or restore.
@@ -198,13 +195,6 @@ public import OmnigentUIComponents
     let newlyUnread = settled.intersection(Set(tabs.map(\.id))).subtracting(unread)
     if !newlyUnread.isEmpty { unread.formUnion(newlyUnread) }
   }
-  /// Adds tabs that came from another window (a tear-off) and selects the first.
-  public func adopt(_ moved: [AppTab]) {
-    for tab in moved where !tabs.contains(where: { $0.id == tab.id }) {
-      insert(tab, placement: .end)
-    }
-    if let first = moved.first { select(first.id) } else { changed() }
-  }
   /// Selects a tab, focusing its pane in a split window, and builds its content.
   public func select(_ id: String) {
     guard tabs.contains(where: { $0.id == id }) else { return }
@@ -226,11 +216,7 @@ public import OmnigentUIComponents
     let index = position >= 8 ? tabs.count - 1 : position
     if tabs.indices.contains(index) { select(tabs[index].id) }
   }
-  /// Selects the next tab, wrapping around.
-  public func selectNext() { cycle(by: 1) }
-  /// Selects the previous tab, wrapping around.
-  public func selectPrevious() { cycle(by: -1) }
-  private func cycle(by step: Int) {
+  func cycle(by step: Int) {
     guard !tabs.isEmpty else { return }
     let current = tabs.firstIndex { $0.id == selectedID } ?? 0
     select(tabs[(current + step + tabs.count) % tabs.count].id)
@@ -520,10 +506,7 @@ extension TabStore {
       }
       other = split?.otherSelectedID
     } else {
-      guard let source = pane(of: id), source != target else {
-        select(id)
-        return
-      }
+      guard let source = pane(of: id), source != target else { return select(id) }
       let (sourceTabs, sourceActive) = (ids(in: source).filter { $0 != id }, activeID(source))
       let traded = sourceTabs.isEmpty ? activeID(target) : nil
       place(id, in: target)
@@ -542,12 +525,8 @@ extension TabStore {
   }
   /// Splits the window, the selected tab staying on the left and the tab after it on the right.
   public func toggleSplit() {
-    if split != nil || layout != nil {
-      closeSplit()
-      return
-    }
-    guard let selectedID else { return }
-    let selected = selectedID
+    if split != nil || layout != nil { return closeSplit() }
+    guard let selected = selectedID else { return }
     if let partner = neighbour(of: selected, among: tabs.map(\.id).filter { $0 != selected }) {
       show(partner, in: .trailing)
       focus(.leading)
@@ -716,19 +695,6 @@ extension TabStore {
     guard let selected else { return [] }
     if let layout { return [selected] + layout.keys.filter { $0 != selected.id }.compactMap(tab) }
     return [selected] + (split?.otherSelectedID.flatMap(tab).map { [$0] } ?? [])
-  }
-  /// The tabs whose content stays built.
-  public func keptAlive(limit: Int = keptAliveLimit) -> [AppTab] {
-    let shown = shownTabs
-    var (remaining, kept) = (limit, Set(shown.map(\.id)))
-    for tab in shown where tab.content.isConversation && remaining > 0 { remaining -= 1 }
-    for id in recentIDs where remaining > 0 && !kept.contains(id) {
-      if let tab = tab(id), tab.content.isConversation {
-        remaining -= 1
-        kept.insert(id)
-      }
-    }
-    return tabs.filter { kept.contains($0.id) }
   }
   func noteShown(_ id: String) {
     recentIDs.removeAll { $0 == id }

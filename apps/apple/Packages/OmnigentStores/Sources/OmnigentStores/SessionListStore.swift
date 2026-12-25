@@ -75,8 +75,6 @@ public import OmnigentCoreFFI
   public internal(set) var hostEnvironments: [String: SessionEnvironment] = [:]
   /// This device's host id, read each time the hosts load.
   @ObservationIgnored public var thisMachineHostID: () -> String? = { nil }
-  /// The last host list failure, until the next successful read.
-  public internal(set) var hostsError: CoreError?
   @ObservationIgnored var hostReads = SessionListHostReads()
   /// Sessions whose composer holds an unsent draft.
   public internal(set) var draftSessionIDs: Set<String> = [] {
@@ -262,7 +260,7 @@ public import OmnigentCoreFFI
     (unreadIDs, draftSessionIDs) = ([], [])
     paging.clear()
     (projects, projectsError, projectSortMode) = ([], nil, nil)
-    (hostEnvironments, hostsError) = ([:], nil)
+    hostEnvironments = [:]
     hostReads = SessionListHostReads(reload: hostReads.reload)
     refresh(Set(sessionsByID.keys), resetting: true)
   }
@@ -283,7 +281,6 @@ public import OmnigentCoreFFI
   func connectionRecovered() {
     if lastError?.isConnectivityProblem == true { lastError = nil }
     if projectsError?.isConnectivityProblem == true { projectsError = nil }
-    if hostsError?.isConnectivityProblem == true { hostsError = nil }
   }
   /// Re-reads the hosts and where a session on each runs.
   @discardableResult public func loadHosts(serverURL: String) async -> [CreationHost] {
@@ -294,12 +291,9 @@ public import OmnigentCoreFFI
         hosts: hosts, serverUrl: serverURL, thisMachineHostId: thisMachineHostID()
       ).keyedFirst { ($0.hostId, $0.environment) }
       setIfChanged(self, \.hostEnvironments, byID)
-      (hostReads.hasRead, hostsError) = (true, nil)
+      hostReads.hasRead = true
       return hosts
-    } catch {
-      hostsError = coreError(error)
-      return []
-    }
+    } catch { return [] }
   }
   private func askForUnlistedHosts(_ sessions: [SessionSummary]) {
     guard hostReads.hasRead else { return }
@@ -585,7 +579,7 @@ extension SessionListStore {
   public func isOwned(_ session: SessionSummary) -> Bool {
     sessionIsOwnedBy(session: session, viewerId: viewerID)
   }
-  /// Sessions on the server whose title.
+  /// Sessions on the server whose title matches `query`.
   public func search(_ query: String, inMessages: Bool, limit: UInt32 = 10) async throws(CoreError)
     -> [SessionSummary]
   {
@@ -811,13 +805,10 @@ extension SessionSummary {
   public private(set) var isLoading = false
   /// Project folders' pages, by folder id (the core's `projectFolderId`).
   public private(set) var projects: [String: ProjectPages] = [:]
-  /// Why a folder's last read failed, by folder id, until it reads again.
-  public private(set) var folderFailures: [String: CoreError] = [:]
   /// Supplies a workspace's saved open folders when its live or cached account becomes known.
   @ObservationIgnored public var savedOpenFolders: ((String) -> Set<String>)?
   @ObservationIgnored private var restoredAccount: String?
   @ObservationIgnored private var sidebarFolders: Set<String> = []
-  @ObservationIgnored private var boardFolders: [String: Int] = [:]
   @ObservationIgnored var core: ClientCore?
   @ObservationIgnored var reportFailure: (CoreError) -> Void = { _ in }
   /// Creates paging with nothing loaded beyond the first page.
@@ -833,28 +824,15 @@ extension SessionSummary {
   /// Loads a folder's first page, or its next one once that was read.
   public func loadProject(_ project: ProjectSummary) {
     let folderID = projectFolderId(project: project)
-    if folderFailures[folderID] != nil { folderFailures[folderID] = nil }
     core?.loadProjectFolder(project: project, next: projects[folderID]?.isLoaded == true)
   }
   /// Tells the core which folders the sidebar shows open.
   public func setOpenFolders(_ folderIDs: Set<String>) {
     sidebarFolders = folderIDs
-    reportOpenFolders()
+    core?.setOpenProjectFolders(folderIds: sidebarFolders.sorted())
   }
-  /// A project's board shows (`true`) or leaves.
-  public func setBoardShown(_ folderID: String, _ isShown: Bool) {
-    let count = (boardFolders[folderID] ?? 0) + (isShown ? 1 : -1)
-    boardFolders[folderID] = count > 0 ? count : nil
-    reportOpenFolders()
-  }
-  var openFolderIDs: Set<String> { sidebarFolders.union(boardFolders.keys) }
-  private func reportOpenFolders() {
-    core?.setOpenProjectFolders(folderIds: openFolderIDs.sorted())
-  }
-  func folderFailed(_ folderID: String, _ error: CoreError) {
-    folderFailures[folderID] = error
-    reportFailure(error)
-  }
+  var openFolderIDs: Set<String> { sidebarFolders }
+  func folderFailed(_ folderID: String, _ error: CoreError) { reportFailure(error) }
   func pagingChanged(hasMore: Bool, isLoading: Bool) {
     setIfChanged(self, \.hasMore, hasMore)
     setIfChanged(self, \.isLoading, isLoading)
@@ -869,14 +847,9 @@ extension SessionSummary {
         )
       }, uniquingKeysWith: { _, last in last })
     setIfChanged(self, \.projects, pages)
-    for folder in folders
-    where (folder.isLoaded || folder.isLoading) && folderFailures[folder.folderId] != nil {
-      folderFailures[folder.folderId] = nil
-    }
   }
   func clear() {
     pagingChanged(hasMore: false, isLoading: false)
     if !projects.isEmpty { projects = [:] }
-    if !folderFailures.isEmpty { folderFailures = [:] }
   }
 }
