@@ -294,8 +294,8 @@ public struct TabActions {
 /// Content kind displayed by a tab.
 nonisolated public enum TabKind: String, Hashable, Sendable, CaseIterable {
   case newTab, chat, terminal, agentTerminal, sideChat, browser, agentBrowser, remoteBrowser
-  case pullRequest, newSession, inbox, canvas, automations, workflows, usage, extensionPage, grid,
-    project
+  case pullRequest, files, changes, tasks, agents, search
+  case newSession, inbox, canvas, automations, workflows, usage, extensionPage, grid, project
   /// SF Symbol name for this tab kind.
   public var systemImage: String { presentation.symbol }
   /// Display noun for accessibility and overview rows.
@@ -311,6 +311,11 @@ nonisolated public enum TabKind: String, Hashable, Sendable, CaseIterable {
     case .agentBrowser: ("globe.badge.chevron.backward", "Agent browser")
     case .remoteBrowser: ("network", "Remote browser")
     case .pullRequest: ("arrow.triangle.pull", "Pull Requests")
+    case .files: ("folder", "Files")
+    case .changes: ("plus.forwardslash.minus", "Diffs")
+    case .tasks: ("checklist", "Tasks")
+    case .agents: ("cpu", "Agents")
+    case .search: ("magnifyingglass", "Search")
     case .newSession: ("square.and.pencil", "New session")
     case .inbox: ("tray", "Inbox")
     case .canvas: ("square.grid.2x2", "Canvas")

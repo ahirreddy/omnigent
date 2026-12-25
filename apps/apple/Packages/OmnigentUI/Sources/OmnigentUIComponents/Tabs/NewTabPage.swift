@@ -80,8 +80,18 @@ nonisolated public struct NewTabPageState: Hashable, Sendable {
 }
 /// Callbacks that launch each destination on the new-tab page.
 public struct NewTabPageActions {
+  /// Opens the session's Files tree and viewer tab.
+  public var openFiles: (@MainActor () -> Void)?
+  /// Opens the session's local git Diffs/Changes tab.
+  public var openChanges: (@MainActor () -> Void)?
   /// Opens the session's linked pull request list.
   public var openPullRequests: (@MainActor () -> Void)?
+  /// Opens the session's Tasks and workflows tab.
+  public var openTasks: (@MainActor () -> Void)?
+  /// Opens the session's Agents/Sub-agents tree tab.
+  public var openAgents: (@MainActor () -> Void)?
+  /// Opens the session's workspace text Search tab.
+  public var openSearch: (@MainActor () -> Void)?
   /// Starts a side chat in the session.
   public var newSideChat: (@MainActor () -> Void)?
   /// Opens a terminal by declared name, or uses the preferred terminal when `nil`.
@@ -105,7 +115,8 @@ public struct NewTabPageActions {
     state.canOpenBrowser ? openBrowser : nil
   }
   func offersLaunchers(in state: NewTabPageState) -> Bool {
-    openPullRequests != nil || newSideChat != nil || newTerminal != nil
+    openFiles != nil || openChanges != nil || openPullRequests != nil || openTasks != nil
+      || openAgents != nil || openSearch != nil || newSideChat != nil || newTerminal != nil
       || browser(in: state) != nil || openRemoteBrowser != nil || state.remoteBrowserIssue != nil
   }
 }
@@ -139,7 +150,7 @@ public struct NewTabPage {
 enum NewTabLauncher: Equatable, Identifiable {
   case sideChat
   case terminal(NewTabTerminals, selected: String?)
-  case pullRequests, browser
+  case files, changes, pullRequests, agents, tasks, search, browser
   case remote(profile: String, others: [String], chrome: Bool = false)
   case recovery(RemoteBrowserLaunchIssue, enabled: Bool)
   var id: String { descriptor.id }
@@ -149,7 +160,12 @@ enum NewTabLauncher: Equatable, Identifiable {
     switch self {
     case .sideChat: ("side-chat", "Side Chat", TabKind.sideChat.systemImage)
     case .terminal: ("terminal", "Terminal", "terminal")
+    case .files: ("files", "Files", TabKind.files.systemImage)
+    case .changes: ("changes", "Diffs", TabKind.changes.systemImage)
     case .pullRequests: ("pull-requests", "Pull Requests", TabKind.pullRequest.systemImage)
+    case .agents: ("agents", "Agents", TabKind.agents.systemImage)
+    case .tasks: ("tasks", "Tasks", TabKind.tasks.systemImage)
+    case .search: ("search", "Search", TabKind.search.systemImage)
     case .browser: ("browser", "Browser", "globe")
     case .remote(_, _, true): ("remote-browser", "Remote Chrome", TabKind.remoteBrowser.systemImage)
     case .remote, .recovery: ("remote-browser", "Remote Browser", TabKind.remoteBrowser.systemImage)
@@ -157,14 +173,19 @@ enum NewTabLauncher: Equatable, Identifiable {
   }
   var detail: String {
     switch self {
-    case .sideChat: "Ask about this session without interrupting it"
+    case .sideChat: "Ask a quick question on the side"
     case .terminal(.unknown, _): "A shell in this session's sandbox"
     case .terminal(.declared(let names), _) where names.isEmpty:
       "This session's agent declares no terminals"
     case .terminal(.declared(let names), _) where names.count == 1: names[0]
     case .terminal: "A terminal in this session"
-    case .pullRequests: "Pull requests linked to this session"
-    case .browser: "Open this server's web app"
+    case .files: "Browse and open the workspace's files"
+    case .changes: "Review local changes before pushing"
+    case .pullRequests: "Review the pull requests for this workspace"
+    case .agents: "Inspect sub-agents and the session tree"
+    case .tasks: "Track session tasks and workflow progress"
+    case .search: "Search text across workspace files"
+    case .browser: "Open a web page in the app browser"
     case .remote: "Stream live video from this session’s host"
     case .recovery(let issue, _): issue.detail
     }
@@ -191,7 +212,12 @@ enum NewTabLauncher: Equatable, Identifiable {
     switch self {
     case .sideChat: acts.newSideChat?()
     case .terminal(_, let sel): acts.newTerminal?(sel)
+    case .files: acts.openFiles?()
+    case .changes: acts.openChanges?()
     case .pullRequests: acts.openPullRequests?()
+    case .agents: acts.openAgents?()
+    case .tasks: acts.openTasks?()
+    case .search: acts.openSearch?()
     case .browser: acts.openBrowser?()
     case .remote(let prof, _, _): acts.openRemoteBrowser?(prof)
     case .recovery: acts.recoverRemoteBrowser?()
@@ -201,7 +227,6 @@ enum NewTabLauncher: Equatable, Identifiable {
 extension NewTabOptions {
   func launchers(preferred: String?) -> [NewTabLauncher] {
     var list: [NewTabLauncher] = []
-    if actions.newSideChat != nil { list.append(.sideChat) }
     if actions.newTerminal != nil {
       let sel: String? =
         if case .declared(let names) = state.terminals {
@@ -209,7 +234,13 @@ extension NewTabOptions {
         } else { nil }
       list.append(.terminal(state.terminals, selected: sel))
     }
+    if actions.newSideChat != nil { list.append(.sideChat) }
+    if actions.openChanges != nil { list.append(.changes) }
+    if actions.openFiles != nil { list.append(.files) }
     if actions.openPullRequests != nil { list.append(.pullRequests) }
+    if actions.openAgents != nil { list.append(.agents) }
+    if actions.openTasks != nil { list.append(.tasks) }
+    if actions.openSearch != nil { list.append(.search) }
     if actions.browser(in: state) != nil { list.append(.browser) }
     if actions.openRemoteBrowser != nil {
       list.append(

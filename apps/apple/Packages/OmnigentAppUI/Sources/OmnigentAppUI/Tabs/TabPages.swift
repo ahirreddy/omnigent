@@ -88,8 +88,9 @@ struct TabRestorationBinding {
     }
     if let old = tabs.savedTabAccount, old.server != server || old.viewer != viewer { unbind() }
     tabs.savedTabAccount = (server, viewer)
-    tabs.willClose = {
-      var tab = Self.closePage(of: $0, in: browser, persistence: persistence)
+    tabs.willClose = { [weak session] closedTab in
+      session?.webPages.releaseSlotKey("tab:\(closedTab.id)")
+      var tab = Self.closePage(of: closedTab, in: browser, persistence: persistence)
       guard case .remoteBrowser(let sessionID, let tabID) = tab.content, let remoteBrowsers else {
         return tab
       }
@@ -316,8 +317,26 @@ enum TabAdapter {
         item.title = tab.title ?? (commit.map { title + " · " + $0.prefix(7) } ?? title)
         item.link = address
       } else {
-        item.title = TabKind.pullRequest.label
+        item.title = tab.title ?? TabKind.pullRequest.label
       }
+      (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
+    case .workspaceFiles(let sessionID, let path, _, _):
+      let fallback = path.map { ($0 as NSString).lastPathComponent } ?? TabKind.files.label
+      item.title = tab.title ?? fallback
+      (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
+    case .workspaceChanges(let sessionID, let path, _):
+      let fallback =
+        path.map { "\(($0 as NSString).lastPathComponent) (Diff)" } ?? TabKind.changes.label
+      item.title = tab.title ?? fallback
+      (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
+    case .workspaceTasks(let sessionID):
+      item.title = tab.title ?? TabKind.tasks.label
+      (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
+    case .workspaceAgents(let sessionID):
+      item.title = tab.title ?? TabKind.agents.label
+      (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
+    case .workspaceSearch(let sessionID, _):
+      item.title = tab.title ?? TabKind.search.label
       (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
     case .remoteBrowser(let sessionID, let tabID):
       (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
@@ -376,7 +395,8 @@ enum TabAdapter {
     switch tab.content {
     case .grid: tab.title
     case .chat, .terminal, .harness, .sideChat, .sideChatSession, .subagent, .browser,
-      .remoteBrowser, .pullRequest, .extensionPage:
+      .remoteBrowser, .pullRequest, .workspaceFiles, .workspaceChanges, .workspaceTasks,
+      .workspaceAgents, .workspaceSearch, .extensionPage:
       item(tab, session: session, browser: browser).title
     default: nil
     }

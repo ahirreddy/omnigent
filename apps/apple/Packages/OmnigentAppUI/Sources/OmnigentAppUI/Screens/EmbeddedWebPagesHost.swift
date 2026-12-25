@@ -14,6 +14,19 @@ import WebKit
   import UIKit
 #endif
 
+/// Request sent by an embedded workspace web view to open a workspace tab natively.
+struct EmbeddedWorkspaceTabRequest {
+  var sessionID: String
+  var kind: String
+  var path: String?
+  var line: Int?
+  var comment: String?
+  var url: String?
+  var commit: String?
+  var query: String?
+  var newTab: Bool
+}
+
 /// Navigation actions invoked by an embedded web SPA page back into the native shell.
 struct EmbeddedWebRoutes {
   var openDestination: @MainActor (NavTarget) -> Void
@@ -26,6 +39,8 @@ struct EmbeddedWebRoutes {
   var openApproval: @MainActor (OmnigentDeepLinks.DeepLinkRoute) -> Void
   var openExternalURL: @MainActor (URL) -> Void
   var openNewSession: @MainActor (String?) -> Void
+  var openWorkspaceTab: (@MainActor (EmbeddedWorkspaceTabRequest) -> Void)?
+  var syncTabTitle: (@MainActor (String) -> Void)?
 }
 
 /// Owns a single loopback `LocalWebAppBridge` and a warm pool (size 1 normally, growing only for
@@ -46,7 +61,9 @@ struct EmbeddedWebRoutes {
   @ObservationIgnored private var boundAccount: String?
   @ObservationIgnored private var boundGeneration: UInt64 = 0
   @ObservationIgnored private var slots: [WebSPASlot] = []
+  @ObservationIgnored private var webDataStore = WKWebsiteDataStore.nonPersistent()
   @ObservationIgnored private var observers: [any NSObjectProtocol] = []
+  private static let maxWarmSlots = 6
 
   init(session: ServerSession) {
     self.session = session
@@ -144,6 +161,7 @@ struct EmbeddedWebRoutes {
     startTask = nil
     for slot in slots { slot.teardown() }
     slots.removeAll()
+    webDataStore = .nonPersistent()
     bridge?.stop()
     bridge = nil
     boundAccount = nil
@@ -151,10 +169,32 @@ struct EmbeddedWebRoutes {
     availability = .idle
   }
 
-  /// Claims a warm `WebSPASlot` for `owner`, reusing the shared SPA view when idle or creating an
-  /// overflow slot only when multiple web-backed panes are simultaneously visible.
+  /// Releases and tears down any warm slot explicitly pinned to `key` (e.g. when a workspace tab closes).
+  func releaseSlotKey(_ key: String) {
+    guard let index = slots.firstIndex(where: { $0.slotKey == key }) else { return }
+    let removed = slots.remove(at: index)
+    removed.teardown()
+  }
+
+  private func touch(_ slot: WebSPASlot) {
+    if let index = slots.firstIndex(where: { $0 === slot }), index != slots.count - 1 {
+      slots.remove(at: index)
+      slots.append(slot)
+    }
+  }
+
+  private func pruneIdleSlots() {
+    while slots.count > Self.maxWarmSlots, let idleIndex = slots.firstIndex(where: { $0.owner == nil }) {
+      let evicted = slots.remove(at: idleIndex)
+      evicted.teardown()
+    }
+  }
+
+  /// Claims a warm `WebSPASlot` for `owner` (preferring an exact `slotKey` match so switching tabs is
+  /// instant and keeps scroll/tree state, bounded by an LRU pool of warm slots).
   fileprivate func acquireSlot(
     for owner: ObjectIdentifier,
+    slotKey: String?,
     path: String,
     routePrefix: String,
     forceNavigation: Bool,
@@ -167,27 +207,52 @@ struct EmbeddedWebRoutes {
     let appearance = Self.currentAppearance(in: context)
 
     if let existing = slots.first(where: { $0.owner == owner }) {
+      existing.slotKey = slotKey
       existing.update(
         path: fullPath, routePrefix: fullPrefix, forceNavigation: forceNavigation, routes: routes,
         appearance: appearance)
+      touch(existing)
       return existing
     }
-    if let warm = slots.first(where: { $0.owner == nil }) {
+    if let slotKey, let keyed = slots.first(where: { $0.owner == nil && $0.slotKey == slotKey }) {
+      keyed.owner = owner
+      keyed.update(
+        path: fullPath, routePrefix: fullPrefix, forceNavigation: forceNavigation, routes: routes,
+        appearance: appearance)
+      touch(keyed)
+      return keyed
+    }
+    if slotKey == nil, let warm = slots.last(where: { $0.owner == nil && $0.slotKey == nil }) {
       warm.owner = owner
       warm.update(
         path: fullPath, routePrefix: fullPrefix, forceNavigation: forceNavigation, routes: routes,
         appearance: appearance)
+      touch(warm)
       return warm
+    }
+    if slots.count >= Self.maxWarmSlots,
+      let reusable = slots.first(where: { $0.owner == nil })
+    {
+      reusable.owner = owner
+      reusable.slotKey = slotKey
+      reusable.update(
+        path: fullPath, routePrefix: fullPrefix, forceNavigation: true, routes: routes,
+        appearance: appearance)
+      touch(reusable)
+      return reusable
     }
     let created = WebSPASlot(
       owner: owner,
+      slotKey: slotKey,
       bridge: bridge,
+      dataStore: webDataStore,
       mountPath: mountPath,
       initialPath: fullPath,
       routes: routes,
       appearance: appearance
     )
     slots.append(created)
+    pruneIdleSlots()
     return created
   }
 
@@ -195,11 +260,7 @@ struct EmbeddedWebRoutes {
     for slot in slots where slot.owner == owner {
       slot.detachOwner()
     }
-    // Keep at most 1 warm slot when panes detach so switching back is instant without excess RAM.
-    while slots.count > 1, let idleIndex = slots.lastIndex(where: { $0.owner == nil }) {
-      let extra = slots.remove(at: idleIndex)
-      extra.teardown()
-    }
+    pruneIdleSlots()
   }
 
   func syncAppearance(in context: ViewContext) {
@@ -303,6 +364,7 @@ struct EmbeddedWebPage: PageContent {
   let title: String
   let path: String
   let routePrefix: String
+  let slotKey: String?
   let forceNavigation: Bool
   let routes: EmbeddedWebRoutes
 
@@ -311,6 +373,7 @@ struct EmbeddedWebPage: PageContent {
     title: String,
     path: String,
     routePrefix: String? = nil,
+    slotKey: String? = nil,
     forceNavigation: Bool = false,
     routes: EmbeddedWebRoutes
   ) {
@@ -318,6 +381,7 @@ struct EmbeddedWebPage: PageContent {
     self.title = title
     self.path = path
     self.routePrefix = routePrefix ?? path
+    self.slotKey = slotKey
     self.forceNavigation = forceNavigation
     self.routes = routes
   }
@@ -397,6 +461,7 @@ private final class EmbeddedWebPageView: NativeSlot {
       unavailableKey = nil
       if let slot = page.host.acquireSlot(
         for: ObjectIdentifier(self),
+        slotKey: page.slotKey,
         path: page.path,
         routePrefix: page.routePrefix,
         forceNavigation: page.forceNavigation,
@@ -485,6 +550,7 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
   private static let handlerName = "omnigentHost"
 
   var owner: ObjectIdentifier?
+  var slotKey: String?
   let webView: WKWebView
   private let bridge: LocalWebAppBridge
   private let mountPath: String
@@ -495,13 +561,16 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
 
   init(
     owner: ObjectIdentifier,
+    slotKey: String?,
     bridge: LocalWebAppBridge,
+    dataStore: WKWebsiteDataStore,
     mountPath: String,
     initialPath: String,
     routes: EmbeddedWebRoutes,
     appearance: WebAppearanceSnapshot
   ) {
     self.owner = owner
+    self.slotKey = slotKey
     self.bridge = bridge
     self.mountPath = mountPath
     self.routes = routes
@@ -509,7 +578,7 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     self.lastAppearance = appearance
 
     let config = WKWebViewConfiguration()
-    config.websiteDataStore = .nonPersistent()
+    config.websiteDataStore = dataStore
     config.defaultWebpagePreferences.allowsContentJavaScript = true
     let controller = WKUserContentController()
     controller.addUserScript(
@@ -637,20 +706,42 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
   ) {
     guard message.name == Self.handlerName,
       let payload = message.body as? [String: Any],
-      let kind = payload["type"] as? String,
-      let rawPath = payload["path"] as? String
+      let kind = payload["type"] as? String
     else { return }
 
-    let stripped = stripMount(from: rawPath)
     switch kind {
     case "openNative":
-      routeToNative(stripped)
+      guard let rawPath = payload["path"] as? String else { return }
+      routeToNative(stripMount(from: rawPath))
     case "syncRoute":
+      guard let rawPath = payload["path"] as? String else { return }
+      let stripped = stripMount(from: rawPath)
       currentPath = rawPath
       if let projectName = projectNameForWebPath(stripped) {
         routes.syncProjectByName(projectName)
       } else if let dest = destinationForWebPath(stripped) {
         routes.syncDestination(dest)
+      }
+    case "openWorkspaceTab":
+      guard let sessionID = payload["sessionId"] as? String,
+        let tabKind = payload["kind"] as? String
+      else { return }
+      let lineNumber: Int? = (payload["line"] as? NSNumber)?.intValue
+      routes.openWorkspaceTab?(
+        EmbeddedWorkspaceTabRequest(
+          sessionID: sessionID,
+          kind: tabKind,
+          path: payload["path"] as? String,
+          line: lineNumber,
+          comment: payload["comment"] as? String,
+          url: payload["url"] as? String,
+          commit: payload["commit"] as? String,
+          query: payload["query"] as? String,
+          newTab: (payload["newTab"] as? Bool) ?? false
+        ))
+    case "syncWorkspaceTitle":
+      if let title = payload["title"] as? String, !title.isEmpty {
+        routes.syncTabTitle?(title)
       }
     default:
       break

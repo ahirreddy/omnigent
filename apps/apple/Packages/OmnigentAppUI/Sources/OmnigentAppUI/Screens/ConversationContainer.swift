@@ -541,7 +541,10 @@ extension ConversationContainer {
     }
   }
   private func showPullRequestTab(_ url: String?) -> Bool {
-    guard panel?.usesHostPullRequests == true, let open = tabRoutes?.openPullRequest else {
+    guard let open = tabRoutes?.openPullRequest,
+      panel?.usesHostPullRequests == true
+        || InterfacePreferences.useTabbedWorkspace(in: context.settingsDefaults)
+    else {
       return false
     }
     open(url)
@@ -721,7 +724,7 @@ extension ConversationContainer {
     }
     if let panel = tabRoutes?.windowPanel {
       extras.showPanelTab = panel.show
-      extras.togglePanel = { [route = panel.chrome.panel] in route.isShown.toggle() }
+      extras.togglePanel = panel.toggle ?? { [route = panel.chrome.panel] in route.isShown.toggle() }
     }
     return extras
   }

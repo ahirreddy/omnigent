@@ -33,10 +33,16 @@ nonisolated public enum InterfacePreferences {
   public static let sessionRowQuickActionsKey = "omnigent:session-row-quick-actions"
   /// Smooth pixel-level terminal scrolling (shared with Settings › Terminal).
   public static let terminalSmoothScrollingKey = "omnigent.terminal.smoothScrolling"
+  /// Open workspace tools (Files, Diffs, Pull Requests, Tasks, Agents, Search) as split tabs.
+  public static let useTabbedWorkspaceKey = "omnigent:tabbed-workspace"
   /// Reads a Boolean preference, defaulting to `false` when unset.
   public static func read(_ key: String, defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: key) }
   /// Returns whether web links open in the in-app browser, defaulting to `true` when unset.
   public static func openLinksInApp(in defaults: UserDefaults = .standard) -> Bool { defaults.object(forKey: openLinksInAppKey) as? Bool ?? true }
+  /// Returns whether the right workspace panel opens as tabbed split views, defaulting to `true`.
+  public static func useTabbedWorkspace(in defaults: UserDefaults = .standard) -> Bool {
+    defaults.object(forKey: useTabbedWorkspaceKey) as? Bool ?? true
+  }
 }
 /// Whether chats open with the workspace panel shown (`open`) or hidden (`collapsed`).
 nonisolated public enum WorkspacePanelDefault: String, Hashable, Sendable, CaseIterable, Identifiable {

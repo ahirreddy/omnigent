@@ -81,7 +81,68 @@ public struct ConnectedServerView {
           connection.creation()?.pendingProject = match
         }
         selection.value = .newSession
+      },
+      openWorkspaceTab: { req in
+        let content: AppTabContent? =
+          switch req.kind {
+          case "files":
+            .workspaceFiles(
+              sessionID: req.sessionID, path: req.path, line: req.line, comment: req.comment)
+          case "changes":
+            .workspaceChanges(sessionID: req.sessionID, path: req.path, line: req.line)
+          case "pulls":
+            .pullRequest(sessionID: req.sessionID, url: nil)
+          case "pull":
+            .pullRequest(sessionID: req.sessionID, url: req.url, commit: req.commit)
+          case "tasks":
+            .workspaceTasks(sessionID: req.sessionID)
+          case "agents":
+            .workspaceAgents(sessionID: req.sessionID)
+          case "search":
+            .workspaceSearch(sessionID: req.sessionID, query: req.query)
+          default: nil
+          }
+        guard let content else { return }
+        let store = session.tabs.group(req.sessionID)
+        if let existing = store.tabs.first(where: { $0.content == content }) {
+          store.select(existing.id)
+        } else {
+          let opened = store.open(content, placement: .afterSelected, select: !req.newTab)
+          if !req.newTab, store.split != nil, store.pane(of: opened.id) == .leading,
+            store.selected?.content.isPrimaryChat == false
+          {
+            store.show(opened.id, in: .trailing)
+          }
+        }
+        session.tabs.show(.session(req.sessionID))
       }
+    )
+  }
+  private func workspaceWebPage(
+    tab: AppTab,
+    sessionID: String,
+    title: String,
+    kind: String,
+    queryItems: [URLQueryItem] = []
+  ) -> EmbeddedWebPage {
+    var comps = URLComponents()
+    comps.path = "/embed/workspace/\(Self.encodedPathSegment(sessionID))/\(kind)"
+    if !queryItems.isEmpty { comps.queryItems = queryItems }
+    let fullPath = comps.string ?? comps.path
+    var routes = embeddedWebRoutes
+    let tabID = tab.id
+    let tabs = session.tabs
+    routes.syncTabTitle = { newTitle in
+      tabs.groups[sessionID]?.record(tabID, title: newTitle)
+    }
+    return EmbeddedWebPage(
+      host: session.webPages,
+      title: title,
+      path: fullPath,
+      routePrefix: "/embed/workspace/\(Self.encodedPathSegment(sessionID))",
+      slotKey: "tab:\(tab.id)",
+      forceNavigation: false,
+      routes: routes
     )
   }
   private func webPage(
@@ -446,11 +507,49 @@ public struct ConnectedServerView {
                 host: tabContext.browser, sessionID: sessionID,
                 showChat: { session.tabs.showChat(sessionID) })
             case .pullRequest(let sessionID, let url, let commit):
-              PullRequestTabPage(
-                session: session, sessionID: sessionID, url: url, commit: commit,
-                opener: linkOpener(from: .tab(tab.id), in: sessionID),
-                open: { routes.openPullRequest(in: sessionID, url: $0) },
-                openCommit: { routes.openPullRequest(in: sessionID, url: url, commit: $0) })
+              if InterfacePreferences.useTabbedWorkspace(in: values.settingsDefaults),
+                !session.isDemo, connection.isSignedIn, !connection.isOffline
+              {
+                workspaceWebPage(
+                  tab: tab, sessionID: sessionID, title: "Pull Requests",
+                  kind: url == nil ? "pulls" : "pull",
+                  queryItems: [
+                    url.map { URLQueryItem(name: "url", value: $0) },
+                    commit.map { URLQueryItem(name: "commit", value: $0) },
+                  ].compactMap(\.self))
+              } else {
+                PullRequestTabPage(
+                  session: session, sessionID: sessionID, url: url, commit: commit,
+                  opener: linkOpener(from: .tab(tab.id), in: sessionID),
+                  open: { routes.openPullRequest(in: sessionID, url: $0) },
+                  openCommit: { routes.openPullRequest(in: sessionID, url: url, commit: $0) })
+              }
+            case .workspaceFiles(let sessionID, let path, let line, let comment):
+              workspaceWebPage(
+                tab: tab, sessionID: sessionID,
+                title: path.map { ($0 as NSString).lastPathComponent } ?? "Files",
+                kind: "files",
+                queryItems: [
+                  path.map { URLQueryItem(name: "path", value: $0) },
+                  line.map { URLQueryItem(name: "line", value: String($0)) },
+                  comment.map { URLQueryItem(name: "comment", value: $0) },
+                  path != nil ? URLQueryItem(name: "fileTab", value: "1") : nil,
+                ].compactMap(\.self))
+            case .workspaceChanges(let sessionID, let path, let line):
+              workspaceWebPage(
+                tab: tab, sessionID: sessionID, title: "Diffs", kind: "changes",
+                queryItems: [
+                  path.map { URLQueryItem(name: "path", value: $0) },
+                  line.map { URLQueryItem(name: "line", value: String($0)) },
+                ].compactMap(\.self))
+            case .workspaceTasks(let sessionID):
+              workspaceWebPage(tab: tab, sessionID: sessionID, title: "Tasks", kind: "tasks")
+            case .workspaceAgents(let sessionID):
+              workspaceWebPage(tab: tab, sessionID: sessionID, title: "Agents", kind: "agents")
+            case .workspaceSearch(let sessionID, let query):
+              workspaceWebPage(
+                tab: tab, sessionID: sessionID, title: "Search", kind: "search",
+                queryItems: [query.map { URLQueryItem(name: "q", value: $0) }].compactMap(\.self))
             case .remoteBrowser(let sessionID, let tabID):
               RemoteBrowserTabContainer(
                 session: session, tab: tab, sessionID: sessionID, tabID: tabID,

@@ -100,7 +100,11 @@ final class SessionChromeContainer: NativeSlot {
         exportTranscript: { [conversation = chat.conversation] in
           TranscriptExport.read(conversation, into: { kept.export = $0 }, report: report)
         }, isRegularWidth: true, report: report)
-      let model = SessionChrome(
+      let useTabbedWorkspace =
+        InterfacePreferences.useTabbedWorkspace(in: context.settingsDefaults)
+        && !session.isDemo && session.connection.isSignedIn && !session.connection.isOffline
+      let supportsSplit = context.layoutWidth != .compact
+      var model = SessionChrome(
         state: state, extras: extras,
         actions: ConversationActions(
           openSession: open, openURL: chat.openURLAction(report: report),
@@ -108,6 +112,7 @@ final class SessionChromeContainer: NativeSlot {
         mode: NativeValue.bind(kept, \.mode), showsInspector: kept.panelIsShown,
         inspectorWidth: kept.panelWidth, inspectorTab: NativeValue.bind(kept, \.inspectorTab),
         fork: NativeValue.bind(kept.forkFlow, \.sheet))
+      model.hostsInspectorDrawer = !useTabbedWorkspace
       let toggleViewMode: VoidAction? =
         state.terminalAvailable
         ? { @MainActor in kept.mode = kept.mode == .chat ? .terminal : .chat } : nil
@@ -116,7 +121,13 @@ final class SessionChromeContainer: NativeSlot {
           { @MainActor in panel.show(.changes) }
         } else { nil }
       var commands = SessionCommandActions(
-        toggleInspector: { kept.panel.isShown.toggle() },
+        toggleInspector: {
+          if useTabbedWorkspace {
+            tabs.toggleWorkspacePane(in: sessionID, supportsSplit: supportsSplit)
+          } else {
+            kept.panel.isShown.toggle()
+          }
+        },
         previousSession: chat.navigation.previousSession, nextSession: chat.navigation.nextSession,
         toggleViewMode: toggleViewMode, openChanges: openChanges)
       commands.addNestedAgent = model.addNestedAgentCommand
@@ -132,7 +143,26 @@ final class SessionChromeContainer: NativeSlot {
         values.sessionCommands = published
         context.workspaceCommands?(values)
       }
-      chrome.update(built?.model, panelShown: tabs.shownPanel, in: values)
+      let useTabbedWorkspace =
+        InterfacePreferences.useTabbedWorkspace(in: values.settingsDefaults)
+        && !session.isDemo && session.connection.isSignedIn && !session.connection.isOffline
+      let panelBinding: NativeValue<Bool> =
+        if useTabbedWorkspace {
+          NativeValue(
+            get: {
+              guard let id = tabs.currentSessionID, let store = tabs.groups[id] else { return false }
+              return store.split != nil || store.layout != nil
+            },
+            set: { _ in
+              if let id = tabs.currentSessionID {
+                tabs.toggleWorkspacePane(
+                  in: id, supportsSplit: values.layoutWidth != .compact)
+              }
+            })
+        } else {
+          tabs.shownPanel
+        }
+      chrome.update(built?.model, panelShown: panelBinding, in: values)
       if let built {
         dialogs.update(built.chat, kept: built.kept, in: context)
       } else {

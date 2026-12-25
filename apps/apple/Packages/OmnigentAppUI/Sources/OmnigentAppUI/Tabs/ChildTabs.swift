@@ -347,6 +347,14 @@ extension ServerSession {
     let placement = await childPlacement(of: sessionID)
     guard connection.connectedServer?.accountId == account else { return nil }
     let destination = show(sessionID, placement: placement)
+    if case .session(let ownerID) = destination, InterfacePreferences.useTabbedWorkspace(),
+      !isDemo, connection.isSignedIn, !connection.isOffline
+    {
+      tabs.openWorkspaceBeside(
+        .workspaceFiles(sessionID: sessionID, path: path, line: nil, comment: commentID),
+        in: ownerID, supportsSplit: AppPlatform.isMac)
+      return destination
+    }
     if case .session(let ownerID) = destination, SessionChromeState.isWindowHosted {
       let chrome = tabs.chrome(ownerID)
       chrome.linkedFileSessionID = ownerID == sessionID ? nil : sessionID
@@ -550,6 +558,12 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
   case grid(id: String)
   case chat(sessionID: String)
   case pullRequest(sessionID: String, url: String?, commit: String? = nil)
+  case workspaceFiles(
+    sessionID: String, path: String? = nil, line: Int? = nil, comment: String? = nil)
+  case workspaceChanges(sessionID: String, path: String? = nil, line: Int? = nil)
+  case workspaceTasks(sessionID: String)
+  case workspaceAgents(sessionID: String)
+  case workspaceSearch(sessionID: String, query: String? = nil)
   case terminal(sessionID: String, terminalID: String)
   case harness(sessionID: String)
   case sideChat(sessionID: String, rowID: String)
@@ -565,6 +579,8 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     switch self {
     case .chat(let id), .harness(let id), .agentBrowser(let id), .terminal(let id, _),
       .sideChat(let id, _), .remoteBrowser(let id, _), .pullRequest(let id, _, _),
+      .workspaceFiles(let id, _, _, _), .workspaceChanges(let id, _, _), .workspaceTasks(let id),
+      .workspaceAgents(let id), .workspaceSearch(let id, _),
       .sideChatSession(let id, _), .subagent(let id, _):
       id
     default: nil
@@ -604,6 +620,11 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     case .agentBrowser: .agentBrowser
     case .remoteBrowser: .remoteBrowser
     case .pullRequest: .pullRequest
+    case .workspaceFiles: .files
+    case .workspaceChanges: .changes
+    case .workspaceTasks: .tasks
+    case .workspaceAgents: .agents
+    case .workspaceSearch: .search
     }
   }
   /// Whether opening this content again focuses the tab that already shows it.

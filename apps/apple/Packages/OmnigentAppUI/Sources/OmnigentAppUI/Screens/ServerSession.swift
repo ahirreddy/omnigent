@@ -187,6 +187,14 @@ enum AppPlatform {
   }
   /// Shows a workspace file in `sessionID`'s right panel, now or once the session opens.
   public func openFile(_ path: String, at offset: UInt64?, in sessionID: String) {
+    if InterfacePreferences.useTabbedWorkspace(), !isDemo, connection.isSignedIn,
+      !connection.isOffline
+    {
+      tabs.openWorkspaceBeside(
+        .workspaceFiles(sessionID: sessionID, path: path), in: sessionID,
+        supportsSplit: AppPlatform.isMac)
+      return
+    }
     guard let workspace = workspaces[sessionID] else {
       pendingFiles[sessionID] = (path, offset)
       return

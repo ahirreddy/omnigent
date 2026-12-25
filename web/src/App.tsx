@@ -74,6 +74,14 @@ const FloatingComposerPage = withPageView(
     })),
   ),
 );
+const EmbeddedWorkspacePane = withPageView(
+  "embedded_workspace",
+  lazy(() =>
+    import("@/shell/EmbeddedWorkspacePane").then((m) => ({
+      default: m.EmbeddedWorkspacePane,
+    })),
+  ),
+);
 const InboxPage = withPageView(
   "inbox",
   withPaneLoading(lazy(() => import("@/pages/InboxPage").then((m) => ({ default: m.InboxPage })))),
@@ -265,6 +273,14 @@ function AppRoutes({ basename }: AppProps) {
           </>
         )}
         <Route path={`${prefix}/approve/:sessionId/:elicitationId`} element={<ApprovePage />} />
+        <Route
+          path={`${prefix}/embed/workspace/:sessionId/:kind`}
+          element={
+            <Suspense fallback={<PageLoading quiet />}>
+              <EmbeddedWorkspacePane />
+            </Suspense>
+          }
+        />
         {/* The desktop's floating New Agent panel: the composer alone, without the shell. */}
         <Route
           path={`${prefix}${FLOATING_COMPOSER_PATH}`}

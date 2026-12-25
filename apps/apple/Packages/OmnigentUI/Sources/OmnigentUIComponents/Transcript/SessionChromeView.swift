@@ -31,6 +31,8 @@ public struct SessionChrome {
   let inspectorWidth: NativeValue<CGFloat?>?
   let inspectorTab: NativeValue<InspectorTab>
   let fork: NativeValue<ForkViewState?>
+  /// Whether this chrome hosts the legacy docked inspector drawer (disabled when workspace opens as split tabs).
+  public var hostsInspectorDrawer = true
   var harnessMenus: SessionHarnessMenus?
   /// Creates session chrome configuration.
   public init(
@@ -205,10 +207,11 @@ public final class SessionChromeView: NativeSlot {
     } else {
       toolbar.content = nil
     }
+    let drawerShown = chrome?.hostsInspectorDrawer == false ? noPanel : shown
     let config = WorkspaceInspectorPresentation(
       state: chrome?.state ?? ConvState(header: .init(id: "", title: "")),
       actions: chrome?.actions ?? ConversationActions(),
-      slots: chrome?.extras.slots ?? WorkspaceSlots(), isPresented: shown,
+      slots: chrome?.extras.slots ?? WorkspaceSlots(), isPresented: drawerShown,
       tab: chrome?.inspectorTab ?? noTab, hasSession: chrome != nil, holdsTabSize: ownsSession,
       preferredWidth: chrome?.inspectorWidth)
     inspector.apply(
