@@ -651,37 +651,6 @@ nonisolated extension SlashCommand {
   ) { self.init(name: name, prefix: prefix, description: description, isSkill: isSkill) }
 }
 nonisolated extension ReplyQuote { init(text: String) { self.init(before: "", text: text) } }
-nonisolated extension DefaultPolicyRecord {
-  init(
-    id: String, name: String, detail: String = "", isEnabled: Bool = true, isReadOnly: Bool = false
-  ) { self.init(id: id, name: name, handler: detail, enabled: isEnabled, fromConfig: isReadOnly) }
-}
-nonisolated extension McpServiceRecord {
-  init(
-    id: String, name: String, detail: String = "", isConnected: Bool, tools: [String] = [],
-    acceptsToken: Bool = false, canDisconnect: Bool = false
-  ) {
-    self.init(
-      id: id, title: name, description: detail.isEmpty ? nil : detail, connected: isConnected,
-      tools: tools, acceptsToken: acceptsToken, canDisconnect: canDisconnect,
-      connectsInBrowser: false)
-  }
-}
-nonisolated extension ProviderConnectionRecord {
-  init(id: String, name: String = "", isConnected: Bool, account: String? = nil) {
-    self.init(provider: id, connected: isConnected, account: account)
-  }
-}
-nonisolated extension PolicyParam {
-  init(
-    id: String, kind: PolicyParamKind, detail: String? = nil, defaultValue: String = "",
-    options: [String] = []
-  ) {
-    self.init(
-      key: id, kind: kind, description: detail, defaultValue: defaultValue, options: options,
-      required: false)
-  }
-}
 nonisolated extension SessionLiveness.Signals {
   init(runnerOnline: Bool?, hostOnline: Bool?, hostID: String?) {
     self.init(

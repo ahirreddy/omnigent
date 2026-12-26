@@ -43,8 +43,6 @@ fn expanded_pages_and_family_metadata_updates() {
             "expand_families",
         )
     };
-    run(bar.archived_session_page(None, 10)).unwrap();
-    let arch_exp = last_exp();
     run(bar.search_sessions("plan", SearchScope::Title, 10)).unwrap();
     let search_exp = last_exp();
     let apply = |row| core.apply_session_rows(vec![row]).unwrap().pop().unwrap();
@@ -66,25 +64,23 @@ fn expanded_pages_and_family_metadata_updates() {
         json_str(
             r#"{"url":"https://example.com/acme/app/pull/212","provider":"github","repository":"acme/app","number":212,"state":"MERGED","state_checked_at":1700000000.5,"title":"Ship","provider_display":{"number_prefix":"!","request_name":"merge request"}}"#,
         ),
-        json!({"omnigent.scheduled_task_origin": "t1", "omnigent.scheduled_task_initial_run": "r1", "omnigent.archived_at": "1700000000"}),
+        json!({"omnigent.scheduled_task_origin": "t1", "omnigent.scheduled_task_initial_run": "r1"}),
     );
     let listed = apply(row.clone());
     let pr = listed.pull_request.as_ref().unwrap();
-    (row["pull_request"], row["labels"]) = (
-        Value::Null,
-        json!({"omnigent.scheduled_task_origin": "t1", "omnigent.archived_at": "soon"}),
-    );
+    (row["pull_request"], row["labels"]) =
+        (Value::Null, json!({"omnigent.scheduled_task_origin": "t1"}));
     let cleared = apply(row);
     asserts! {
         first.selected_rows == 2 && first.next_cursor.as_deref() == Some("conv_lead");
         solo.family.is_none() && !lead.is_nested_member() && lead.is_pinned && peer.is_nested_member() && !peer.is_pinned && peer.family == lead.family;
         reads.len() == 2 && reads.iter().all(|r| query_value(r, "expand_families").as_deref() == Some("true"));
         apply(update_row(0)).is_nested_member() && apply(update_row(1)).family.is_none() && kept.family == member.family && gone.family.is_none();
-        pr.number == 212 && pr.status == PullRequestStatus::Merged && pr.number_prefix == "!" && listed.is_automation_run && listed.archived_at == Some(1_700_000_000);
-        cleared.pull_request.is_none() && !cleared.is_automation_run && cleared.archived_at.is_none();
+        pr.number == 212 && pr.status == PullRequestStatus::Merged && pr.number_prefix == "!" && listed.is_automation_run;
+        cleared.pull_request.is_none() && !cleared.is_automation_run;
     }
     eqs! {
         (ids(&first.sessions).as_str(), ids(&second.sessions).as_str(), peer_t.as_str()) => ("conv_solo conv_lead conv_peer", "conv_peer conv_old conv_lead", "Implementation v2");
-        (arch_exp.as_deref(), search_exp, older.preserving_newer_metadata(Some(&newer))) => (Some("true"), None, newer);
+        (search_exp, older.preserving_newer_metadata(Some(&newer))) => (None, newer);
     }
 }

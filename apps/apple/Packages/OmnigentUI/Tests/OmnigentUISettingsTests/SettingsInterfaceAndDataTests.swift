@@ -11,9 +11,9 @@ import Testing
   import OmnigentViewTesting
   import OmnigentViewTextReading
 #endif
-@MainActor @Suite("Settings logic: search, portability, picker visibility, archive and MCP")
+@MainActor @Suite("Settings logic: search, portability and picker visibility")
 struct SettingsCrossPlatformLogicTests {
-  @Test func searchPortabilityPickerArchiveAndMCP() throws {
+  @Test func searchPortabilityAndPickerVisibility() throws {
     let entries = SettingsSearchIndex.entries(
       .init(
         categories: ["General", "Appearance", "Servers"], serverPanes: [.harnesses, .archived],
@@ -60,27 +60,6 @@ struct SettingsCrossPlatformLogicTests {
       .init(name: "polly", title: "polly", group: .agents),
     ]
     let stored = PickerVisibility.stored(["polly", "debby"])
-    var cal = Calendar(identifier: .gregorian)
-    cal.timeZone = TimeZone(identifier: "UTC") ?? .gmt
-    let (now, stamp) = (epoch(1_793_880_000), Int64(1_793_880_000))
-    let sessions = [("today-1", 0.1), ("old", 90), ("yesterday", 1), ("month", 20)].map {
-      OmnigentUIComponents.SessionSummary(
-        id: $0.0, title: PData.sessions[0].title,
-        updatedAt: Int64(now.timeIntervalSince1970 - $0.1 * 86_400))
-    }
-    let groups = ArchivedGroup.groups(sessions, now: now, calendar: cal)
-    let info = [
-      "old": ArchivedSessionInfo(archivedAt: stamp - 40 * 86_400, canDelete: true),
-      "month": ArchivedSessionInfo(archivedAt: stamp - 40 * 86_400, canDelete: false),
-    ]
-    func mcp(
-      _ name: String = "docs", _ trans: String = "http", _ url: String = "https://x.dev/mcp",
-      cmd: String = "", creds: [MCPCredentialEdit] = []
-    ) -> MCPServerEdit {
-      .init(name: name, isNew: true, transport: trans, url: url, command: cmd, credentials: creds)
-    }
-    let trimmed = MCPServerEditorSheet.finished(
-      .init(name: " docs ", isNew: true, url: " https://x.dev ", command: " npx "))
     chk(
       stored == #"["debby","polly"]"#, PickerVisibility.hiddenNames(stored) == ["debby", "polly"],
       PickerVisibility.shown(
@@ -88,20 +67,9 @@ struct SettingsCrossPlatformLogicTests {
       ).map(\.name) == ["claude-native-ui", "debby"],
       PickerVisibility.summary(visEntries, hidden: ["debby", "polly"])
         == "Showing 1 of 3. Hidden: debby and polly.",
-      groups.first { $0.label == "Today" }?.sessions.map(\.id) == ["today-1"],
-      ArchivedRetention.expired(sessions, info: info, days: 30, now: now) == ["old"],
-      ArchivedRetention.days("30") == 30, ArchivedRetention.days("0") == nil,
       ServerSettingsPane.allCases.filter(\.isAdmin) == [
         .adminGeneral, .members, .policies, .sharing,
-      ],
-      [
-        (mcp(), Set<String>(), nil as String?), (mcp("  "), [], "Name the server."),
-        (mcp(" docs "), ["docs"], "Another MCP server has this name."),
-        (mcp("docs", "http", "ftp://x.dev"), [], "Use an HTTP or HTTPS URL."),
-        (mcp("docs", "stdio", "", cmd: "  "), [], "Enter the command."),
-        (mcp(creds: [.init(name: " ", existing: false)]), [], "Name each header."),
-      ].allSatisfy { MCPServerEditorSheet.problem(in: $0.0, taken: $0.1) == $0.2 },
-      trimmed.name == "docs", trimmed.url == "https://x.dev")
+      ])
   }
 }
 #if os(macOS)
@@ -219,17 +187,6 @@ struct SettingsCrossPlatformLogicTests {
       #expect(throws: CocoaError.self) {
         try TextExportDocument(file: FileWrapper(regularFileWithContents: Data([0xFF, 0xFE])))
       }
-      let hosts = [SettingChoice(id: "m1", title: "Build Mac"), .init(id: "m2", title: "Laptop")]
-      let sources = [
-        SettingChoice(id: "all", title: "All harnesses"), .init(id: "codex", title: "Codex"),
-        .init(id: "claude", title: "Claude Code"),
-      ]
-      let (importGate, log) = (AsyncGate(), log)
-      var actions = ServerSettingsActions()
-      actions.importSessions = { host, src, limit, exact in
-        _ = (log.add("import \(host) \(src) \(limit) \(exact ?? "-")"), await importGate.wait())
-        return "Imported 3"
-      }
       let entries = [
         PickerVisibilityEntry(name: "codex", title: "Codex", group: .harnesses),
         .init(name: "polly", title: "Polly", group: .agents),
@@ -274,14 +231,10 @@ struct SettingsCrossPlatformLogicTests {
               && code.isHeavier && store.bool(forKey: GitPreferences.alwaysUseWorktreeKey)
               && store.string(forKey: GitPreferences.defaultBaseBranchKey) == "main"
               && store.string(forKey: GitPreferences.deleteWorktreesOnArchiveKey) == "true"),
-          form(ImportSessionsPane(hosts: hosts, sources: sources, actions: actions)),
           .act {
             Side.answer(panel: .OK, panelURL: tempURL("\(UUID())/no-write.txt"))
             _ = (MessageTextExport.save("text", name: "sample.txt", from: $0.host), $0.settle(0.2))
-          }, .exp(Side.record.alertMessages == ["Could Not Save"]), .pop("Laptop", "Build Mac"),
-          .pop("Codex", "All harnesses"), .pop("100 sessions", "25 sessions"), .btn(0), .tasks,
-          .run { importGate.open() }, .tasks, log.got(["import m2 codex 100 -"]),
-          .has("Imported 3"),
+          }, .exp(Side.record.alertMessages == ["Could Not Save"]),
           form(
             PickerVisibilitySetting(
               source: PickerVisibilitySource(server: "one") {

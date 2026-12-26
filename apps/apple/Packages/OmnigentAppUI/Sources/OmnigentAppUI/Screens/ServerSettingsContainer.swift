@@ -23,7 +23,6 @@ public struct ServerSettingsContainer {
   @Observable fileprivate final class Fields {
     var selected: String?
     var pane: ServerSettingsPane?
-    var openFailure: String?
     var reload = 0
     @ObservationIgnored var stores: [SettingsSearchAccount: ServerSettingsStore] = [:]
   }
@@ -37,11 +36,6 @@ public struct ServerSettingsContainer {
   ) {
     (self.connections, self.opener, self.navigator) = (connections, opener, navigator)
     (self.openSession, self.leadingSections) = (openSession, leadingSections)
-  }
-  /// Uses the embedded web SPA for server management panes by default (opt out via `OmnigentNativeServerSettings`).
-  public static var usesEmbeddedWebSettings: Bool {
-    !UserDefaults.standard.bool(forKey: "OmnigentNativeServerSettings")
-      && ProcessInfo.processInfo.environment["OMNIGENT_NATIVE_SERVER_SETTINGS"] != "1"
   }
   static func embeddedWebPath(for pane: ServerSettingsPane, focus: HarnessSettingsFocus? = nil)
     -> String?
@@ -125,104 +119,75 @@ public struct ServerSettingsContainer {
           navigator.recordServerPanes(ServerSettingsAdapter.panes(info), for: account)
         }
         let webHost: EmbeddedWebPagesHost? =
-          if ServerSettingsContainer.usesEmbeddedWebSettings, let connection,
-            connection.isSignedIn, !connection.isOffline, !isPairedSession(connection)
+          if let connection, connection.isSignedIn, !connection.isOffline,
+            !isPairedSession(connection)
           {
             SupervisionConnections.shared.webPages(for: connection)
           } else { nil }
         if let webHost, webHost.availability == .idle { webHost.ensureStarted() }
-        let webReady: Bool =
-          if let webHost {
-            if case .ready = webHost.availability { true } else { false }
-          } else { false }
-        var state = ServerSettingsAdapter.state(
+        let state = ServerSettingsAdapter.state(
           store, servers: servers.map(ServerSettingsContainer.choice),
-          projects: connection?.sessionList.projects ?? [],
           advisor: connection?.pages?.feeds.advisor)
-        if let failure = fields.openFailure { state.errorMessage = failure }
         let selected = NativeValue.constant(fields)
         let config = ServerSettingsView(
           state: state, selectedServer: selected.selected, selectedPane: selected.pane,
           actions: store.map {
-            let open: IDAction? = container.openSession.flatMap { open in
-              fields.selected.flatMap(URL.init(string:)).map { url in { open(url, $0) } }
-            }
-            return ServerSettingsWiring(
-              store: $0, connection: connection, openSession: open,
-              openWebSettings: container.openWebSettings, signOut: container.signOut
+            ServerSettingsWiring(
+              store: $0, connection: connection, signOut: container.signOut
             ).actions()
           } ?? ServerSettingsActions(), leadingSections: container.leadingSections,
-          pushPane: container.pushPane, hostedRevision: webReady ? 1 : 0,
+          pushPane: container.pushPane, hostedRevision: webHost != nil ? 1 : 0,
           hostedPane: { pane in
-            guard let connection else { return nil }
-            if webReady, let webHost, let account,
+            guard let connection, let webHost, let account,
               let path = ServerSettingsContainer.embeddedWebPath(
                 for: pane, focus: pane == .harnesses ? navigator.takeHarnessFocus() : nil)
-            {
-              let selectedURL = fields.selected.flatMap(URL.init(string:))
-              let routes = EmbeddedWebRoutes(
-                openDestination: { _ in },
-                syncDestination: { _ in },
-                syncProjectByName: { _ in },
-                openLinkedSession: { sessionID in
-                  #if os(macOS)
-                    navigator.close()
-                  #endif
-                  if let selectedURL { container.openSession?(selectedURL, sessionID) }
-                },
-                openLinkedFile: { _, _, sessionID in
-                  #if os(macOS)
-                    navigator.close()
-                  #endif
-                  if let selectedURL { container.openSession?(selectedURL, sessionID) }
-                },
-                openLinkedMessage: { sessionID, _ in
-                  #if os(macOS)
-                    navigator.close()
-                  #endif
-                  if let selectedURL { container.openSession?(selectedURL, sessionID) }
-                },
-                openSettings: { section in
-                  if let section, let next = DeepLinkDestinations.serverPane(section) {
-                    fields.pane = next
-                  }
-                },
-                openApproval: { _ in },
-                openExternalURL: { url in Task { _ = await container.opener.open(url) } },
-                openNewSession: { _ in
-                  #if os(macOS)
-                    navigator.close()
-                  #endif
-                },
-                onSignOut: { container.signOut(connection) },
-                syncSettingsSection: { section in
-                  if let next = DeepLinkDestinations.serverPane(section), fields.pane != next {
-                    fields.pane = next
-                  }
-                })
-              return EmbeddedWebPage(
-                host: webHost, title: pane.title, path: path,
-                slotKey: "settings:\(account.serverURL)", forceNavigation: true,
-                allowsSettingsNavigation: true, routes: routes
-              ).makeView(in: context)
-            }
-            switch pane {
-            case .harnesses:
-              return HarnessesSettingsView(connection: connection, navigator: navigator).makeView(
-                in: context)
-            case .customAgents:
-              return ObservedContent(
-                reading: {
-                  let info = store?.info.value
-                  return [info?.agentDetail == true, info?.agentConfigEdit == true]
-                },
-                render: { (flags: [Bool]) in
-                  CustomAgentsSettingsView(
-                    connection: connection, isSupported: flags[0], canEdit: flags[0] && flags[1]
-                  ).makeView(in: context)
-                })
-            default: return nil
-            }
+            else { return nil }
+            let selectedURL = fields.selected.flatMap(URL.init(string:))
+            let routes = EmbeddedWebRoutes(
+              openDestination: { _ in },
+              syncDestination: { _ in },
+              syncProjectByName: { _ in },
+              openLinkedSession: { sessionID in
+                #if os(macOS)
+                  navigator.close()
+                #endif
+                if let selectedURL { container.openSession?(selectedURL, sessionID) }
+              },
+              openLinkedFile: { _, _, sessionID in
+                #if os(macOS)
+                  navigator.close()
+                #endif
+                if let selectedURL { container.openSession?(selectedURL, sessionID) }
+              },
+              openLinkedMessage: { sessionID, _ in
+                #if os(macOS)
+                  navigator.close()
+                #endif
+                if let selectedURL { container.openSession?(selectedURL, sessionID) }
+              },
+              openSettings: { section in
+                if let section, let next = DeepLinkDestinations.serverPane(section) {
+                  fields.pane = next
+                }
+              },
+              openApproval: { _ in },
+              openExternalURL: { url in Task { _ = await container.opener.open(url) } },
+              openNewSession: { _ in
+                #if os(macOS)
+                  navigator.close()
+                #endif
+              },
+              onSignOut: { container.signOut(connection) },
+              syncSettingsSection: { section in
+                if let next = DeepLinkDestinations.serverPane(section), fields.pane != next {
+                  fields.pane = next
+                }
+              })
+            return EmbeddedWebPage(
+              host: webHost, title: pane.title, path: path,
+              slotKey: "settings:\(account.serverURL)", forceNavigation: true,
+              allowsSettingsNavigation: true, routes: routes
+            ).makeView(in: context)
           })
         if let content, self.account == account {
           config.update(content, in: context)
@@ -264,13 +229,6 @@ public struct ServerSettingsContainer {
     Task {
       await connection.signOut()
       fields.reload += 1
-    }
-  }
-  private func openWebSettings(_ pane: ServerSettingsPane) {
-    guard let selected = fields.selected, var url = URL(string: selected) else { return }
-    url.append(path: "settings/\(pane == .mcp ? "mcp" : "integrations")")
-    Task {
-      fields.openFailure = await opener.open(url) ? nil : "Could not open \(url.absoluteString)."
     }
   }
   private static func searchConnection(_ choices: [ConnectionStore], navigator: SettingsNavigator)
@@ -323,54 +281,17 @@ struct SettingsSearchAccount: Hashable {
 struct ServerSettingsWiring {
   let store: ServerSettingsStore
   let connection: ConnectionStore?
-  let openSession: IDAction?
-  let openWebSettings: @MainActor (ServerSettingsPane) -> Void
   let signOut: @MainActor (ConnectionStore) -> Void
   func actions() -> ServerSettingsActions {
     let info = store.info.value
     var act = ServerSettingsActions()
-    (act.load, act.openInBrowser) = (asyncAction(load), openWebSettings)
+    act.load = asyncAction(load)
     act.changePassword = store.changePassword(current:new:)
     act.saveTitleInstructions = store.saveTitleInstructions
     act.loadServer = asyncAction {
       if store.info.value == nil, !store.info.isLoading { await store.loadInfo() }
     }
-    act.connectMCP = { await store.connectMCPService($0.id, token: $1) }
-    act.disconnectMCP = asyncAction { await store.disconnectMCPService($0.id) }
-    act.disconnectProvider = asyncAction { await store.disconnectProvider($0.id) }
-    act.resetPassword = { await store.resetPassword($0.id) }
-    act.removeMember = asyncAction { await store.removeMember($0.id) }
-    act.testMCP = { service in
-      do throws(CoreError) {
-        let tools = try await store.testMCPService(service.id)
-        return tools.isEmpty
-          ? "Connected; no tools listed." : "Tools: \(tools.joined(separator: ", "))"
-      } catch { return "Test failed: \(error.message)" }
-    }
-    act.importSessions = {
-      await store.importSessions(hostID: $0, source: $1, limit: UInt32(clamping: $2), sessionID: $3)
-        .map(ServerSettingsAdapter.importSummary)
-    }
-    if info?.accountsEnabled == true { act.invite = store.invite(isAdmin:) }
-    act.setPolicyEnabled = asyncAction { await store.setPolicyEnabled($0.id, $1) }
-    act.deletePolicy = asyncAction { await store.deletePolicy($0.id) }
-    act.changeSharing = asyncAction { await store.updateSharing(ServerSettingsAdapter.update($0)) }
-    act.addPolicy = { template, name, values in
-      guard let entry = store.policyRegistry.value?.first(where: { $0.handler == template.id })
-      else { return false }
-      return await store.addPolicy(entry, name: name, values: values)
-    }
-    (act.unarchive, act.delete) = (asyncAction(store.unarchive), asyncAction(store.delete))
-    act.discoverArchivedProjects = store.discoverArchivedProjects
-    act.loadMoreArchived = asyncAction(store.loadMoreArchived)
-    (act.advisor, act.openSession) = (AdvisorMapping.actions(advisor), openSession)
-    act.selectArchiveProject = asyncAction { choice in
-      await store.selectArchiveProject(
-        choice.map {
-          OmnigentCoreFFI.ProjectSummary(
-            id: $0.id.hasPrefix("label:") ? nil : $0.id, name: $0.title, icon: nil)
-        })
-    }
+    act.advisor = AdvisorMapping.actions(advisor)
     if let connection, info?.adminView == true {
       act.setAdminView = asyncAction {
         await connection.setAdminView($0)
@@ -384,20 +305,8 @@ struct ServerSettingsWiring {
   func load(_ pane: ServerSettingsPane) async {
     if store.info.value == nil { await store.loadInfo() }
     switch pane {
-    case .mcp: await store.loadMCPServices()
-    case .integrations: await store.loadConnections(store.info.value?.connections ?? [])
-    case .importSessions: await store.loadImportHosts()
-    case .members: await store.loadMembers()
-    case .policies:
-      await store.loadPolicies()
-      await store.loadPolicyRegistry()
-    case .archived: await store.loadArchived()
     case .sessions: await store.loadTitleInstructions()
-    case .sharing, .adminGeneral, .advisor:
-      if pane != .advisor { await store.loadSharing() }
-      if pane != .sharing {
-        await AdvisorMapping.load(advisor, info: store.info.value, admin: pane == .adminGeneral)
-      }
+    case .advisor: await AdvisorMapping.load(advisor, info: store.info.value)
     default: break
     }
   }

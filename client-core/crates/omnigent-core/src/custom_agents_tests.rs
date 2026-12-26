@@ -1,9 +1,9 @@
-//! Tests for custom agent bundles and config patches (mirrors web `agentBundle` / `CreateAgentDialog`).
+//! Tests for custom agent bundles (mirrors web `agentBundle` / `CreateAgentDialog`).
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::*;
-use crate::testing::{asserts, eqs, for_cases};
-use serde_json::{Value, json};
+use crate::testing::{asserts, eqs};
+use serde_json::json;
+
 fn draft() -> AgentDraft {
     AgentDraft {
         name: " reviewer ".into(),
@@ -48,20 +48,6 @@ fn gunzip_stored(data: &[u8]) -> Vec<u8> {
     );
     out
 }
-fn cfg(raw: &str, etag: Option<&str>) -> AgentConfig {
-    AgentConfig::from_value(
-        &serde_json::from_str::<Value>(raw).unwrap(),
-        etag.map(str::to_owned),
-    )
-    .unwrap()
-}
-fn mcp_base() -> AgentConfigEdit {
-    AgentConfigEdit {
-        model: "m1".into(),
-        harness: "codex".into(),
-        ..AgentConfigEdit::default()
-    }
-}
 
 #[test]
 fn draft_validation_yaml_and_bundle_packing() {
@@ -89,71 +75,5 @@ fn draft_validation_yaml_and_bundle_packing() {
         yaml => "spec_version: 1\n\nname: reviewer\ndescription: \"Reviews: PRs\"\n\nexecutor:\n  type: omnigent\n  model: claude-sonnet-4\n  config:\n    harness: claude-sdk\n\ntools:\n  builtins:\n    - web_search\n    - web_fetch\n  fs:\n    type: mcp\n    command: npx\n    args: [-y, \"@mcp/fs\"]\n    env:\n      ROOT: /tmp\n\ninstructions: AGENTS.md\n";
         (crc32(b"123456789"), arc.len() % 512, &arc[..11], &arc[257..262]) => (0xCBF4_3926, 0, &b"config.yaml"[..], &b"ustar"[..]);
         (&arc[512..512 + sz], &arc[second..second + 9], gunzip_stored(&gzip_stored(&large))) => (yaml.as_bytes(), &b"AGENTS.md"[..], large);
-    }
-}
-
-#[test]
-fn config_patch_diffs_credentials_and_validation() {
-    let cur = cfg(
-        r#"{"id":"a1","name":"reviewer","version":3,"description":"Old","instructions":"Hi","model":"m1","harness":"codex","mcp_servers":{"fs":{"transport":"stdio","command":"npx","args":["-y"],"editable":true}}}"#,
-        Some("\"etag\""),
-    );
-    let mut e = mcp_base();
-    (e.description, e.instructions) = ("Old".into(), "Hi".into());
-    let mut diff = e.clone();
-    (
-        diff.description,
-        diff.instructions,
-        diff.model,
-        diff.removed_mcp_servers,
-    ) = (String::new(), "New".into(), "m2".into(), vec!["fs".into()]);
-    let mcp = cfg(
-        r#"{"id":"a1","model":"m1","harness":"codex","mcp_servers":{"docs":{"transport":"http","url":"https://docs.example/mcp","description":"Docs","configured_header_names":["Authorization"],"editable":true},"locked":{"transport":"sse","url":"https://x","editable":true}}}"#,
-        None,
-    );
-    let cred = |n: &str, v: &str, action, existing| CredentialEdit {
-        name: n.into(),
-        value: v.into(),
-        action,
-        existing,
-    };
-    let docs = || McpServerEdit {
-        name: "docs".into(),
-        transport: "http".into(),
-        description: "Docs".into(),
-        url: "https://docs.example/mcp".into(),
-        ..McpServerEdit::default()
-    };
-    let mut d2 = docs();
-    (d2.url, d2.credentials) = (
-        "https://docs.example/v2".into(),
-        vec![
-            cred("Authorization", "", CredentialAction::Remove, true),
-            cred("X-Key", "secret", CredentialAction::Replace, false),
-        ],
-    );
-    let fs = McpServerEdit {
-        name: "fs".into(),
-        transport: "stdio".into(),
-        command: "npx".into(),
-        args: vec!["-y".into(), "server".into()],
-        ..McpServerEdit::default()
-    };
-    let mut edit = mcp_base();
-    edit.mcp_servers = vec![d2, fs];
-    for_cases! { (mut s, want_err) in {
-        (McpServerEdit { name: "bad name".into(), ..docs() }, "valid MCP server name");
-        (McpServerEdit { name: "new".into(), url: "ftp://x".into(), ..docs() }, "HTTP or HTTPS");
-        (McpServerEdit { name: "locked".into(), ..docs() }, "cannot be changed");
-        (McpServerEdit { credentials: vec![cred("A", "[REDACTED]", CredentialAction::Replace, false)], ..docs() }, "redaction placeholder");
-    } {
-        if s.name.is_empty() { s.name = "docs".into(); }
-        assert!(config_patch(&mcp, &AgentConfigEdit { mcp_servers: vec![s], ..mcp_base() }).unwrap_err().contains(want_err));
-    }}
-    assert!(!mcp.mcp_servers[1].editable);
-    eqs! {
-        (config_patch(&cur, &e), config_patch(&cur, &diff)) => (Ok(json!({})), Ok(json!({"description": null, "instructions": "New", "model": "m2", "mcp_servers": {"fs": null}})));
-        (mcp.mcp_servers[0].credential_names.clone(), config_patch(&mcp, &edit)) => (vec!["Authorization".to_owned()], Ok(serde_json::from_str::<Value>(r#"{"mcp_servers":{"docs":{"url":"https://docs.example/v2","headers":{"Authorization":null,"X-Key":"secret"}},"fs":{"transport":"stdio","command":"npx","args":["-y","server"]}}}"#).unwrap()));
-        config_patch(&mcp, &AgentConfigEdit { mcp_servers: vec![docs(), docs()], ..mcp_base() }) => Err("MCP server names must be unique.".into());
     }
 }

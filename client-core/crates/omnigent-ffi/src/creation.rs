@@ -54,11 +54,10 @@ ffi_records! {
         ?move_to_managed_sandbox: bool, ?session_move_providers: Vec<String>,
         ?multi_repo_providers: Vec<String>, ?model_preview_providers: Vec<String>,
         ?default_model_providers: Vec<String>, ?sandbox_profiles: bool, ?mints_sandbox_host_id: bool,
-        ?github_connection: bool, ?fork_workspaces: bool, ?custom_agents_settings: bool,
-        ?agent_detail: bool, ?smart_routing: bool, ?sibling_sessions: bool,
-        ?sibling_session_destinations: Option<SiblingSessionDestinations>, ?mcp_registry: bool,
-        ?automation_sandbox_notice: Option<String>, ?default_agent_name: Option<String>,
-        ?restrict_to_agent_names: Vec<String>,
+        ?github_connection: bool, ?fork_workspaces: bool, ?smart_routing: bool,
+        ?sibling_sessions: bool, ?sibling_session_destinations: Option<SiblingSessionDestinations>,
+        ?mcp_registry: bool, ?automation_sandbox_notice: Option<String>,
+        ?default_agent_name: Option<String>, ?restrict_to_agent_names: Vec<String>,
     }
     [Clone, Default, PartialEq, Eq, Hash]
     pub struct SandboxTarget {
@@ -141,27 +140,24 @@ bidi_struct_from! {
 }
 
 macro_rules! cap_fields {
-    ($src:ident => $($dst:ident)::+ { vars: [$($v:ident),* $(,)?], $($extra:tt)* }) => {
+    ($src:ident => $($dst:ident)::+ { $($extra:tt)* }) => {
         map_struct!($src => $($dst)::+ {
             same: [
                 agent_install, managed_sandboxes, codex_plan_at_launch, sandbox_providers,
                 default_sandbox_provider, multi_repo_providers, model_preview_providers,
                 default_model_providers, sandbox_profiles, mints_sandbox_host_id,
-                github_connection, fork_workspaces, agent_detail, smart_routing,
+                github_connection, fork_workspaces, smart_routing,
                 sibling_sessions, mcp_registry, default_agent_name, restrict_to_agent_names,
             ],
-            vars: [$($v),*], set: { $($extra)* },
+            set: { $($extra)* },
         })
     };
-    ($src:ident => $($dst:ident)::+ { $($extra:tt)* }) => { cap_fields!($src => $($dst)::+ { vars: [], $($extra)* }) };
 }
 
 impl From<core::CreationCatalog> for CreationCatalog {
     fn from(c: core::CreationCatalog) -> Self {
         let caps = c.capabilities;
-        let custom_agents_settings = caps.custom_agents_settings_enabled();
         cap_fields!(caps => Self {
-            vars: [custom_agents_settings],
             hosts: map_vec(c.hosts), agents: map_vec(c.agents),
             move_to_managed_sandbox: caps.sandbox_moves.enabled,
             session_move_providers: caps.sandbox_moves.providers,

@@ -40,8 +40,6 @@ pub_structs! {
     }
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct HarnessSetupPlan { pub harness: String, pub steps: Vec<ResolvedSetupStep>, pub all_done: bool, pub needs_omni_setup: bool }
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct DetectedCredential { pub family: String, pub source: String, pub env_var: Option<String> }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct InventoryHarness { pub harness: &'static str, pub name: &'static str, pub description: &'static str }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct InventoryRow { pub harness: InventoryHarness, pub ready: bool, pub status: Option<String>, pub needs_setup: bool }
     #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct HarnessSetupCatalog { pub features: SetupFeatures, pub harnesses: Vec<HarnessDefinition>, pub hosts: Vec<SetupHost> }
 }
 
@@ -60,13 +58,6 @@ impl HarnessAvailability {
             }
         }
         const fn is_not_installed(&self) -> bool { matches!(self, Self::NotConfigured | Self::BinaryMissing | Self::VersionTooLow) }
-        #[must_use] pub fn label(&self) -> String => "A short status for a harness row." {
-            lut! { self;
-                Self::Ready => "Configured"; Self::NeedsAuth => "Needs sign-in";
-                Self::BinaryMissing | Self::NotConfigured => "Not installed"; Self::VersionTooLow => "Outdated";
-                Self::TmuxUnavailable => "Needs tmux"; Self::Other { .. } => "Needs setup";
-            }.to_owned()
-        }
     }
 }
 
@@ -146,28 +137,6 @@ pub fn adoptable_credential(
         })
         .cloned()
 }
-
-macro_rules! inventory_table {
-    ($(($harness:literal, $name:literal, $description:literal)),+ $(,)?) => {
-        [$(InventoryHarness { harness: $harness, name: $name, description: $description }),+]
-    };
-}
-
-/// The harnesses Settings lists (the web's `NATIVE_CODING_AGENTS`, by its sort rank).
-pub const INVENTORY: [InventoryHarness; 12] = inventory_table! {
-    ("claude-native", "Claude Code", "Anthropic's coding agent for understanding codebases, editing files, and running development workflows."),
-    ("codex-native", "Codex", "OpenAI's coding agent for building features, fixing bugs, and working across repositories."),
-    ("opencode-native", "OpenCode", "An open-source coding agent for the terminal, IDE, and desktop."),
-    ("devin-native", "Devin", "Cognition's autonomous coding agent for end-to-end software tasks."),
-    ("cursor-native", "Cursor", "An AI code editor with agent workflows for navigating, editing, and shipping code."),
-    ("pi-native", "Pi", "A minimal, extensible coding agent harness built for terminal workflows."),
-    ("antigravity-native", "Antigravity", "Google's agent-first development platform for planning and executing software tasks."),
-    ("kiro-native", "Kiro", "An agentic IDE for spec-driven development, hooks, and production-ready software."),
-    ("goose-native", "Goose", "An open-source local AI agent for coding, automation, and extensible workflows."),
-    ("qwen-native", "Qwen Code", "An open-source terminal coding agent powered by Qwen models."),
-    ("kimi-native", "Kimi", "A terminal coding agent for editing code, running commands, and completing development tasks."),
-    ("hermes-native", "Hermes", "A self-improving AI agent that learns reusable skills from experience."),
-};
 
 methods! {
     pub fn availability_map(object: &Map<String, Value>) -> Result<Option<BTreeMap<String, HarnessAvailability>>, String> => "Decodes a `configured_harnesses` object; `None` when absent or null.\n# Errors\nA description when it is not an object." {
@@ -269,13 +238,6 @@ methods! {
             }
             CredentialInput::Adopt { env_var } => Ok(json!({"kind": "adopt", "env_var": required(env_var, "the variable")?})),
         }
-    }
-    #[must_use] pub fn inventory(host: Option<&SetupHost>) -> Vec<InventoryRow> => "The Settings inventory for `host` (every harness, unreported ones neutral)." {
-        INVENTORY.iter().map(|h| {
-            let a = host.and_then(|host| host.availability(h.harness));
-            let ready = a == Some(&HarnessAvailability::Ready);
-            build! { InventoryRow { harness: *h, ready, status: a.map(HarnessAvailability::label), needs_setup: a.is_some() && !ready } }
-        }).collect()
     }
     #[must_use] pub fn ordered_hosts(mut hosts: Vec<SetupHost>) -> Vec<SetupHost> => "The hosts Settings offers: online first, managed sandboxes last, in the server's order." {
         hosts.sort_by_key(|h| (!h.is_online(), h.sandbox_provider.is_some()));

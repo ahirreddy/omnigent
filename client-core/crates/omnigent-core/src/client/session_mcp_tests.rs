@@ -20,11 +20,8 @@ fn host(spec: &str) -> HostMcpServer {
         name: p[0].into(),
         harness: g(1).unwrap_or_else(|| "claude".into()),
         plugin: g(2),
-        source_id: None,
         url_host: Some("mcp.example.com".into()),
-        enabled: None,
         managed: false,
-        locked: false,
         auth_status: g(3),
         sign_in_url: g(4),
     }
@@ -112,7 +109,6 @@ fn host_agent_registry_and_live_panel_merging() {
         description: None,
         auth: auth.into(),
         connected: false,
-        tools: Vec::new(),
     };
     let m = panel_of(|s| {
         s.agent = Some(agent(

@@ -8,44 +8,20 @@ import OmnigentUIComponents
 
 enum ServerSettingsAdapter {
   static func state(
-    _ store: ServerSettingsStore?, servers: [ServerChoice],
-    projects: [OmnigentCoreFFI.ProjectSummary] = [], advisor: AdvisorStore? = nil, now: Date = .now
+    _ store: ServerSettingsStore?, servers: [ServerChoice], advisor: AdvisorStore? = nil
   ) -> ServerSettingsViewState {
     guard let store else { return ServerSettingsViewState(servers: servers, panes: []) }
-    let (info, archived) = (store.info.value, store.archived.value ?? [])
-    let loads: [CoreError?] = [
-      store.info.error, store.members.error, store.policies.error, store.sharing.error,
-      store.mcpServices.error, store.connections.error, store.importHosts.error,
-      store.archived.error, store.policyRegistry.error,
-    ]
+    let info = store.info.value
     var out = ServerSettingsViewState(
-      servers: servers, panes: panes(info), mcpServices: store.mcpServices.value ?? [],
-      connections: store.connections.value ?? [], members: store.members.value ?? [],
-      policies: store.policies.value ?? [], sharing: store.sharing.value,
-      archived: archived.map { UISession($0) }, hasMoreArchived: store.hasMoreArchived,
-      importHosts: store.importHosts.value?.map { SettingChoice(id: $0.hostId, title: $0.name) }
-        ?? [], importSources: importSources().map { SettingChoice(id: $0.id, title: $0.title) },
+      servers: servers, panes: panes(info),
       archiveWorktreeCleanup: info?.archiveWorktreeCleanup ?? false,
-      isAdmin: info?.isAdmin ?? false, isLoading: store.info.isLoading || store.archived.isLoading,
-      isSaving: store.isSaving,
-      errorMessage: (store.error ?? loads.compactMap(\.self).first)?.message)
-    out.policyTemplates = store.policyRegistry.value ?? []
+      isLoading: store.info.isLoading, isSaving: store.isSaving,
+      errorMessage: (store.error ?? store.info.error)?.message)
     out.account = info.map {
       ServerAccountState(
         userID: $0.userId, isAdmin: $0.isAdmin, canChangePassword: $0.accountsEnabled,
         offersAdminView: $0.adminView, adminViewOn: $0.adminViewOn)
     }
-    out.archivedInfo = archived.keyed(by: \.id) {
-      ArchivedSessionInfo(
-        projectID: projectKey($0), archivedAt: $0.archivedAt ?? $0.updatedAt,
-        canDelete: $0.owner == nil || $0.owner == info?.userId)
-    }
-    out.archivedProjects =
-      store.archiveProjects.choices.value?.map(archiveChoice)
-      ?? archivedProjects(archived, projects: projects)
-    out.selectedArchiveProject = store.archivedProject.map(archiveChoice)?.id
-    out.archiveProjectRevision = store.archiveProjects.revision
-    out.archiveProjectFailure = store.archiveProjects.error?.message
     out.titleInstructions = store.titleInstructions.project(
       loading: .loading, failed: { _ in .failed },
       loaded: { .ready(saved: $0.instructions ?? "", maxChars: Int(clamping: $0.maxChars)) })
@@ -65,51 +41,6 @@ enum ServerSettingsAdapter {
     ]
     return candidates.compactMap { $0.0 ? $0.1 : nil }
   }
-  static func archiveChoice(_ project: OmnigentCoreFFI.ProjectSummary) -> SettingChoice {
-    SettingChoice(id: project.id ?? "label:\(project.name)", title: project.name)
-  }
-  private static func archivedProjects(
-    _ sessions: [CoreSession], projects: [OmnigentCoreFFI.ProjectSummary]
-  ) -> [SettingChoice] {
-    let names = projects.compactMap { project in project.id.map { ($0, project.name) } }.keyed(
-      by: \.0, value: \.1)
-    var seen: Set<String> = []
-    return sessions.compactMap { session -> SettingChoice? in
-      guard let key = projectKey(session),
-        let title = session.projectId.flatMap({ names[$0] }) ?? session.projectLabel,
-        seen.insert(key).inserted
-      else { return nil }
-      return SettingChoice(id: key, title: title)
-    }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-  }
-  private static func projectKey(_ session: CoreSession) -> String? {
-    session.projectId ?? session.projectLabel.map { "label:\($0)" }
-  }
-  static func update(_ change: SharingChange) -> SharingUpdateRecord {
-    switch change {
-    case .mode(let mode): SharingUpdateRecord(mode: mode)
-    case .publicSharing(let enabled): SharingUpdateRecord(publicSharing: enabled)
-    case .publicLevel(let level): SharingUpdateRecord(publicMaxLevel: level)
-    case .defaultPublic(let value): SharingUpdateRecord(defaultPublicSessions: value)
-    case .nestedAgentDestinations(let value): SharingUpdateRecord(nestedAgentDestinations: value)
-    }
-  }
-  static func importSummary(_ result: ImportResultRecord) -> String {
-    let parts = [
-      "Imported \(result.imported)",
-      result.alreadyImported > 0 ? "\(result.alreadyImported) already imported" : nil,
-      result.failed > 0 ? "\(result.failed) failed" : nil,
-    ].compactMap(\.self)
-    let summary = parts.joined(separator: ", ") + "."
-    return result.failures.isEmpty
-      ? summary : summary + " " + result.failures.prefix(3).joined(separator: "; ")
-  }
-}
-extension ServerSettingsStore {
-  func setPolicyEnabled(_ policyID: String?, _ enabled: Bool) async {
-    if let policyID { await setPolicyEnabled(policyID, enabled) }
-  }
-  func deletePolicy(_ policyID: String?) async { if let policyID { await deletePolicy(policyID) } }
 }
 nonisolated extension SignInPhase {
   init(_ phase: ConnectionPhase, method: SignInOption?) {

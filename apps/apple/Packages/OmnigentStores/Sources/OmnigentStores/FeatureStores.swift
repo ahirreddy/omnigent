@@ -2,73 +2,22 @@ public import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// Custom agents on one server.
+/// Custom agent bundle imports on one server.
 @Observable public final class CustomAgentsStore: CoreBackedStore {
-  /// The server's agents.
-  public private(set) var serverAgents: CreationLoad<[ManagedAgent]> = .idle
-  /// The caller's own agents.
-  public private(set) var myAgents: CreationLoad<[ManagedAgent]> = .idle
-  /// The configuration being edited.
-  public private(set) var config: CreationLoad<AgentConfig> = .idle
   /// A write is in flight.
   public private(set) var isSaving = false
   /// The last write's failure.
   public private(set) var error: CoreError?
-  /// Set when a removal was refused because sessions still use the agent: the server's explanation.
-  public private(set) var inUseMessage: String?
   let core: ClientCore
   init(core: ClientCore) { self.core = core }
-  /// Reads both lists.
-  public func load() async {
-    async let server: Load<[ManagedAgent]> = .fetch {
-      try await self.core.managedAgents(mine: false)
-    }
-    async let mine: Load<[ManagedAgent]> = .fetch { try await self.core.managedAgents(mine: true) }
-    if serverAgents.value == nil { serverAgents = .loading }
-    if myAgents.value == nil { myAgents = .loading }
-    (serverAgents, myAgents) = await (server, mine)
-  }
-  /// Saves the form as the caller's agent (replacing one with the same name).
-  public func create(_ draft: AgentDraft) async -> ManagedAgent? {
-    await write { try await $0.installAgent(draft: draft) }
-  }
   /// Installs a `.tar.gz` bundle the user picked.
   public func importBundle(_ data: Data, filename: String) async -> ManagedAgent? {
     await write { try await $0.installAgentBundle(bundle: data, filename: filename) }
   }
-  /// Reads `agentID`'s configuration for editing.
-  public func loadConfig(_ agentID: String) async {
-    error = nil
-    await load(\.config) { try await $0.agentConfig(agentId: agentID) }
-  }
-  /// Saves `edit` over the loaded configuration.
-  @discardableResult public func save(_ edit: AgentConfigEdit) async -> Bool {
-    guard let cur = config.value,
-      let saved = await write({ try await $0.updateAgentConfig(current: cur, edit: edit) })
-    else { return false }
-    config = .loaded(saved)
-    return true
-  }
-  /// Removes `agentID`.
-  @discardableResult public func remove(_ agentID: String, force: Bool = false) async -> Bool {
-    inUseMessage = nil
-    guard let removal = await write({ try await $0.removeAgent(agentId: agentID, force: force) })
-    else { return false }
-    switch removal {
-    case .removed:
-      if case .loaded(let agents) = myAgents {
-        myAgents = .loaded(agents.filter { $0.id != agentID })
-      }
-      return true
-    case .inUse(let message):
-      inUseMessage = message
-      return false
-    }
-  }
   /// Records a bundle the app could not read before installing it.
   public func recordImportFailure(_ message: String) { error = .InvalidState(message: message) }
-  /// Clears the last failure and in-use notice.
-  public func dismissMessages() { (error, inUseMessage) = (nil, nil) }
+  /// Clears the last failure.
+  public func dismissMessages() { error = nil }
   private func write<Value>(_ body: (ClientCore) async throws -> Value) async -> Value? {
     await save(busy: \.isSaving, error: \.error, reject: true, body)
   }

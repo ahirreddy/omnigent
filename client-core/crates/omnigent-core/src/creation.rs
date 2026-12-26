@@ -188,7 +188,7 @@ pub_structs! {
         pub sandbox_moves: SandboxMoves, pub multi_repo_providers: Vec<String>,
         pub model_preview_providers: Vec<String>, pub default_model_providers: Vec<String>,
         pub sandbox_profiles: bool, pub mints_sandbox_host_id: bool, pub github_connection: bool,
-        pub fork_workspaces: bool, pub agent_detail: bool, pub smart_routing: bool,
+        pub fork_workspaces: bool, pub smart_routing: bool,
         pub sibling_sessions: bool, pub sibling_destinations: crate::session_families::SiblingDestinations,
         pub mcp_registry: bool, pub automation_notice: Option<String>,
         pub restrict_to_agent_names: Vec<String>, pub default_agent_name: Option<String>,
@@ -212,7 +212,6 @@ impl CreationCapabilities {
             choose! { provider.or(self.default_sandbox_provider.as_deref()).is_some_and(|n| self.multi_repo_providers.iter().any(|p| p == n)) => crate::sandbox::MAX_SANDBOX_REPOS; 1 }
         }
         #[must_use] pub const fn sandbox_profiles_enabled(&self) -> bool => "Whether sandboxes launch with a server-defined profile." { self.sandbox_profiles && self.managed_sandboxes }
-        #[must_use] pub const fn custom_agents_settings_enabled(&self) -> bool => "Whether Settings lists and edits custom agents." { self.agent_install }
         #[must_use] pub fn curated(&self, agents: Vec<CreationAgent>) -> Vec<CreationAgent> => "`agents` as the deployment's picker curation offers them." {
             if self.restrict_to_agent_names.is_empty() { return agents; }
             let mut kept: Vec<(usize, CreationAgent)> = agents.into_iter().filter_map(|a| self.restrict_to_agent_names.iter().position(|n| *n == a.name).map(|p| (p, a))).collect();
@@ -244,7 +243,6 @@ impl CreationCapabilities {
                 default_model_providers: providers_where(|f| provider_flag(f, "default_models") && !provider_flag(f, "inference_models")),
                 sandbox_profiles: feature("sandbox_profiles"), mints_sandbox_host_id: flag("request_managed_sandbox_host_id")?,
                 github_connection: connection("github"), fork_workspaces: flag("session_fork_workspaces")?,
-                agent_detail: flag("agent_detail")?,
                 smart_routing: slash.smart_routing && slash.routes_native_panes && restrict_to_agent_names.is_empty(),
                 sibling_sessions: crate::session_families::sibling_sessions_enabled(object),
                 sibling_destinations: crate::session_families::SiblingDestinations::from_info(object),

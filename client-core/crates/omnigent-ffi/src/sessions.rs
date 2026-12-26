@@ -69,7 +69,7 @@ ffi_records! {
         ?automation_source_id: Option<String>, ?family: Option<SessionFamily>,
         ?is_nested_member: bool, ?background_work_running: bool, ?blocked_on: Option<String>,
         ?pull_request: Option<RowPullRequest>, ?pull_requests_synced: bool,
-        ?is_automation_run: bool, ?archived_at: Option<i64>,
+        ?is_automation_run: bool,
     }
     pub struct SessionEdit { session_id: String, change: SessionChange }
     [Clone, PartialEq, Eq]
@@ -139,7 +139,7 @@ struct_from! {
             is_archived, permission_level, failure_message, terminal_first, created_at, owner,
             project_id, project_label, comments_count, created_by_session_id,
             client_create_token, automation_source_id, family, pull_request,
-            pull_requests_synced, is_automation_run, archived_at,
+            pull_requests_synced, is_automation_run,
         ],
         opt_into: [goal_observation, configuration],
         pre(s): {
@@ -158,7 +158,7 @@ struct_from! {
         same: [
             status, pending_requests, background_work_running, is_read_only, updated_at, is_pinned,
             is_muted, is_archived, permission_level, terminal_first, created_at, comments_count,
-            pull_requests_synced, is_automation_run, archived_at,
+            pull_requests_synced, is_automation_run,
         ],
         clone: [
             blocked_on, workspace, agent_name, pin_stamp, failure_message, owner, project_id,

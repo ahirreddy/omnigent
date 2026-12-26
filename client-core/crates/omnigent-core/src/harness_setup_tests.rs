@@ -44,7 +44,7 @@ fn availability_and_setup_plan_follow_readiness_and_features() {
 }
 
 #[test]
-fn credentials_inventory_host_ordering_and_definitions() {
+fn credentials_host_ordering_and_definitions() {
     let mut offline = host(&json!("binary-missing"));
     offline.status = "offline".into();
     let det = [
@@ -59,11 +59,6 @@ fn credentials_inventory_host_ordering_and_definitions() {
             env_var: Some("O".into()),
         },
     ];
-    let rows = inventory(Some(&host(&json!("needs-auth"))));
-    let cx = rows
-        .iter()
-        .find(|r| r.harness.harness == "codex-native")
-        .unwrap();
     let mk = |id: &str, st: &str, sbx: Option<&str>| SetupHost {
         host_id: id.into(),
         name: id.into(),
@@ -90,6 +85,5 @@ fn credentials_inventory_host_ordering_and_definitions() {
         !installable(&enabled(), "codex-native", Some(&offline)); !authable(&enabled(), "codex-native", Some(&offline));
         credential_body(&CredentialInput::Key { secret: " ".into() }).is_err();
         credential_body(&CredentialInput::Gateway { base_url: "ftp://x".into(), secret: "k".into() }).is_err();
-        cx.needs_setup; !cx.ready;
     }
 }

@@ -142,9 +142,6 @@ macro_rules! client_methods {
     (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis delete $n:ident(&$this:ident $(, $($a:tt)*)?) => $p:expr; $($rest:tt)*) => {
         client_methods!(@munch [$($out)* $(#[$m])* $v async fn $n(&$this $(, $($a)*)?) -> Result<(), $crate::client::SessionError> { $this.delete($p).await }] $($rest)*);
     };
-    (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis write_dec $n:ident(&$this:ident $(, $($a:tt)*)?) -> $r:ty => ($meth:expr, $p:expr, $body:expr, $dec:expr $(,)?); $($rest:tt)*) => {
-        client_methods!(@munch [$($out)* $(#[$m])* $v async fn $n(&$this $(, $($a)*)?) -> Result<$r, $crate::client::SessionError> { $this.write_decoded($meth, $p, $body, $dec).await }] $($rest)*);
-    };
     (@munch [$($out:tt)*] $(#[$m:meta])* $v:vis write_ack $n:ident(&$this:ident $(, $($a:tt)*)?) -> $r:ty => ($meth:expr, $p:expr, $body:expr, $dec:expr $(,)?); $($rest:tt)*) => {
         client_methods!(@munch [$($out)* $(#[$m])* $v async fn $n(&$this $(, $($a)*)?) -> Result<$r, $crate::client::SessionError> { $this.write_acked($meth, $p, $body, $dec).await }] $($rest)*);
     };
@@ -220,10 +217,8 @@ mod intent_lanes;
 pub mod items;
 mod journal;
 pub(crate) mod json;
-pub mod mcp_tools;
 pub mod paired_workspace;
 pub mod pin_order;
-pub mod policy_registry;
 pub mod proactive_agent;
 pub mod project_repository;
 pub mod project_settings;
@@ -546,6 +541,5 @@ test_mods! {
     discovery_tests, helpers_tests, client_tests, create_tests, configure_tests, fork_tests,
     routing_tests, skills_tests, queue_tests, external_send_tests, export_tests,
     attachment_previews_tests, recovery_tests, sandbox_operations_tests, agent_info_tests,
-    pull_requests_tests, workspace_pull_requests_tests, pull_request_detail_tests, mcp_tools_tests,
-    journal_tests
+    pull_requests_tests, workspace_pull_requests_tests, pull_request_detail_tests, journal_tests
 }

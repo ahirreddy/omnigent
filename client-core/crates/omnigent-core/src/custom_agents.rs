@@ -1,10 +1,10 @@
-//! Custom agents: the create form's bundle, and the rows and configuration Settings edits.
+//! Custom agents: the create form's bundle and installed agent metadata.
 
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 
-use crate::client::json::{as_object, opt_array, opt_bool, opt_object, opt_str, opt_u64, req_str};
+use crate::client::json::{as_object, opt_bool, opt_str, opt_u64, req_str};
 use crate::macros::{build, choose, methods, pub_consts, pub_enums, pub_structs, table};
 
 pub_consts! {
@@ -19,8 +19,6 @@ pub_enums! {
         Stdio { name: String, command: String, args: Vec<String>, env: BTreeMap<String, String> },
         Http { name: String, url: String, headers: BTreeMap<String, String> }
     }
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum CredentialAction { #[default] Keep, Replace, Remove }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AgentRemoval { Removed, InUse { message: String } }
 }
 
 pub_structs! {
@@ -29,22 +27,6 @@ pub_structs! {
     }
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct ManagedAgent {
         pub id: String, pub name: String, pub description: Option<String>, pub harness: Option<String>, pub created_at: Option<u64>, pub updated_at: Option<u64>, pub builtin: bool,
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AgentMcpServer {
-        pub name: String, pub transport: String, pub url: Option<String>, pub command: Option<String>, pub args: Vec<String>, pub editable: bool,
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub description: String, #[cfg_attr(feature = "uniffi", uniffi(default))] pub credential_names: Vec<String>,
-    }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CredentialEdit { pub name: String, pub value: String, pub action: CredentialAction, pub existing: bool }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct McpServerEdit {
-        pub name: String, pub transport: String, pub description: String, pub url: String, pub command: String, pub args: Vec<String>, pub credentials: Vec<CredentialEdit>,
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AgentConfig {
-        pub id: String, pub name: String, pub version: u64, pub description: Option<String>, pub instructions: Option<String>,
-        pub model: Option<String>, pub harness: Option<String>, pub mcp_servers: Vec<AgentMcpServer>, pub etag: Option<String>,
-    }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AgentConfigEdit {
-        pub description: String, pub instructions: String, pub model: String, pub harness: String, pub removed_mcp_servers: Vec<String>,
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub mcp_servers: Vec<McpServerEdit>,
     }
     #[derive(Debug, Clone, PartialEq)] pub struct BundledSession { pub receipt: crate::creation::CreationReceipt, pub launch: crate::fork::RunnerLaunch }
 }
@@ -116,31 +98,6 @@ impl ManagedAgent {
     }
 }
 
-impl AgentConfig {
-    methods! {
-        pub fn from_value(value: &Value, etag: Option<String>) -> Result<Self, String> => "Decodes a configuration body with its `ETag`.\n# Errors\nA description of the first field with the wrong shape." {
-            let o = as_object(value, "agent config")?;
-            let mut mcp_servers = Vec::new();
-            for (name, server) in opt_object(o, "mcp_servers")?.into_iter().flatten() {
-                let s = as_object(server, "mcp server")?;
-                let names = |k: &str| -> Result<Vec<String>, String> { Ok(opt_array(s, k)?.map(|is| is.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()) };
-                let transport = opt_str(s, "transport")?.unwrap_or_default();
-                let credential_names = names(choose! { transport == "http" => "configured_header_names"; "configured_env_names" })?;
-                mcp_servers.push(build! { AgentMcpServer {
-                    name: name.clone(), url: opt_str(s, "url")?, command: opt_str(s, "command")?, args: names("args")?,
-                    editable: opt_bool(s, "editable")?.unwrap_or(false) && matches!(transport.as_str(), "http" | "stdio"),
-                    description: opt_str(s, "description")?.unwrap_or_default(), credential_names, transport,
-                } });
-            }
-            Ok(build! { Self {
-                id: req_str(o, "id")?, name: opt_str(o, "name")?.unwrap_or_default(), version: opt_u64(o, "version")?.unwrap_or(0),
-                description: opt_str(o, "description")?, instructions: opt_str(o, "instructions")?, model: opt_str(o, "model")?,
-                harness: opt_str(o, "harness")?, mcp_servers, etag,
-            } })
-        }
-    }
-}
-
 methods! {
     #[must_use] pub fn is_agent_name(name: &str) -> bool => "The server's rule for agent names (`omnigent/spec/validator.py`)." {
         !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
@@ -201,67 +158,6 @@ methods! {
             for _ in 0..8 { crc = choose! { crc & 1 == 1 => (crc >> 1) ^ 0xEDB8_8320; crc >> 1 }; }
         }
         !crc
-    }
-    fn is_mcp_server_name(name: &str) -> bool {
-        let mut chars = name.chars();
-        chars.next().is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-            && name.chars().count() <= 128
-            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-    }
-    fn mcp_server_patch(edit: &McpServerEdit, original: Option<&AgentMcpServer>) -> Result<Map<String, Value>, String> {
-        let (name, http) = (edit.name.as_str(), edit.transport == "http");
-        if !http && edit.transport != "stdio" { return Err(format!("{name}: choose HTTP or a command.")); }
-        let mut change = Map::new();
-        if original.is_none() { change.insert("transport".into(), json!(edit.transport)); }
-        let desc = edit.description.trim();
-        if desc != original.map_or("", |s| s.description.as_str()) {
-            change.insert("description".into(), choose! { desc.is_empty() => Value::Null; json!(desc) });
-        }
-        let (field, value, now) = choose! { http => ("url", edit.url.trim(), original.and_then(|s| s.url.as_deref())); ("command", edit.command.trim(), original.and_then(|s| s.command.as_deref())) };
-        if original.is_none() || Some(value) != now {
-            if value.is_empty() { return Err(format!("{name}: {field} is required.")); }
-            if http && !(value.starts_with("http://") || value.starts_with("https://")) { return Err(format!("{name}: use an HTTP or HTTPS URL.")); }
-            change.insert(field.into(), json!(value));
-        }
-        if !http && edit.args != original.map(|s| s.args.clone()).unwrap_or_default() { change.insert("args".into(), json!(edit.args)); }
-        let (mut seen, mut creds) = (std::collections::BTreeSet::new(), Map::new());
-        for c in &edit.credentials {
-            let key = c.name.trim();
-            if key.is_empty() { return Err(format!("{name}: enter a credential name.")); }
-            if !seen.insert(key) { return Err(format!("{name}: credential names must be unique.")); }
-            match c.action {
-                CredentialAction::Replace if c.value == "[REDACTED]" => return Err("Enter a credential value, not a redaction placeholder.".into()),
-                CredentialAction::Replace => { creds.insert(key.into(), json!(c.value)); }
-                CredentialAction::Remove if c.existing => { creds.insert(key.into(), Value::Null); }
-                CredentialAction::Remove | CredentialAction::Keep => {}
-            }
-        }
-        if !creds.is_empty() { change.insert(choose! { http => "headers"; "env" }.into(), Value::Object(creds)); }
-        Ok(change)
-    }
-    pub fn config_patch(current: &AgentConfig, edit: &AgentConfigEdit) -> Result<Value, String> => "The `PATCH /v1/agents/{id}` body: only the fields that differ from `current`.\n# Errors\nA user-facing reason; nothing should be sent." {
-        let mut patch = Map::new();
-        let desc = edit.description.trim();
-        if desc != current.description.as_deref().unwrap_or_default().trim() {
-            patch.insert("description".into(), choose! { desc.is_empty() => Value::Null; json!(desc) });
-        }
-        if edit.instructions != current.instructions.clone().unwrap_or_default() { patch.insert("instructions".into(), json!(edit.instructions)); }
-        for (key, value, now) in [("model", edit.model.trim(), current.model.as_deref()), ("harness", edit.harness.trim(), current.harness.as_deref())] {
-            if value.is_empty() { return Err(format!("Enter a {key}.")); }
-            if Some(value) != now { patch.insert(key.into(), json!(value)); }
-        }
-        let mut servers: Map<String, Value> = edit.removed_mcp_servers.iter().map(|n| (n.clone(), Value::Null)).collect();
-        for server in &edit.mcp_servers {
-            let name = server.name.trim();
-            if !is_mcp_server_name(name) { return Err("Enter a valid MCP server name (letters, numbers, _, - or .).".into()); }
-            if servers.contains_key(name) { return Err("MCP server names must be unique.".into()); }
-            let original = current.mcp_servers.iter().find(|s| s.name == name);
-            if original.is_some_and(|s| !s.editable) { return Err(format!("{name} cannot be changed here.")); }
-            let change = mcp_server_patch(server, original)?;
-            if !change.is_empty() { servers.insert(name.to_owned(), Value::Object(change)); }
-        }
-        if !servers.is_empty() { patch.insert("mcp_servers".into(), Value::Object(servers)); }
-        Ok(Value::Object(patch))
     }
 }
 

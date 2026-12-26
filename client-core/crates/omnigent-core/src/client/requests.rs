@@ -376,16 +376,6 @@ impl<T: HttpTransport> ClientCore<T> {
         })
         .await
     }
-    pub(super) async fn write_decoded<R>(
-        &self,
-        method: &str,
-        path: &str,
-        body: &Value,
-        decode: impl FnOnce(&Value) -> Result<R, String>,
-    ) -> Result<R, SessionError> {
-        decode(&dispatch!(self, self.write_json(method, path, body).await)?)
-            .map_err(malformed(path))
-    }
     pub(super) async fn write_acked<R>(
         &self,
         method: &str,

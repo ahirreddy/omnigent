@@ -45,15 +45,15 @@ client_methods! {
         let readiness = host.harnesses.as_ref().and_then(|h| h.get(harness));
         if readiness == Some(&HarnessAvailability::BinaryMissing) { return Ok(None); }
         let gateway = host.gateway_inference.as_ref().and_then(|g| g.get(harness)).copied().unwrap_or(false);
-        let read = self.host_inventory(&host.host_id, harness, false).await?;
+        let read = self.host_inventory(&host.host_id, harness).await?;
         let entry = ImportReviewHarness {
             harness: harness.to_owned(), label: label.to_owned(),
             credential: (readiness == Some(&HarnessAvailability::Ready)).then(|| {
                 if gateway { "Databricks Unity Gateway".to_owned() } else { "Signed in".to_owned() }
             }),
-            mcp_servers: read.inventory.mcp_servers.iter().map(|r| r.title.clone()).collect(),
-            skills: read.inventory.skills.iter().map(|r| r.title.clone()).collect(),
-            plugins: read.inventory.plugins.iter().map(|r| r.name.clone()).collect(),
+            mcp_servers: read.inventory.mcp_servers,
+            skills: read.inventory.skills,
+            plugins: read.inventory.plugins,
             notices: [
                 notice(read.mcp_servers, "MCP servers"),
                 notice(read.skills, "skills and plugins"),

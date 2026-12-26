@@ -1,27 +1,19 @@
-use std::collections::BTreeSet;
-
-use serde_json::Value;
-
 use super::SessionError;
-use super::create::raw_page;
 use super::fork::RunnerLaunch;
 use super::requests::{
-    Prepared, acknowledgement, invalid_input, malformed, resource_path, uncertain, uncertain_ack,
-    validate_identifier,
+    Prepared, acknowledgement, invalid_input, uncertain_ack, validate_identifier,
 };
 use crate::creation::{CreationError, CreationHost, CreationSelection, is_branch_name};
-use crate::custom_agents::{AgentConfig, AgentDraft, AgentRemoval, BundledSession, ManagedAgent};
+use crate::custom_agents::{AgentDraft, BundledSession, ManagedAgent};
 use crate::http::HttpHeader;
 
-const AGENT_PAGE_LIMIT: usize = 50;
-const MAX_AGENT_PAGES: usize = 20;
 const MAX_BUNDLE_BYTES: usize = 10 * 1024 * 1024;
 
-pub(super) struct Part<'a> {
-    pub(super) name: &'a str,
-    pub(super) filename: Option<String>,
-    pub(super) content_type: &'a str,
-    pub(super) bytes: &'a [u8],
+struct Part<'a> {
+    name: &'a str,
+    filename: Option<String>,
+    content_type: &'a str,
+    bytes: &'a [u8],
 }
 impl<'a> Part<'a> {
     fn bundle(filename: &str, bytes: &'a [u8]) -> Self {
@@ -33,23 +25,7 @@ impl<'a> Part<'a> {
         }
     }
 }
-fns! {
-    fn decode_config(body: &[u8], etag: Option<&str>, path: &str) -> Result<AgentConfig, SessionError> => {
-        let value: Value = serde_json::from_slice(body).map_err(|e| malformed(path)(e.to_string()))?;
-        AgentConfig::from_value(&value, etag.map(str::to_owned)).map_err(malformed(path))
-    };
-}
 client_methods! {
-    pub dispatched managed_agents(&self, mine: bool) -> Vec<ManagedAgent> => {
-        let mut query = vec![("limit", AGENT_PAGE_LIMIT.to_string())];
-        if mine { query.push(("scope", "user".to_owned())); }
-        self.collect_pages("/v1/agents", &query, MAX_AGENT_PAGES, |value, after| {
-            let page = raw_page(value, "/v1/agents")?;
-            let next = page.next_cursor(after, &mut BTreeSet::new())?;
-            let rows = page.data.iter().map(ManagedAgent::from_value).collect::<Result<Vec<_>, _>>().map_err(malformed("/v1/agents"))?;
-            Ok((rows, next))
-        }).await
-    };
     pub async fn install_agent_bundle(&self, bundle: &[u8], filename: &str, boundary: &str) -> ManagedAgent => {
         if bundle.is_empty() { return Err(invalid_input("The bundle is empty.")); }
         if bundle.len() > MAX_BUNDLE_BYTES { return Err(invalid_input("The bundle is larger than 10 MB.")); }
@@ -57,28 +33,7 @@ client_methods! {
         let value = acknowledgement("/v1/agents", &dispatch!(self, self.write(prepared).await)?)?;
         ManagedAgent::from_value(&value).map_err(uncertain_ack("/v1/agents"))
     };
-    pub async fn agent_config(&self, agent_id: &str) -> AgentConfig => {
-        let path = resource_path("/v1/agents", agent_id, "/config")?;
-        let response = dispatch!(self, self.read(self.prepare("GET", &path, &[], None)?).await)?;
-        decode_config(&response.body, response.header("ETag"), &path)
-    };
-    pub async fn update_agent_config(&self, agent_id: &str, etag: Option<&str>, patch: &Value) -> AgentConfig => {
-        let route = resource_path("/v1/agents", agent_id, "")?;
-        let mut prepared = self.prepare("PATCH", &route, &[], Some(patch))?;
-        if let Some(etag) = etag { prepared.request.headers.push(HttpHeader::new("If-Match", etag)); }
-        let response = dispatch!(self, self.write(prepared).await)?;
-        decode_config(&response.body, response.header("ETag"), &route).map_err(|e| uncertain(e.to_string()))
-    };
-    pub async fn remove_agent(&self, agent_id: &str, force: bool) -> AgentRemoval => {
-        let path = resource_path("/v1/agents", agent_id, "")?;
-        let query: Vec<_> = force.then(|| ("force", "true".to_owned())).into_iter().collect();
-        match dispatch!(self, self.write(self.prepare("DELETE", &path, &query, None)?).await) {
-            Ok(_) => Ok(AgentRemoval::Removed),
-            Err(SessionError::Rejected { status: 409, message }) if !force => Ok(AgentRemoval::InUse { message }),
-            Err(error) => Err(error),
-        }
-    };
-    pub(super) fn prepare_multipart(&self, path: &str, parts: &[Part<'_>], boundary: &str) -> Result<Prepared, SessionError> => {
+    fn prepare_multipart(&self, path: &str, parts: &[Part<'_>], boundary: &str) -> Result<Prepared, SessionError> => {
         let delimiter = format!("--{boundary}");
         if boundary.is_empty() || parts.iter().any(|p| p.bytes.windows(delimiter.len()).any(|w| w == delimiter.as_bytes())) {
             return Err(invalid_input("The upload could not be prepared. Try again."));

@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 import OmnigentCoreFFI
 public import OmnigentPlatform
 
@@ -54,33 +53,17 @@ public struct ServerSettingsView: SettingsContent {
   fileprivate func form(_ pane: ServerSettingsPane?) -> (any SettingsPane)? {
     switch pane {
     case .account: AccountSettingsPane(account: state.account, actions: actions)
-    case .mcp: MCPPane(services: state.mcpServices, actions: actions, errorMessage: state.errorMessage)
-    case .integrations: IntegrationsPane(connections: state.connections, actions: actions)
     case .git: GitSettingsPane(archiveWorktreeCleanup: state.archiveWorktreeCleanup)
     case .sessions: SessionTitleInstructionsPane(state: state.titleInstructions, actions: actions)
     case .advisor: AdvisorSettingsPane(state: state.advisor, actions: actions.advisor)
-    case .importSessions: ImportSessionsPane(hosts: state.importHosts, sources: state.importSources, actions: actions)
-    case .archived:
-      ArchivedSessionsPane(
-        sessions: state.archived, info: state.archivedInfo, projects: state.archivedProjects, hasMore: state.hasMoreArchived,
-        actions: actions, selectedProject: state.selectedArchiveProject, revision: state.archiveProjectRevision, projectFailure: state.archiveProjectFailure)
-    case .adminGeneral: AdminGeneralPane(sharing: state.sharing, advisor: state.advisor, actions: actions)
-    case .members: MembersPane(members: state.members, accountsEnabled: state.account?.canChangePassword ?? false, currentUserID: state.account?.userID, actions: actions, errorMessage: state.errorMessage)
-    case .policies: PoliciesPane(policies: state.policies, templates: state.policyTemplates, actions: actions, errorMessage: state.errorMessage)
-    case .sharing: SharingPane(sharing: state.sharing, actions: actions)
     default: nil
     }
   }
   fileprivate func fallback(_ pane: ServerSettingsPane?, in ctx: NativeViewContext) -> NativeView {
-    guard pane == .harnesses else {
-      return ctx.formDetail(pane == nil ? "Sign in to a server to see its settings." : "Custom agents are not available here.")
-    }
-    let canEdit = !state.isSaving && actions.setHarnessEnabled != nil
-    return ctx.group(state.harnesses.map { harness in
-      settingsRow(
-        leading: HarnessGlyph(harness: harness.harness, size: 18).makeView(in: ctx),
-        ctx.switchRow("\(harness.name)", detail: "\(harness.note ?? "")", id: "settings.harness-\(harness.id)", isOn: NativeValue({ harness.isEnabled }, { actions.setHarnessEnabled?(harness, $0) }), enabled: canEdit))
-    })
+    let message =
+      pane.map { "\($0.title) is available when connected online to this server." }
+      ?? "Sign in to a server to see its settings."
+    return NativeStack(insets: ContentInsets(24), alignment: .center, views: [ctx.formDetail(message)])
   }
 }
 private final class ServerSettingsList: NativeSlot {
@@ -186,7 +169,7 @@ private final class ServerSettingsDetail: NativeSlot {
       page.content = pane.flatMap(source.hostedPane)
       hosted = page.content != nil
       let column = vStack(10, insets: hosted ? .zero : ContentInsets(12), [error, loading])
-      if pane == .archived || hosted {
+      if hosted {
         column.append(page, share: 1)
         content = column
       } else {
@@ -305,85 +288,62 @@ struct ChangePasswordPane: SettingsPane {
     ])
   }
 }
+/// Device-local Git preferences under the web's keys; the new-session form reads them.
+public enum GitPreferences {
+  /// Start new sessions in a fresh random worktree (`true`/`false`).
+  public static let alwaysUseWorktreeKey = "omnigent:always-use-worktree"
+  /// The base branch pre-filled for a new worktree branch.
+  public static let defaultBaseBranchKey = "omnigent:default-base-branch"
+  /// Remove a session's worktree when it is archived: `true`, `false`, or unset to ask.
+  public static let deleteWorktreesOnArchiveKey = "omnigent:delete-worktrees-on-archive"
+}
+struct GitSettingsPane: SettingsPane {
+  let archiveWorktreeCleanup: Bool
+  static func controls(_ input: NativeValue<Self>, in ctx: NativeViewContext) -> NativeView {
+    let store = ctx.settingsDefaults
+    return settingsForm(in: ctx) { col in
+      let fresh = col.toggle("Always use a random worktree", detail: "Start new sessions in a fresh randomly named git worktree. A project's own setting overrides this.", identifier: "settings.git.always-use-worktree", isOn: store.setting(GitPreferences.alwaysUseWorktreeKey, default: false))
+      let defaultBranch = NativeValue({ store.string(forKey: GitPreferences.defaultBaseBranchKey) ?? "" }, { store.set($0, forKey: GitPreferences.defaultBaseBranchKey) })
+      let field = ContentField("e.g. main", text: defaultBranch, in: ctx)
+      col.onUpdate { _ in field.bind(defaultBranch) }
+      field.field.configureAccessibility(label: "Default base branch")
+      let branch = ContentPair(ctx.caption("Default base branch", detail: "Pre-filled as the base when you name a new worktree branch."), SizedContent(field, width: 180))
+      let deletion = NativeValue({ store.string(forKey: GitPreferences.deleteWorktreesOnArchiveKey) ?? "" }, { store.set($0, forKey: GitPreferences.deleteWorktreesOnArchiveKey) })
+      let option = col.choice("When archiving a worktree session", detail: "Deleting removes uncommitted changes. The branch is kept.", identifier: "settings.git.archive", selection: deletion, choices: ["", "true", "false"]) {
+        $0 == "true" ? "Delete the worktree" : $0 == "false" ? "Keep the worktree" : "Ask each time"
+      }
+      return [ObservedContent({ input.value.archiveWorktreeCleanup }, {
+        ctx.group("Worktrees", footer: "Saved on this \(SettingsDevice.name).", $0 ? [fresh, branch, option] : [fresh, branch])
+      })]
+    }
+  }
+}
 struct AdvisorSettingsPane: SettingsPane {
   let state: AdvisorViewState?
   let actions: AdvisorActions
-  static func controls(_ input: NativeValue<Self>, in ctx: NativeViewContext) -> NativeView { ObservedContent { input.value.switchSection(for: .me, in: ctx) } }
-  func switchSection(for scope: AdvisorScopeRecord, in ctx: NativeViewContext) -> NativeView {
+  static func controls(_ input: NativeValue<Self>, in ctx: NativeViewContext) -> NativeView { ObservedContent { input.value.switchSection(in: ctx) } }
+  private func switchSection(in ctx: NativeViewContext) -> NativeView {
     var rows: [NativeView] = []
-    let admin = scope == .workspace
     switch state?.settings ?? .loading {
     case .loading: rows.append(LoadingCaptionView(title: "Loading…"))
     case .failed: rows.append(advisorFailure("Couldn’t load Omni Advisor settings.", retry: actions.retry, in: ctx))
     case .ready(let settings):
       let explanation: LocalizedStringResource =
-        admin ? "Let Omni Advisor post follow-ups, related information, and reminders to each user’s Inbox. Users can turn it off for themselves."
-        : settings.workspaceEnabled ? "Omni Advisor reads your recent sessions on a schedule and posts follow-ups, related information, and reminders to your Inbox."
+        settings.workspaceEnabled
+        ? "Omni Advisor reads your recent sessions on a schedule and posts follow-ups, related information, and reminders to your Inbox."
         : "An admin turned Omni Advisor off for this workspace."
       rows.append(ctx.switchRow(
-        "Omni Advisor", detail: explanation, id: admin ? "settings.advisor-workspace-switch" : "settings.advisor-switch",
-        isOn: NativeValue({ admin ? settings.workspaceEnabled : settings.showsOn }, { actions.setEnabled?(scope, $0) }),
-        enabled: (admin || settings.workspaceEnabled) && state?.isSavingSwitch != true && actions.setEnabled != nil))
+        "Omni Advisor", detail: explanation, id: "settings.advisor-switch",
+        isOn: NativeValue({ settings.showsOn }, { actions.setEnabled?($0) }),
+        enabled: settings.workspaceEnabled && state?.isSavingSwitch != true && actions.setEnabled != nil))
     }
     if let error = state?.switchError { rows.append(ctx.errorView(error)) }
-    return ctx.group(admin ? "Omni Advisor" : nil, rows)
+    return ctx.group(rows)
   }
 }
 private func advisorFailure(_ error: String, retry: (@MainActor () -> Void)?, in ctx: NativeViewContext) -> NativeView {
   let message = ctx.errorView(error)
   return retry.map { ContentPair(message, ContentAction("Retry", in: ctx, action: $0)) } ?? message
-}
-struct AdvisorAdminSections: SettingsPane {
-  let state: AdvisorViewState
-  let actions: AdvisorActions
-  static func controls(_ input: NativeValue<Self>, in ctx: NativeViewContext) -> NativeView {
-    let workspace = ObservedContent { AdvisorSettingsPane(state: input.value.state, actions: input.value.actions).switchSection(for: .workspace, in: ctx) }
-    return vStack(16, [workspace, promptSection(input, in: ctx), runSection(input, in: ctx)])
-  }
-  private static func promptSection(_ input: NativeValue<Self>, in ctx: NativeViewContext) -> NativeView {
-    let draft = NativeValue<String?>.local(nil)
-    let editor = ObservedContent({ input.value.state.prompt ?? .loading }, { status in
-      switch status {
-      case .loading: LoadingCaptionView(title: "Loading…")
-      case .failed(let message): advisorFailure(message, retry: input.value.actions.retryPrompt, in: ctx)
-      case .ready(let record): promptEditor(record.prompt, overridden: record.overridden, draft: draft, input: input, in: ctx)
-      }
-    })
-    return ctx.group("Prompt", footer: "Replaces Omni Advisor’s built-in instructions for every user, starting with the next run. Restoring the default follows the built-in prompt again as releases update it.", [
-      vStack(8, [editor, ObservedContent { input.value.state.promptError.map(ctx.errorView) }]),
-    ])
-  }
-  private static func promptEditor(_ prompt: String, overridden: Bool, draft: NativeValue<String?>, input: NativeValue<Self>, in ctx: NativeViewContext) -> NativeView {
-    settingsForm(in: ctx) { col in
-      let field = ContentField("Prompt", text: NativeValue({ draft.value ?? prompt }, { draft.value = $0 }), lines: 11...24, in: ctx)
-      field.configureAccessibility(id: "settings.advisor-prompt", label: "Prompt")
-      field.setFont(.monospaced(size: ctx.font(.callout).pointSize))
-      col.onUpdate { field.setEditable($0.isEnabled && !input.value.state.isSavingPrompt) }
-      @MainActor func save(_ value: String?) {
-        guard let perform = input.value.actions.savePrompt else { return }
-        Task { if let saved = await perform(value) { draft.value = saved } }
-      }
-      let restore = ctx.submitButton("Restore Default", id: "settings.advisor-prompt-restore", enabled: { !input.value.state.isSavingPrompt && overridden && input.value.actions.savePrompt != nil }, action: { save(nil) })
-      let submit = ctx.submitButton("Save Prompt", id: "settings.advisor-prompt-save", enabled: {
-        guard let text = draft.value, !text.trimmed.isEmpty else { return false }
-        return !input.value.state.isSavingPrompt && text != prompt && input.value.actions.savePrompt != nil
-      }, action: { save(draft.value) })
-      let caption = ctx.formDetail(overridden ? "Using a custom prompt" : "Using the built-in prompt")
-      return [field] + platformValue(mac: [ctx.bar([restore, submit], leading: caption)], ios: [caption, submit, restore])
-    }
-  }
-  private static func runSection(_ input: NativeValue<Self>, in ctx: NativeViewContext) -> NativeView {
-    let users = NativeValue.local("")
-    let field = ContentField("alice@example.com, bob@example.com or *", text: users, in: ctx)
-    field.field.configureAccessibility(id: "settings.advisor-run-users", label: "Users to run for")
-    field.setEmailInput()
-    let run = ctx.submitButton("Run Now", id: "settings.advisor-run", enabled: { !input.value.state.isRunning && !isBlank(users.value) && input.value.actions.run != nil }, action: { input.value.actions.run?(users.value) })
-    let summary = ObservedContent { input.value.state.runSummary.map { ctx.formDetail($0).named("settings.advisor-run-summary") } }
-    return ctx.group("Run now", footer: "Start runs right away for these users, separated by commas or spaces, or * for everyone who has Omni Advisor on. Users who have not started a session since it was enabled have no run to start yet.", [
-      vStack(8, [ContentPair(field, run), summary, ObservedContent { input.value.state.runError.map(ctx.errorView) }]),
-    ])
-  }
-  static func isBlank(_ users: String) -> Bool { users.split(whereSeparator: { $0 == "," || $0.isWhitespace }).isEmpty }
 }
 /// The caller's saved guidance for automatic session titles, as the server reports it.
 nonisolated public enum TitleInstructionsState: Hashable, Sendable {
@@ -443,78 +403,6 @@ struct SessionTitleInstructionsPane: SettingsPane {
     }
     return ctx.bar(buttons, leading: ctx.formDetail(status, color: tooLong ? .systemRed : .secondaryText).named(prefix + "status"))
   }
-}
-struct ImportSessionsPane: SettingsPane {
-  let hosts, sources: [SettingChoice]
-  let actions: ServerSettingsActions
-  private struct Options: Equatable {
-    let hosts, sources: [SettingChoice]
-    let mode: ImportMode
-  }
-  @Observable fileprivate final class Draft {
-    var host: String?
-    var source = "all"
-    var limit = 25
-    var mode = ImportMode.recent
-    var sessionID = ""
-    var result: String?
-    var isImporting = false
-    func canImport(_ input: ImportSessionsPane) -> Bool {
-      host != nil && !isImporting && input.actions.importSessions != nil && (mode == .recent || !sessionID.trimmedSpaces.isEmpty)
-    }
-    func runImport(_ input: ImportSessionsPane) {
-      guard let host, let perform = input.actions.importSessions, canImport(input) else { return }
-      isImporting = true
-      let exact = mode == .session ? sessionID.trimmedSpaces : nil
-      Task { [source, limit] in
-        result = await perform(host, source, limit, exact)
-        isImporting = false
-      }
-    }
-  }
-  static func controls(_ input: NativeValue<Self>, in context: NativeViewContext) -> NativeView {
-    let draft = Draft()
-    return ObservedContent({ Options(hosts: input.value.hosts, sources: input.value.sources, mode: draft.mode) }, { options in
-      draft.host = liveHost(draft.host, in: options.hosts)
-      if options.mode == .session { draft.source = singleSource(draft.source, in: options.sources) }
-      let footer = options.mode == .recent ? "Sessions already imported are skipped." : "The harness's own id for the session, as its CLI shows it."
-      guard !options.hosts.isEmpty else {
-        return context.group("Import from a machine", footer: footer, [context.formDetail("No machine is online. Run omnigent host on the machine with your sessions.")])
-      }
-      return settingsForm(in: context) { col in
-        let bound = NativeValue.constant(draft)
-        let sources = options.sources.filter { options.mode == .recent || $0.id != "all" }
-        let submit = context.submitButton("Import", enabled: { draft.canImport(input.value) }, action: { draft.runImport(input.value) })
-        let criteria: NativeView
-        if options.mode == .session {
-          let field = ContentField("Enter a session ID", text: bound.sessionID, in: context)
-          field.onSubmit = submit.submit
-          field.field.configureAccessibility(id: "settings.import.session-id", label: "Session ID")
-          criteria = ContentPair(context.caption("Session ID"), field)
-        } else {
-          criteria = col.choice("Most recent", identifier: "settings.import.limit", selection: bound.limit, choices: [25, 50, 100, 200, 500, 1000]) { "\($0) sessions" }
-        }
-        let result = ObservedContent { draft.result.map { contentLabel($0, font: context.font(.body), color: .secondaryText, selectable: true) } }
-        return [context.group("Import from a machine", footer: footer, [
-          col.pickOptional("Machine", id: "settings.import.host", selection: bound.host, options: options.hosts),
-          col.choice("Import", identifier: "settings.import.mode", selection: bound.mode, choices: ImportMode.allCases, title: \.title),
-          col.pick("Harness", id: "settings.import.harness", selection: bound.source, options: sources),
-          criteria, context.bar([context.spinner(bound.isImporting), submit], leading: result),
-        ])]
-      }
-    })
-  }
-  static func liveHost(_ host: String?, in hosts: [SettingChoice]) -> String? { hosts.contains { $0.id == host } ? host : hosts.first?.id }
-  static func singleSource(_ source: String, in sources: [SettingChoice]) -> String {
-    guard source == "all" else { return source }
-    let named = sources.filter { $0.id != "all" }
-    return (named.first { $0.id == "claude" } ?? named.first)?.id ?? source
-  }
-}
-enum ImportMode: String, CaseIterable, Identifiable {
-  case recent, session
-  var id: Self { self }
-  var title: String { self == .recent ? "Recent sessions" : "Session by ID" }
 }
 /// One harness in the import review.
 nonisolated public struct ImportReviewHarnessState: Hashable, Sendable, Identifiable {

@@ -9,29 +9,21 @@ pub use omnigent_core::inbox_items::{
     AgentInboxUnread as AgentInboxUnreadRecord, AutomationFailure as AutomationFailureRecord,
     AutomationFailurePage as AutomationFailurePageRecord,
 };
-pub use omnigent_core::proactive_agent::{
-    AdvisorPrompt as AdvisorPromptRecord, AdvisorScope as AdvisorScopeRecord,
-};
-use omnigent_core::proactive_agent::{AdvisorRuns, AdvisorSettings};
+use omnigent_core::proactive_agent::AdvisorSettings;
 
 use crate::client::ClientCore;
-use crate::macros::{export_fns, ffi_records, session_methods, struct_from, u32_of};
+use crate::macros::{export_fns, ffi_records, session_methods, struct_from};
 
 ffi_records! {
     pub struct AdvisorSettingsRecord {
-        workspace_enabled: bool, user_enabled: bool, enabled: bool,
-        can_manage_workspace: bool, agent_id: Option<String>, shows_on: bool,
+        enabled: bool, workspace_enabled: bool, shows_on: bool,
     }
-    pub struct AdvisorRunsRecord { started: u32, summary: String }
 }
 
 struct_from! {
     AdvisorSettings => AdvisorSettingsRecord {
-        same: [workspace_enabled, user_enabled, enabled, can_manage_workspace, agent_id],
+        same: [enabled, workspace_enabled],
         pre(s): { shows_on: s.shows_on() },
-    };
-    AdvisorRuns => AdvisorRunsRecord {
-        pre(r): { started: u32_of(r.started.len()), summary: r.summary() },
     };
 }
 
@@ -48,8 +40,5 @@ session_methods! {
     fwd agent_inbox_unread() -> AgentInboxUnreadRecord;
     fwd automation_failures(after: Option<String> = d) -> AutomationFailurePageRecord;
     fwd advisor_settings() -> AdvisorSettingsRecord => into;
-    fwd set_advisor_enabled(scope: AdvisorScopeRecord, enabled: bool) -> AdvisorSettingsRecord => into;
-    fwd advisor_prompt() -> AdvisorPromptRecord;
-    fwd save_advisor_prompt(prompt: Option<String> = d) -> AdvisorPromptRecord;
-    fwd run_advisor(users: Vec<String> = r) -> AdvisorRunsRecord => into;
+    fwd set_advisor_enabled(enabled: bool) -> AdvisorSettingsRecord => into;
 }

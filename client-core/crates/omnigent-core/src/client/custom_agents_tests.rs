@@ -1,10 +1,11 @@
-//! Custom agents over REST: listing, multipart bundle install, config edits, removal, and launch.
+//! Custom agents over REST: multipart bundle install and unsaved agent session launch.
 
 use super::super::fork::RunnerLaunch;
 use super::super::test_support::prelude::*;
 use crate::creation::{CreationGit, CreationSelection};
-use crate::custom_agents::{AgentDraft, AgentRemoval};
+use crate::custom_agents::AgentDraft;
 use SessionError as E;
+
 fn draft() -> AgentDraft {
     AgentDraft {
         name: "reviewer".into(),
@@ -27,51 +28,28 @@ fn host_sel(workspace: &str) -> CreationSelection {
 }
 
 #[test]
-fn list_remove_install_and_config_etag_contracts() {
-    let cfg = r#"{"id":"a1","name":"r","version":2,"model":"m","harness":"codex"}"#;
+fn install_agent_bundle_contract() {
     let c = core_local();
     let t = c.transport();
-    t.respond(None, "/v1/agents", None, Reply::json(200, r#"{"data":[{"id":"a1","name":"one","harness":"codex"}],"has_more":true,"last_id":"a1"}"#))
-        .respond(None, "/v1/agents", Some("a1"), Reply::json(200, r#"{"data":[{"id":"a2","name":"two"}],"has_more":false}"#))
-        .queue("DELETE", "/v1/agents/a1", [(409, r#"{"error":{"code":"agent_in_use","message":"2 session(s) still use 'r'"}}"#), (200, r#"{"id":"a1","deleted":true}"#)])
-        .queue_ok("POST", "/v1/agents", [r#"{"id":"a1","name":"reviewer"}"#, "[]"])
-        .ok("/v1/agents/a1/config", cfg)
-        .queue_ok("PATCH", "/v1/agents/a1", [cfg, "[]"]);
-    let ids: Vec<_> = run(c.managed_agents(true))
-        .unwrap()
-        .into_iter()
-        .map(|a| a.id)
-        .collect();
-    let first = t
-        .taken()
-        .into_iter()
-        .find(|r| path_of(r) == "/v1/agents")
-        .unwrap();
-    let (rm1, rm2) = (
-        run(c.remove_agent("a1", false)).unwrap(),
-        run(c.remove_agent("a1", true)),
+    t.queue_ok(
+        "POST",
+        "/v1/agents",
+        [r#"{"id":"a1","name":"reviewer"}"#, "[]"],
     );
     let inst = run(c.install_agent_bundle(b"\x1f\x8bgz", "agent.tar.gz", "B0und")).unwrap();
     let w = t.writes();
-    let body = String::from_utf8_lossy(w[2].body.as_deref().unwrap()).into_owned();
+    let body = String::from_utf8_lossy(w[0].body.as_deref().unwrap()).into_owned();
     let (e_empty, e_bad) = (
         run(c.install_agent_bundle(b"", "a.tar.gz", "B")),
         run(c.install_agent_bundle(b"tar", "a.tar.gz", "B")),
     );
-    let ver = run(c.agent_config("a1")).unwrap().version;
-    run(c.update_agent_config("a1", Some("\"v2\""), &json!({"model": "m"}))).unwrap();
-    let if_match = header(t.writes().last().unwrap(), "If-Match").map(str::to_owned);
-    let e_patch = run(c.update_agent_config("a1", None, &json!({})));
     asserts! { body.contains("name=\"bundle\"; filename=\"agent.tar.gz\"") && body.ends_with("\r\n--B0und--\r\n"); }
     chk! {
-        rm1 => AgentRemoval::InUse { message } if message.contains("2 session(s)");
         e_empty => Err(E::InvalidInput { .. });
         e_bad => Err(E::DeliveryUncertain { .. });
-        e_patch => Err(E::DeliveryUncertain { .. });
     }
     eqs! {
-        (ids, query_value(&first, "scope").as_deref(), rm2, query_value(&w[1], "force").as_deref()) => (vec!["a1".into(), "a2".into()], Some("user"), Ok(AgentRemoval::Removed), Some("true"));
-        (inst.name.as_str(), header(&w[2], "Content-Type"), ver, if_match.as_deref()) => ("reviewer", Some("multipart/form-data; boundary=B0und"), 2, Some("\"v2\""));
+        (inst.name.as_str(), header(&w[0], "Content-Type")) => ("reviewer", Some("multipart/form-data; boundary=B0und"));
     }
 }
 

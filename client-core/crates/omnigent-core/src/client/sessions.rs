@@ -22,7 +22,6 @@ use std::collections::{BTreeMap, BTreeSet};
 const AUTOMATION_ORIGIN_LABEL: &str = "omnigent.scheduled_task_origin";
 const AUTOMATION_INITIAL_RUN_LABEL: &str = "omnigent.scheduled_task_initial_run";
 const AUTOMATION_LAUNCH_LABEL: &str = "omnigent.scheduled_task_launch";
-const ARCHIVED_AT_LABEL: &str = "omnigent.archived_at";
 const STOPPABLE_WRAPPERS: [&str; 2] = ["claude-code-native-ui", "devin-native-ui"];
 pub const PROJECT_LABEL: &str = "omni_project";
 pub const PINNED_LABEL: &str = "omnigent.pinned";
@@ -49,7 +48,6 @@ enum ListScope {
     Visible,
     Active,
     Inventory,
-    Archived,
     Pinned,
 }
 client_records! {
@@ -67,7 +65,7 @@ client_records! {
         created_by_session_id: Option<String>, client_create_token: Option<String>,
         automation_source_id: Option<String>, family: Option<SessionFamily>,
         pull_request: Option<RowPullRequest>, pull_requests_synced: bool,
-        is_automation_run: bool, archived_at: Option<i64>,
+        is_automation_run: bool,
     }
     uniffi pub struct RowPullRequest {
         number: u64, status: super::pull_requests::PullRequestStatus, checked_at: Option<i64>,
@@ -77,9 +75,6 @@ client_records! {
     [Clone, Copy, PartialEq, Eq, Hash] pub struct ViewerRead { last_seen: Option<i64>, unread: bool }
     [Clone, PartialEq] pub struct SessionPage {
         sessions: Vec<SessionSummary>, next_cursor: Option<String>, selected_rows: usize, rows: Vec<SessionListItem>,
-    }
-    [PartialEq, Eq] pub struct ArchivedProjectMemberships {
-        labels: BTreeSet<String>, ids: BTreeSet<String>, next_cursor: Option<String>,
     }
 }
 impl_fns! {
@@ -108,7 +103,7 @@ impl_fns! {
             viewer_read: None, created_at: 0, owner: None, project_id: None, project_label: None,
             comments_count: 0, created_by_session_id: None, client_create_token: None,
             automation_source_id: None, family: None, pull_request: None, pull_requests_synced: false,
-            is_automation_run: false, archived_at: None,
+            is_automation_run: false,
         };
         #[must_use] pub const fn is_parked_in_terminal(&self) -> bool => matches!(self.status, SummaryStatus::NeedsResponse) && self.blocked_on.is_some();
         #[must_use] pub fn is_nested_member(&self) -> bool => self.family.as_ref().is_some_and(|f| f.nests(&self.id));
@@ -311,7 +306,6 @@ impl_fns! {
                 pull_request: field_opt(&self.pull_request, previous, |s| s.pull_request.clone(), |pr| Some(RowPullRequest::from_summary(pr))),
                 pull_requests_synced: field_bool(&self.pull_requests_synced, previous, |s| s.pull_requests_synced),
                 is_automation_run: field_map_bool(&self.labels, previous, |s| s.is_automation_run, is_automation_run),
-                archived_at: field_opt(&self.labels, previous, |s| s.archived_at, archived_at),
             })
         };
         fn viewer_read(&self, previous: Option<&SessionSummary>) -> Option<ViewerRead> =>
@@ -415,8 +409,6 @@ pub(super) struct EditRequest {
     pub(super) names_project: bool,
 }
 fns! {
-    fn archived_at(labels: &BTreeMap<String, String>) -> Option<i64> =>
-        labels.get(ARCHIVED_AT_LABEL).and_then(|raw| raw.trim().parse::<i64>().ok()).filter(|s| *s > 0);
     fn is_automation_run(labels: &BTreeMap<String, String>) -> bool => {
         let set = |k: &str| labels.get(k).is_some_and(|v| !v.is_empty());
         (set(AUTOMATION_ORIGIN_LABEL) && set(AUTOMATION_INITIAL_RUN_LABEL)) || set(AUTOMATION_LAUNCH_LABEL)
@@ -513,23 +505,15 @@ fns! {
         q.push(("sort_by", "updated_at".into()));
         Ok(q)
     };
-    fn archive_settings_query(after: Option<&str>, limit: u32, project: Option<&str>) -> Result<Vec<(&'static str, String)>, SessionError> => {
-        let mut q = sorted_page_query(after, limit)?;
-        q.push(("include_archived", "true".into()));
-        if let Some(name) = project { q.extend([("visibility", "all".into()), ("project", name.into())]); }
-        else { q.push(("visibility", "archived".into())); }
-        Ok(q)
-    };
     fn list_query(after: Option<&str>, limit: u32, scope: ListScope) -> Result<Vec<(&'static str, String)>, SessionError> => {
         let mut q = sorted_page_query(after, limit)?;
-        if matches!(scope, ListScope::Visible | ListScope::Active | ListScope::Archived | ListScope::Pinned) {
+        if matches!(scope, ListScope::Visible | ListScope::Active | ListScope::Pinned) {
             q.push((EXPAND_FAMILIES.0, EXPAND_FAMILIES.1.into()));
         }
         let extra: &[(&str, &str)] = match scope {
             ListScope::Active => &[("visibility", "all")],
             ListScope::Pinned => &[("visibility", "all"), ("pinned", "true")],
             ListScope::Visible => &[("include_archived", "true"), ("visibility", "all")],
-            ListScope::Archived => &[("include_archived", "true"), ("visibility", "archived")],
             ListScope::Inventory => &[("include_archived", "true"), ("visibility", "all"), ("kind", "any")],
         };
         q.extend(extra.iter().map(|&(k, v)| (k, v.to_owned())));
@@ -571,29 +555,6 @@ client_methods! {
         let page = dispatch!(self, self.list_page(None, PINNED_PAGE_LIMIT, ListScope::Pinned).await)?;
         let honored = page.sessions.iter().all(|s| s.is_pinned || s.family.as_ref().is_some_and(|f| f.pinned));
         Ok(honored.then_some(page))
-    };
-    pub async fn archived_session_page(&self, after: Option<&str>, limit: u32) -> SessionPage => {
-        let mut page = dispatch!(self, self.list_page(after, limit, ListScope::Archived).await)?;
-        page.sessions.retain(|s| s.is_archived);
-        Ok(page)
-    };
-    pub async fn archived_project_page(&self, project: &super::projects::ProjectSummary, after: Option<&str>, limit: u32) -> SessionPage => {
-        let viewer = self.connected_server().ok_or(SessionError::NotConnected)?.user_id;
-        let mut page = dispatch!(self, self.read_list(&archive_settings_query(after, limit, Some(&project.name))?, after).await)?;
-        page.sessions.retain(|r| r.is_archived && project.contains(r, Some(&viewer)));
-        Ok(page)
-    };
-    pub async fn archived_project_memberships(&self, after: Option<&str>, limit: u32) -> ArchivedProjectMemberships => {
-        let query = archive_settings_query(after, limit, None)?;
-        let response = dispatch!(self, self.read(self.prepare("GET", "/v1/sessions", &query, None)?).await)?;
-        let page = SessionList::from_json(&response.body).map_err(|e| malformed("/v1/sessions")(e.to_string()))?;
-        let next_cursor = page.next_cursor(after).map_err(|_| SessionError::InvalidPagination)?.map(str::to_owned);
-        let (mut labels, mut ids) = (BTreeSet::new(), BTreeSet::new());
-        for row in page.data.into_iter().filter(|r| r.archived.value() == Some(&true)) {
-            if let Some(l) = row.labels.value().and_then(|l| l.get(PROJECT_LABEL)).filter(|l| !l.is_empty()) { labels.insert(l.clone()); }
-            if let Some(id) = row.project_id.into_value().filter(|id| !id.is_empty()) { ids.insert(id); }
-        }
-        Ok(ArchivedProjectMemberships { labels, ids, next_cursor })
     };
     pub async fn session_inventory(&self) -> Vec<SessionSummary> =>
         dispatch!(self, self.collect_session_pages(ListScope::Inventory, INVENTORY_PAGE_LIMIT, None, |_| true, |_| {}).await);

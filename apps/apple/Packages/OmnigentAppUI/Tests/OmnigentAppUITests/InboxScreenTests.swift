@@ -13,44 +13,19 @@ import Testing
 @testable import OmnigentStores
 
 @Suite("Server settings", .serialized, .timeLimit(.minutes(1))) struct ServerSettingsTests {
-  private static let (mcp, bob, pol, old) = (
-    "/v1/mcp-registry/services", "/auth/users/bob@example.com", "/v1/policies",
-    "/v1/sessions/conv_old"
-  )
+  private static let titles = "/v1/settings/session-title-instructions"
+  private static let advisor = "/v1/proactive-agent/settings"
   private static let info =
-    #"{"single_user":false,"accounts_enabled":true,"login_url":"/auth/login","enabled_connections":["mcp","github"],"archive_worktree_cleanup":true,"agent_install":true,"agent_detail":true,"agent_config_edit":true}"#
+    #"{"single_user":false,"accounts_enabled":true,"login_url":"/auth/login","enabled_connections":["mcp","github"],"archive_worktree_cleanup":true,"agent_install":true,"session_title_instructions":true,"proactive_agent_available":true}"#
   private func server() -> ScriptedServer {
     let srv = ScriptedServer()
-    let row = sessionRow("conv_old", host: "h1", workspace: "/w", updatedAt: 5, archived: true)
-    let share =
-      #"{"object":"sharing","sharing_mode":"on","editable":true,"options":["on","off"],"public_sharing_enabled":false,"public_sharing_editable":true,"default_public_sessions":"off","default_public_sessions_editable":true,"default_public_sessions_options":["off","all"]}"#
     srv.routeAll([
-      "/auth/users":
-        #"{"users":[{"id":"bob@example.com","is_admin":false,"created_at":1700000000.5}]}"#,
-      "/v1/policy-registry":
-        #"{"object":"list","data":[{"handler":"a.b","kind":"factory","name":"Ask","description":"Asks","params_schema":{"type":"object","properties":{}}}],"has_more":false}"#,
-      Self.mcp:
-        #"{"data":[{"id":"docs","title":"Docs","auth":"bearer","connected":false},{"id":"empty","title":"Empty","auth":"bearer","connected":true},{"id":"bad","title":"Bad","auth":"bearer","connected":true}],"has_more":false}"#,
-      "/v1/connections/github/status": #"{"enabled":true,"connected":true,"login":"octocat"}"#,
-      "/v1/hosts": #"{"hosts":[{"host_id":"h1","name":"Mac","status":"online"}]}"#,
-      "/v1/harnesses": #"{"data":[{"id":"claude-native","label":"Claude"}]}"#,
-      "/v1/agents": #"{"data":[],"has_more":false}"#,
-      "/v1/sessions": #"{"object":"list","data":[\#(row)],"has_more":false}"#, Self.old: row,
-      "/v1/sharing": share,
-      Self.pol:
-        #"{"object":"list","data":[{"id":"p1","name":"Ask","handler":"a.b","enabled":true}],"has_more":false}"#,
-      "POST \(Self.bob)/reset": #"{"id":"bob@example.com","new_password":"fresh"}"#,
+      Self.titles: #"{"instructions":"Use French.","max_chars":4000}"#,
+      "PUT \(Self.titles)": #"{"instructions":"Use English.","max_chars":4000}"#,
+      Self.advisor: #"{"workspace_enabled":true,"user_enabled":true,"enabled":true}"#,
+      "PUT \(Self.advisor)/me": #"{"workspace_enabled":true,"user_enabled":false,"enabled":false}"#,
       "POST /auth/users/me/password": "{}",
-      "POST \(Self.pol)": #"{"id":"p2","name":"New","handler":"a.b","enabled":true}"#,
-      "POST \(Self.mcp)/docs/test": #"{"tools":["read","write"]}"#,
-      "POST \(Self.mcp)/empty/test": #"{"tools":[]}"#, "DELETE \(Self.bob)": "{}",
-      "PATCH \(Self.pol)/p1": #"{"id":"p1","name":"Ask","handler":"a.b","enabled":false}"#,
-      "DELETE \(Self.pol)/p1": "{}", "PUT /v1/sharing": share,
-      "PUT \(Self.mcp)/docs/connection": #"{"connected":true}"#,
-      "DELETE \(Self.mcp)/docs/connection": #"{"connected":false}"#, "DELETE \(Self.old)": "{}",
-      "PATCH \(Self.old)": "{}",
     ])
-    srv.fail("\(Self.mcp)/bad/test", method: "POST", status: 500, detail: "no")
     return srv
   }
   private struct SettingsPage {
@@ -81,10 +56,6 @@ import Testing
   }
   @Test func coldSearchPanesWiringContainerAndRouting() async throws {
     let (srv, otherSrv) = (server(), server())
-    srv.post(
-      "/auth/invite",
-      #"{"token":"tok","register_url":"http://x/register?invite=tok","expires_at":1700000000,"is_admin":true}"#
-    )
     let (conn, other) = try await (signedInStore(srv), signedInStore(otherSrv))
     srv.routeAll(["/v1/info": Self.info, "/v1/me": #"{"user_id":"ada","is_admin":true}"#])
     let (otherReads, nav) = (otherSrv.hits("/v1/me", "GET"), SettingsNavigator())
@@ -101,70 +72,35 @@ import Testing
     #expect(!panes([conn]).contains(.members))
     srv.json("/v1/me", #"{"user_id":"ada","is_admin":true}"#)
     let store = try req(conn.serverSettings())
-    var (web, signedOut, opened) = ([ServerSettingsPane](), 0, [String]())
-    let acts = ServerSettingsWiring(
-      store: store, connection: conn, openSession: { opened.append($0) },
-      openWebSettings: { web.append($0) }, signOut: { _ in signedOut += 1 }
-    ).actions()
     await store.loadInfo()
+    var signedOut = 0
+    let acts = ServerSettingsWiring(
+      store: store, connection: conn, signOut: { _ in signedOut += 1 }
+    ).actions()
     for pane in ServerSettingsPane.allCases { acts.load?(pane) }
     await wait {
-      store.mcpServices.value != nil && store.connections.value != nil
-        && store.importHosts.value != nil && store.members.value != nil
-        && store.policies.value != nil && store.policyRegistry.value != nil
-        && store.sharing.value != nil && store.archived.value != nil
+      store.titleInstructions.value != nil && conn.pages?.feeds.advisor.settings.value != nil
     }
-    let shown = ServerSettingsAdapter.state(store, servers: [])
-    let docs = try req(shown.mcpServices.first { $0.id == "docs" })
-    #expect(await acts.connectMCP?(docs, "secret") == true)
-    for (svcID, exp) in [
-      ("docs", "Tools: read, write"), ("empty", "Connected; no tools listed."),
-      ("bad", "Test failed: "),
-    ] {
-      #expect(
-        await acts.testMCP?(try req(shown.mcpServices.first { $0.id == svcID }))?.hasPrefix(exp)
-          == true)
-    }
-    acts.disconnectMCP?(docs)
-    acts.openInBrowser?(.mcp)
-    let (pwOK, bob) = (
-      await acts.changePassword?("old-password", "new-password-1"), try req(shown.members.first)
-    )
+    let shown = ServerSettingsAdapter.state(
+      store, servers: [], advisor: conn.pages?.feeds.advisor)
+    let pwOK = await acts.changePassword?("old-password", "new-password-1")
+    let savedTitle = await acts.saveTitleInstructions?("Use English.")
+    acts.advisor.setEnabled?(false)
     try req(acts.signOut)()
-    acts.openSession?("conv_old")
-    let (resetPW, _, inviteLink, addedOK, goneOK) = await (
-      acts.resetPassword?(bob), acts.removeMember?(bob), acts.invite?(true),
-      acts.addPolicy?(try req(store.policyRegistry.value?.first), "New", [:]),
-      acts.addPolicy?(
-        PolicyTemplate(id: "gone", name: "Gone", detail: "", suggestedName: "", params: []), "x",
-        [:])
-    )
-    let polRow = try req(shown.policies.first)
-    acts.setPolicyEnabled?(polRow, false)
-    await wait { srv.has("PATCH", "\(Self.pol)/p1") }
-    let (added, toggled) = try (
-      srv.lastBody("POST", Self.pol), srv.lastBody("PATCH", "\(Self.pol)/p1")
-    )
-    acts.deletePolicy?(polRow)
-    acts.changeSharing?(.publicSharing(true))
-    acts.unarchive?(["conv_old"])
-    acts.loadMoreArchived?()
-    acts.delete?(["conv_old"])
-    await wait {
-      [
-        ("DELETE", "\(Self.mcp)/docs/connection"), ("DELETE", Self.bob),
-        ("DELETE", "\(Self.pol)/p1"), ("PUT", "/v1/sharing"), ("PATCH", Self.old),
-        ("DELETE", Self.old),
-      ].allSatisfy { srv.has($0.0, $0.1) }
-    }
+    await wait { srv.has("PUT", "\(Self.advisor)/me") }
+    let serverPanes = ServerSettingsAdapter.panes(store.info.value)
     chk(
-      shown.errorMessage == nil, shown.mcpServices.map(\.id) == ["docs", "empty", "bad"],
-      shown.members.map(\.id) == ["bob@example.com"], shown.policies.map(\.id) == ["p1"],
-      shown.connections.first?.id == "github", shown.importHosts.map(\.id) == ["h1"],
-      shown.sharing?.mode == "on", shown.archived.map(\.id) == ["conv_old"], pwOK == true,
-      web == [.mcp], signedOut == 1, opened == ["conv_old"], resetPW == "fresh", inviteLink != nil,
-      addedOK == true, added["name"] as? String == "New", goneOK == false,
-      toggled["enabled"] as? Bool == false)
+      shown.errorMessage == nil, serverPanes.contains(.members), serverPanes.contains(.sessions),
+      shown.titleInstructions == .ready(saved: "Use French.", maxChars: 4000), pwOK == true,
+      savedTitle == true, signedOut == 1,
+      ServerSettingsContainer.embeddedWebPath(
+        for: .harnesses, focus: HarnessSettingsFocus(harness: "codex", hostID: "h1"))
+        == "/settings/harnesses/codex?host=h1",
+      ServerSettingsContainer.embeddedWebPath(for: .mcp) == "/settings/mcp",
+      ServerSettingsContainer.embeddedWebPath(for: .account) == nil,
+      ServerSettingsContainer.embeddedWebPath(for: .sessions) == nil,
+      ServerSettingsContainer.embeddedWebPath(for: .advisor) == nil,
+      ServerSettingsContainer.embeddedWebPath(for: .git) == nil)
   }
   @Test func containerSidebarRequestsMultiServerAndRouting() async throws {
     let pageSrv = server()
@@ -172,27 +108,21 @@ import Testing
     let (screen, pageNav, pageConn) = (page.screen, page.nav, page.conn)
     defer { screen.close() }
     try await screen.expectShows("Signed in as")
-    #expect(!pageSrv.has("GET", Self.mcp))
-    func mcpRow() -> (NSTableView, Int)? {
+    #expect(!pageSrv.has("GET", Self.titles))
+    func sessionsRow() -> (NSTableView, Int)? {
       guard let list: NSTableView = screen.view(visible: false) else { return nil }
       return (0..<list.numberOfRows).first {
         list.rowView(atRow: $0, makeIfNecessary: false).map {
-          (try? screen.shownText(under: $0).contains(ServerSettingsPane.mcp.title)) == true
+          (try? screen.shownText(under: $0).contains(ServerSettingsPane.sessions.title)) == true
         } ?? false
       }.map { (list, $0) }
     }
-    await screen.wait("mcp row") { mcpRow() != nil }
-    let (list, idx) = try req(mcpRow())
+    await screen.wait("sessions row") { sessionsRow() != nil }
+    let (list, idx) = try req(sessionsRow())
     let rect = list.convert(list.rect(ofRow: idx), to: screen.activeWindow.contentView)
     try screen.click(CGPoint(x: rect.midX, y: rect.midY))
-    try await screen.expectShows("Docs")
+    try await screen.expectShows("11 / 4000 characters")
     try chk(!screen.shows("Signed in as"))
-    for (pane, path) in [
-      (ServerSettingsPane.harnesses, "/v1/harnesses"), (.customAgents, "/v1/agents"),
-    ] {
-      pageNav.show(.server(url: nil, pane: pane))
-      await screen.wait { pageSrv.has("GET", path) }
-    }
     pageNav.show(.server(url: nil, pane: .account))
     await screen.pause(.milliseconds(150))
     try await screen.expectShows("Signed in as")
@@ -216,8 +146,8 @@ import Testing
       ).contains(.members)
     }
     await multi.screen.wait("members", hasMem)
-    multi.nav.show(.server(url: "HTTP://127.0.0.1:7777/", pane: .mcp))
-    await multi.screen.wait { mSrv.has("GET", Self.mcp) }
+    multi.nav.show(.server(url: "HTTP://127.0.0.1:7777/", pane: .sessions))
+    await multi.screen.wait { mSrv.has("GET", Self.titles) }
     chk(
       ServerSettingsContainer.searchServerURL(
         navigator: multi.nav, connections: [multi.conn, mOther])

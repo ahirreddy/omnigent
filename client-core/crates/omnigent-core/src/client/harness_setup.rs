@@ -9,8 +9,7 @@ use super::requests::{
     validate_identifier, validate_ids,
 };
 use crate::harness_accounts::{
-    HarnessStartup, HostSnapshot, InstallOutcome, LoginStart, LoginStartOutcome, LoginStatus,
-    StartupRead, account_key, busy_login_id,
+    HostSnapshot, LoginStart, LoginStartOutcome, LoginStatus, account_key, busy_login_id,
 };
 use crate::harness_setup::{
     CredentialInput, DetectedCredential, HarnessAvailability, HarnessSetupCatalog, SetupFeatures,
@@ -47,16 +46,6 @@ client_methods! {
         ("POST", &harness_path(host_id, harness, "credential")?, &credential_body(input).map_err(invalid_input)?, acknowledged_availability);
     pub get_list detected_credentials(&self, host_id: &str) -> DetectedCredential =>
         (&host_path(host_id, "/credentials/detected")?, &[], "credentials", DetectedCredential::from_value);
-    pub async fn install_harness_reporting(&self, host_id: &str, harness: &str) -> InstallOutcome => {
-        let path = harness_path(host_id, harness, "install")?;
-        self.write_acked("POST", &path, &json!({}), |value| {
-            let harnesses = acknowledged_availability(value)?;
-            let obj = Obj::of(value, &path)?;
-            let mut snapshot = HostSnapshot::from_object(obj.0)?;
-            snapshot.harnesses = Some(harnesses);
-            Ok(InstallOutcome { snapshot, version: obj.str("version")? })
-        }).await
-    };
     pub async fn start_harness_login(&self, host_id: &str, harness: &str) -> LoginStartOutcome => {
         let path = login_path(host_id, harness, "login", None)?;
         match dispatch!(self, self.write_json_or_conflict("POST", &path, &json!({})).await)? {
@@ -71,10 +60,6 @@ client_methods! {
         (&login_path(host_id, harness, "login", Some(login_id))?, &[], LoginStatus::from_value);
     pub delete cancel_harness_login(&self, host_id: &str, harness: &str, login_id: &str) =>
         &login_path(host_id, harness, "login", Some(login_id))?;
-    pub async fn sign_out_harness(&self, host_id: &str, harness: &str) -> HostSnapshot => {
-        let path = login_path(host_id, harness, "logout", None)?;
-        self.write_decoded("POST", &path, &json!({}), |v| Obj::of(v, &path).and_then(|o| HostSnapshot::from_object(o.0))).await
-    };
     pub dispatched refresh_harnesses(&self, host_id: &str) -> HostSnapshot => {
         let path = host_path(host_id, "/harnesses/refresh")?;
         match self.write_json_or_conflict("POST", &path, &json!({})).await {
@@ -83,23 +68,6 @@ client_methods! {
                 let route = format!("/v1/hosts/{host_id}");
                 snapshot(&self.get_json(&route, &[]).await?, &route)
             }
-            Err(error) => Err(error),
-        }
-    };
-    pub async fn refresh_harness_accounts(&self, host_id: &str) -> Option<HostSnapshot> => {
-        let path = host_path(host_id, "/harnesses/accounts/refresh")?;
-        match dispatch!(self, self.write_json("POST", &path, &json!({})).await) {
-            Ok(value) => snapshot(&value, &path).map(Some),
-            Err(SessionError::Rejected { status: 404 | 405, .. }) => Ok(None),
-            Err(error) => Err(error),
-        }
-    };
-    pub async fn harness_startup(&self, host_id: &str, harness: &str, host_name: &str) -> StartupRead => {
-        let path = harness_path(host_id, harness, "startup")?;
-        match dispatch!(self, self.get_json(&path, &[]).await) {
-            Ok(v) => HarnessStartup::from_value(&v, harness, host_name).map(StartupRead::Loaded).map_err(malformed(&path)),
-            Err(SessionError::HttpStatus { status: 404 }) => Ok(StartupRead::NotReported),
-            Err(SessionError::HttpStatus { status: 501 }) => Ok(StartupRead::HostOutdated),
             Err(error) => Err(error),
         }
     };

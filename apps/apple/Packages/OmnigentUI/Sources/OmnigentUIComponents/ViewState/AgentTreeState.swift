@@ -73,36 +73,18 @@ nonisolated public struct AdvisorViewState: Hashable, Sendable {
     case loading, failed
     case ready(AdvisorSettingsRecord)
   }
-  /// Load state of the admin prompt.
-  public enum Prompt: Hashable, Sendable {
-    case loading
-    case failed(String)
-    case ready(AdvisorPromptRecord)
-  }
-  var (settings, isSavingSwitch, switchError, prompt, isSavingPrompt): (Settings, Bool, String?, Prompt?, Bool)
-  var (promptError, isRunning, runSummary, runError): (String?, Bool, String?, String?)
+  var (settings, isSavingSwitch, switchError): (Settings, Bool, String?)
   /// Creates advisor settings view state.
-  public init(
-    settings: Settings, isSavingSwitch: Bool = false, switchError: String? = nil, prompt: Prompt? = nil,
-    isSavingPrompt: Bool = false, promptError: String? = nil, isRunning: Bool = false, runSummary: String? = nil, runError: String? = nil
-  ) {
-    (self.settings, self.isSavingSwitch, self.switchError, self.prompt, self.isSavingPrompt) = (settings, isSavingSwitch, switchError, prompt, isSavingPrompt)
-    (self.promptError, self.isRunning, self.runSummary, self.runError) = (promptError, isRunning, runSummary, runError)
+  public init(settings: Settings, isSavingSwitch: Bool = false, switchError: String? = nil) {
+    (self.settings, self.isSavingSwitch, self.switchError) = (settings, isSavingSwitch, switchError)
   }
-  var showsAdminControls: Bool { if case .ready(let record) = settings { record.canManageWorkspace } else { true } }
 }
 /// Actions for Omni Advisor controls.
 public struct AdvisorActions {
-  /// Toggle an advisor scope switch.
-  public var setEnabled: (@MainActor (AdvisorScopeRecord, Bool) -> Void)?
+  /// Toggle Omni Advisor for the caller.
+  public var setEnabled: (@MainActor (Bool) -> Void)?
   /// Retry loading advisor settings.
   public var retry: (@MainActor () -> Void)?
-  /// Retry loading the admin prompt.
-  public var retryPrompt: (@MainActor () -> Void)?
-  /// Save or reset (`nil`) the workspace prompt, returning the active prompt on success.
-  public var savePrompt: (@MainActor (String?) async -> String?)?
-  /// Trigger runs now for the specified users.
-  public var run: (@MainActor (String) -> Void)?
   /// Creates empty advisor actions.
   public init() {}
 }

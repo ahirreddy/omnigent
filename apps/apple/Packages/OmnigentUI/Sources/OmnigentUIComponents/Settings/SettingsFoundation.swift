@@ -361,8 +361,6 @@ public enum SettingsSearchIndex {
   private static let paneRows: [(ServerSettingsPane, Substring)] = [
     (.sessions, "Session title instructions|session-title-instructions|title"),
     (.advisor, "Omni Advisor|advisor-switch|proactive,suggestions"),
-    (.archived, "Mark as expired after|archived.retention|retention,delete"),
-    (.importSessions, "Import|import.mode|claude,codex,history"),
   ]
   /// Builds searchable entries for all categories, server panes, rows, and shortcuts in `scope`.
   public static func entries(_ scope: SettingsSearchScope) -> [SettingsSearchEntry] {

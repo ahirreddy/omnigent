@@ -540,68 +540,13 @@ extension RunnerLaunch {
   public private(set) var error: CoreError?
   /// What the last write did, for the sheet ("Codex is ready on Mac.").
   public private(set) var notice: String?
-  /// The last failed account probe on each host. The previously reported accounts stay visible.
-  public private(set) var accountErrors: [String: CoreError] = [:]
-  @ObservationIgnored private var accountProbes: [String: UUID] = [:]
   private let accountIsCurrent: @MainActor () -> Bool
   let core: ClientCore
-  /// Each harness's MCP servers, skills and plugins, by host and harness.
-  public private(set) var catalogs: [String: CreationLoad<HarnessInventoryRecord>] = [:]
-  /// MCP switch changes in flight and the state each asks for, by ``mcpToolsKey(_:_:_:)``.
-  public internal(set) var mcpSwitching: [String: Bool] = [:]
-  /// The last MCP switch change the host refused.
-  public internal(set) var mcpSwitchError: CoreError?
-  /// Skill pages read, by host, harness and skill.
-  public private(set) var skillContents: [String: CreationLoad<SkillContentRecord>] = [:]
-  /// MCP servers' tools as their hosts probed them, by host, harness and server row.
-  public internal(set) var mcpTools: [String: CreationLoad<McpToolsRead>] = [:]
   init(core: ClientCore, accountIsCurrent: @escaping @MainActor () -> Bool) {
     (self.core, self.accountIsCurrent) = (core, accountIsCurrent)
   }
-  /// Reads `harness`'s MCP servers, skills and plugins on `hostID`.
-  public func loadCatalog(harness: String, hostID: String) async {
-    await load(\.catalogs, Self.key(hostID, harness), .keep) {
-      try await $0.harnessCatalog(hostId: hostID, harness: harness)
-    }
-  }
-  /// Reads a skill's contents for its page; each opening reads it again, as the web does.
-  public func loadSkill(_ name: String, sourceID: String?, harness: String, hostID: String) async {
-    await load(\.skillContents, Self.skillKey(hostID, harness, name)) {
-      try await $0.harnessSkillContent(
-        hostId: hostID, harness: harness, name: name, sourceId: sourceID)
-    }
-  }
-  /// The key of a skill's page.
-  public static func skillKey(_ hostID: String, _ harness: String, _ name: String) -> String {
-    "\(hostID)/\(harness)/\(name)"
-  }
   /// Reads the catalog; the hosts' readiness comes with it.
   public func load() async { await fetch(\.catalog, .keep, Core.harnessSetupCatalog) }
-  /// The selected host when its current inventory supports an online account probe.
-  public func accountProbeHost(_ hostID: String?) -> String? {
-    guard accountIsCurrent(), let hostID, let loaded = catalog.value, loaded.harnessInstall,
-      let host = loaded.hosts.first(where: { $0.hostId == hostID }), host.accountsSupported,
-      host.status == "online"
-    else { return nil }
-    return hostID
-  }
-  /// Refreshes the host's non-secret account labels, coalescing overlapping requests.
-  public func refreshAccounts(hostID: String) async {
-    guard accountProbeHost(hostID) != nil, accountProbes[hostID] == nil else { return }
-    let token = UUID()
-    accountProbes[hostID] = token
-    defer { if accountProbes[hostID] == token { accountProbes[hostID] = nil } }
-    do {
-      let snapshot = try await core.refreshHarnessAccounts(hostId: hostID)
-      guard accountProbes[hostID] == token, accountProbeHost(hostID) != nil else { return }
-      accountErrors[hostID] = nil
-      if let snapshot { apply(snapshot, hostID: hostID) }
-    } catch {
-      if accountProbes[hostID] == token, accountProbeHost(hostID) != nil {
-        accountErrors[hostID] = coreError(error)
-      }
-    }
-  }
   /// The setup sheet for `harness` on `hostID`, once the catalog loaded.
   public func plan(harness: String, hostID: String) -> HarnessSetupPlan? {
     catalog.value.map { harnessSetupPlan(catalog: $0, harness: harness, hostId: hostID) }
@@ -616,19 +561,6 @@ extension RunnerLaunch {
   }
   /// Drives sign-in and readiness checks for a setup sheet on this connection.
   public func authenticationFlow() -> HarnessFixStore { HarnessFixStore(core: core, setup: self) }
-  /// The Settings harness list for `hostID`.
-  public func inventory(hostID: String) -> [HarnessInventoryRow] {
-    guard let catalog = catalog.value else { return [] }
-    let rows = harnessInventory(catalog: catalog, hostId: hostID)
-    guard catalog.harnessInstall else { return rows }
-    return rows.map { row in
-      guard row.ready, let detail = detail(harness: row.harness, name: row.name, hostID: hostID)
-      else { return row }
-      var configured = row
-      configured.status = detail.status
-      return configured
-    }
-  }
   /// Whether `harness` is installing on `hostID`.
   public func isInstalling(harness: String, hostID: String) -> Bool {
     installing.contains(Self.key(hostID, harness))
@@ -697,9 +629,8 @@ extension RunnerLaunch {
   }
   /// Clears the last write's failure and notice (the sheet closed).
   public func dismissMessages() { (error, notice) = (nil, nil) }
-  /// Applies what a sign-in, sign-out, update or refresh reported for `hostID`.
+  /// Applies what a sign-in or refresh reported for `hostID`.
   public func apply(_ snapshot: HarnessHostSnapshot, hostID: String) {
-    (accountProbes[hostID], accountErrors[hostID]) = (nil, nil)
     guard let cur = catalog.value else { return }
     let updated = harnessSetupCatalogApplyingSnapshot(
       catalog: cur, hostId: hostID, snapshot: snapshot)
@@ -715,39 +646,10 @@ extension RunnerLaunch {
     catalog.value?.hosts.first { $0.hostId == hostID }?.name ?? "the host"
   }
   private static func key(_ hostID: String, _ harness: String) -> String { "\(hostID)/\(harness)" }
-  /// The key of a server's probe.
-  public static func mcpToolsKey(_ hostID: String, _ harness: String, _ serverID: String) -> String
-  { "\(hostID)/\(harness)/\(serverID)" }
-  /// Probes `server`'s tools on `hostID` unless a probe answered or runs.
-  public func loadMcpTools(_ server: InventoryMcpServer, harness: String, hostID: String) async {
-    guard let family = harnessInventoryFamily(harness: harness) else { return }
-    let key = Self.mcpToolsKey(hostID, harness, server.id)
-    if case .loading = mcpTools[key] { return }
-    if case .loaded(let read) = mcpTools[key], read != .busy { return }
-    await load(\.mcpTools, key) {
-      try await $0.mcpServerTools(
-        hostId: hostID, harness: family, server: server.name, plugin: server.plugin,
-        sourceId: server.sourceId)
-    }
-  }
-  /// Turns `server` on or off for Omnigent sessions of `harness` on `hostID`.
-  public func setMcpServerEnabled(
-    _ server: InventoryMcpServer, enabled: Bool, harness: String, hostID: String
-  ) async {
-    let key = Self.mcpToolsKey(hostID, harness, server.id)
-    guard mcpSwitching[key] == nil else { return }
-    mcpSwitching[key] = enabled
-    defer { mcpSwitching[key] = nil }
-    await run(error: \.mcpSwitchError) {
-      _ = try await $0.setMcpServerEnabled(hostId: hostID, server: server, enabled: enabled)
-      await loadCatalog(harness: harness, hostID: hostID)
-    }
-  }
 }
-/// Where fixing a harness stands, as the web's `HarnessFixDialog` phases.
+/// Where harness sign-in stands.
 public enum HarnessFixPhase: Equatable, Sendable {
   case idle, waitingForOtherSignIn
-  case confirmSwitch(account: String?)
   case working(String)
   case deviceCode(HarnessLoginStart)
   case runCommand(String, stillNotReady: Bool)
@@ -756,14 +658,12 @@ public enum HarnessFixPhase: Equatable, Sendable {
   case failed(String)
   case done(String)
 }
-/// Fixes one harness on one host beyond first setup.
+/// Drives sign-in and readiness checks for a harness setup flow.
 @Observable public final class HarnessFixStore: CoreBackedStore {
   /// The flow's phase.
   public private(set) var phase: HarnessFixPhase = .idle
   /// A Check Again is in flight.
   public private(set) var isChecking = false
-  /// The harness's startup command on each `host/harness`.
-  public private(set) var startup: [String: CreationLoad<HarnessStartupRead>] = [:]
   @ObservationIgnored let core: ClientCore
   @ObservationIgnored private let setup: HarnessSetupStore
   @ObservationIgnored private let pollInterval: Duration
@@ -773,45 +673,21 @@ public enum HarnessFixPhase: Equatable, Sendable {
   init(core: ClientCore, setup: HarnessSetupStore, pollInterval: Duration = .seconds(2)) {
     (self.core, self.setup, self.pollInterval) = (core, setup, pollInterval)
   }
-  /// Starts fixing `harness` on `hostID` in `mode`.
-  public func begin(_ mode: HarnessFixMode, detail: HarnessDetail, hostID: String) async {
+  /// Starts signing in to `detail` on `hostID`.
+  public func begin(detail: HarnessDetail, hostID: String) async {
     cancel()
-    switch mode {
-    case .switch: phase = .confirmSwitch(account: detail.account?.identity)
-    case .update, .install: await install(detail: detail, hostID: hostID, updating: mode == .update)
-    case .reconfigure:
-      await beginSignIn(
-        detail: detail, hostID: hostID, command: detail.personalLoginCommand,
-        fallback: "Set up \(detail.name) on \(detail.hostName).")
-    }
-  }
-  private func beginSignIn(
-    detail: HarnessDetail, hostID: String, command: String?, fallback: String
-  ) async {
     if detail.supportsDeviceLogin {
       await startDeviceLogin(detail: detail, hostID: hostID)
     } else {
-      phase = command.map { .runCommand($0, stillNotReady: false) } ?? .needsSetup(fallback)
+      phase =
+        detail.personalLoginCommand.map { .runCommand($0, stillNotReady: false) }
+        ?? .needsSetup("Set up \(detail.name) on \(detail.hostName).")
     }
   }
   /// Shows the instructions for configuring a managed gateway on the host.
   public func beginManagedGateway() {
     cancel()
     phase = .managedGateway(stillNotReady: false)
-  }
-  /// Signs the host out, then signs in again.
-  public func confirmSwitch(detail: HarnessDetail, hostID: String, email: String?) async {
-    await runStep("Signing out of \(detail.name) on \(detail.hostName)\u{2026}") { id in
-      let snapshot = try await core.signOutHarness(hostId: hostID, harness: detail.harness)
-      guard id == run else { return }
-      setup.apply(snapshot, hostID: hostID)
-      let command = setup.catalog.value.flatMap {
-        harnessPersonalLoginCommand(catalog: $0, harness: detail.harness, email: email)
-      }
-      await beginSignIn(
-        detail: detail, hostID: hostID, command: command,
-        fallback: "Sign in to \(detail.name) on \(detail.hostName).")
-    }
   }
   private func startDeviceLogin(detail: HarnessDetail, hostID: String) async {
     let (name, host, kind) = (detail.name, detail.hostName, detail.harness)
@@ -883,14 +759,6 @@ public enum HarnessFixPhase: Equatable, Sendable {
       }
     }
   }
-  /// Reads `harness`'s startup command on `hostID` once.
-  public func loadStartup(harness: String, hostID: String, hostName: String) async {
-    let key = "\(hostID)/\(harness)"
-    guard startup[key] == nil else { return }
-    await load(\.startup, key) {
-      try await $0.harnessStartup(hostId: hostID, harness: harness, hostName: hostName)
-    }
-  }
   /// Stops the flow: stops polling and cancels a pending sign-in on the host.
   public func cancel() {
     run += 1
@@ -901,24 +769,6 @@ public enum HarnessFixPhase: Equatable, Sendable {
       Task { await cancelLogin(hostID: login.hostID, harness: login.harness, loginID: login.id) }
     }
     set(\.phase, .idle)
-  }
-  private func install(detail: HarnessDetail, hostID: String, updating: Bool) async {
-    let working =
-      updating
-      ? "Updating \(detail.name) to the latest version on \(detail.hostName)\u{2026}"
-      : "Installing \(detail.name) on \(detail.hostName)\u{2026}"
-    await runStep(working) { id in
-      let outcome = try await core.installHarnessReporting(hostId: hostID, harness: detail.harness)
-      guard id == run else { return }
-      setup.apply(outcome.snapshot, hostID: hostID)
-      phase =
-        harnessSnapshotIsReady(snapshot: outcome.snapshot, harness: detail.harness)
-        ? .done(
-          "\(detail.name)\(outcome.version.map { " \($0)" } ?? "") is ready on \(detail.hostName).")
-        : .needsSetup(
-          "\(detail.name) was \(updating ? "updated" : "installed") but still needs to be set up on \(detail.hostName)."
-        )
-    }
   }
   private func runStep(_ message: String? = nil, _ body: (Int) async throws -> Void) async {
     if let message {
@@ -943,16 +793,12 @@ public enum HarnessFixPhase: Equatable, Sendable {
 extension ConnectionStore {
   /// A fork store for one sheet.
   public func makeForkStore() -> ForkStore? { core.map(ForkStore.init) }
-  /// Harness setup for this server: a new store each time a setup sheet or Settings opens.
+  /// Harness setup for this server: a new store each time a setup sheet opens.
   public func harnessSetup() -> HarnessSetupStore? {
     guard let core else { return nil }
     let accountID = connectedServer?.accountId
     return HarnessSetupStore(core: core) {
       accountID != nil && self.connectedServer?.accountId == accountID
     }
-  }
-  /// Fixes for harnesses beyond setup, over `setup`'s catalog.
-  public func harnessFix(setup: HarnessSetupStore) -> HarnessFixStore? {
-    core.map { HarnessFixStore(core: $0, setup: setup) }
   }
 }

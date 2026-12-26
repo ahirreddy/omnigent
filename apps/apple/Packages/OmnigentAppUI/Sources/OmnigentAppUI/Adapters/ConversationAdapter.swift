@@ -331,30 +331,20 @@ enum PullRequestAdapter {
 enum AdvisorMapping {
   static func state(_ store: AdvisorStore?, info: ServerSettingsInfo?) -> AdvisorViewState? {
     guard let store, let info, info.advisor else { return nil }
-    let prompt: AdvisorViewState.Prompt? =
-      info.isAdmin || info.singleUser
-      ? store.prompt.project(
-        loading: .loading, failed: { .failed($0.message) }, loaded: { .ready($0) }) : nil
     return AdvisorViewState(
       settings: store.settings.project(
         loading: .loading, failed: { _ in .failed }, loaded: { .ready($0) }),
-      isSavingSwitch: store.isSavingSwitch, switchError: store.switchError?.message, prompt: prompt,
-      isSavingPrompt: store.isSavingPrompt, promptError: store.promptError?.message,
-      isRunning: store.isRunning, runSummary: store.runs?.summary, runError: store.runError?.message
-    )
+      isSavingSwitch: store.isSavingSwitch, switchError: store.switchError?.message)
   }
   static func actions(_ store: AdvisorStore?) -> AdvisorActions {
     var acts = AdvisorActions()
     guard let store else { return acts }
     (acts.setEnabled, acts.retry) = (asyncAction(store.setEnabled), asyncAction(store.loadSettings))
-    acts.retryPrompt = asyncAction(store.loadPrompt)
-    (acts.run, acts.savePrompt) = (asyncAction(store.run), { await store.savePrompt($0)?.prompt })
     return acts
   }
-  static func load(_ store: AdvisorStore?, info: ServerSettingsInfo?, admin: Bool) async {
+  static func load(_ store: AdvisorStore?, info: ServerSettingsInfo?) async {
     guard let store, let info, info.advisor else { return }
     await store.loadSettings()
-    if admin, info.isAdmin || info.singleUser { await store.loadPrompt() }
   }
 }
 enum LivenessAdapter {
