@@ -56,7 +56,7 @@ public struct OnboardingFlowView: AuthContent {
     case .installCLI: renderInstallCLI(in: view, advance: advance, start: start)
     case .servers:
       ServerPickerView(
-        directory: directory, prefill: prefill, banner: banner, validator: validator, actions: actions, localSetup: localSetup,
+        directory: directory, prefill: prefill, banner: banner, validator: validator, actions: actions,
         back: offersLanding ? { @MainActor in advance(.landing) } : nil, join: join, startLocal: setup == nil ? nil : start
       ).render(in: view)
     case .runner(let serverUrl): renderRunnerChoice(in: view, serverUrl: serverUrl, advance: advance)

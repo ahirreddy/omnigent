@@ -89,7 +89,7 @@ extension NativeImage {
 }
 #if os(iOS)
   extension UIFont.Weight {
-    fileprivate var symbolWeight: UIImage.SymbolWeight {
+    var symbolWeight: UIImage.SymbolWeight {
       switch self {
       case .ultraLight: .ultraLight
       case .thin: .thin

@@ -1,18 +1,20 @@
 """Drive a real ``chrome-devtools-mcp`` over stdio JSON-RPC, as an agent's harness would.
 
-Used by the browser-host E2E and by the Mac app's agent browser flow driver
-(``apps/apple/Tools/agent-browser-driver.py``).
+Used by the browser-host E2E (``tests/e2e/test_chrome_devtools_mcp_browser_host_e2e.py``).
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
+
+import httpx
 
 from omnigent.browser_devtools_availability import browser_devtools_server
 from tests._helpers.stdio_jsonrpc import read_json_line, write_json_line
@@ -135,3 +137,28 @@ def snapshot_uid(snapshot: str, role: str, name: str) -> str:
     match = re.search(rf'uid=(\S+) {role} "{re.escape(name)}"', snapshot)
     assert match, snapshot
     return match.group(1)
+
+
+def recording_startup_server(posted: list[dict[str, Any]]) -> httpx.AsyncClient:
+    """An ``httpx.AsyncClient`` that records posted session events and answers 202."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        posted.append(json.loads(request.content))
+        return httpx.Response(202, json={"queued": False})
+
+    return httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://server.example.com"
+    )
+
+
+def chrome_devtools_startup_states(
+    posted: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Extract ``chrome_devtools`` startup states from recorded session events."""
+    states: list[dict[str, Any]] = []
+    for body in posted:
+        assert body["type"] == "external_mcp_startup"
+        data = body["data"]
+        assert isinstance(data, dict) and data["merge"] is True
+        states.append(data["servers"]["chrome_devtools"])
+    return states

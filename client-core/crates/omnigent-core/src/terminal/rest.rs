@@ -5,8 +5,13 @@ use url::Url;
 
 use super::resource::{TerminalPage, TerminalResource};
 use crate::attachments::policy::is_identifier;
-use crate::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
-use crate::macros::{build, choose, lut, methods, pub_consts, pub_enums, pub_structs};
+use crate::http::{HttpRequest, HttpResponse, TransportError};
+use crate::macros::{choose, lut, methods, pub_consts, pub_enums, pub_structs};
+pub use crate::resource_rest::DeleteOutcome;
+use crate::resource_rest::{
+    self, EndpointError, ResourceHttpError, check_response, decode_delete, decode_json,
+    json_request, resource_url, validate_endpoint, websocket_url, ws_request,
+};
 
 pub_consts! {
     pub const MAX_TERMINAL_PAGE: u32 = 1000 => "The largest page the list route accepts.";
@@ -29,7 +34,6 @@ pub_enums! {
         #[error("terminal response is malformed: {detail}")] MalformedResponse { detail: String },
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum ListOrder { Ascending, Descending }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum DeleteOutcome { Deleted, AlreadyGone }
     #[derive(Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ShellActivity {
         Idle, Busy { foreground: Option<String>, background_jobs: Option<u32> }, Unknown,
     }
@@ -68,18 +72,16 @@ impl TerminalEndpoint {
     methods! {
         pub fn new(server_url: Url, session_id: impl Into<String>) -> Result<Self, TerminalError> => "An endpoint for `session_id` on `server_url`.\n# Errors\n[`TerminalError::InvalidIdentifier`] for a malformed session id, and [`TerminalError::InvalidRequest`] for a base URL that is not `http(s)`." {
             let session_id = session_id.into();
-            identifier(&session_id)?;
-            if !matches!(server_url.scheme(), "http" | "https") || !server_url.has_host() {
-                return Err(TerminalError::InvalidRequest { detail: format!("server URL must be http(s) with a host, not {server_url}") });
-            }
+            validate_endpoint(&server_url, &session_id).map_err(|e| match e {
+                EndpointError::InvalidIdentifier(value) => TerminalError::InvalidIdentifier { value },
+                EndpointError::InvalidRequest(detail) => TerminalError::InvalidRequest { detail },
+            })?;
             Ok(Self { server_url, session_id })
         }
         fn url(&self, terminal_id: Option<&str>, suffix: Option<&str>) -> Url {
-            let mut url = self.server_url.clone();
-            let mut path = format!("{}/v1/sessions/{}/resources/terminals", self.server_url.path().trim_end_matches('/'), self.session_id);
-            for part in [terminal_id, suffix].into_iter().flatten() { path.push('/'); path.push_str(part); }
-            url.set_path(&path); url.set_query(None); url.set_fragment(None);
-            url
+            let mut segments = vec!["terminals"];
+            segments.extend([terminal_id, suffix].into_iter().flatten());
+            resource_url(&self.server_url, &self.session_id, &segments)
         }
         pub fn list_request(&self, query: &ListTerminals) -> Result<HttpRequest, TerminalError> => "`GET …/resources/terminals` for one page.\n# Errors\n[`TerminalError::InvalidRequest`] or [`TerminalError::InvalidIdentifier`]." {
             if !(1..=MAX_TERMINAL_PAGE).contains(&query.limit) { return Err(TerminalError::InvalidRequest { detail: format!("limit {} is outside 1..={MAX_TERMINAL_PAGE}", query.limit) }); }
@@ -107,7 +109,6 @@ impl TerminalEndpoint {
             identifier(id)?;
             Ok(json_request(method, self.url(Some(id), suffix), None))
         }
-        pub fn get_request(&self, terminal_id: &str) -> Result<HttpRequest, TerminalError> => "`GET …/resources/terminals/{terminal_id}`.\n# Errors\n[`TerminalError::InvalidIdentifier`]." { self.id_req("GET", terminal_id, None) }
         pub fn shell_activity_request(&self, terminal_id: &str) -> Result<HttpRequest, TerminalError> => "Read-only foreground and background job check before closing a shell.\n# Errors\nAn invalid terminal identifier is rejected locally." { self.id_req("GET", terminal_id, Some("shell")) }
         pub fn delete_request(&self, terminal_id: &str) -> Result<HttpRequest, TerminalError> => "`DELETE …/resources/terminals/{terminal_id}`.\n# Errors\n[`TerminalError::InvalidIdentifier`]." { self.id_req("DELETE", terminal_id, None) }
         pub fn attach_request(&self, terminal_id: &str, options: &AttachOptions) -> Result<HttpRequest, TerminalError> => "The attach WebSocket upgrade request: `ws(s)://…/resources/terminals/{id}/attach`.\n# Errors\n[`TerminalError::InvalidIdentifier`] for a malformed terminal id or slice key." {
@@ -118,7 +119,7 @@ impl TerminalEndpoint {
                 if options.read_only { pairs.append_pair("read_only", "true"); }
                 if let Some(key) = &options.slice_key { identifier(key)?; pairs.append_pair("omnigent_slice_key", key); }
             }
-            Ok(build! { HttpRequest { method: "GET".to_owned(), url: url.into(), headers: Vec::new(), body: None } })
+            Ok(ws_request(url))
         }
     }
 }
@@ -136,45 +137,27 @@ methods! {
     fn identifier(value: &str) -> Result<(), TerminalError> {
         choose! { is_identifier(value) => Ok(()); Err(TerminalError::InvalidIdentifier { value: value.to_owned() }) }
     }
-    pub(crate) fn json_request(method: &str, url: Url, body: Option<Vec<u8>>) -> HttpRequest {
-        let mut headers = vec![HttpHeader::new("Accept", "application/json")];
-        if body.is_some() { headers.push(HttpHeader::new("Content-Type", "application/json")); }
-        build! { HttpRequest { method: method.to_owned(), url: url.into(), headers, body } }
-    }
-    pub(crate) fn websocket_url(mut url: Url) -> Result<Url, String> {
-        let scheme = choose! { url.scheme() == "https" => "wss"; "ws" };
-        url.set_scheme(scheme).map_err(|()| format!("cannot use the {scheme} scheme for {url}"))?;
-        Ok(url)
-    }
     #[must_use] pub fn error_reason(body: &[u8], status: u16) -> String => "The server's explanation in an error body, or a generic text." {
-        let parsed: Option<Value> = serde_json::from_slice(body).ok();
-        let msg = parsed.as_ref().and_then(|v| {
-            v.get("error").and_then(|e| e.get("message")).and_then(Value::as_str).map(str::to_owned)
-                .or_else(|| v.get("error").and_then(Value::as_str).map(str::to_owned))
-                .or_else(|| match v.get("detail") { Some(Value::String(d)) => Some(d.clone()), Some(d @ Value::Array(_)) => Some(d.to_string()), _ => None })
-        });
-        msg.filter(|m| !m.trim().is_empty()).map_or_else(|| format!("HTTP {status}"), |m| m.chars().take(1000).collect())
+        resource_rest::error_reason(body, status)
     }
     fn check(result: Result<HttpResponse, TransportError>, ok: &[u16]) -> Result<HttpResponse, TerminalError> {
-        let response = result.map_err(TerminalError::Transport)?;
-        if ok.contains(&response.status) { return Ok(response); }
-        let (status, reason) = (response.status, error_reason(&response.body, response.status));
-        Err(lut! { status;
-            300..=399 => TerminalError::Redirected { status }; 401 => TerminalError::Unauthorized { reason };
-            403 => TerminalError::Forbidden { reason }; 404 => TerminalError::NotFound { reason };
-            409 | 502 | 503 => TerminalError::RunnerUnavailable { status, reason };
-            400..=499 => TerminalError::Rejected { status, message: reason };
-            _ => TerminalError::HttpStatus { status, reason };
+        check_response(result, ok).map_err(|e| match e {
+            ResourceHttpError::Transport(e) => TerminalError::Transport(e),
+            ResourceHttpError::Redirected { status } => TerminalError::Redirected { status },
+            ResourceHttpError::Unauthorized { reason } => TerminalError::Unauthorized { reason },
+            ResourceHttpError::Forbidden { reason } => TerminalError::Forbidden { reason },
+            ResourceHttpError::NotFound { reason } => TerminalError::NotFound { reason },
+            ResourceHttpError::RunnerUnavailable { status, reason, .. } => TerminalError::RunnerUnavailable { status, reason },
+            ResourceHttpError::Rejected { status, message } => TerminalError::Rejected { status, message },
+            ResourceHttpError::HttpStatus { status, reason } => TerminalError::HttpStatus { status, reason },
         })
     }
-    fn body_json(response: &HttpResponse) -> Result<Value, TerminalError> {
-        serde_json::from_slice(&response.body).map_err(|e| TerminalError::MalformedResponse { detail: e.to_string() })
-    }
+    fn body_json(response: &HttpResponse) -> Result<Value, TerminalError> { decode_json(response).map_err(malformed) }
     const fn malformed(detail: String) -> TerminalError { TerminalError::MalformedResponse { detail } }
     pub fn list_response(result: Result<HttpResponse, TransportError>) -> Result<TerminalPage, TerminalError> => "Decodes the host's result for [`TerminalEndpoint::list_request`].\n# Errors\nSee the [module docs](self)." {
         TerminalPage::decode(body_json(&check(result, &[200])?)?).map_err(malformed)
     }
-    pub fn resource_response(result: Result<HttpResponse, TransportError>) -> Result<TerminalResource, TerminalError> => "Decodes the host's result for [`TerminalEndpoint::create_request`] or [`TerminalEndpoint::get_request`].\n# Errors\nSee the [module docs](self)." {
+    pub fn resource_response(result: Result<HttpResponse, TransportError>) -> Result<TerminalResource, TerminalError> => "Decodes the host's result for [`TerminalEndpoint::create_request`].\n# Errors\nSee the [module docs](self)." {
         TerminalResource::decode(body_json(&check(result, &[200, 201])?)?).map_err(malformed)
     }
     pub fn shell_activity_response(result: Result<HttpResponse, TransportError>) -> Result<ShellActivity, TerminalError> => "Decodes an activity read.\n# Errors\nA failed or malformed read returns a terminal error." {
@@ -197,11 +180,7 @@ methods! {
             Err(TerminalError::NotFound { .. }) => return Ok(DeleteOutcome::AlreadyGone),
             Err(error) => return Err(error),
         };
-        let value = body_json(&response)?;
-        if let Some(id) = value.get("id").and_then(Value::as_str) && id != terminal_id {
-            return Err(malformed(format!("delete acknowledged {id:?}, not {terminal_id:?}")));
-        }
-        lut! { value.get("deleted"); Some(Value::Bool(true)) | None => Ok(DeleteOutcome::Deleted); Some(other) => Err(malformed(format!("deleted is {other}, not true"))); }
+        decode_delete(&body_json(&response)?, terminal_id, false).map_err(malformed)
     }
 }
 

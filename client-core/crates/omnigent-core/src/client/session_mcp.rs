@@ -119,7 +119,3 @@ client_methods! {
         }
     };
 }
-
-#[cfg(test)]
-#[path = "session_mcp_tests.rs"]
-mod tests;

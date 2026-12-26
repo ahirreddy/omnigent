@@ -9,7 +9,8 @@ doing so the browser can badge the tab.
 from __future__ import annotations
 
 import dataclasses
-from typing import Literal, Protocol
+from collections.abc import Mapping
+from typing import Literal, Protocol, cast
 
 TabOwner = Literal["agent", "user"]
 AgentTabState = Literal["active", "idle", "released"]
@@ -39,6 +40,19 @@ class ScopedTab:
     title: str = ""
     owner: TabOwner = "agent"
     supports_handoff: bool = False
+
+    @classmethod
+    def from_record(cls, record: Mapping[str, object], *, id_key: str = "id") -> ScopedTab:
+        """Build a :class:`ScopedTab` from a backend tab record."""
+        owner = record.get("owner")
+        return cls(
+            tab_id=str(record.get(id_key) or ""),
+            target_id=str(record.get("target_id") or ""),
+            url=str(record.get("url") or ""),
+            title=str(record.get("title") or ""),
+            owner=cast(TabOwner, owner) if owner in ("agent", "user") else "agent",
+            supports_handoff=record.get("supports_handoff") is True,
+        )
 
 
 class TabDirectory(Protocol):

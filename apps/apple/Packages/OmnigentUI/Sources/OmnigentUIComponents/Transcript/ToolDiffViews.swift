@@ -263,8 +263,6 @@ final class NativeToolCopyButton: ContentButton {
     a11y(label: label)
   }
 }
-typealias MacToolCopyButton = NativeToolCopyButton
-typealias MobileToolCopyButton = NativeToolCopyButton
 private final class ToolDiffLines: DiffLinesScrollBase {
   private let document = ToolDiffDocument()
   private let text: DiffTextView

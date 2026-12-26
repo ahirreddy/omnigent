@@ -1,19 +1,21 @@
 //! Harness accounts and device sign-in.
 
-use std::collections::BTreeMap;
-
 use serde_json::{Map, Value};
 
-use crate::client::json::{as_object, opt_array, opt_bool, opt_object, opt_str, req_str};
-use crate::harness_setup::{HarnessAvailability, SetupHost, availability_map};
-use crate::macros::{build, lut, methods, pub_enums, pub_structs};
+use crate::harness_setup::{
+    HarnessAvailability, HarnessAvailabilityEntry, SetupHost, availability_entries,
+};
+use crate::json::Obj;
+use crate::macros::{build, decode_obj, lut, methods, pub_enums, pub_structs};
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "HarnessAccountProvider"))] pub struct AccountProvider { pub id: String, pub label: String, pub auth_type: String }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct HarnessAccount { pub kind: String, pub email: Option<String>, pub org: Option<String>, pub plan: Option<String>, pub providers: Vec<AccountProvider>, pub expired: bool }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HarnessAccount { pub kind: String, pub email: Option<String>, pub org: Option<String>, pub plan: Option<String>, pub providers: Vec<AccountProvider>, pub expired: bool, pub identity: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HarnessAccountEntry { pub key: String, pub account: HarnessAccount }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct GatewayInferenceEntry { pub harness: String, pub enabled: bool }
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "HarnessLoginStart"))] pub struct LoginStart { pub login_id: String, pub verification_url: String, pub user_code: String, pub expires_at: i64 }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct LoginStatus { pub state: LoginState, pub error: Option<String>, pub snapshot: HostSnapshot }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct HostSnapshot { pub harnesses: Option<BTreeMap<String, HarnessAvailability>>, pub accounts: Option<BTreeMap<String, HarnessAccount>>, pub gateway_inference: Option<BTreeMap<String, bool>> }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "HarnessLoginStatus"))] pub struct LoginStatus { pub state: LoginState, pub error: Option<String>, pub snapshot: HostSnapshot }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "HarnessHostSnapshot"))] pub struct HostSnapshot { pub harnesses: Option<Vec<HarnessAvailabilityEntry>>, pub accounts: Option<Vec<HarnessAccountEntry>>, pub gateway_inference: Option<Vec<GatewayInferenceEntry>> }
 }
 
 pub_enums! {
@@ -30,16 +32,14 @@ impl HarnessAccount {
         /// # Errors
         /// A description of the first field with the wrong shape.
         pub fn from_value(value: &Value) -> Result<Self, String> {
-            let object = as_object(value, "harness account")?;
-            let providers = opt_array(object, "providers")?.map(|rows| rows.iter().map(|row| {
-                let r = as_object(row, "provider")?;
-                Ok(build! { AccountProvider { id: opt_str(r, "id")?.unwrap_or_default(), label: opt_str(r, "label")?.unwrap_or_default(), auth_type: opt_str(r, "auth_type")?.unwrap_or_default() } })
-            }).collect::<Result<Vec<_>, String>>()).transpose()?.unwrap_or_default();
-            Ok(build! { Self {
-                kind: opt_str(object, "kind")?.unwrap_or_else(|| "unknown".to_owned()),
-                email: non_empty(opt_str(object, "email")?), org: non_empty(opt_str(object, "org")?), plan: non_empty(opt_str(object, "plan")?),
-                providers, expired: opt_bool(object, "expired")?.unwrap_or(false),
-            } })
+            let obj = Obj::of(value, "harness account")?;
+            let providers = obj.map_objs("providers", |r| decode_obj! { r => AccountProvider { id: str_or, label: str_or, auth_type: str_or } })?;
+            let (email, plan) = (obj.trimmed("email")?, obj.trimmed("plan")?);
+            let identity = joined(&[&email, &plan]);
+            decode_obj! { obj => Self {
+                kind = obj.str("kind")?.unwrap_or_else(|| "unknown".to_owned()),
+                = email, org: trimmed, = plan, = providers, expired: bool, = identity,
+            } }
         }
         #[must_use] pub fn identity(&self) -> Option<String> => "`email · plan`." { joined(&[&self.email, &self.plan]) }
     }
@@ -51,13 +51,13 @@ impl LoginStart {
         /// # Errors
         /// A description of the first missing field, or of an unsafe link.
         pub fn from_value(value: &Value) -> Result<Self, String> {
-            let object = as_object(value, "login")?;
-            let verification_url = req_str(object, "verification_url")?;
+            let obj = Obj::of(value, "login")?;
+            let verification_url = obj.req_str("verification_url")?;
             if !is_secure_link(&verification_url) { return Err("the host returned an invalid sign-in link".to_owned()); }
-            Ok(build! { Self {
-                login_id: req_str(object, "login_id")?, verification_url, user_code: req_str(object, "user_code")?,
-                expires_at: object.get("expires_at").and_then(Value::as_i64).ok_or("`expires_at` is missing")?,
-            } })
+            decode_obj! { obj => Self {
+                login_id: req_str, = verification_url, user_code: req_str,
+                expires_at = obj.get("expires_at").and_then(Value::as_i64).ok_or("`expires_at` is missing")?,
+            } }
         }
     }
 }
@@ -68,12 +68,12 @@ impl LoginStatus {
         /// # Errors
         /// A description of the first field with the wrong shape.
         pub fn from_value(value: &Value) -> Result<Self, String> {
-            let object = as_object(value, "login status")?;
-            let state = lut! { req_str(object, "status")?.as_str();
+            let obj = Obj::of(value, "login status")?;
+            let state = lut! { obj.req_str("status")?.as_str();
                 "pending" => LoginState::Pending; "succeeded" => LoginState::Succeeded;
                 "cancelled" => LoginState::Cancelled; "expired" => LoginState::Expired; _ => LoginState::Failed;
             };
-            Ok(build! { Self { state, error: non_empty(opt_str(object, "error")?), snapshot: HostSnapshot::from_object(object)? } })
+            decode_obj! { obj => Self { = state, error: trimmed, snapshot = HostSnapshot::from_object(obj.0)? } }
         }
     }
 }
@@ -84,7 +84,7 @@ impl HostSnapshot {
         /// # Errors
         /// A description of the first field with the wrong shape.
         pub fn from_object(object: &Map<String, Value>) -> Result<Self, String> {
-            Ok(build! { Self { harnesses: availability_map(object)?, accounts: account_map(object)?, gateway_inference: gateway_map(object)? } })
+            Ok(build! { Self { harnesses: availability_entries(object)?, accounts: account_entries(object)?, gateway_inference: gateway_entries(object)? } })
         }
         pub fn apply(&self, host: &mut SetupHost) => "Applies what was reported to `host`." {
             if let Some(h) = &self.harnesses { host.harnesses = Some(h.clone()); }
@@ -92,13 +92,12 @@ impl HostSnapshot {
             if let Some(g) = &self.gateway_inference { host.gateway_inference = Some(g.clone()); }
         }
         #[must_use] pub fn is_ready(&self, harness: &str) -> bool => "Whether `harness` is ready in this snapshot." {
-            self.harnesses.as_ref().and_then(|m| m.get(harness)).is_some_and(|a| *a == HarnessAvailability::Ready)
+            self.harnesses.as_ref().and_then(|entries| entries.iter().find(|e| e.harness == harness)).is_some_and(|e| e.availability == HarnessAvailability::Ready)
         }
     }
 }
 
 methods! {
-    fn non_empty(value: Option<String>) -> Option<String> { value.filter(|t| !t.trim().is_empty()) }
     fn joined(parts: &[&Option<String>]) -> Option<String> {
         let parts: Vec<&str> = parts.iter().filter_map(|p| p.as_deref()).collect();
         (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
@@ -106,14 +105,14 @@ methods! {
     /// A `harness_accounts` object; `None` when absent or null.
     /// # Errors
     /// A description when it or an account has the wrong shape.
-    pub fn account_map(object: &Map<String, Value>) -> Result<Option<BTreeMap<String, HarnessAccount>>, String> {
-        opt_object(object, "harness_accounts")?.map(|a| a.iter().map(|(k, v)| Ok((k.clone(), HarnessAccount::from_value(v)?))).collect()).transpose()
+    pub fn account_entries(object: &Map<String, Value>) -> Result<Option<Vec<HarnessAccountEntry>>, String> {
+        Obj(object).obj("harness_accounts")?.map(|a| a.0.iter().map(|(k, v)| Ok(HarnessAccountEntry { key: k.clone(), account: HarnessAccount::from_value(v)? })).collect()).transpose()
     }
     /// A `gateway_inference` object; `None` when absent or null.
     /// # Errors
     /// A description when it is not an object.
-    pub fn gateway_map(object: &Map<String, Value>) -> Result<Option<BTreeMap<String, bool>>, String> {
-        Ok(opt_object(object, "gateway_inference")?.map(|m| m.iter().filter_map(|(k, v)| v.as_bool().map(|f| (k.clone(), f))).collect()))
+    pub fn gateway_entries(object: &Map<String, Value>) -> Result<Option<Vec<GatewayInferenceEntry>>, String> {
+        Ok(Obj(object).obj("gateway_inference")?.map(|m| m.0.iter().filter_map(|(k, v)| v.as_bool().map(|enabled| GatewayInferenceEntry { harness: k.clone(), enabled })).collect()))
     }
     #[must_use] pub fn account_key(harness: &str) -> String => "The key a harness's account and login routes use." {
         lut! { harness;

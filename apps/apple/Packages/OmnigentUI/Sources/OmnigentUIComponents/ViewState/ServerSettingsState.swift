@@ -72,8 +72,6 @@ nonisolated public enum PaletteTarget: Hashable, Sendable {
   case recentSessions(holdingDirection: Int?)
   case pickSession(String)
   case sessionCommand(source: UUID, session: String, id: String)
-  case finishReview, discardReview
-  case pullRequestCommand(String)
   case sidebarView(SidebarViewCommand)
   case featureOverrides, enableQuickPick, findSession, newSession, nextRequest, changes
   case switchServer, composer, toggleTerminal, inbox, automations, workflows, usage, settings
@@ -125,12 +123,6 @@ nonisolated public struct PaletteViewState: Hashable, Sendable {
   public var usesFuzzySearch = true
   /// Whether the pull request page is available.
   public var showsPullRequests = false
-  /// Whether Finish review is offered.
-  public var canFinishReview = false
-  /// Stack comparison base commands for the active PR.
-  public var pullRequestCommands: [PaletteEntry] = []
-  /// Whether Discard review is offered.
-  public var canDiscardReview = false
   var (scope, sessions): (String, [PaletteEntry])
   /// Saved view commands for this account.
   public var sidebarViewCommands: [PaletteEntry] = []

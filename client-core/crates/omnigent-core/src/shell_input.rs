@@ -12,7 +12,7 @@ pub_consts! {
 }
 pub_structs! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] #[allow(clippy::struct_excessive_bools, reason = "independent parts of one send, each refusing a shell command")] pub struct ShellSendContext { pub mentions: bool, pub quotes: bool, pub review_comments: bool }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ShellInput { pub offset: usize, pub refusal: Option<&'static str> }
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ShellInput { pub refusal: Option<String> }
 }
 
 methods! {
@@ -37,10 +37,10 @@ methods! {
     }
     #[must_use] pub fn shell_input(text: &str, harness: Option<&str>, permission_level: Option<i64>, context: ShellSendContext) -> Option<ShellInput> => "Whether `text` is a shell command in a session of `harness` that the viewer at `permission_level` (`None` when unknown, read as the owner, as the web does) sends with `context`, and why such a send is refused." {
         let harness = harness.filter(|h| supports_native_shell_input(h))?;
-        let offset = native_shell_offset(text, harness)?;
+        let _offset = native_shell_offset(text, harness)?;
         let owner = permission_level.is_none_or(|l| l >= OWNER_LEVEL);
         let refusal = [(harness == "codex-native" && !owner, SHELL_OWNER_REFUSAL), (context.mentions, SHELL_MENTION_REFUSAL), (context.quotes, SHELL_QUOTE_REFUSAL), (context.review_comments, SHELL_REVIEW_COMMENT_REFUSAL)].into_iter().find_map(|(cond, msg)| cond.then_some(msg));
-        Some(ShellInput { offset, refusal })
+        Some(ShellInput { refusal: refusal.map(str::to_owned) })
     }
 }
 

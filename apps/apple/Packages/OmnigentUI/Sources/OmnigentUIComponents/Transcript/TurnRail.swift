@@ -162,7 +162,7 @@ extension CAGradientLayer {
   fileprivate func fitFade(_ bounds: CGRect) {
     guard !bounds.isEmpty, frame != bounds else { return }
     let frac = Double(min(0.5, Rail.fade / bounds.height))
-    CATransaction.withoutActions {
+    withoutLayerAnimations {
       (frame, locations) = (bounds, [0, .init(value: frac), .init(value: 1 - frac), 1])
     }
   }
@@ -848,7 +848,6 @@ private final class RailTick: NativeButtonBase {
   }
 #else
   typealias TurnRailScroll = TurnRailMobileScroll
-  typealias TurnRailMobileTicks = TurnRailTicks
   final class TurnRailMobileScroll: UIView, UIScrollViewDelegate {
     private let (scroll, ticks) = (UIScrollView(), TurnRailTicks(frame: .zero))
     private let fade = CAGradientLayer.railFade()

@@ -12,7 +12,3 @@ client_methods! {
     async fn workflow_page(&self, path: &str, limit: u32, after: Option<&str>, shared: bool) -> WorkflowPage =>
         self.get_decoded(path, &cursor_query(limit, after), |v| if shared { WorkflowPage::from_shared_value(v) } else { WorkflowPage::from_owned_value(v) }).await;
 }
-
-#[cfg(test)]
-#[path = "workflows_tests.rs"]
-mod tests;

@@ -92,7 +92,3 @@ client_methods! {
         }
     };
 }
-
-#[cfg(test)]
-#[path = "host_switch_tests.rs"]
-mod tests;

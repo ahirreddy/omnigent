@@ -1,9 +1,18 @@
 public import CoreGraphics
+import QuartzCore
 #if os(macOS)
   public import AppKit
 #else
   public import UIKit
 #endif
+/// Runs `body` inside a `CATransaction` with implicit layer animations disabled.
+@MainActor
+public func withoutLayerAnimations(_ body: () -> Void) {
+  CATransaction.begin()
+  CATransaction.setDisableActions(true)
+  body()
+  CATransaction.commit()
+}
 /// Directional margins used by shared layout containers.
 public struct ContentInsets: Equatable, Sendable {
   /// Top inset in points.
@@ -72,25 +81,6 @@ extension NativeView {
   /// Attaches `child` when `visible` is true and detaches it otherwise.
   public func display(_ child: NativeView, when visible: Bool) {
     if visible { if child.parentView !== self { addSubview(child) } } else { child.removeFromSuperview() }
-  }
-  /// Embeds `controller` under the nearest ancestor controller and attaches its view.
-  public func attachChildController(_ controller: NativeViewController) {
-    guard let owner = containingController, controller.parent !== owner else { return }
-    if controller.parent != nil { detachChildController(controller) }
-    owner.addChild(controller)
-    if controller.view.parentView !== self { addSubview(controller.view) }
-    #if os(iOS)
-      controller.didMove(toParent: owner)
-    #endif
-  }
-  /// Detaches an embedded child view controller and removes its view.
-  public func detachChildController(_ controller: NativeViewController) {
-    guard controller.parent != nil else { return }
-    #if os(iOS)
-      controller.willMove(toParent: nil)
-    #endif
-    controller.view.removeFromSuperview()
-    controller.removeFromParent()
   }
   /// Whether this view's effective layout direction is right-to-left.
   public var isLayoutRightToLeft: Bool {

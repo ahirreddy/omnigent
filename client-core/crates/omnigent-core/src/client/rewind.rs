@@ -66,8 +66,8 @@ fns! {
             .filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n");
         Ok(Some(RewindPrompt { item_id: obj.req_str("id")?, text, created_at: obj.get("created_at").and_then(Value::as_f64) }))
     };
-    fn rewind_scope(state: &State, session: &str) -> Result<String, SessionError> => Ok(format!("{}:{}:{session}", state.epoch, state.scope()?));
-    fn copied_file(response: HttpResponse, filename: &str, policy: &FilesystemAttachments) -> Result<UploadFile, String> => {
+    pub(super) fn rewind_scope(state: &State, session: &str) -> Result<String, SessionError> => Ok(format!("{}:{}:{session}", state.epoch, state.scope()?));
+    pub(super) fn copied_file(response: HttpResponse, filename: &str, policy: &FilesystemAttachments) -> Result<UploadFile, String> => {
         check_content_status(response.status).map_err(|e| e.to_string())?;
         let resolved = resolve_media_type_under(filename, response.header("Content-Type"), policy).map_err(|e| e.to_string())?;
         let limit = byte_limit(&resolved);
@@ -157,7 +157,3 @@ client_methods! {
         Ok((copied_file(response, filename, policy)?, Some(target.file_reference(id, filename, attachment.is_image))))
     };
 }
-
-#[cfg(test)]
-#[path = "rewind_tests.rs"]
-mod tests;

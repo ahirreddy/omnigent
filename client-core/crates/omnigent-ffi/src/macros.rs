@@ -1,8 +1,5 @@
 //! Crate-internal macros and conversion helpers for the `UniFFI` surface.
 
-use std::collections::BTreeMap;
-
-pub(crate) type StrMap<V> = BTreeMap<String, V>;
 pub(crate) fn map_vec<T, U: From<T>>(items: Vec<T>) -> Vec<U> {
     items.into_iter().map(Into::into).collect()
 }
@@ -14,29 +11,6 @@ pub(crate) fn u32_of(value: usize) -> u32 {
 }
 pub(crate) fn u64_of(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
-}
-pub(crate) fn to_entries<K, V, E>(map: BTreeMap<K, V>, f: impl Fn(K, V) -> E) -> Vec<E> {
-    map.into_iter().map(|(k, v)| f(k, v)).collect()
-}
-pub(crate) fn from_entries<K: Ord, V, E>(items: Vec<E>, f: impl Fn(E) -> (K, V)) -> BTreeMap<K, V> {
-    items.into_iter().map(f).collect()
-}
-
-macro_rules! entry_pairs {
-    (@b $E:ident $k:ident $v:ident) => { $E { $k, $v } };
-    (@b $E:ident $k:ident $v:ident into) => { $E { $k, $v: $v.into() } };
-    (@f $e:ident $v:ident) => { $e.$v };
-    (@f $e:ident $v:ident into) => { $e.$v.into() };
-    ($( $vis:vis ($to:ident, $from:ident) : $Val:ty => $E:ident { $k:ident, $v:ident $(, $c:ident)? }; )+) => {
-        $(
-            $vis fn $to(map: $crate::macros::StrMap<$Val>) -> Vec<$E> {
-                $crate::macros::to_entries(map, |$k, $v| $crate::macros::entry_pairs!(@b $E $k $v $($c)?))
-            }
-            $vis fn $from(items: Vec<$E>) -> $crate::macros::StrMap<$Val> {
-                $crate::macros::from_entries(items, |e| (e.$k, $crate::macros::entry_pairs!(@f e $v $($c)?)))
-            }
-        )+
-    };
 }
 
 macro_rules! debug_name {
@@ -128,32 +102,6 @@ macro_rules! struct_from {
                     vars: [ $( $( $pk, )* )? ], set: { $( $( $k: $v, )* )? }, $( rest: $rest, )?
                 })
             }
-        })+
-    };
-}
-
-macro_rules! bidi_struct_from {
-    ($( $A:path, $B:path {
-        $( same: [$($same:ident),* $(,)?] $(,)? )?
-        $( into: [$($into:ident),* $(,)?] $(,)? )?
-        $( opt_into: [$($opt:ident),* $(,)?] $(,)? )?
-        $( vec_into: [$($vec:ident),* $(,)?] $(,)? )?
-        $( pre_b($pb:ident): { $($pkb:ident : $pvb:expr),* $(,)? } $(,)? )?
-        $( to_b($sb:ident): { $($kb:ident : $vb:expr),* $(,)? } $(,)? )?
-        $( pre_a($pa:ident): { $($pka:ident : $pva:expr),* $(,)? } $(,)? )?
-        $( to_a($sa:ident): { $($ka:ident : $va:expr),* $(,)? } $(,)? )?
-    } $(;)? )+) => {
-        $($crate::macros::struct_from! {
-            $A => $B {
-                $( same: [$($same),*], )? $( into: [$($into),*], )?
-                $( opt_into: [$($opt),*], )? $( vec_into: [$($vec),*], )?
-                $( pre($pb): { $($pkb: $pvb),* }, )? $( set($sb): { $($kb: $vb),* }, )?
-            };
-            $B => $A {
-                $( same: [$($same),*], )? $( into: [$($into),*], )?
-                $( opt_into: [$($opt),*], )? $( vec_into: [$($vec),*], )?
-                $( pre($pa): { $($pka: $pva),* }, )? $( set($sa): { $($ka: $va),* }, )?
-            };
         })+
     };
 }
@@ -324,6 +272,6 @@ macro_rules! fns {
 }
 
 pub(crate) use {
-    bidi_struct_from, debug_name, entry_pairs, enum_from, export_fns, export_impl, ffi_enums,
-    ffi_records, fns, impl_fns, map_struct, session_methods, struct_from,
+    debug_name, enum_from, export_fns, export_impl, ffi_enums, ffi_records, fns, impl_fns,
+    map_struct, session_methods, struct_from,
 };

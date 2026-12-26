@@ -200,13 +200,14 @@ import Testing
       _ = (hostA.fittingSize(for: 500), hostA.releaseContent())
       _ = (hostB.show(poolDoc, fillsWidth: true) { _ in }, hostB.fittingSize(for: 500))
       defer { hostB.releaseContent() }
-      let prewarm = MessageTextPrewarm(limit: 8)
+      let docs = MessageTextDocuments(limit: 8)
+      let prewarm = MessageTextPrewarm(limit: 8, documents: docs)
       _ = (prewarm.offer(Self.sampleAnswer), prewarm.note(palette: Fix.palette, width: 500))
       let key = MessageTextDocumentKey(
         text: Self.sampleAnswer, piece: 0, style: Fix.style, linked: [])
       var ready: MTDoc?
       for _ in 0..<400 where ready == nil {
-        ready = prewarm.takeDocument(for: key)
+        ready = docs.cached(key)
         if ready == nil { try await Task.sleep(for: .milliseconds(10)) }
       }
       let (doc, built) = (try req(ready), Fix.document(Self.sampleAnswer))

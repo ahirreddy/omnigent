@@ -55,9 +55,6 @@ impl OAuthConfiguration {
                 && url.port_or_known_default() == self.redirect.port_or_known_default()
                 && url.path() == self.redirect.path() && url.username().is_empty() && url.password().is_none() && url.fragment().is_none()
         }
-        #[must_use] pub fn is_redirect_page(&self, url: &Url) -> bool => "Whether `url` is the redirect page itself." {
-            url.origin() == self.redirect.origin() && url.path() == self.redirect.path()
-        }
     }
 }
 

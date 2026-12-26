@@ -1131,11 +1131,6 @@ def _log_tail(log_path: Path) -> str:
     return tail or f"(host log {log_path} is empty)"
 
 
-def default_manager() -> BrowserHostManager:
-    """Build a manager from the runner environment."""
-    return BrowserHostManager(BrowserHostSettings.from_env())
-
-
 __all__ = [
     "CAP_REMOTE_BROWSER",
     "MAX_HOST_FRAME_BYTES",
@@ -1152,7 +1147,6 @@ __all__ = [
     "HostState",
     "check_availability",
     "decode_close_payload",
-    "default_manager",
     "detect_encoder",
     "encode_close_payload",
     "encode_host_frame",

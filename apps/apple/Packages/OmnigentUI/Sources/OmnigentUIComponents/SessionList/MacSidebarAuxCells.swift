@@ -16,12 +16,6 @@ nonisolated extension Locale {
     return String(localized: copy)
   }
   func locText(_ text: String) -> String { String(localized: .init(text), locale: self) }
-  func locKey(_ key: String) -> String { locRes(LocalizedStringResource(stringLiteral: key)) }
-}
-extension CGRect {
-  func hSlot(_ xPos: CGFloat, _ wide: CGFloat, _ tall: CGFloat, rtl: Bool) -> CGRect {
-    horizontalSlot(xPos, width: wide, height: tall, rtl: rtl)
-  }
 }
 struct SidebarTextEnv: Equatable {
   let (locale, enabled, rtl): (Locale, Bool, Bool)
@@ -130,13 +124,13 @@ final class SidebarMoreView: NativeLayoutView {
     let (lead, mark) = (trail + SessionFamilyMetrics.folderNoteIndent, activity.isHidden ? CGSize.zero : activity.idealSize)
     name.align(rtl ? .right : .left)
     let avail = max(0, rect.width - lead - trail - mark.width - (mark.width > 0 ? 4 : 0))
-    let slot = rect.hSlot(lead, avail, ceil(name.contentSizeThatFits().height), rtl: rtl)
+    let slot = rect.horizontalSlot(lead, avail, ceil(name.contentSizeThatFits().height), rtl: rtl)
     #if os(macOS)
       name.frame = name.frame(forAlignmentRect: slot)
     #else
       name.place(in: slot)
     #endif
-    activity.place(in: rect.hSlot(rect.width - trail - mark.width, mark.width, mark.height, rtl: rtl))
+    activity.place(in: rect.horizontalSlot(rect.width - trail - mark.width, mark.width, mark.height, rtl: rtl))
     button.place(in: rect)
   }
   @objc private func loadMore() { if button.isEnabled { source?.more() } }
@@ -344,14 +338,14 @@ final class SidebarPagingView: NativeLayoutView {
       var lead = isEmpty ? trail : trail + SessionFamilyMetrics.folderNoteIndent
       if let draft, !draft.isHidden {
         let size = SessionFamilyMetrics.markWidth
-        draft.frame = bounds.hSlot(lead, size, size, rtl: rtl)
+        draft.frame = bounds.horizontalSlot(lead, size, size, rtl: rtl)
         lead += size + Space.small
       }
       if rendered.notice == .loadingSessions, let progress {
         let size = progress.intrinsicContentSize
-        progress.place(in: bounds.hSlot(lead, size.width, size.height, rtl: rtl))
+        progress.place(in: bounds.horizontalSlot(lead, size.width, size.height, rtl: rtl))
       } else {
-        label.frame = bounds.hSlot(lead, max(0, bounds.width - lead - trail), ceil(label.intrinsicContentSize.height), rtl: rtl)
+        label.frame = bounds.horizontalSlot(lead, max(0, bounds.width - lead - trail), ceil(label.intrinsicContentSize.height), rtl: rtl)
       }
     }
     override func draw(_ dirtyRect: NSRect) {

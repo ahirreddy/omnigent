@@ -2,14 +2,10 @@
 
 use serde_json::Value;
 pub(crate) fn fixture_bytes(path: &str) -> Vec<u8> {
-    let full = format!(
-        "{}/../../fixtures/remote_browser/{path}",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    std::fs::read(&full).unwrap_or_else(|e| panic!("reading {full}: {e}"))
+    crate::testing::fixture_bytes(&format!("remote_browser/{path}"))
 }
 pub(crate) fn fixture_json(path: &str) -> Value {
-    serde_json::from_slice(&fixture_bytes(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+    crate::testing::fixture_json(&format!("remote_browser/{path}"))
 }
 pub(crate) fn access_units(name: &str) -> Vec<Vec<u8>> {
     let data = fixture_bytes(&format!("h264/{name}.annexb"));

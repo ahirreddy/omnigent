@@ -507,7 +507,7 @@ impl_fns! {
         pub(crate) fn observe_attention(&mut self) => {
             let (view, rows, now) = (self.view_context(), self.audible_rows(), self.host.unix_ms());
             for n in self.attention.tracker.observe(&rows, &view, now, self.attention.can_notify) {
-                self.emit(CoreEvent::Notification { notification: n.into() });
+                self.emit(CoreEvent::Notification { notification: n });
             }
             self.schedule_attention(now);
             self.publish_badge();
@@ -530,7 +530,7 @@ impl_fns! {
             self.attention.timer = None;
             let (view, now) = (self.view_context(), self.host.unix_ms());
             for n in self.attention.tracker.due(&view, now).into_iter().filter(|n| !self.read.is_muted(&n.session_id)) {
-                self.emit(CoreEvent::Notification { notification: n.into() });
+                self.emit(CoreEvent::Notification { notification: n });
             }
             self.schedule_attention(now);
         };

@@ -188,6 +188,3 @@ final class SubagentRowView: ComposerInteractiveRow {
     placeRowButton(in: rect.insetBy(dx: Gap.small, dy: 0))
   }
 }
-#if os(macOS)
-  typealias MacSubagentRow = SubagentRowView
-#endif

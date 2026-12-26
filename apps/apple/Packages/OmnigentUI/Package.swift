@@ -36,6 +36,7 @@ let package = Package(
   ],
   dependencies: [
     .package(path: "../OmnigentViewTesting"),
+    .package(path: "../OmnigentTestSupport"),
     .package(path: "../OmnigentStores"),
     .package(path: "../OmnigentPlatform"),
     .package(path: "../OmnigentCoreFFI"),
@@ -74,6 +75,7 @@ let package = Package(
         .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
         .product(name: "OmnigentViewTextReading", package: "OmnigentViewTesting"),
+        .product(name: "OmnigentTestPrimitives", package: "OmnigentTestSupport"),
         "OmnigentUIComponents",
       ],
       path: "Tests/OmnigentUITestSupport",

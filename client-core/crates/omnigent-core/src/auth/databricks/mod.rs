@@ -15,7 +15,7 @@ pub mod tokens;
 pub use attempt::{AuthorizationResponse, OAUTH_SCOPE, OAuthAttempt};
 pub use client::OAuthClient;
 pub use config::OAuthConfiguration;
-pub use error::{DatabricksError, WorkspaceFailure, workspace_error_message};
+pub use error::DatabricksError;
 pub use issuer::OAuthIssuer;
 pub use login::LoginManager;
 pub use scope::CredentialScope;

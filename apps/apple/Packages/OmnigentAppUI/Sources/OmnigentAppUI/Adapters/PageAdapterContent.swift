@@ -71,12 +71,6 @@ func asyncAction<A, B, Res>(_ body: @escaping @MainActor (A, B) async -> Res)
 func asyncAction<A, B, C, Res>(_ body: @escaping @MainActor (A, B, C) async -> Res)
   -> @MainActor (A, B, C) -> Void
 { { first, second, third in Task { _ = await body(first, second, third) } } }
-func callbackAction<Arg, Res>(_ body: @escaping @MainActor (Arg) async -> Res)
-  -> @MainActor (Arg, @escaping @MainActor (Res) -> Void) -> Void
-{ { arg, done in Task { done(await body(arg)) } } }
-func callbackAction<A, B, Res>(_ body: @escaping @MainActor (A, B) async -> Res)
-  -> @MainActor (A, B, @escaping @MainActor (Res) -> Void) -> Void
-{ { first, second, done in Task { done(await body(first, second)) } } }
 nonisolated extension Int64 {
   var unixDate: Date { Date(timeIntervalSince1970: TimeInterval(self)) }
 }
@@ -88,10 +82,6 @@ nonisolated extension Result where Failure == CoreError {
   var errorMessage: String? { if case .failure(let error) = self { error.message } else { nil } }
 }
 nonisolated extension String {
-  var trimmedNonEmpty: String? {
-    let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? nil : trimmed
-  }
   func strippingPrefix(_ prefix: String) -> String? {
     hasPrefix(prefix) ? String(dropFirst(prefix.count)) : nil
   }
@@ -107,11 +97,6 @@ nonisolated extension Sequence {
 nonisolated extension Sequence where Element == CoreSession {
   var sortedNewestFirst: [Element] {
     sorted { $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt }
-  }
-}
-nonisolated extension Sequence where Element == UInt8 {
-  var lowerHexString: String {
-    map { $0 < 16 ? "0\(String($0, radix: 16))" : String($0, radix: 16) }.joined()
   }
 }
 extension NativeValue {

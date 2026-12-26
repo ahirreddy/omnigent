@@ -1,7 +1,7 @@
 //! Harness elicitation and permission parity tests (Pi, Devin, Cursor, Antigravity, Copilot, ACP, `OpenCode`, Kiro, and native/SDK harness matrices).
 
 use super::tests::{
-    card, chk, form_vals, form_values, kinds, no_opt, ok_fix, ok_fix_form, ok_post, req,
+    card, chk, form_vals, form_values, kinds, no_opt, ok_fix, ok_fix_form, ok_post,
 };
 use super::*;
 use crate::{
@@ -107,19 +107,8 @@ fn opencode_form_and_kiro_native_delivery_lifecycle() {
     no_opt(&card(&fix["sending"], "conv_a"), &Resp::Approve);
     let unconf = ok_fix("Kiro--NativePermission--Unconfirmed", &Resp::Decline);
     no_opt(&unconf, &Resp::Approve);
-    let ready_req =
-        req(fixture_json("decisions/Kiro--NativePermission--Ready.json")["elicitation"].clone());
-    let mut d = SessionDecisions::new("conv_a");
-    d.apply_request(&ready_req);
-    d.record_answered(&ready_req.elicitation_id, Resp::Decline)
-        .unwrap();
-    let (stale, repl) = (
-        d.apply_request(&req(fix["sending"].clone())),
-        d.apply_request(&req(fix["elicitation"].clone())),
-    );
     eqs! {
         shapes.join(",") => "channel:SingleChoice:true,platforms:MultipleChoice:true,notify:SingleChoice:false,build:Text:false,notes:Text:false,signin:SingleChoice:false";
-        (stale, repl) => (RequestOutcome::Stale, RequestOutcome::Replaced);
     }
-    asserts! { unconf.awaits_redelivery(); d.needs_response(); }
+    assert!(unconf.awaits_redelivery());
 }

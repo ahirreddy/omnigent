@@ -18,8 +18,6 @@ public import OmnigentCoreFFI
   private var loadedFeatureScope: PanelFeatureScope?
   @ObservationIgnored var featuresReadAt: ContinuousClock.Instant?
   @ObservationIgnored private var inspectorReadFeatures = false
-  /// Why the features could not be read.
-  public internal(set) var featuresError: CoreError?
   /// The linked pull requests for the composer's chip.
   public private(set) var pullRequests: CreationLoad<SessionPullRequests> = .idle
   /// The workspace-scoped PR info, shared by chat reference readers.
@@ -27,12 +25,8 @@ public import OmnigentCoreFFI
   @ObservationIgnored private var readingReferenceInfo = false
   /// Each linked pull request's condition as its host last read it, for the composer's chip.
   public internal(set) var liveConditions: [String: PullRequestCondition] = [:]
-  /// The last read of the linked pull requests found the session's host offline.
-  public internal(set) var linkedHostOffline = false
   /// The browser the session's agent drives, once read.
   public internal(set) var browserTarget: BrowserTarget?
-  /// Why the browser choice could not be read.
-  public internal(set) var browserTargetError: CoreError?
   let core: ClientCore
   private var generation = 0
   @ObservationIgnored private var watchers = 0
@@ -54,19 +48,11 @@ public import OmnigentCoreFFI
   public var offersPullRequests: Bool { features?.pullRequests == true }
   /// Whether the server lets session agents drive a browser through Chrome DevTools.
   public var offersAgentBrowser: Bool { features?.agentBrowserDevtools == true }
-  /// Reads the panel features once; a failure is kept and retried on the next call.
-  public func loadFeatures() async {
-    let scope = featureScope()
-    do {
-      _ = try await readFeatures()
-      featuresError = nil
-    } catch is CancellationError { return } catch {
-      if featureScope() == scope { featuresError = coreError(error) }
-    }
-  }
-  func readFeatures(forJournal: Bool = false, refresh: Bool = false) async throws -> PanelFeatures {
+  /// Reads the panel features once; a failure is retried on the next call.
+  public func loadFeatures() async { _ = try? await readFeatures() }
+  func readFeatures(forJournal: Bool = false) async throws -> PanelFeatures {
     guard let scope = featureScope() else { throw CancellationError() }
-    if !refresh, loadedFeatureScope == scope, let features, let featuresReadAt,
+    if loadedFeatureScope == scope, let features, let featuresReadAt,
       featuresReadAt.duration(to: .now) < .seconds(30) || (!forJournal && inspectorReadFeatures)
     {
       if !forJournal { inspectorReadFeatures = true }
@@ -89,10 +75,9 @@ public import OmnigentCoreFFI
   /// Reads which browser the session's agent drives, where the server offers the agent browser.
   public func loadBrowserTarget() async {
     await loadFeatures()
-    guard offersAgentBrowser else { return }
-    await run(error: \.browserTargetError) {
-      set(\.browserTarget, try await $0.browserTarget(sessionId: sessionID))
-    }
+    guard offersAgentBrowser, let target = try? await core.browserTarget(sessionId: sessionID)
+    else { return }
+    set(\.browserTarget, target)
   }
   /// Points the session's agent at `target`.
   public func setBrowserTarget(_ target: BrowserTarget) async -> CoreError? {
@@ -138,7 +123,6 @@ public import OmnigentCoreFFI
         }
       } catch { offline = offline || coreError(error).isHostOffline }
     }
-    if !open.isEmpty { set(\.linkedHostOffline, offline) }
     return offline
   }
   /// Keeps the composer's linked PRs fresh until the calling task is cancelled.

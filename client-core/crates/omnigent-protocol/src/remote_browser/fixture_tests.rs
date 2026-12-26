@@ -131,48 +131,7 @@ fn v1_v1_1_and_unknown_message_fields_match_spec() {
     }
 }
 #[test]
-fn runner_host_binary_unix_socket_and_h264_fixtures() {
-    for name in names("runner_host") {
-        let val = json(&format!("runner_host/{name}.json"));
-        if name.starts_with("attach") || name == "control_preamble" {
-            assert_eq!(
-                serde_json::to_value(serde_json::from_value::<Preamble>(val.clone()).unwrap())
-                    .unwrap(),
-                val,
-                "{name}"
-            );
-        } else if name.starts_with("request_") {
-            assert_eq!(
-                serde_json::from_value::<ControlRequest>(val)
-                    .unwrap()
-                    .message_type,
-                "request"
-            );
-        } else if name.starts_with("response_") {
-            let res: ControlResponse = serde_json::from_value(val).unwrap();
-            assert_eq!(res.ok, res.error.is_none(), "{name}");
-            let result = res.result.unwrap_or_default();
-            for tab in result
-                .get("tabs")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                serde_json::from_value::<TabRecord>(tab.clone()).unwrap();
-            }
-            if name.contains("tabs_create") || name.contains("tabs_navigate") {
-                serde_json::from_value::<TabRecord>(result).unwrap();
-            }
-        } else if name == "host_json" {
-            assert_eq!(
-                serde_json::to_value(serde_json::from_value::<HostInfo>(val.clone()).unwrap())
-                    .unwrap(),
-                val
-            );
-        } else {
-            panic!("unclassified runner_host fixture {name}");
-        }
-    }
+fn binary_frame_and_h264_fixtures() {
     let frames = json("binary_frames/index.json")["frames"]
         .as_array()
         .unwrap()
@@ -216,20 +175,6 @@ fn runner_host_binary_unix_socket_and_h264_fixtures() {
         rebuilt.extend_from_slice(frame.payload);
         assert_eq!(rebuilt, data, "{file}");
     }
-    let (mut stream, mut expected) = (Vec::new(), Vec::new());
-    for entry in json("unix_socket/index.json")["frames"].as_array().unwrap() {
-        let file = entry["file"].as_str().unwrap();
-        let data = bytes(&format!("unix_socket/{file}"));
-        stream.extend_from_slice(&data);
-        let frame = UnixFrameDecoder::new().push(&data).unwrap().remove(0);
-        assert_eq!(frame.encode().unwrap(), data, "{file}");
-        expected.push(frame);
-    }
-    let (mut dec, mut reassembled) = (UnixFrameDecoder::new(), Vec::new());
-    for chunk in stream.chunks(7) {
-        reassembled.extend(dec.push(chunk).unwrap());
-    }
-    assert_eq!(reassembled, expected);
     for name in ["testsrc_1280x800", "testsrc_640x400"] {
         let (table, data) = (
             json(&format!("h264/{name}.frames.json")),

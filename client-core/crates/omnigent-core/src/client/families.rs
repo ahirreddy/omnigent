@@ -91,10 +91,3 @@ client_methods! {
         Ok(moved)
     };
 }
-
-#[cfg(test)]
-#[path = "families_edit_tests.rs"]
-mod edit_tests;
-#[cfg(test)]
-#[path = "families_tests.rs"]
-mod tests;

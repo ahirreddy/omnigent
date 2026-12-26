@@ -46,7 +46,6 @@ enum Modifier : uint32_t {
   kModifierRightButton = 1u << 8,
 };
 
-bool IsValidTabId(const std::string& id);
 bool IsValidProfileName(const std::string& name);
 
 struct Viewport {

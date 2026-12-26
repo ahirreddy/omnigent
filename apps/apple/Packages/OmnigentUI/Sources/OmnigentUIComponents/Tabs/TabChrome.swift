@@ -6,22 +6,14 @@ import QuartzCore
 
 #if os(macOS)
   import AppKit
-  typealias MacTabModeButtons = TabModeSwitchView
   typealias TabStripRail = MacTabScrollViewport
   typealias TabStripControlsRail = MacTabStripControlsView
 #else
   import UIKit
-  typealias MobileTabModeSwitch = TabModeSwitchView
   typealias TabStripRail = MobileTabStripList
   typealias TabStripControlsRail = MobileTabStripControls
 #endif
 typealias TabCtx = NativeViewContext
-@MainActor func withoutLayerAnimations(_ body: () -> Void) {
-  CATransaction.begin()
-  CATransaction.setDisableActions(true)
-  body()
-  CATransaction.commit()
-}
 func tabJoin(_ arr: [String?], sep: String = ", ") -> String { arr.compactMap(\.self).joined(separator: sep) }
 func tabSnap<ID: Hashable & Sendable>(_ ids: [ID]) -> NSDiffableDataSourceSnapshot<Int, ID> {
   var snap = NSDiffableDataSourceSnapshot<Int, ID>()
@@ -30,12 +22,9 @@ func tabSnap<ID: Hashable & Sendable>(_ ids: [ID]) -> NSDiffableDataSourceSnapsh
   return snap
 }
 extension CGRect {
-  func horizontalSlot(_ lead: CGFloat, width: CGFloat, height: CGFloat, rtl: Bool, yOffset: CGFloat = 0, roundY: Bool = false) -> CGRect {
+  func horizontalSlot(_ lead: CGFloat, _ width: CGFloat, _ height: CGFloat, rtl: Bool, yOffset: CGFloat = 0, roundY: Bool = false) -> CGRect {
     let raw = (self.height - height) / 2 + yOffset
     return CGRect(x: rtl ? maxX - lead - width : minX + lead, y: minY + (roundY ? raw.rounded() : raw), width: width, height: height)
-  }
-  func tabSlot(_ lead: CGFloat, _ wid: CGFloat, _ hgt: CGFloat, _ rtl: Bool, yOff: CGFloat = 0) -> CGRect {
-    horizontalSlot(lead, width: wid, height: hgt, rtl: rtl, yOffset: yOff)
   }
 }
 extension NativeView {
@@ -46,10 +35,6 @@ extension NativeView {
   func tabPassive() {
     configureAccessibility(isElement: false)
     setInteractionEnabled(false)
-  }
-  func tabDrop<Child: NativeView>(_ slot: inout Child?) {
-    slot?.removeFromSuperview()
-    slot = nil
   }
   func tabSync<Key: Hashable, Child: NativeView>(in map: inout [Key: Child], _ key: Key, make: () -> Child) -> Child {
     if let cur = map[key] { return cur }
@@ -101,21 +86,21 @@ enum TabStripItemFrames {
     let (gap, pad, iconW, badgeW) = (Space.small - 2, Space.small + 2, Theme.Control.icon, badge.0?.badgeWidth(badge.1) ?? 0)
     var lead = pin ? max(0, (box.width - iconW - badgeW - (badgeW == 0 ? 0 : gap)) / 2) : pad
     if badgeW > 0 {
-      badge.0?.frame = box.tabSlot(lead, badgeW, 15, rtl)
+      badge.0?.frame = box.horizontalSlot(lead, badgeW, 15, rtl: rtl)
       lead += badgeW + gap
     }
     if let mode {
       let (wid, hgt) = (TabModeSwitchView.side.width * 2 + 2, TabModeSwitchView.side.height + 2)
-      mode.frame = box.tabSlot(lead, wid, hgt, rtl)
+      mode.frame = box.horizontalSlot(lead, wid, hgt, rtl: rtl)
       lead += wid + gap
     }
     var trail = box.width - pad
     if close.1 > 0 {
       let pos = box.width - close.3 - close.1
-      close.0?.frame = box.tabSlot(pos, close.1, close.2, rtl)
+      close.0?.frame = box.horizontalSlot(pos, close.1, close.2, rtl: rtl)
       trail = min(trail, pos - (close.3 > 0 ? gap : 0))
     }
-    face.frame = box.tabSlot(lead, pin ? iconW : max(0, trail - lead), faceH, rtl)
+    face.frame = box.horizontalSlot(lead, pin ? iconW : max(0, trail - lead), faceH, rtl: rtl)
   }
 }
 struct TabThemeAppearance: Equatable {
@@ -220,13 +205,13 @@ final class TabStatusMarkView: NativeLayoutView {
     (preferredWidth, isHidden) = (status == .none ? 0 : 12, status == .none)
     let busy = status == .running || status == .loading
     let (spin, needs) = platformValue(mac: (busy, status == .needsYou), ios: (busy && !env.accessibilityReduceMotion, false))
-    if spin { ensure(&spinView) { .init(size: .mini) }.isSpinning = true } else { tabDrop(&spinView) }
+    if spin { ensure(&spinView) { .init(size: .mini) }.isSpinning = true } else { detachView(&spinView) }
     if [.terminalActivity, .unread].contains(status) || (!needs && status == .needsYou) || (busy && !spin) {
       let tone: ThemeColor = status == .needsYou ? Theme.attention : (status == .unread ? Theme.unread : Theme.running)
       ensure(&pulse) { LoopingLayerHost() }.configure(
         shape: .dot(diameter: 7), motion: .fade(low: 0.3, duration: 0.7), colors: LoopingColors(tone, for: .dot(diameter: 7), in: env),
         isAnimating: status == .terminalActivity && !env.accessibilityReduceMotion && env.appearsActive && env.windowIsActive)
-    } else { tabDrop(&pulse) }
+    } else { detachView(&pulse) }
     let spec: (String, CGFloat, NativeColor)? = switch status {
     case .needsYou where needs: ("hand.raised.fill", 11, env.tint(Theme.attention))
     case .failed: ("exclamationmark.triangle.fill", 10, env.tint(Theme.failure))
@@ -283,7 +268,7 @@ final class TabFaceView: NativeLayoutView {
     let (gap, rtl, markW) = (Space.small - 2, isLayoutRightToLeft, mark.preferredWidth)
     var (lead, trail) = (CGFloat(0), rect.width)
     func put(_ view: NativeView, _ pos: CGFloat, _ wid: CGFloat, _ hgt: CGFloat) {
-      view.place(in: rect.horizontalSlot(pos, width: wid, height: hgt, rtl: rtl, roundY: true))
+      view.place(in: rect.horizontalSlot(pos, wid, hgt, rtl: rtl, roundY: true))
     }
     if !icon.isHidden {
       put(icon, 0, Theme.Control.icon, Theme.Control.icon)
@@ -473,17 +458,31 @@ enum TabPlatform {
   #endif
 }
 #if os(macOS)
-  final class MacSheetPanel<Content: NSView>: NSPanel {
-    let content: Content
-    init(_ content: Content, size: NSSize, style: NSWindow.StyleMask = [.titled], defaultButton: NSButton?, firstResponder: NSResponder?, id: String? = nil, layoutNow: Bool = false) {
-      self.content = content
+  class MacSheetPanel: NSPanel {
+    static func dismiss<Window: NSWindow>(_ slot: inout Window?) {
+      let win = slot
+      slot = nil
+      if let win { win.sheetParent?.endSheet(win) }
+    }
+    init(size: NSSize, style: NSWindow.StyleMask = [.titled]) {
       super.init(contentRect: NSRect(origin: .zero, size: size), styleMask: style, backing: .buffered, defer: false)
-      (isReleasedWhenClosed, isRestorable, contentView) = (false, false, content)
+      (isReleasedWhenClosed, isRestorable) = (false, false)
+    }
+    convenience init(_ content: NSView, size: NSSize, style: NSWindow.StyleMask = [.titled], defaultButton: NSButton?, firstResponder: NSResponder?, id: String? = nil, layoutNow: Bool = false) {
+      self.init(size: size, style: style)
+      contentView = content
       if layoutNow { (content as? NativeLayoutView)?.layoutNow() }
       (defaultButtonCell, initialFirstResponder) = (defaultButton?.cell as? NSButtonCell, firstResponder as? NSView)
       if let id { setAccessibilityIdentifier(id) }
     }
-    override func cancelOperation(_ sender: Any?) { sheetParent?.endSheet(self) }
+    init(owner: NSWindow, maxW: CGFloat, maxH: CGFloat, minW: CGFloat, minH: CGFloat) {
+      let size = owner.contentLayoutRect.size
+      let rect = cgRect(0, 0, min(maxW, max(minW, size.width)), min(maxH, max(minH, size.height)))
+      super.init(contentRect: rect, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+      (isReleasedWhenClosed, isRestorable) = (false, false)
+    }
+    @objc func closeSheet() { sheetParent?.endSheet(self) }
+    override func cancelOperation(_ sender: Any?) { closeSheet() }
   }
   extension NativeView {
     var tabCoordinates: CGRect {
@@ -513,17 +512,32 @@ enum TabPlatform {
     }
   }
   enum MacTabMenu {
-    static func append(_ entries: [TabMenuEntry], to menu: NSMenu) {
+    static func menu(_ entries: [TabMenuEntry], title: String = "", enabled: Bool = true) -> NSMenu {
+      NSMenu(title: title).tabWith { append(entries, to: $0, enabled: enabled) }
+    }
+    static func append(_ entries: [TabMenuEntry], to menu: NSMenu, enabled: Bool = true) {
       menu.autoenablesItems = false
       for entry in entries {
         switch entry {
-        case .divider: menu.addItem(.separator())
-        case .submenu(let title, let kids, let sym, let id):
+        case .divider: if menu.numberOfItems > 0 && menu.items.last?.isSeparatorItem != true { menu.addItem(.separator()) }
+        case .header(let title):
+          if menu.numberOfItems > 0 && menu.items.last?.isSeparatorItem != true { menu.addItem(.separator()) }
+          menu.addItem(.sectionHeader(title: title))
+        case .label(let title): menu.addItem(withTitle: title, action: nil, keyEquivalent: "").isEnabled = false
+        case .submenu(let title, let kids, let sym, let id, let subEnabled):
           let item = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
-          (item.submenu, item.image, item.isEnabled) = (NSMenu(title: title).tabWith { append(kids, to: $0) }, sym.flatMap(NativeImage.sym), !kids.isEmpty)
+          let sub = NSMenu(title: title).tabWith { append(kids, to: $0, enabled: enabled && subEnabled) }
+          (item.submenu, item.image, item.isEnabled) = (sub, sym.flatMap(NativeImage.sym), enabled && subEnabled && !kids.isEmpty)
           if let id { item.setAccessibilityIdentifier(id) }
         case .action(let cmd):
-          menu.addItem(NativeMenuItem(title: cmd.title, symbol: cmd.symbol, identifier: cmd.identifier, isEnabled: cmd.enabled, help: cmd.help, perform: cmd.run).makeNSMenuItem())
+          let item = NativeMenuItem(
+            title: cmd.title, symbol: cmd.symbol, identifier: cmd.identifier,
+            isEnabled: enabled && cmd.enabled, isSelected: cmd.checked,
+            help: cmd.toolTip ?? cmd.help, perform: cmd.run
+          ).makeNSMenuItem()
+          if let subtitle = cmd.subtitle { item.subtitle = subtitle }
+          if cmd.destructive { item.attributedTitle = NSAttributedString(string: cmd.title, attributes: [.foregroundColor: NSColor.systemRed]) }
+          menu.addItem(item)
         }
       }
     }
@@ -549,13 +563,15 @@ enum TabPlatform {
     func setAttributedLabel(_ text: NSAttributedString) { setAttributedTitle(text, for: .normal) }
   }
   @MainActor enum MobileTabMenu {
-    static func menu(_ entries: [TabMenuEntry]) -> UIMenu? { entries.isEmpty ? nil : UIMenu(children: elements(entries)) }
+    static func menu(_ entries: [TabMenuEntry], enabled: Bool = true, isCurrent: @escaping @MainActor () -> Bool = { true }) -> UIMenu? {
+      entries.isEmpty ? nil : UIMenu(children: elements(entries, enabled: enabled, isCurrent: isCurrent))
+    }
     static func accessible(_ entries: [TabMenuEntry], prefix: String = "") -> [TabMenuEntry.Item] {
       entries.flatMap { entry -> [TabMenuEntry.Item] in
         switch entry {
         case .action(let item): item.enabled ? [.init(title: prefix + item.title, run: item.run)] : []
-        case .submenu(let title, let kids, _, _): accessible(kids, prefix: prefix + title + ", ")
-        case .divider: []
+        case .submenu(let title, let kids, _, _, _): accessible(kids, prefix: prefix + title + ", ")
+        case .header, .label, .divider: []
         }
       }
     }
@@ -568,23 +584,38 @@ enum TabPlatform {
         }
       }
     }
-    static func elements(_ entries: [TabMenuEntry]) -> [UIMenuElement] {
-      let groups: [[UIMenuElement]] = entries.split { if case .divider = $0 { true } else { false } }.map { sec in
-        sec.compactMap { entry in
-          switch entry {
-          case .action(let item):
-            let act = UIAction(title: item.title, image: item.symbol.flatMap(NativeImage.sym), attributes: item.enabled ? [] : [.disabled]) { _ in item.run() }
-            (act.subtitle, act.accessibilityHint, act.accessibilityIdentifier) = (item.subtitle, item.help, item.identifier)
-            return act
-          case .submenu(let title, let kids, let sym, let id):
-            let menu = UIMenu(title: title, image: sym.flatMap(NativeImage.sym), children: elements(kids))
-            menu.accessibilityIdentifier = id
-            return menu
-          case .divider: return nil
+    static func elements(_ entries: [TabMenuEntry], enabled: Bool = true, isCurrent: @escaping @MainActor () -> Bool = { true }) -> [UIMenuElement] {
+      var sections: [(title: String?, items: [UIMenuElement])] = []
+      func flush(_ title: String? = nil) {
+        if sections.last?.items.isEmpty == true && sections.last?.title == nil { sections[sections.count - 1].title = title }
+        else { sections.append((title, [])) }
+      }
+      func append(_ el: UIMenuElement) {
+        if sections.isEmpty { sections.append((nil, [])) }
+        sections[sections.count - 1].items.append(el)
+      }
+      for entry in entries {
+        switch entry {
+        case .divider: flush()
+        case .header(let title): flush(title)
+        case .label(let title): append(UIAction(title: title, attributes: .disabled) { _ in })
+        case .submenu(let title, let kids, let sym, let id, let subEnabled):
+          let menu = UIMenu(title: title, image: sym.flatMap(NativeImage.sym), children: elements(kids, enabled: enabled && subEnabled, isCurrent: isCurrent))
+          menu.accessibilityIdentifier = id
+          append(menu)
+        case .action(let item):
+          var attrs: UIMenuElement.Attributes = item.destructive ? .destructive : []
+          if !enabled || !item.enabled { attrs.insert(.disabled) }
+          let act = UIAction(title: item.title, image: item.symbol.flatMap(NativeImage.sym), attributes: attrs, state: item.checked ? .on : .off) { _ in
+            if enabled && item.enabled && isCurrent() { item.run() }
           }
+          (act.subtitle, act.accessibilityHint, act.accessibilityIdentifier) = (item.subtitle ?? item.toolTip, item.help, item.identifier)
+          append(act)
         }
       }
-      return groups.count == 1 ? groups[0] : groups.map { UIMenu(options: .displayInline, children: $0) }
+      sections.removeAll { $0.items.isEmpty }
+      if sections.count == 1 && sections[0].title == nil { return sections[0].items }
+      return sections.map { UIMenu(title: $0.title ?? "", options: .displayInline, children: $0.items) }
     }
   }
 #endif

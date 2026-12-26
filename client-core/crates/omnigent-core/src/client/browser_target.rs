@@ -55,7 +55,3 @@ client_methods! {
     pub(super) async fn browser_session(&self, session_id: &str) -> Value =>
         self.get_json(&session_path(session_id, "")?, &[]).await.map_err(session_not_found(session_id));
 }
-
-#[cfg(test)]
-#[path = "browser_target_tests.rs"]
-mod tests;

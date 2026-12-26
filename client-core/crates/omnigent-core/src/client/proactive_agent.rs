@@ -8,8 +8,8 @@ const SETTINGS_PATH: &str = "/v1/proactive-agent/settings";
 const ME_SETTINGS_PATH: &str = "/v1/proactive-agent/settings/me";
 
 client_records! {
-    pub struct AdvisorSettings {
-        workspace_enabled: bool, user_enabled: bool, enabled: bool,
+    uniffi("AdvisorSettingsRecord") pub struct AdvisorSettings {
+        enabled: bool, workspace_enabled: bool, shows_on: bool,
     }
 }
 impl_fns! {
@@ -18,10 +18,12 @@ impl_fns! {
             let obj = Obj::of(value, SETTINGS_PATH)?;
             let (workspace_enabled, user_enabled) = (obj.bool_or("workspace_enabled", true)?, obj.bool_or("user_enabled", true)?);
             decode_obj! { obj => Self {
-                = workspace_enabled, = user_enabled, enabled: bool_or("enabled", workspace_enabled && user_enabled),
+                enabled: bool_or("enabled", workspace_enabled && user_enabled),
+                = workspace_enabled,
+                shows_on = user_enabled && workspace_enabled,
             }}
         };
-        #[must_use] pub const fn shows_on(&self) -> bool => self.user_enabled && self.workspace_enabled;
+        #[must_use] pub const fn shows_on(&self) -> bool => self.shows_on;
     }
 }
 client_methods! {
@@ -29,7 +31,3 @@ client_methods! {
     pub write_ack set_advisor_enabled(&self, enabled: bool) -> AdvisorSettings =>
         ("PUT", ME_SETTINGS_PATH, &json!({ "enabled": enabled }), AdvisorSettings::from_value);
 }
-
-#[cfg(test)]
-#[path = "proactive_agent_tests.rs"]
-mod tests;

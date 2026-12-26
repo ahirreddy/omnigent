@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import OmnigentGhosttyKit
+import OmnigentTestPrimitives
 import Testing
 
 @testable import OmnigentTerminalUI
@@ -18,19 +19,59 @@ import Testing
 
 private let esc = "\u{1B}"
 private func utf8(_ str: String) -> [UInt8] { Array(str.utf8) }
-private func pnt(_ across: CGFloat, _ down: CGFloat) -> CGPoint { CGPoint(x: across, y: down) }
-private func dim(_ wid: CGFloat, _ hgt: CGFloat) -> CGSize { CGSize(width: wid, height: hgt) }
-private func mid(_ box: CGRect) -> CGPoint { pnt(box.midX, box.midY) }
-private func rng(_ loc: Int, _ len: Int) -> NSRange { NSRange(location: loc, length: len) }
-private func chk(_ flags: Bool..., sourceLocation: SourceLocation = #_sourceLocation) { for flag in flags { #expect(flag, sourceLocation: sourceLocation) } }
-private func req<Val>(_ val: Val?, sourceLocation: SourceLocation = #_sourceLocation) throws -> Val { try #require(val, sourceLocation: sourceLocation) }
-private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclosure () throws -> Out) -> Bool {
-  if case .failure(let err) = Result(catching: act) { err is Err } else { false }
-}
-@MainActor private func wait(timeout: Duration = .seconds(5), _ check: () -> Bool) async -> Bool {
-  let end = ContinuousClock.now + timeout
-  while !check(), ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(20)) }
-  return check()
+private func mid(_ box: CGRect) -> CGPoint { pos(box.midX, box.midY) }
+
+@MainActor private final class EchoTerminalConnection: TerminalConnection {
+  let output: AsyncStream<TerminalOutput>, states: AsyncStream<TerminalConnectionState>
+  private(set) var state: TerminalConnectionState = .idle, received: [UInt8] = [], sizes: [TerminalGridSize] = []
+  private let outputCont: AsyncStream<TerminalOutput>.Continuation, stateCont: AsyncStream<TerminalConnectionState>.Continuation
+  private let prompt: String, banner: String, readOnly: Bool
+  private var line: [UInt8] = []
+  init(prompt: String = "omnigent:~$ ", banner: String = "Omnigent echo shell.", readOnly: Bool = false) {
+    (self.prompt, self.banner, self.readOnly) = (prompt, banner, readOnly)
+    (output, outputCont) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
+    (states, stateCont) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
+    stateCont.yield(.idle)
+  }
+  func start() {
+    switch state {
+    case .connecting, .attached, .reconnecting: return
+    default: break
+    }
+    set(.connecting)
+    set(.attached(readOnly: readOnly))
+    write("\u{1b}[1;36m\(banner)\u{1b}[0m\r\n\(prompt)")
+  }
+  func stop() { set(.closed(.stopped)) }
+  func foreground() {}
+  func resize(_ size: TerminalGridSize) { if sizes.last != size { sizes.append(size) } }
+  func send(_ bytes: [UInt8]) {
+    received += bytes
+    guard state.acceptsInput else { return }
+    for byte in bytes {
+      if byte == 0x0D {
+        let cmd = lossyUTF8(line).trimmingCharacters(in: .whitespaces)
+        line.removeAll()
+        write("\r\n" + (cmd.hasPrefix("echo ") ? "\(cmd.dropFirst(5))\r\n" : "") + prompt)
+      } else if (0x20...0x7E).contains(byte) {
+        line.append(byte)
+        emit([byte])
+      }
+    }
+  }
+  func simulateExit() {
+    write("\r\n\u{1b}[2m[process exited]\u{1b}[0m\r\n")
+    set(.closed(.terminalEnded(reason: "terminal session ended")))
+  }
+  func simulateDrop() { set(.reconnecting(failures: 1, retryInMilliseconds: 500, reason: "connection lost")) }
+  func simulateFailure(_ failure: TerminalFailure) { set(.failed(failure)) }
+  func emit(_ bytes: [UInt8]) { outputCont.yield(.bytes(bytes)) }
+  private func set(_ next: TerminalConnectionState) {
+    guard state != next else { return }
+    state = next
+    stateCont.yield(next)
+  }
+  private func write(_ text: String) { emit(utf8(text)) }
 }
 
 #if os(macOS)
@@ -46,29 +87,6 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
     _ = (win.makeKeyAndOrderFront(nil), win.makeFirstResponder(ctl.view))
     return win
   }
-  private final class SilentResponder: NSResponder {
-    override func keyDown(with event: NSEvent) {}
-    override func keyUp(with event: NSEvent) {}
-    override func noResponder(for eventSelector: Selector) {}
-  }
-  @MainActor private enum TermEvents {
-    static func key(_ type: NSEvent.EventType = .keyDown, chars: String = "a", code: UInt16 = 0, flags: NSEvent.ModifierFlags = [], win: NSWindow? = nil) throws -> NSEvent {
-      try req(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: win == nil ? 0 : ProcessInfo.processInfo.systemUptime, windowNumber: win?.windowNumber ?? 0, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
-    }
-    static func mouse(_ type: NSEvent.EventType, at loc: CGPoint = pnt(5, 5), flags: NSEvent.ModifierFlags = [], win: NSWindow? = nil) throws -> NSEvent {
-      try req(NSEvent.mouseEvent(with: type, location: loc, modifierFlags: flags, timestamp: win == nil ? 0 : ProcessInfo.processInfo.systemUptime, windowNumber: win?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
-    }
-    static func flags(code: UInt16, flags: CGEventFlags) throws -> NSEvent {
-      let evt = try req(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
-      (evt.type, evt.flags) = (.flagsChanged, flags)
-      return try req(NSEvent(cgEvent: evt))
-    }
-    static func scroll(_ deltaY: Int32, _ deltaX: Int32 = 0, at loc: CGPoint? = nil) throws -> NSEvent {
-      let evt = try req(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: deltaY, wheel2: deltaX, wheel3: 0))
-      if let loc { evt.location = pnt(loc.x, try req(NSScreen.screens.first).frame.height - loc.y) }
-      return try req(NSEvent(cgEvent: evt))
-    }
-  }
   @MainActor private struct NeverShownSurface {
     let connection: EchoTerminalConnection, controller: TerminalSurfaceController, window: NSWindow
     var view: TerminalSurfaceNSView { controller.view }
@@ -79,11 +97,11 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       window = makeTerminalWindow(controller.view, width, height)
       unsafe controller.view.nextResponder = SilentResponder()
     }
-    func ready() async -> Bool { await wait { controller.visibleText().contains("ready") } }
+    func ready() async -> Bool { await eventually(step: .milliseconds(20)) { controller.visibleText().contains("ready") } }
     func survives(_ bytes: [UInt8], marker: String) async -> Bool {
       _ = (controller.feed(bytes), controller.render(.resetScreen), controller.feed(utf8(marker)))
       await Task.yield()
-      return await wait { controller.visibleText().contains(marker) }
+      return await eventually(step: .milliseconds(20)) { controller.visibleText().contains(marker) }
     }
   }
   @MainActor private func offscreen(_ view: NSView, _ wid: CGFloat = 600, _ hgt: CGFloat = 400, settle: TimeInterval? = 0) -> OffscreenWindow<NSView> {
@@ -93,15 +111,14 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
   }
   extension OffscreenWindow {
     fileprivate func firstView<Val: NSView>(_ type: Val.Type, _ match: (Val) -> Bool = { _ in true }) throws -> Val {
-      try req(allViews.compactMap { $0 as? Val }.first(where: match))
+      try req(views(type).first(where: match))
     }
-    fileprivate func button(_ title: String) throws -> NSButton { try firstView(NSButton.self) { $0.title == title } }
     fileprivate func settingsMenu(_ suffix: String) throws -> NSMenu {
       try req(try firstView(NSPopUpButton.self) { $0.accessibilityIdentifier() == "settings.terminal-" + suffix }.menu)
     }
   }
   @MainActor private func settleWait<Content>(_ screen: OffscreenWindow<Content>, timeout: Duration = .seconds(5), _ check: () -> Bool = { false }) async -> Bool {
-    await wait(timeout: timeout) {
+    await eventually(timeout: timeout, step: .milliseconds(20)) {
       screen.settle(0.005)
       return check()
     }
@@ -164,8 +181,8 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       screen = try InProcessWindow(view: controller.view, width: 480, height: 240)
     }
     func close() { _ = (view.stopMomentum(), screen.close()) }
-    func ready() async -> Bool { await wait { controller.visibleText().contains("ready") } }
-    func receives(_ text: String) async -> Bool { await wait { connection.received == utf8(text) } }
+    func ready() async -> Bool { await eventually(step: .milliseconds(20)) { controller.visibleText().contains("ready") } }
+    func receives(_ text: String) async -> Bool { await eventually(step: .milliseconds(20)) { connection.received == utf8(text) } }
     func sendKey(_ chars: String, _ code: UIKeyboardHIDUsage, _ mods: UIKeyModifierFlags = []) { view.pressesBegan(ScriptedKey(chars, code, mods).pressed, with: nil) }
     func accessory(_ label: String) -> UIButton? {
       var stack: [UIView] = [view.accessoryBar]
@@ -196,7 +213,10 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
 
 @Suite(.serialized) struct TerminalConfigAndHostileTests {
   private func configLines(_ app: TerminalAppearance, sysFont: String? = nil) -> Set<String> {
-    Set(GhosttyConfigText.make(app, systemFontFamily: sysFont).split(separator: "\n").map(String.init))
+    Set(GhosttyConfigText.base(app, systemFontFamily: sysFont).split(separator: "\n").map(String.init))
+  }
+  private func validateConfig(_ app: TerminalAppearance) throws(GhosttyError) {
+    unsafe ghostty_config_free(try GhosttyRuntime.makeConfig(app))
   }
   @Test func configGenerationPresetsLibghosttyAndSecurity() throws {
     let app = TerminalAppearance(fontFamily: "Menlo", fontSize: 14.5, colorScheme: .light, scrollback: .small, optionAsAlt: false, cursorBlink: false)
@@ -208,7 +228,7 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       for scheme in TerminalColorScheme.allCases {
         let cand = TerminalAppearance(colorScheme: scheme, preset: preset)
         #expect(cand.palette.ansi.count == 16)
-        try GhosttyRuntime.validate(cand)
+        try validateConfig(cand)
       }
     }
     var presetApp = TerminalAppearance(fontFamily: "Menlo", fontSize: 17, colorScheme: .light)
@@ -218,7 +238,7 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
     var col = TerminalAppearance(customConfig: "palette = 10=#abcdef\npalette=1=#fffaaa")
     col.setColorHex("#AABBCC", for: .ansi(1))
     let setCol = col.colorHex(.ansi(1)) == "#aabbcc" && col.colorHex(.ansi(10)) == "#abcdef"
-    _ = try (GhosttyRuntime.validate(col), col.setColorHex(nil, for: .ansi(1)))
+    _ = try (validateConfig(col), col.setColorHex(nil, for: .ansi(1)))
     let cfg = unsafe try GhosttyRuntime.makeConfig(.init(preset: .nord, customConfig: "font-size = 18\nbackground = #112233\npalette = 2=#001122\ncursor-style = bar"))
     defer { unsafe ghostty_config_free(cfg) }
     var (fontSize, contrast): (Float, Double) = (0, 0)
@@ -236,36 +256,37 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       !configLines(.init(fontFamily: "Menlo\nclipboard-write = allow")).contains("clipboard-write = allow"),
       !configLines(.init(fontSize: .nan)).contains { $0.hasPrefix("font-size") }, badHex.customConfig.isEmpty)
     for dir in ["command = t", "initial-command = t", "input = raw:t", "config-file = f", "theme = o", "clipboard-read = allow", "clipboard-write = allow", "\u{feff}command = t", "font-size = 12\u{0}x", "#" + String(repeating: "a", count: 4_094)] {
-      #expect(bad(GhosttyError.self, try GhosttyRuntime.validate(.init(customConfig: dir))))
+      #expect(bad(GhosttyError.self, try validateConfig(.init(customConfig: dir))))
     }
   }
   @Test func keyCodesPixelsPreferencesAndMomentum() throws {
-    let (pix, suite) = (TerminalSurfaceController.pixels, "TerminalPrefs.\(UUID())")
-    let defs = try req(UserDefaults(suiteName: suite))
-    defs.removePersistentDomain(forName: suite)
-    defer { defs.removePersistentDomain(forName: suite) }
-    let base = TerminalAppearance(fontSize: 13, colorScheme: .light)
-    var edited = TerminalPreferences.load(over: base, defaults: defs)
-    edited.applyPreset(.ghostty)
-    (edited.fontFamily, edited.fontSize, edited.scrollback, edited.customConfig) = ("Menlo", 17, .large, "foreground = #c0c0c0")
-    TerminalPreferences.save(edited, defaults: defs)
-    let savedOK = TerminalPreferences.load(over: base, defaults: defs) == edited
-    edited.fontFamily = nil
-    TerminalPreferences.save(edited, defaults: defs)
-    let clearedFam = defs.object(forKey: TerminalPreferences.fontFamilyKey) == nil
-    for (stored, exp): (String, TerminalColorScheme) in [("dark", .dark), ("sepia", .light)] {
-      defs.set(stored, forKey: TerminalThemeMode.key)
-      #expect(TerminalPreferences.load(over: base, defaults: defs).colorScheme == exp)
+    let pix = TerminalSurfaceController.pixels
+    let (savedOK, clearedFam) = try withDefaults("TerminalPrefs") { defs -> (Bool, Bool) in
+      let base = TerminalAppearance(fontSize: 13, colorScheme: .light)
+      var edited = TerminalPreferences.load(over: base, defaults: defs)
+      edited.applyPreset(.ghostty)
+      (edited.fontFamily, edited.fontSize, edited.scrollback, edited.customConfig) = ("Menlo", 17, .large, "foreground = #c0c0c0")
+      TerminalPreferences.save(edited, defaults: defs)
+      let saved = TerminalPreferences.load(over: base, defaults: defs) == edited
+      edited.fontFamily = nil
+      TerminalPreferences.save(edited, defaults: defs)
+      let cleared = defs.object(forKey: TerminalPreferences.fontFamilyKey) == nil
+      for (stored, exp): (String, TerminalColorScheme) in [("dark", .dark), ("sepia", .light)] {
+        defs.set(stored, forKey: TerminalThemeMode.key)
+        #expect(TerminalPreferences.load(over: base, defaults: defs).colorScheme == exp)
+      }
+      return (saved, cleared)
     }
     let merged = TerminalPreferences.merge(.init(fontSize: 20, colorScheme: .light), into: .init(fontSize: 13, colorScheme: .dark))
-    defs.removePersistentDomain(forName: suite)
-    let clean = TerminalAppearance()
-    for (key, bads): (String, [Any]) in [(TerminalPreferences.fontSizeKey, ["13", Double.nan, 7.99, 32.01]), (TerminalPreferences.scrollbackKey, ["2000000", -1, 2_000_001])] {
-      for badVal in bads {
-        defs.set(badVal, forKey: key)
-        #expect(TerminalPreferences.load(over: clean, defaults: defs) == clean)
+    try withDefaults("TerminalPrefs") { defs in
+      let clean = TerminalAppearance()
+      for (key, bads): (String, [Any]) in [(TerminalPreferences.fontSizeKey, ["13", Double.nan, 7.99, 32.01]), (TerminalPreferences.scrollbackKey, ["2000000", -1, 2_000_001])] {
+        for badVal in bads {
+          defs.set(badVal, forKey: key)
+          #expect(TerminalPreferences.load(over: clean, defaults: defs) == clean)
+        }
+        defs.removeObject(forKey: key)
       }
-      defs.removeObject(forKey: key)
     }
     let step = 1.0 / 120
     for speed: CGFloat in [900, -900] {
@@ -285,7 +306,7 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       savedOK, clearedFam, TerminalThemeMode(stored: "DARK") == .auto, merged.fontSize == 20, merged.colorScheme == .dark,
       TerminalMomentum(velocity: 60).isFinished, first > 0, stale == 0, mom.isFinished)
   }
-  @Test func outputPacerLinksEchoShellAndRecordings() async throws {
+  @Test func outputPacerAndLinks() async throws {
     let (output, cont) = AsyncStream.makeStream(of: TerminalOutput.self)
     let (full, suffix) = ([UInt8](repeating: 0x61, count: TerminalOutput.deliveryLimit), utf8("end"))
     ([.bytes([1]), .bytes(full + suffix), .resetScreen] as [TerminalOutput]).forEach { cont.yield($0) }
@@ -311,37 +332,14 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
     let (stuck, stuckPacer) = heldPacer()
     let started = ContinuousClock.now
     stuckPacer.submit(utf8("b"))
-    let flushed = await wait { stuck.fed == ["a", "b"] }
+    let flushed = await eventually(step: .milliseconds(20)) { stuck.fed == ["a", "b"] }
     let elapsed = ContinuousClock.now - started
-    func shellOut(_ input: [UInt8]) async -> String {
-      let shell = EchoTerminalConnection(prompt: "$ ", banner: "hi")
-      var out = shell.output.makeAsyncIterator()
-      shell.start()
-      _ = await out.next()
-      shell.send(input)
-      var text: [UInt8] = []
-      while !lossyUTF8(text).hasSuffix("$ "), case .bytes(let bytes) = await out.next() { text += bytes }
-      return lossyUTF8(text)
-    }
-    for (raw, needle): ([UInt8], String) in [
-      (utf8("help\r"), "commands:"), (utf8("\(esc)[1;5Aa\(esc)OPb\r"), "echo: ab"),
-      (utf8("ab\u{15}c\r"), "echo: c"), (utf8("ab\u{3}"), "ab^C"), ([0xFF, 0xC0, 0x80, 0x0D], "echo: \u{FFFD}"),
-    ] { #expect(await shellOut(raw).contains(needle)) }
-    let good = #"{"direction":"recv","kind":"binary","base64":"YQ=="}"#
-    let bads = ["not json", good + "\n{", #"{"direction":"recv","kind":"binary","base64":"%%"}"#]
-    let replay = try ReplayTerminalConnection(jsonl: #"{"direction":"send","kind":"x"}\#("\n")\#(good)\#("\n"){"direction":"recv","kind":"binary","base64":"Yg=="}"#)
-    var iter = replay.output.makeAsyncIterator()
-    replay.start()
-    let got = [await iter.next(), await iter.next()]
-    replay.stop()
     chk(
       pauses == [1, 2], delivered == [.bytes([1]), .bytes(full), .bytes(suffix), .resetScreen], heldOK, frames.fed == ["a", "bc"],
       frames.events == ["feed", "commit", "feed"], TerminalOutputPacer.leavesSynchronizedOutputOn(utf8("\(esc)[?2026h"), from: false),
       !TerminalOutputPacer.leavesSynchronizedOutputOn(utf8("\(esc)c"), from: true), det.fed == ["a", "b"], flushed, elapsed >= TerminalOutputPacer.longestHold,
       TerminalLinks.allowedSchemes == ["http", "https", "mailto"], ["", "file:///etc/passwd", "javascript:alert(1)", "omnigent://s/1", "\u{0}"].allSatisfy { !TerminalLinks.open($0) },
-      lossyUTF8([0xFF]) == "\u{FFFD}", lossyUTF8([0x61, 0xC3]) == "a\u{FFFD}",
-      try bads.allSatisfy { bad(ReplayTerminalConnection.RecordingError.self, try ReplayTerminalConnection(jsonl: $0)) },
-      got == [.bytes([0x61]), .bytes([0x62])], replay.state == .closed(.stopped))
+      lossyUTF8([0xFF]) == "\u{FFFD}", lossyUTF8([0x61, 0xC3]) == "a\u{FFFD}")
   }
   #if os(macOS)
     @Test func hostileSequencesParserMailboxAndCreationFailures() async throws {
@@ -361,7 +359,7 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       surface.controller.feed(utf8("\(esc)]2;") + [0x61, 0xFF, 0xC0, 0x62] + utf8(term))
       let survived = await surface.survives([], marker: "after-invalid-title")
       for byte in utf8("\(esc)[38;2;1;2;3m界\(esc)]2;title\(term)") { _ = await (surface.controller.feed([byte]), Task.yield()) }
-      let titled = await wait { surface.controller.title == "title" }
+      let titled = await eventually(step: .milliseconds(20)) { surface.controller.title == "title" }
       let box = GhosttyParserMailbox()
       let reqOK = box.requestTick() && !box.requestTick()
       var passes = 0
@@ -369,10 +367,8 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
         passes += 1
         if passes == 1 { #expect(!box.requestTick()) } else { box.finish() }
       }
-      let (conn, holder) = (EchoTerminalConnection(), TerminalControllerHolder())
-      holder.load(EchoTerminalConnection()) { _ throws(GhosttyError) in throw .surfaceCreationFailed }
-      let failed = if case .failure(.surfaceCreationFailed) = holder.result { true } else { false }
-      chk(survived, surface.controller.title == nil, titled, reqOK, passes == 2, !box.takeScheduledTick(), box.requestTick(), box.takeScheduledTick(), conn.state == .idle, failed)
+      let conn = EchoTerminalConnection()
+      chk(survived, surface.controller.title == nil, titled, reqOK, passes == 2, !box.takeScheduledTick(), box.requestTick(), box.takeScheduledTick(), conn.state == .idle)
       #expect(throws: GhosttyError.self) {
         let cfg = try unsafe GhosttyRuntime.makeConfig(text: "no-such-setting = 1\n")
         unsafe ghostty_config_free(cfg)
@@ -387,34 +383,32 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
   @Test func echoRoundTripInputModesTUIsAndLocalLaunch() async throws {
     let conn = EchoTerminalConnection(), ctl = try TerminalSurfaceController(connection: conn)
     _ = mountSurface(ctl)
-    let bannerOK = await wait { ctl.visibleText().contains("Omnigent echo shell") }
+    let bannerOK = await eventually(step: .milliseconds(20)) { ctl.visibleText().contains("Omnigent echo shell") }
     chk(bannerOK, ctl.state == .attached(readOnly: false), ctl.gridSize != nil, conn.sizes.last == ctl.gridSize)
     _ = (ctl.type("echo round-trip"), ctl.press(.enter))
-    let (echoed, recvOK) = (await wait { ctl.visibleText().contains("round-trip\n") }, lossyUTF8(conn.received) == "echo round-trip\r")
+    let (echoed, recvOK) = (await eventually(step: .milliseconds(20)) { ctl.visibleText().contains("round-trip\n") }, lossyUTF8(conn.received) == "echo round-trip\r")
     conn.emit(utf8("\r\n\(esc)[0;2mqueued hint\(esc)[0m typed"))
-    let styled = await wait { ctl.styledScreenTail()?.contains("\(esc)[2mqueued hint\(esc)[0m typed") == true }
+    let styled = await eventually(step: .milliseconds(20)) { ctl.styledScreenTail()?.contains("\(esc)[2mqueued hint\(esc)[0m typed") == true }
     ctl.press(.arrowUp)
-    let upOK = await wait { conn.received.suffix(3) == utf8("\(esc)[A") }
+    let upOK = await eventually(step: .milliseconds(20)) { conn.received.suffix(3) == utf8("\(esc)[A") }
     for (seq, suffix, act) in [
       ("\(esc)[?1h", "\(esc)OA", { ctl.press(.arrowUp) } as () -> Void),
       ("\(esc)[>1u", "\(esc)[27u", { ctl.press(.escape) }),
-      ("\(esc)[<u\(esc)[?2004h", "\(esc)[200~pasted\(esc)[201~", { ctl.paste("pasted") }),
+      ("\(esc)[<u\(esc)[?2004h", "\(esc)[200~pasted\(esc)[201~", {
+        if let surf = unsafe ctl.surface { "pasted".withCString { unsafe ghostty_surface_text(surf, $0, 6) } }
+      }),
     ] {
       _ = try await (conn.emit(utf8(seq)), Task.sleep(for: .milliseconds(100)), act())
       let exp = utf8(suffix)
-      #expect(await wait { conn.received.suffix(exp.count) == exp })
+      #expect(await eventually(step: .milliseconds(20)) { conn.received.suffix(exp.count) == exp })
     }
-    let (cols, rows) = (ctl.gridSize?.columns ?? 80, ctl.gridSize?.rows ?? 24)
-    conn.emit(utf8(TerminalDemoContent.harnessTUI(columns: cols, rows: rows)))
-    let inTUI = await wait { ctl.visibleText().contains("Harness TUI demo") }
-    conn.emit(utf8(TerminalDemoContent.leaveHarnessTUI))
-    let leftTUI = await wait { ctl.visibleText().contains("echo shell") }
+    conn.emit(utf8("\(esc)[?1049h\(esc)[Halt screen"))
+    let inTUI = await eventually(step: .milliseconds(20)) { ctl.visibleText().contains("alt screen") }
+    conn.emit(utf8("\(esc)[?1049l"))
+    let leftTUI = await eventually(step: .milliseconds(20)) { ctl.visibleText().contains("echo shell") }
     _ = (ctl.render(.resetScreen), conn.emit(utf8("seed after reconnect")))
-    let seeded = await wait { ctl.visibleText().contains("seed after reconnect") }
-    let replay = try TerminalSurfaceController(connection: ReplayTerminalConnection.recordedReplTUI())
-    _ = mountSurface(replay, 900, 560)
-    let replOK = await wait { replay.visibleText().contains("Choose your theme") }
-    chk(echoed, recvOK, styled, upOK, inTUI, leftTUI, seeded, !ctl.visibleText().contains("echo shell"), replOK)
+    let seeded = await eventually(step: .milliseconds(20)) { ctl.visibleText().contains("seed after reconnect") }
+    chk(echoed, recvOK, styled, upOK, inTUI, leftTUI, seeded, !ctl.visibleText().contains("echo shell"))
     #if os(macOS)
       var (exitCode, title) = (nil as UInt32?, nil as String?)
       let script = "test -t 0 && test -t 1 && test -r /dev/tty || exit 1\necho 'Select region'\nread -r r </dev/tty\necho \"Selected: $r\"\nprintf '\\033]2;remote-machine\\007'\nexit 7"
@@ -426,10 +420,10 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       }
       let win = mountSurface(local)
       defer { win.close() }
-      try #require(await wait { local.visibleText().contains("Select region") })
+      try #require(await eventually(step: .milliseconds(20)) { local.visibleText().contains("Select region") })
       _ = (local.type("west"), local.press(.enter))
-      let selOK = await wait { local.visibleText().contains("Selected: west") }
-      _ = await wait { exitCode != nil }
+      let selOK = await eventually(step: .milliseconds(20)) { local.visibleText().contains("Selected: west") }
+      _ = await eventually(step: .milliseconds(20)) { exitCode != nil }
       chk(selOK, title == "remote-machine", exitCode == 7)
     #endif
   }
@@ -440,7 +434,7 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       _ = (held.render(.resetScreen), held.render(.bytes(utf8("\(esc)[H\(esc)[2Jseeded screen\r\n"))))
       let unSized = held.gridSize == nil && !held.visibleText().contains("seeded screen")
       held.resize(points: dim(640, 360), scale: 2)
-      let seededOK = await wait { held.visibleText().contains("seeded screen") }
+      let seededOK = await eventually(step: .milliseconds(20)) { held.visibleText().contains("seeded screen") }
       let qConn = EchoTerminalConnection(prompt: "ready"), queued = try TerminalSurfaceController(connection: qConn)
       _ = (queued.render(.resetScreen), queued.render(.bytes(utf8("\(esc)[18;1H❯ queued input\r\nctrl+x ctrl+s to send now"))))
       let screen = try req(queued.styledScreenTailForQueue())
@@ -455,13 +449,13 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       bounded.render(.bytes(utf8(" then parsed past the limit")))
       let surface = try NeverShownSurface(), (ctl, conn) = (surface.controller, surface.connection), ready = await surface.ready()
       conn.simulateDrop()
-      let dropped = await wait { !ctl.state.acceptsInput }
+      let dropped = await eventually(step: .milliseconds(20)) { !ctl.state.acceptsInput }
       conn.simulateFailure(TerminalFailure(message: "nope"))
-      let failed = await wait { ctl.state == .failed(TerminalFailure(message: "nope")) }
+      let failed = await eventually(step: .milliseconds(20)) { ctl.state == .failed(TerminalFailure(message: "nope")) }
       conn.simulateExit()
-      let exited = await wait { ctl.visibleText().contains("process exited") }
+      let exited = await eventually(step: .milliseconds(20)) { ctl.visibleText().contains("process exited") }
       conn.start()
-      let reatt = await wait { ctl.state == .attached(readOnly: false) }
+      let reatt = await eventually(step: .milliseconds(20)) { ctl.state == .attached(readOnly: false) }
       let before = ctl.gridSize
       for (pts, scale): (CGSize, CGFloat) in [(.zero, 2), (dim(.nan, 10), 2), (dim(-480, -240), -2)] {
         ctl.resize(points: pts, scale: scale)
@@ -474,38 +468,38 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
 
     @Test func offscreenKeyboardChordsIMEAndMouse() async throws {
       let surface = try NeverShownSurface(), (ctl, conn, view) = (surface.controller, surface.connection, surface.view), ready = await surface.ready()
-      view.keyDown(with: try TermEvents.key())
-      let gotA = await wait { conn.received == [0x61] }
-      _ = (view.keyUp(with: try TermEvents.key(.keyUp)), view.keyDown(with: try TermEvents.key(chars: "\u{F700}", code: 0x7E)))
-      let gotUp = await wait { conn.received.suffix(3) == utf8("\(esc)[A") }
-      view.keyDown(with: try TermEvents.key(chars: "\u{3}", code: 8, flags: .control))
-      let gotCtrlC = await wait { conn.received.last == 0x03 }
-      let gKey = unsafe try TermEvents.key(flags: [.shift, .control, .option, .command]).ghosttyKeyEvent(GHOSTTY_ACTION_PRESS)
-      let (puaChars, selAll) = (try TermEvents.key(chars: "\u{F8FF}").ghosttyCharacters, try TermEvents.key(chars: "a", code: 0, flags: .command))
+      view.keyDown(with: try TestEvents.key())
+      let gotA = await eventually(step: .milliseconds(20)) { conn.received == [0x61] }
+      _ = (view.keyUp(with: try TestEvents.key(.keyUp)), view.keyDown(with: try TestEvents.key(characters: "\u{F700}", keyCode: 0x7E)))
+      let gotUp = await eventually(step: .milliseconds(20)) { conn.received.suffix(3) == utf8("\(esc)[A") }
+      view.keyDown(with: try TestEvents.key(characters: "\u{3}", keyCode: 8, modifiers: .control))
+      let gotCtrlC = await eventually(step: .milliseconds(20)) { conn.received.last == 0x03 }
+      let gKey = unsafe try TestEvents.key(modifiers: [.shift, .control, .option, .command]).ghosttyKeyEvent(GHOSTTY_ACTION_PRESS)
+      let (puaChars, selAll) = (try TestEvents.key(characters: "\u{F8FF}").ghosttyCharacters, try TestEvents.key(characters: "a", keyCode: 0, modifiers: .command))
       let (preFocus, focused, didSel) = (view.performKeyEquivalent(with: selAll), surface.window.makeFirstResponder(view), view.performKeyEquivalent(with: selAll))
-      let hasSel = await wait { ctl.hasSelection }
+      let hasSel = await eventually(step: .milliseconds(20)) { ctl.hasSelection }
       for (chr, code, flg) in [("q", UInt16(12), NSEvent.ModifierFlags.command), ("t", 17, .command), ("f", 3, [.command, .shift])] {
-        #expect(!view.performKeyEquivalent(with: try TermEvents.key(chars: chr, code: code, flags: flg)))
+        #expect(!view.performKeyEquivalent(with: try TestEvents.key(characters: chr, keyCode: code, modifiers: flg)))
       }
       for (chr, code): (String, UInt16) in [("c", 8), ("v", 9), ("f", 3), ("=", 24), ("0", 29)] {
-        #expect(view.isBinding(try TermEvents.key(chars: chr, code: code, flags: .command)))
+        #expect(view.isBinding(try TestEvents.key(characters: chr, keyCode: code, modifiers: .command)))
       }
       let (none, range) = (rng(NSNotFound, 0), rng(0, 1))
       for item: Any in ["a", NSAttributedString(string: "b"), 7] { view.insertText(item, replacementRange: none) }
-      let gotAB = await wait { conn.received.suffix(2) == utf8("ab") }
+      let gotAB = await eventually(step: .milliseconds(20)) { conn.received.suffix(2) == utf8("ab") }
       view.setMarkedText("かな", selectedRange: range, replacementRange: none)
       let rect = unsafe view.firstRect(forCharacterRange: range, actualRange: nil)
       let markedOK = view.hasMarkedText() && view.markedText.string == "かな" && rect.height >= 1
       _ = (view.unmarkText(), ctl.feed(utf8("\(esc)[?1000h\(esc)[?1003h\(esc)[?1006h")))
       try await Task.sleep(for: .milliseconds(100))
       for kind: NSEvent.EventType in [.leftMouseDown, .leftMouseUp] {
-        if kind == .leftMouseDown { view.mouseDown(with: try TermEvents.mouse(kind)) } else { view.mouseUp(with: try TermEvents.mouse(kind)) }
+        if kind == .leftMouseDown { view.mouseDown(with: try TestEvents.mouse(kind, at: pos(5, 5))) } else { view.mouseUp(with: try TestEvents.mouse(kind, at: pos(5, 5))) }
       }
-      view.rightMouseDown(with: try TermEvents.mouse(.rightMouseDown))
-      view.rightMouseUp(with: try TermEvents.mouse(.rightMouseUp))
-      let gotMouse = await wait { lossyUTF8(conn.received).contains("[<0;") && lossyUTF8(conn.received).contains("[<2;") }
-      view.mouseMoved(with: try TermEvents.mouse(.mouseMoved, at: pnt(.nan, .nan)))
-      for delta: Int32 in [1, -1, .max, .min] { view.scrollWheel(with: try TermEvents.scroll(delta, delta)) }
+      view.rightMouseDown(with: try TestEvents.mouse(.rightMouseDown, at: pos(5, 5)))
+      view.rightMouseUp(with: try TestEvents.mouse(.rightMouseUp, at: pos(5, 5)))
+      let gotMouse = await eventually(step: .milliseconds(20)) { lossyUTF8(conn.received).contains("[<0;") && lossyUTF8(conn.received).contains("[<2;") }
+      view.mouseMoved(with: try TestEvents.mouse(.mouseMoved, at: pos(.nan, .nan)))
+      for delta: Int32 in [1, -1, .max, .min] { view.scrollWheel(with: try TestEvents.scroll(deltaY: delta, deltaX: delta)) }
       let alive = await surface.survives([], marker: "after-mouse")
       chk(
         ready, gotA, gotUp, gotCtrlC, ghosttyMods([]).rawValue == GHOSTTY_MODS_NONE.rawValue, unsafe gKey.mods.rawValue != 0,
@@ -525,21 +519,21 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
         return TerminalGridSize(columns: Int(size.columns), rows: Int(size.rows))
       }
       func chord(_ chars: String, _ code: UInt16) throws -> Bool {
-        let ok = screen.window.performKeyEquivalent(with: try TermEvents.key(chars: chars, code: code, flags: .command, win: screen.window))
+        let ok = screen.window.performKeyEquivalent(with: try TestEvents.key(characters: chars, keyCode: code, modifiers: .command, window: screen.window))
         screen.settle(0.02)
         return ok
       }
       let ready = await settleWait(screen) { ctl.visibleText().contains("ready") }
       screen.window.makeKey()
-      for (type, pos): (NSEvent.EventType, CGPoint) in [(.leftMouseDown, pnt(3, 8)), (.leftMouseDragged, pnt(240, 8)), (.leftMouseUp, pnt(240, 8))] {
-        screen.window.sendEvent(try TermEvents.mouse(type, at: screen.host.convert(pos, to: nil), win: screen.window))
+      for (type, point): (NSEvent.EventType, CGPoint) in [(.leftMouseDown, pos(3, 8)), (.leftMouseDragged, pos(240, 8)), (.leftMouseUp, pos(240, 8))] {
+        screen.window.sendEvent(try TestEvents.mouse(type, at: screen.host.convert(point, to: nil), window: screen.window))
       }
       let gotSel = await settleWait(screen) { ctl.hasSelection }
-      let copyItem = try req(try req(try screen.contextMenu(at: pnt(100, 100))).items.first { $0.title == "Copy" })
+      let copyItem = try req(try req(try screen.contextMenu(at: pos(100, 100))).items.first { $0.title == "Copy" })
       let copied = ctl.view.tryToPerform(try req(copyItem.action), with: copyItem)
       screen.settle()
       let clip = SystemSideEffects.pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines)
-      let inside = pnt(100, 100)
+      let inside = pos(100, 100)
       try screen.click(inside)
       let before = try req(conn.sizes.last)
       screen.window.setContentSize(dim(800, 480))
@@ -549,9 +543,9 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       let fed200 = await settleWait(screen) { ctl.visibleText().contains("line-200") }
       func firstNum() -> Int? { ctl.visibleText().split(separator: "\n").first { $0.hasPrefix("line-") }.flatMap { Int($0.dropFirst(5)) } }
       let (newest, winPt) = (try req(firstNum()), screen.host.convert(inside, to: nil))
-      screen.window.sendEvent(try TermEvents.scroll(300, at: winPt))
+      screen.window.sendEvent(try TestEvents.scroll(deltaY: 300, at: winPt))
       let scrolledUp = await settleWait(screen) { (firstNum() ?? newest) < newest }
-      screen.window.sendEvent(try TermEvents.scroll(-100_000, at: winPt))
+      screen.window.sendEvent(try TestEvents.scroll(deltaY: -100_000, at: winPt))
       let scrolledDn = await settleWait(screen) { ctl.visibleText().contains("line-200") }
       let zoomIn = try chord("=", 24)
       let zoomed = await settleWait(screen) { ghosttyGrid().map { $0 != resized && $0.columns <= resized.columns && $0.rows <= resized.rows } == true }
@@ -570,7 +564,7 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       SystemSideEffects.reset()
       SystemSideEffects.pasteboard.setString("first\nsecond", forType: .string)
       view.paste(nil)
-      let pastedIn = await wait { conn.received == utf8("first\rsecond") }
+      let pastedIn = await eventually(step: .milliseconds(20)) { conn.received == utf8("first\rsecond") }
       ctl.render(.clipboardWrite("\u{0}\n👩‍👩‍👧‍👦"))
       let hadClip = ctl.pendingClipboard?.text == "\u{0}\n👩‍👩‍👧‍👦"
       ctl.declinePendingClipboard()
@@ -581,20 +575,20 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
         return false
       }), 460, 160)
       defer { screen.close() }
-      try screen.click(try screen.button("Copy"))
+      try screen.click(try screen.button(titled: "Copy"))
       let clearedClip = ctl.pendingClipboard == nil && SystemSideEffects.pasteboard.string(forType: .string) == "secret"
       ctl.remoteCopied("blocked", policy: .block)
       let blockedErr = ctl.lastError?.contains("blocked") == true
       _ = (ctl.clearError(), SystemSideEffects.reset())
       let badLinks = !openLinkAction([0xFF, 0xFE], on: ctl) && !openLinkAction(utf8("file:///tmp/e"), on: ctl)
-      let (goodLink, hadErr) = (openLinkAction(utf8("https://example.com/page"), on: ctl), await wait { ctl.lastError?.contains("could not be opened") == true })
+      let (goodLink, hadErr) = (openLinkAction(utf8("https://example.com/page"), on: ctl), await eventually(step: .milliseconds(20)) { ctl.lastError?.contains("could not be opened") == true })
       let plain = try NeverShownSurface(), plainReady = await plain.ready(), printed = await plain.survives([], marker: "https://example.com/printed")
       SystemSideEffects.reset()
-      let pos = pnt(80, 224)
-      plain.view.flagsChanged(with: try TermEvents.flags(code: 0x37, flags: .maskCommand))
-      plain.view.mouseDown(with: try TermEvents.mouse(.leftMouseDown, at: pos, flags: .command))
-      plain.view.mouseUp(with: try TermEvents.mouse(.leftMouseUp, at: pos, flags: .command))
-      let clicked = await wait { SystemSideEffects.record.openedURLs.map(\.absoluteString) == ["https://example.com/printed"] }
+      let linkPt = pos(80, 224)
+      plain.view.flagsChanged(with: try TestEvents.flags(keyCode: 0x37, flags: .maskCommand))
+      plain.view.mouseDown(with: try TestEvents.mouse(.leftMouseDown, at: linkPt, modifiers: .command))
+      plain.view.mouseUp(with: try TestEvents.mouse(.leftMouseUp, at: linkPt, modifiers: .command))
+      let clicked = await eventually(step: .milliseconds(20)) { SystemSideEffects.record.openedURLs.map(\.absoluteString) == ["https://example.com/printed"] }
       SystemSideEffects.pasteboard.setString("secret", forType: .string)
       let cfg = unsafe try req(ghostty_config_new())
       defer { unsafe ghostty_config_free(cfg) }
@@ -602,11 +596,11 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       unsafe ghostty_config_finalize(cfg)
       unsafe plain.controller.apply(config: cfg, colorScheme: .dark)
       plain.connection.emit(utf8("\(esc)]52;c;?\u{07}"))
-      let refused = await wait { plain.controller.lastError?.contains("refused") == true }
+      let refused = await eventually(step: .milliseconds(20)) { plain.controller.lastError?.contains("refused") == true }
       var rings = 0
       plain.view.ringBell = { rings += 1 }
       plain.connection.emit([0x07])
-      let (rang, offMain) = (await wait { rings == 1 }, await Task.detached { ghosttyReadClipboard(nil, GHOSTTY_CLIPBOARD_STANDARD, nil) }.value)
+      let (rang, offMain) = (await eventually(step: .milliseconds(20)) { rings == 1 }, await Task.detached { ghosttyReadClipboard(nil, GHOSTTY_CLIPBOARD_STANDARD, nil) }.value)
       chk(
         ready, pastedIn, hadClip, clearedClip, blockedErr, badLinks, goodLink, hadErr,
         routed.map(\.absoluteString) == ["https://example.com/page"], plainReady, printed, clicked,
@@ -643,7 +637,7 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       _ = await settleWait(other, timeout: .milliseconds(200))
       let movedOK = other.window.firstResponder !== target && other.window.makeFirstResponder(target)
       owner.update(target: target, isShown: false, isActive: false)
-      let (arrow, ctrlTab) = (try TermEvents.key(chars: "\u{F701}", code: 0x7D), try TermEvents.key(chars: "\t", code: 0x30, flags: .control))
+      let (arrow, ctrlTab) = (try TestEvents.key(characters: "\u{F701}", keyCode: 0x7D), try TestEvents.key(characters: "\t", keyCode: 0x30, modifiers: .control))
       let focusReq = TerminalFocusRequest()
       focusReq.begin(after: ctrlTab)
       let pending = focusReq.isPending && !focusReq.complete(NSView())
@@ -684,10 +678,10 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       let clearedFont = runtime.appearance.fontFamily == nil
       let scrollback = try req(TerminalScrollback.allCases.first { $0 != runtime.appearance.scrollback })
       try pick(scrollback.label, "scrollback")
-      let switches = screen.allViews.compactMap { $0 as? NSSwitch }.map { $0.convert($0.bounds, to: screen.host) }.sorted { $0.midY < $1.midY }
+      let switches = screen.views(NSSwitch.self).map { $0.convert($0.bounds, to: screen.host) }.sorted { $0.midY < $1.midY }
       let prevAlt = runtime.appearance.optionAsAlt
       _ = try (screen.click(mid(switches[0])), screen.settle(), pick(TerminalClipboardPolicy.block.title, "clipboard"), pick(TerminalPreset.ghostty.label, "preset"))
-      let (wells, editor, apply) = (screen.allViews.compactMap { $0 as? NSColorWell }, try screen.firstView(TerminalConfigEditor.self), try screen.button("Apply"))
+      let (wells, editor, apply) = (screen.views(NSColorWell.self), try screen.firstView(TerminalConfigEditor.self), try screen.button(titled: "Apply"))
       func submit(_ draft: String) {
         editor.draft = draft
         _ = (apply.performClick(nil), screen.settle())
@@ -704,7 +698,7 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       let sentRed = red.sendAction(red.action, to: red.target)
       screen.settle()
       let gotRed = runtime.appearance.colorHex(.ansi(1)) == "#ff0000"
-      _ = try (screen.button("Reset colors").performClick(nil), screen.settle())
+      _ = try (screen.button(titled: "Reset colors").performClick(nil), screen.settle())
       chk(sized24, setFont, clearedFont, runtime.appearance.scrollback == scrollback, runtime.appearance.optionAsAlt != prevAlt, runtime.appearance.preset == .ghostty, TerminalClipboardPolicy.current() == .block, wellsDisabled, rejectedBad, appliedCustom, sentRed, gotRed, editor.draft == "cursor-style = bar")
     }
     @Test func attachedOverlaysPaneMoveEditMenuAndFindBar() async throws {
@@ -713,8 +707,8 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       defer { screen.close() }
       surface.connection.simulateExit()
       let ended = try await screen.waitUntil(idleRecheck: .milliseconds(50)) { try screen.shows("Terminal ended") }
-      try screen.click(try screen.button("Reattach"))
-      let reatt = await wait { ctl.state == .attached(readOnly: false) }
+      try screen.click(try screen.button(titled: "Reattach"))
+      let reatt = await eventually(step: .milliseconds(20)) { ctl.state == .attached(readOnly: false) }
       await screen.settleTasks()
       let hidEnded = try !screen.shows("Terminal ended")
       let roSurf = try NeverShownSurface(connection: EchoTerminalConnection(prompt: "$ ", banner: "ready", readOnly: true)), roReady = await roSurf.ready()
@@ -735,18 +729,18 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       defer { secWin.close() }
       let current = try secWin.firstView(AttachedTerminalView.self)
       _ = (firstWin.close(), secWin.settle())
-      let opened = await ctl.linkHandler?.open?(try req(URL(string: "https://example.com")))
+      let opened = await ctl.linkHandler?.open?(try reqURL("https://example.com"))
       ctl.feed(utf8("needle one\r\nneedle two\r\nneedle three\r\n"))
-      let gotFeed = await wait { ctl.visibleText().contains("needle three") }
+      let gotFeed = await eventually(step: .milliseconds(20)) { ctl.visibleText().contains("needle three") }
       _ = try await (ctl.startSearch(), secWin.settleTasks(), secWin.type("needle"))
-      let got3 = await wait { ctl.search?.total == 3 }
+      let got3 = await eventually(step: .milliseconds(20)) { ctl.search?.total == 3 }
       secWin.settle()
       let shows3 = try secWin.shows("3 matches")
       let field = try secWin.firstView(NSTextField.self) { $0.accessibilityLabel() == "Find in terminal" }
       let (editor, sel) = (try req(field.currentEditor() as? NSTextView), rng(1, 3))
       editor.setSelectedRange(sel)
       try secWin.click(try secWin.firstView(NSButton.self) { $0.accessibilityLabel() == "Next match" })
-      let gotNext = await wait { ctl.search?.selected != nil }
+      let gotNext = await eventually(step: .milliseconds(20)) { ctl.search?.selected != nil }
       ctl.search = TerminalSearch(needle: "needle", total: 5, selected: 2)
       await secWin.settleTasks()
       let keptSel = field.currentEditor() === editor && editor.selectedRange() == sel
@@ -769,7 +763,7 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       let signIn = overlay(.failed(.init(message: "401", requiresSignIn: true)))
       defer { signIn.close() }
       let showsSign = try signIn.shows("Sign in again")
-      let visBtns = signIn.allViews.compactMap { $0 as? NSButton }.filter { !$0.isHiddenOrHasHiddenAncestor }
+      let visBtns = signIn.views(NSButton.self).filter { !$0.isHiddenOrHasHiddenAncestor }
       let recon = TerminalConnectionState.reconnecting(failures: 2, retryInMilliseconds: 1_500, reason: "lost")
       let cold = overlay(recon)
       defer { cold.close() }
@@ -778,7 +772,7 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       defer { host.close() }
       let waiting = TerminalStatusOverlay(frame: host.host.bounds)
       _ = (host.host.addSubview(waiting), waiting.show(recon, wasAttached: true) {})
-      let (emptyAtStart, showed) = (waiting.subviews.isEmpty, await wait(timeout: .milliseconds(2_800)) { !waiting.subviews.isEmpty })
+      let (emptyAtStart, showed) = (waiting.subviews.isEmpty, await eventually(timeout: .milliseconds(2_800), step: .milliseconds(20)) { !waiting.subviews.isEmpty })
       chk(TerminalStatusCard.shellIsGone("attach failed: runner attach factory failed"), !TerminalStatusCard.shellIsGone("attach failed: busy"), showsGone, showsSign, showsRec, retries == 1, visBtns.isEmpty, emptyAtStart, showed)
     }
   }
@@ -796,31 +790,31 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       _ = (surface.sendKey("\u{F700}", .keyboardUpArrow), surface.sendKey("", .keyboardEscape))
       let gotSeq = await surface.receives("\u{3}\(esc)[A\(esc)")
       surface.sendKey("a", .keyboardA, .alternate)
-      let gotAltA = await wait { surface.connection.received.last == 0x61 }
-      _ = (view.pressesCancelled(ctrlC.pressed, with: nil), view.tapped(ScriptedTap(at: pnt(20, 20))), ctl.selectAll())
-      let selected = await wait { ctl.hasSelection }
-      view.tapped(ScriptedTap(at: pnt(20, 20)))
+      let gotAltA = await eventually(step: .milliseconds(20)) { surface.connection.received.last == 0x61 }
+      _ = (view.pressesCancelled(ctrlC.pressed, with: nil), view.tapped(ScriptedTap(at: pos(20, 20))), ctl.selectAll())
+      let selected = await eventually(step: .milliseconds(20)) { ctl.hasSelection }
+      view.tapped(ScriptedTap(at: pos(20, 20)))
       let respOK = view.isFirstResponder && selected && !ctl.hasSelection
       surface.connection.emit(utf8("\(esc)[?1000h\(esc)[?1006h"))
       try await Task.sleep(for: .milliseconds(120))
-      view.tapped(ScriptedTap(at: pnt(4, 4)))
-      let tappedMouse = await wait { surface.sent.hasSuffix("\(esc)[<0;1;1M\(esc)[<0;1;1m") }
+      view.tapped(ScriptedTap(at: pos(4, 4)))
+      let tappedMouse = await eventually(step: .milliseconds(20)) { surface.sent.hasSuffix("\(esc)[<0;1;1M\(esc)[<0;1;1m") }
       let pan = ScriptedPan()
       func doPan(_ phase: UIGestureRecognizer.State, movedY: CGFloat = 0, speedY: CGFloat = 0) {
-        (pan.phase, pan.moved, pan.speed) = (phase, pnt(0, movedY), pnt(0, speedY))
+        (pan.phase, pan.moved, pan.speed) = (phase, pos(0, movedY), pos(0, speedY))
         view.panned(pan)
       }
       _ = (doPan(.began), doPan(.changed, movedY: 90))
-      let panned = await wait { surface.sent.contains("\(esc)[<64;") }
+      let panned = await eventually(step: .milliseconds(20)) { surface.sent.contains("\(esc)[<64;") }
       doPan(.ended, speedY: 900)
       let hasMom = view.momentum != nil
       doPan(.began)
       let press = ScriptedLongPress()
-      for (phase, pos): (UIGestureRecognizer.State, CGPoint) in [(.began, pnt(4, 8)), (.changed, pnt(200, 8))] {
-        (press.phase, press.point) = (phase, pos)
+      for (phase, point): (UIGestureRecognizer.State, CGPoint) in [(.began, pos(4, 8)), (.changed, pos(200, 8))] {
+        (press.phase, press.point) = (phase, point)
         view.longPressed(press)
       }
-      let longSel = await wait { ctl.hasSelection }
+      let longSel = await eventually(step: .milliseconds(20)) { ctl.hasSelection }
       press.phase = .ended
       view.longPressed(press)
       let soft = try TouchSurface(), sView = soft.view
@@ -833,18 +827,18 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       sView.insertText("c")
       let sentCtrlC = await soft.receives("ls\r\u{7f}\u{3}")
       let ctrlOff = control.accessibilityValue == "Off" && soft.press("Option") && soft.press("Left")
-      let sentOpt = await wait { soft.sent.count > 4 }
-      let (escTab, gotEscTab) = (soft.press("Escape") && soft.press("Tab"), await wait { soft.sent.hasSuffix("\(esc)\t") })
+      let sentOpt = await eventually(step: .milliseconds(20)) { soft.sent.count > 4 }
+      let (escTab, gotEscTab) = (soft.press("Escape") && soft.press("Tab"), await eventually(step: .milliseconds(20)) { soft.sent.hasSuffix("\(esc)\t") })
       let hidKbd = sView.becomeFirstResponder() && soft.press("Hide keyboard") && !sView.isFirstResponder
       sView.setMarkedText("にほ", selectedRange: rng(2, 0))
       let marked = sView.markedText == "にほ" && sView.text(in: TerminalTextRange(0, 1)) == "に"
       soft.sendKey("c", .keyboardC, .control)
       let ignoredKey = sView.heldKeys.isEmpty
       sView.unmarkText()
-      let committed = await wait { soft.sent.hasSuffix("にほ") }
+      let committed = await eventually(step: .milliseconds(20)) { soft.sent.hasSuffix("にほ") }
       chk(
         ready, gotCtrlC, heldC, clearedHeld, gotSeq, gotAltA, respOK, tappedMouse, panned, hasMom, view.momentum == nil, longSel,
-        surface.editMenu.presentedAt == [pnt(200, 8)], view.canPerformAction(#selector(UIResponder.copy(_:)), withSender: nil),
+        surface.editMenu.presentedAt == [pos(200, 8)], view.canPerformAction(#selector(UIResponder.copy(_:)), withSender: nil),
         softReady, gotLS, ctrlOn, ctrlVal, sentCtrlC, ctrlOff, sentOpt, escTab, gotEscTab, hidKbd, marked, ignoredKey,
         sView.markedText.isEmpty, sView.markedTextRange == nil, committed)
     }

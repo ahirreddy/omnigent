@@ -116,8 +116,6 @@ internal import os
     if isReady { createInHost(profile) }
     return profile
   }
-  /// A fresh isolated in-memory profile; close it when done to free storage.
-  public func makeEphemeralProfile(label: String = "agent") -> Profile { profile(identifier: "\(label):\(UUID().uuidString)", persistence: .ephemeral) }
   func allocateID() -> UInt64 { exchange(&nextObjectID, nextObjectID + 1) }
   func post(_ kind: OWLMessageKind, target: UInt64, _ fields: WireEncoder = WireEncoder()) throws(WebLayerError) {
     if let outgoingTap {
@@ -464,10 +462,6 @@ extension Session {
     opener.didOpen(WebPopup(webView: popup, opener: opener, targetURL: url, disposition: WebPopupDisposition(wire: fields.u64(.disposition) ?? 0), userGesture: fields.bool(.userGesture), frameName: fields.string(.frameName) ?? "", requestedSize: requested))
   }
   var pendingDeletionsURL: URL { configuration.rootCacheURL.appending(path: "pending-profile-deletions.json") }
-  /// The directory of a persistent profile's storage.
-  public func storageDirectory(forProfileIdentifier identifier: String) -> URL {
-    configuration.rootCacheURL.appending(path: "Profile-\(Profile.storageKey(for: identifier))", directoryHint: .isDirectory)
-  }
   /// The open profile for `identifier`, if any.
   public func existingProfile(identifier: String, persistence: Profile.Persistence) -> Profile? {
     profilesByKey["\(persistence == .persistent ? "p" : "e"):\(identifier)"]

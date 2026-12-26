@@ -271,7 +271,6 @@ pub_structs! {
 impl MetadataLedger {
     methods! {
         #[must_use] pub fn epoch(&self, session_id: &str) -> u64 => "The session's current epoch." { self.epochs.get(session_id).copied().unwrap_or_default() }
-        #[must_use] pub fn epochs(&self) -> BTreeMap<String, u64> => "Every session's epoch." { self.epochs.clone() }
         #[must_use] pub fn header(&self, session_id: &str) -> Option<&SessionHeader> => "The latest known header." { self.headers.get(session_id) }
         fn bump(&mut self, session_id: &str) { let e = self.epochs.entry(session_id.to_owned()).or_default(); *e = e.wrapping_add(1); }
         pub fn record_event(&mut self, session_id: &str, event: &ServerStreamEvent) => "Notes a stream event on `session_id`'s stream." {
@@ -306,8 +305,6 @@ impl MetadataLedger {
 }
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct HydrationRequest { pub session_id: String, generation: u64, ticket: u64, epoch: u64 }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConfigurationRead { pub session_id: String, generation: u64, epoch: u64 }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ListRead { epochs: BTreeMap<String, u64> }
     #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct SyncUpdate {
         pub changes: ChangeSet, pub effects: Effects, pub hydrate: Option<HydrationRequest>, pub headers: Vec<SessionHeader>, pub revision: u64,
     }
@@ -344,7 +341,6 @@ impl ConversationSync {
         #[must_use] pub const fn ledger(&self) -> &MetadataLedger => "The metadata ledger." { &self.ledger }
         #[must_use] pub const fn is_hydrating(&self) -> bool => "A history read is in flight." { matches!(self.hydration, Hydration::InFlight { .. }) }
         #[must_use] pub const fn hydration_requested_again(&self) -> bool => "Another history read was requested while one was in flight." { matches!(self.hydration, Hydration::InFlight { again: true, .. }) }
-        #[must_use] pub fn buffered_event_types(&self) -> Vec<&str> => "The types of the events buffered for the in-flight history read." { self.buffered.iter().map(ServerStreamEvent::event_type).collect() }
         fn publish(&mut self, mut changes: ChangeSet) -> SyncUpdate {
             if let Some(h) = changes.header.as_mut() { self.show_expected_turn(h); }
             if !changes.is_empty() { self.revision += 1; }
@@ -485,9 +481,6 @@ impl ConversationSync {
             (update.effects, update.hydrate) = (outcome.effects, hydrate);
             Ok(update)
         }
-        pub fn finish_hydration(&mut self, request: &HydrationRequest, session: &SessionSnapshot, items: &[ConversationItem]) -> Result<SyncUpdate, SyncError> => "[`Self::finish_hydration_page`] for a read that holds the whole history.\n# Errors\nAs [`Self::finish_hydration_page`]." {
-            self.finish_hydration_page(request, session, items, None)
-        }
         pub fn finish_hydration_page(&mut self, request: &HydrationRequest, session: &SessionSnapshot, items: &[ConversationItem], older_cursor: Option<&str>) -> Result<SyncUpdate, SyncError> => "The history read for `request` finished with `session`, its newest `items` (chronological) and the cursor for older items.\n# Errors\nThe read cannot be shown or a buffered event no longer applies." {
             if !self.is_current(request) || session.id != self.session_id { return Ok(SyncUpdate::default()); }
             let header = self.hydrated_header(request, session)?;
@@ -540,40 +533,19 @@ impl ConversationSync {
             let changes = self.reducer.as_mut().map(|r| r.set_changed_files(environment, files)).unwrap_or_default();
             self.publish(changes)
         }
-        #[must_use] pub fn begin_configuration_read(&self, session_id: &str) -> ConfigurationRead => "Starts a configuration read of `session_id` (`GET /v1/sessions/{id}`)." {
-            build! { ConfigurationRead { session_id: session_id.to_owned(), generation: self.generation, epoch: self.ledger.epoch(session_id) } }
-        }
-        pub fn finish_configuration_read(&mut self, read: &ConfigurationRead, session: &SessionSnapshot) -> Result<(SessionHeader, SyncUpdate), ConfigurationReadError> => "Accepts a configuration read unless anything that could change the configuration was observed while it was in flight.\n# Errors\n[`ConfigurationReadError::ChangedElsewhere`] when the configuration may have changed during the read; nothing is cached." {
-            if session.id != read.session_id { return Err(ConfigurationReadError::WrongSession { expected: read.session_id.clone(), received: session.id.clone() }); }
-            if read.epoch != self.ledger.epoch(&read.session_id) { return Err(ConfigurationReadError::ChangedElsewhere); }
-            if read.generation != self.generation { return Err(ConfigurationReadError::StreamChanged); }
-            let header = self.ledger.record(header_from_snapshot(session, self.ledger.header(&session.id))?);
-            if read.session_id == self.session_id { self.buffered.retain(|e| !SETTING_EVENTS.contains(&e.event_type())); }
-            let update = self.accept_header(header.clone());
-            Ok((header, update))
-        }
         fn accept_header(&mut self, header: SessionHeader) -> SyncUpdate {
             self.ledger.cache(header.clone());
             let changes = choose! { header.id == self.session_id => self.reducer.as_mut().map(|r| r.set_header(header)).unwrap_or_default(); ChangeSet::default() };
             self.publish(changes)
         }
-        #[must_use] pub fn begin_list_read(&self) -> ListRead => "Starts a session list read (`GET /v1/sessions`, one or more pages)." { ListRead { epochs: self.ledger.epochs() } }
-        pub fn finish_list_read(&mut self, read: &ListRead, rows: &[SessionListItem]) -> Result<SyncUpdate, ProjectionError> => "The headers of a finished list read.\n# Errors\nA row has a status this client does not know." {
-            self.apply_list_rows(rows, Some(&read.epochs), false)
-        }
         pub fn handle_list_rows(&mut self, rows: &[SessionListItem]) -> Result<SyncUpdate, ProjectionError> => "A `snapshot` or `changed` frame from `WS /v1/sessions/updates`.\n# Errors\nA row has a status this client does not know." {
-            self.apply_list_rows(rows, None, true)
-        }
-        fn apply_list_rows(&mut self, rows: &[SessionListItem], started_epochs: Option<&BTreeMap<String, u64>>, hydrate_if_selected: bool) -> Result<SyncUpdate, ProjectionError> {
             let (mut update, mut hydrate_selected) = (SyncUpdate::default(), false);
             for row in rows {
-                let newer = started_epochs.and_then(|e| self.ledger.newer_than(&row.id, e.get(&row.id).copied().unwrap_or_default()).cloned());
-                let header = match newer { Some(h) => h, None => header_from_list_item(row, self.ledger.header(&row.id))? };
-                let header = self.ledger.record(header);
+                let header = self.ledger.record(header_from_list_item(row, self.ledger.header(&row.id))?);
                 let accepted = self.accept_header(header.clone());
                 update.changes.extend(accepted.changes);
                 update.headers.push(header);
-                hydrate_selected |= hydrate_if_selected && row.id == self.session_id;
+                hydrate_selected |= row.id == self.session_id;
             }
             if hydrate_selected && self.link == Link::Streaming { update.hydrate = self.request_hydration(); }
             update.revision = self.revision;

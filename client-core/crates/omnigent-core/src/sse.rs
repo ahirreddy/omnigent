@@ -78,9 +78,6 @@ impl SseParser {
             if let Err(error) = &result { self.failed = Some(error.clone()); }
             result
         }
-        #[must_use] pub const fn has_partial_event(&self) -> bool => "Whether an incomplete line or undispatched event is buffered." {
-            !self.line.is_empty() || !self.data.is_empty() || self.event_type.is_some() || matches!(self.bom, BomState::Matching(m) if m > 0)
-        }
         fn feed(&mut self, chunk: &[u8], out: &mut Vec<SseEvent>) -> Result<(), SseError> {
             let mut bytes = self.skip_bom(chunk)?;
             while let Some((&first, rest)) = bytes.split_first() {

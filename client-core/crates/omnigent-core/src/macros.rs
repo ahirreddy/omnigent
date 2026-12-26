@@ -188,8 +188,39 @@ macro_rules! table {
     ($($item:expr),+ $(,)?) => { [$($item),+] };
 }
 
+/// Decodes struct fields from a [`crate::json::Obj`].
+macro_rules! decode_obj {
+    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* }) => { Ok::<_, String>($($ty)::+ { $($out)* }) };
+    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } ..$rest:expr $(,)?) => { Ok::<_, String>($($ty)::+ { $($out)* ..$rest }) };
+    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } = $field:ident $(, $($tail:tt)*)?) => {
+        $crate::macros::decode_obj!(@init $obj; $($ty)::+; { $($out)* $field, } $($($tail)*)?)
+    };
+    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } $field:ident = $expr:expr $(, $($tail:tt)*)?) => {
+        $crate::macros::decode_obj!(@init $obj; $($ty)::+; { $($out)* $field: $expr, } $($($tail)*)?)
+    };
+    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } $field:ident : $method:ident ($($arg:expr),+ $(,)?) $(, $($tail:tt)*)?) => {
+        $crate::macros::decode_obj!(@init $obj; $($ty)::+; { $($out)* $field: $obj.$method($($arg),+)?, } $($($tail)*)?)
+    };
+    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } $field:ident : $method:ident $(, $($tail:tt)*)?) => {
+        $crate::macros::decode_obj!(@init $obj; $($ty)::+; { $($out)* $field: $obj.$method(stringify!($field))?, } $($($tail)*)?)
+    };
+    ($obj:expr => $($ty:ident)::+ { $($body:tt)* }) => { $crate::macros::decode_obj!(@init $obj; $($ty)::+; {} $($body)*) };
+}
+
+/// Generates one or more `fn(&Value) -> Result<T, String>` decoders backed by [`decode_obj!`].
+macro_rules! decoders {
+    ($( $v:vis fn $n:ident($o:ident, $ctx:expr) -> $($ty:ident)::+ { $($body:tt)* } )+) => {
+        $($v fn $n(value: &::serde_json::Value) -> Result<$($ty)::+, String> {
+            let $o = $crate::json::Obj::of(value, $ctx)?;
+            $crate::macros::decode_obj! { $o => $($ty)::+ { $($body)* } }
+        })+
+    };
+}
+
 pub(crate) use build;
 pub(crate) use choose;
+pub(crate) use decode_obj;
+pub(crate) use decoders;
 pub(crate) use enum_table;
 pub(crate) use fmt;
 pub(crate) use lut;

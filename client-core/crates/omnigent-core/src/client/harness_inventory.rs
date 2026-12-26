@@ -94,7 +94,3 @@ client_methods! {
     pub async fn host_mcp_servers(&self, host_id: &str) -> Vec<HostMcpServer> =>
         self.get_list_opt(&host_path(host_id, "/mcp-servers")?, &[], "mcp_servers", mcp_server_from).await;
 }
-
-#[cfg(test)]
-#[path = "harness_inventory_tests.rs"]
-mod tests;

@@ -6,8 +6,11 @@ public import OmnigentPlatform
 #if os(macOS)
   public import AppKit
   extension NSView {
-    func track(_ slot: inout NSTrackingArea?, rect: NSRect, options: NSTrackingArea.Options) {
-      guard slot?.rect != rect else { return }
+    func track(
+      _ slot: inout NSTrackingArea?, rect: NSRect = .zero,
+      options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect]
+    ) {
+      guard slot?.rect != rect || slot?.options != options else { return }
       if let slot { removeTrackingArea(slot) }
       let area = NSTrackingArea(rect: rect, options: options, owner: self)
       slot = area
@@ -45,7 +48,13 @@ protocol SlotContent {
   @MainActor func update(_ view: NativeView, in ctx: TabCtx)
 }
 extension NativeSlot {
-  func show<Item: SlotContent>(_ item: Item, in ctx: TabCtx) { apply(update: { item.update($0, in: ctx) }, make: { item.makeView(in: ctx) }) }
+  func show<Item: SlotContent>(_ item: Item?, in ctx: TabCtx) {
+    guard let item else {
+      content = nil
+      return
+    }
+    mountOrUpdate(make: { item.makeView(in: ctx) }, update: { item.update($0, in: ctx) })
+  }
 }
 extension TabCtx {
   func disc(_ key: String) -> NativeValue<Bool> { RowDisclosure(self).binding(key) }

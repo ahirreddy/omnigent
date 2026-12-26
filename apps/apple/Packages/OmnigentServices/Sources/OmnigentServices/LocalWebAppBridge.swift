@@ -3,6 +3,7 @@ public import Foundation
 import Network
 import OSLog
 public import OmnigentCoreFFI
+import OmnigentPlatform
 import Synchronization
 
 /// Loopback HTTP/SSE/WebSocket bridge that serves the Omnigent web SPA to an
@@ -80,11 +81,7 @@ public final class LocalWebAppBridge: Sendable {
     self.transports = transports
     self.bundledWebRoot = bundledWebRoot?.standardizedFileURL
     var rng = SystemRandomNumberGenerator()
-    secret = (0..<32).map { _ in
-      let byte = UInt8.random(in: .min ... .max, using: &rng)
-      let hex = String(byte, radix: 16)
-      return hex.count == 1 ? "0" + hex : hex
-    }.joined()
+    secret = (0..<32).map { _ in UInt8.random(in: .min ... .max, using: &rng) }.lowerHexString
   }
 
   deinit { stop() }
@@ -545,6 +542,13 @@ public final class LocalWebAppBridge: Sendable {
         }
       }
       group.addTask {
+        func sendMessage(opcode: UInt8, payload: Data) async -> Bool {
+          if opcode == 0x1 {
+            let text = String(decoding: payload, as: UTF8.self)
+            return (try? await socket.sendText(text: text)) != nil
+          }
+          return (try? await socket.sendBinary(bytes: payload)) != nil
+        }
         var fragmentOpcode: UInt8 = 0
         var fragmentBuffer = Data()
         while !Task.isCancelled {
@@ -567,12 +571,7 @@ public final class LocalWebAppBridge: Sendable {
             return
           case 0x1, 0x2:
             if frame.fin {
-              if frame.opcode == 0x1 {
-                let text = String(decoding: frame.payload, as: UTF8.self)
-                guard (try? await socket.sendText(text: text)) != nil else { return }
-              } else {
-                guard (try? await socket.sendBinary(bytes: frame.payload)) != nil else { return }
-              }
+              guard await sendMessage(opcode: frame.opcode, payload: frame.payload) else { return }
             } else {
               fragmentOpcode = frame.opcode
               fragmentBuffer = frame.payload
@@ -584,12 +583,7 @@ public final class LocalWebAppBridge: Sendable {
             if frame.fin {
               let full = exchange(&fragmentBuffer, Data())
               let op = exchange(&fragmentOpcode, 0)
-              if op == 0x1 {
-                let text = String(decoding: full, as: UTF8.self)
-                guard (try? await socket.sendText(text: text)) != nil else { return }
-              } else {
-                guard (try? await socket.sendBinary(bytes: full)) != nil else { return }
-              }
+              guard await sendMessage(opcode: op, payload: full) else { return }
             }
           default:
             return

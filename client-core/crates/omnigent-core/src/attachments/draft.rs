@@ -121,9 +121,6 @@ impl AttachmentDraftStore {
             self.drafts.entry(key.clone()).or_default().items.push(DraftItem { id, file, state: reference.map_or(UploadState::Staged, UploadState::Uploaded) });
             Ok(id)
         }
-        pub fn record_selection_error(&mut self, key: &DraftKey, message: Option<String>) => "Records (or clears) the file-picker error shown with `key`'s draft." {
-            self.drafts.entry(key.clone()).or_default().selection_error = message;
-        }
         #[must_use] pub fn is_locked(&self, key: &DraftKey, item: DraftItemId) -> bool => "Whether `item` is part of a send in flight, or `key` has an unreviewed uncertain send." {
             self.submissions.get(key).is_some_and(|b| b.item_ids.contains(&item)) || self.uncertain_submissions.contains(key)
         }

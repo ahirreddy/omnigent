@@ -103,6 +103,7 @@
 #endif
 #if os(macOS)
   import AppKit
+  import OmnigentTestPrimitives
   import OmnigentViewTesting
   import Testing
 
@@ -126,7 +127,7 @@
     await scr.settleTasks(limit: .milliseconds(milliseconds))
   }
   @MainActor func letOpeningEnd(_ scr: Win) async throws {
-    try await TranscriptFollow.waitForFrameLanding()
+    for _ in 0..<10 { try await Task.sleep(for: Theme.Timing.pause(.milliseconds(50))) }
     await scr.settleTasks(limit: .milliseconds(300))
   }
   @MainActor @Observable final class LiveRowsSource {

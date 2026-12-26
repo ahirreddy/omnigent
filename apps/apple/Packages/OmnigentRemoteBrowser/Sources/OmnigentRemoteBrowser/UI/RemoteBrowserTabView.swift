@@ -1,12 +1,11 @@
+import OmnigentBrowser
 import OmnigentCoreFFI
 public import OmnigentPlatform
 
 #if os(macOS)
   public import AppKit
-  private func remoteValue<T>(mac: @autoclosure () -> T, touch: @autoclosure () -> T) -> T { mac() }
 #else
   public import UIKit
-  private func remoteValue<T>(mac: @autoclosure () -> T, touch: @autoclosure () -> T) -> T { touch() }
 #endif
 extension NativeView { func addSubviews(_ views: [NativeView]) { for view in views { addSubview(view) } } }
 /// The toolbar and the remote video surface. One controller belongs to one store.
@@ -79,7 +78,7 @@ final class RemoteBrowserStatusOverlay: NativeLayoutView {
     detail.alignment = .center
     button.onPress = { [weak self] in self?.pressed() }
     button.disableKeyEquivalent()
-    if remoteValue(mac: true, touch: false) { configureAccessibility(role: .group, isElement: true) }
+    if browserValue(mac: true, touch: false) { configureAccessibility(role: .group, isElement: true) }
     onAppearanceChange { [weak self] in self?.applyBackground() }
     addSubviews([title, messageView, symbol, button])
     let canReopen = reopen != nil
@@ -133,7 +132,7 @@ final class RemoteBrowserStatusOverlay: NativeLayoutView {
     }
     let width = max(1, min(rect.width - 24, 450))
     let (left, titleH, bodyH) = ((rect.width - width) / 2, title.height(for: width), detail.height(for: width))
-    let btnH: CGFloat = remoteValue(mac: 32, touch: max(44, button.contentSizeThatFits().height))
+    let btnH: CGFloat = browserValue(mac: 32, touch: max(44, button.contentSizeThatFits().height))
     let chrome = 52 + titleH + (button.isHidden ? 0 : btnH + 16)
     let height = messageView.isHidden ? 0 : min(bodyH, max(0, rect.height - chrome - 12))
     symbol.place(x: (rect.width - 40) / 2, y: floor((rect.height - chrome - height) / 2), width: 40, height: 40)
@@ -203,7 +202,7 @@ final class RemoteStreamSettingsView: NativeLayoutView {
     self.store = store
     super.init(frame: CGRect(x: 0, y: 0, width: 340, height: 354))
     configurePlatformSurface()
-    rate.font = .monospacedDigit(size: remoteValue(mac: 13, touch: 16))
+    rate.font = .monospacedDigit(size: browserValue(mac: 13, touch: 16))
     close.onPress = { [weak self] in self?.done?() }
     notice.identify("remote-browser.video.notice")
     content.addSubviews([title, close, rateTitle, rate, message, hint, notice])
@@ -255,7 +254,7 @@ final class RemoteStreamSettingsView: NativeLayoutView {
     }
   }
   private func layoutContent(width totalWidth: CGFloat, place: Bool) -> CGFloat {
-    let step: CGFloat = remoteValue(mac: 32, touch: max(46, ceil((title.font?.lineHeight ?? 17) + 16)))
+    let step: CGFloat = browserValue(mac: 32, touch: max(46, ceil((title.font?.lineHeight ?? 17) + 16)))
     let (left, width): (CGFloat, CGFloat) = (16, max(1, totalWidth - 32))
     let half = floor(width / 2)
     var top: CGFloat = 12
@@ -375,7 +374,7 @@ final class RemoteCustomSizeSheet: NativeLayoutView {
     stack.append(actions)
     addSubview(stack)
     validate()
-    if remoteValue(mac: true, touch: false) { attachmentDidChange = { [weak self] in if $0 { self?.widthField.focus() } } }
+    if browserValue(mac: true, touch: false) { attachmentDidChange = { [weak self] in if $0 { self?.widthField.focus() } } }
   }
   private var size: RemoteViewportSize? { RemoteSizeForm.parse(width: widthField.value, height: heightField.value, sharp: sharp.isOn) }
   private func validate() { apply.isEnabled = size != nil }
@@ -393,7 +392,7 @@ final class RemoteCustomSizeSheet: NativeLayoutView {
     private let store: RemoteBrowserStore
     private let toolbar: RemoteBrowserToolbar
     private let controls: RemoteBrowserControlStrip
-    private let progress = NSProgressIndicator()
+    private let progress = BrowserProgressBar(frame: .zero)
     private let separator = NativeRule()
     private let notice = NativeLabel(font: .preferredFont(forTextStyle: .callout))
     private let observation = NativeObservation()
@@ -408,7 +407,6 @@ final class RemoteCustomSizeSheet: NativeLayoutView {
     func attach(presenter: NativeViewController) {}
     func install(in page: RemoteBrowserPage) {
       page.configureAccessibility(id: "remote-browser.tab", role: .group, isElement: true)
-      (progress.style, progress.isIndeterminate, progress.maxValue) = (.bar, false, 1)
       progress.identify("remote-browser.progress")
       notice.identify("remote-browser.notice")
       notice.align(.center)
@@ -419,7 +417,8 @@ final class RemoteCustomSizeSheet: NativeLayoutView {
         return State(progress: nav.loading ? min(1, max(0.05, nav.progress.isFinite ? nav.progress : 0)) : nil, notice: store.notice, hasControls: !store.isChrome && store.controlStatus.kind != .unavailable)
       } update: { [weak self, weak page] state in
         guard let self else { return }
-        (progress.isHidden, progress.doubleValue, controls.isHidden, notice.isHidden, notice.value) = (state.progress == nil, state.progress ?? 0, !state.hasControls, state.notice == nil, state.notice ?? "")
+        progress.update(visible: state.progress != nil, value: state.progress ?? 0)
+        (controls.isHidden, notice.isHidden, notice.value) = (!state.hasControls, state.notice == nil, state.notice ?? "")
         page?.requestLayout()
       }
     }
@@ -550,7 +549,8 @@ final class RemoteCustomSizeSheet: NativeLayoutView {
     init(store: RemoteBrowserStore) {
       self.store = store
       super.init(frame: .zero)
-      (input.delegate, input.isBordered, input.drawsBackground, input.focusRingType, input.lineBreakMode, input.placeholderString) = (self, false, false, .none, .byTruncatingMiddle, "Search or enter address")
+      input.delegate = self
+      input.configureBrowserAddressInput()
       input.identify("remote-browser.address", label: "Search or enter address")
       addSubviews([icon, input])
       onAppearanceChange { [weak self] in self?.updateBorder() }
@@ -571,11 +571,10 @@ final class RemoteCustomSizeSheet: NativeLayoutView {
       updateBorder()
     }
     private func updateBorder() {
-      let focused = input.currentEditor() != nil
-      setSurface(background: NSColor.primaryLabel.withAlphaComponent(focused ? 0.11 : 0.07), border: NSColor.controlAccent.withAlphaComponent(0.6), borderWidth: focused ? 1.5 : 0, cornerRadius: bounds.height / 2, continuous: false)
+      styleBrowserAddressCapsule(focused: input.currentEditor() != nil, height: bounds.height, continuous: false)
     }
     func controlTextDidBeginEditing(_ notification: Notification) {
-      if let editor = input.currentEditor() as? NSTextView { (editor.isAutomaticTextReplacementEnabled, editor.isAutomaticSpellingCorrectionEnabled) = (false, false) }
+      input.disableBrowserAddressAutocorrect()
       updateBorder()
     }
     func controlTextDidEndEditing(_ notification: Notification) {

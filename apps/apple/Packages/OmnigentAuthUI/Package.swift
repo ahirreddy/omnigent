@@ -26,6 +26,7 @@ let package = Package(
     .package(path: "../OmnigentCoreFFI"),
     .package(path: "../OmnigentPlatform"),
     .package(path: "../OmnigentViewTesting"),
+    .package(path: "../OmnigentTestSupport"),
   ],
   targets: [
     .target(
@@ -42,6 +43,7 @@ let package = Package(
         .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
         .product(name: "OmnigentViewTextReading", package: "OmnigentViewTesting"),
+        .product(name: "OmnigentTestPrimitives", package: "OmnigentTestSupport"),
         "OmnigentAuthUI",
       ],
       swiftSettings: mainActorSwiftSettings

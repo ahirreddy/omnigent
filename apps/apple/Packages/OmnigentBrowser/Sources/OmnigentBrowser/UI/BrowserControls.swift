@@ -1,15 +1,23 @@
-internal import CoreGraphics
+public import CoreGraphics
 internal import Foundation
-internal import OmnigentPlatform
+public import OmnigentPlatform
 internal import QuartzCore
 internal import UniformTypeIdentifiers
 internal import os
 #if os(macOS)
-  internal import AppKit
+  public import AppKit
 #else
   internal import UIKit
 #endif
 enum BrowserTouchBackground { case system, surface, grouped }
+/// Evaluates `mac` on macOS and `touch` on iOS/iPadOS.
+nonisolated public func browserValue<Value>(mac: @autoclosure () -> Value, touch: @autoclosure () -> Value) -> Value {
+  #if os(macOS)
+    mac()
+  #else
+    touch()
+  #endif
+}
 extension String {
   nonisolated var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
   nonisolated var searchWords: [String] { lowercased().split(whereSeparator: \.isWhitespace).map(Self.init) }
@@ -18,20 +26,23 @@ extension URL {
   nonisolated var cleanHost: String? { host(percentEncoded: false) }
 }
 extension Logger { nonisolated static func browser(_ category: String) -> Self { Self(subsystem: "ai.omnigent.browser", category: category) } }
-final class BrowserProgressBar: NativeLayoutView {
+/// Horizontal progress bar shared by local and remote browser panes.
+public final class BrowserProgressBar: NativeLayoutView {
   #if os(macOS)
     private let indicator = NSProgressIndicator()
   #else
     private let indicator = UIProgressView()
   #endif
-  override init(frame: CGRect) {
+  /// Creates a bar sized by its superview.
+  public override init(frame: CGRect) {
     super.init(frame: frame)
     #if os(macOS)
       (indicator.style, indicator.maxValue, indicator.isIndeterminate) = (.bar, 1, false)
     #endif
     addSubview(indicator)
   }
-  func update(visible: Bool, value: Double, indeterminate: Bool = false) {
+  /// Updates visibility, determinate progress (`0...1`), and indeterminate state.
+  public func update(visible: Bool, value: Double, indeterminate: Bool = false) {
     let fraction = value.isFinite ? min(1, max(0, value)) : 0
     isHidden = !visible
     #if os(macOS)
@@ -46,6 +57,10 @@ final class BrowserProgressBar: NativeLayoutView {
   }
 }
 extension NativeView {
+  /// Styles an address-bar pill capsule with focus border and translucent fill.
+  public func styleBrowserAddressCapsule(focused: Bool, height: CGFloat, continuous: Bool = true) {
+    setSurface(background: NativeColor.primaryLabel.withAlphaComponent(focused ? 0.11 : 0.07), border: NativeColor.controlAccent.withAlphaComponent(0.6), borderWidth: focused ? 1.5 : 0, cornerRadius: height / 2, continuous: continuous)
+  }
   func addSubviews(_ views: [NativeView]) { views.forEach(addSubview) }
   func leadingX(in rect: CGRect, offset: CGFloat, width: CGFloat) -> CGFloat { isLayoutRightToLeft ? rect.maxX - offset - width : rect.minX + offset }
   func placeCentered(_ child: NativeView, in rect: CGRect, inset: CGFloat, top: (CGSize) -> CGFloat) {
@@ -272,7 +287,16 @@ final class BrowserOffscreenHost {
 #if os(macOS)
   typealias BrowserTextEditorControl = NSTextView
   typealias BrowserTextFieldBase = NSTextField
-  nonisolated func browserValue<Value>(mac: @autoclosure () -> Value, touch: @autoclosure () -> Value) -> Value { mac() }
+  extension NSTextField {
+    /// Configures a borderless, single-line address input field for a pill capsule.
+    public func configureBrowserAddressInput(placeholder: String = "Search or enter address") {
+      (isBordered, drawsBackground, focusRingType, lineBreakMode, placeholderString) = (false, false, .none, .byTruncatingMiddle, placeholder)
+    }
+    /// Disables automatic spelling and text replacement on the active field editor.
+    public func disableBrowserAddressAutocorrect() {
+      if let editor = currentEditor() as? NSTextView { (editor.isAutomaticTextReplacementEnabled, editor.isAutomaticSpellingCorrectionEnabled) = (false, false) }
+    }
+  }
   func currentCGContext() -> CGContext? { NSGraphicsContext.current?.cgContext }
   func revealFileInFinder(_ url: URL) -> Bool {
     NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -361,7 +385,6 @@ final class BrowserOffscreenHost {
 #else
   typealias BrowserTextEditorControl = UITextView
   typealias BrowserTextFieldBase = UITextField
-  nonisolated func browserValue<Value>(mac: @autoclosure () -> Value, touch: @autoclosure () -> Value) -> Value { touch() }
   func currentCGContext() -> CGContext? { UIGraphicsGetCurrentContext() }
   func revealFileInFinder(_ url: URL) -> Bool { false }
   func observeAppTermination(_ handler: @escaping @MainActor () -> Void) -> (any NSObjectProtocol)? { nil }

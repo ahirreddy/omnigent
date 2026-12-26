@@ -2,6 +2,7 @@ use super::{ClientCore, ClientEvent, ClientListener, CoreConfig};
 use crate::auth::SecretString;
 use crate::auth::endpoint::ServerEndpoint;
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
+pub(crate) use crate::testing::{fixture_json, fixture_lines, fixture_text};
 use futures::executor::block_on;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -22,10 +23,12 @@ pub(crate) mod prelude {
     pub(crate) use super::{
         DEBUG, LOCAL, MOUNT, Recorder, Reply, RouteTransport, TOKEN, body_json, cache_row,
         connected, connected_hosted, core, core_local, core_ok, core_on, core_queue, core_queue_ok,
-        envelopes, fixture_json, fixture_lines, fixture_text, header, json_str,
-        lines_after_connect, live, merge, path_of, query_value, record, run, still_pending,
+        envelopes, header, json_str, lines_after_connect, live, merge, path_of, query_value,
+        record, run, still_pending,
     };
-    pub(crate) use crate::testing::{asserts, chk, eqs, for_cases};
+    pub(crate) use crate::testing::{
+        asserts, chk, eqs, fixture_json, fixture_lines, fixture_text, for_cases,
+    };
     pub(crate) use serde_json::{Value, json};
 }
 pub(crate) const LOCAL: &str = "http://127.0.0.1:6767";
@@ -266,13 +269,6 @@ fns! {
         "cancelled" => TransportError::Cancelled,
         other => TransportError::Other { message: other.to_owned() },
     };
-    pub(crate) fn fixture_text(path: &str) -> String => {
-        let full = format!("{}/../../fixtures/{path}", env!("CARGO_MANIFEST_DIR"));
-        std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("reading {full}: {e}"))
-    };
-    pub(crate) fn fixture_json(path: &str) -> Value => json_str(&fixture_text(path));
-    pub(crate) fn fixture_lines(path: &str) -> Vec<Value> =>
-        fixture_text(path).lines().filter(|l| !l.trim().is_empty()).map(json_str).collect();
     fn is_script(path: &str) -> bool => std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("jsonl"));
     pub(crate) fn envelopes(path: &str) -> Vec<Envelope> => {
         let values = if is_script(path) { fixture_lines(path) } else { vec![fixture_json(path)] };

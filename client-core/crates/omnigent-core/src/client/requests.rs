@@ -9,7 +9,9 @@ use super::sessions::decode_snapshot;
 use super::{ClientCore, SessionError, lock};
 use crate::attachments::policy::is_identifier;
 use crate::auth::mode::error_text;
-use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
+use crate::http::{
+    ErrorBody, HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum InfoReadMode {
@@ -80,17 +82,9 @@ fns! {
         }
         Ok(query)
     };
-    pub(crate) fn rejection_message(body: &[u8], status: u16) -> String => {
-        let parsed: Option<Value> = serde_json::from_slice(body).ok();
-        parsed.as_ref().and_then(|v| {
-            v.get("error").and_then(|e| e.get("message")).and_then(Value::as_str)
-                .or_else(|| v.get("error").and_then(Value::as_str))
-                .or_else(|| v.get("detail").and_then(Value::as_str))
-        }).filter(|m| !m.trim().is_empty())
-            .map_or_else(|| format!("The server refused this request (HTTP {status})."), |m| m.chars().take(1000).collect())
-    };
-    pub(crate) fn error_code(body: &[u8]) -> Option<String> =>
-        serde_json::from_slice::<Value>(body).ok()?.get("error")?.get("code")?.as_str().map(str::to_owned);
+    pub(crate) fn rejection_message(body: &[u8], status: u16) -> String =>
+        ErrorBody::from_bytes(body).message_or(|| format!("The server refused this request (HTTP {status})."));
+    pub(crate) fn error_code(body: &[u8]) -> Option<String> => ErrorBody::from_bytes(body).code;
     fn starts_session_turn(method: &str, path: &str) -> bool => method == "POST" && (path == "/v1/sessions"
         || path.strip_prefix("/v1/sessions/").and_then(|r| r.strip_suffix("/events")).is_some_and(|id| !id.is_empty() && !id.contains('/')));
     fn read_transport_error(error: TransportError) -> SessionError => match error {

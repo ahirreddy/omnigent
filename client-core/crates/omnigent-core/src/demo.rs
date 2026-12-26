@@ -18,7 +18,7 @@ use crate::config::session::{
     ConfigurationCatalog, ConfigurationHost, HarnessChoice, ModelChoice, ReasoningChoice,
     SessionConfiguration,
 };
-use crate::creation::HarnessReadiness;
+use crate::creation::{HarnessReadiness, HarnessStatus};
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
 use crate::macros::{build, choose, fmt, lut, methods, pub_consts, pub_structs, table};
 use crate::workspace_store::{Workspace, WorkspaceError, WorkspaceSession, append_text};
@@ -69,7 +69,10 @@ methods! {
             agents: demo_agents(),
             host: Some(build! { ConfigurationHost {
                 host_id: DEMO_HOST_ID.into(), name: "Offline demo host".into(), status: "online".into(),
-                configured_harnesses: Some(BTreeMap::from([("codex-native".to_owned(), HarnessReadiness::Ready), ("claude-native".to_owned(), HarnessReadiness::Ready)])),
+                configured_harnesses: Some(vec![
+                    HarnessStatus { harness: "codex-native".to_owned(), readiness: HarnessReadiness::Ready },
+                    HarnessStatus { harness: "claude-native".to_owned(), readiness: HarnessReadiness::Ready },
+                ]),
             } }), ..ConfigurationCatalog::default()
         } }
     }

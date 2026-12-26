@@ -35,7 +35,7 @@ client_methods! {
         let selection = self.nested_selection(selection, request, &agent, false).await?;
         catalog.validate_nested_sandbox(&selection, target, request.source_host_id.as_deref())?;
         let mut target = target.clone();
-        if !catalog.capabilities.mints_sandbox_host_id { target.host_id = None; }
+        if !catalog.mints_sandbox_host_id { target.host_id = None; }
         self.submit_nested_creation(&nested_sandbox_creation_body(&selection, &target, name, &agent, request)).await
     };
     async fn create_nested(&self, selection: &CreationSelection, request: &NestedRequest, title: &str, first_message: Option<&str>) -> CreationReceipt => {
@@ -67,7 +67,3 @@ client_methods! {
     async fn submit_nested_creation(&self, body: &serde_json::Value) -> CreationReceipt =>
         self.submit_creation_refused_as(self.prepare("POST", "/v1/sessions", &[], Some(body))?, Refusals::Nested).await;
 }
-
-#[cfg(test)]
-#[path = "create_nested_tests.rs"]
-mod tests;

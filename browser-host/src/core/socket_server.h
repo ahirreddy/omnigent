@@ -33,8 +33,6 @@ class SocketServer {
   bool Send(uint64_t connection, std::vector<uint8_t> bytes);
   bool SendText(uint64_t connection, const std::string& text);
   void Close(uint64_t connection, uint16_t code, const std::string& reason);
-  size_t connection_count();
-  size_t QueuedBytes(uint64_t connection);
 
  private:
   struct Connection {
@@ -42,7 +40,6 @@ class SocketServer {
     FrameReader reader;
     std::deque<std::vector<uint8_t>> outbound;
     size_t outbound_offset = 0;
-    size_t queued_bytes = 0;
     bool closing = false;
     bool half_closed = false;
     int64_t drop_deadline_ms = 0;

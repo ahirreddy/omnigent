@@ -20,7 +20,6 @@ struct DecisionActionButton: NativeControlConfiguration {
   var borderless = false
   var hint: String?
   let action: @MainActor () -> Void
-  func makeControl(context: Context) -> Control { Control(frame: .zero) }
   func refresh(_ button: Control, context: Context) { configure(button, environment: context.environment) }
 }
 final class DecisionSummaryButton: InteractiveRowButton {
@@ -122,80 +121,6 @@ private struct ResponsiveSummaryPair {
     size = CGSize(width: width, height: height)
     self.lead = CGRect(x: origin.x + (rtl ? width - titleWidth : 0), y: origin.y + (stacked ? 0 : floor((height - titleSize.height) / 2)), width: titleWidth, height: titleSize.height)
     trailing = CGRect(x: origin.x + (rtl ? 0 : width - trailSize.width), y: origin.y + (stacked ? height - trailSize.height : floor((height - trailSize.height) / 2)), width: trailSize.width, height: trailSize.height)
-  }
-}
-class DecisionSummaryPairView<Trailing: NativeView>: NativeLayoutView {
-  let lead = DecisionSummaryButton(frame: .zero)
-  let trailing: Trailing
-  var rtl = false
-  init(trailing: Trailing) {
-    self.trailing = trailing
-    super.init(frame: .zero)
-    addSubviews([lead, trailing])
-  }
-  var naturalTrailingWidth: CGFloat { 0 }
-  func measureTrailing(width: CGFloat) -> CGSize { .zero }
-  private func pair(for width: CGFloat?) -> ResponsiveSummaryPair {
-    ResponsiveSummaryPair(lead: lead, trailingWidth: naturalTrailingWidth, measureTrailing: { self.measureTrailing(width: $0) }, proposed: width, rtl: rtl)
-  }
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize { pair(for: limit.width).size }
-  override func arrange(in rect: CGRect) {
-    let layout = pair(for: rect.width)
-    lead.place(in: layout.lead)
-    trailing.place(in: layout.trailing)
-  }
-}
-struct DecisionApprovalSummaryRow: NativeControlConfiguration {
-  let (row, summary, codeFont): (DecisionSummaryRow, DecisionSummary, MessageCodeFont)
-  typealias Control = DecisionApprovalSummaryView
-  typealias Coordinator = Void
-  func makeControl(context: Context) -> Control { Control(frame: .zero) }
-  func refresh(_ view: Control, context: Context) { view.show(self, environment: context.environment) }
-  func measure(_ proposal: ControlSizeLimit, control view: Control, context: Context) -> CGSize? { view.preferredSize(in: proposal) }
-}
-final class DecisionApprovalSummaryView: DecisionSummaryPairView<NativeWrapRow> {
-  private var (reject, approve): (BoundControl<DecisionActionButton>?, BoundControl<DecisionActionButton>?) = (nil, nil)
-  init(frame: CGRect) { super.init(trailing: NativeWrapRow(spacing: Theme.Spacing.small, alignsTrailing: true)) }
-  override var naturalTrailingWidth: CGFloat { trailing.preferredWidth }
-  override func measureTrailing(width: CGFloat) -> CGSize { trailing.preferredSize(in: .init(width: width)) }
-  func show(_ request: DecisionApprovalSummaryRow, environment: NativeViewContext) {
-    let (row, prefix, id, owner) = (request.row, environment.decisionIDPrefix, request.row.card.id, environment.decisionShortcutCardID)
-    rtl = environment.layoutDirection == .rightToLeft
-    lead.show(row, summary: request.summary, codeFont: request.codeFont, environment: environment)
-    let decline = DecisionActionButton(title: String(localized: "Reject"), enabled: row.canRespond, shortcut: false, identifier: "\(prefix)approval-decline-\(id)", prominent: false) { row.act(.decline) }
-    let accept = DecisionActionButton(title: String(localized: "Approve"), enabled: row.canRespond, shortcut: owner == id && environment.decisionShortcutIsLive, identifier: "\(prefix)approval-approve-\(id)", prominent: owner == nil || owner == id) { row.act(.approve) }
-    if let reject, let approve {
-      reject.apply(decline, in: environment)
-      approve.apply(accept, in: environment)
-    } else {
-      let (declineControl, acceptControl) = (decline.makeView(in: environment), accept.makeView(in: environment))
-      (reject, approve) = (declineControl, acceptControl)
-      trailing.setViews([declineControl, acceptControl])
-    }
-    trailing.invalidateMeasurement()
-    requestLayout()
-  }
-}
-struct DecisionChoiceSummaryRow: NativeControlConfiguration {
-  let (row, summary, options): (DecisionSummaryRow, DecisionSummary, [String])
-  typealias Control = DecisionChoiceSummaryView
-  typealias Coordinator = Void
-  func makeControl(context: Context) -> Control { Control(frame: .zero) }
-  func refresh(_ view: Control, context: Context) { view.show(self, environment: context.environment) }
-  func measure(_ proposal: ControlSizeLimit, control view: Control, context: Context) -> CGSize? { view.preferredSize(in: proposal) }
-}
-final class DecisionChoiceSummaryView: DecisionSummaryPairView<DecisionOptionsView> {
-  private var naturalAnswers = CGSize.zero
-  init(frame: CGRect) { super.init(trailing: DecisionOptionsView(frame: .zero)) }
-  override var naturalTrailingWidth: CGFloat { naturalAnswers.width }
-  override func measureTrailing(width: CGFloat) -> CGSize { trailing.size(at: width) }
-  func show(_ request: DecisionChoiceSummaryRow, environment: NativeViewContext) {
-    let row = request.row
-    rtl = environment.layoutDirection == .rightToLeft
-    lead.show(row, summary: request.summary, environment: environment)
-    trailing.update(DecisionOptions(options: request.options, cardID: row.card.id, expanded: false, enabled: row.canRespond, act: row.act), environment: environment)
-    naturalAnswers = trailing.size(at: nil)
-    requestLayout()
   }
 }
 struct DecisionRequestList: NativeControlConfiguration {
@@ -498,8 +423,7 @@ struct DecisionSummaryRow {
   let open: @MainActor () -> Void
   fileprivate var isFailed: Bool { if case .failed = phase { true } else { false } }
   func makeView(in values: NativeViewContext) -> NativeView {
-    let summary = DecisionSummary(card)
-    let stack = NativeStack(spacing: Theme.Spacing.tiny, views: [inlineSummaryView(summary, in: values) ?? adaptiveRow(summary, in: values)])
+    let stack = NativeStack(spacing: Theme.Spacing.tiny, views: [adaptiveRow(DecisionSummary(card), in: values)])
     if card.isMirrored { stack.append(decisionRequesterLine(card, in: values)) }
     return stack.named("\(values.decisionIDPrefix)decision-row-\(card.id)")
   }
@@ -555,7 +479,6 @@ struct DecisionSummaryRow {
   }
 }
 #if os(macOS)
-  typealias MacApprovalSummaryButton = DecisionSummaryButton
   final class MacDecisionButton: MacPressButton {
     var onPress: ((MacDecisionButton) -> Void)?
     var secondary = false
@@ -595,6 +518,7 @@ struct DecisionSummaryRow {
   }
   extension DecisionActionButton {
     typealias Control = MacDecisionButton
+    func makeControl(context: Context) -> Control { Control(frame: .zero) }
     func configure(_ button: Control, environment: NativeViewContext) {
       let help = shortcut ? "\(title) (Command-Return)" : title
       (button.secondary, button.onPress) = (borderless, { _ in action() })
@@ -634,28 +558,17 @@ struct DecisionSummaryRow {
       button.configureAccessibility(label: answer)
     }
   }
-  extension DecisionSummaryRow {
-    fileprivate func inlineSummaryView(_ summary: DecisionSummary, in values: NativeViewContext) -> NativeView? {
-      guard showsActions, summary.answersInline, case .approval = card.kind, !card.needsBrowser, phase == .pending || isFailed, values.dynamicTypeSize == .large, values.layoutWidth != .compact else { return nil }
-      return DecisionApprovalSummaryRow(row: self, summary: summary, codeFont: MessageCodeFont()).makeView(in: values)
-    }
-  }
 #else
-  final class DecisionTouchActionButton: TouchPrimaryActionButton {
-    var onPress: (() -> Void)?
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      isPointerInteractionEnabled = true
-      addTarget(self, action: #selector(press), for: .primaryActionTriggered)
-    }
-    @available(*, unavailable) required init?(coder: NSCoder) { nil }
-    @objc private func press() { if isEnabled { onPress?() } }
-  }
   extension DecisionActionButton {
-    typealias Control = DecisionTouchActionButton
+    typealias Control = ContentAction
+    func makeControl(context: Context) -> Control {
+      let button = ContentAction("", in: context.environment) {}
+      button.isPointerInteractionEnabled = true
+      return button
+    }
     func configure(_ button: Control, environment: NativeViewContext) {
       let help = shortcut ? "\(title) (Command-Return)" : title
-      button.onPress = action
+      button.invoke = action
       var config: UIButton.Configuration = prominent ? .filled() : (borderless ? .plain() : .bordered())
       (config.title, config.buttonSize, config.baseBackgroundColor) = (title, size == .large ? .large : (size == .small ? .small : .medium), prominent ? Theme.accent.resolve(in: environment) : nil)
       (button.configuration, button.isEnabled) = (config, enabled && environment.isEnabled)
@@ -682,12 +595,6 @@ struct DecisionSummaryRow {
         .byWordWrapping, .init(top: 4, leading: 12, bottom: 4, trailing: 12), cancels ? .secondaryLabel : .label, title)
       (button.configuration, button.contentHorizontalAlignment) = (configuration, expanded ? (rightToLeft ? .right : .left) : .center)
       button.identify(identifier)
-    }
-  }
-  extension DecisionSummaryRow {
-    fileprivate func inlineSummaryView(_ summary: DecisionSummary, in values: NativeViewContext) -> NativeView? {
-      guard showsActions, summary.answersInline, case .choice(_, let options) = card.kind, phase == .pending || isFailed else { return nil }
-      return DecisionChoiceSummaryRow(row: self, summary: summary, options: options).makeView(in: values)
     }
   }
 #endif

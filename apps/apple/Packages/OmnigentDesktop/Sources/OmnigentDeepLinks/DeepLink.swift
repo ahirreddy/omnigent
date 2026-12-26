@@ -354,13 +354,6 @@ nonisolated extension DeepLinkRoute {
     }
     return link.url
   }
-  /// A shareable comment link under the owning session's web URL.
-  public static func fileCommentURL(session: URL, path: String, commentID: String) -> URL? {
-    guard isWorkspaceFile(path), !commentID.isEmpty, var url = URLComponents(url: session, resolvingAgainstBaseURL: false),
-      let appended = fileQuery(path, key: "comment", value: commentID) else { return nil }
-    url.percentEncodedQuery = [url.percentEncodedQuery, appended].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: "&")
-    return url.url
-  }
   private static func fileQuery(_ path: String, key: String, value: String) -> String? {
     // Match URLSearchParams: a space is +, a literal plus is %2B, and slashes are encoded.
     let ok = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789*-._ ")

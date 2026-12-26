@@ -61,8 +61,8 @@ final class DraftAttachmentChip: NativeSlot {
       id: idChanged ? "draft-attachment-remove-\(next.id)" : nil, label: next.removalLabel,
       help: next.removalLabel)
     if idChanged { identify("draft-attachment-\(next.id)") }
-    retry.setSymbolTint(ink)
-    remove.setSymbolTint(secondary)
+    retry.setButtonTint(ink)
+    remove.setButtonTint(secondary)
     let high = env.colorSchemeContrast == .increased
     let border = fail && !high ? warn.withAlphaComponent(0.4) : env.tint(.border)
     setSurface(

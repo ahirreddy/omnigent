@@ -11,10 +11,10 @@ use crate::attachments::policy::is_identifier;
 use crate::auth::mode::error_text;
 use crate::config::session::ModelChoice;
 use crate::creation::{
-    CreationAgent, CreationCapabilities, CreationCatalog, CreationError, CreationHost,
-    CreationReceipt, CreationSelection, CreationWorkspace, HostDirectoryListing, HostEntry,
-    HostWorktree, MAX_TITLE_CHARS, SandboxTarget, creation_body, creation_rejection,
-    merge_user_agents, parent_directory, sandbox_creation_body,
+    CreationAgent, CreationCatalog, CreationError, CreationHost, CreationReceipt,
+    CreationSelection, CreationWorkspace, HostDirectoryListing, HostEntry, HostWorktree,
+    MAX_TITLE_CHARS, SandboxTarget, creation_body, creation_rejection, merge_user_agents,
+    parent_directory, sandbox_creation_body,
 };
 use crate::http::{HttpHeader, HttpTransport};
 use crate::reconcile::UNTITLED_SESSION;
@@ -153,10 +153,10 @@ client_methods! {
         }
         Ok(rows)
     };
-    pub(crate) async fn creation_capabilities(&self) -> CreationCapabilities => {
+    pub(crate) async fn creation_capabilities(&self) -> CreationCatalog => {
         let value = self.server_info(super::requests::InfoReadMode::Share).await?;
         self.record_attachment_policy(&value);
-        CreationCapabilities::from_value(&value).map_err(malformed_detail)
+        CreationCatalog::from_info(&value).map_err(malformed_detail)
     };
     pub(crate) async fn host_rows(&self) -> Vec<Value> => {
         let value = self.get_json("/v1/hosts", &[]).await?;
@@ -186,15 +186,17 @@ client_methods! {
     };
     pub async fn creation_catalog(&self) -> CreationCatalog => dispatch!(self, self.catalog().await);
     pub(crate) async fn catalog(&self) -> CreationCatalog => {
-        let (capabilities, hosts) = (self.creation_capabilities().await?, dedup_hosts(&self.host_rows().await?)?);
+        let (mut catalog, hosts) = (self.creation_capabilities().await?, dedup_hosts(&self.host_rows().await?)?);
         let decode = |rows: Vec<Value>| rows.iter().map(CreationAgent::from_value).collect::<Result<Vec<_>, String>>().map_err(malformed_detail);
         let mut seen = BTreeSet::new();
         let mut agents: Vec<_> = decode(self.agent_rows().await?)?.into_iter().filter(|a| !a.id.is_empty() && seen.insert(a.id.clone())).collect();
-        if capabilities.agent_install {
+        if catalog.agent_install {
             let user = decode(self.user_agent_rows().await?)?.into_iter().filter(|a| !a.id.is_empty()).collect();
             agents.extend(merge_user_agents(&agents, user));
         }
-        Ok(CreationCatalog { hosts, agents: capabilities.curated(agents), capabilities })
+        catalog.hosts = hosts;
+        catalog.agents = catalog.curated(agents);
+        Ok(catalog)
     };
     pub dispatched creation_workspaces(&self, host_id: &str) -> Vec<CreationWorkspace> =>
         self.directories(&host_path(host_id, "/filesystem")?).await.map(|(d, _)| d);
@@ -301,10 +303,10 @@ client_methods! {
         catalog.validate_sandbox(selection, target)?;
         let agent = catalog.agent(&selection.agent_id).ok_or_else(|| CreationError::Unavailable("Choose a registered agent.".into()))?.clone();
         let mut target = target.clone();
-        if !catalog.capabilities.mints_sandbox_host_id { target.host_id = None; }
-        let provider = target.provider.clone().or_else(|| catalog.capabilities.default_sandbox_provider.clone());
+        if !catalog.mints_sandbox_host_id { target.host_id = None; }
+        let provider = target.provider.clone().or_else(|| catalog.default_sandbox_provider.clone());
         let mut body = sandbox_creation_body(selection, &target, name, &agent);
-        if let Some(provider) = provider.filter(|p| agent.supports_model_preview() && catalog.capabilities.model_preview_providers.contains(p))
+        if let Some(provider) = provider.filter(|p| agent.supports_model_preview() && catalog.model_preview_providers.contains(p))
             && let (Some(rev), Value::Object(fields)) = (self.sandbox_launch_revision(selection, &agent, &provider).await?, &mut body)
         {
             fields.insert("inference_configuration_revision".into(), Value::String(rev));

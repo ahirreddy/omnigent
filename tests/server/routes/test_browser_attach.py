@@ -9,7 +9,6 @@ feature-flag gates.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -23,6 +22,7 @@ from omnigent.server.auth import LEVEL_EDIT, LEVEL_OWNER, LEVEL_READ, UnifiedAut
 from omnigent.server.feature_flags import FEATURES_ENV_VAR, resolve_feature_flags
 from omnigent.server.routes import browser_attach
 from omnigent.server.routes.browser_attach import create_browser_attach_router
+from tests._helpers.fake_browser_host import FIXTURES_DIR, client_message
 from tests.server.routes.test_terminal_attach import (
     _FakeRunnerWSConn,
     _FakeRunnerWSFactory,
@@ -33,14 +33,9 @@ from tests.server.routes.test_terminal_attach import (
 
 pytestmark = pytest.mark.usefixtures("runner_client_reset")
 
-_FIXTURES = Path(__file__).resolve().parents[3] / "client-core" / "fixtures" / "remote_browser"
 _ATTACH = "/v1/sessions/conv_alice/resources/browsers/btab_7f3a9c2e/attach"
 _RUNNER_PATH = "/v1/sessions/conv_alice/resources/browsers/btab_7f3a9c2e/attach"
 _DEVTOOLS_TUNNEL = "/v1/sessions/conv_alice/resources/browser-devtools/attach"
-
-
-def _client_message(name: str) -> str:
-    return (_FIXTURES / "messages" / "client_to_host" / f"{name}.json").read_text("utf-8")
 
 
 def _app(level_by_user: dict[str, int]) -> FastAPI:
@@ -67,8 +62,8 @@ def _as(user: str) -> dict[str, str]:
 
 def test_view_attach_relays_media_and_drops_input() -> None:
     """A read-level viewer gets host frames; only non-input messages reach the runner."""
-    hello = (_FIXTURES / "messages" / "host_to_client" / "hello.json").read_text("utf-8")
-    idr = (_FIXTURES / "binary_frames" / "h264_idr.bin").read_bytes()
+    hello = (FIXTURES_DIR / "messages" / "host_to_client" / "hello.json").read_text("utf-8")
+    idr = (FIXTURES_DIR / "binary_frames" / "h264_idr.bin").read_bytes()
     conn = _FakeRunnerWSConn(outgoing=[hello, idr], wait_close_after=2)
     factory = _FakeRunnerWSFactory(conn)
     set_runner_ws_factory(factory)
@@ -77,7 +72,7 @@ def test_view_attach_relays_media_and_drops_input() -> None:
         assert json.loads(ws.receive_text())["type"] == "hello"
         assert ws.receive_bytes() == idr
         for name in ("hello", "mouse_down", "key_down", "control_take", "settings", "ack"):
-            ws.send_text(_client_message(name))
+            ws.send_text(client_message(name))
         ws.send_bytes(b"\x00binary input")
         with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_text()
@@ -94,8 +89,8 @@ def test_owner_control_attach_forwards_input() -> None:
     with TestClient(app).websocket_connect(
         f"{_ATTACH}?mode=control&v=1", headers=_as("alice@example.com")
     ) as ws:
-        ws.send_text(_client_message("control_take"))
-        ws.send_text(_client_message("mouse_down"))
+        ws.send_text(client_message("control_take"))
+        ws.send_text(client_message("mouse_down"))
         with pytest.raises(WebSocketDisconnect):
             ws.receive_text()
     assert factory.calls == [f"{_RUNNER_PATH}?mode=control&v=1"]

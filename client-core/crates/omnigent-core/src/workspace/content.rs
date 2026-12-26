@@ -5,8 +5,8 @@ use serde_json::Value;
 
 use super::error::WorkspaceError;
 use super::path::WorkspacePath;
-use crate::client::json::{as_object, opt_bool, opt_str, opt_u64, req_str};
-use crate::macros::{build, enum_table, lut, methods, pub_enums, pub_structs};
+use crate::json::Obj;
+use crate::macros::{decode_obj, enum_table, lut, methods, pub_enums, pub_structs};
 
 pub_enums! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub enum FileBody { Text(String), Binary(Vec<u8>) }
@@ -45,23 +45,23 @@ impl ImageFormat {
 methods! {
     pub(super) fn file_content(value: &Value, requested: &WorkspacePath) -> Result<FileContent, WorkspaceError> {
         let ctx = "file content";
-        let o = as_object(value, ctx).map_err(|e| WorkspaceError::malformed(ctx, e))?;
-        if opt_str(o, "object").map_err(|e| WorkspaceError::malformed(ctx, e))?.as_deref() == Some("list") {
+        let o = Obj::of(value, ctx).map_err(|e| WorkspaceError::malformed(ctx, e))?;
+        if o.str("object").map_err(|e| WorkspaceError::malformed(ctx, e))?.as_deref() == Some("list") {
             return Err(WorkspaceError::UnexpectedKind { path: requested.to_string(), expected: "file", actual: "directory" });
         }
         let decode = || -> Result<FileContent, String> {
-            let (encoding, payload) = (req_str(o, "encoding")?, req_str(o, "content")?);
+            let (encoding, payload) = (o.req_str("encoding")?, o.req_str("content")?);
             let body = match encoding.to_ascii_lowercase().as_str() {
                 "utf-8" | "utf8" => FileBody::Text(payload),
                 "base64" => FileBody::Binary(base64::engine::general_purpose::STANDARD.decode(payload.as_bytes()).map_err(|e| format!("`content` is not base64: {e}"))?),
                 other => return Err(format!("unsupported encoding {other:?}")),
             };
             let actual = lut! { &body; FileBody::Text(t) => t.len(); FileBody::Binary(b) => b.len(); };
-            Ok(build! { FileContent {
-                path: requested.clone(), content_type: opt_str(o, "content_type")?,
-                byte_count: opt_u64(o, "bytes")?.unwrap_or_else(|| u64::try_from(actual).unwrap_or(u64::MAX)),
-                truncated: opt_bool(o, "truncated")?.unwrap_or(false), body,
-            } })
+            decode_obj! { o => FileContent {
+                path = requested.clone(), content_type: str,
+                byte_count = o.opt_u64("bytes")?.unwrap_or_else(|| u64::try_from(actual).unwrap_or(u64::MAX)),
+                truncated: bool, =body,
+            } }
         };
         decode().map_err(|e| WorkspaceError::malformed(ctx, e))
     }

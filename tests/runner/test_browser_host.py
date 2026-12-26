@@ -28,13 +28,15 @@ from omnigent.runner.browser_host import (
     host_request,
     read_host_frame,
 )
-from tests._helpers.fake_browser_host import install_fake_browser_host, stop_fake_browser_hosts
-
-_FIXTURES = Path(__file__).resolve().parents[2] / "client-core" / "fixtures" / "remote_browser"
+from tests._helpers.fake_browser_host import (
+    FIXTURES_DIR,
+    install_fake_browser_host,
+    stop_fake_browser_hosts,
+)
 
 
 def _fixture_json(relative: str) -> dict[str, object]:
-    return json.loads((_FIXTURES / relative).read_text(encoding="utf-8"))
+    return json.loads((FIXTURES_DIR / relative).read_text(encoding="utf-8"))
 
 
 def _reader_for(data: bytes) -> asyncio.StreamReader:
@@ -49,7 +51,7 @@ async def test_frames_round_trip_the_unix_socket_fixtures() -> None:
     frames = index["frames"]
     assert isinstance(frames, list)
     for entry in frames:
-        raw = (_FIXTURES / "unix_socket" / entry["file"]).read_bytes()
+        raw = (FIXTURES_DIR / "unix_socket" / entry["file"]).read_bytes()
         frame = await read_host_frame(_reader_for(raw))
         assert frame is not None
         assert frame.kind == entry["kind"]
@@ -57,10 +59,11 @@ async def test_frames_round_trip_the_unix_socket_fixtures() -> None:
         assert encode_host_frame(frame.kind, frame.payload) == raw
     attach = _fixture_json("runner_host/attach.json")
     assert (
-        encode_text_frame(attach) == (_FIXTURES / "unix_socket" / "text_attach.bin").read_bytes()
+        encode_text_frame(attach)
+        == (FIXTURES_DIR / "unix_socket" / "text_attach.bin").read_bytes()
     )
     close = await read_host_frame(
-        _reader_for((_FIXTURES / "unix_socket" / "close_4404.bin").read_bytes())
+        _reader_for((FIXTURES_DIR / "unix_socket" / "close_4404.bin").read_bytes())
     )
     assert close is not None
     assert decode_close_payload(close.payload) == (4404, "tab closed")

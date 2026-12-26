@@ -154,7 +154,7 @@
     }
     private func dragItem(_ sender: any NSDraggingInfo) -> SidebarDragItem? { source?.project.isPlaceholder == false ? sender.sidebarDragItem : nil }
     private func configure(_ button: NSButton, symbol: String, action: Selector) {
-      button.configureSidebarIcon(symbol: symbol, target: self, action: action)
+      button.configureIcon(symbol, scalesDown: true, target: self, action: action)
       button.setAccessibilityElement(true)
       button.isEnabled = env.isEnabled
       addSubview(button)
@@ -174,23 +174,23 @@
       let (inset, rtl, mark) = (SidebarBoxMetrics.contentInset, env.isRightToLeft, SessionFamilyMetrics.markWidth)
       name.align(rtl ? .right : .left)
       let (iconLead, leading) = (inset + SessionFamilyMetrics.lead, inset + SessionFamilyMetrics.lead + mark + Space.small)
-      disclosure.frame = bounds.hSlot(inset, SessionFamilyMetrics.gutter, bounds.height, rtl: rtl)
-      folderIcon.frame = bounds.hSlot(iconLead, mark, mark, rtl: rtl)
+      disclosure.frame = bounds.horizontalSlot(inset, SessionFamilyMetrics.gutter, bounds.height, rtl: rtl)
+      folderIcon.frame = bounds.horizontalSlot(iconLead, mark, mark, rtl: rtl)
       if let emoji = emojiIcon, !emoji.isHidden {
         let size = emoji.intrinsicContentSize
-        emoji.frame = emoji.frame(forAlignmentRect: bounds.hSlot(iconLead + mark / 2 - ceil(size.width) / 2, ceil(size.width), ceil(size.height), rtl: rtl))
+        emoji.frame = emoji.frame(forAlignmentRect: bounds.horizontalSlot(iconLead + mark / 2 - ceil(size.width) / 2, ceil(size.width), ceil(size.height), rtl: rtl))
       }
       var trailing = bounds.width - inset
       for view in ([actions, create, activity] as [NSView?]).compactMap(\.self) where !view.isHidden {
         let size = view === activity ? (activity?.idealSize ?? .zero) : CGSize(width: mark, height: max(mark, Theme.Control.sidebarRow))
         trailing -= size.width
-        view.frame = bounds.hSlot(trailing, size.width, size.height, rtl: rtl)
+        view.frame = bounds.horizontalSlot(trailing, size.width, size.height, rtl: rtl)
         trailing -= Space.tiny
       }
       let (width, nameSz) = (max(0, trailing - leading - (mutedIcon?.isHidden != false ? 0 : mark + Space.small)), name.intrinsicContentSize)
-      name.frame = name.frame(forAlignmentRect: bounds.hSlot(leading, width, ceil(nameSz.height), rtl: rtl))
+      name.frame = name.frame(forAlignmentRect: bounds.horizontalSlot(leading, width, ceil(nameSz.height), rtl: rtl))
       if let muted = mutedIcon, !muted.isHidden {
-        muted.frame = bounds.hSlot(leading + min(ceil(nameSz.width) + 4, width) + Space.small, mark, mark, rtl: rtl)
+        muted.frame = bounds.horizontalSlot(leading + min(ceil(nameSz.width) + 4, width) + Space.small, mark, mark, rtl: rtl)
       }
     }
     private func refreshAccessories() {
@@ -296,16 +296,11 @@
     override func menu(for event: NSEvent) -> NSMenu? { gadgetMenu() ?? super.menu(for: event) }
     func gridMenu() -> NSMenu? {
       guard isEnabled, let source, source.deleteGrid != nil else { return nil }
-      let menu = NSMenu.sidebarMenu()
-      menu.sidebarAction(SidebarGrid.deleteTitle, symbol: "trash") { [weak self] in _ = self?.deleteGrid(source.label.identifier) }
-      return menu
+      return MacTabMenu.menu([.item(SidebarGrid.deleteTitle, symbol: "trash") { [weak self] in _ = self?.deleteGrid(source.label.identifier) }])
     }
     func gadgetMenu() -> NSMenu? {
       guard isEnabled, let source, let refresh = source.refreshPins else { return nil }
-      let menu = NSMenu.sidebarMenu()
-      if let fail = source.help { menu.addItem(withTitle: fail, action: nil, keyEquivalent: "").isEnabled = false }
-      menu.sidebarAction(SidebarGadgets.refreshTitle, symbol: "arrow.clockwise", perform: refresh)
-      return menu
+      return MacTabMenu.menu((source.help.map { [.label($0)] } ?? []) + [.item(SidebarGadgets.refreshTitle, symbol: "arrow.clockwise", run: refresh)])
     }
     private func deleteGrid(_ id: String) -> Bool {
       guard isEnabled, let source, source.label.identifier == id, let del = source.deleteGrid else { return false }
@@ -329,13 +324,13 @@
       let badgeW = count.value.isEmpty ? 0 : min(area.width / 2, area.width - iconW, rawBadge)
       name.align(rtl ? .right : .left)
       let (over, nameW) = (min(Space.extraSmall, max(0, badgeW - statusW) / 2), max(0, area.width - iconW - gap - badgeW - (badgeW > 0 ? gap : 0)))
-      glyph.frame = area.hSlot(0, iconW, min(iconW, area.height), rtl: rtl)
-      name.frame = area.hSlot(min(iconW + gap, area.width), nameW, min(name.intrinsicContentSize.height, area.height), rtl: rtl)
-      count.frame = area.hSlot(area.width - badgeW + over, badgeW, min(count.intrinsicContentSize.height, area.height), rtl: rtl)
+      glyph.frame = area.horizontalSlot(0, iconW, min(iconW, area.height), rtl: rtl)
+      name.frame = area.horizontalSlot(min(iconW + gap, area.width), nameW, min(name.intrinsicContentSize.height, area.height), rtl: rtl)
+      count.frame = area.horizontalSlot(area.width - badgeW + over, badgeW, min(count.intrinsicContentSize.height, area.height), rtl: rtl)
     }
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      installHoverTracking(&tracking)
+      track(&tracking)
     }
     override func mouseEntered(with event: NSEvent) { (hovered, needsDisplay) = (true, true) }
     override func mouseExited(with event: NSEvent) { (hovered, needsDisplay) = (false, true) }

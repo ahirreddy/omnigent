@@ -55,7 +55,6 @@ impl OidcServer {
         #[must_use] pub const fn url(&self) -> &Url => "The server URL as given." { &self.url }
         #[must_use] pub fn origin(&self) -> &str => "`scheme://host[:port]`, lower-cased." { &self.origin }
         #[must_use] pub fn host(&self) -> &str => "`host[:port]`, for messages." { &self.host }
-        #[must_use] pub fn is_https(&self) -> bool => "Whether the server is https." { self.url.scheme() == "https" }
         pub fn endpoint(&self, route: &str) -> Result<Url, OidcError> => "`route` under the server's mount.\n# Errors\n[`OidcError::InvalidServerUrl`] for a relative route." {
             server_url::endpoint(&self.url, route).ok_or(OidcError::InvalidServerUrl)
         }
@@ -108,11 +107,7 @@ methods! {
         }).collect()
     }
     fn form_decode(raw: &str) -> Option<String> {
-        let (mut bytes, mut input) = (Vec::with_capacity(raw.len()), raw.bytes());
-        while let Some(b) = input.next() {
-            lut! { b; b'+' => bytes.push(b' '); b'%' => bytes.push((crate::deeplink::hex_value(input.next()?)? << 4) | crate::deeplink::hex_value(input.next()?)?); o => bytes.push(o); }
-        }
-        String::from_utf8(bytes).ok()
+        crate::deeplink::percent_decode_strict(raw, true)
     }
     fn form_post(server: &OidcServer, route: &str, fields: &[(&str, &str)]) -> Result<HttpRequest, OidcError> {
         Ok(build! { HttpRequest { method: "POST".into(), url: server.endpoint(route)?.into(), headers: vec![HttpHeader::new("Content-Type", "application/x-www-form-urlencoded"), HttpHeader::new("Accept", "application/json")], body: Some(pkce::form_body(fields)) } })
@@ -173,17 +168,6 @@ impl OidcGrant {
             Some(Self { refresh_token: SecretString::new(refresh_token), user_id })
         }
     }
-}
-impl SignOutReport {
-    methods! { #[must_use] pub const fn is_complete(&self) -> bool => "Whether the grant is gone locally (the revoke is best effort)." { self.delete_error.is_none() } }
-}
-/// How a session check presents the token.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionPresentation<'a> {
-    /// As the named session cookie (the web shell).
-    Cookie(&'a str),
-    /// As `Authorization: Bearer` (native API clients).
-    Bearer,
 }
 pub_enums! { #[derive(Debug)] enum FlightState { Running(Vec<Waker>), Done(Result<OidcSession, OidcError>), Abandoned } }
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -345,15 +329,6 @@ impl<T: HttpTransport, S: SecureStore> OidcCredentials<T, S> {
             let f = self.forget_grant(server).await;
             let revocation = match f.revocation { Some(p) => Some(self.revoke(p).await), None => None };
             SignOutReport { revocation, load_error: f.load_error, delete_error: f.delete_error }
-        }
-        pub async fn is_accepted(&self, server: &OidcServer, token: &SecretString, presentation: SessionPresentation<'_>) -> Result<bool, OidcError> => "Whether the server accepts `token`: `GET /v1/me` answers 200.\n# Errors\n[`OidcError::Network`] or [`OidcError::SessionRejected`]." {
-            if !is_header_safe_token(token.expose()) { return Err(OidcError::SessionRejected { host: server.host.clone() }); }
-            let credential = lut! { presentation;
-                SessionPresentation::Cookie(name) => HttpHeader::new("Cookie", format!("{name}={}", token.expose()));
-                SessionPresentation::Bearer => HttpHeader::new("Authorization", format!("Bearer {}", token.expose()));
-            };
-            let request = build! { HttpRequest { method: "GET".into(), url: server.endpoint("/v1/me")?.into(), headers: vec![credential, HttpHeader::new("Accept", "application/json")], body: None } };
-            lut! { self.send(server, request).await?.status; 200 => Ok(true); 401 | 403 | 300..=399 => Ok(false); status => Err(network(server, NetworkCause::Status(status))); }
         }
     }
 }

@@ -266,12 +266,11 @@ final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelega
     let (binding, win) = (WindowBinding(id), ServerWindowScene.makeWindow(id))
     (win.restorationClass, win.isRestorable) = (Self.self, true)
     registry.attach(win, to: id, restoringSharedFrame: !restoring)
-    var content = root(NativeValue.constant(binding).id)
-    content.owner = .appKit
+    let content = root(NativeValue.constant(binding).id)
     let space = content.workspace
     (self.binding, workspace) = (binding, space)
     registry.setSettingsPage(for: id.instance, ServerWindowRoot.windowPage(space.settings))
-    let (host, view) = (NSViewController(), content.makeView())
+    let (host, view) = (NSViewController(), content.makeView(ownsLifetime: false))
     (host.view, win.contentViewController) = (view, host)
     win.setContentSize(ServerWindowMetrics.defaultSize)
     win.center()

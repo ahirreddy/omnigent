@@ -102,7 +102,7 @@ mod tests {
             "host:\n  name: my-mac\n".into(); "other:\n  host_id: abc\n".into(); "host:\n  host_id: not-a-uuid\n".into();
             format!("x:\n  host:\n    host_id: {id}\n"); format!("host:\n  name: a\n  extra:\n    host_id: {id}\n");
         } { assert_eq!(host_id_from_config(&bad), None); }}
-        let host = |hid: &str, st: &str, sb: Option<&str>| build! { CreationHost { host_id: hid.into(), name: hid.into(), status: st.into(), sandbox_provider: sb.map(str::to_owned), configured_harnesses: None } };
+        let host = |hid: &str, st: &str, sb: Option<&str>| build! { CreationHost { host_id: hid.into(), name: hid.into(), status: st.into(), sandbox_provider: sb.map(str::to_owned), configured_harnesses: None, is_available: st == "online" && sb.is_none() } };
         let hosts = [
             host("mac", "online", None),
             host("other", "offline", None),

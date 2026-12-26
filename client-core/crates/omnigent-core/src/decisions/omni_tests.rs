@@ -1,13 +1,11 @@
 //! Omnigent policy, MCP, workflow, and mirrored subagent decision tests.
 
-use super::tests::{card, chk, form_resp, form_vals, ok_fix, ok_fix_form, ok_post, req};
+use super::tests::{card, chk, form_resp, form_vals, ok_fix, ok_fix_form, ok_post};
 use super::*;
 use crate::{auth::endpoint::ServerEndpoint, client::test_support::fixture_json, testing::eqs};
 use DecisionKind as Kind;
 use DecisionResponse as Resp;
-use omnigent_protocol::{FromWire, ServerStreamEvent};
-use serde_json::{Value, json};
-use std::collections::HashMap;
+use serde_json::Value;
 
 #[test]
 fn policy_ask_mcp_forms_url_and_workflow_questions() {
@@ -50,17 +48,11 @@ fn policy_ask_mcp_forms_url_and_workflow_questions() {
 }
 
 #[test]
-fn mirrored_subagent_requests_route_to_child_and_retire_on_parent() {
+fn mirrored_subagent_requests_route_to_child() {
     let fixture = fixture_json("decisions/Subagent--MirroredRequests.json");
     let ep = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
-    let (mut parent, mut ids) = (SessionDecisions::new("conv_parent"), Vec::new());
     for entry in fixture["requests"].as_array().unwrap() {
-        let (label, request) = (
-            entry["label"].as_str().unwrap(),
-            req(entry["elicitation"].clone()),
-        );
-        assert_eq!(parent.apply_request(&request), RequestOutcome::Added);
-        ids.push(request.elicitation_id);
+        let label = entry["label"].as_str().unwrap();
         let d = card(&entry["elicitation"], "conv_parent");
         assert!(d.targets_other_session(), "{label}");
         let resp = match label {
@@ -90,19 +82,4 @@ fn mirrored_subagent_requests_route_to_child_and_retire_on_parent() {
             "{label}"
         );
     }
-    for id in &ids {
-        assert!(parent.needs_response());
-        parent.apply_event(&ServerStreamEvent::from_value(json!({"type": "response.elicitation_resolved", "elicitation_id": id, "action": "accept"})).unwrap());
-    }
-    assert!(!parent.needs_response());
-    chk(
-        &parent.prepare_resolve(
-            &ids[0],
-            &Resp::Form {
-                values: HashMap::new(),
-            },
-            false,
-        ),
-        "AlreadyResolved",
-    );
 }

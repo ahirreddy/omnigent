@@ -221,18 +221,62 @@ public final class ContentToggle: NativeSlot {
     private let toggle = NativeToggle()
   #endif
   /// Creates a toggle with a visible label and optional accessibility identifier.
-  public init(_ title: String, isOn selection: NativeValue<Bool>, identifier: String? = nil, in context: NativeViewContext) {
+  public init(_ title: String, isOn selection: NativeValue<Bool>, identifier: String? = nil, label: String? = nil, font: NativeFont? = nil, in context: NativeViewContext) {
     (self.selection, observer) = (selection, NativeObservation())
     super.init(frame: .zero)
-    toggle.configureAccessibility(id: identifier, label: title)
+    toggle.configureAccessibility(id: identifier, label: label ?? title)
     toggle.isEnabled = context.isEnabled
-    configurePlatformToggle(title, in: context)
+    configurePlatformToggle(title, font: font, in: context)
     observer.bind({ selection.value }, update: { [weak self] in self?.syncToggle($0) })
   }
   /// Controls whether the user can change the selection.
   public func setEnabled(_ enabled: Bool) { toggle.isEnabled = enabled }
 }
+enum SheetButtonRole { case cancel, accept, primary, destructive }
+@MainActor func sheetActionRow(
+  leading: [NativeView] = [], trailing: [NativeView], busy: Bool = false,
+  spacing: CGFloat = Theme.Spacing.medium, insets: ContentInsets = .zero
+) -> NativeStack {
+  let row = NativeStack(.horizontal, spacing: spacing, insets: insets, alignment: .center, views: leading)
+  row.appendSpace()
+  if busy { row.append(NativeSpinner(size: .small, spinning: true)) }
+  for view in trailing { row.append(view) }
+  return row
+}
+@MainActor func sheetCommitFooter(
+  primary: ContentAction, cancel: ContentAction, busy: Bool = false, insets: ContentInsets = .zero
+) -> NativeView {
+  #if os(macOS)
+    return sheetActionRow(trailing: [cancel, primary], busy: busy, spacing: Theme.Spacing.small, insets: insets)
+  #else
+    primary.configuration?.showsActivityIndicator = busy
+    let stack = NativeStack(.vertical, spacing: Theme.Spacing.small, insets: insets)
+    stack.append(primary, fixed: 44)
+    stack.append(cancel, fixed: 44)
+    return stack
+  #endif
+}
 extension NativeViewContext {
+  func sheetButton(
+    _ title: String, role: SheetButtonRole = .primary, id: String? = nil,
+    action: @escaping @MainActor () -> Void
+  ) -> ContentAction {
+    let button = ContentAction(title, in: self, action: action)
+    if let id { button.identify(id) }
+    #if os(macOS)
+      (button.isBordered, button.bezelStyle) = (true, .push)
+      button.hasDestructiveAction = role == .destructive
+      button.keyEquivalent = role == .cancel ? "\u{1b}" : "\r"
+    #else
+      if role == .destructive {
+        button.tintColor = .systemRed
+      } else if role == .primary {
+        button.configuration?.background.backgroundColor = controlAccent
+        button.configuration?.baseForegroundColor = .white
+      }
+    #endif
+    return button
+  }
   /// Builds a heading that VoiceOver can navigate to.
   public func formHeading(_ text: String) -> NativeView {
     let heading = contentLabel(text, font: font(.headline))
@@ -249,9 +293,9 @@ extension NativeViewContext {
   }
   func stackedField(_ title: String, _ control: NativeView) -> NativeView { NativeStack(spacing: Theme.Spacing.small, views: [contentLabel(title, font: font(.callout), color: .secondaryText), control]) }
   /// Presents a labeled choice menu with each option's current availability.
-  public func formChoice<Value: Equatable>(_ title: String, selection: NativeValue<Value>, options: [(Value, String)], identifier: String? = nil, stacked: Bool = false, enabled: @escaping @MainActor (Value) -> Bool = { _ in true }) -> NativeView {
+  public func formChoice<Value: Equatable>(_ title: String, selection: NativeValue<Value>, options: [(Value, String)], identifier: String? = nil, stacked: Bool = false, minimumLeading: CGFloat = 150, enabled: @escaping @MainActor (Value) -> Bool = { _ in true }) -> NativeView {
     let control = BoundChoicePicker(title, selection: selection, options: options, identifier: identifier, stacked: stacked, isEnabled: isEnabled && !options.isEmpty, enabled: enabled)
-    return stacked ? stackedField(title, control) : ContentPair(contentLabel(title, font: font(.body)), control)
+    return stacked ? stackedField(title, control) : ContentPair(contentLabel(title, font: font(.body)), control, minimumLeading: minimumLeading)
   }
 }
 private final class BoundChoicePicker: NativeSlot {
@@ -418,7 +462,6 @@ final class ContentColumn: NativeSlot {
       return layer
     }
     var currentGraphicsContext: CGContext? { NSGraphicsContext.current?.cgContext }
-    func setTransparentForRedraw() {}
     func setCustomAccessibilityActions(_ actions: [(name: String, perform: @MainActor @Sendable () -> Bool)]) {
       setAccessibilityCustomActions(actions.map { item in NSAccessibilityCustomAction(name: item.name) { MainActor.assumeIsolated { item.perform() } } })
     }
@@ -435,7 +478,6 @@ final class ContentColumn: NativeSlot {
     func cancelButtonTracking() { cancelPress() }
     func setKeyEquivalent(_ key: String) { keyEquivalent = key }
   }
-  extension NativeButton { func setAccentFill(_ color: NativeColor) { bezelColor = color } }
   extension NativeSegments { func clearSelection() { selectedSegment = -1 } }
   extension ContentAction {
     fileprivate static let minimumIntrinsicSide: CGFloat = 22
@@ -449,13 +491,7 @@ final class ContentColumn: NativeSlot {
       if let symbol { image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
       (parentView as? NativeLayoutView)?.invalidateMeasurement()
     }
-    func setTintColor(_ color: NativeColor) { contentTintColor = color }
-    func setSelectedState(_ selected: Bool) { state = selected ? .on : .off }
     func alignLeading() { alignment = .left }
-    func applyProminentChrome(primary: Bool, in context: NativeViewContext) {
-      (isBordered, bezelStyle) = (true, .push)
-      if primary { bezelColor = context.controlAccent }
-    }
     func applyLinkStyle(title: String? = nil, font: NativeFont, color: NativeColor, rtl: Bool? = nil) {
       if let title { self.title = title }
       (self.font, alignment, lineBreakMode, contentTintColor) = (font, rtl.map { $0 ? .right : .left } ?? .natural, .byTruncatingTail, color)
@@ -476,9 +512,9 @@ final class ContentColumn: NativeSlot {
   }
   extension InteractiveRowButton { fileprivate func configureInteractiveRowButton() { (title, isBordered, target, action) = ("", false, self, #selector(pressed)) } }
   extension ContentToggle {
-    fileprivate func configurePlatformToggle(_ title: String, in context: NativeViewContext) {
+    fileprivate func configurePlatformToggle(_ title: String, font: NativeFont?, in context: NativeViewContext) {
       toggle.setButtonType(.switch)
-      (toggle.title, toggle.font, toggle.target, toggle.action, content) = (title, context.font(.body), self, #selector(changed), toggle)
+      (toggle.title, toggle.font, toggle.target, toggle.action, content) = (title, font ?? context.font(.body), self, #selector(changed), toggle)
     }
     fileprivate func syncToggle(_ value: Bool) { toggle.state = value ? .on : .off }
     @objc private func changed() { selection.value = toggle.state == .on }
@@ -542,7 +578,6 @@ final class ContentColumn: NativeSlot {
     public func shareContent(_ text: String) { presentFromFront(UIActivityViewController(activityItems: [text], applicationActivities: nil)) }
     var backingLayer: CALayer? { layer }
     var currentGraphicsContext: CGContext? { UIGraphicsGetCurrentContext() }
-    func setTransparentForRedraw() { (isOpaque, contentMode) = (false, .redraw) }
     func setCustomAccessibilityActions(_ actions: [(name: String, perform: @MainActor @Sendable () -> Bool)]) {
       accessibilityCustomActions = actions.map { item in UIAccessibilityCustomAction(name: item.name) { _ in item.perform() } }
     }
@@ -556,7 +591,6 @@ final class ContentColumn: NativeSlot {
     func cancelButtonTracking() { cancelTracking(with: nil) }
     func setKeyEquivalent(_ key: String) {}
   }
-  extension NativeButton { func setAccentFill(_ color: NativeColor) { configuration?.baseBackgroundColor = color } }
   extension NativeSegments { func clearSelection() { selectedSegmentIndex = -1 } }
   extension ContentAction {
     fileprivate static let minimumIntrinsicSide: CGFloat = 40
@@ -573,14 +607,7 @@ final class ContentColumn: NativeSlot {
       if let symbol { configuration?.image = UIImage(systemName: symbol) }
       (parentView as? NativeLayoutView)?.invalidateMeasurement()
     }
-    func setTintColor(_ color: NativeColor) { tintColor = color }
-    func setSelectedState(_ selected: Bool) { isSelected = selected }
     func alignLeading() { contentHorizontalAlignment = .leading }
-    func applyProminentChrome(primary: Bool, in context: NativeViewContext) {
-      var style = primary ? UIButton.Configuration.filled() : .bordered()
-      (style.title, style.image, style.imagePadding) = (configuration?.title, configuration?.image, 6)
-      configuration = style
-    }
     func applyLinkStyle(title: String? = nil, font: NativeFont, color: NativeColor, rtl: Bool? = nil) {
       var config = configuration ?? .plain()
       (config.contentInsets, config.titleLineBreakMode) = (.zero, .byTruncatingTail)
@@ -597,10 +624,12 @@ final class ContentColumn: NativeSlot {
   }
   extension InteractiveRowButton { fileprivate func configureInteractiveRowButton() { addTarget(self, action: #selector(pressed), for: .primaryActionTriggered) } }
   extension ContentToggle {
-    fileprivate func configurePlatformToggle(_ title: String, in context: NativeViewContext) {
+    fileprivate func configurePlatformToggle(_ title: String, font: NativeFont?, in context: NativeViewContext) {
       toggle.onChange = { [selection] in selection.value = $0 }
+      let caption = contentLabel(title, font: font ?? context.font(.body))
+      caption.configureAccessibility(isElement: false)
       let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-      row.append(contentLabel(title, font: context.font(.body)), share: 1)
+      row.append(caption, share: 1)
       row.append(toggle)
       content = row
     }

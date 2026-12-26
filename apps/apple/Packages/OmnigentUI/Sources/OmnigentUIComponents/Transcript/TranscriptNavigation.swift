@@ -125,11 +125,7 @@ nonisolated struct TranscriptFollow: Equatable {
   private(set) var hasUnseenOutput = false
   private(set) var isNearBottom = true
   private var (owesCatchUp, awaiting) = (false, false)
-  @MainActor static func waitForFrameLanding() async throws {
-    for _ in 0..<10 { try await Task.sleep(for: Theme.Timing.pause(.milliseconds(50))) }
-  }
   var showsJumpToLatest: Bool { !follows && !(awaiting && isNearBottom) }
-  var jumpTitle: String { pill.title }
   var pill: Pill { Pill(isShown: showsJumpToLatest, hasUnseenOutput: hasUnseenOutput) }
   mutating func scrollPhaseChanged(isUserScrolling: Bool) -> Bool {
     let ended = self.isUserScrolling && !isUserScrolling

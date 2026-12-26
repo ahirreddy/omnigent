@@ -176,8 +176,6 @@ nonisolated public enum BrowserExtensionPermissions {
   }
   /// The API permissions that carry no warning of their own, for the details list.
   public static func quietPermissions(of manifest: BrowserExtensionManifest) -> [String] { manifest.permissions.filter { apiWarnings[$0] == nil } }
-  /// Whether the extension can read and change every site.
-  public static func readsEverySite(_ manifest: BrowserExtensionManifest) -> Bool { manifest.hostPatterns.contains { everySite.contains($0) || host(of: $0) == "*" } }
   static func hostWarning(_ patterns: [String]) -> String? {
     guard !patterns.isEmpty else { return nil }
     if patterns.contains(where: { everySite.contains($0) || host(of: $0) == "*" }) { return "Read and change all your data on all websites" }

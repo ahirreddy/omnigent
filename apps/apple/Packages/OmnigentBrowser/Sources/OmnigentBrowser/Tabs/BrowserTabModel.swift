@@ -238,22 +238,16 @@ internal import os
   public func findSeedingSelection() {
     let inField = find.isVisible && find.isFieldFocused
     showFindBar()
-    if !inField { Task { await seedFindQuery(searches: false) } }
+    if !inField { Task { await seedFindQuery() } }
   }
-  /// Shows the find bar seeded with the page's selected line and selects the query.
-  public func showFindBarSeedingSelection() async {
-    if find.isVisible, find.isFieldFocused { showFindBar() } else { await seedFindQuery(searches: !find.isVisible) }
-  }
-  private func seedFindQuery(searches: Bool) async {
+  private func seedFindQuery() async {
     find.seedGeneration += 1
     let (generation, typed) = (find.seedGeneration, find.query)
     var seed: String?
     if let tab { do { if case .string(let text) = try await tab.evaluateJavaScript(Self.findSeedScript) { seed = BrowserFindModel.seed(fromSelection: text) } } catch { lastError = error } }
     guard generation == find.seedGeneration else { return }
-    let seeded = seed.flatMap { find.query == typed ? $0 : nil }
-    if let seeded { (find.query, find.selectAllRequest) = (seeded, find.selectAllRequest + 1) }
+    if let seed, find.query == typed { (find.query, find.selectAllRequest) = (seed, find.selectAllRequest + 1) }
     showFindBar()
-    if seeded != nil, searches { await findNext(forward: true) }
   }
   /// Highlights the next (or previous) match of `find.query`.
   public func findNext(forward: Bool = true) async {

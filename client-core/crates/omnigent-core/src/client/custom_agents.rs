@@ -5,47 +5,24 @@ use super::requests::{
 };
 use crate::creation::{CreationError, CreationHost, CreationSelection, is_branch_name};
 use crate::custom_agents::{AgentDraft, BundledSession, ManagedAgent};
-use crate::http::HttpHeader;
+use crate::http::{HttpHeader, MultipartPart, multipart_body};
 
 const MAX_BUNDLE_BYTES: usize = 10 * 1024 * 1024;
 
-struct Part<'a> {
-    name: &'a str,
-    filename: Option<String>,
-    content_type: &'a str,
-    bytes: &'a [u8],
-}
-impl<'a> Part<'a> {
-    fn bundle(filename: &str, bytes: &'a [u8]) -> Self {
-        Self {
-            name: "bundle",
-            filename: Some(filename.replace(['"', '\r', '\n'], "_")),
-            content_type: "application/gzip",
-            bytes,
-        }
-    }
+fn bundle_filename(filename: &str) -> String {
+    filename.replace(['"', '\r', '\n'], "_")
 }
 client_methods! {
     pub async fn install_agent_bundle(&self, bundle: &[u8], filename: &str, boundary: &str) -> ManagedAgent => {
         if bundle.is_empty() { return Err(invalid_input("The bundle is empty.")); }
         if bundle.len() > MAX_BUNDLE_BYTES { return Err(invalid_input("The bundle is larger than 10 MB.")); }
-        let prepared = self.prepare_multipart("/v1/agents", &[Part::bundle(filename, bundle)], boundary)?;
+        let safe = bundle_filename(filename);
+        let prepared = self.prepare_multipart("/v1/agents", &[MultipartPart { name: "bundle", filename: Some(&safe), content_type: "application/gzip", bytes: bundle }], boundary)?;
         let value = acknowledgement("/v1/agents", &dispatch!(self, self.write(prepared).await)?)?;
         ManagedAgent::from_value(&value).map_err(uncertain_ack("/v1/agents"))
     };
-    fn prepare_multipart(&self, path: &str, parts: &[Part<'_>], boundary: &str) -> Result<Prepared, SessionError> => {
-        let delimiter = format!("--{boundary}");
-        if boundary.is_empty() || parts.iter().any(|p| p.bytes.windows(delimiter.len()).any(|w| w == delimiter.as_bytes())) {
-            return Err(invalid_input("The upload could not be prepared. Try again."));
-        }
-        let mut body = Vec::new();
-        for part in parts {
-            let filename = part.filename.as_ref().map(|n| format!("; filename=\"{n}\"")).unwrap_or_default();
-            body.extend_from_slice(format!("{delimiter}\r\nContent-Disposition: form-data; name=\"{}\"{filename}\r\nContent-Type: {}\r\n\r\n", part.name, part.content_type).as_bytes());
-            body.extend_from_slice(part.bytes);
-            body.extend_from_slice(b"\r\n");
-        }
-        body.extend_from_slice(format!("{delimiter}--\r\n").as_bytes());
+    fn prepare_multipart(&self, path: &str, parts: &[MultipartPart<'_>], boundary: &str) -> Result<Prepared, SessionError> => {
+        let body = multipart_body(parts, boundary).map_err(|_| invalid_input("The upload could not be prepared. Try again."))?;
         let mut prepared = self.prepare("POST", path, &[], None)?;
         prepared.request.headers.push(HttpHeader::new("Content-Type", format!("multipart/form-data; boundary={boundary}")));
         prepared.request.body = Some(body);
@@ -73,9 +50,10 @@ client_methods! {
             "title" => (!title.is_empty()).then_some(title),
         ).to_string();
         let bundle = draft.bundle();
+        let safe = bundle_filename(&format!("{}.tar.gz", draft.name.trim()));
         let parts = [
-            Part { name: "metadata", filename: None, content_type: "application/json", bytes: metadata.as_bytes() },
-            Part::bundle(&format!("{}.tar.gz", draft.name.trim()), &bundle),
+            MultipartPart { name: "metadata", filename: None, content_type: "application/json", bytes: metadata.as_bytes() },
+            MultipartPart { name: "bundle", filename: Some(&safe), content_type: "application/gzip", bytes: &bundle },
         ];
         let receipt = self.submit_prepared_creation(self.prepare_multipart("/v1/sessions", &parts, boundary)?).await?;
         let launch = match self.launch_session_runner(&selection.host_id, &receipt.session_id, workspace, selection.git.as_ref()).await {
@@ -85,7 +63,3 @@ client_methods! {
         Ok(BundledSession { receipt, launch })
     };
 }
-
-#[cfg(test)]
-#[path = "custom_agents_tests.rs"]
-mod tests;

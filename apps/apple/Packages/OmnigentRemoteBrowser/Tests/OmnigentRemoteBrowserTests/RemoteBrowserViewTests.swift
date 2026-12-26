@@ -16,7 +16,7 @@ import VideoToolbox
   import OmnigentViewTesting
 
   @Suite("Remote browser Mac view", .serialized) struct RemoteBrowserMacViewTests {
-    private func loc(_ across: CGFloat, _ down: CGFloat) -> CGPoint { pnt(across, 1000 - down) }
+    private func loc(_ across: CGFloat, _ down: CGFloat) -> CGPoint { pos(across, 1000 - down) }
 
     @Test func codecSwitchRendererHandoffFittingAndZoom() async throws {
       let (hosted, surface) = await inControl()
@@ -45,13 +45,13 @@ import VideoToolbox
       let (hosted, view) = await inControl()
       defer { hosted.finish() }
       let (point, drv) = (loc(100, 350), hosted.drv)
-      _ = try (view.mouseDown(with: MacEvents.mouse(.leftMouseDown, at: point)), view.mouseUp(with: MacEvents.mouse(.leftMouseUp, at: point)))
+      _ = try (view.mouseDown(with: TestEvents.mouse(.leftMouseDown, at: point)), view.mouseUp(with: TestEvents.mouse(.leftMouseUp, at: point)))
       let clickOK = drv.mice.count == 2 && drv.mice[0].x == 100 && drv.mice[0].y == 100 && drv.mice[1].kind == .up
-      _ = try (view.scrollWheel(with: MacEvents.scroll(-30, 12, at: point)), view.scrollWheel(with: MacEvents.scroll(-30, 12, at: loc(100, 100))))
+      _ = try (view.scrollWheel(with: TestEvents.scroll(deltaY: -30, deltaX: 12, at: point)), view.scrollWheel(with: TestEvents.scroll(deltaY: -30, deltaX: 12, at: loc(100, 100))))
       let wheel = try req(drv.mice.last), wheelOK = drv.mice.count == 3 && wheel.dy == 30 && wheel.dx == -12
-      for pos in [loc(10, 300), loc(10, 10)] { view.mouseMoved(with: try MacEvents.mouse(.mouseMoved, at: pos)) }
+      for pointPos in [loc(10, 300), loc(10, 10)] { view.mouseMoved(with: try TestEvents.mouse(.mouseMoved, at: pointPos)) }
       let (moveKinds, far) = (Array(drv.mice.suffix(2).map(\.kind)), loc(5000, -5000))
-      _ = try (view.mouseDragged(with: MacEvents.mouse(.leftMouseDragged, at: far)), view.mouseUp(with: MacEvents.mouse(.leftMouseUp, at: far)))
+      _ = try (view.mouseDragged(with: TestEvents.mouse(.leftMouseDragged, at: far)), view.mouseUp(with: TestEvents.mouse(.leftMouseUp, at: far)))
       let dragEnd = (drv.mice.last?.x, drv.mice.last?.y)
       _ = NSApplication.shared
       let win = NSWindow(contentRect: CGRect(x: -60_000, y: -60_000, width: 1000, height: 1000), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -60,12 +60,12 @@ import VideoToolbox
       defer { win.contentView = nil }
       hosted.store.pasteboard.write("pasted")
       for (key, flags, exp) in [("c", NSEvent.ModifierFlags.command, "edit copy "), ("v", .command, "edit paste pasted"), ("z", [.command, .shift], "edit redo ")] {
-        chk(view.performKeyEquivalent(with: try MacEvents.key(.keyDown, key, flags: flags)), hosted.driverCalls.last == exp)
+        chk(view.performKeyEquivalent(with: try TestEvents.key(.keyDown, characters: key, modifiers: flags)), hosted.driverCalls.last == exp)
       }
-      let noQuit = !view.performKeyEquivalent(with: try MacEvents.key(.keyDown, "q", flags: .command))
+      let noQuit = !view.performKeyEquivalent(with: try TestEvents.key(.keyDown, characters: "q", modifiers: .command))
       await hosted.hostSends(HostedStore.snap(edit: false))
-      let roCopy = view.performKeyEquivalent(with: try MacEvents.key(.keyDown, "c", flags: .command))
-      _ = try (view.keyUp(with: MacEvents.key(.keyUp, "\r", code: 36)), view.flagsChanged(with: MacEvents.flags(code: 56, flags: .maskShift)))
+      let roCopy = view.performKeyEquivalent(with: try TestEvents.key(.keyDown, characters: "c", modifiers: .command))
+      _ = try (view.keyUp(with: TestEvents.key(.keyUp, characters: "\r", keyCode: 36)), view.flagsChanged(with: TestEvents.flags(keyCode: 56, flags: .maskShift)))
       let none = rng(NSNotFound, 0)
       _ = (view.insertText("a", replacementRange: none), view.setMarkedText("か", selectedRange: rng(1, 0), replacementRange: none))
       let hadMark = view.hasMarkedText() && view.markedRange() == rng(0, 1)
@@ -74,17 +74,17 @@ import VideoToolbox
       var snap = HostedStore.snap(viewport: vpt(2000, 1000, 2))
       snap.textInput = RemoteBrowserTextInput(mode: .text, caret: RemoteRect(x: 700, y: 80, width: 0, height: 32))
       await hosted.hostSends(snap)
-      let caretRng = rng(0, 0), pos = unsafe view.firstRect(forCharacterRange: caretRng, actualRange: nil)
+      let caretRng = rng(0, 0), caretRect = unsafe view.firstRect(forCharacterRange: caretRng, actualRange: nil)
       let viewRect = view.convert(CGRect(x: 350, y: 290, width: 0, height: 16), to: nil)
       snap.textInput.caret?.x = -100
       await hosted.hostSends(snap)
       let (watching, passive) = await inControl(HostedStore.snap(owner: .agent, holder: .nobody))
       defer { watching.finish() }
-      _ = try (passive.mouseDown(with: MacEvents.mouse(.leftMouseDown, at: point)), passive.keyUp(with: MacEvents.key(.keyUp)), passive.commitText("x", replacementRange: caretRng))
+      _ = try (passive.mouseDown(with: TestEvents.mouse(.leftMouseDown, at: point)), passive.keyUp(with: TestEvents.key(.keyUp)), passive.commitText("x", replacementRange: caretRng))
       chk(
         clickOK, wheelOK, moveKinds == [.move, .leave], dragEnd == (999, 0), noQuit, roCopy,
         drv.keys.contains { $0.key == "Enter" && $0.kind == .keyUp }, drv.keys.contains { $0.key == "Shift" }, hadMark,
-        drv.ime.map(\.op) == [.commit, .setComposition, .finish, .cancel], pos == win.convertToScreen(viewRect),
+        drv.ime.map(\.op) == [.commit, .setComposition, .finish, .cancel], caretRect == win.convertToScreen(viewRect),
         unsafe view.firstRect(forCharacterRange: caretRng, actualRange: nil) == fallback,
         watching.drv.mice.isEmpty, watching.drv.keys.isEmpty, watching.drv.ime.isEmpty)
     }
@@ -113,11 +113,11 @@ import VideoToolbox
       return snap
     }
     func tap(_ across: CGFloat, _ down: CGFloat, double: Bool = false) {
-      let rec = ScriptedTap(at: pnt(across, down))
+      let rec = ScriptedTap(at: pos(across, down))
       if double { touch.handleDoubleTap(rec) } else { touch.handleTap(rec) }
     }
     func drag(_ phase: UIGestureRecognizer.State, _ xVal: CGFloat, _ yVal: CGFloat, mvY: CGFloat = 0, spY: CGFloat = 0) {
-      (pan.phase, pan.point, pan.moved, pan.speed) = (phase, pnt(xVal, yVal), pnt(0, mvY), pnt(0, spY))
+      (pan.phase, pan.point, pan.moved, pan.speed) = (phase, pos(xVal, yVal), pos(0, mvY), pos(0, spY))
       touch.handlePan(pan)
     }
     func wait(_ check: () -> Bool) async -> Bool {
@@ -134,14 +134,14 @@ import VideoToolbox
       defer { page.finish() }
       _ = (page.tap(100, 350), page.tap(100, 100))
       let tapOK = page.mice.map(\.kind) == [.move, .down, .up] && page.mice.map(\.y) == [100, 100, 100]
-      page.touch.handleTwoFingerTap(ScriptedTap(at: pnt(600, 700)))
+      page.touch.handleTwoFingerTap(ScriptedTap(at: pos(600, 700)))
       let rightOK = page.mice.suffix(3).map(\.button) == [nil, .right, .right] && page.mice.last?.y == 450
-      let before = try req(page.touch.css(pnt(400, 500)))
+      let before = try req(page.touch.css(pos(400, 500)))
       page.tap(400, 500, double: true)
-      let after = try req(page.touch.css(pnt(400, 500))), zoomOK = page.view.zoom.scale == RemoteZoomState.doubleTapScale && abs(after.x - before.x) < 0.001
+      let after = try req(page.touch.css(pos(400, 500))), zoomOK = page.view.zoom.scale == RemoteZoomState.doubleTapScale && abs(after.x - before.x) < 0.001
       page.tap(400, 500, double: true)
       let unzoomed = !page.view.zoom.isZoomed
-      page.pinch.point = pnt(500, 500)
+      page.pinch.point = pos(500, 500)
       for (phase, scale): (UIGestureRecognizer.State, CGFloat) in [(.began, 1), (.changed, 10), (.ended, 1)] {
         (page.pinch.phase, page.pinch.scale) = (phase, scale)
         page.touch.handlePinch(page.pinch)
@@ -149,13 +149,13 @@ import VideoToolbox
       let maxPinch = page.view.zoom.scale == RemoteZoomState.maxScale
       page.tap(500, 500, double: true)
       let base = page.mice.count
-      for (phase, pos): (UIGestureRecognizer.State, CGPoint) in [(.began, pnt(200, 300)), (.changed, pnt(260, 300)), (.ended, pnt(260, 320))] {
-        (page.longPress.phase, page.longPress.point) = (phase, pos)
+      for (phase, pointPos): (UIGestureRecognizer.State, CGPoint) in [(.began, pos(200, 300)), (.changed, pos(260, 300)), (.ended, pos(260, 320))] {
+        (page.longPress.phase, page.longPress.point) = (phase, pointPos)
         page.touch.handleLongPress(page.longPress)
       }
       let showedMenu = await page.wait { !page.editMenu.presentedAt.isEmpty }, lpOK = page.mice.dropFirst(base).first?.kind == .move && page.mice.last?.kind == .up
       let hover = ScriptedHover()
-      (hover.point, hover.phase) = (pnt(300, 400), .changed)
+      (hover.point, hover.phase) = (pos(300, 400), .changed)
       page.touch.handleHover(hover)
       hover.phase = .ended
       page.touch.handleHover(hover)
@@ -241,17 +241,17 @@ struct RemoteBrowserModelAndVideoTests {
     chk(
       !short.scrolled(scrollM(100, cHgt: 700)), viewing.kind == .viewing, !viewing.canTakeOver,
       RemoteControlStatus(connection: .connecting, control: nil).kind == .unavailable, wide.scale == 1,
-      wide.contentRect == CGRect(x: 360, y: 0, width: 1280, height: 800), wide.cssPoint(for: pnt(100, 10)) == nil,
-      wide.cssPoint(for: pnt(100, 10), clamped: true) == pnt(0, 10), tall.scale == 0.5, tall.cssPoint(for: pnt(320, 500)) == pnt(640, 400),
-      tall.viewPoint(for: pnt(640, 400)) == pnt(320, 500), tall.cssLength(10) == 20,
+      wide.contentRect == CGRect(x: 360, y: 0, width: 1280, height: 800), wide.cssPoint(for: pos(100, 10)) == nil,
+      wide.cssPoint(for: pos(100, 10), clamped: true) == pos(0, 10), tall.scale == 0.5, tall.cssPoint(for: pos(320, 500)) == pos(640, 400),
+      tall.viewPoint(for: pos(640, 400)) == pos(320, 500), tall.cssLength(10) == 20,
       Geo.viewport(videoSize: dim(2560, 1600), deviceScale: 2) == vpt(1280, 800, 2), Geo.viewport(videoSize: dim(10, 10), deviceScale: .nan).dpr == 1)
   }
 
   @Test func inputMapping() throws {
     let geom = try req(Geo(viewport: viewport, bounds: dim(640, 400)))
     func map(_ ptr: Ptr) -> MouseInput? { Map.mouse(ptr, geometry: geom) }
-    let mapped = try req(map(Ptr(kind: .press, location: pnt(100, 50), button: .right, clickCount: 2, modifiers: [.shift, .command, .rightMouse])))
-    let scrolled = try req(map(Ptr(kind: .wheel, location: pnt(10, 10), deltaY: -30))), out = pnt(700, 10)
+    let mapped = try req(map(Ptr(kind: .press, location: pos(100, 50), button: .right, clickCount: 2, modifiers: [.shift, .command, .rightMouse])))
+    let scrolled = try req(map(Ptr(kind: .wheel, location: pos(10, 10), deltaY: -30))), out = pos(700, 10)
     let drag = map(Ptr(kind: .move, location: out, modifiers: [.leftMouse])), rel = try req(map(Ptr(kind: .release, location: out, modifiers: [.leftMouse, .shift])))
     let surr = Map.keys([
       NativeKeyInput(kind: .rawKeyDown, nativeKeyCode: 0, character: 0xD83D),
@@ -265,7 +265,7 @@ struct RemoteBrowserModelAndVideoTests {
     for (code, chars, exp) in [(UInt16(36), "\r", "Enter"), (123, "\u{F702}", "ArrowLeft"), (0, "", "Dead")] { #expect(Map.key(macKeyCode: code, characters: chars) == exp) }
     #if os(macOS)
       func macKeys(_ type: NSEvent.EventType, _ code: UInt16, _ chars: String, _ flags: NSEvent.ModifierFlags = [], _ rep: Bool = false) throws -> [KeyInput] {
-        let evt = try MacEvents.key(type, chars, code: code, flags: flags, rep: rep)
+        let evt = try TestEvents.key(type, characters: chars, keyCode: code, modifiers: flags, isRepeat: rep)
         return Map.keys(InputTranslator.keyInputs(for: evt), characters: evt.characters ?? "")
       }
       let (letter, arrow, copy, keyUp) = try (macKeys(.keyDown, 0, "a", .shift), macKeys(.keyDown, 123, "\u{F702}", [], true), macKeys(.keyDown, 8, "c", .command), macKeys(.keyUp, 0, "a"))
@@ -335,37 +335,36 @@ struct RemoteBrowserModelAndVideoTests {
     for size in [dim(.nan, .nan), dim(.infinity, -1), .zero] {
       if let clamped = Mode.fitWindow.request(viewSize: size, screenScale: .nan) { chk(clamped.viewport.width <= 3840, clamped.viewport.height <= 3840) }
     }
-    let defs = try req(UserDefaults(suiteName: "remote-viewport-mode-tests"))
-    defs.removePersistentDomain(forName: "remote-viewport-mode-tests")
+    let defs = try isolatedDefaults("remote-viewport-mode")
     try RemoteViewportModeDefaults.save(.mobile(site: true), defs)
     let savedMode = RemoteViewportModeDefaults.load(defs)
     defs.set("not json", forKey: RemoteViewportModeDefaults.key)
     let host = FixtureRemoteBrowser(latency: .milliseconds(5)), store = RemoteBrowserStore(sessionID: "conv_a", tabID: "btab_1")
     defer { store.viewportMode = .keep }
     _ = (host.addTab(id: "btab_1", url: "https://example.com/"), store.attach(using: host, mode: .control, hostID: nil))
-    #expect(try await wait { store.snapshot.connection == .attached(mode: .control) })
+    #expect(await eventually(timeout: .seconds(2)) { store.snapshot.connection == .attached(mode: .control) })
     store.viewportMode = .mobile(site: false)
     store.viewChanged(size: phone, scale: 3)
-    let mobOK = try await wait { store.snapshot.viewport?.width == 393 }, mobDpr = store.snapshot.viewport?.dpr == 3 && store.showsOwnViewport
+    let mobOK = await eventually(timeout: .seconds(2)) { store.snapshot.viewport?.width == 393 }, mobDpr = store.snapshot.viewport?.dpr == 3 && store.snapshot.viewportScope == .control
     store.requestMobileWebsite(true)
     let siteMode = store.viewportMode == .mobile(site: true)
     store.viewportMode = .keep
-    let keepOK = try await wait { store.snapshot.viewport?.width == 1280 }
+    let keepOK = await eventually(timeout: .seconds(2)) { store.snapshot.viewport?.width == 1280 }
     store.detach()
-    let (bounds, anchor) = (dim(1000, 800), pnt(700, 400)), base = try req(Geo(viewport: viewport, bounds: bounds))
+    let (bounds, anchor) = (dim(1000, 800), pos(700, 400)), base = try req(Geo(viewport: viewport, bounds: bounds))
     var zoom = RemoteZoomState()
     let before = try req(base.cssPoint(for: anchor))
     zoom.zoom(by: 2, anchor: anchor, fit: base.contentRect, bounds: bounds)
     let after = try req(zoom.apply(to: base).cssPoint(for: anchor))
     let z2OK = zoom.scale == 2 && abs(after.x - before.x) < 0.001 && abs(after.y - before.y) < 0.001
-    let over = pnt(0, -zoom.contentRect(fit: base.contentRect).minY + 30)
+    let over = pos(0, -zoom.contentRect(fit: base.contentRect).minY + 30)
     let panOK = abs(zoom.pan(by: over, fit: base.contentRect, bounds: bounds).y - 30) < 1e-9
     zoom.zoom(by: 50, anchor: .zero, fit: base.contentRect, bounds: bounds, elastic: true)
     let elasticOK = zoom.scale > RemoteZoomState.maxScale
     zoom.settle(anchor: .zero, fit: base.contentRect, bounds: bounds)
     let settledOK = zoom.scale == RemoteZoomState.maxScale
     zoom.toggle(at: anchor, fit: base.contentRect, bounds: bounds)
-    var (mom, dist) = (RemoteMomentum(velocity: pnt(0, 3000)), 0.0)
+    var (mom, dist) = (RemoteMomentum(velocity: pos(0, 3000)), 0.0)
     while !mom.isFinished { dist += mom.step(1.0 / 60).y }
     let total = 3000 / (1000 * -log(Phys.decelerationRate)), band = Phys.rubberBand(20, dimension: 800)
     let scroll = scrollM(0, wid: 390, hgt: 664, cHgt: 3000), ind = try req(RemoteScrollIndicator(metrics: scroll, content: CGRect(x: 0, y: 0, width: 390, height: 664)))
@@ -375,7 +374,7 @@ struct RemoteBrowserModelAndVideoTests {
       reqMode(fixed)?.viewport == vpt(3840, 200, 2), RemoteViewportSize(width: .max, height: .min, dpr: .infinity).viewport == vpt(3840, 200, 3),
       ImeRange(rng(Int(UInt32.max) + 5, 5))?.end == .max, ImeRange(rng(NSNotFound, 0)) == nil, savedMode == .mobile(site: true),
       RemoteViewportModeDefaults.load(defs) == .keep, mobOK, mobDpr, siteMode, keepOK, z2OK, panOK, elasticOK, settledOK, zoom == RemoteZoomState(),
-      abs(dist - total) < 15, band > 0, band < 20, Phys.springBack(60, elapsed: 1) == 0, !Phys.canScroll(by: pnt(0, 10), metrics: scroll).y,
-      Phys.canScroll(by: pnt(0, -10), metrics: scroll).y, abs(ind.scrollOffset(thumbCenterY: ind.track.midY, metrics: scroll) - (3000 - 664) / 2) < 1)
+      abs(dist - total) < 15, band > 0, band < 20, Phys.springBack(60, elapsed: 1) == 0, !Phys.canScroll(by: pos(0, 10), metrics: scroll).y,
+      Phys.canScroll(by: pos(0, -10), metrics: scroll).y, abs(ind.scrollOffset(thumbCenterY: ind.track.midY, metrics: scroll) - (3000 - 664) / 2) < 1)
   }
 }

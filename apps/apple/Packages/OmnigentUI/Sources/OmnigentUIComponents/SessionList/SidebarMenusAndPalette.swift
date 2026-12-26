@@ -25,7 +25,7 @@ struct DisplayMenu {
     set(copy)
   }
   func detailBinding(_ det: SessionRowDetail) -> NativeValue<Bool> {
-    NativeValue({ options.details.contains(det) }, { val in mutate { $0.details.set(det, val) } })
+    NativeValue({ options.details.contains(det) }, { val in mutate { $0.details.setMember(det, present: val) } })
   }
   func binding<Value>(_ path: WritableKeyPath<SessionDisplayOptions, Value>) -> NativeValue<Value> {
     NativeValue({ options[keyPath: path] }, { val in mutate { $0[keyPath: path] = val } })
@@ -116,6 +116,16 @@ nonisolated struct GroupSortChoice: Hashable, Identifiable {
     }
     return result
   }
+  #if os(iOS)
+    func menuEntries(run: @escaping @MainActor (Item) -> Void) -> [TabMenuEntry] {
+      var out: [TabMenuEntry] = []
+      for group in groups where !group.items.isEmpty {
+        if let title = group.title { out.append(.header(title)) } else if !out.isEmpty { out.append(.divider) }
+        out += group.items.map { item in .item(item.title, symbol: item.symbol, id: item.identifier, enabled: item.enabled, checked: item.checked) { run(item) } }
+      }
+      return out
+    }
+  #endif
 }
 struct SidebarGadgets {
   struct Snapshot: Equatable {

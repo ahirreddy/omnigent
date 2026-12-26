@@ -38,11 +38,8 @@ struct WorkspaceStoreTests {
       await wks.loadEnvironment()
       chk(wks.environmentIsAbsent == abs, !nilEnv || wks.environment == nil)
     }
-    wks.changedFilesInvalidated(environmentID: "other", update: .unavailable(message: "m"))
-    chk(wks.changesRevision == 0)
-    wks.changedFilesInvalidated(environmentID: "default", update: .unavailable(message: "m"))
     await #expect(throws: CoreError.self) { _ = try await wks.listDirectory("/outer") }
-    chk(wks.changesRevision == 1, !wks.canBrowseHost, wks.workingFolder == "/work/repo")
+    chk(!wks.canBrowseHost, wks.workingFolder == "/work/repo")
     var owner = try req(conn.sess())
     owner.permissionLevel = 4
     conn.sessionList.put(owner)
@@ -330,20 +327,15 @@ struct SessionListIndexTests {
       change()
       expectMatchesCore(store)
     }
-    func mut(_ base: SessionSummary, _ edit: (inout SessionSummary) -> Void) -> SessionSummary {
-      var copy = base
-      edit(&copy)
-      return copy
-    }
     store.reset([
-      mut(row("a", 1)) { $0.configuration = CoreFix.config(online: false) }, row("b", 2),
+      modifying(row("a", 1)) { $0.configuration = CoreFix.config(online: false) }, row("b", 2),
       row("c", 3),
     ])
     var rev = store.placementRevision
     for (moved, act): (Bool, () -> Void) in [
       (
         false,
-        { store.put(mut(self.row("a", 1)) { $0.configuration = CoreFix.config(online: true) }) }
+        { store.put(modifying(self.row("a", 1)) { $0.configuration = CoreFix.config(online: true) }) }
       ),
       (
         false,
@@ -353,7 +345,7 @@ struct SessionListIndexTests {
         }
       ),
       (true, { store.put(self.row("a", 9, pin: true)) }),
-      (true, { store.put(mut(self.row("a", 9, pin: true)) { $0.workspace = "/work/a" }) }),
+      (true, { store.put(modifying(self.row("a", 9, pin: true)) { $0.workspace = "/work/a" }) }),
       (true, { store.searchText = "session b" }), (false, { store.searchText = "Session B" }),
       (true, { store.filter = .archived }), (true, { store.put(self.row("d", 4, arch: true)) }),
     ] {
@@ -392,8 +384,8 @@ struct SessionListIndexTests {
     if let dropped { followed.follow(dropped) }
     dropped = nil
     chk(ok({ followed.filter = .archived }, heldObj == nil), follower.told == 4)
-    let chg = mut(rowSum("a", 9)) { $0.preview = "new" }
-    let ren = mut(chg) { $0.title = "Renamed" }
+    let chg = modifying(rowSum("a", 9)) { $0.preview = "new" }
+    let ren = modifying(chg) { $0.title = "Renamed" }
     checkObs(readsA, false) { store.put(rowSum("b", 3)) }
     checkObs(readsA, true) { store.put(rowSum("a", 5)) }
     checkObs(noAct, false) { store.put(chg) }
@@ -461,15 +453,15 @@ struct SessionListIndexTests {
         saved.sessionListAccountID == nil),
       ok(
         { saved.apply(.savedListShown(serverUrl: url, viewerId: "viewer")) },
-        paging.openFolderIDs == ["runs"]))
+        paging.sidebarFolders == ["runs"]))
     paging.setOpenFolders(["work"])
     saved.setPhase(
       .connected(
         server: .init(
           baseUrl: url, serverName: nil, userId: "viewer", accountId: acct, mode: .accounts)))
-    chk(paging.openFolderIDs == ["work"])
+    chk(paging.sidebarFolders == ["work"])
     saved.applyAll(
       .savedListShown(serverUrl: nil, viewerId: nil), .connectionChanged(phase: .disconnected))
-    chk(paging.openFolderIDs.isEmpty)
+    chk(paging.sidebarFolders.isEmpty)
   }
 }

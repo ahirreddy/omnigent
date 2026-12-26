@@ -96,7 +96,7 @@ struct SidebarView {
   func expansion(of title: String) -> NativeValue<Bool> { NativeValue({ !collapsedTitles.contains(title) }, { setSectionExpanded(title, $0) }) }
   private func setSectionExpanded(_ title: String, _ expanded: Bool) {
     guard searchText.isEmpty else {
-      memory.behavior.searchCollapsed.set(title, !expanded)
+      memory.behavior.searchCollapsed.setMember(title, present: !expanded)
       return
     }
     var titles = memory.collapsedSections.value.split(separator: "\n").map(String.init)
@@ -111,7 +111,7 @@ struct SidebarView {
   func projectExpansion(_ id: String) -> NativeValue<Bool> { NativeValue({ expandedProjects.contains(id) }, { setProjectExpanded(id, $0) }) }
   private func setProjectExpanded(_ id: String, _ expanded: Bool) {
     var ids = expandedProjects
-    ids.set(id, expanded)
+    ids.setMember(id, present: expanded)
     setExpandedProjects(ids)
     if !expanded { memory.shownInProject[id] = nil }
   }

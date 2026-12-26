@@ -5,11 +5,10 @@ import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
-  typealias ToolCodePanel = MacCodeBlock.Panel
 #else
   import UIKit
-  typealias ToolCodePanel = MobileBoundedCodeBlock.Panel
 #endif
+typealias ToolCodePanel = NativeCodeBlock.Panel
 
 private typealias TextStyle = TranscriptNativeTextStyle
 private typealias DetailStyle = TranscriptToolDetailStyle
@@ -17,13 +16,6 @@ private typealias DetailSec = TranscriptToolDetailSection
 private typealias DetailContent = TranscriptToolDetailValue.Content
 
 extension NativeView {
-  func addDecorative(_ views: [NativeView], interactive: Bool = true) {
-    for view in views {
-      view.configureAccessibility(isElement: false)
-      if !interactive { view.setInteractionEnabled(false) }
-      addSubview(view)
-    }
-  }
   @discardableResult func stackFrame(_ originX: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat)
     -> CGFloat
   {
@@ -33,17 +25,13 @@ extension NativeView {
   @discardableResult func placeRTL(
     _ lead: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat, in span: CGFloat, _ rtl: Bool
   ) -> CGFloat {
-    frame = .rtl(leading: lead, top: top, width: width, height: height, in: span, rtl: rtl)
+    place(in: .rtl(leading: lead, top: top, width: width, height: height, in: span, rtl: rtl))
     return frame.maxY
   }
 }
 extension NativeViewContext {
   var isLiveAnimating: Bool { !accessibilityReduceMotion && appearsActive && windowIsActive }
-  func localized(_ resource: LocalizedStringResource) -> String {
-    var copy = resource
-    copy.locale = locale
-    return String(localized: copy)
-  }
+  func localized(_ resource: LocalizedStringResource) -> String { locale.locRes(resource) }
 }
 extension TranscriptNativeCellView {
   func resizeIfHeightChanged(tolerance: CGFloat = 0, _ update: () -> Void) {
@@ -75,17 +63,14 @@ struct TranscriptToolDetailStyle {
     self.init(style.environment.values ?? TabCtx(), wrap: style.codeWrapBinding)
   }
   func showCode(_ code: String, language: String?, maxLines: Int, in panel: ToolCodePanel) {
+    let block = NativeCodeBlock(
+      code: code, language: language, maxLines: maxLines, wraps: wrap,
+      isOpen: values.markdownBlockIsOpen, codeFont: text.code)
     #if os(macOS)
-      let block = MacCodeBlock(
-        code: code, language: language, maxLines: maxLines, wraps: wrap,
-        isOpen: values.markdownBlockIsOpen, codeFont: text.code)
       panel.show(block, style: text, isEnabled: values.isEnabled, direction: values.layoutDirection)
     #else
       panel.applyLayoutDirection(values.isRightToLeft)
       panel.setInteractionEnabled(values.isEnabled)
-      let block = MobileBoundedCodeBlock(
-        code: code, language: language, maxLines: maxLines, wraps: wrap,
-        isOpen: values.markdownBlockIsOpen, codeFont: text.code)
       panel.show(block, style: text)
     #endif
   }
@@ -155,7 +140,7 @@ final class TranscriptToolDetails: TranscriptFlippedView {
         fileCards?.retire()
         detachView(&fileCards)
       } else {
-        let cards = mount(&fileCards) {
+        let cards = ensure(&fileCards) {
           let cards = TranscriptFileCards(style: textStyle)
           #if os(iOS)
             cards.addInteraction(UIContextMenuInteraction(delegate: self))
@@ -346,7 +331,7 @@ final class TranscriptToolDetailSection: TranscriptFlippedView {
     }
     identify(id)
     if let copy, let title {
-      let btn = mount(&copyButton) { NativeToolCopyButton(frame: .zero) }
+      let btn = ensure(&copyButton) { NativeToolCopyButton(frame: .zero) }
       btn.show(label: sloc("Copy \(title)"), enabled: style.values.isEnabled, sourceChanged: copyText != copy) { copy }
       copyText = copy
     } else {
@@ -370,37 +355,6 @@ final class TranscriptToolDetailSection: TranscriptFlippedView {
       top = hdrH + Gap.extraSmall
     }
     return value.stackFrame(0, top, width, value.place(width: width))
-  }
-}
-final class TranscriptToolRawSections: TranscriptFlippedView, NativeMeasuring {
-  private var (sections, order) = ([:] as [DetailSec.ID: DetailSec], [] as [DetailSec.ID])
-  func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let wid = limit.width ?? bounds.width
-    return cgSize(wid, place(width: wid))
-  }
-  func show(_ parts: [DetailSection], row: String, style: TranscriptToolDetailStyle) {
-    var next: [DetailSec.ID] = []
-    DetailSec.Item.forEach(parts, row: row) { key, item in
-      next.append(key)
-      let view = sections[key] ?? DetailSec()
-      if sections[key] == nil {
-        sections[key] = view
-        addSubview(view)
-      }
-      view.show(item, style: style)
-    }
-    let kept = Set(next)
-    for key in order where !kept.contains(key) { sections.removeValue(forKey: key)?.removeFromSuperview() }
-    order = next
-  }
-  func place(width: CGFloat) -> CGFloat {
-    var top: CGFloat = 0
-    for key in order {
-      guard let view = sections[key] else { continue }
-      if top > 0 { top += Gap.medium }
-      top = view.stackFrame(0, top, width, view.place(width: width))
-    }
-    return top
   }
 }
 final class TranscriptToolDetailValue: TranscriptFlippedView {

@@ -1,5 +1,5 @@
-//! Core decision parsing, schema validation, permission capabilities, ledger lifecycle, and
-//! HTTP resolution mapping tests.
+//! Core decision parsing, schema validation, permission capabilities, and HTTP resolution
+//! mapping tests.
 
 #![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::form::{MAX_FIELD_OPTIONS, MAX_FORM_FIELDS};
@@ -13,9 +13,7 @@ use crate::testing::{asserts, dbg_has_all, eqs, for_cases};
 use DecisionKind as Kind;
 use DecisionResponse as Resp;
 use FieldKind as FK;
-use omnigent_protocol::{
-    ElicitationAction, ElicitationRequest, ElicitationValue, FromWire, ServerStreamEvent,
-};
+use omnigent_protocol::{ElicitationAction, ElicitationRequest, ElicitationValue, FromWire};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 pub(super) fn req(value: Value) -> ElicitationRequest {
@@ -80,9 +78,6 @@ pub(super) fn kinds(d: &Decision) -> Vec<FK> {
 }
 fn dec(name: &str) -> Decision {
     card(&fixture_json(&format!("decisions/{name}.json")), "session")
-}
-fn ev(v: Value) -> ServerStreamEvent {
-    ServerStreamEvent::from_value(v).unwrap()
 }
 
 #[test]
@@ -236,54 +231,18 @@ fn external_handoff_permissions_and_feedback() {
 }
 
 #[test]
-fn ledger_reconciliation_aging_routes_and_status_mapping() {
-    let mut d = SessionDecisions::new("fixture-session");
-    let out: Vec<_> = fixture_lines("events/EventParity--ElicitationResolutionRequiresExactIDAndToolOutputCannotResolveIt.jsonl").into_iter().map(|l| d.apply_event(&ev(l))).collect();
-    chk(
-        &out,
-        "[Some(Request(Added)), None, Some(Resolved(Unknown)), Some(Resolved(Retired(AnsweredElsewhere)))]",
-    );
-    let replay = fixture_lines(
-        "events/LiveEventReconciliation--ResolvedElicitationReplayCannotReappearAndUnknownResolutionDoesNotStopResponse.jsonl",
-    );
-    let mut rep = SessionDecisions::new("fixture-session");
-    for l in &replay {
-        rep.apply_event(&ev(l.clone()));
-    }
-    rep.reconcile(&[req(replay[4].clone())]);
-    chk(
-        &rep.prepare_resolve("ask1", &Resp::Approve, false),
-        "AlreadyResolved",
-    );
+fn resolve_routes_and_status_mapping() {
+    let ep = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
     let child = fixture_lines(
         "events/LiveConversationReducer--ApprovalAndSingleFieldQuestionUseOriginatingSession.jsonl",
     );
-    let mut par = SessionDecisions::new("parent");
-    par.apply_event(&ev(child[0].clone()));
-    let ep = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
-    let http1 = par
-        .prepare_resolve(
-            "ask1",
-            &Resp::Answer {
-                value: "Yes".into(),
-            },
-            false,
-        )
+    let http1 = card(&child[0], "parent")
+        .resolve_request(&Resp::Answer {
+            value: "Yes".into(),
+        })
         .unwrap()
         .http_request(&ep, None, ResolveRoute::Dedicated)
         .unwrap();
-    par.apply_event(&ev(child[1].clone()));
-    let mut l = SessionDecisions::new("conv_a");
-    let ask = |id: &str| req(json!({"elicitation_id": id, "params": {"message": "Ok?"}}));
-    l.apply_request(&ask("ask1"));
-    let ro_err = l.prepare_resolve("ask1", &Resp::Approve, true);
-    l.record_answered("ask1", Resp::Approve).unwrap();
-    let stale = l.apply_request(&ask("ask1"));
-    for i in 0..=MAX_RETIRED_IDS {
-        l.apply_resolved(
-            &serde_json::from_value(json!({"elicitation_id": format!("gone-{i}")})).unwrap(),
-        );
-    }
     let resolve = card(
         &json_str(r#"{"elicitation_id":"elicit_1","params":{"target_session_id":"child"}}"#),
         "parent",
@@ -309,10 +268,8 @@ fn ledger_reconciliation_aging_routes_and_status_mapping() {
         })),
         "Uncertain|slow",
     );
-    asserts! { rep.entries().is_empty(); !l.is_retired("gone-0"); l.is_retired(&format!("gone-{MAX_RETIRED_IDS}")); }
     eqs! {
-        (http1.url.as_str(), par.pending().count()) => ("http://127.0.0.1:6767/v1/sessions/child1/elicitations/ask1/resolve", 0);
-        (ro_err, stale) => (Err(DecisionError::ReadOnly), RequestOutcome::Stale);
+        http1.url.as_str() => "http://127.0.0.1:6767/v1/sessions/child1/elicitations/ask1/resolve";
         (http2.url.as_str(), header(&http2, "X-Databricks-Org-Id"), header(&http2, "Authorization")) => (format!("{root}/v1/sessions/child/events").as_str(), Some("123"), Some("Bearer fixture-token"));
     }
 }
@@ -325,10 +282,8 @@ fn server_client_wire_parity_for_forms_questions_and_permissions() {
         let snap = &lines[0]["response"];
         let pending: Vec<ElicitationRequest> =
             serde_json::from_value(snap["pending_elicitations"].clone()).unwrap();
-        let mut d = SessionDecisions::new(snap["id"].as_str().unwrap());
-        d.reconcile(&pending);
-        let res = d
-            .prepare_resolve(&pending[0].elicitation_id, resp, false)
+        let res = Decision::from_request(&pending[0], snap["id"].as_str().unwrap())
+            .resolve_request(resp)
             .map(|r| {
                 let h = r.http_request(&ep, None, ResolveRoute::Dedicated).unwrap();
                 let b: Value = serde_json::from_slice(h.body.as_deref().unwrap()).unwrap();

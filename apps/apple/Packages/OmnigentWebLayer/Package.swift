@@ -26,6 +26,7 @@ let package = Package(
     // NSEvent translation and IME composition, shared with the remote browser.
     .package(path: "../OmnigentInput"),
     .package(path: "../OmnigentViewTesting"),
+    .package(path: "../OmnigentTestSupport"),
   ],
   targets: [
     // The wire schema and Mach transport, shared with the host (apps/apple/WebHost), which
@@ -49,8 +50,9 @@ let package = Package(
     .testTarget(
       name: "OmnigentWebLayerTests",
       dependencies: [
-        .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"), "OmnigentWebLayer",
-        "OWLProtocol", "OWLProtocolCallers",
+        .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
+        .product(name: "OmnigentTestPrimitives", package: "OmnigentTestSupport"),
+        "OmnigentWebLayer", "OWLProtocol", "OWLProtocolCallers",
         .product(name: "OmnigentInput", package: "OmnigentInput"),
       ],
       swiftSettings: mainActorSwiftSettings

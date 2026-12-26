@@ -684,13 +684,13 @@ public final class NativeIcon: NativeIconBase {
   }
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
   /// Displays `symbol` (or clears the image when `nil`) with optional point size and tint.
-  public func show(symbol: String?, pointSize: CGFloat? = nil, tintColor: NativeColor? = nil) {
+  public func show(symbol: String?, pointSize: CGFloat? = nil, weight: NativeFontWeight = .regular, tintColor: NativeColor? = nil) {
     #if os(macOS)
       image = NativeImage.plainSymbol(symbol)
-      if let pointSize { symbolConfiguration = .init(pointSize: pointSize, weight: .regular) }
+      if let pointSize { symbolConfiguration = .init(pointSize: pointSize, weight: weight) }
       contentTintColor = tintColor ?? .secondaryLabel
     #else
-      image = symbol.flatMap { UIImage(systemName: $0, withConfiguration: pointSize.map { UIImage.SymbolConfiguration(pointSize: $0) }) }
+      image = symbol.flatMap { UIImage(systemName: $0, withConfiguration: pointSize.map { UIImage.SymbolConfiguration(pointSize: $0, weight: weight.symbolWeight) }) }
       self.tintColor = tintColor ?? .secondaryLabel
     #endif
   }

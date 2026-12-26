@@ -331,8 +331,6 @@ struct HostOfflineWatch: Equatable {
   public let sessionID: String
   /// The journal.
   public private(set) var journal = Journal.idle
-  /// A task the tab should scroll to and flash, from its chat marker; the tab clears it.
-  public var taskToShow: String?
   let core: ClientCore
   @ObservationIgnored weak var panel: SessionPanelStore?
   @ObservationIgnored private var generation = 0
@@ -342,15 +340,13 @@ struct HostOfflineWatch: Equatable {
   /// The entries read, oldest first; none until the journal is read.
   public var entries: [JournalEntry] { if case .loaded(let rows) = journal { rows } else { [] } }
   /// Learns whether the server keeps journals, then reads this one; once, until a failure.
-  public func load() async { if journal == .idle { await start(refresh: false) } }
-  /// Reads the journal again, after a failure.
-  public func retry() async { await start(refresh: true) }
-  private func start(refresh: Bool) async {
+  public func load() async {
+    guard journal == .idle else { return }
     let cur = bump(\.generation)
     let features: PanelFeatures
     do {
       features =
-        if let panel { try await panel.readFeatures(forJournal: true, refresh: refresh) } else {
+        if let panel { try await panel.readFeatures(forJournal: true) } else {
           try await core.panelFeatures()
         }
     } catch is CancellationError { return } catch {

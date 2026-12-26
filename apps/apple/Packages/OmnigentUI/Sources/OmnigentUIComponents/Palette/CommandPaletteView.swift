@@ -389,49 +389,36 @@ extension NativeViewContext {
   /// Key window's recent-sessions switcher action.
   public var recentSessions: RecentSessionsAction? { get { self[NilContextKey<RecentSessionsAction, RecentSessionsAction>.self] } set { self[NilContextKey<RecentSessionsAction, RecentSessionsAction>.self] = newValue } }
 }
-/// Floating recent-sessions switcher panel.
-public struct RecentSessionsSwitcherView {
-  let state: RecentSessionsSwitcherState
-  let (select, commit): (@MainActor (Int) -> Void, @MainActor () -> Void)
-  static let heading: LocalizedStringResource = "Recent Sessions"
-  static let help: LocalizedStringResource = "Press Tab to cycle · Release Control to switch · Esc to cancel"
-  /// Creates the switcher panel.
-  public init(state: RecentSessionsSwitcherState, select: @escaping @MainActor (Int) -> Void, commit: @escaping @MainActor () -> Void) {
-    (self.state, self.select, self.commit) = (state, select, commit)
+#if os(macOS)
+  /// Floating recent-sessions switcher panel.
+  public struct RecentSessionsSwitcherView {
+    let state: RecentSessionsSwitcherState
+    let (select, commit): (@MainActor (Int) -> Void, @MainActor () -> Void)
+    static let heading: LocalizedStringResource = "Recent Sessions"
+    static let help: LocalizedStringResource = "Press Tab to cycle · Release Control to switch · Esc to cancel"
+    /// Creates the switcher panel.
+    public init(state: RecentSessionsSwitcherState, select: @escaping @MainActor (Int) -> Void, commit: @escaping @MainActor () -> Void) {
+      (self.state, self.select, self.commit) = (state, select, commit)
+    }
+    /// Builds the native switcher view for a window.
+    public func makeView(in context: NativeViewContext = .init()) -> NativeView {
+      let panel = RecentSessionsPanel(frame: .zero)
+      panel.show(self, in: context)
+      return panel
+    }
+    /// Updates selection without losing list position or keyboard focus.
+    public func update(_ view: NativeView, in context: NativeViewContext) { (view as? RecentSessionsPanel)?.show(self, in: context) }
+    var listHeight: CGFloat { min(CGFloat(state.rows.count) * RecentSessionsListView.rowStep, 250) }
   }
-  /// Builds the native switcher view for a window.
-  public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let panel = RecentSessionsPanel(frame: .zero)
-    panel.show(self, in: context)
-    return panel
-  }
-  /// Updates selection without losing list position or keyboard focus.
-  public func update(_ view: NativeView, in context: NativeViewContext) { (view as? RecentSessionsPanel)?.show(self, in: context) }
-  var listHeight: CGFloat { min(CGFloat(state.rows.count) * RecentSessionsListView.rowStep, 250) }
-}
-private final class RecentSessionsListView: NativeSlot {
-  let list: NativeListView<Int, String>
-  private var (source, rowsByID): (RecentSessionsSwitcherView?, [String: (index: Int, row: RecentSessionRow)]) = (nil, [:])
-  override init(frame: CGRect) {
-    list = NativeListView(style: .plain, scrolls: true, rowHeight: Self.initialRowHeight)
-    super.init(frame: frame)
-    content = list
-    (list.selectionMode, list.highlightStyle, list.allowsInnerControlFocus) = (.none, .none, true)
-    configurePlatform()
-  }
-  func update(_ next: RecentSessionsSwitcherView) {
-    let (previous, state) = (source?.state, next.state)
-    source = next
-    rowsByID = Dictionary(state.rows.enumerated().map { ($0.element.id, ($0.offset, $0.element)) }, uniquingKeysWith: { first, _ in first })
-    list.apply(rows: state.rows.map(\.id))
-    if previous?.rows.count != state.rows.count { invalidateMeasurement() }
-    if previous?.selected != state.selected || previous?.selectedID != state.selectedID, let id = state.selectedID { list.reveal(id, position: .nearest) }
-  }
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize { CGSize(width: limit.width ?? 480, height: source?.listHeight ?? 0) }
-  #if os(macOS)
+  private final class RecentSessionsListView: NativeSlot {
     static let rowStep: CGFloat = 34
-    private static let initialRowHeight: NativeListRowHeight<String> = .fixed(RecentSessionButton.rowHeight)
-    private func configurePlatform() {
+    let list: NativeListView<Int, String>
+    private var (source, rowsByID): (RecentSessionsSwitcherView?, [String: (index: Int, row: RecentSessionRow)]) = (nil, [:])
+    override init(frame: CGRect) {
+      list = NativeListView(style: .plain, scrolls: true, rowHeight: .fixed(RecentSessionButton.rowHeight))
+      super.init(frame: frame)
+      content = list
+      (list.selectionMode, list.highlightStyle, list.allowsInnerControlFocus) = (.none, .none, true)
       list.intercellSpacing = CGSize(width: 0, height: Theme.Spacing.tiny)
       list.tableView.setAccessibilityLabel("Recent Sessions")
       list.reuseID = { _ in "recent-session" }
@@ -449,82 +436,55 @@ private final class RecentSessionsListView: NativeSlot {
         button.update(entry.row, selected: entry.index == source.state.selected)
       }
     }
-  #else
-    static let rowStep: CGFloat = 44
-    private static let initialRowHeight: NativeListRowHeight<String> = .automatic(estimated: 44)
-    private func configurePlatform() {
-      setContentHuggingPriority(.defaultLow, for: .vertical)
-      setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-      (list.showsSeparators, list.activationPolicy) = (false, .singleClick)
-      list.reuseID = { _ in "session" }
-      list.makeUIKitCell = { _, key in UITableViewCell(style: .default, reuseIdentifier: key) }
-      list.configureUIKitCell = { [weak self] cell, id, _ in
-        guard let self, let entry = rowsByID[id], let source else { return }
-        let selected = source.state.selected == entry.index
-        (cell.selectionStyle, cell.accessibilityIdentifier, cell.accessibilityTraits) = (.none, "recent-session-\(entry.row.id)", selected ? [.button, .selected] : .button)
-        var configuration = UIListContentConfiguration.valueCell()
-        (configuration.text, configuration.secondaryText) = (entry.row.title, entry.row.agent)
-        (configuration.textProperties.color, configuration.secondaryTextProperties.color) = (selected ? .white : .label, selected ? .white : .secondaryLabel)
-        var background = UIBackgroundConfiguration.clear()
-        (background.backgroundColor, background.cornerRadius) = (selected ? tintColor : .clear, 6)
-        (cell.contentConfiguration, cell.backgroundConfiguration) = (configuration, background)
+    func update(_ next: RecentSessionsSwitcherView) {
+      let (previous, state) = (source?.state, next.state)
+      source = next
+      rowsByID = Dictionary(state.rows.enumerated().map { ($0.element.id, ($0.offset, $0.element)) }, uniquingKeysWith: { first, _ in first })
+      list.apply(rows: state.rows.map(\.id))
+      if previous?.rows.count != state.rows.count { invalidateMeasurement() }
+      if previous?.selected != state.selected || previous?.selectedID != state.selectedID, let id = state.selectedID { list.reveal(id, position: .nearest) }
+    }
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize { CGSize(width: limit.width ?? 480, height: source?.listHeight ?? 0) }
+  }
+  private final class RecentSessionsPanel: NativeLayoutView {
+    private static let radius: CGFloat = 12
+    private let heading = NativeLabel(String(localized: RecentSessionsSwitcherView.heading), font: .preferredFont(forTextStyle: .headline))
+    private let help = NativeLabel(String(localized: RecentSessionsSwitcherView.help), font: .preferredFont(forTextStyle: .caption1), secondary: true)
+    private let list = RecentSessionsListView(frame: .zero)
+    private let surface: NativeBlurSurface
+    private var rowCount = 0
+    override init(frame: CGRect) {
+      heading.isHeading = true
+      surface = NativeBlurSurface(style: .popover, cornerRadius: Self.radius, content: NativeStack(.vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium), views: [heading, list, help]))
+      super.init(frame: frame)
+      configureAccessibility(id: "recent-sessions-switcher", role: .group, isElement: true)
+      surface.configureAccessibility(isElement: false)
+      clipsToBounds = false
+      setLayerShadow(opacity: 0.2, radius: 20, offset: CGSize(width: 0, height: 8))
+      setAccessibleElements([heading, list, help])
+      addSubview(surface)
+      onAppearanceChange { [weak self] in self?.applyBorder() }
+      applyBorder()
+    }
+    func show(_ source: RecentSessionsSwitcherView, in context: NativeViewContext) {
+      let alignment: NSTextAlignment = context.isRightToLeft ? .right : .left
+      heading.align(alignment)
+      help.align(alignment)
+      list.update(source)
+      if rowCount != source.state.rows.count {
+        rowCount = source.state.rows.count
+        invalidateMeasurement()
       }
-      list.onActivate = { [weak self] id, _ in
-        guard let self, let entry = rowsByID[id], let source else { return }
-        source.select(entry.index)
-        source.commit()
-      }
-      list.tableView.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
     }
-    @objc private func hover(_ gesture: UIHoverGestureRecognizer) {
-      guard gesture.state == .changed || gesture.state == .began,
-        let path = list.tableView.indexPathForRow(at: gesture.location(in: list.tableView)),
-        let source, source.state.selected != path.row
-      else { return }
-      source.select(path.row)
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      surface.preferredSize(in: .init(width: max(0, min(limit.width ?? 480, 480)), height: limit.height))
     }
-  #endif
-}
-private final class RecentSessionsPanel: NativeLayoutView {
-  private static let radius: CGFloat = 12
-  private let heading = NativeLabel(String(localized: RecentSessionsSwitcherView.heading), font: .preferredFont(forTextStyle: .headline))
-  private let help = NativeLabel(String(localized: RecentSessionsSwitcherView.help), font: .preferredFont(forTextStyle: .caption1), secondary: true)
-  private let list = RecentSessionsListView(frame: .zero)
-  private let surface: NativeBlurSurface
-  private var rowCount = 0
-  override init(frame: CGRect) {
-    heading.isHeading = true
-    surface = NativeBlurSurface(style: .popover, cornerRadius: Self.radius, content: NativeStack(.vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium), views: [heading, list, help]))
-    super.init(frame: frame)
-    configureAccessibility(id: "recent-sessions-switcher", role: .group, isElement: true)
-    surface.configureAccessibility(isElement: false)
-    clipsToBounds = false
-    setLayerShadow(opacity: 0.2, radius: 20, offset: CGSize(width: 0, height: 8))
-    setAccessibleElements([heading, list, help])
-    addSubview(surface)
-    onAppearanceChange { [weak self] in self?.applyBorder() }
-    applyBorder()
-  }
-  func show(_ source: RecentSessionsSwitcherView, in context: NativeViewContext) {
-    let alignment: NSTextAlignment = context.isRightToLeft ? .right : .left
-    heading.align(alignment)
-    help.align(alignment)
-    list.update(source)
-    if rowCount != source.state.rows.count {
-      rowCount = source.state.rows.count
-      invalidateMeasurement()
+    override func arrange(in rect: CGRect) {
+      surface.place(in: rect)
+      setLayerShadow(opacity: 0.2, radius: 20, offset: CGSize(width: 0, height: 8), path: unsafe CGPath(roundedRect: rect, cornerWidth: Self.radius, cornerHeight: Self.radius, transform: nil))
     }
+    private func applyBorder() { surface.effectView.setSurface(border: .separator, borderWidth: 1, cornerRadius: Self.radius) }
   }
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    surface.preferredSize(in: .init(width: max(0, min(limit.width ?? 480, 480)), height: limit.height))
-  }
-  override func arrange(in rect: CGRect) {
-    surface.place(in: rect)
-    setLayerShadow(opacity: 0.2, radius: 20, offset: CGSize(width: 0, height: 8), path: unsafe CGPath(roundedRect: rect, cornerWidth: Self.radius, cornerHeight: Self.radius, transform: nil))
-  }
-  private func applyBorder() { surface.effectView.setSurface(border: .separator, borderWidth: 1, cornerRadius: Self.radius) }
-}
-#if os(macOS)
   final class RecentSessionButton: MacPressButton {
     var choose: ((_ commit: Bool) -> Void)?
     private(set) var session: RecentSessionRow?

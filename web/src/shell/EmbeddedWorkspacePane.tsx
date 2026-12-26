@@ -173,58 +173,34 @@ function openPlaceInNativeHost(
   place: WorkspacePlace,
   options?: { newTab?: boolean },
 ): boolean {
+  const newTab = options?.newTab === true;
+  const openTab = (kind: string, extra?: Record<string, unknown>) =>
+    postNativeHost({ type: "openWorkspaceTab", sessionId, kind, ...extra });
   switch (place.kind) {
     case "files":
-      return postNativeHost({
-        type: "openWorkspaceTab",
-        sessionId,
-        kind: "files",
+      return openTab("files", {
         path: place.path ?? null,
         line: place.line?.start ?? null,
         comment: place.comment ?? null,
-        newTab: options?.newTab === true,
+        newTab,
       });
     case "changes":
-      return postNativeHost({
-        type: "openWorkspaceTab",
-        sessionId,
-        kind: "changes",
+      return openTab("changes", {
         path: place.path ?? null,
         line: place.line?.start ?? null,
-        newTab: options?.newTab === true,
+        newTab,
       });
     case "pulls":
-      return postNativeHost({
-        type: "openWorkspaceTab",
-        sessionId,
-        kind: "pulls",
-        newTab: options?.newTab === true,
-      });
+      return openTab("pulls", { newTab });
     case "pull":
-      return postNativeHost({
-        type: "openWorkspaceTab",
-        sessionId,
-        kind: "pull",
-        url: place.url,
-        commit: place.commit ?? null,
-        newTab: options?.newTab === true,
-      });
+      return openTab("pull", { url: place.url, commit: place.commit ?? null, newTab });
     case "tasks":
-      return postNativeHost({ type: "openWorkspaceTab", sessionId, kind: "tasks" });
     case "agents":
-      return postNativeHost({ type: "openWorkspaceTab", sessionId, kind: "agents" });
+      return openTab(place.kind);
     case "search":
-      return postNativeHost({
-        type: "openWorkspaceTab",
-        sessionId,
-        kind: "search",
-        query: place.query ?? null,
-      });
+      return openTab("search", { query: place.query ?? null });
     case "agent":
-      return postNativeHost({
-        type: "openNative",
-        path: `/c/${encodeURIComponent(place.id)}`,
-      });
+      return postNativeHost({ type: "openNative", path: `/c/${encodeURIComponent(place.id)}` });
     default:
       return false;
   }
@@ -373,6 +349,15 @@ export function EmbeddedWorkspacePane() {
     [navigate, sessionId],
   );
 
+  const openOrNavigate = useCallback(
+    (target: WorkspacePlace, options?: { newTab?: boolean }, targetSession = sessionId) => {
+      if (!openPlaceInNativeHost(targetSession, target, options)) {
+        handleNavigate(target, { replace: false });
+      }
+    },
+    [handleNavigate, sessionId],
+  );
+
   const handleOpen = useCallback(
     (link: WorkspaceLink, options: OpenOptions) => {
       const targetSession = link.session ?? sessionId;
@@ -403,12 +388,9 @@ export function EmbeddedWorkspacePane() {
         return;
       }
 
-      if (openPlaceInNativeHost(targetSession, targetPlace, { newTab: wantsNewTab })) {
-        return;
-      }
-      handleNavigate(targetPlace, { replace: false });
+      openOrNavigate(targetPlace, { newTab: wantsNewTab }, targetSession);
     },
-    [handleNavigate, localPlace.kind, sessionId],
+    [handleNavigate, localPlace.kind, openOrNavigate, sessionId],
   );
 
   const handleOpenFile = useCallback(
@@ -421,56 +403,40 @@ export function EmbeddedWorkspacePane() {
               ...(options.column !== undefined ? { column: options.column } : {}),
             }
           : undefined;
-      const target: WorkspacePlace = { kind: "files", path, ...(line ? { line } : {}) };
-      if (!openPlaceInNativeHost(sessionId, target)) {
-        handleNavigate(target, { replace: false });
-      }
+      openOrNavigate({ kind: "files", path, ...(line ? { line } : {}) });
     },
-    [handleNavigate, sessionId],
+    [openOrNavigate],
   );
 
   const handleCommentOnFile = useCallback(
     (request: CommentSelectionRequest) => {
       const pos = commentSelectionLines(request);
-      const target: WorkspacePlace = {
+      openOrNavigate({
         kind: "files",
         path: request.path,
         ...(pos ? { line: { start: pos.line, ...(pos.endLine ? { end: pos.endLine } : {}) } } : {}),
-      };
-      if (!openPlaceInNativeHost(sessionId, target)) {
-        handleNavigate(target, { replace: false });
-      }
+      });
     },
-    [handleNavigate, sessionId],
+    [openOrNavigate],
   );
 
   const handleOpenGithubTab = useCallback(
     (prUrl?: string) => {
-      const target: WorkspacePlace = prUrl
-        ? { kind: "pull", url: prUrl, view: "summary" }
-        : { kind: "pulls" };
-      if (!openPlaceInNativeHost(sessionId, target)) {
-        handleNavigate(target, { replace: false });
-      }
+      openOrNavigate(prUrl ? { kind: "pull", url: prUrl, view: "summary" } : { kind: "pulls" });
     },
-    [handleNavigate, sessionId],
+    [openOrNavigate],
   );
 
   const handleShowPullRequests = useCallback(
     (target: PullRequestsTarget, options: ShowPullRequestsOptions) => {
-      const next: WorkspacePlace =
+      openOrNavigate(
         target.kind === "pull"
           ? { kind: "pull", url: target.url, view: target.view ?? "summary" }
-          : { kind: "pulls" };
-      if (
-        !openPlaceInNativeHost(sessionId, next, {
-          newTab: options.background === true,
-        })
-      ) {
-        handleNavigate(next, { replace: false });
-      }
+          : { kind: "pulls" },
+        { newTab: options.background === true },
+      );
     },
-    [handleNavigate, sessionId],
+    [openOrNavigate],
   );
 
   const handleOpenSubagent = useCallback((childSessionId: string): boolean => {
@@ -551,10 +517,7 @@ export function EmbeddedWorkspacePane() {
         );
       case "agents":
         return (
-          <SubagentsPanel
-            conversationId={sessionId}
-            rootSessionId={rootSessionId ?? sessionId}
-          />
+          <SubagentsPanel conversationId={sessionId} rootSessionId={rootSessionId ?? sessionId} />
         );
       case "search":
         return <ContentSearchPanel conversationId={sessionId} onFileSelect={handleOpenFile} />;

@@ -9,15 +9,14 @@ CDP ``Target.createTarget`` never makes Chromium's non-painting default browser.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
-from typing import Final, cast
+from typing import Final
 
 from omnigent.entities.remote_browser import DEFAULT_BROWSER_PROFILE, browser_tab_resource
+from omnigent.runner.browser_devtools.choice import PublishEvent
 from omnigent.runner.browser_devtools.directory import (
     AgentTabState,
     ScopedTab,
     TabDirectoryError,
-    TabOwner,
 )
 from omnigent.runner.browser_devtools.server import (
     BrowserBackend,
@@ -38,20 +37,6 @@ _logger = logging.getLogger(__name__)
 _HOST_REFRESH_INTERVAL_S: Final[float] = 1.0
 # Under Puppeteer's 180 s protocol timeout, so the agent reads the install's progress.
 AGENT_INSTALL_WAIT_S: Final[float] = 150.0
-
-PublishEvent = Callable[[str, Mapping[str, object]], None]
-
-
-def _scoped_tab(record: Mapping[str, object]) -> ScopedTab:
-    owner = record.get("owner")
-    return ScopedTab(
-        tab_id=str(record.get("id") or ""),
-        target_id=str(record.get("target_id") or ""),
-        url=str(record.get("url") or ""),
-        title=str(record.get("title") or ""),
-        owner=cast(TabOwner, owner) if owner in ("agent", "user") else "agent",
-        supports_handoff=record.get("supports_handoff") is True,
-    )
 
 
 class HostTabDirectory:
@@ -96,7 +81,7 @@ class HostTabDirectory:
 
     async def list_tabs(self) -> list[ScopedTab]:
         """List the session's tabs in this profile."""
-        return [_scoped_tab(record) for record in await self._records()]
+        return [ScopedTab.from_record(record) for record in await self._records()]
 
     async def create_tab(self, url: str) -> ScopedTab:
         """Open an agent tab for the session and announce it to clients."""
@@ -116,7 +101,7 @@ class HostTabDirectory:
                 "resource": browser_tab_resource(self._session_id, record),
             },
         )
-        return _scoped_tab(record)
+        return ScopedTab.from_record(record)
 
     async def _tab_id(self, target_id: str) -> str:
         for record in await self._records():

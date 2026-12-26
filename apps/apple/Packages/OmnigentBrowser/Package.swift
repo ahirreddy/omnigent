@@ -24,6 +24,7 @@ let package = Package(
   ],
   dependencies: [
     .package(path: "../OmnigentViewTesting"),
+    .package(path: "../OmnigentTestSupport"),
     .package(path: "../OmnigentPlatform"),
     .package(path: "../OmnigentWebLayer"),
   ],
@@ -48,6 +49,7 @@ let package = Package(
         .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
         .product(name: "OmnigentViewTextReading", package: "OmnigentViewTesting"),
+        .product(name: "OmnigentTestPrimitives", package: "OmnigentTestSupport"),
         "OmnigentBrowser",
       ],
       swiftSettings: strictSwift
@@ -55,8 +57,9 @@ let package = Package(
     .testTarget(
       name: "OmnigentBrowserChromiumTests",
       dependencies: [
-        .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"), "OmnigentBrowser",
-        "OmnigentBrowserChromium",
+        .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
+        .product(name: "OmnigentTestPrimitives", package: "OmnigentTestSupport"),
+        "OmnigentBrowser", "OmnigentBrowserChromium",
       ],
       swiftSettings: strictSwift
     ),

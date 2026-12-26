@@ -31,6 +31,7 @@ let package = Package(
     // Keep equal to SPARKLE_VERSION in scripts/release/fetch-sparkle-tools.sh.
     .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
     .package(path: "../OmnigentViewTesting"),
+    .package(path: "../OmnigentTestSupport"),
     .package(path: "../OmnigentPlatform"),
   ],
   targets: [
@@ -60,6 +61,7 @@ let package = Package(
       dependencies: [
         .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
         .product(name: "OmnigentViewTextReading", package: "OmnigentViewTesting"),
+        .product(name: "OmnigentTestPrimitives", package: "OmnigentTestSupport"),
         "OmnigentDesktop", .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
       ],
       swiftSettings: strictSwiftSettings

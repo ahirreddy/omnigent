@@ -322,21 +322,11 @@ nonisolated public enum WebDownloadState: Sendable, Hashable {
     (id, url, suggestedName, self.destination, self.viewID, self.session, totalBytes) = (
       request.downloadID, request.url, request.suggestedName, destination, viewID, session, request.totalBytes)
   }
-  /// Progress in `0...1`, when the size is known.
-  public var fractionCompleted: Double? {
-    guard let totalBytes, totalBytes > 0 else { return state == .complete ? 1 : nil }
-    return min(max(Double(receivedBytes) / Double(totalBytes), 0), 1)
-  }
   /// Cancels the download.
-  public func cancel() throws(WebLayerError) { try control(.cancel) }
-  /// Pauses the download.
-  public func pause() throws(WebLayerError) { try control(.pause) }
-  /// Resumes a paused download.
-  public func resume() throws(WebLayerError) { try control(.resume) }
-  private func control(_ command: OWLDownloadCommand) throws(WebLayerError) {
+  public func cancel() throws(WebLayerError) {
     guard !state.isFinal else { throw .promptFinished("download \(id) already stopped") }
     guard let session else { throw .notReady }
-    try session.post(.downloadControl, target: viewID, WireEncoder().u64(.downloadID, UInt64(id)).u64(.downloadCommand, command.rawValue))
+    try session.post(.downloadControl, target: viewID, WireEncoder().u64(.downloadID, UInt64(id)).u64(.downloadCommand, OWLDownloadCommand.cancel.rawValue))
   }
 }
 /// Every download in a session, newest first.
@@ -367,8 +357,6 @@ nonisolated public enum WebDownloadState: Sendable, Hashable {
       fields.i64(.receivedBytes) ?? download.receivedBytes, fields.i64(.totalBytes).flatMap { $0 >= 0 ? $0 : nil }, WebDownloadState(wire: fields.u64(.downloadState) ?? 0))
     onChange?(download)
   }
-  /// Removes finished downloads from the list. Files stay on disk.
-  public func clearFinished() { items.removeAll { $0.state.isFinal } }
 }
 nonisolated enum WireJSON {
   static func decode<T: Decodable>(_ type: T.Type, _ json: String, field: String) throws(WebLayerError) -> T {

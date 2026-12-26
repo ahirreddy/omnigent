@@ -375,8 +375,8 @@ private final class RewindPickerContent: NativeSlot {
       let (inset, iconW, rtl) = (Gap.small, CGFloat(16), isLayoutRightToLeft)
       let lead = inset + (icon.image == nil ? 0 : iconW + Gap.small)
       let height = ceil(title.intrinsicContentSize.height)
-      title.placeSlot(lead, max(0, rect.width - lead - inset), height, in: rect, rtl: rtl)
-      icon.placeSlot(inset, iconW, iconW, in: rect, rtl: rtl)
+      title.place(in: rect.horizontalSlot(lead, max(0, rect.width - lead - inset), height, rtl: rtl))
+      icon.place(in: rect.horizontalSlot(inset, iconW, iconW, rtl: rtl))
     }
   }
 #else

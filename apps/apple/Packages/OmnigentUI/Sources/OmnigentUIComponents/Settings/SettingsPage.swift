@@ -13,16 +13,6 @@
     fileprivate let update: @MainActor (NSView, NativeViewContext) -> Void
     /// The text displayed in the sidebar.
     public var title: String { id }
-    /// Creates the category pane using a default window context.
-    public var content: NSView { make(.init()) }
-    /// Uses an existing view as this category's content.
-    public init(_ title: String, systemImage: String, isWide: Bool = false, content: NSView) {
-      self.init(title, systemImage: systemImage, isWide: isWide) { content }
-    }
-    /// Builds the pane on demand from the supplied factory.
-    public init(_ title: String, systemImage: String, isWide: Bool = false, content: @escaping @MainActor () -> NSView) {
-      self.init(title, systemImage: systemImage, isWide: isWide, make: { _ in content() }, update: { _, _ in })
-    }
     /// Provides separate callbacks to create and refresh a context-aware pane.
     public init(_ title: String, systemImage: String, isWide: Bool = false, make: @escaping @MainActor (NativeViewContext) -> NSView, update: @escaping @MainActor (NSView, NativeViewContext) -> Void) {
       (id, self.systemImage, self.isWide, self.make, self.update) = (title, systemImage, isWide, make, update)

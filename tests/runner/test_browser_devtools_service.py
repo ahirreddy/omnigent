@@ -7,13 +7,14 @@ server, since the proxy's scoping rules are covered in
 
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
 from websockets.asyncio.client import connect
-from websockets.asyncio.server import ServerConnection, serve
+from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from omnigent.runner.browser_devtools import server as server_module
@@ -60,7 +61,8 @@ class _Tabs:
         return None
 
 
-async def _browser(connection: ServerConnection) -> None:
+async def serve_scripted_cdp(connection: Any) -> None:
+    """Answer every CDP command; discovery announces this session's tab and a private one."""
     targets = [
         {"targetId": "MINE", "type": "page", "url": "https://example.com/"},
         {"targetId": "PERSONAL", "type": "page", "url": "https://mail.example.com/"},
@@ -93,12 +95,12 @@ class _Resolver:
 
 @pytest.fixture
 async def upstream_url() -> AsyncIterator[str]:
-    async with serve(_browser, "127.0.0.1", 0) as server:
+    async with serve(serve_scripted_cdp, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
         yield f"ws://127.0.0.1:{port}/devtools/browser/fake"
 
 
-async def _request(connection: Any, request_id: int, method: str) -> dict[str, Any]:
+async def cdp_request(connection: Any, request_id: int, method: str) -> dict[str, Any]:
     await connection.send(json.dumps({"id": request_id, "method": method, "params": {}}))
     while True:
         message = json.loads(await connection.recv())
@@ -106,70 +108,53 @@ async def _request(connection: Any, request_id: int, method: str) -> dict[str, A
             return message
 
 
-async def test_an_agent_reaches_only_its_tabs_and_a_switch_disconnects_it(
-    upstream_url: str,
-) -> None:
-    resolver = _Resolver(upstream_url)
+@contextlib.asynccontextmanager
+async def _running_service(resolver: _Resolver) -> AsyncIterator[BrowserDevtoolsService]:
     service = BrowserDevtoolsService(resolver, secret=_SECRET)
     await service.ensure_started()
     try:
-        async with connect(service.endpoint_for("conv_a")) as agent:
-            listed = await _request(agent, 1, "Target.getTargets")
-            assert [info["targetId"] for info in listed["result"]["targetInfos"]] == ["MINE"]
-
-            assert await service.disconnect_session("conv_a") == 1
-            with pytest.raises(ConnectionClosed) as closed:
-                await agent.recv()
-        assert closed.value.rcvd is not None and closed.value.rcvd.code == 1001
-        assert resolver.sessions == ["conv_a"]
+        yield service
     finally:
         await service.stop()
 
 
+async def test_an_agent_reaches_only_its_tabs_and_a_switch_disconnects_it(
+    upstream_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(server_module, "SELECTION_CHECK_S", 0.05)
+    resolver = _Resolver(upstream_url)
+    async with _running_service(resolver) as service:
+        async with connect(service.endpoint_for("conv_a")) as agent:
+            listed = await cdp_request(agent, 1, "Target.getTargets")
+            assert [info["targetId"] for info in listed["result"]["targetInfos"]] == ["MINE"]
+
+            resolver.selected = False
+            with pytest.raises(ConnectionClosed) as closed:
+                await agent.recv()
+        assert closed.value.rcvd is not None
+        assert closed.value.rcvd.code == 1001
+        assert closed.value.rcvd.reason == "browser switched"
+        assert resolver.sessions == ["conv_a"]
+
+
 async def test_unknown_urls_are_refused_before_the_upgrade() -> None:
     resolver = _Resolver(None)
-    service = BrowserDevtoolsService(resolver, secret=_SECRET)
-    await service.ensure_started()
-    forged = service.endpoint_for("conv_a").replace("conv_a.", "conv_b.")
-    try:
+    async with _running_service(resolver) as service:
+        forged = service.endpoint_for("conv_a").replace("conv_a.", "conv_b.")
         with pytest.raises(InvalidStatus) as refused:
             async with connect(forged):
                 pass
         assert refused.value.response.status_code == 403
         assert resolver.sessions == []
-    finally:
-        await service.stop()
 
 
 async def test_an_unavailable_browser_tells_the_agent_why() -> None:
-    service = BrowserDevtoolsService(_Resolver(None), secret=_SECRET)
-    await service.ensure_started()
-    try:
+    async with _running_service(_Resolver(None)) as service:
         async with connect(service.endpoint_for("conv_a")) as agent:
-            reply = await _request(agent, 7, "Target.getBrowserContexts")
+            reply = await cdp_request(agent, 7, "Target.getBrowserContexts")
         assert reply["error"]["message"] == (
             "This runner has no agent browser: host not installed"
         )
-    finally:
-        await service.stop()
-
-
-async def test_switching_browsers_closes_the_agents_connection(
-    upstream_url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(server_module, "SELECTION_CHECK_S", 0.05)
-    resolver = _Resolver(upstream_url)
-    service = BrowserDevtoolsService(resolver, secret=_SECRET)
-    await service.ensure_started()
-    try:
-        async with connect(service.endpoint_for("conv_a")) as agent:
-            await _request(agent, 1, "Target.getTargets")
-            resolver.selected = False
-            with pytest.raises(ConnectionClosed) as closed:
-                await agent.recv()
-        assert closed.value.rcvd is not None and closed.value.rcvd.reason == "browser switched"
-    finally:
-        await service.stop()
 
 
 def test_the_endpoint_needs_a_listening_port() -> None:

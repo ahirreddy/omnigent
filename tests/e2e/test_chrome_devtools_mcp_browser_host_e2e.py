@@ -39,7 +39,6 @@ from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 
 from omnigent.runner.browser_devtools import mcp_launcher
@@ -58,17 +57,19 @@ from omnigent.runner.browser_provisioning.node import installed_node
 from omnigent.runner.browser_provisioning.session_prep import SessionBrowserPreparer
 from tests._helpers.chrome_devtools_mcp import (
     McpClient,
+    chrome_devtools_startup_states,
     page_ids,
+    recording_startup_server,
     snapshot_uid,
     start_chrome_devtools_mcp,
     tool_text,
 )
+from tests._helpers.fake_browser_host import client_message, is_h264_idr_frame
 from tests._helpers.live_server import terminate_process
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="browser hosts use Unix sockets")
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_FIXTURES = _REPO_ROOT / "client-core" / "fixtures" / "remote_browser"
 
 _PAGES = {
     "agent.html": (
@@ -85,10 +86,8 @@ _PAGES = {
 
 
 @contextlib.contextmanager
-def _page_server(root: Path) -> Iterator[str]:
-    for name, body in _PAGES.items():
-        (root / name).write_text(body, encoding="utf-8")
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(root))
+def _http_dir_server(directory: Path) -> Iterator[str]:
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(directory))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -97,6 +96,48 @@ def _page_server(root: Path) -> Iterator[str]:
     finally:
         server.shutdown()
         server.server_close()
+
+
+@contextlib.contextmanager
+def _page_server(root: Path) -> Iterator[str]:
+    for name, body in _PAGES.items():
+        (root / name).write_text(body, encoding="utf-8")
+    with _http_dir_server(root) as base_url:
+        yield base_url
+
+
+async def _shutdown_hosts(manager: BrowserHostManager) -> None:
+    for state in await manager.running_hosts():
+        await host_request(state.socket, "host.shutdown")
+        async with asyncio.timeout(20):
+            while _alive(state.pid):
+                await asyncio.sleep(0.1)
+
+
+@contextlib.asynccontextmanager
+async def _mcp_session(
+    manager: BrowserHostManager,
+    data_dir: Path,
+    log_path: Path,
+    published: list[dict[str, object]],
+) -> AsyncIterator[McpClient]:
+    """Start the scoped CDP proxy and pinned ``chrome-devtools-mcp`` for ``conv_agent``."""
+    service = BrowserDevtoolsService(
+        RunnerBrowserResolver(manager, lambda _session, event: published.append(dict(event)), None)
+    )
+    await service.ensure_started()
+    with log_path.open("w") as stderr_log:
+        process = start_chrome_devtools_mcp(
+            service.endpoint_for("conv_agent"),
+            repo_root=_REPO_ROOT,
+            data_dir=data_dir,
+            stderr=stderr_log,
+        )
+        try:
+            yield McpClient(process, log_path)
+        finally:
+            terminate_process(process, timeout_s=10)
+            await service.stop()
 
 
 @pytest.fixture
@@ -123,11 +164,7 @@ async def host_manager(tmp_path: Path) -> AsyncIterator[BrowserHostManager]:
     try:
         yield manager
     finally:
-        for state in await manager.running_hosts():
-            await host_request(state.socket, "host.shutdown")
-            async with asyncio.timeout(20):
-                while _alive(state.pid):
-                    await asyncio.sleep(0.1)
+        await _shutdown_hosts(manager)
 
 
 def _alive(pid: int) -> bool:
@@ -147,23 +184,9 @@ async def test_chrome_devtools_mcp_drives_only_the_sessions_tabs(
     with _page_server(site_root) as base:
         personal = await host_manager.create_tab("conv_personal", url=f"{base}/personal.html")
         await host_manager.create_tab("conv_agent", url=f"{base}/agent.html")
-        service = BrowserDevtoolsService(
-            # No server client: the browser host is the only backend.
-            RunnerBrowserResolver(
-                host_manager, lambda _session, event: published.append(dict(event)), None
-            )
-        )
-        await service.ensure_started()
-        stderr_log = (tmp_path / "chrome-devtools-mcp.log").open("w")
-        # The launcher installs the pinned release into this test's own data dir.
-        process = start_chrome_devtools_mcp(
-            service.endpoint_for("conv_agent"),
-            repo_root=_REPO_ROOT,
-            data_dir=tmp_path / "mcp-data",
-            stderr=stderr_log,
-        )
-        try:
-            mcp = McpClient(process, tmp_path / "chrome-devtools-mcp.log")
+        async with _mcp_session(
+            host_manager, tmp_path / "mcp-data", tmp_path / "chrome-devtools-mcp.log", published
+        ) as mcp:
             tools = await mcp.initialize()
             assert {
                 "list_pages",
@@ -235,10 +258,6 @@ async def test_chrome_devtools_mcp_drives_only_the_sessions_tabs(
             assert [(tab["id"], tab["url"]) for tab in personal_tabs] == [
                 (personal["id"], f"{base}/personal.html")
             ]
-        finally:
-            terminate_process(process, timeout_s=10)
-            stderr_log.close()
-            await service.stop()
 
 
 # The clean runner fetches Node.js and chrome-devtools-mcp before its first answer.
@@ -249,25 +268,12 @@ _CLEAN_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 @contextlib.contextmanager
 def _served_manifest(manifest: Path, tmp_path: Path) -> Iterator[Path]:
     """Serve the bundle's directory over HTTP; yield a local manifest that points at it."""
-    handler = functools.partial(
-        http.server.SimpleHTTPRequestHandler, directory=str(manifest.parent)
-    )
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    raw = json.loads(manifest.read_text(encoding="utf-8"))
-    raw["release_url"] = f"http://127.0.0.1:{server.server_address[1]}"
-    local = tmp_path / "manifest.json"
-    local.write_text(json.dumps(raw), encoding="utf-8")
-    try:
+    with _http_dir_server(manifest.parent) as base_url:
+        raw = json.loads(manifest.read_text(encoding="utf-8"))
+        raw["release_url"] = base_url
+        local = tmp_path / "manifest.json"
+        local.write_text(json.dumps(raw), encoding="utf-8")
         yield local
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
-def _startup_states(posted: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [body["data"]["servers"]["chrome_devtools"] for body in posted]
 
 
 async def _first_stream_frame(manager: BrowserHostManager, session_id: str, tab_id: str) -> bytes:
@@ -275,7 +281,7 @@ async def _first_stream_frame(manager: BrowserHostManager, session_id: str, tab_
     resolved = await manager.resolve_tab(session_id, tab_id)
     assert resolved is not None
     reader, writer = await manager.open_attach(resolved[0], tab_id, "view")
-    hello = json.loads((_FIXTURES / "messages/client_to_host/hello.json").read_text("utf-8"))
+    hello = json.loads(client_message("hello"))
     writer.write(encode_text_frame({**hello, "mode": "view"}))
     await writer.drain()
     try:
@@ -287,13 +293,6 @@ async def _first_stream_frame(manager: BrowserHostManager, session_id: str, tab_
                     return frame.payload
     finally:
         writer.close()
-
-
-def _is_idr(frame: bytes) -> bool:
-    """An RB media frame flagged keyframe whose Annex-B payload carries an SPS."""
-    flags = int.from_bytes(frame[4:6], "little")
-    payload = frame[int.from_bytes(frame[6:8], "little") :].replace(b"\0\0\0\1", b"\0\0\1")
-    return frame[:2] == b"RB" and flags & 3 == 3 and b"\0\0\1\x67" in payload
 
 
 async def test_a_clean_runner_installs_the_browser_and_the_agent_browses_and_streams(
@@ -319,10 +318,6 @@ async def test_a_clean_runner_installs_the_browser_and_the_agent_browses_and_str
     published: list[dict[str, object]] = []
     posted: list[dict[str, Any]] = []
 
-    def record(request: httpx.Request) -> httpx.Response:
-        posted.append(json.loads(request.content))
-        return httpx.Response(202, json={"queued": False})
-
     with _served_manifest(Path(built), tmp_path) as manifest, _page_server(site_root) as base:
         monkeypatch.setenv(ENV_MANIFEST, str(manifest))
         host_args = os.environ.get("OMNIGENT_TEST_BROWSER_HOST_ARGS", "--idle-exit-seconds 120")
@@ -343,13 +338,11 @@ async def test_a_clean_runner_installs_the_browser_and_the_agent_browses_and_str
             node_was_missing = True
 
         # The session gets Chrome DevTools: Omnigent installs what it may and says so.
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(record), base_url="http://server.example.com"
-        ) as server:
+        async with recording_startup_server(posted) as server:
             preparer = SessionBrowserPreparer(manager, server)
             preparer.prepare("conv_agent")
             await preparer.wait("conv_agent")
-        states = _startup_states(posted)
+        states = chrome_devtools_startup_states(posted)
         assert states[0] == {"status": "starting"}, states
         after = await manager.availability()
         assert after.binary is not None, after
@@ -377,43 +370,25 @@ async def test_a_clean_runner_installs_the_browser_and_the_agent_browses_and_str
             assert states[-1] == {"status": "ready"}, states
 
         # The agent's real chrome-devtools-mcp, started as the runner starts it.
-        service = BrowserDevtoolsService(
-            RunnerBrowserResolver(
-                manager, lambda _session, event: published.append(dict(event)), None
-            )
-        )
-        await service.ensure_started()
-        stderr_log = (tmp_path / "chrome-devtools-mcp.log").open("w")
-        process = start_chrome_devtools_mcp(
-            service.endpoint_for("conv_agent"),
-            repo_root=_REPO_ROOT,
-            data_dir=tmp_path / "data",
-            stderr=stderr_log,
-        )
         try:
-            mcp = McpClient(process, tmp_path / "chrome-devtools-mcp.log")
-            await mcp.initialize()
-            await mcp.call("new_page", {"url": f"{base}/agent.html"})
-            page = page_ids(tool_text(await mcp.call("list_pages", {})))[f"{base}/agent.html"]
-            snapshot = tool_text(await mcp.call("take_snapshot", {"pageId": page}))
-            name_field = snapshot_uid(snapshot, "textbox", "Name")
-            go_button = snapshot_uid(snapshot, "button", "Go")
-            await mcp.call("fill", {"pageId": page, "uid": name_field, "value": "Ada"})
-            await mcp.call("click", {"pageId": page, "uid": go_button})
-            console = tool_text(await mcp.call("list_console_messages", {"pageId": page}))
-            assert "clicked Ada" in console
+            async with _mcp_session(
+                manager, tmp_path / "data", tmp_path / "chrome-devtools-mcp.log", published
+            ) as mcp:
+                await mcp.initialize()
+                await mcp.call("new_page", {"url": f"{base}/agent.html"})
+                page = page_ids(tool_text(await mcp.call("list_pages", {})))[f"{base}/agent.html"]
+                snapshot = tool_text(await mcp.call("take_snapshot", {"pageId": page}))
+                name_field = snapshot_uid(snapshot, "textbox", "Name")
+                go_button = snapshot_uid(snapshot, "button", "Go")
+                await mcp.call("fill", {"pageId": page, "uid": name_field, "value": "Ada"})
+                await mcp.call("click", {"pageId": page, "uid": go_button})
+                console = tool_text(await mcp.call("list_console_messages", {"pageId": page}))
+                assert "clicked Ada" in console
 
-            # The person watches the agent's tab: the stream starts with an H.264 IDR.
-            tabs = await manager.list_tabs("conv_agent")
-            assert [tab["created_by"] for tab in tabs] == ["agent"]
-            frame = await _first_stream_frame(manager, "conv_agent", str(tabs[0]["id"]))
-            assert _is_idr(frame), frame[:24].hex()
+                # The person watches the agent's tab: the stream starts with an H.264 IDR.
+                tabs = await manager.list_tabs("conv_agent")
+                assert [tab["created_by"] for tab in tabs] == ["agent"]
+                frame = await _first_stream_frame(manager, "conv_agent", str(tabs[0]["id"]))
+                assert is_h264_idr_frame(frame), frame[:24].hex()
         finally:
-            terminate_process(process, timeout_s=10)
-            stderr_log.close()
-            await service.stop()
-            for state in await manager.running_hosts():
-                await host_request(state.socket, "host.shutdown")
-                async with asyncio.timeout(20):
-                    while _alive(state.pid):
-                        await asyncio.sleep(0.1)
+            await _shutdown_hosts(manager)

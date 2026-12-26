@@ -103,6 +103,7 @@ let package = Package(
         "OmnigentAppUI",
         .product(name: "OmnigentBrowser", package: "OmnigentBrowser"),
         .product(name: "OmnigentStores", package: "OmnigentStores"),
+        .product(name: "OmnigentTestSupport", package: "OmnigentTestSupport"),
         .product(name: "OmnigentUIComponents", package: "OmnigentUI"),
       ],
       swiftSettings: mainActorSwiftSettings

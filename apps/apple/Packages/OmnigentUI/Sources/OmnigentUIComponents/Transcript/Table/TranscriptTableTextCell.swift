@@ -27,7 +27,7 @@ import QuartzCore
       nil as TranscriptAwaitingPrompt?, nil as NativeObservation?
     )
     var (actionsTop, actionsLineHeight, actionsTrailing, contentFrame) = (CGFloat(0), CGFloat(0), CGFloat(0), CGRect.zero)
-    var (avatarView, isHovered, hoverArea) = (nil as TranscriptAvatarView?, false, nil as NSTrackingArea?)
+    var (avatarView, isHovered, hoverArea) = (nil as AuthorAvatar.View?, false, nil as NSTrackingArea?)
     private var (styleSerial, laidOut, shownRow, isLayingOut, awaitsLayout, typesetting) = (
       -1, nil as (metrics: TranscriptTableTextMetrics, textWidth: CGFloat)?, nil as TrRow?, false, false,
       nil as Task<Void, Never>?
@@ -262,7 +262,7 @@ import QuartzCore
         hasFooter: !msg.row.isStreaming)
       place(frames, message: msg)
       if let worked = msg.decoration.workedFor, let frame = frames.worked {
-        let lbl = mount(&workedLabel) {
+        let lbl = ensure(&workedLabel) {
           let lbl = NativeLabel("", font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
           lbl.identify("worked-for")
           return lbl
@@ -285,9 +285,10 @@ import QuartzCore
       place(frames, message: msg)
       if let below, let frame = frames.belowBubble { below.frame = frame }
       if let author = msg.avatar, let frame = frames.avatar {
-        let view = mount(&avatarView) { TranscriptAvatarView() }
-        view.show(author: author)
+        let view = ensure(&avatarView) { AuthorAvatar.View() }
+        view.show(name: author)
         (view.frame, view.isHidden) = (frame, false)
+        view.layoutNow()
       } else {
         avatarView?.isHidden = true
       }
@@ -512,7 +513,7 @@ import QuartzCore
         actionsView?.setShown(false, animated: fades)
         return
       }
-      let view = mount(&actionsView) {
+      let view = ensure(&actionsView) {
         let view = TranscriptMessageActionsView()
         view.focusChanged = { [weak self] in self?.focusMoved() }
         view.submitPending = { [weak self] in self?.message?.submitPendingIfEnabled(in: self?.style.environment.values) }
@@ -527,7 +528,7 @@ import QuartzCore
     }
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      ensureHoverTracking(&hoverArea)
+      track(&hoverArea)
     }
     override func mouseEntered(with event: NSEvent) {
       isHovered = true
@@ -713,14 +714,14 @@ import QuartzCore
       setFrameSize(cgSize(wid, awaiting.height))
     }
     private func layOutAwaiting(_ awaiting: TranscriptAwaitingPrompt, width: CGFloat) {
-      let lbl = mount(&awaitingLabel) { TranscriptAwaitingPrompt.makeLabel() }
+      let lbl = ensure(&awaitingLabel) { TranscriptAwaitingPrompt.makeLabel() }
       let offset = width - awaiting.width
       (lbl.isHidden, lbl.attributedStringValue, lbl.frame) = (
         false, awaiting.attributedTitle, awaiting.labelFrame.offsetBy(dx: offset, dy: 0)
       )
       lbl.identify(awaiting.identifier)
       if let sub = awaiting.submission, let frame = awaiting.buttonFrame {
-        let btn = mount(&submitButton) {
+        let btn = ensure(&submitButton) {
           let ctrl = TranscriptAwaitingPrompt.makeButton()
           ctrl.setPrimaryAction(target: self, action: #selector(submitNow))
           return ctrl
@@ -847,7 +848,7 @@ final class TranscriptMessageActionButton: NativeButtonBase {
     }
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      ensureHoverTracking(&hoverArea)
+      track(&hoverArea)
     }
     override func mouseEntered(with event: NSEvent) {
       super.mouseEntered(with: event)

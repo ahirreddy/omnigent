@@ -3,6 +3,7 @@ import OSLog
 import OmnigentAppUI
 import OmnigentCoreFFI
 import OmnigentPlatform
+import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
@@ -17,12 +18,6 @@ import Testing
 #else
   import UIKit
 #endif
-
-private func chk(_ flags: Bool..., sourceLocation: SourceLocation = #_sourceLocation) {
-  for ok in flags { #expect(ok, sourceLocation: sourceLocation) }
-}
-private func req<Val>(_ val: Val?, sourceLocation: SourceLocation = #_sourceLocation) throws -> Val
-{ try #require(val, sourceLocation: sourceLocation) }
 
 private struct BrowserWin {
   let id: UUID
@@ -66,16 +61,6 @@ struct BrowserTabHostTests {
     func removeDefaults() { UserDefaults().removePersistentDomain(forName: suite) }
   }
   private func url(_ path: String) -> URL? { URL(string: "https://example.com/\(path)") }
-  private func waitFor(_ cond: () -> Bool) async throws {
-    let end = ContinuousClock.now + .seconds(5)
-    while !cond() {
-      if ContinuousClock.now >= end {
-        Issue.record("condition never held")
-        return
-      }
-      try await Task.sleep(for: .milliseconds(10))
-    }
-  }
   @Test func closedTabsLinksRestoreAndWindowLifecycle() throws {
     let fix = try Fixture()
     defer { fix.removeDefaults() }
@@ -156,9 +141,11 @@ struct BrowserTabHostTests {
       BrowserDesignRequest(
         content: .element(elem, request: "Bigger"), pageURL: model.url, screenshotPNG: Data([1])),
       from: model)
-    try await waitFor { !delivered.isEmpty }
+    #expect(try await waitUntil({ !delivered.isEmpty }, seconds: 5))
     let sent = try req(delivered.first)
-    try await waitFor { model.designTools.notice?.message == DesignRequestOutbox.Copy.sent }
+    #expect(
+      try await waitUntil(
+        { model.designTools.notice?.message == DesignRequestOutbox.Copy.sent }, seconds: 5))
     let draw = BrowserDesignRequest(
       content: .drawing(note: "", marks: 2), pageURL: model.url, screenshotPNG: Data([2]))
     let unshot = BrowserDesignRequest(

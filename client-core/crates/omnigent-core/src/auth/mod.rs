@@ -8,7 +8,6 @@ pub mod account_creation;
 pub mod accounts;
 pub mod databricks;
 pub mod endpoint;
-pub mod error_text;
 pub mod errors;
 pub mod hosted;
 pub mod mode;
@@ -56,7 +55,6 @@ impl From<&str> for SecretString {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TokenSet { pub access_token: SecretString, pub refresh_token: Option<SecretString>, pub expires_at_ms: Option<u64>, pub user_id: Option<String> }
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SecureStoreKey { pub namespace: String, pub account: String }
 }
 pub_enums! {
@@ -70,11 +68,6 @@ pub_enums! {
     }
 }
 
-impl TokenSet {
-    methods! {
-        #[must_use] pub fn is_expired(&self, now_ms: u64) -> bool => "Whether `access_token` is past its expiry at `now_ms`. Unknown expiry is never expired." { self.expires_at_ms.is_some_and(|e| e <= now_ms) }
-    }
-}
 impl SecureStoreKey {
     pub_consts! {
         pub const OIDC_NAMESPACE: &'static str = "oidc" => "OIDC refresh grants, keyed by normalized server origin.";
@@ -132,19 +125,13 @@ methods! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::macros::build;
     use crate::testing::{asserts, eqs};
 
     #[test]
-    fn secrets_redact_tokens_expire_and_header_safety_enforced() {
+    fn secrets_redact_and_header_safety_enforced() {
         let secret = SecretString::from("hunter2".to_owned());
-        let tokens = build! { TokenSet { access_token: secret.clone(), refresh_token: Some(SecretString::new("refresh-me")), expires_at_ms: Some(1_000), user_id: Some("u1".into()) } };
-        let debug = format!("{tokens:?}");
         asserts! {
             !secret.is_empty(); SecretString::new("").is_empty();
-            !debug.contains("hunter2") && !debug.contains("refresh-me");
-            !tokens.is_expired(999); tokens.is_expired(1_000);
-            !TokenSet { expires_at_ms: None, ..tokens }.is_expired(u64::MAX);
             is_header_safe_token("eyJ.abc-_~+/=.sig");
         }
         eqs! { format!("{secret:?}") => "SecretString(<redacted>)"; secret.into_inner() => "hunter2"; }

@@ -28,7 +28,7 @@ const fn exact(value: u64) -> f64 {
     value as f64
 }
 fns! {
-    fn pin_stamp(key: f64) -> Result<PinStamp, SessionError> => PinStamp::new(key).ok_or_else(|| uncertain(format!("pin key {key} is not finite")));
+    pub(super) fn pin_stamp(key: f64) -> Result<PinStamp, SessionError> => PinStamp::new(key).ok_or_else(|| uncertain(format!("pin key {key} is not finite")));
     fn key(session: &SessionSummary) -> f64 => session.pin_stamp.as_deref().and_then(|r| r.trim().parse::<f64>().ok()).unwrap_or(f64::NAN);
     #[must_use] pub fn compare(left: &SessionSummary, right: &SessionSummary) -> Ordering => {
         let sortable = |v: f64| if v.is_finite() { v } else { f64::MAX };
@@ -113,7 +113,3 @@ client_methods! {
         Ok(())
     };
 }
-
-#[cfg(test)]
-#[path = "pin_order_tests.rs"]
-mod tests;

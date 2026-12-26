@@ -99,16 +99,41 @@ extension NativeView {
   }
 }
 #if os(macOS)
-  private nonisolated final class ClosureMenuItem: NSMenuItem {
-    private let performAction: @MainActor () -> Void
-    @MainActor init(title: String, symbol: String? = nil, identifier: String? = nil, keyEquivalent: String = "", perform: @escaping @MainActor () -> Void) {
-      performAction = perform
-      super.init(title: title, action: #selector(choose), keyEquivalent: keyEquivalent)
-      target = self
+  /// An `NSMenu` whose items are rebuilt immediately for shortcuts and whenever AppKit validates or opens it.
+  public nonisolated final class NativeDynamicMenu: NSMenu, NSMenuDelegate {
+    @MainActor private let populate: (NSMenu) -> Void
+    /// Builds the menu immediately for shortcuts and again when AppKit asks to validate it.
+    @MainActor public init(_ title: String, populate: @escaping (NSMenu) -> Void) {
+      self.populate = populate
+      super.init(title: title)
+      delegate = self
+      menuNeedsUpdate(self)
+    }
+    @available(*, unavailable) public required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    /// Rebuilds the menu items from current state.
+    @MainActor public func menuNeedsUpdate(_ menu: NSMenu) {
+      menu.removeAllItems()
+      populate(menu)
+    }
+  }
+  /// Self-targeting `NSMenuItem` running an optional main-actor closure and validating its availability.
+  public nonisolated final class NativeMenuActionItem: NSMenuItem, NSMenuItemValidation {
+    @MainActor private var perform: (() -> Void)?
+    /// Creates an action item that disables itself when `perform` is `nil`.
+    @MainActor public init(
+      _ title: String, keyEquivalent: String = "", modifiers: NSEvent.ModifierFlags = .command,
+      symbol: String? = nil, identifier: String? = nil, perform: (() -> Void)?
+    ) {
+      self.perform = perform
+      super.init(title: title, action: #selector(invoke), keyEquivalent: keyEquivalent)
+      (target, isEnabled) = (self, perform != nil)
+      keyEquivalentModifierMask = keyEquivalent.isEmpty ? [] : modifiers
       configurePresentation(symbol: symbol, identifier: identifier)
     }
-    @available(*, unavailable) required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-    @MainActor @objc private func choose() { performAction() }
+    @available(*, unavailable) public required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    /// Enables the item only while an action handler is attached.
+    @MainActor public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { perform != nil }
+    @MainActor @objc private func invoke() { perform?() }
   }
   extension NSMenuItem {
     @MainActor func configurePresentation(symbol: String?, identifier: String?) {
@@ -123,7 +148,7 @@ extension NativeView {
       title: String, symbol: String? = nil, identifier: String? = nil, keyEquivalent: String = "",
       perform: @escaping @MainActor () -> Void
     ) -> NSMenuItem {
-      ClosureMenuItem(title: title, symbol: symbol, identifier: identifier, keyEquivalent: keyEquivalent, perform: perform)
+      NativeMenuActionItem(title, keyEquivalent: keyEquivalent, symbol: symbol, identifier: identifier, perform: perform)
     }
   }
   extension NativeMenuItem {
@@ -131,7 +156,7 @@ extension NativeView {
     @MainActor public func makeNSMenuItem() -> NSMenuItem {
       let item: NSMenuItem
       if children.isEmpty {
-        item = ClosureMenuItem(title: title, symbol: symbol, identifier: identifier, keyEquivalent: keyEquivalent, perform: perform)
+        item = NativeMenuActionItem(title, keyEquivalent: keyEquivalent, symbol: symbol, identifier: identifier, perform: perform)
       } else {
         item = NSMenuItem(title: title, action: nil, keyEquivalent: keyEquivalent)
         item.configurePresentation(symbol: symbol, identifier: identifier)
@@ -182,8 +207,6 @@ extension NativeView {
       while menu.numberOfItems > 1 { menu.removeItem(at: menu.numberOfItems - 1) }
       NativeMenu.populate(menu, with: items())
     }
-    /// Rebuilds the pull-down menu immediately.
-    public func refreshMenu() { if let menu { menuNeedsUpdate(menu) } }
   }
 #else
   @MainActor
@@ -235,9 +258,5 @@ extension NativeView {
         iconOnly ? nil : label, NativeImage.plainSymbol(symbol), 4, .byTruncatingMiddle, .init(top: 2, leading: 2, bottom: 2, trailing: 2))
       (configuration, accessibilityLabel, accessibilityHint) = (presentation, label, help)
     }
-    /// Flat list of `UIAction` entries for programmatic or test inspection.
-    public func menuActions() -> [UIAction] { items().compactMap { NativeMenu.makeUIElement($0) as? UIAction } }
-    /// No-op on iOS where menu items are evaluated lazily.
-    public func refreshMenu() {}
   }
 #endif

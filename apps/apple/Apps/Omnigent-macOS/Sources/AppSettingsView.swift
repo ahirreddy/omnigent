@@ -61,7 +61,7 @@ extension Locale {
         SettingsTabItem(
           SettingsNavigator.serversTab, systemImage: "network", isWide: true,
           content: srvs.makeView, update: srvs.update),
-      ], selection: sel, browserSettings: generalSections
+      ], browserSettings: generalSections
     ).tabs
     return SettingsPage(
       categories: tabs.map {

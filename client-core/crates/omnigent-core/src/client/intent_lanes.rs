@@ -234,7 +234,7 @@ client_methods! {
         self.dispatch();
         planned
     };
-    fn begin(&self, state: &mut State, session_id: &str, patch: SessionPatch, policy: WritePolicy) -> Result<Step<'_, T>, SessionError> =>
+    pub(super) fn begin(&self, state: &mut State, session_id: &str, patch: SessionPatch, policy: WritePolicy) -> Result<Step<'_, T>, SessionError> =>
         Ok(self.begin_in(state, state.edit_scope()?, session_id, patch, policy));
     fn begin_in(&self, state: &mut State, scope: String, session_id: &str, patch: SessionPatch, policy: WritePolicy) -> Step<'_, T> => {
         let hold = patch.hold();
@@ -342,7 +342,3 @@ client_methods! {
         Ok(())
     };
 }
-
-#[cfg(test)]
-#[path = "intent_lanes_tests.rs"]
-mod tests;

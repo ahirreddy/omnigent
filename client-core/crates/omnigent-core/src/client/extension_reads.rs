@@ -59,7 +59,3 @@ client_methods! {
         decode_session_rows(&value, request.limit)
     });
 }
-
-#[cfg(test)]
-#[path = "extension_reads_tests.rs"]
-mod tests;

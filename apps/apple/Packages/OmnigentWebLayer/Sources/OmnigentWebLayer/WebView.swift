@@ -57,8 +57,6 @@ internal import os
   @ObservationIgnored public private(set) lazy var renderer = WebContentRenderer(webView: self)
   /// The layers to embed.
   @ObservationIgnored public let layerHost = LayerHost()
-  /// Called for events that are not state, such as blocked features.
-  @ObservationIgnored public var onEvent: ((WebViewEvent) -> Void)?
   /// Receives page-requested browser UI; without one, requests are denied (protocol 1.0 behavior).
   @ObservationIgnored public weak var uiDelegate: (any WebViewUIDelegate)?
   /// IME: the composition's character rects in view points, as the host last reported them.
@@ -71,8 +69,8 @@ internal import os
   @ObservationIgnored public internal(set) var dragOperation: WebDragOperations = []
   /// Called after any observable property changes.
   @ObservationIgnored public var onStateChange: (() -> Void)?
-  /// Frame counters.
-  @ObservationIgnored public internal(set) var statistics = FrameStatistics()
+  @ObservationIgnored var framesDropped: UInt64 = 0
+  @ObservationIgnored var droppedFramesLoggedAt: UInt64 = 0
   @ObservationIgnored var isolatedContexts: [String: Int] = [:]
   @ObservationIgnored var requestedURL: URL?
   @ObservationIgnored var navigationPendingCreation = false
@@ -82,8 +80,6 @@ internal import os
   @ObservationIgnored var isVisible = false
   @ObservationIgnored var reportedVisible = false
   @ObservationIgnored var isFocused = false
-  @ObservationIgnored var createdAt = ContinuousClock.now
-  @ObservationIgnored var sawFirstFrame = false
   @ObservationIgnored var pendingFind: CheckedContinuation<FindResult, Never>?
   @ObservationIgnored var agentDragCapture: AgentDragCapture?
   @ObservationIgnored var onStartDrag: ((WebDragStart) -> Void)?
@@ -229,16 +225,6 @@ nonisolated public struct FindResult: Hashable, Sendable {
   /// Whether at least one match exists.
   public var matchFound: Bool { matchCount > 0 }
 }
-/// Things a view reports besides state changes.
-nonisolated public enum WebViewEvent: Sendable, Hashable {
-  case featureBlocked(feature: String, detail: String)
-  case downloadBlocked(URL?)
-  case rendererTerminated(String)
-  case firstFramePresented(Duration)
-  case navigationBlocked(url: URL?, reason: String)
-  case popupBlocked(WebBlockedPopup)
-  case dragStarted(WebDragData)
-}
 /// Mouse cursor the page asks for.
 nonisolated public enum WebCursor: Sendable, Hashable {
   case pointer, hand, iBeam, crosshair, wait, help, resizeLeftRight, resizeUpDown, notAllowed, grab, grabbing, none
@@ -247,27 +233,6 @@ nonisolated public enum WebCursor: Sendable, Hashable {
     .resizeEastWest: .resizeLeftRight, .resizeNorthSouth: .resizeUpDown, .notAllowed: .notAllowed, .grab: .grab, .grabbing: .grabbing, .none: .none,
   ]
   init(wire value: UInt64) { self = OWLCursor(rawValue: value).flatMap { Self.wireValues[$0] } ?? .pointer }
-}
-/// Frame delivery counters for one view, for diagnostics and the rendering spike.
-nonisolated public struct FrameStatistics: Sendable, Hashable {
-  /// Frames shown.
-  public var framesPresented = 0
-  /// Frames the host dropped because every buffer was busy.
-  public var framesDropped: UInt64 = 0
-  var droppedFramesLoggedAt: UInt64 = 0
-  /// Host paint callback to presentation latency per frame, in microseconds.
-  public var latencyMicroseconds: [Double] = []
-  /// Host GPU copy time per frame, in microseconds.
-  public var copyMicroseconds: [Double] = []
-  mutating func record(latency: Double, copy: Double) {
-    framesPresented += 1
-    latencyMicroseconds.append(latency)
-    copyMicroseconds.append(copy)
-    if latencyMicroseconds.count > 600 {
-      latencyMicroseconds.removeFirst(latencyMicroseconds.count - 600)
-      copyMicroseconds.removeFirst(copyMicroseconds.count - 600)
-    }
-  }
 }
 /// One entry of a view's back/forward list.
 nonisolated public struct WebNavigationEntry: Sendable, Hashable, Codable {
@@ -318,7 +283,7 @@ extension WebView {
   }
   func sendMuted() {
     guard session.supportsBrowsing else {
-      reportFeatureBlocked("Muting a tab", detail: "The Chromium web host is older than protocol 1.2.", eventDetail: "Host protocol before 1.2.")
+      reportFeatureBlocked("Muting a tab", detail: "The Chromium web host is older than protocol 1.2.")
       return
     }
     send(.setAudioMuted, WireEncoder().bool(.muted, isAudioMuted))
@@ -359,7 +324,7 @@ extension WebView {
   func performEditingCommand(_ command: WebEditingCommand) {
     guard status == .live else { return }
     guard session.supportsEditingCommands else {
-      reportFeatureBlocked("Editing commands", detail: "The Chromium web host is older than protocol 1.6.", eventDetail: "Host protocol before 1.6.")
+      reportFeatureBlocked("Editing commands", detail: "The Chromium web host is older than protocol 1.6.")
       return
     }
     send(.editCommand, WireEncoder().u64(.editCommand, command.wire.rawValue))

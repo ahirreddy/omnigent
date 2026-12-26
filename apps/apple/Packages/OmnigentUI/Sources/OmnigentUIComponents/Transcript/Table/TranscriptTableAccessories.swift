@@ -27,87 +27,53 @@ enum TranscriptTableAccessory: Hashable {
 final class TranscriptStatusLabel: TranscriptFlippedView {
   private let glyph = NativeIcon(tintColor: .secondaryLabel)
   let label = NativeLabel("", secondary: true)
-  #if os(macOS)
-    private(set) var (accessory, idealSize) = (nil as TranscriptTableAccessory?, CGSize.zero)
-    var (onToggle, sizeChanged): ((@MainActor () -> Void)?, (() -> Void)?) = (nil, nil)
-    private let env: TrEnv
-    private var (symbol, symbolWeight) = (nil as TranscriptTableCaptionLabel?, nil as NSFont.Weight?)
-    init(environment: TrEnv) {
-      env = environment
-      super.init(frame: .zero)
-      (label.isSelectable, glyph.imageAlignment) = (false, .alignLeft)
-      configure()
-    }
-  #else
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      configure()
-    }
-  #endif
-  required init?(coder: NSCoder) { nil }
-  private func configure() {
-    label.configureAccessibility(isElement: false)
-    addSubviews([glyph, label])
+  private let row = NativeStack(.horizontal, spacing: Gap.small, alignment: .center)
+  private(set) var (accessory, idealSize) = (nil as TranscriptTableAccessory?, CGSize.zero)
+  var (onToggle, sizeChanged): ((@MainActor () -> Void)?, (() -> Void)?) = (nil, nil)
+  private let env: TrEnv?
+  init(environment: TrEnv? = nil) {
+    env = environment
+    super.init(frame: .zero)
+    #if os(macOS)
+      label.isSelectable = false
+    #endif
+    for child: NativeView in [glyph, label] { child.configureAccessibility(isElement: false) }
+    row.append(glyph)
+    row.append(label, share: 1, hugs: true)
+    addSubview(row)
     configureAccessibility(role: .staticText, isElement: true)
   }
-  private func apply(
-    _ info: TranscriptStatusPresentation, baseFont: NativeFont, in ctx: TabCtx
-  ) -> (font: NativeFont, weight: NativeFontWeight) {
+  required init?(coder: NSCoder) { nil }
+  private func render(_ acc: TranscriptTableAccessory, rowID: String, maxWidth: CGFloat, baseFont: NativeFont, in ctx: TabCtx) -> CGSize {
+    guard let info = TranscriptStatusPresentation(acc, rowID: rowID, locale: ctx.locale) else { return .zero }
     let weight: NativeFontWeight = ctx.legibilityWeight == .bold ? .semibold : (info.isEmphasized ? .medium : .regular)
     let font = info.isEmphasized || ctx.legibilityWeight == .bold
       ? NativeFont.systemFont(ofSize: baseFont.pointSize, weight: weight) : baseFont
     let tint = info.tint?.resolve(in: ctx) ?? .secondaryLabel
-    (label.textColor, label.value) = (tint, info.title)
+    (accessory, label.font, label.textColor, label.value) = (acc, font, tint, info.title)
     label.align(alignRTL(ctx.isRightToLeft))
-    glyph.setIconTint(tint)
+    glyph.show(symbol: info.symbol, pointSize: font.pointSize, weight: weight, tintColor: tint)
     a11y(id: info.identifier, label: info.title)
-    return (font, weight)
+    row.applyLayoutDirection(ctx.layoutDirection)
+    let limit = max(0, maxWidth)
+    let fit = row.preferredSize(in: .init(width: limit))
+    let size = cgSize(min(limit, ceil(fit.width)), ceil(fit.height))
+    (idealSize, row.frame) = (size, cgRect(0, 0, size.width, size.height))
+    row.layoutNow()
+    return size
   }
   #if os(macOS)
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
-      let ctx = env.values ?? TabCtx()
-      guard let info = TranscriptStatusPresentation(accessory, rowID: rowID, locale: ctx.locale) else { return }
-      let applied = apply(info, baseFont: ctx.font(info.isInterrupted ? .callout : .caption1), in: ctx)
-      if self.accessory != accessory || label.font != applied.font || symbolWeight != applied.weight {
-        (label.font, symbolWeight) = (applied.font, applied.weight)
-        symbol = TranscriptTableCaptionLabel(symbol: info.symbol, font: applied.font, weight: applied.weight)
-        glyph.image = symbol?.image
-      }
-      self.accessory = accessory
-      guard let symbol else { return }
-      let (rtl, interrupted, limit) = (ctx.isRightToLeft, accessory == .interrupted, max(0, width))
-      let imageW = symbol.imageFrame.width
-      let leading = min(max(0, limit - 1), (interrupted ? TranscriptTurnStatusColumn.columnWidth : imageW) + Gap.small)
-      let imageSpan = min(leading, imageW)
-      let text = label.attributedStringValue.accessorySize(width: limit - leading)
-      let hgt: CGFloat = interrupted
-        ? max(text.height, symbol.imageFrame.height)
-        : ceil(max(symbol.height, ceil(applied.font.ascender) + ceil(applied.font.leading - applied.font.descender)) + text.height - applied.font.lineHeight)
-      idealSize = cgSize(leading + text.width, hgt)
-      label.frame = label.frame(
-        forAlignmentRect: cgRect(rtl ? 0 : leading, interrupted ? (hgt - text.height) / 2 : symbol.textTop, text.width, text.height))
-      glyph.frame = cgRect(
-        rtl ? idealSize.width - imageSpan : 0, interrupted ? 0 : symbol.imageFrame.minY,
-        imageSpan, interrupted ? hgt : symbol.imageFrame.height)
+      let ctx = env?.values ?? TabCtx()
+      _ = render(accessory, rowID: rowID, maxWidth: width, baseFont: ctx.font(accessory == .interrupted ? .callout : .caption1), in: ctx)
     }
   #else
     func show(_ acc: TranscriptTableAccessory, message msg: TrMsg, style: TranscriptCollectionTextStyle, column: CGRect) {
-      guard let info = TranscriptStatusPresentation(acc, rowID: msg.row.id, locale: style.locale) else { return }
       let ctx = style.environment.values ?? TabCtx()
-      let applied = apply(info, baseFont: info.isInterrupted ? RoutingText.font(style) : style.captionFont, in: ctx)
-      label.font = applied.font
-      glyph.image = UIImage(systemName: info.symbol, withConfiguration: UIImage.SymbolConfiguration(font: applied.font))
-      let (prompt, interrupted, rtl) = (msg.role == .user, info.isInterrupted, style.layoutDirection == .rightToLeft)
-      let size = glyph.image?.size ?? .zero
-      let indent = TranscriptTurnStatusColumn(originX: 0, width: column.width, glyphWidth: size.width, rightToLeft: rtl)
-      let reserved = interrupted ? column.width - indent.captionWidth : min(column.width, ceil(size.width) + Gap.small)
-      let avail = column.width - reserved
-      let measured = label.sizeThatFits(cgSize(max(1, avail), .greatestFiniteMagnitude))
-      let (textW, hgt) = (min(avail, ceil(measured.width)), ceil(max(size.height, measured.height)))
-      let wid = reserved + textW
-      frame = cgRect((prompt ? rtl : !rtl) ? column.minX : column.maxX - wid, column.maxY + (prompt ? Gap.extraSmall : Gap.small), wid, hgt)
-      glyph.frame = CGRect.rtl(leading: 0, top: 0, width: interrupted ? indent.glyphWidth : min(size.width, wid), height: hgt, in: wid, rtl: rtl)
-      label.frame = CGRect.rtl(leading: reserved, top: 0, width: textW, height: hgt, in: wid, rtl: rtl)
+      let baseFont = acc == .interrupted ? RoutingText.font(style) : style.captionFont
+      let size = render(acc, rowID: msg.row.id, maxWidth: column.width, baseFont: baseFont, in: ctx)
+      let (prompt, rtl) = (msg.role == .user, style.layoutDirection == .rightToLeft)
+      frame = cgRect((prompt ? rtl : !rtl) ? column.minX : column.maxX - size.width, column.maxY + (prompt ? Gap.extraSmall : Gap.small), size.width, size.height)
     }
   #endif
 }

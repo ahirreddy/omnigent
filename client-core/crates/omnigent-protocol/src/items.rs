@@ -2,19 +2,11 @@
 use crate::content::{self, AttachmentPart, ContentPart};
 use crate::display;
 use crate::error::{DecodeError, FromWire, decode_as, serialized_object};
-use crate::native_tools::{NativeToolItem, NativeToolKind};
+use crate::native_tools::NativeToolItem;
 use crate::wire_enum::{de_from_wire, eq_structs, impl_fns, pub_structs, table, wire_enum};
 use serde::ser::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
-pub const CONTEXT_FREE_ITEM_TYPES: &[&str] = &table!(
-    "compaction",
-    "error",
-    "resource_event",
-    "routing_decision",
-    "slash_command",
-    "terminal_command"
-);
 pub const BARE_NATIVE_TOOL_TYPES: &[&str] = &table!(
     "web_search_call",
     "file_search_call",
@@ -214,7 +206,6 @@ impl_fns! {
         };
     }
     ItemData {
-        #[must_use] pub fn is_context_free(&self) -> bool => CONTEXT_FREE_ITEM_TYPES.contains(&self.wire_type());
         #[must_use] pub fn call_id(&self) -> Option<&str> => match self {
             Self::FunctionCall(d) => d.call_id.as_deref(),
             Self::FunctionCallOutput(d) => d.call_id.as_deref(),
@@ -226,7 +217,6 @@ impl_fns! {
         #[must_use] pub fn item_type(&self) -> &str => self.data.wire_type();
         #[must_use] pub fn is_hidden_context(&self) -> bool => matches!(&self.data, ItemData::Message(m) if m.is_hidden_context());
         #[must_use] pub fn is_interrupt_marker(&self) -> bool => matches!(&self.data, ItemData::Message(m) if m.is_interrupt_marker());
-        #[must_use] pub const fn native_tool_kind(&self) -> Option<&NativeToolKind> => match &self.data { ItemData::NativeTool(d) => Some(&d.item.kind), _ => None };
         pub fn from_parts(id: &str, item_type: &str, data: Map<String, Value>, created_by: Option<&str>) -> Result<Self, DecodeError> => {
             let mut fields = Map::from_iter([
                 ("id".to_owned(), Value::String(id.to_owned())),

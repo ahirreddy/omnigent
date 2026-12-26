@@ -20,20 +20,7 @@ methods! {
         }).collect()
     }
     pub(super) fn percent_decode(raw: &str) -> Option<String> {
-        let (bytes, mut index) = (raw.as_bytes(), 0);
-        let mut out = Vec::with_capacity(bytes.len());
-        while let Some(&byte) = bytes.get(index) {
-            if byte == b'%' {
-                let high = bytes.get(index + 1).copied().and_then(crate::deeplink::hex_value)?;
-                let low = bytes.get(index + 2).copied().and_then(crate::deeplink::hex_value)?;
-                out.push((high << 4) | low);
-                index += 3;
-            } else {
-                out.push(byte);
-                index += 1;
-            }
-        }
-        String::from_utf8(out).ok()
+        crate::deeplink::percent_decode_strict(raw, false)
     }
 }
 

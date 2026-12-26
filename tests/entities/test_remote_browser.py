@@ -13,9 +13,9 @@ from omnigent.entities.remote_browser import (
     validate_browser_profile_name,
     view_mode_allows_client_frame,
 )
+from tests._helpers.fake_browser_host import FIXTURES_DIR
 
-_FIXTURES = Path(__file__).resolve().parents[2] / "client-core" / "fixtures" / "remote_browser"
-_CLIENT_MESSAGES = sorted((_FIXTURES / "messages" / "client_to_host").glob("*.json"))
+_CLIENT_MESSAGES = sorted((FIXTURES_DIR / "messages" / "client_to_host").glob("*.json"))
 # Client messages a view-only attach may send (section 5.4 gates).
 _VIEW_ALLOWED = {
     "ack.json",
@@ -75,7 +75,7 @@ def test_tab_id_validation(tab_id: str, valid: bool) -> None:
 @pytest.mark.parametrize("rest_fixture", ["create.json", "list.json"])
 def test_tab_resource_matches_rest_fixture(rest_fixture: str) -> None:
     """Host tab records project onto the REST fixture's resources (null == absent)."""
-    rest = json.loads((_FIXTURES / "rest" / rest_fixture).read_text(encoding="utf-8"))
+    rest = json.loads((FIXTURES_DIR / "rest" / rest_fixture).read_text(encoding="utf-8"))
     expected = rest["body"]["data"] if rest_fixture == "list.json" else [rest["body"]]
     for resource in expected:
         tab = {

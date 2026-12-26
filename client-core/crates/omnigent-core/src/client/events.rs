@@ -17,12 +17,11 @@ use crate::decisions::{Decision, DecisionError, DecisionResponse, ResolveError, 
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
 use crate::ledger::{SubmissionOperation, SubmissionOutcome};
 use serde_json::{Value, json};
-const HOST_OFFLINE_REPLY: &str = "The host for this session is offline, so the reply wasn\u{2019}t sent. Try again once it reconnects.";
 client_records! {
     [Clone, PartialEq, Eq] pub struct MessageSubmission { queued: bool, item_id: Option<String>, pending_id: Option<String> }
     [Clone, PartialEq, Eq, serde::Deserialize] uniffi pub struct HarnessQueueItem { id: String, text: String, action: Option<String> }
     [Clone, PartialEq, Eq, serde::Deserialize] uniffi pub struct HarnessQueue { scope: String, items: Vec<HarnessQueueItem> }
-    [Clone, PartialEq, Eq] pub struct MessageSent { submission: MessageSubmission, draft: String }
+    [Clone, PartialEq, Eq] uniffi pub struct MessageSent { queued: bool, item_id: Option<String>, pending_id: Option<String>, draft: String }
     uniffi("ChangedFileSummary") pub struct ChangedFile { path: String, status: String }
 }
 client_enums! {
@@ -190,10 +189,6 @@ client_methods! {
         if require_live_stream && !lock(&self.state).live_sessions.contains(session_id) { return Err(SessionError::StreamNotReady); }
         Ok(())
     };
-    pub async fn send_message(&self, session_id: &str, text: &str) -> MessageSent =>
-        self.send_dispatched(session_id, text, &SendPayload::Message, true, AttachmentSource::Staged).await;
-    pub async fn send_message_mentioning(&self, session_id: &str, text: &str, harness: Option<&str>, paths: &[String]) -> MessageSent =>
-        self.send_dispatched(session_id, text, &SendPayload::Mentioning { preamble: crate::mentions::mention_preamble(harness, paths) }, true, AttachmentSource::Staged).await;
     pub async fn send_queued_message(&self, session_id: &str, text: &str, hold: Option<HoldId>, harness: Option<&str>, paths: &[String]) -> MessageSent => {
         let payload = if paths.is_empty() { SendPayload::Message } else { SendPayload::Mentioning { preamble: crate::mentions::mention_preamble(harness, paths) } };
         self.send_dispatched(session_id, text, &payload, true, hold.map_or(AttachmentSource::Nothing, AttachmentSource::Held)).await
@@ -234,11 +229,6 @@ client_methods! {
     };
     pub async fn send_command(&self, session_id: &str, text: &str, payload: SendPayload) -> MessageSent =>
         self.send_dispatched(session_id, text, &payload, true, AttachmentSource::Staged).await;
-    pub async fn send_reply(&self, session_id: &str, text: &str) -> MessageSent =>
-        self.send_dispatched(session_id, text, &SendPayload::Message, false, AttachmentSource::Nothing).await.map_err(|e| match e {
-            SessionError::HostOffline { .. } => SessionError::HostOffline { message: HOST_OFFLINE_REPLY.to_owned() },
-            other => other,
-        });
     async fn send_dispatched(&self, session_id: &str, text: &str, payload: &SendPayload, require_live_stream: bool, attachments: AttachmentSource) -> MessageSent =>
         dispatch!(self, self.send_payload(session_id, text, payload, require_live_stream, attachments).await);
     pub(crate) async fn send(&self, session_id: &str, text: &str, require_live_stream: bool) -> MessageSent =>
@@ -269,7 +259,7 @@ client_methods! {
         if outcome != SubmissionOutcome::Rejected { state.request_rehydration(session_id); }
         let submission = result?;
         state.composer.insert((gate.key.scope.clone(), gate.key.session_id.clone()), resolution.draft.clone());
-        Ok(MessageSent { submission, draft: resolution.draft })
+        Ok(MessageSent { queued: submission.queued, item_id: submission.item_id, pending_id: submission.pending_id, draft: resolution.draft })
     };
     fn begin_send(&self, session_id: &str, text: &str, payload: &SendPayload, attachments: AttachmentSource) -> Result<SendGate, SessionError> => {
         validate_identifier(session_id)?;

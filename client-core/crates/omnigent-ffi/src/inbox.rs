@@ -9,23 +9,10 @@ pub use omnigent_core::inbox_items::{
     AgentInboxUnread as AgentInboxUnreadRecord, AutomationFailure as AutomationFailureRecord,
     AutomationFailurePage as AutomationFailurePageRecord,
 };
-use omnigent_core::proactive_agent::AdvisorSettings;
+pub use omnigent_core::proactive_agent::AdvisorSettings as AdvisorSettingsRecord;
 
 use crate::client::ClientCore;
-use crate::macros::{export_fns, ffi_records, session_methods, struct_from};
-
-ffi_records! {
-    pub struct AdvisorSettingsRecord {
-        enabled: bool, workspace_enabled: bool, shows_on: bool,
-    }
-}
-
-struct_from! {
-    AdvisorSettings => AdvisorSettingsRecord {
-        same: [enabled, workspace_enabled],
-        pre(s): { shows_on: s.shows_on() },
-    };
-}
+use crate::macros::{export_fns, session_methods};
 
 export_fns! {
     fn comment_inbox(comments: Vec<FileComment>, seen_ids: Vec<String>, viewer_id: Option<String>) -> Vec<FileComment> => {
@@ -39,6 +26,6 @@ session_methods! {
     fwd session_comments(session_id: String = r) -> Vec<FileComment>;
     fwd agent_inbox_unread() -> AgentInboxUnreadRecord;
     fwd automation_failures(after: Option<String> = d) -> AutomationFailurePageRecord;
-    fwd advisor_settings() -> AdvisorSettingsRecord => into;
-    fwd set_advisor_enabled(enabled: bool) -> AdvisorSettingsRecord => into;
+    fwd advisor_settings() -> AdvisorSettingsRecord;
+    fwd set_advisor_enabled(enabled: bool) -> AdvisorSettingsRecord;
 }

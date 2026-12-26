@@ -4,6 +4,7 @@
   import Foundation
   import ObjectiveC
   import OmnigentPlatform
+  import OmnigentTestPrimitives
   import OmnigentViewTesting
   import Synchronization
   import Testing
@@ -71,11 +72,11 @@
       }
       if attached { attach() }
     }
-    func attach() { rtr.attachWindowOpener { [weak self] in self?.opened.append($0) } }
+    func attach() { rtr.primaryWindowOpener = { [weak self] in self?.opened.append($0) } }
     func put(_ win: ServerWindowID, ready: Bool = true) { reg.update(win, isReady: ready, viewedSessionID: nil, unreadCount: 0) }
     func drain() async { await rtr.drainTask?.value }
     func open(_ raw: String) async throws {
-      rtr.open([try url(raw)])
+      rtr.open([try reqURL(raw)])
       await drain()
     }
   }
@@ -97,7 +98,7 @@
   @MainActor @Suite(.serialized) struct DesktopNotificationsAndPreferencesTests {
     private struct Refused: Error {}
     @Test func notificationPolicyAndDelivery() async throws {
-      let (srv, srvURL) = try (ServerOrigin(serialized: "https://ws.example"), url("https://ws.example/app"))
+      let (srv, srvURL) = try (ServerOrigin(serialized: "https://ws.example"), reqURL("https://ws.example/app"))
       let view = ViewedSession(origin: srv, sessionID: "c1")
       func dec(_ kind: DesktopNotificationEvent.Kind = .turnFinished, _ sess: String? = "c1", active: Bool = false, count: Int = 1, prefs: NotificationPreferences = .init()) -> NotificationDecision {
         NotificationPolicy.decide(.init(kind: kind, origin: srv, serverURL: srvURL, sessionID: sess, title: "Fix", body: "Done"), context: .init(appIsActive: active, viewing: view, activeServerCount: count), preferences: prefs)
@@ -158,8 +159,8 @@
       let fSnap = try reader([mac: [key: ["https://m.example"]], dsk: [key: ["https://d.example"]]], forced: ["\(mac):\(key)"]).servers()
       let (doms, parse) = (Prefs.domains(forBundleIdentifier:ownDomainOnly:), Prefs.parseServers(_:domain:))
       let named = try parse(["https://a.example/?o=1&omnigentServerName=%20T%20", "https://a.example/x?omnigentServerName=D", "b.example"], "d")
-      let kept = try Prefs.excludingManaged([url("https://a.example/old"), url("https://p.example/")], managed: named)
-      let locDefs = try freshDefaults(), loc = LocalServerPreferences(defaults: locDefs), writes = Mutex(0)
+      let kept = try Prefs.excludingManaged([reqURL("https://a.example/old"), reqURL("https://p.example/")], managed: named)
+      let locDefs = try isolatedDefaults("ai.omnigent.desktop.tests"), loc = LocalServerPreferences(defaults: locDefs), writes = Mutex(0)
       let obs = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: locDefs, queue: nil) { _ in writes.withLock { $0 += 1 } }
       defer { NotificationCenter.default.removeObserver(obs) }
       (loc.showsMenuBarExtra, loc.port) = (true, nil)
@@ -186,7 +187,7 @@
   @Suite @MainActor struct DesktopRouterAndWindowTests {
     private static let tok = String(repeating: "b", count: 64)
     @Test func coldStartRestorationAndWindowRouting() async throws {
-      let (conv, loc) = (DeepLinkRoute.conversation, try url("http://localhost:8000"))
+      let (conv, loc) = (DeepLinkRoute.conversation, try reqURL("http://localhost:8000"))
       let cold = RouterHarness(known: [loc], attached: false)
       var reqs: [URL?] = []
       cold.rtr.requestWindow = { [rtr = cold.rtr] in reqs.append(rtr.requestedServerURL) }
@@ -196,13 +197,13 @@
       let coldWin = ServerWindowID.newWindow(serverURL: loc)
       _ = (cold.put(coldWin, ready: false), cold.attach())
       await cold.drain()
-      let known = try url("https://team.example/ws"), res = RouterHarness(known: [known], attached: false)
+      let known = try reqURL("https://team.example/ws"), res = RouterHarness(known: [known], attached: false)
       res.rtr.beginRestoringWindows { [weak res] in res?.opened.append($0) }
       try await res.open("omnigent://team.example/c/c1")
       let restWin = ServerWindowID(serverURL: known)
       _ = (res.put(restWin, ready: false), res.rtr.finishRestoringWindows())
       await res.drain()
-      let srv = try url("https://ws.example/app"), cur = RouterHarness(known: [srv, try url("https://ws.example/other")]), win = ServerWindowID.newWindow(serverURL: srv)
+      let srv = try reqURL("https://ws.example/app"), cur = RouterHarness(known: [srv, try reqURL("https://ws.example/other")]), win = ServerWindowID.newWindow(serverURL: srv)
       _ = (cur.put(win), cur.reg.setKey(win.instance, isKey: true))
       try await cur.open("omnigent://ws.example/c/c9")
       let taken = cur.reg.takePendingRoute(for: win.instance)
@@ -215,7 +216,7 @@
         cur.reg.pendingRoute(for: side.instance) == conv("c10"))
     }
     @Test func consentAckErrorsAndSettings() async throws {
-      let (newOrig, newURL) = try (ServerOrigin(serialized: "https://new.example"), url("https://new.example"))
+      let (newOrig, newURL) = try (ServerOrigin(serialized: "https://new.example"), reqURL("https://new.example"))
       for allow in [true, false] {
         let har = RouterHarness()
         har.consentAnswer = allow
@@ -223,23 +224,23 @@
         if allow { chk(har.consents == [newOrig], har.remembered == [newURL], har.opened.map(\.serverURL) == [newURL]) }
         else { chk(har.issues.contains { if case .consentDeclined = $0 { true } else { false } }, har.opened.isEmpty, har.remembered.isEmpty) }
       }
-      let (ackSrv, ackLink) = (try url("http://localhost:6767"), "omnigent://localhost:6767/?desktop_ack=4242:\(Self.tok)")
+      let (ackSrv, ackLink) = (try reqURL("http://localhost:6767"), "omnigent://localhost:6767/?desktop_ack=4242:\(Self.tok)")
       for (ans, opens): (Result<Bool, DeepLinkAcknowledgmentError>, Bool) in [(.success(true), true), (.success(false), false), (.failure(.transport(URLError(.cannotConnectToHost))), false)] {
         let har = RouterHarness(ack: ans, known: [ackSrv])
         try await har.open(ackLink)
         chk((har.opened.count == 1) == opens, opens || !har.issues.isEmpty)
       }
-      let batch = RouterHarness(known: try [url("mailto:x@a.example"), url("https://a.example"), url("https://b.example")])
-      batch.rtr.open(.conversation(sessionID: "c3"), onServer: try url("https://ws.example/app"))
-      let links = try ["new.example/", "a.example/", "b.example/", "localhost/members"].map { try url("omnigent://" + $0) }
-      _ = (batch.rtr.open(links), batch.rtr.open(.home, onServer: try url("mailto:x@example.com")))
+      let batch = RouterHarness(known: try [reqURL("mailto:x@a.example"), reqURL("https://a.example"), reqURL("https://b.example")])
+      batch.rtr.open(.conversation(sessionID: "c3"), onServer: try reqURL("https://ws.example/app"))
+      let links = try ["new.example/", "a.example/", "b.example/", "localhost/members"].map { try reqURL("omnigent://" + $0) }
+      _ = (batch.rtr.open(links), batch.rtr.open(.home, onServer: try reqURL("mailto:x@example.com")))
       await batch.drain()
       let hasRej = batch.issues.contains { if case .deepLinkRejected(_, .unsupportedPath("/members")) = $0 { true } else { false } }
       let hasBad = batch.issues.contains { if case .invalidServerURL = $0 { true } else { false } }
       let set = RouterHarness()
       var shown = [false, false]
       func addPage(_ idx: Int, _ raw: String) throws -> ServerWindowID {
-        let id = ServerWindowID.newWindow(serverURL: try url(raw))
+        let id = ServerWindowID.newWindow(serverURL: try reqURL(raw))
         set.put(id)
         set.reg.setSettingsPage(for: id.instance, WindowSettingsPage(isShown: { shown[idx] }, setShown: { shown[idx] = $0 }))
         return id
@@ -255,8 +256,8 @@
     }
     @Test func registryAndModalLoop() async throws {
       let (wsWin, twin, loc, blank) = try (
-        ServerWindowID.newWindow(serverURL: url("https://ws.example/app")), ServerWindowID.newWindow(serverURL: url("https://WS.example:443/other")),
-        ServerWindowID.newWindow(serverURL: url("http://localhost:8000")), ServerWindowID.newWindow(serverURL: nil))
+        ServerWindowID.newWindow(serverURL: reqURL("https://ws.example/app")), ServerWindowID.newWindow(serverURL: reqURL("https://WS.example:443/other")),
+        ServerWindowID.newWindow(serverURL: reqURL("http://localhost:8000")), ServerWindowID.newWindow(serverURL: nil))
       var (issues, totals, shown) = ([] as [String], [] as [Int], [] as [DeepLinkRoute])
       let reg = ServerWindowRegistry { issues.append("\($0)") }
       reg.onUnreadTotalChange = { totals.append($0) }
@@ -270,7 +271,7 @@
       _ = (put(wsWin, true, "c1", 3), reg.deliver(.home, to: wsWin.instance), put(twin, true, nil, 4), put(loc, true, "c2", 2))
       let midUnread = reg.unreadTotal
       _ = (reg.remove(twin.instance), put(wsWin, true, "c1", -1))
-      let (bound, ftp) = try (blank.rebound(to: url("http://localhost:8000")), ServerWindowID.newWindow(serverURL: url("ftp://files.example")))
+      let (bound, ftp) = try (blank.rebound(to: reqURL("http://localhost:8000")), ServerWindowID.newWindow(serverURL: reqURL("ftp://files.example")))
       _ = (put(bound), put(ftp, true, nil, 1))
       let dec = try JSONDecoder().decode([ServerWindowID].self, from: JSONEncoder().encode([wsWin, blank]))
       _ = (reg.setKey(wsWin.instance, isKey: true), reg.setKey(loc.instance, isKey: true), reg.setKey(wsWin.instance, isKey: false))
@@ -307,26 +308,26 @@
         return true
       }
       fix.desktop.router.confirmUnknownServer = { _ in true }
-      fix.desktop.router.attachWindowOpener { opened.append($0) }
+      fix.desktop.router.primaryWindowOpener = { opened.append($0) }
       let srv = try await fix.local.startReady(6767, trigger: .user)
-      await waitUntil(.seconds(2)) { !opened.isEmpty }
+      await eventually(timeout: .seconds(2)) { !opened.isEmpty }
       let offeredUser = asked == [srv] && opened.map(\.serverURL) == [srv]
       _ = await (fix.mgr.stopOwnedProcesses(), asked.removeAll(), fix.local.run.script(announces(6767)), fix.mgr.startServer(trigger: .launch), Task.yield(), fix.mgr.stopOwnedProcesses())
       var badEnd = try req(LocalServerEndpoint(port: 6767, pid: nil, manifest: nil))
-      badEnd.url = try url("file:///tmp/server")
+      badEnd.url = try reqURL("file:///tmp/server")
       await fix.desktop.offerWindow(on: badEnd)
       let badURL = fix.issues.contains { if case .invalidServerURL = $0 { true } else { false } }
-      let tgt = try url("https://a.test"), win = ServerWindowID.newWindow(serverURL: tgt)
+      let tgt = try reqURL("https://a.test"), win = ServerWindowID.newWindow(serverURL: tgt)
       fix.desktop.registry.update(win, isReady: true, viewedSessionID: nil, unreadCount: 4)
       let badge = app.dockTile.badgeLabel
       _ = (fix.desktop.registry.remove(win.instance), opened.removeAll())
       fix.desktop.notifications.onActivate(.init(serverURL: tgt, route: .conversation(sessionID: "s1")))
       await fix.desktop.router.drainTask?.value
       (fix.desktop.preferences.notifyTurnEnded, fix.desktop.preferences.soundName) = (false, "Tink")
-      let (end, newOrig) = (try req(LocalServerEndpoint(port: 6767, pid: nil, manifest: nil)), try ServerOrigin(url: try url("https://new.test")))
+      let (end, newOrig) = (try req(LocalServerEndpoint(port: 6767, pid: nil, manifest: nil)), try ServerOrigin(url: try reqURL("https://new.test")))
       let firstBtn = await LocalServerReadyAlert.confirm(end) && !DeepLinkConsentAlert.confirm(newOrig)
       SystemSideEffects.answer(alert: .alertSecondButtonReturn)
-      let (secondBtn, hostOK) = (await !LocalServerReadyAlert.confirm(end) && DeepLinkConsentAlert.confirm(newOrig), await HostModeConfirmation.confirm(serverURL: try url("https://team.test")))
+      let (secondBtn, hostOK) = (await !LocalServerReadyAlert.confirm(end) && DeepLinkConsentAlert.confirm(newOrig), await HostModeConfirmation.confirm(serverURL: try reqURL("https://team.test")))
       let sbox = LocalServerCapability.detect(environment: ["APP_SANDBOX_CONTAINER_ID": "x"])
       chk(
         offeredUser, asked.isEmpty, badURL, badge == "4", app.dockTile.badgeLabel == nil, opened.map(\.serverURL) == [tgt],
@@ -341,14 +342,14 @@
       del.applicationWillFinishLaunching(note)
       let noteErr = fix.issues.contains { if case .notificationFailed = $0 { true } else { false } }
       del.applicationDidFinishLaunching(note)
-      await waitUntil(.seconds(2)) { fix.mgr.server.endpoint != nil }
+      await eventually(timeout: .seconds(2)) { fix.mgr.server.endpoint != nil }
       var opened: [ServerWindowID] = []
       fix.desktop.router.confirmUnknownServer = { _ in true }
-      fix.desktop.router.attachWindowOpener { opened.append($0) }
-      del.application(app, open: [try url("omnigent://open?server=https://a.test")])
+      fix.desktop.router.primaryWindowOpener = { opened.append($0) }
+      del.application(app, open: [try reqURL("omnigent://open?server=https://a.test")])
       await fix.desktop.router.drainTask?.value
       let term1 = del.applicationShouldTerminate(app)
-      await waitUntil(.seconds(2)) { !DesktopSideEffects.state.terms.isEmpty }
+      await eventually(timeout: .seconds(2)) { !DesktopSideEffects.state.terms.isEmpty }
       let win = MinimizedWindow()
       win.isReleasedWhenClosed = false
       defer { win.close() }
@@ -359,7 +360,7 @@
     }
     @Test func hotKeysPanelAndFind() throws {
       let custom = try req(HotKeyChord(keyCode: 49, flags: [.control, .option], characters: " "))
-      let (store, keys) = (try freshDefaults("floating-panel"), FakeHotKeys())
+      let (store, keys) = (try isolatedDefaults("floating-panel"), FakeHotKeys())
       var presses = 0
       let cut = FloatingPanelShortcut(defaults: store, reportIssue: { _ in }, register: keys.registrar)
       (cut.onPress, cut.isAvailable) = ({ presses += 1 }, true)
@@ -370,7 +371,7 @@
       let cKeys = FakeHotKeys()
       cKeys.occupied = [.newAgentPanelDefault, .init(keyCode: 49, modifiers: [.control, .option, .shift], keyName: "Space")]
       var cIssues = 0
-      let conflict = FloatingPanelShortcut(defaults: try freshDefaults("floating-panel"), reportIssue: { _ in cIssues += 1 }, register: cKeys.registrar)
+      let conflict = FloatingPanelShortcut(defaults: try isolatedDefaults("floating-panel"), reportIssue: { _ in cIssues += 1 }, register: cKeys.registrar)
       conflict.isAvailable = true
       let (next, prob) = (try req(conflict.suggestion), conflict.problem)
       conflict.setting = .chord(next)

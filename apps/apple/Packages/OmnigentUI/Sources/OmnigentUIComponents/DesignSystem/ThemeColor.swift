@@ -533,12 +533,11 @@ final class ThemeColorControlsView: NativeSlot {
     let preferences = theme.preferences
     if locale != context.locale {
       locale = context.locale
-      func localized(_ key: String.LocalizationValue) -> String { String(localized: key, locale: context.locale) }
-      (paletteTitle.value, accentTitle.value, tintTitle.value, contrastTitle.value, contrastDetail.value) = (localized("Theme palette"), localized("Accent"), localized("Background tint"), localized("Contrast"), localized("Separates text, borders, and surfaces."))
+      (paletteTitle.value, accentTitle.value, tintTitle.value, contrastTitle.value, contrastDetail.value) = (context.loc("Theme palette"), context.loc("Accent"), context.loc("Background tint"), context.loc("Contrast"), context.loc("Separates text, borders, and surfaces."))
       palettePicker.configureAccessibility(label: paletteTitle.value)
       accentWell.configureAccessibility(label: accentTitle.value)
       tintWell.configureAccessibility(label: tintTitle.value)
-      contrastSlider.configureAccessibility(label: localized("Theme contrast"), help: contrastDetail.value)
+      contrastSlider.configureAccessibility(label: context.loc("Theme contrast"), help: contrastDetail.value)
     }
     descriptionLabel.value = theme.paletteDescription
     contrastValue.align(context.isRightToLeft ? .left : .right)

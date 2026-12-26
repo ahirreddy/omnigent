@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import OmnigentTestPrimitives
 import OmnigentViewTesting
 import Security
 import Testing
@@ -19,17 +20,8 @@ typealias BErr = BrowserError
 typealias SVal = BrowserScriptValue
 typealias BProf = BrowserProfile
 
-nonisolated func chk(_ flags: Bool..., at loc: SourceLocation = #_sourceLocation) { for flag in flags { #expect(flag, sourceLocation: loc) } }
-nonisolated func req<Val>(_ val: Val?, at loc: SourceLocation = #_sourceLocation) throws -> Val { try #require(val, sourceLocation: loc) }
-nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclosure () throws -> Out) -> Bool {
-  if case .failure(let err) = Result(catching: act) { err is Err } else { false }
-}
-nonisolated func bad<Err: Error & Equatable, Out>(_ err: Err, _ act: @autoclosure () throws -> Out) -> Bool {
-  if case .failure(let got) = Result(catching: act) { (got as? Err) == err } else { false }
-}
 func mkDir(_ url: URL) throws { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
 func put(_ text: String, _ url: URL) throws { try Data(text.utf8).write(to: url) }
-@MainActor func waitOK(_ steps: Int = 500, _ cond: () -> Bool) async throws { #expect(try await wait(steps: steps, cond)) }
 extension BrowserPrompt { func payload<Prompt>(_ type: Prompt.Type = Prompt.self) -> Prompt? { Mirror(reflecting: self).children.first?.value as? Prompt } }
 extension BrowserError { var tag: String { Mirror(reflecting: self).children.first?.label ?? "\(self)" } }
 @MainActor final class RecordingAgentInput: BrowserAgentInput {
@@ -145,15 +137,12 @@ struct RefusingPolicy: BrowserURLPolicy {
   }
   func tab(_ kind: BrowserEngineKind = .chromium, last: Bool = false) throws -> FakeTab { try req(last ? engines[kind]?.tabs.last : engines[kind]?.tabs.first) }
 }
-func pnt(_ xVal: Double, _ yVal: Double) -> CGPoint { CGPoint(x: xVal, y: yVal) }
-func dim(_ wid: Double, _ hgt: Double) -> CGSize { CGSize(width: wid, height: hgt) }
-func testDefaults() throws -> UserDefaults { try req(UserDefaults(suiteName: "\(UUID())")) }
-func testURL(_ string: String) throws -> URL { try req(URL(string: string)) }
-func tmpDir() throws -> URL { let url = FileManager.default.temporaryDirectory.appending(path: "btest-\(UUID())"); try mkDir(url); return url }
-func unwritablePath(_ name: String = "store.json") throws -> URL { let blocker = try tmpDir().appending(path: "blocker"); try put("x", blocker); return blocker.appending(path: name) }
-@MainActor func wait(steps: Int = 500, _ cond: () -> Bool) async throws -> Bool {
-  for _ in 0..<steps where !cond() { try await Task.sleep(for: .milliseconds(20)) }
-  return cond()
+func unwritablePath(_ name: String = "store.json") throws -> URL { let blocker = try makeTempDir("btest").appending(path: "blocker"); try put("x", blocker); return blocker.appending(path: name) }
+@MainActor final class InMemoryBrowserCredentialStore: BrowserCredentialStore {
+  private var items: [BrowserProtectionSpace: BrowserCredential] = [:]
+  func credential(for space: BrowserProtectionSpace) -> BrowserCredential? { items[space] }
+  func save(_ credential: BrowserCredential, for space: BrowserProtectionSpace) { items[space] = credential }
+  func removeCredential(for space: BrowserProtectionSpace) { items[space] = nil }
 }
 @MainActor func makePresenter(_ defs: UserDefaults, creds: any BrowserCredentialStore = InMemoryBrowserCredentialStore()) -> BrowserPromptPresenter {
   BrowserPromptPresenter(permissionStore: BrowserPermissionStore(defaults: defs), credentialStore: creds, downloadSettings: BrowserDownloadSettings(defaults: defs), downloadCenter: BrowserDownloadCenter())
@@ -162,11 +151,11 @@ func unwritablePath(_ name: String = "store.json") throws -> URL { let blocker =
   #if os(macOS)
     SystemSideEffects.install()
   #endif
-  let defs = try testDefaults()
-  return (BrowserEnvironment(directory: try directory ?? tmpDir(), provider: provider, preferences: BrowserPreferences(defaults: defs, defaultEngine: engine), presenter: makePresenter(defs), defaults: defs, extensions: nil), provider)
+  let defs = try isolatedDefaults()
+  return (BrowserEnvironment(directory: try directory ?? makeTempDir("btest"), provider: provider, preferences: BrowserPreferences(defaults: defs, defaultEngine: engine), presenter: makePresenter(defs), defaults: defs, extensions: nil), provider)
 }
 @MainActor func openTab(_ env: BrowserEnvironment, _ prov: FakeProvider, _ raw: String = "https://a.example/") throws -> (BrowserTabModel, FakeTab) {
-  let mod = env.makeTab(url: try testURL(raw))
+  let mod = env.makeTab(url: try reqURL(raw))
   mod.activate()
   return (mod, try prov.tab(last: true))
 }
@@ -207,7 +196,7 @@ struct CoreBrowserTests {
 
   @Test func profilesScriptValuesPreferencesAndProviders() throws {
     let (alpha, dup, beta) = (BProf.server("alpha"), BProf.server("alpha"), BProf.server("beta"))
-    let (key, defs, engKey) = (alpha.storageKey, try testDefaults(), BrowserPreferences.engineDefaultsKey)
+    let (key, defs, engKey) = (alpha.storageKey, try isolatedDefaults(), BrowserPreferences.engineDefaultsKey)
     defs.set("gecko", forKey: engKey)
     let (prefs, defProv) = (BrowserPreferences(defaults: defs, defaultEngine: .chromium), DefaultBrowserEngineProvider())
     let (sys1, sys2) = (try defProv.engine(for: .system), try defProv.engine(for: .system))
@@ -229,8 +218,8 @@ struct CoreBrowserTests {
     }
     prefs.engine = .system
     chk(BrowserPreferences(defaults: defs, defaultEngine: .chromium).engine == .system)
-    _ = (prefs.resetToDefault(), defs.set("chromium", forKey: engKey))
-    chk(prefs.engine == .chromium, prefs.storedEngine == nil, defProv.offeredEngines == [.system], sys1 === sys2, bad(BErr.self, try defProv.engine(for: .chromium)), BrowserPreferences(defaults: defs, provider: defProv).engine == .system)
+    defs.set("chromium", forKey: engKey)
+    chk(defProv.offeredEngines == [.system], sys1 === sys2, bad(BErr.self, try defProv.engine(for: .chromium)), BrowserPreferences(defaults: defs, provider: defProv).engine == .system)
     #if os(macOS)
       let (fac, err) = (FakeFactory(), BErr.engineFailedToStart(.chromium, reason: "boom"))
       let (custom, badFac) = (DefaultBrowserEngineProvider(additionalEngines: [fac]), FakeFactory(err))
@@ -240,10 +229,10 @@ struct CoreBrowserTests {
   }
 
   @Test func controllerFallbackSwitchingPinnedAddressesAndExternalApps() async throws {
-    let (url, next) = (try testURL("https://example.com"), try testURL("https://example.org/page"))
+    let (url, next) = (try reqURL("https://example.com"), try reqURL("https://example.org/page"))
     let (prov, fail) = (FakeProvider(), BErr.engineFailedToStart(.chromium, reason: "boom"))
     prov.failures[.chromium] = fail
-    let prefs = BrowserPreferences(defaults: try testDefaults(), defaultEngine: .chromium)
+    let prefs = BrowserPreferences(defaults: try isolatedDefaults(), defaultEngine: .chromium)
     let ctrl = BrowserController(profile: .server("a"), preferences: prefs, provider: prov, initialURL: url)
     ctrl.activate()
     let isDown = if case .engineUnavailable(.chromium, fail) = ctrl.content { true } else { false }
@@ -263,16 +252,16 @@ struct CoreBrowserTests {
     let repl = try envProv.tab(last: true).recorder
     chk(pinned.pinnedEngine == nil, pinned.tab?.engineKind == .system, envProv.engines[.chromium]?.tabs.count == 2, repl.holds == [true])
     model.setAgentControl(nil)
-    let (page, local, blank) = (BrowserAddressDisplay(url: try testURL("https://www.example.com/path?q=1")), BrowserAddressDisplay(url: try testURL("http://127.0.0.1:6767/c/abc")), BrowserAddressDisplay(url: try testURL("about:blank")))
+    let (page, local, blank) = (BrowserAddressDisplay(url: try reqURL("https://www.example.com/path?q=1")), BrowserAddressDisplay(url: try reqURL("http://127.0.0.1:6767/c/abc")), BrowserAddressDisplay(url: try reqURL("about:blank")))
     func ask(_ raw: String, _ origin: URL? = nil, _ kind: BrowserEngineKind = .system) throws -> FakeTab {
       let tab = FakeTab(kind: kind, profile: .ephemeral("ext"))
-      BrowserExternalApplication.request(try testURL(raw), origin: origin, from: tab, delegate: del)
+      BrowserExternalApplication.request(try reqURL(raw), origin: origin, from: tab, delegate: del)
       return tab
     }
     try chk(repl.holds == [true, false], page.domain == "example.com", page.isSecure, local.domain == "127.0.0.1", !local.isSecure, BrowserAddressDisplay(url: nil).isEmpty, blank.isEmpty, ask("https://a.example/", nil, .chromium).state.lastError?.tag == "featureUnsupported", del.requested.isEmpty)
     for (raw, exp) in [(" example.com ", "https://example.com"), ("http://localhost:8080", "http://localhost:8080")] { #expect(try BrowserController.url(fromAddressText: raw).absoluteString == exp) }
     for badRaw in ["two words", ""] { #expect(bad(BErr.invalidURL(badRaw), try BrowserController.url(fromAddressText: badRaw))) }
-    for (raw, ext) in [("zoommtg://join", true), ("https://a.example/", false), ("file:///tmp/x", false), ("javascript:1", false), ("about:blank", false)] { #expect(BrowserExternalApplication.isExternal(try testURL(raw)) == ext) }
+    for (raw, ext) in [("zoommtg://join", true), ("https://a.example/", false), ("file:///tmp/x", false), ("javascript:1", false), ("about:blank", false)] { #expect(BrowserExternalApplication.isExternal(try reqURL(raw)) == ext) }
     #if os(macOS)
       defer { SystemSideEffects.reset() }
       let (mail, decTab) = ("mailto:owl@example.com", try ask("mailto:owl@example.com", url))
@@ -281,7 +270,7 @@ struct CoreBrowserTests {
       let failTab = try ask(mail, url)
       try del.last(BrowserDialogPrompt.self).accept()
       chk(confirm.kind == .confirm, decTab.state.pendingPrompts.isEmpty)
-      try await waitOK { failTab.state.lastError?.tag == "engineError" }
+      try await waitFor(step: .milliseconds(20)) { failTab.state.lastError?.tag == "engineError" }
     #endif
   }
 }
@@ -360,7 +349,7 @@ private enum UntrustedCertificate {
 }
 @MainActor private func loadHTML(_ tab: SystemBrowserTab, _ html: String) async throws {
   tab.webView.loadHTMLString(html, baseURL: URL(string: "https://a.example/"))
-  try #require(try await wait { tab.webView.url != nil && !tab.webView.isLoading })
+  try #require(await eventually(timeout: .seconds(10), step: .milliseconds(20)) { tab.webView.url != nil && !tab.webView.isLoading })
 }
 @MainActor private final class FrameCatcher: NSObject, WKUIDelegate {
   var frame: WKFrameInfo?
@@ -384,27 +373,27 @@ struct SystemEngineTests {
   #endif
 
   @Test func navigationRestoreJSBridgeInputAndData() async throws {
-    let (dir, engine) = (try tmpDir(), SystemBrowserEngine()), (one, two) = (dir.appending(path: "1.html"), dir.appending(path: "2.html"))
+    let (dir, engine) = (try makeTempDir("btest"), SystemBrowserEngine()), (one, two) = (dir.appending(path: "1.html"), dir.appending(path: "2.html"))
     _ = try (put("<title>One</title>", one), put("<title>Two</title>", two))
     let navTab = try engine.makeTab(profile: .ephemeral("nav"), initialURL: one)
     defer { navTab.close() }
-    try await waitOK { !navTab.state.isLoading && navTab.state.title == "One" }
+    try await waitFor(step: .milliseconds(20)) { !navTab.state.isLoading && navTab.state.title == "One" }
     navTab.load(two)
-    try await waitOK { !navTab.state.isLoading && navTab.state.title == "Two" }
+    try await waitFor(step: .milliseconds(20)) { !navTab.state.isLoading && navTab.state.title == "Two" }
     let (rData, tab) = (try req(navTab.engineRestoreData), try makeSysTab().0)
     defer { tab.close() }
     chk(navTab.state.canGoBack, navTab.navigationHistory.entries.map(\.title) == ["One", "Two"], tab.restoreEngineState(rData))
-    try await waitOK { !tab.state.isLoading && tab.state.title == "Two" }
+    try await waitFor(step: .milliseconds(20)) { !tab.state.isLoading && tab.state.title == "Two" }
     tab.goBack()
-    try await waitOK { tab.state.title == "One" && tab.state.canGoForward }
+    try await waitFor(step: .milliseconds(20)) { tab.state.title == "One" && tab.state.canGoForward }
     tab.load(dir.appending(path: "missing.html"))
-    try await waitOK { tab.state.lastError?.tag == "navigationFailed" }
+    try await waitFor(step: .milliseconds(20)) { tab.state.lastError?.tag == "navigationFailed" }
     let input = tab.agentInput
     let html = "<link rel='icon' sizes='64x64' href='/b.png'><link rel='icon' sizes='32x32' href='/i.png'><body style=\"margin:0\"><p id=t>Needle</p><div style=\"height:3000px\"></div><input id=a style=\"position:absolute;left:10px;top:10px;width:200px;height:30px\"></body>"
     _ = (tab.setAudioMuted(true), input.prepareForAgent(viewport: dim(400, 300)))
     try await loadHTML(tab, html)
     func eval(_ code: String) async throws -> SVal { try await tab.evaluateJavaScript(code) }
-    try await waitOK { tab.state.faviconURL?.lastPathComponent == "i.png" && !tab.bridgeFrames.isEmpty }
+    try await waitFor(step: .milliseconds(20)) { tab.state.faviconURL?.lastPathComponent == "i.png" && !tab.bridgeFrames.isEmpty }
     try await chk(tab.state.isMuted, !input.isRendererDirect, input.needsHostWindow, eval("t.textContent") == .string("Needle"))
     await #expect(throws: BErr.scriptFailed(message: "Error: boom")) { try await eval("throw new Error('boom')") }
     let raw = try req(Data(base64Encoded: String(try req(try await tab.viewSourceURL().absoluteString.split(separator: ",").last))))
@@ -412,8 +401,8 @@ struct SystemEngineTests {
     tab.setZoomFactor(1.25)
     chk(String(data: raw, encoding: .utf8)?.contains("Needle") == true, hit, !miss, tab.state.zoomFactor == 1.25, bad(BErr.printFailed("The page is not in a window."), try tab.printPage()))
     await #expect(throws: BErr.agentActionFailed("no element is focused")) { try await input.insertText("early") }
-    _ = try await (input.click(at: pnt(20, 20), clickCount: 1), input.insertText("he\\llo"), eval("document.addEventListener('keydown',e=>{window.k=[e.key,e.metaKey,e.ctrlKey]});1"))
-    _ = try await (input.press(.character("k"), modifiers: [.command, .control]), input.scroll(at: pnt(300, 200), deltaX: 0, deltaY: 120))
+    _ = try await (input.click(at: pos(20, 20), clickCount: 1), input.insertText("he\\llo"), eval("document.addEventListener('keydown',e=>{window.k=[e.key,e.metaKey,e.ctrlKey]});1"))
+    _ = try await (input.press(.character("k"), modifiers: [.command, .control]), input.scroll(at: pos(300, 200), deltaX: 0, deltaY: 120))
     let (frame, sub, inp) = (fake(FakeFrame()), fake(FakeFrame()) { $0.main = false }, try await eval("[a.value,window.k.join(),window.scrollY]"))
     tab.bridgeMessage(["type": "audio", "frame": "a", "audible": true], frame: frame)
     chk(inp == .array([.string("he\\llo"), .string("k,true,true"), .number(120)]), tab.state.isAudible)
@@ -434,22 +423,22 @@ struct SystemEngineTests {
   }
 
   @Test func downloadsAndHostLifecycle() async throws {
-    let ((tab, del), dir) = (try makeSysTab(), try tmpDir())
+    let ((tab, del), dir) = (try makeSysTab(), try makeTempDir("btest"))
     defer { tab.close() }
-    let dataURL = try testURL("data:text/plain;base64,\(Data("hello".utf8).base64EncodedString())"), box = Box<WKDownload?>(nil)
+    let dataURL = try reqURL("data:text/plain;base64,\(Data("hello".utf8).base64EncodedString())"), box = Box<WKDownload?>(nil)
     for _ in 0..<3 where box.value == nil {
       tab.webView.startDownload(using: URLRequest(url: dataURL)) { [weak tab] dlItem in
         guard let tab else { return }
         tab.webView(tab.webView, navigationAction: fakeAction(dataURL), didBecome: dlItem)
         box.value = dlItem
       }
-      _ = try await wait(steps: 150) { box.value != nil }
+      _ = await eventually(timeout: .seconds(3), step: .milliseconds(20)) { box.value != nil }
     }
     let (dlObj, dest) = (try req(box.value), dir.appending(path: "a.txt"))
-    try await waitOK { !del.requested.isEmpty }
+    try await waitFor(step: .milliseconds(20)) { !del.requested.isEmpty }
     try del.last(BrowserDownloadPrompt.self).save(to: dest)
     let rec = try req(del.started.first)
-    try await waitOK { rec.state == .complete }
+    try await waitFor(step: .milliseconds(20)) { rec.state == .complete }
     let tracker = SystemDownloadTracker(tab: tab, download: dlObj), res = URLResponse(url: dest, mimeType: "application/zip", expectedContentLength: 10, textEncodingName: nil)
     tracker.download(dlObj, decideDestinationUsing: res, suggestedFilename: "f.zip") { _ in }
     try del.last(BrowserDownloadPrompt.self).save(to: dir.appending(path: "b.txt"))
@@ -471,7 +460,7 @@ struct SystemEngineTests {
       let failing = SystemBrowserTab(profile: .ephemeral("snap-\(UUID())"), configuration: cfg, makeWebView: { FailingWebView(frame: .zero, configuration: $0) })
       defer { failing.close() }
       await #expect { try await failing.takeSnapshotPNG() } throws: { ($0 as? BErr)?.tag == "snapshotFailed" }
-      let (defs, key, stuck, freed) = (try testDefaults(), SystemBrowserEngine.pendingRemovalKey, UUID(), UUID())
+      let (defs, key, stuck, freed) = (try isolatedDefaults(), SystemBrowserEngine.pendingRemovalKey, UUID(), UUID())
       var attempts = 0
       let fail: @MainActor (UUID) throws -> Void = {
         if $0 == stuck {
@@ -493,7 +482,7 @@ struct SystemEngineTests {
   }
 
   @Test func delegatePoliciesErrorsExternalLinksAndChallenges() async throws {
-    let ((tab, del), page) = (try makeSysTab(), try testURL("https://a.example/")), web = tab.webView
+    let ((tab, del), page) = (try makeSysTab(), try reqURL("https://a.example/")), web = tab.webView
     defer { tab.close() }
     func decAct(_ url: URL, dlFlag: Bool = false) -> ActPol? {
       var res: ActPol?
@@ -514,7 +503,7 @@ struct SystemEngineTests {
       tab.webView(web, didReceive: req) { box.value = ($0, $1) }
       return box
     }
-    let (att, down) = (["Content-Disposition": "Attachment; filename=a.zip"], try testURL("https://down.example/"))
+    let (att, down) = (["Content-Disposition": "Attachment; filename=a.zip"], try reqURL("https://down.example/"))
     let err = NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotFindHost, userInfo: [NSURLErrorFailingURLErrorKey: down])
     let inter = NSError(domain: WKErrorDomain, code: SystemBrowserTab.frameLoadInterruptedByPolicyChange)
     chk(decAct(page) == .allow, decAct(page, dlFlag: true) == .download)
@@ -549,10 +538,10 @@ struct SystemEngineTests {
       cached.value.0 == .useCredential, del.requested.count == after)
     #if os(macOS)
       SystemSideEffects.reset()
-      let link = try testURL("mailto:a@example.com")
+      let link = try reqURL("mailto:a@example.com")
       chk(decAct(link) == .cancel, SystemSideEffects.record.openedURLs.isEmpty)
       try del.last(BrowserDialogPrompt.self).accept()
-      try await waitOK { SystemSideEffects.record.openedURLs == [link] }
+      try await waitFor(step: .milliseconds(20)) { SystemSideEffects.record.openedURLs == [link] }
       tab.delegate = nil
       chk(decAct(link) == .cancel, tab.state.lastError?.tag == "featureUnsupported")
     #endif
@@ -594,7 +583,7 @@ struct SystemEngineTests {
     func openPopup(_ size: CGSize? = nil) throws -> WKWebView? {
       let cfg = WKWebViewConfiguration()
       cfg.websiteDataStore = .nonPersistent()
-      return tab.webView(web, createWebViewWith: cfg, for: fakeAction(try testURL("https://a.example/popup")), windowFeatures: fake(FakeWindowFeatures()) { $0.size = size })
+      return tab.webView(web, createWebViewWith: cfg, for: fakeAction(try reqURL("https://a.example/popup")), windowFeatures: fake(FakeWindowFeatures()) { $0.size = size })
     }
     tab.popupPolicy = .block
     chk(try openPopup() == nil, del.blocked.count == 1)
@@ -608,10 +597,10 @@ struct SystemEngineTests {
     let (prevReq, orphan) = (del.requested.count, try makeSysTab().0)
     var (scriptEnded, denied) = (false, false)
     Task { _ = try? await eval("alert('wait'); 1"); scriptEnded = true }
-    try await waitOK { del.requested.count > prevReq }
+    try await waitFor(step: .milliseconds(20)) { del.requested.count > prevReq }
     tab.close()
     chk(del.cancelled.count == 1, tab.state.pendingPrompts.isEmpty)
-    try await waitOK(150) { scriptEnded }
+    try await waitFor(timeout: .seconds(3), step: .milliseconds(20)) { scriptEnded }
     orphan.delegate = nil
     orphan.present(.permission(permPrompt(origin: "o") { denied = ($0 == .deny) }))
     chk(denied, orphan.state.lastError?.tag == "featureUnsupported")

@@ -51,7 +51,3 @@ client_methods! {
     pub fn stream_log(&self, session_id: &str, after: Option<u64>) -> Vec<StreamLogEntry> =>
         lock(&self.state).stream_logs.get(session_id).map(|l| l.entries(after)).unwrap_or_default();
 }
-
-#[cfg(test)]
-#[path = "stream_log_tests.rs"]
-mod tests;

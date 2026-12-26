@@ -1,6 +1,7 @@
 public import Foundation
 public import Observation
 public import OmnigentCoreFFI
+import OmnigentPlatform
 
 /// Conversation surface view state for one session.
 nonisolated public struct ConversationViewState: Hashable, Sendable {
@@ -80,7 +81,6 @@ nonisolated public struct ConversationViewState: Hashable, Sendable {
   public var pendingDecisions: [DecisionCard] { decisions.filter { !$0.answered && !phase(of: $0).isAnswered } }
   var blockingDecisions: [DecisionCard] { pendingDecisions.filter { !$0.agentKeepsWorking } }
   var transcriptRows: [Row] { rows.filter { !$0.isActivityOnly } }
-  var lifecycleRows: [Row] { rows.filter(\.isActivityOnly) }
   func section(_ id: String) -> EventSection? { sections.first { $0.id == id } }
 }
 /// Terminal mode state for a session.
@@ -228,11 +228,6 @@ nonisolated extension OmnigentCoreFFI.SessionSettings {
       hostResumable: nil, parentId: parentId, sideChatSourceId: sideChatSourceId, routingMode: routingMode,
       sideChatAllowed: nil, sandboxProfile: nil, isSideChat: false, closed: false)
   }
-  var modelLabel: String {
-    if usesHarnessModelReport(harness: harness, wrapper: wrapper) { return modelOptions.option(reported: baseModel)?.label ?? baseModel ?? "Model not reported" }
-    if let value = modelOverride.reportedValue { return modelOptions.first { $0.id == value || $0.model == value }?.label ?? value }
-    return baseModel ?? "Default model"
-  }
 }
 nonisolated extension OmnigentCoreFFI.SessionHeader: @retroactive Identifiable {
   /// Creates an unarchived header with UI defaults.
@@ -255,33 +250,6 @@ nonisolated extension CreationAgent: @retroactive Identifiable {}
 nonisolated extension CreationWorkspace: @retroactive Identifiable {
   /// Workspace path.
   public var id: String { path }
-}
-nonisolated extension CreationSelection { init() { self.init(hostId: "", agentId: "", workspace: "", model: nil) } }
-nonisolated enum LoadPhase<Value: Hashable & Sendable>: Hashable, Sendable {
-  case idle, loading
-  case loaded(Value)
-  case failed(message: String)
-  var value: Value? { if case .loaded(let value) = self { value } else { nil } }
-  var isLoading: Bool { self == .loading }
-  var errorMessage: String? { if case .failed(let message) = self { message } else { nil } }
-}
-nonisolated enum CreationPhase: Hashable, Sendable {
-  case editing, creating
-  case failed(message: String)
-  case uncertain(message: String)
-}
-nonisolated struct NewSessionViewState: Hashable, Sendable {
-  var catalog: LoadPhase<CreationCatalog> = .idle
-  var workspaces: LoadPhase<[CreationWorkspace]> = .idle
-  var models: LoadPhase<[ModelOption]> = .idle
-  var phase: CreationPhase = .editing
-}
-struct NewSessionActions {
-  var unavailableReason: @MainActor (CreationSelection) -> String?
-  var selectionChanged: (@MainActor (CreationSelection) -> Void)?
-  var create: @MainActor (CreationSelection, String, String) -> Void
-  var (reload, acknowledgeUncertain): ((@MainActor () -> Void)?, (@MainActor () -> Void)?)
-  var cancel: @MainActor () -> Void
 }
 /// Progress of an unfinished sandbox launch.
 public typealias SandboxLaunchNote = OmnigentCoreFFI.SandboxLaunch

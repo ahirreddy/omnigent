@@ -38,19 +38,6 @@ struct TranscriptFileCardMetrics {
   func cardSize(width: CGFloat, metrics: TranscriptFileCardMetrics) -> CGSize
   func retire()
 }
-extension TranscriptAttachmentCard {
-  fileprivate func showFallbackCard(
-    _ slot: inout FileBtn?, file: Attachment, metrics: CardMetrics, style: TextStyle, ctx: TabCtx, reason: String
-  ) {
-    let btn = mount(&slot) { FileBtn(frame: bounds) }
-    btn.show(file, metrics: metrics, style: style, environment: ctx)
-    btn.showFailure(reason)
-  }
-  fileprivate func clearFallbackCard(_ slot: inout FileBtn?) {
-    slot?.retire()
-    detachView(&slot)
-  }
-}
 final class TranscriptFileCards: TranscriptFlippedView {
   private weak var style: TextStyle?
   private var (cards, files) = ([] as [any TranscriptAttachmentCard], [] as [Attachment])
@@ -218,7 +205,7 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
   override init(frame: CGRect) {
     super.init(frame: frame)
     configureAccessibility(role: .button, isElement: true)
-    addDecorative([icon, name, detail])
+    addPassive([icon, name, detail])
     #if os(macOS)
       (isBordered, title, focusRingType) = (false, "", .exterior)
       cell?.setAccessibilityElement(false)
@@ -289,142 +276,96 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
     detail.frame = cgRect(labelX, name.stackFrame(labelX, Gap.small, span, nameH), span, detailH)
   }
 }
-final class TranscriptAttachmentImageCard: NativeLayoutView, TranscriptAttachmentCard {
+final class TranscriptAttachmentImageCard: NativeSlot, TranscriptAttachmentCard {
   private(set) var file: Attachment?
   var sizeChanged: (() -> Void)?
   private weak var style: TextStyle?
   private weak var reader: AttachmentPreviews?
-  private let loader = TranscriptPhotoLoader()
-  private var fallback: FileBtn?
+  private let slot = ChatImageCardSlot()
   #if os(macOS)
-    private let preview = MacChatImageView(frame: .zero)
     private var lastMetrics = CardMetrics(TabCtx())
-  #else
-    private var preview: MobileMarkdownImagePreview.Row?
   #endif
   init() {
     super.init(frame: .zero)
-    #if os(macOS)
-      addSubviews([loader.progress, preview])
-    #endif
-    attachmentDidChange = { [weak self] attached in
-      guard let self else { return }
-      if attached {
-        render()
-      } else {
-        #if os(macOS)
-          preview.closePreview()
-        #else
-          preview?.closePreview()
-        #endif
-        loader.cancel()
-      }
-    }
+    slot.onAttach = { [weak self] in self?.render() }
+    content = slot
   }
   func show(_ next: Attachment, metrics: TranscriptFileCardMetrics, style: TranscriptNativeTextStyle, environment: TabCtx) {
     #if os(macOS)
       lastMetrics = metrics
       if reader !== environment.attachmentPreviews || file?.reference != next.reference {
-        resetPreview()
+        slot.reset()
       } else if file?.title != next.title {
-        loader.updateDocument(suggestedName: next.title)
+        slot.loader.updateDocument(suggestedName: next.title)
       }
     #else
-      if file != next || reader !== environment.attachmentPreviews { resetPreview() }
+      if file != next || reader !== environment.attachmentPreviews { slot.reset() }
     #endif
     (self.style, reader, file) = (style, environment.attachmentPreviews, next)
     render()
   }
   func cardSize(width: CGFloat, metrics: TranscriptFileCardMetrics) -> CGSize {
     #if os(macOS)
-      if let fallback { return fallback.cardSize(width: width, metrics: metrics) }
+      if let fallback = slot.failure as? FileBtn { return fallback.cardSize(width: width, metrics: metrics) }
       return MacChatImageView.size(
-        loader.photo.map(MacChatImageView.Geometry.init) ?? file?.reference.flatMap { reader?.geometry.cached($0) },
+        slot.loader.photo.map(MacChatImageView.Geometry.init) ?? file?.reference.flatMap { reader?.geometry.cached($0) },
         width: width)
     #else
       .zero
     #endif
   }
-  override func arrange(in rect: CGRect) {
-    #if os(macOS)
-      preview.frame = rect
-      fallback?.frame = rect
-      loader.center(in: rect)
-    #else
-      preview?.frame = rect
-      fallback?.frame = rect
-    #endif
+  private func makeFallback(_ file: Attachment, metrics: CardMetrics, style: TextStyle, ctx: TabCtx, reason: String) -> FileBtn {
+    let btn = FileBtn(frame: bounds)
+    btn.show(file, metrics: metrics, style: style, environment: ctx)
+    btn.showFailure(reason)
+    return btn
   }
-  #if os(macOS)
-    override func draw(_ dirtyRect: NSRect) {
-      if !loader.progress.isHidden {
-        bounds.fillRounded(radius: Theme.Radius.small, color: style?.palette?.hover ?? .controlBackgroundColor)
-      }
-    }
-  #endif
   private func render() {
     guard let style, let file else { return }
     #if os(macOS)
-      loader.progress.isHidden = !loader.isLoading
-      if !loader.isLoading { loader.stopSpinner() }
-      loader.progress.configureAccessibility(label: "Loading image \(file.title)")
-      preview.rightToLeft = style.layoutDirection == .rightToLeft
-      preview.isHidden = loader.photo == nil
-      preview.show(loader.photo, title: file.title, enabled: style.controlsEnabled)
-      if let reason = loader.reason, let ctx = style.environment.values {
-        showFallbackCard(&fallback, file: file, metrics: lastMetrics, style: style, ctx: ctx, reason: reason)
+      slot.syncPreview(
+        title: file.title, enabled: style.controlsEnabled, rtl: style.layoutDirection == .rightToLeft,
+        placeholder: style.palette?.hover ?? .controlBackgroundColor, hidesEmptyPreview: true)
+      if let reason = slot.loader.reason, let ctx = style.environment.values {
+        slot.setFailure { makeFallback(file, metrics: lastMetrics, style: style, ctx: ctx, reason: reason) }
       }
-      setAccessibleElements(([loader.progress, preview, fallback] as [NativeView?]).compactMap(\.self).filter { !$0.isHidden })
-      setNeedsRedraw()
-      requestLayout()
-      guard isAttachedToWindow, let reader, let ref = file.previewableImage, loader.needsRead else { return }
-      loader.start(
+      slot.setAccessibleElements(([slot.loader.progress, slot.preview, slot.failure] as [NativeView?]).compactMap(\.self).filter { !$0.isHidden })
+      guard slot.isAttachedToWindow, let reader, let ref = file.previewableImage, slot.loader.needsRead else { return }
+      slot.loader.start(
         delay: .milliseconds(120), suggestedName: file.title, read: { try await reader.data(for: ref) },
         current: { [weak self] in self?.file?.reference == ref && self?.reader === reader },
         changed: { [weak self] in
           guard let self else { return }
-          if let loaded = loader.photo { reader.geometry.store(.init(loaded), for: ref) }
+          if let loaded = slot.loader.photo { reader.geometry.store(.init(loaded), for: ref) }
           render()
           sizeChanged?()
         })
     #else
-      guard isAttachedToWindow, let reader, let ref = file.previewableImage,
+      guard slot.isAttachedToWindow, let reader, let ref = file.previewableImage,
         let ctx = style.environment.unobservedValues, ctx.attachmentPreviews === reader
       else { return }
-      if let reason = loader.reason {
-        preview?.closePreview()
-        detachView(&preview)
-        showFallbackCard(&fallback, file: file, metrics: .init(ctx), style: style, ctx: ctx, reason: reason)
+      slot.syncPreview(title: file.title, enabled: ctx.isEnabled, rtl: style.layoutDirection == .rightToLeft, ctx: ctx)
+      if let reason = slot.loader.reason {
+        slot.setFailure { makeFallback(file, metrics: .init(ctx), style: style, ctx: ctx, reason: reason) }
         return
       }
-      let view = mount(&preview) { MobileMarkdownImagePreview.Row(frame: bounds) }
-      loader.display(in: view, title: file.title, values: ctx)
-      loader.start(
+      slot.loader.start(
         suggestedName: file.title, scale: ctx.displayScale, read: { try await reader.data(for: ref) },
         current: { [weak self] in
           self?.file == file && self?.style?.environment.unobservedValues?.attachmentPreviews === reader
         },
         changed: { [weak self] in
           guard let self, let style = self.style else { return }
-          let hadGeom = preview?.geometry != nil
+          let hadGeom = slot.preview?.geometry != nil
           render()
-          guard !hadGeom || loader.reason != nil else { return }
-          style.images.recordAttachment(preview?.geometry, for: ref)
+          guard !hadGeom || slot.loader.reason != nil else { return }
+          style.images.recordAttachment(slot.preview?.geometry, for: ref)
           sizeChanged?()
         })
     #endif
   }
-  private func resetPreview() {
-    loader.reset()
-    #if os(macOS)
-      preview.show(nil, title: "", enabled: false)
-    #else
-      preview?.show(nil, image: nil, title: "", enabled: false)
-    #endif
-    clearFallbackCard(&fallback)
-  }
   func retire() {
-    resetPreview()
+    slot.reset()
     (sizeChanged, file, reader, style) = (nil, nil, nil, nil)
   }
 }

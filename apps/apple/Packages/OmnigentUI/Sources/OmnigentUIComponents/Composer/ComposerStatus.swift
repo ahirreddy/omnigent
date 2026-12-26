@@ -234,7 +234,7 @@ final class ComposerStatus: NativeSlot {
     if let ack = actions.acknowledgeUncertainDelivery {
       let help = "You checked the conversation and the composer can send again."
       let id = "composer-acknowledge-uncertain"
-      banner.actions.append(ctx.actionButton("Allow another send", id: id, help: help, action: ack))
+      banner.actions.append(ctx.button("Allow another send", help: help, id: id, action: ack))
     }
     return banner.makeView(in: ctx)
   case .failed(let msg):
@@ -481,13 +481,6 @@ extension NativeView {
     if let help { explain(help) }
     return self
   }
-  func placeRTL(
-    _ lead: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat, in full: CGFloat,
-    rtl: Bool
-  ) { place(in: .rtl(leading: lead, top: top, width: width, height: height, in: full, rtl: rtl)) }
-  func placeSlot(_ lead: CGFloat, _ width: CGFloat, _ height: CGFloat, in rect: CGRect, rtl: Bool) {
-    place(in: rect.horizontalSlot(lead, width: width, height: height, rtl: rtl))
-  }
 }
 extension NativeSlot {
   func show<View: NativeView>(
@@ -555,7 +548,6 @@ class ComposerInteractiveRow: NativeLayoutView {
     }
     func clearAccessibilityLabel() { setAccessibilityLabel(nil) }
   }
-  extension NativeButton { func setSymbolTint(_ color: NativeColor?) { contentTintColor = color } }
   extension NativeSpinner { func setIndicatorTint(_ color: NativeColor) {} }
   extension NativeIcon { func scaleDown() { imageScaling = .scaleProportionallyDown } }
   extension NativeScrollPane {
@@ -579,11 +571,6 @@ class ComposerInteractiveRow: NativeLayoutView {
     }
     func hideControlCellAccessibility() {}
     func clearAccessibilityLabel() { accessibilityLabel = nil }
-  }
-  extension NativeButton {
-    func setSymbolTint(_ color: NativeColor?) {
-      (tintColor, configuration?.baseForegroundColor) = (color, color)
-    }
   }
   extension NativeSpinner {
     func setIndicatorTint(_ color: NativeColor) {

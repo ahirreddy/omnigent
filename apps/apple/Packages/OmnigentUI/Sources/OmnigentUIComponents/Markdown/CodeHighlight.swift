@@ -5,10 +5,8 @@ import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
-  typealias MacCodeBlock = NativeCodeBlock
 #else
   import UIKit
-  typealias MobileBoundedCodeBlock = NativeCodeBlock
 #endif
 /// Token class assigned by `SyntaxHighlighter`.
 nonisolated public enum SyntaxToken: Hashable, Sendable {
@@ -240,17 +238,6 @@ nonisolated enum CodeHighlighting {
     case .deleted: dark ? StatusColors.diffRemoved.dark : StatusColors.diffRemoved.light
     case .header: dark ? StatusColors.info.dark : StatusColors.info.light
     }
-  }
-}
-@MainActor final class CodeHighlightCache {
-  static let shared = CodeHighlightCache(limit: 256)
-  private var entries: BoundedCache<KeyTriple<String, String?, Bool>, AStr>
-  init(limit: Int) { entries = .init(limit: limit) }
-  func attributed(_ code: String, language: String?, scheme: InterfaceScheme) -> AStr? {
-    CodeHighlighting.supports(language)
-      ? entries.value(for: .init(first: code, second: language, third: scheme == .dark)) {
-        CodeHighlighting.attributed(code, spans: CodeSpanCache.shared.spans(code, language: language), scheme: scheme)
-      } : nil
   }
 }
 struct NativeCodeBlock: NativeControlConfiguration {

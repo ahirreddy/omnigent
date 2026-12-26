@@ -22,7 +22,7 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
 
 @Observable final class AppServices {
   static let noNotificationPromptArgument = "-OmnigentNoNotificationPrompt"
-  static let tabsDirectoryKey = "OmnigentTabsDirectory"
+  static let tabsDirectoryKey = TabPersistence.directoryDefaultsKey
   let desktop: DesktopController
   private let defaults: UserDefaults
   let phoneRelay = MacPhoneRelay()
@@ -70,12 +70,13 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
     // coverage:on
     notificationPermission: (any NotificationAuthorizing)? = nil,
     launchArguments: [String] = ProcessInfo.processInfo.arguments,
-    makeDemoSession: @escaping @MainActor () throws -> ServerSession = ServerSession.demo,
-    applicationSupportTabs: @MainActor (_ isDemo: Bool) throws -> TabPersistence = AppServices
-      .standardTabs
+    makeDemoSession: @escaping @MainActor () throws -> ServerSession = ServerSession.demo
   ) {
-    let demo = launchArguments.contains("-OmnigentDemo")
-    let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "ai.omnigent.mac", category: "app")
+    let (demo, bundleID) = (
+      launchArguments.contains("-OmnigentDemo"),
+      Bundle.main.bundleIdentifier ?? "ai.omnigent.mac"
+    )
+    let log = Logger(subsystem: bundleID, category: "app")
     (isDemo, asksForNotifications, self.makeDemoSession, logger) = (
       demo, !launchArguments.contains(Self.noNotificationPromptArgument), makeDemoSession, log
     )
@@ -92,24 +93,14 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
     floatingNewAgent = FloatingNewAgentHost(desktop: desktop, theme: theme, browser: browser)
     browserTabs = BrowserTabHost(
       environment: browser, agent: agentBrowser?.agentController, logger: log)
-    if let dir = defaults.string(forKey: Self.tabsDirectoryKey) {
-      tabPersistence = TabPersistence(directory: URL(filePath: dir))
-    } else {
-      do { tabPersistence = try applicationSupportTabs(demo) } catch {
-        log.error("Tabs will not be saved: \(error.localizedDescription, privacy: .public)")
-        tabPersistence = nil
-      }
-    }
+    tabPersistence = TabPersistence.openDefault(
+      defaults: defaults, bundleID: bundleID, isDemo: demo, logger: log)
     desktop.registry.windowDidAttach = { [weak self] id in
       guard let self else { return }
       workspace(for: id).attached = true
       restoreTabs(in: id)
     }
     desktop.registry.windowDidClose = { [weak self] in self?.windowClosed($0) }
-  }
-  static func standardTabs(isDemo: Bool) throws -> TabPersistence {
-    try TabPersistence.applicationSupport(
-      bundleID: Bundle.main.bundleIdentifier ?? "ai.omnigent.mac", isDemo: isDemo)
   }
   func willTerminate() {
     isTerminating = true
@@ -180,7 +171,7 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
   func organizationServers() -> [URL] { managedServersSnapshot()?.servers.map(\.url) ?? [] }
   func pairingServers() -> [String] {
     var seen: Set<String> = []
-    return (SupervisionConnections.shared.serverURLs + recentServers.urls.map(\.absoluteString))
+    return (SupervisionConnections.shared.serverURLs + recentServers.rawURLs)
       .filter { seen.insert($0).inserted }
   }
   func serverDirectory() -> ServerDirectory {
@@ -191,7 +182,7 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
           url: $0.url.absoluteString, name: $0.name, origin: $0.origin.serialized,
           authority: $0.origin.authority, displayName: $0.displayName)
       } ?? [], serversAreForced: snap?.serversAreForced ?? false,
-      recentServers: recentServers.urls.map(\.absoluteString))
+      recentServers: recentServers.rawURLs)
   }
   func makeServerSession() -> ServerSession {
     if isDemo {
@@ -239,46 +230,6 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
       logger.notice("Notification permission \(granted ? "granted" : "declined", privacy: .public)")
     } catch { desktop.onIssue(.notificationFailed(error)) }
   }
-}
-
-@Observable final class RecentServers {
-  static let defaultsKey = "omnigent.recentServers"
-  private static let leftAtChooserKey = "omnigent.leftAtServerChooser"
-  static let limit = 10
-  private(set) var urls: [URL] = []
-  private(set) var rejectedEntries: [String] = []
-  @ObservationIgnored private let defaults: UserDefaults
-  init(defaults: UserDefaults = .standard) {
-    self.defaults = defaults
-    for entry in defaults.stringArray(forKey: Self.defaultsKey) ?? [] {
-      if let url = URL(string: entry), url.scheme != nil {
-        urls.append(url)
-      } else {
-        rejectedEntries.append(entry)
-      }
-    }
-  }
-  func record(_ url: URL) {
-    urls = Array(([url] + urls.filter { $0 != url }).prefix(Self.limit))
-    save()
-  }
-  func forget(_ url: URL) {
-    urls.removeAll { $0 == url }
-    save()
-  }
-  func rememberLastWindow(in registry: ServerWindowRegistry) {
-    let last =
-      registry.entries.first { $0.id.instance == registry.keyWindow } ?? registry.entries.last
-    defaults.set(last?.id.serverURL == nil, forKey: Self.leftAtChooserKey)
-  }
-  func savedWorkspace(in tabs: TabPersistence?) -> ServerWindowID? {
-    guard !defaults.bool(forKey: Self.leftAtChooserKey), let srv = urls.first, srv.query == nil,
-      srv.fragment == nil, let inst = tabs?.savedWorkspace(for: srv, defaults: defaults)
-    else { return nil }
-    let id = ServerWindowID(instance: inst, serverURL: srv)
-    return (try? id.origin) == nil ? nil : id
-  }
-  private func save() { defaults.set(urls.map(\.absoluteString), forKey: Self.defaultsKey) }
 }
 
 @MainActor final class FloatingNewAgentHost {

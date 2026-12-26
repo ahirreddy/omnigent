@@ -21,7 +21,6 @@ typealias UIRow = OmnigentUIComponents.Row
 typealias Fix = CoreFix
 
 nonisolated let localBase = TestJSON.localBase
-nonisolated func testURL(_ raw: String) throws -> URL { try req(URL(string: raw)) }
 func chat(_ sid: String = "s1") -> AppTabContent { .chat(sessionID: sid) }
 func term(_ sid: String = "s1", _ tid: String = "t1") -> AppTabContent {
   .terminal(sessionID: sid, terminalID: tid)
@@ -30,15 +29,6 @@ func side(_ sid: String = "s1", _ row: String = "r") -> AppTabContent {
   .sideChat(sessionID: sid, rowID: row)
 }
 func web() -> AppTabContent { .browser(browserID: UUID()) }
-@discardableResult func run<Val>(_ val: Val, _ act: (Val) throws -> Void) rethrows -> Val {
-  try act(val)
-  return val
-}
-func mod<Val>(_ val: Val, _ edit: (inout Val) throws -> Void) rethrows -> Val {
-  var copy = val
-  try edit(&copy)
-  return copy
-}
 
 final class Opened {
   var (urls, sessions, reports, succeeds) = ([URL](), [String](), [String](), true)
@@ -90,9 +80,9 @@ func makeClientCore(
   secureStore: InMemorySecureStore = InMemorySecureStore(),
   config: HostConfig = HostConfig(urlPolicy: .development, oidcRedirect: .none)
 ) throws -> ClientCore {
-  try ClientCore(
-    http: http, streams: streams, sockets: FakeWebSocketTransport(), clock: SystemClock(),
-    scheduler: scheduler, secureStore: secureStore, entropy: FixedEntropySource(), config: config)
+  try makeTestCore(
+    http: http, streams: streams, clock: SystemClock(), scheduler: scheduler,
+    secureStore: secureStore, config: config)
 }
 func signedInStore(
   _ srv: ScriptedServer, url: String = localBase,
@@ -111,14 +101,8 @@ func signedInStore(
 func wait(_ desc: String = "", timeout: Duration = .seconds(5), _ cond: () -> Bool) async {
   if await !MainLoop.waitUntil(timeout: timeout, cond) { Issue.record("timed out: \(desc)") }
 }
-func notifies(_ read: () -> Void, _ edit: () -> Void) -> Bool {
-  observationNotifies(read, when: edit)
-}
 func openWin(_ view: NSView, _ wid: CGFloat = 1000, _ hgt: CGFloat = 800) -> Screen {
   OffscreenWindow(view, width: wid, height: hgt)
-}
-func menuTitles(_ menu: NSMenu) -> [String] {
-  menu.items.flatMap { [$0.title] + ($0.submenu.map(menuTitles) ?? []) }
 }
 
 extension OffscreenWindow {
@@ -144,16 +128,14 @@ extension OffscreenWindow {
   func view<ViewType: NSView>(visible: Bool = true, _ match: (ViewType) -> Bool = { _ in true })
     -> ViewType?
   {
-    allViews.compactMap { $0 as? ViewType }.first {
-      (!visible || !$0.isHiddenOrHasHiddenAncestor) && match($0)
-    }
+    views(ViewType.self).first { (!visible || !$0.isHiddenOrHasHiddenAncestor) && match($0) }
   }
   @discardableResult func pick(_ title: String, from id: String) async throws -> Self {
     let (point, deadline) = (try center(of: id), ContinuousClock.now + .seconds(5))
     while true {
       do {
         let opened = try openMenu(point)
-        if menuTitles(opened).contains(title) {
+        if opened.allTitles.contains(title) {
           try choose(title, in: opened)
           return self
         }
@@ -163,58 +145,6 @@ extension OffscreenWindow {
       }
       await pause()
     }
-  }
-  func center(of target: String, idOnly: Bool = true) throws -> CGPoint {
-    let setter = NSSelectorFromString("accessibilitySetValue:forAttribute:")
-    if idOnly { _ = unsafe NSApp.perform(setter, with: true, with: "AXEnhancedUserInterface") }
-    defer {
-      if idOnly { _ = unsafe NSApp.perform(setter, with: false, with: "AXEnhancedUserInterface") }
-    }
-    func find() throws -> CGPoint {
-      let (win, root) = (activeWindow, try req(activeWindow.contentView))
-      var (pending, seen): ([Any], Set<ObjectIdentifier>) = (
-        idOnly ? [root] : Array(allViews.reversed()), []
-      )
-      while let next = pending.popLast() {
-        guard let obj = next as? NSObject, seen.insert(ObjectIdentifier(obj)).inserted else {
-          continue
-        }
-        var frame: CGRect?
-        if idOnly {
-          let attr: (String) -> Any? = {
-            obj.responds(to: NSSelectorFromString($0)) ? obj.value(forKey: $0) : nil
-          }
-          if attr("accessibilityIdentifier") as? String == target {
-            frame = (attr("accessibilityFrame") as? NSValue)?.rectValue
-          }
-          pending.append(contentsOf: attr("accessibilityChildren") as? [Any] ?? [])
-        } else if let elem = obj as? any NSAccessibilityProtocol & NSObject {
-          let vals = [
-            elem.accessibilityIdentifier() ?? "", elem.accessibilityLabel() ?? "",
-            elem.accessibilityValue().map { "\($0)" } ?? "",
-          ]
-          if vals.contains(target) { frame = elem.accessibilityFrame() }
-          pending.append(contentsOf: (elem.accessibilityChildren() ?? []).reversed())
-        }
-        if let rect = frame.map({ root.convert(win.convertFromScreen($0), from: nil) }),
-          idOnly || !rect.isEmpty
-        {
-          return CGPoint(x: rect.midX, y: rect.midY)
-        }
-      }
-      throw OffscreenWindowError.notFound(target)
-    }
-    if !idOnly { return try find() }
-    settle(0.2)
-    let deadline = Date().addingTimeInterval(2)
-    var point = try find()
-    while Date() < deadline {
-      settle(0.03)
-      let latest = try find()
-      if latest == point { break }
-      point = latest
-    }
-    return point
   }
 }
 

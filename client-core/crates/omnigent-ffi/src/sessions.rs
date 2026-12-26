@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use futures::channel::oneshot;
 pub use omnigent_core::agent_tree::{AgentActivity, AgentNode, AgentRole, AgentTree};
 use omnigent_core::attachments::{HoldId, UploadFile};
-use omnigent_core::creation as core_creation;
 use omnigent_core::events::SendPayload;
 pub use omnigent_core::events::{HarnessQueue, HarnessQueueItem};
 use omnigent_core::host_switch as switch_core;
@@ -41,6 +40,7 @@ use omnigent_core::share as share_core;
 pub use omnigent_core::share::{
     ManagingAutomation, SessionGrant, SessionPermissions, WorkspaceSharing,
 };
+pub use omnigent_core::shell_input::ShellInput;
 use omnigent_core::slash as slash_core;
 pub use omnigent_core::slash::{Skill, SkillCatalog, SlashAction, SlashCommand, SlashOptions};
 
@@ -50,7 +50,7 @@ use crate::creation::{CreationGit, CreationHost, RunnerLaunch, SandboxProviderOp
 use crate::engine::{Msg, lock};
 use crate::errors::CoreError;
 use crate::macros::{
-    export_fns, export_impl, ffi_enums, ffi_records, map_vec, session_methods, struct_from,
+    export_fns, export_impl, ffi_enums, ffi_records, session_methods, struct_from,
 };
 use crate::transcript::SessionGoalObservation;
 
@@ -84,8 +84,6 @@ ffi_records! {
     pub struct NativeSubmissionModes { can_queue: bool, can_steer: bool }
     [Clone, PartialEq, Eq]
     pub struct ExternalAttachment { filename: String, media_type: Option<String>, data: Vec<u8> }
-    [Clone, PartialEq, Eq]
-    pub struct ShellInput { refusal: Option<String> }
 }
 
 ffi_enums! {
@@ -188,7 +186,6 @@ export_fns! {
         AttentionTotals::of(&core_summaries(&sessions), |id| unread.contains(id))
     };
     fn host_environments(hosts: Vec<CreationHost>, server_url: String, this_machine_host_id: Option<String>) -> Vec<HostEnvironment> => {
-        let hosts: Vec<core_creation::CreationHost> = map_vec(hosts);
         let this = environment::this_machine_host_id(
             this_machine_host_id.as_deref(), environment::server_is_local(&server_url), &hosts,
         );
@@ -209,7 +206,6 @@ export_fns! {
     ) -> Option<ShellInput> => {
         let ctx = omnigent_core::shell_input::ShellSendContext { mentions, quotes, review_comments };
         omnigent_core::shell_input::shell_input(&text, harness.as_deref(), permission_level, ctx)
-            .map(|i| ShellInput { refusal: i.refusal.map(str::to_owned) })
     };
     fn offers_smart_routing(configuration: SessionConfiguration, options: SlashOptions) -> bool
         => slash_core::offers_smart_routing(&configuration, &options);
@@ -283,7 +279,7 @@ session_methods! {
     async fn set_pin_order(session_ids: Vec<String>) -> ()
         => publish |this, s| s.set_pin_order(&session_ids, this.unix_ms());
     fwd save_project_order(projects: Vec<ProjectSummary> = r) -> Vec<ProjectSummary> => publish;
-    fwd hosts() -> Vec<CreationHost> => vec;
+    fwd hosts() -> Vec<CreationHost>;
     fwd create_repository_project(request: RepositoryProjectRequest = r) -> ProjectSummary => publish;
     fwd create_project_folder(host_id: String = r, name: String = r) -> String;
     fwd create_folder_project(request: FolderProjectRequest = r) -> ProjectSummary => publish;
@@ -307,7 +303,7 @@ session_methods! {
     async fn submit_native_message(
         session_id: String, text: String, hold: Option<u64>,
         harness: Option<String>, paths: Vec<String>, queue_after_turn: bool,
-    ) -> MessageSent => publish into |_this, s| s.submit_native_message(
+    ) -> MessageSent => publish |_this, s| s.submit_native_message(
         &session_id, &text, hold.map(HoldId::new), harness.as_deref(), &paths, queue_after_turn,
     );
     fwd session_skills(session_id: String = r) -> SkillCatalog;
@@ -321,9 +317,9 @@ session_methods! {
     fwd restore_rewound_prompt(rewound: Rewound = r) -> RestoredPrompt;
     fn set_background_session_titles(enabled: bool) -> () => |s| s.set_background_session_titles(enabled);
     async fn run_skill(session_id: String, text: String, name: String, arguments: String) -> MessageSent
-        => publish into |_this, s| s.send_command(&session_id, &text, SendPayload::Skill { name, arguments });
+        => publish |_this, s| s.send_command(&session_id, &text, SendPayload::Skill { name, arguments });
     async fn compact(session_id: String, text: String) -> MessageSent
-        => publish into |_this, s| s.send_command(&session_id, &text, SendPayload::Compact);
+        => publish |_this, s| s.send_command(&session_id, &text, SendPayload::Compact);
     async fn edit_sessions(edits: Vec<SessionEdit>) -> plain Vec<SessionEditFailure> => raw |this| {
         let (ids, edits): (Vec<_>, Vec<_>) = edits
             .into_iter()

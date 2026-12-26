@@ -20,7 +20,7 @@ private enum ChatImageControl: Int {
   }
 }
 #if os(macOS)
-  final class MacChatImagePanel: MarkdownSheetPanel {
+  final class MacChatImagePanel: MacSheetPanel {
     private let scroll = ImageScrollView()
     private let document: Export?
     var allowsSave: (() -> Bool)?
@@ -162,7 +162,7 @@ private enum ChatImageControl: Int {
       preview.place(in: pFrame)
       save.place(in: sFrame)
     }
-    func closePreview() { MarkdownSheetPanel.dismiss(&sheet) }
+    func closePreview() { MacSheetPanel.dismiss(&sheet) }
     @objc private func enlarge() {
       guard allowsPhotoAction?() != false, let photo, let img = NSImage(data: photo.original) else { return }
       sheet = MacChatImagePanel.present(image: img, natural: photo.image.size, title: imageTitle, document: photo.document, from: self, allowsSave: allowsPhotoAction)
@@ -300,12 +300,12 @@ private enum ChatImageControl: Int {
           Theme.Radius.small, "Opens the image larger", .scaleAspectFit, true, Theme.Radius.small
         )
         preview.addTarget(self, action: #selector(enlarge), for: .primaryActionTriggered)
-        preview.addDecorative([thumbnail], interactive: false)
+        preview.addPassive([thumbnail], interactive: false)
         var cfg = UIButton.Configuration.gray()
         (cfg.image, cfg.buttonSize) = (.sym("square.and.arrow.down"), .small)
         (save.configuration, save.accessibilityLabel) = (cfg, "Save Image…")
         save.addTarget(self, action: #selector(saveOriginal), for: .primaryActionTriggered)
-        addDecorative([loading], interactive: false)
+        addPassive([loading], interactive: false)
         addSubviews([preview, save])
       }
       @available(*, unavailable) required init?(coder: NSCoder) { nil }

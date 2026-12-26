@@ -21,7 +21,6 @@ typealias DecisionCard = OmnigentUIComponents.DecisionCard
 typealias Attachment = OmnigentCoreFFI.Attachment
 typealias Live = LiveConversation
 typealias Memo = TranscriptLayoutMemo
-typealias Fix = TranscriptFixture
 typealias Acts = ConversationActions
 typealias Conv = ConversationViewState
 typealias TModel = TranscriptTableModel
@@ -31,26 +30,6 @@ typealias TFocus = TranscriptFocus
 typealias RailM = TurnRailModel
 nonisolated func det(_ id: String, _ txt: String, code: Bool = false) -> DetailSection {
   .init(id: id, title: id.capitalized, text: txt, isCode: code)
-}
-nonisolated func usr(_ id: String, _ txt: String = "A question") -> Row { TFix.user(id, txt) }
-nonisolated func ans(_ id: String, _ txt: String = "An answer", _ rsp: String = "resp-1") -> Row {
-  TFix.answer(id, txt, responseID: rsp)
-}
-nonisolated func tCall(
-  _ id: String, _ title: String = "Bash", sum: String = "ls -la", dets: [DetailSection] = []
-) -> Row { TFix.toolCall(id, title: title, summary: sum, details: dets) }
-nonisolated func tRes(_ id: String, _ cid: String, out: String = "total 0", fail: Bool = false)
-  -> Row
-{ TFix.toolResult(id, callID: cid, output: out, isFailure: fail) }
-nonisolated func actRow(
-  _ kind: ActivityKind, _ id: String = "row", title: String = "Title", sum: String = "",
-  dets: [DetailSection] = []
-) -> Row { TFix.activityRow(kind, id: id, title: title, summary: sum, details: dets) }
-nonisolated func conv(_ rows: [Row], status: TurnStatus = .idle, more: Bool = false) -> Conv {
-  TFix.conv(rows, status: status, hasMore: more)
-}
-nonisolated func turns(_ cnt: Int, from first: Int = 0) -> [Row] {
-  TFix.turns(cnt, startingAt: first)
 }
 nonisolated func makeTurns(_ range: Range<Int>) -> [TranscriptTurn] {
   range.map { .init(id: "u\($0)", text: "Turn \($0)") }
@@ -62,11 +41,11 @@ nonisolated func toolEntry(
   _ id: String, _ title: String = "Bash", args: String = "", out: String? = "total 0"
 ) -> ToolEntry {
   .init(
-    call: tCall(id, title, dets: args.isEmpty ? [] : [det("arguments", args, code: true)]),
-    result: out.map { tRes("\(id)-r", id, out: $0) })
+    call: TFix.toolCall(id, title: title, details: args.isEmpty ? [] : [det("arguments", args, code: true)]),
+    result: out.map { TFix.toolResult("\(id)-r", callID: id, output: $0) })
 }
 nonisolated func toolPair(_ id: String, _ title: String = "Bash", out: String = "total 0") -> [Row]
-{ [tCall(id, title), tRes("\(id)-r", id, out: out)] }
+{ [TFix.toolCall(id, title: title), TFix.toolResult("\(id)-r", callID: id, output: out)] }
 @MainActor func usageSection() -> EventSection {
   evtSec(
     "usage", "Usage", "", ("overview_cost", "Session cost", "$0.05"),
@@ -77,9 +56,9 @@ nonisolated func toolPair(_ id: String, _ title: String = "Bash", out: String = 
 struct NativeToolGroupCrossPlatformTests {
   @Test func nativeGroupMembersAndDisclosure() throws {
     let (opened, env, disc) = (HostLog(), TranscriptTableEnvironment(), TDisc())
-    let src = [usr("question")] + toolPair("read", "Read") + toolPair("search", "Grep")
+    let src = [TFix.user("question")] + toolPair("read", "Read") + toolPair("search", "Grep")
     let row = try req(
-      Memo().tableRows(for: conv(src), isCLI: false, offersOlder: false).first {
+      Memo().tableRows(for: TFix.conv(src), isCLI: false, offersOlder: false).first {
         $0.toolGroup != nil
       })
     var ents = try req(row.toolGroup).entries
@@ -97,9 +76,9 @@ struct NativeToolGroupCrossPlatformTests {
       func tap(_ btn: UIButton) { btn.sendActions(for: .primaryActionTriggered) }
     #endif
     let args = det("arguments", #"{"file_path":"/work/sample/source.swift"}"#, code: true)
-    ents[0].call = tCall("read", "Read", dets: [args])
+    ents[0].call = TFix.toolCall("read", title: "Read", details: [args])
     kids.show(ents, group: .init(id: "group", version: 0, width: 300), width: 300)
-    let (first, initH) = (try req(kids.cards.first as? TranscriptToolChildCard), kids.idealHeight)
+    let (first, initH) = (try req(kids.cards.first as? TranscriptShellCell), kids.idealHeight)
     tap(first.header.fileButton)
     let fileOK = opened.entries == ["source.swift"] && disc.madeChoice("tool-read") == nil
     tap(first.header.toggle)
@@ -218,13 +197,13 @@ struct NativeToolGroupCrossPlatformTests {
     }
     @Test func rasterCellKindsPrewarmPoolAndGrids() async throws {
       let (style, rStyle) = (textCellStyle(), textCellStyle(raster: true))
-      let answer = textCellRow(ans("a-drawn", "Drawn.\n\n- one\n- two"))
+      let answer = textCellRow(TFix.answer("a-drawn", "Drawn.\n\n- one\n- two"))
       let cell = TCell(style: rStyle)
       cell.show(answer, version: 0, width: textCellWidth)
       let firstView = cell.runs.first?.view as? MessageTextRasterView
       let released = also({ cell.releaseBitmaps() }, firstView?.isReleased == true)
       cell.show(answer, version: 0, width: textCellWidth)
-      try await withRows([usr("u1", "Short?"), ans("a1", "Yes.\n\n- one", "r1")]) { _, ctrl in
+      try await withRows([TFix.user("u1", "Short?"), TFix.answer("a1", "Yes.\n\n- one", responseID: "r1")]) { _, ctrl in
         for (id, kind): (String, TranscriptTableCellKind) in [
           ("u1", .text(.userMessage)), ("a1", .text(.answer)), (TRow.footerID, .native(.footer)),
         ] {
@@ -237,7 +216,7 @@ struct NativeToolGroupCrossPlatformTests {
       prewarm.focus(at: 100, direction: 1)
       prewarm.prioritize(["a", "b", "c"], at: [400, 150, 60])
       var pool = TranscriptTableCellPool()
-      _ = (pooled.show(textCellRow(ans("a1")), version: 0, width: textCellWidth), pool.park(pooled))
+      _ = (pooled.show(textCellRow(TFix.answer("a1")), version: 0, width: textCellWidth), pool.park(pooled))
       let hit = pool.take(id: "a1", kind: .text(.answer)) === pooled
       pool.park(pooled)
       let tblDoc = MessageTextFixture.document("| A | B | C |\n|---|---|---|\n| 1 | 2 | 3 |")
@@ -248,13 +227,13 @@ struct NativeToolGroupCrossPlatformTests {
       if case .live = overRun {} else { Issue.record("Expected live scrollable table") }
       let (spare, other) = (TCell(style: style), TCell(style: style))
       let small = "| Name | Value |\n| --- | --- |\n| Before | 1 |"
-      spare.show(textCellRow(ans("g1", small)), version: 0, width: 340)
+      spare.show(textCellRow(TFix.answer("g1", small)), version: 0, width: 340)
       let grid = try req(spare.runs.first?.view as? TGrid)
       let parked = also({ spare.releaseContent() }, style.spareGrid === grid)
-      other.show(textCellRow(ans("g2", small)), version: 0, width: 340)
+      other.show(textCellRow(TFix.answer("g2", small)), version: 0, width: 340)
       let codeCell = TCell(style: rStyle)
       codeCell.show(
-        textCellRow(ans("code", "```swift\nlet v = 1\n```")), version: 0, width: textCellWidth)
+        textCellRow(TFix.answer("code", "```swift\nlet v = 1\n```")), version: 0, width: textCellWidth)
       let drawnCode = try req(codeCell.runs.first?.view as? MessageTextRasterView)
       let codeBlk = try req(drawnCode.document.run.chrome.keys.first)
       codeCell.showLive(drawnCode.document, block: codeBlk, wraps: false)
@@ -277,7 +256,7 @@ struct NativeToolGroupCrossPlatformTests {
         let piece = try blockView.firstSubview(TranscriptPieceSlot.self)
         let origBlock = try req(piece.content as? RichBlockContent)
         let fitted = TranscriptTableFittedCell(environment: env)
-        fitted.show(textCellRow(ans("e", "Earlier")), version: 1, width: textCellWidth)
+        fitted.show(textCellRow(TFix.answer("e", "Earlier")), version: 1, width: textCellWidth)
         let col = try req(
           fitted.firstSubview(TranscriptPieceSlot.self).content as? TranscriptRowColumn)
         let origCol = try req(col.content)
@@ -299,7 +278,7 @@ struct NativeToolGroupCrossPlatformTests {
       let view = try req(cell.texts.first)
       view.textView.setSelectedRange(sel)
       cell.show(
-        textCellRow(ans("a-stream", "Stable.\n\nSelection grows.", "r-stream")), version: 1,
+        textCellRow(TFix.answer("a-stream", "Stable.\n\nSelection grows.", responseID: "r-stream")), version: 1,
         width: textCellWidth)
       let keptSet =
         cell.texts.first === view && !view.isStreaming && view.textView.selectedRange() == sel
@@ -323,7 +302,7 @@ struct NativeToolGroupCrossPlatformTests {
   @Suite("Transcript settings, session overview and turn rail", .serialized) @MainActor
   struct TranscriptSettingsOverviewAndRailTests {
     @Test func transcriptSettingsOverviewAndTurnRail() async throws {
-      let errDefs = try makeDefs("transcript-err")
+      let errDefs = try isolatedDefaults("transcript-err")
       errDefs.set("invalid-style", forKey: TranscriptPreferences.styleKey)
       let errPrefs = TranscriptPreferences(defaults: errDefs)
       let sec = TranscriptSettingsSection(preferences: errPrefs)
@@ -469,7 +448,7 @@ struct NativeToolGroupCrossPlatformTests {
       let win = try InProcessWindow(view: scroll, width: TurnRail.width, height: 288)
       defer { win.close() }
       let (doc, jumps, rModel) = (
-        try req(win.views(TurnRailMobileTicks.self).first), HostLog(), RailM()
+        try req(win.views(TurnRailTicks.self).first), HostLog(), RailM()
       )
       rModel.setTurns([
         .init(id: "dup", text: "First"), .init(id: "mid", text: "Middle"),

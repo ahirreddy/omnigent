@@ -7,7 +7,7 @@ internal import os
 extension WebView {
   func hostReady() {
     guard status != .closed else { return }
-    (status, createdAt, sawFirstFrame, navigationPendingCreation) = (.creating, .now, false, false)
+    (status, navigationPendingCreation) = (.creating, false)
     var fields = geometryFields().u64(.profileID, profile.id).bool(.visible, isVisible).u64(.popupPolicy, popupPolicy.wire.rawValue)
     if let navigationRules { fields = fields.string(.rules, navigationRules.json) }
     if let target = url ?? requestedURL { fields = fields.string(.URL, target.absoluteString) }
@@ -76,11 +76,7 @@ extension WebView {
       let term = RendererTermination(status: fields.i64(.status) ?? 0, code: fields.i64(.errorCode) ?? 0, hostMessage: fields.string(.message) ?? "")
       Logger.view.error("View \(self.id)'s renderer ended: status \(term.status), code \(term.code).")
       lastError = .rendererTerminated(term.summary)
-      onEvent?(.rendererTerminated(term.summary))
-    case .downloadBlocked:
-      let blocked = fields.url(.URL)
-      lastError = .downloadBlocked(url: blocked)
-      onEvent?(.downloadBlocked(blocked))
+    case .downloadBlocked: lastError = .downloadBlocked(url: fields.url(.URL))
     case .featureBlocked: reportFeatureBlocked(fields.string(.feature) ?? "A browser feature", detail: fields.string(.message) ?? "")
     case .cursorChanged: cursor = WebCursor(wire: fields.u64(.cursor) ?? 0)
     case .layerContext:
@@ -97,7 +93,7 @@ extension WebView {
     let fields = message.fields
     switch kind {
     case .frame: presentFrame(message)
-    case .presented: recordFrameMetrics(fields, presentedNanos: fields.u64(.presentedNanos) ?? fields.u64(.hostTimestampNanos) ?? 0)
+    case .presented: recordFrameMetrics(fields)
     case .healthReport: session.noteHostReport(fields, view: self)
     case .popupVisibility: if let released = layerHost.setPopupVisible(fields.bool(.visible)) { acknowledge(released) }
     case .findResult:
@@ -137,27 +133,21 @@ extension WebView {
     }
     let frame = SurfaceFrame(surface: surface, surfaceID: UInt32(truncatingIfNeeded: surfaceID), layer: OWLLayer(rawValue: fields.u64(.layer) ?? 0) ?? .page, pixelSize: CGSize(width: Double(width), height: Double(height)), scale: fields.double(.scale) ?? scale, popupOrigin: CGPoint(x: fields.double(.X) ?? 0, y: fields.double(.Y) ?? 0), popupVisible: fields.bool(.visible))
     for released in layerHost.present(frame) { acknowledge(released) }
-    recordFrameMetrics(fields, presentedNanos: clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
+    recordFrameMetrics(fields)
   }
-  private func recordFrameMetrics(_ fields: WireDecoder, presentedNanos: UInt64) {
-    let paint = fields.u64(.hostTimestampNanos) ?? presentedNanos
-    if let total = fields.u64(.droppedFrames), total != statistics.framesDropped {
-      let added = total &- exchange(&statistics.framesDropped, total)
+  private func recordFrameMetrics(_ fields: WireDecoder) {
+    if let total = fields.u64(.droppedFrames), total != framesDropped {
+      let added = total &- exchange(&framesDropped, total)
       let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-      if total > 0, now &- statistics.droppedFramesLoggedAt > 1_000_000_000 {
-        statistics.droppedFramesLoggedAt = now
+      if total > 0, now &- droppedFramesLoggedAt > 1_000_000_000 {
+        droppedFramesLoggedAt = now
         Logger.view.notice("View \(self.id): the host dropped \(added) frame(s), \(total) in all.")
       }
     }
-    statistics.record(latency: Double(presentedNanos &- paint) / 1000, copy: Double(fields.u64(.hostBlitNanos) ?? 0) / 1000)
     noteFrame()
-    if !exchange(&sawFirstFrame, true) { onEvent?(.firstFramePresented(ContinuousClock.now - createdAt)) }
   }
   private func acknowledge(_ surfaceID: UInt32) { sendIfLive(.frameAck, WireEncoder().u64(.surfaceIndex, UInt64(surfaceID))) }
-  func reportFeatureBlocked(_ feature: String, detail: String, eventDetail: String? = nil) {
-    lastError = .featureBlocked(feature: feature, detail: detail)
-    onEvent?(.featureBlocked(feature: feature, detail: eventDetail ?? detail))
-  }
+  func reportFeatureBlocked(_ feature: String, detail: String) { lastError = .featureBlocked(feature: feature, detail: detail) }
 }
 struct WebDragStart {
   let data: WebDragData
@@ -173,9 +163,7 @@ extension WebView {
     case .downloadUpdated: session.downloads.update(fields)
     case .popupBlocked: recordPopupBlocked(fields)
     case .navigationBlocked:
-      let (url, reason) = (fields.url(.URL), fields.string(.reason) ?? "Blocked by the navigation rules.")
-      lastError = .navigationBlocked(url: url, reason: reason)
-      onEvent?(.navigationBlocked(url: url, reason: reason))
+      lastError = .navigationBlocked(url: fields.url(.URL), reason: fields.string(.reason) ?? "Blocked by the navigation rules.")
     case .imeCompositionChanged: compositionCharacterRects = Self.rects(fields.string(.rects) ?? "[]")
     case .textSelectionChanged: updateTextSelection(fields)
     case .startDrag: startDrag(fields)
@@ -186,7 +174,6 @@ extension WebView {
   }
   private func recordPopupBlocked(_ fields: WireDecoder) {
     let blocked = WebBlockedPopup(url: fields.url(.URL), disposition: WebPopupDisposition(wire: fields.u64(.disposition) ?? 0), userGesture: fields.bool(.userGesture), reason: fields.string(.reason) ?? "Blocked by the popup policy.")
-    onEvent?(.popupBlocked(blocked))
     if let uiDelegate { uiDelegate.webView(self, didBlock: blocked) } else { lastError = .popupBlocked(url: blocked.url, reason: blocked.reason) }
   }
   private func updateTextSelection(_ fields: WireDecoder) {
@@ -250,7 +237,6 @@ extension WebView {
       return
     }
     let start = WebDragStart(data: data, operations: WebDragOperations(rawValue: fields.u64(.dragOperations) ?? 0), location: CGPoint(x: fields.double(.X) ?? 0, y: fields.double(.Y) ?? 0), image: fields.data(.image))
-    onEvent?(.dragStarted(data))
     if let onStartDrag { onStartDrag(start) } else { renderer.dragSourceEnded(at: start.location, operation: []) }
   }
   private static func rects(_ json: String) -> [CGRect] {

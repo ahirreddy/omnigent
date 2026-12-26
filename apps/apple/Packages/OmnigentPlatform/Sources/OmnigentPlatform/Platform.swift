@@ -5,6 +5,19 @@ public import QuartzCore
 #elseif os(macOS)
   public import AppKit
 #endif
+extension Sequence where Element == UInt8 {
+  /// Lowercase two-digit hexadecimal representation of this byte sequence.
+  public var lowerHexString: String {
+    map { $0 < 16 ? "0\(String($0, radix: 16))" : String($0, radix: 16) }.joined()
+  }
+}
+extension String {
+  /// This string trimmed of surrounding whitespace and newlines, or `nil` when empty.
+  public var trimmedNonEmpty: String? {
+    let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : trimmed
+  }
+}
 /// ProMotion frame-rate preferences for interactive display links.
 public enum DisplayCadence {
   /// Prefers 120 Hz while allowing slower displays and power modes to reduce rate.

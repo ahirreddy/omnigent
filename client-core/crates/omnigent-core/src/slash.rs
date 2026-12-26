@@ -2,10 +2,10 @@
 
 use serde_json::Value;
 
-use crate::client::json::{as_object, opt_array, opt_bool, opt_object, opt_str, req_str};
 use crate::config::approval::approval_mode_menu;
 use crate::config::session::{SessionConfiguration, canonical_harness};
-use crate::macros::{build, choose, lut, methods, pub_consts, pub_enums, pub_structs, table};
+use crate::json::Obj;
+use crate::macros::{choose, decode_obj, lut, methods, pub_consts, pub_enums, pub_structs, table};
 
 pub_consts! {
     const WORKFLOW_SKILLS: [&str; 2] = ["workflow", "save-workflow"];
@@ -42,13 +42,13 @@ pub_enums! {
 impl SkillCatalog {
     methods! {
         pub fn from_value(value: &Value) -> Result<Self, String> => "Decodes a `GET /v1/skills` response.\n# Errors\nA description of the first field with the wrong shape." {
-            let object = as_object(value, "skills response")?;
-            let skills = opt_array(object, "skills")?.ok_or("`skills` is missing")?.iter().map(|s| {
-                let s = as_object(s, "skill")?;
-                Ok(Skill { name: req_str(s, "name")?, description: opt_str(s, "description")?.unwrap_or_default(), display_name: opt_str(s, "display_name")? })
-            }).collect::<Result<Vec<_>, String>>()?;
+            let o = Obj::of(value, "skills response")?;
+            let skills = o.req_list("skills", |s| {
+                let s = Obj::of(s, "skill")?;
+                decode_obj! { s => Skill { name: req_str, description: str_or, display_name: str } }
+            })?;
             let mut warnings: Vec<String> = Vec::new();
-            for w in opt_array(object, "warnings")?.into_iter().flatten() {
+            for w in o.opt_arr("warnings")?.into_iter().flatten() {
                 if let Some(t) = w.as_str() && !warnings.iter().any(|s| s == t) { warnings.push(t.to_owned()); }
             }
             Ok(Self { skills, warnings })
@@ -59,16 +59,16 @@ impl SkillCatalog {
 impl SlashOptions {
     methods! {
         pub fn from_info(value: &Value) -> Result<Self, String> => "Decodes the command fields of a `/v1/info` body; missing fields mean unsupported.\n# Errors\nA description of the first field with the wrong shape." {
-            let o = as_object(value, "/v1/info")?;
-            let server_clears = opt_array(o, "session_event_types")?.is_some_and(|ks| ks.iter().any(|k| k.as_str() == Some("clear")));
-            let smart_routing = opt_bool(o, "smart_routing_enabled")?.unwrap_or(false);
-            let routes_native_panes = opt_object(o, "smart_routing_sources")?.map_or(smart_routing, |s| ["external", "oss"].iter().any(|k| s.get(*k).and_then(Value::as_bool) == Some(true)));
-            Ok(build! { Self {
-                server_clears, smart_routing, routes_native_panes,
-                claude_sdk_clears: opt_bool(o, "session_claude_sdk_clear")?.unwrap_or(false),
-                rewinds: opt_bool(o, "session_rewind")?.unwrap_or(false), goal: false,
-                workflows: opt_object(o, "features")?.and_then(|f| f.get("workflows")).and_then(Value::as_bool).unwrap_or(false),
-            } })
+            let o = Obj::of(value, "/v1/info")?;
+            let server_clears = o.opt_arr("session_event_types")?.is_some_and(|ks| ks.iter().any(|k| k.as_str() == Some("clear")));
+            let smart_routing = o.bool("smart_routing_enabled")?;
+            let routes_native_panes = o.obj("smart_routing_sources")?.map_or(smart_routing, |s| ["external", "oss"].iter().any(|k| s.get(k).and_then(Value::as_bool) == Some(true)));
+            decode_obj! { o => Self {
+                =server_clears, =smart_routing, =routes_native_panes,
+                claude_sdk_clears: bool("session_claude_sdk_clear"),
+                rewinds: bool("session_rewind"), goal = false,
+                workflows = o.obj("features")?.and_then(|f| f.get("workflows")).and_then(Value::as_bool).unwrap_or(false),
+            } }
         }
     }
 }

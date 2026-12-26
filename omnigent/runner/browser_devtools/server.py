@@ -17,7 +17,7 @@ import hmac
 import logging
 import secrets
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Final, Protocol
 from urllib.parse import urlsplit
@@ -197,7 +197,6 @@ class BrowserDevtoolsService:
         self._start_lock = asyncio.Lock()
         self._handoffs: set[tuple[str, str, str]] = set()
         self._active_backends: dict[str, dict[ServerConnection, BrowserBackend]] = {}
-        self._connections: dict[str, set[ServerConnection]] = {}
 
     @contextmanager
     def handoff(self, session_id: str, kind: str, target_id: str) -> Iterator[None]:
@@ -255,19 +254,6 @@ class BrowserDevtoolsService:
             await self._server.wait_closed()
             self._server = None
 
-    async def disconnect_session(self, session_id: str) -> int:
-        """Close *session_id*'s agent connections, e.g. after a browser switch.
-
-        ``chrome-devtools-mcp`` reconnects on its next tool call and lands on the
-        session's newly selected browser.
-
-        :returns: How many connections were closed.
-        """
-        connections = list(self._connections.get(session_id, ()))
-        for connection in connections:
-            await connection.close(code=1001, reason="browser switched")
-        return len(connections)
-
     def _authorize(self, connection: ServerConnection, request: Request) -> Response | None:
         if session_from_path(self._secret, request.path) is None:
             return connection.respond(403, "Unknown or expired DevTools URL.\n")
@@ -278,16 +264,8 @@ class BrowserDevtoolsService:
         session_id = session_from_path(self._secret, request.path) if request else None
         if session_id is None:  # _authorize already refused it.
             return
-        peers = self._connections.setdefault(session_id, set())
-        peers.add(connection)
-        try:
+        with suppress(ConnectionClosed):
             await self._serve(connection, session_id)
-        except ConnectionClosed:
-            pass  # Either side hung up: the normal end of an agent connection.
-        finally:
-            peers.discard(connection)
-            if not peers:
-                self._connections.pop(session_id, None)
 
     async def _serve(self, connection: ServerConnection, session_id: str) -> None:
         try:

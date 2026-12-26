@@ -274,11 +274,6 @@ struct EmbeddedWebRoutes {
     pruneIdleSlots()
   }
 
-  func syncAppearance(in context: ViewContext) {
-    let appearance = Self.currentAppearance(in: context)
-    for slot in slots { slot.syncAppearance(appearance) }
-  }
-
   private func syncAppearanceToAllSlots() {
     #if os(macOS)
       let systemDark: Bool? = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -965,21 +960,28 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
       }
     }
 
+    private func presentAlert(
+      message: String, buttons: [String] = ["OK"], accessory: NSView? = nil,
+      completion: @escaping @MainActor (NSApplication.ModalResponse) -> Void
+    ) {
+      let alert = NSAlert()
+      alert.messageText = message
+      if let accessory { alert.accessoryView = accessory }
+      for title in buttons { alert.addButton(withTitle: title) }
+      if let window = hostWindow {
+        alert.beginSheetModal(for: window) { completion($0) }
+      } else {
+        completion(alert.runModal())
+      }
+    }
+
     func webView(
       _ webView: WKWebView,
       runJavaScriptAlertPanelWithMessage message: String,
       initiatedByFrame frame: WKFrameInfo,
       completionHandler: @escaping @MainActor () -> Void
     ) {
-      let alert = NSAlert()
-      alert.messageText = message
-      alert.addButton(withTitle: "OK")
-      if let window = hostWindow {
-        alert.beginSheetModal(for: window) { _ in completionHandler() }
-      } else {
-        alert.runModal()
-        completionHandler()
-      }
+      presentAlert(message: message) { _ in completionHandler() }
     }
 
     func webView(
@@ -988,16 +990,8 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
       initiatedByFrame frame: WKFrameInfo,
       completionHandler: @escaping @MainActor (Bool) -> Void
     ) {
-      let alert = NSAlert()
-      alert.messageText = message
-      alert.addButton(withTitle: "OK")
-      alert.addButton(withTitle: "Cancel")
-      if let window = hostWindow {
-        alert.beginSheetModal(for: window) { response in
-          completionHandler(response == .alertFirstButtonReturn)
-        }
-      } else {
-        completionHandler(alert.runModal() == .alertFirstButtonReturn)
+      presentAlert(message: message, buttons: ["OK", "Cancel"]) {
+        completionHandler($0 == .alertFirstButtonReturn)
       }
     }
 
@@ -1008,19 +1002,10 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
       initiatedByFrame frame: WKFrameInfo,
       completionHandler: @escaping @MainActor (String?) -> Void
     ) {
-      let alert = NSAlert()
-      alert.messageText = prompt
       let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
       field.stringValue = defaultText ?? ""
-      alert.accessoryView = field
-      alert.addButton(withTitle: "OK")
-      alert.addButton(withTitle: "Cancel")
-      if let window = hostWindow {
-        alert.beginSheetModal(for: window) { response in
-          completionHandler(response == .alertFirstButtonReturn ? field.stringValue : nil)
-        }
-      } else {
-        completionHandler(alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil)
+      presentAlert(message: prompt, buttons: ["OK", "Cancel"], accessory: field) {
+        completionHandler($0 == .alertFirstButtonReturn ? field.stringValue : nil)
       }
     }
   #else

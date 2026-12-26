@@ -89,7 +89,7 @@ import Testing
     setHeader(
       item.store, Fix.header(id: "conv_a", settings: Fix.settings(harness: "claude-native")))
     let (signInPages, linkPath) = (Opened(), "\(base)/sign-in-link")
-    let copy = mod(cont) { $0.signInOpener = signInPages.opener }
+    let copy = modifying(cont) { $0.signInOpener = signInPages.opener }
     srv.json(linkPath, #"{"pending":false}"#)
     let notPending = await copy.openSignIn()
     srv.json(linkPath, #"{"pending":true,"url":"https://login.example/x","code":"ABCD"}"#)
@@ -151,7 +151,7 @@ import Testing
     routed.openSideChat?(errorRow())
     routed.openChild?("conv_child")
     cont.toolRoutes.report("A problem")
-    let mcpCont = mod(cont) { $0.signInOpener = item.opened.opener }
+    let mcpCont = modifying(cont) { $0.signInOpener = item.opened.opener }
     let mcp = mcpCont.composerExtras.mcp
     let panel = { ComposerAdapter.mcpPanel(item.store, server: mcpCont.server) }
     await mcp.watch?()
@@ -319,13 +319,13 @@ struct ConversationRoutesAndGoalsTests {
         live.read().rows.allSatisfy { $0.awaitingAgentSince == nil })
     }
     let screen = ConversationAdapter.screenState(streamStore, summary: nil)
-    let screenHit = notifies(
+    let screenHit = observationNotifies(
       { _ = ConversationAdapter.screenState(streamStore, summary: nil) },
-      { streamStore.historyPagingChanged(hasOlder: true, isLoading: true) })
+      when: { streamStore.historyPagingChanged(hasOlder: true, isLoading: true) })
     let loading = reader.applyingHistory(to: screen)
-    let histHit = notifies(
+    let histHit = observationNotifies(
       { _ = reader.applyingHistory(to: screen) },
-      { streamStore.historyPagingChanged(hasOlder: false, isLoading: false) })
+      when: { streamStore.historyPagingChanged(hasOlder: false, isLoading: false) })
     let done = reader.applyingHistory(to: screen)
     let lifeStore = try await Fix.store()
     autoreleasepool {
@@ -340,7 +340,7 @@ struct ConversationRoutesAndGoalsTests {
       done.historyReads == loading.historyReads + 1, lifeStore.rowChangeReaders.allObjects.isEmpty)
   }
   @Test func managedGoalPlanModeAndLifecycle() async throws {
-    let srv = run(ScriptedServer()) {
+    let srv = applying(ScriptedServer()) {
       $0.routeAll([
         "GET \(goalPath)": #"{"available":true,"goal":null}"#,
         "PUT \(goalPath)":
@@ -381,14 +381,14 @@ struct ConversationRoutesAndGoalsTests {
     summary.goalObservation = old
     conn.sessionList.apply(.upsert(sessions: [summary]))
     let (live, swStore) = (SidebarAdapter.live(conn.sessionList), try goalStore(conn))
-    let orig = mod(try req(swStore.header)) { $0.goalObservation = old }
+    let orig = modifying(try req(swStore.header)) { $0.goalObservation = old }
     swStore.apply(revision: 2, change: .init(rows: [], header: orig, sections: nil))
     let matchedGoal = swStore.tools.goal
-    var next = mod(orig) { $0.settings = Fix.settings(harness: "claude-native", wrapper: cWrap) }
+    var next = modifying(orig) { $0.settings = Fix.settings(harness: "claude-native", wrapper: cWrap) }
     swStore.apply(revision: 3, change: .init(rows: [], header: next, sections: nil))
     swStore.tools.observeGoal(old)
     let swCleared = swStore.tools.goal == nil && !swStore.tools.isGoalLoaded
-    let stale = mod(
+    let stale = modifying(
       Fix.summary("conv", config: Fix.config(harness: "claude-native", wrapper: cWrap))
     ) {
       $0.goalObservation = old

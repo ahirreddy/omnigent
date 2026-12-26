@@ -1,6 +1,7 @@
 //! Server settings, custom agent launches, extensions bridge, and gadgets.
 
 use omnigent_core::custom_agents as agents_core;
+pub use omnigent_core::custom_agents::ManagedAgent;
 pub use omnigent_core::extension_reads::ExtensionAsset;
 use omnigent_core::extensions as ext_core;
 pub use omnigent_core::extensions::{
@@ -11,7 +12,8 @@ pub use omnigent_core::extensions::{
 use omnigent_core::gadgets as gadgets_core;
 pub use omnigent_core::gadgets::{GadgetDirectoryPage, GadgetEntry};
 pub use omnigent_core::import_review::{ImportReview, ImportReviewHarness};
-use omnigent_core::server_admin::{self as core, McpService as CoreMcpService};
+use omnigent_core::server_admin::McpService as CoreMcpService;
+pub use omnigent_core::server_admin::ServerSettingsInfo;
 pub use omnigent_core::user_settings::SessionTitleInstructions as SessionTitleInstructionsRecord;
 use serde_json::Value;
 
@@ -20,14 +22,6 @@ use crate::creation::{CreationReceipt, CreationSelection, RunnerLaunch};
 use crate::macros::{enum_from, export_fns, ffi_enums, ffi_records, session_methods, struct_from};
 
 ffi_records! {
-    [Clone, PartialEq, Eq]
-    pub struct ServerSettingsInfo {
-        user_id: String, is_admin: bool, single_user: bool, accounts_enabled: bool,
-        mcp_registry: bool, connections: Vec<String>, archive_worktree_cleanup: bool,
-        ?has_login_session: bool, ?custom_agents: bool, ?session_title_instructions: bool,
-        ?nested_agents: bool, ?advisor: bool, ?admin_view: bool,
-        #[uniffi(default = true)] admin_view_on: bool,
-    }
     pub struct McpServiceRecord {
         id: String, title: String, description: Option<String>, connected: bool,
         accepts_token: bool,
@@ -40,10 +34,6 @@ ffi_records! {
     pub struct AgentDraft {
         name: String, description: String, instructions: String, harness: String,
         model: String, mcp_servers: Vec<McpServerForm>,
-    }
-    pub struct ManagedAgent {
-        id: String, name: String, description: Option<String>, harness: Option<String>,
-        harness_label: String, created_at: Option<u64>, updated_at: Option<u64>, builtin: bool,
     }
     [Clone, PartialEq, Eq]
     pub struct BundledSession { receipt: CreationReceipt, launch: RunnerLaunch }
@@ -70,22 +60,9 @@ pub enum ExtensionHostFault {
 }
 
 struct_from! {
-    core::ServerSettingsInfo => ServerSettingsInfo {
-        same: [
-            user_id, single_user, accounts_enabled, mcp_registry, connections,
-            archive_worktree_cleanup, has_login_session, custom_agents,
-            session_title_instructions, nested_agents, advisor,
-        ],
-        pre(i): { admin_view: i.offers_admin_view() },
-        set(i): { admin_view_on: !i.admin_view_off, is_admin: i.is_admin && !i.admin_view_off },
-    };
     CoreMcpService => McpServiceRecord {
         same: [id, title, description, connected],
         pre(s): { accepts_token: s.accepts_token() },
-    };
-    agents_core::ManagedAgent => ManagedAgent {
-        same: [id, name, description, harness, created_at, updated_at, builtin],
-        pre(a): { harness_label: a.harness_label() },
     };
     AgentDraft => agents_core::AgentDraft {
         same: [name, description, instructions, harness, model],
@@ -190,7 +167,7 @@ impl ClientCore {
 }
 
 session_methods! {
-    fwd server_settings_info() -> ServerSettingsInfo => into;
+    fwd server_settings_info() -> ServerSettingsInfo;
     fwd session_title_instructions() -> SessionTitleInstructionsRecord;
     fwd save_session_title_instructions(instructions: Option<String> = d) -> SessionTitleInstructionsRecord;
     fwd change_password(current: String = r, new: String = r) -> ();
@@ -208,7 +185,7 @@ session_methods! {
     };
     async fn install_agent_bundle(bundle: Vec<u8>, filename: String) -> ManagedAgent => raw |this| {
         let boundary = this.inner.multipart_boundary()?;
-        Ok(this.sessions().install_agent_bundle(&bundle, &filename, &boundary).await?.into())
+        Ok(this.sessions().install_agent_bundle(&bundle, &filename, &boundary).await?)
     };
     async fn extension_session_rows(request: ExtensionSessionPageRequest) -> Result<ExtensionSessionRows, ExtensionHostFault> => raw |this|
         this.sessions().extension_session_rows(&request).await.map_err(ExtensionHostFault::from);

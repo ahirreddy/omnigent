@@ -1,7 +1,7 @@
 //! H.264 Annex-B / AVCC conversion, NAL splitting, `VideoTrack` format gating, and `VideoQueue` tests.
 
 use super::*;
-use crate::remote_browser::test_support::{access_units, fixture_bytes, fixture_json, hex};
+use crate::remote_browser::test_support::{access_units, fixture_json, hex};
 use crate::testing::{asserts, dbg_has, eqs, for_cases};
 use omnigent_protocol::remote_browser::{MediaHeader, MediaKind};
 use proptest::prelude::*;
@@ -34,9 +34,6 @@ fn annex_b_splitting_avcc_track_and_queue_gating() {
     );
     let unit = annex_b_to_avcc(&big[0]).unwrap();
     let params = unit.params.unwrap();
-    let mut sp = NalSplitter::new();
-    let empty_buf = sp.push(&[0xff; 4096]).is_empty() && sp.buffer.len() <= 2;
-    let pushed = sp.push(&[0, 0, 1, 0x67, 0, 0, 1, 0x68]);
     let mut t = VideoTrack::new();
     dbg_has(&accept(&mut t, false, 1, &big[1]), "request: Some(Gap)");
     dbg_has(
@@ -68,35 +65,13 @@ fn annex_b_splitting_avcc_track_and_queue_gating() {
         split_nal_units(&big[0]).iter().map(|u| type_of(u).unwrap()).collect::<Vec<_>>() => [9, 7, 8, 6, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5];
         (params.sps, params.pps) => (hex(table["sps_hex"].as_str().unwrap()), hex(table["pps_hex"].as_str().unwrap()));
         (annex_b_to_avcc(b"nope"), annex_b_to_avcc(&[0, 0, 1, 0x09, 0x10, 0, 0, 1, 0x67, 0x42])) => (Err(CodecError::NotAnnexB), Err(CodecError::NoSlice));
-        (pushed, sp.finish()) => (vec![vec![0x67]], Some(vec![0x68]));
     }
-    asserts! { unit.keyframe; !annex_b_to_avcc(&big[1]).unwrap().keyframe; empty_buf; first.keyframe; first.format_changed; first.params.is_some(); !second_fc; third_fc; !reset_fc; resumed.keyframe; resumed.format_changed; }
+    asserts! { unit.keyframe; !annex_b_to_avcc(&big[1]).unwrap().keyframe; first.keyframe; first.format_changed; first.params.is_some(); !second_fc; third_fc; !reset_fc; resumed.keyframe; resumed.format_changed; }
 }
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
     #[test]
-    fn streamed_splitting_and_assembly_match_fixture_access_units(cuts in proptest::collection::vec(any::<usize>(), 0..40), byte_at_a_time in any::<bool>()) {
-        let (data, expected) = (fixture_bytes("h264/testsrc_640x400.annexb"), access_units("testsrc_640x400"));
-        let whole: Vec<Vec<u8>> = split_nal_units(&data).into_iter().map(<[u8]>::to_vec).collect();
-        let chunks: Vec<Vec<u8>> = if byte_at_a_time {
-            data.iter().map(|b| vec![*b]).collect()
-        } else {
-            let mut pts: Vec<usize> = cuts.iter().map(|c| c % (data.len() + 1)).collect();
-            pts.push(data.len()); pts.sort_unstable();
-            let mut last = 0;
-            pts.into_iter().map(|p| { let c = data[last..p].to_vec(); last = p; c }).collect()
-        };
-        let (mut sp, mut asm) = (NalSplitter::new(), AccessUnitAssembler::new());
-        let mut streamed: Vec<Vec<u8>> = chunks.iter().flat_map(|c| sp.push(c)).collect();
-        streamed.extend(sp.finish());
-        let mut units: Vec<Vec<u8>> = streamed.iter().filter_map(|n| asm.push(n.clone())).collect();
-        units.extend(asm.finish());
-        prop_assert_eq!((streamed, units.len()), (whole, expected.len()));
-        for (unit, orig) in units.iter().zip(&expected) { prop_assert_eq!(split_nal_units(unit), split_nal_units(orig)); }
-    }
-    #[test]
     fn arbitrary_payloads_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..128)) {
         if let Ok(unit) = annex_b_to_avcc(&bytes) { prop_assert!(unit.avcc.len() <= bytes.len() + 4 * bytes.len()); }
-        prop_assert!(NalSplitter::new().push(&bytes).iter().map(Vec::len).sum::<usize>() <= bytes.len());
     }
 }

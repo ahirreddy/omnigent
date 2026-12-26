@@ -65,18 +65,6 @@ public struct SessionChrome {
     menu += entries.compactMap(\.self)
   }
 }
-extension SessionRowMenu.Entry {
-  var toolbarItem: TabMenuEntry {
-    switch self {
-    case .action(let title, let symbol, let enabled, let reason, let help, _, let perform):
-      .item(title, symbol: symbol, help: reason ?? help, enabled: enabled, run: perform)
-    case .submenu(let title, let symbol, let children):
-      .submenu(title, children().map(\.toolbarItem), symbol: symbol)
-    case .divider: .divider
-    case .label(let text): .item(text, enabled: false) {}
-    }
-  }
-}
 /// One owner for a window's selected session, or for an independent conversation.
 public final class SessionChromeView: NativeSlot {
   private enum Prompt { case rename, delete, stop, leave }
@@ -269,7 +257,7 @@ public final class SessionChromeView: NativeSlot {
         confirmStop: { [weak self] in self?.prompt(.stop, summary) },
         project: meta.projects.first { $0.id == meta.projectID })
       rowMenu.shareUnavailableReason = chrome.state.shareUnavailableReason
-      menu += rowMenu.entries(locale: context.locale, copy: context.copyWithConfirmation, gadgets: context.openGadgets).map(\.toolbarItem)
+      menu += rowMenu.entries(locale: context.locale, copy: context.copyWithConfirmation, gadgets: context.openGadgets)
     } else {
       let copy = context.copyWithConfirmation
       menu.append(.item("Copy Session ID", symbol: "number") { copy(state.header.id, confirmation: "Session ID copied") })

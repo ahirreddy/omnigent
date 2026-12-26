@@ -213,10 +213,10 @@ private final class SessionGridPaneBarView: NativeLayoutView {
     for (btn, size) in actions where !btn.isHidden {
       let width = min(size.width, trailing)
       trailing -= width
-      btn.place(in: rect.hSlot(trailing, width, size.height, rtl: rtl))
+      btn.place(in: rect.horizontalSlot(trailing, width, size.height, rtl: rtl))
       trailing = max(0, trailing - 8)
     }
-    title.place(in: rect.hSlot(min(8, rect.width), min(title.idealSize.width, max(0, trailing - 8)), title.idealSize.height, rtl: rtl))
+    title.place(in: rect.horizontalSlot(min(8, rect.width), min(title.idealSize.width, max(0, trailing - 8)), title.idealSize.height, rtl: rtl))
   }
 }
 private final class GridPaneActionButton: ContentButton {
@@ -306,9 +306,9 @@ private final class GridPaneTitleButton: ContentButton {
   }
   private func arrangeContent() {
     let span = min(badgeWidth, bounds.width)
-    if span > 0 { badge.place(in: bounds.hSlot(0, span, 15, rtl: rtl)) }
+    if span > 0 { badge.place(in: bounds.horizontalSlot(0, span, 15, rtl: rtl)) }
     let start = span == 0 ? 0 : min(bounds.width, span + 5)
-    name.place(in: bounds.hSlot(start, max(0, bounds.width - start), ceil(name.contentSizeThatFits().height), rtl: rtl))
+    name.place(in: bounds.horizontalSlot(start, max(0, bounds.width - start), ceil(name.contentSizeThatFits().height), rtl: rtl))
   }
   private func dragPayload() -> GridCellDrag? { account.map { GridCellDrag(id: cellID, grid: grid, account: $0) } }
   @objc private func activate() { select?() }

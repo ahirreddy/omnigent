@@ -120,7 +120,7 @@ final class TranscriptShellCell: TranscriptToolCardCell, TranscriptGroupCard {
         } else { details.close() }
       #endif
       if !hosted {
-        let view = mount(&nativeDetails) { TranscriptToolDetails(style: style, disclosures: disclosures) }
+        let view = ensure(&nativeDetails) { TranscriptToolDetails(style: style, disclosures: disclosures) }
         view.sizeChanged = { [weak self] in self?.resizeDetails() }
         view.show(entry, diff: diff, width: width, styleSerial: style.serial)
       }
@@ -302,7 +302,7 @@ final class TranscriptToolSummaryCell: TranscriptToolCardCell {
     header.setDuration(timing?.label(at: Date()))
     let rect = placeHeader()
     if expanded {
-      let kids = mount(&details) { TranscriptToolGroupChildren(style: style, disclosures: disclosures) }
+      let kids = ensure(&details) { TranscriptToolGroupChildren(style: style, disclosures: disclosures) }
       kids.sizeChanged = { [weak self] in self?.resizeIfHeightChanged { self?.placeDetails() } }
       kids.show(entries, group: shown, width: rect.width)
     } else {
@@ -322,7 +322,6 @@ final class TranscriptToolSummaryCell: TranscriptToolCardCell {
     }
   }
 }
-typealias TranscriptToolChildCard = TranscriptShellCell
 @MainActor protocol TranscriptGroupCard: NativeView {
   var shown: TranscriptTableShown? { get }
   var memberExpanded: Bool { get }
@@ -502,7 +501,7 @@ final class TranscriptShellHeader: NativeLayoutView {
   }
   init() {
     super.init(frame: .zero)
-    addDecorative([icon, command, suffix, elapsed, added, removed, status, chevron, subtitle], interactive: false)
+    addPassive([icon, command, suffix, elapsed, added, removed, status, chevron, subtitle], interactive: false)
     addSubviews([toggle, fileButton])
     for lbl in [suffix, elapsed, added, removed, subtitle] { lbl.isHidden = true }
     toggle.setPointerInteractive(true)

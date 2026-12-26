@@ -17,7 +17,7 @@
     private(set) var hovered = false
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      installHoverTracking(&hoverArea)
+      track(&hoverArea)
     }
     override func mouseEntered(with event: NSEvent) { setHovered(true) }
     override func mouseExited(with event: NSEvent) { setHovered(false) }
@@ -344,10 +344,10 @@
     override func layout() {
       super.layout()
       let (inset, rtl, mark, gSize) = (SidebarBoxMetrics.contentInset, userInterfaceLayoutDirection == .rightToLeft, SessionFamilyMetrics.markWidth, SessionFamilyMetrics.gutter)
-      disclosure?.frame = bounds.hSlot(inset, gSize, gSize, rtl: disclosure?.userInterfaceLayoutDirection == .rightToLeft)
+      disclosure?.frame = bounds.horizontalSlot(inset, gSize, gSize, rtl: disclosure?.userInterfaceLayoutDirection == .rightToLeft)
       var lead = inset + (branch == nil ? 0 : SessionFamilyMetrics.step) + SessionFamilyMetrics.lead
       for view in ([check, harness.isHidden ? nil : harness] as [NSView?]).compactMap(\.self) {
-        view.frame = bounds.hSlot(lead, mark, mark, rtl: rtl)
+        view.frame = bounds.horizontalSlot(lead, mark, mark, rtl: rtl)
         lead += mark + Space.small
       }
       let end = max(lead, bounds.maxX - inset)
@@ -355,20 +355,20 @@
       if let controls, !controls.isHidden {
         let wide = min(controls.width, max(0, end - lead))
         trail -= wide
-        controls.frame = bounds.hSlot(trail, wide, bounds.height, rtl: rtl)
+        controls.frame = bounds.horizontalSlot(trail, wide, bounds.height, rtl: rtl)
       } else if !activity.isHidden {
         let size = activity.idealSize
         let wide = min(size.width, max(0, end - lead))
         trail -= wide
-        activity.frame = bounds.hSlot(trail, wide, size.height, rtl: rtl)
+        activity.frame = bounds.horizontalSlot(trail, wide, size.height, rtl: rtl)
       }
       if let sharingMark, !sharingMark.isHidden {
         if trail < end { trail -= Space.extraSmall }
         let size = min(NSFont.preferredFont(forTextStyle: .caption2).pointSize, max(0, trail - lead))
         trail -= size
-        sharingMark.frame = bounds.hSlot(trail, size, size, rtl: rtl)
+        sharingMark.frame = bounds.horizontalSlot(trail, size, size, rtl: rtl)
       }
-      labels.frame = bounds.hSlot(lead, max(0, trail - lead - 4), labels.idealHeight, rtl: rtl)
+      labels.frame = bounds.horizontalSlot(lead, max(0, trail - lead - 4), labels.idealHeight, rtl: rtl)
       if let field {
         let frame = labels.frame
         if field.font != labels.currentTitleFont { field.font = labels.currentTitleFont }
@@ -469,12 +469,6 @@
       setTargeted(!oper.isEmpty)
       return oper
     }
-    func installHoverTracking(_ area: inout NSTrackingArea?) {
-      guard area == nil else { return }
-      let track = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInActiveApp, .mouseEnteredAndExited], owner: self)
-      addTrackingArea(track)
-      area = track
-    }
   }
   extension NSPasteboardItem {
     static func sidebarString(_ payload: String) -> NSPasteboardItem {
@@ -490,13 +484,6 @@
       return mask.contains(.move) ? .move : mask.intersection(.copy)
     }
   }
-  extension NSButton {
-    func configureSidebarIcon(symbol: String? = nil, target: AnyObject?, action: Selector) {
-      (title, isBordered, imagePosition, imageScaling, contentTintColor, self.target, self.action) = ("", false, .imageOnly, .scaleProportionallyDown, .secondaryLabelColor, target, action)
-      setButtonType(.momentaryPushIn)
-      if let symbol { image = .sym(symbol) }
-    }
-  }
   final class MacSidebarSessionControls: NSView {
     let (pin, archive) = (NSButton(), NSButton())
     private let more = NSButton()
@@ -504,7 +491,7 @@
     override init(frame: NSRect) {
       super.init(frame: frame)
       for (btn, act) in [(pin, #selector(togglePin)), (archive, #selector(toggleArchive)), (more, #selector(openMenu))] {
-        btn.configureSidebarIcon(target: self, action: act)
+        btn.configureIcon(scalesDown: true, target: self, action: act)
         addSubview(btn)
       }
       set(more, title: sloc("More actions"), symbol: "ellipsis")

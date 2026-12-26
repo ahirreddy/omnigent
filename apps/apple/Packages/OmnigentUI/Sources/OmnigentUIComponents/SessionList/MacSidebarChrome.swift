@@ -39,7 +39,9 @@ final class SidebarHeaderView: NativeLayoutView {
       brand.titleLabel?.lineBreakMode = .byTruncatingTail
       brand.addTarget(self, action: #selector(startSession), for: .primaryActionTriggered)
       (brand.isPointerInteractionEnabled, server.isPointerInteractionEnabled) = (true, true)
-      server.menu = UIMenu.deferred { [weak self] in self?.serverUIElements() ?? [] }
+      server.menu = UIMenu.deferred { [weak self] in
+        MobileTabMenu.elements(self?.serverSource?.menuEntries { self?.runServer($0) } ?? [])
+      }
       (search.tintColor, settings.tintColor) = (.secondaryLabel, .secondaryLabel)
     #endif
     addSubviews([brand, server, search, settings])
@@ -134,18 +136,6 @@ final class SidebarHeaderView: NativeLayoutView {
   private func serverMenuItems() -> [NativeMenuItem] {
     serverSource?.menuItems { [weak self] item in self?.runServer(item) } ?? []
   }
-  #if os(iOS)
-    private func serverUIElements() -> [UIMenu] {
-      (serverSource?.groups ?? []).compactMap { grp in
-        guard !grp.items.isEmpty else { return nil }
-        return UIMenu(title: grp.title ?? "", options: .displayInline, children: grp.items.map { item in
-          let act = UIAction(title: item.title, image: item.symbol.flatMap(NativeImage.sym), attributes: item.enabled ? [] : .disabled, state: item.checked ? .on : .off) { [weak self] _ in self?.runServer(item) }
-          act.accessibilityIdentifier = item.identifier
-          return act
-        })
-      }
-    }
-  #endif
   @objc private func startSession() { newSession?() }
   private var toolsWidth: CGFloat {
     let count = [search, settings].count { !$0.isHidden }
@@ -166,7 +156,6 @@ final class SidebarHeaderView: NativeLayoutView {
   }
 }
 #if os(macOS)
-  typealias SidebarHeadingMenu = NSMenu
   final class MacSidebarHeadingCell: MacSidebarCell {
     private let (name, badge, disclosure) = (NativeLabel("", lines: 1), SidebarHiddenBadgeView(), MacSidebarHeadingButton())
     private var controls: [MacSidebarHeadingButton] = []
@@ -220,7 +209,7 @@ final class SidebarHeaderView: NativeLayoutView {
       let (inset, gap, rtl, nameSz) = (Space.medium, Space.tiny, env.isRightToLeft, name.intrinsicContentSize)
       let btnW = max(Theme.Control.target, ceil(nameSz.height))
       var trail = max(inset, bounds.width - inset - btnW)
-      disclosure.frame = bounds.hSlot(trail, btnW, bounds.height, rtl: rtl)
+      disclosure.frame = bounds.horizontalSlot(trail, btnW, bounds.height, rtl: rtl)
       let mark = badge.isHidden ? CGSize.zero : badge.activity.idealSize
       let markRoom = mark.width > 0 ? mark.width + Space.extraSmall : 0
       // NSTextField adds a two-point horizontal drawing inset on both sides.
@@ -235,30 +224,23 @@ final class SidebarHeaderView: NativeLayoutView {
       let extra = overflow.flatMap { $0.isHidden ? nil : [$0] } ?? []
       for btn in extra + Array(controls.prefix(count).reversed()) {
         trail -= gap + btnW
-        btn.frame = bounds.hSlot(trail, btnW, bounds.height, rtl: rtl)
+        btn.frame = bounds.horizontalSlot(trail, btnW, bounds.height, rtl: rtl)
       }
       let wide = max(0, trail - inset - Space.extraSmall - markRoom)
-      name.frame = bounds.hSlot(inset, wide, ceil(nameSz.height), rtl: rtl)
-      if !badge.isHidden { badge.frame = bounds.hSlot(inset + min(titleW, wide) + Space.extraSmall, mark.width, mark.height, rtl: rtl) }
+      name.frame = bounds.horizontalSlot(inset, wide, ceil(nameSz.height), rtl: rtl)
+      if !badge.isHidden { badge.frame = bounds.horizontalSlot(inset + min(titleW, wide) + Space.extraSmall, mark.width, mark.height, rtl: rtl) }
     }
     private func configureOverflow(for section: String) {
       let btn = ensure(&overflow) { MacSidebarHeadingButton() }
       let (title, id) = (SidebarHeadingSource.overflowTitle(for: section, locale: env.locale), SidebarHeadingSource.overflowID(for: section))
-      btn.show(.init(id: id, title: title, symbol: "ellipsis", menu: { [weak self] in self?.overflowMenu(title: title, locale: $0) ?? .sidebarMenu(title) }), env: env)
+      btn.show(.init(id: id, title: title, symbol: "ellipsis", menu: { [weak self] in self?.overflowMenu(locale: $0) ?? [] }), env: env)
     }
-    private func overflowMenu(title: String, locale: Locale) -> NSMenu {
-      let menu = NSMenu.sidebarMenu(title)
-      guard let source, let inlineCount else { return menu }
-      for ctrl in source.controls.dropFirst(inlineCount) {
-        if let sub = ctrl.menu?(locale) {
-          let item = menu.addItem(withTitle: ctrl.title, action: nil, keyEquivalent: "")
-          (sub.title, item.submenu) = (ctrl.title, sub)
-          item.setAccessibilityIdentifier(ctrl.id)
-        } else if let press = ctrl.press {
-          menu.sidebarAction(ctrl.title, symbol: ctrl.symbol, identifier: ctrl.id, perform: press)
-        }
+    private func overflowMenu(locale: Locale) -> [TabMenuEntry] {
+      guard let source, let inlineCount else { return [] }
+      return source.controls.dropFirst(inlineCount).compactMap { ctrl in
+        if let sub = ctrl.menu?(locale) { return .submenu(ctrl.title, sub, identifier: ctrl.id) }
+        return ctrl.press.map { .item(ctrl.title, symbol: ctrl.symbol, id: ctrl.id, run: $0) }
       }
-      return menu
     }
     private func setTargeted(_ value: Bool) { if targeted != value { (targeted, needsDisplay) = (value, true) } }
     override func draw(_ dirtyRect: NSRect) {
@@ -279,7 +261,7 @@ final class SidebarHeaderView: NativeLayoutView {
     private var (control, locale) = (nil as SidebarHeadingSource.Control?, Locale.current)
     override init(frame: NSRect) {
       super.init(frame: frame)
-      configureSidebarIcon(target: self, action: #selector(activate))
+      configureIcon(scalesDown: true, target: self, action: #selector(activate))
       setAccessibilityElement(true)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
@@ -289,56 +271,23 @@ final class SidebarHeaderView: NativeLayoutView {
       configureAccessibility(id: next.id, label: next.title, help: next.hint)
       setAccessibilityRole(next.menu == nil ? .button : .popUpButton)
     }
-    override func menu(for event: NSEvent) -> NSMenu? { control?.menu?(locale) }
+    override func menu(for event: NSEvent) -> NSMenu? { control?.menu.map { MacTabMenu.menu($0(locale)) } }
     override func accessibilityPerformShowMenu() -> Bool {
-      guard isEnabled, let menu = control?.menu?(locale) else { return false }
-      popUpSidebarMenu(menu)
+      guard isEnabled, let entries = control?.menu?(locale) else { return false }
+      popUpSidebarMenu(MacTabMenu.menu(entries))
       return true
     }
     @objc private func activate() {
       if let press = control?.press { press() } else { _ = accessibilityPerformShowMenu() }
     }
   }
-  extension NSMenu {
-    static func sidebarMenu(_ title: String = "") -> NSMenu {
-      let menu = NSMenu(title: title)
-      menu.autoenablesItems = false
-      return menu
-    }
-    func addSidebarSeparator() { if numberOfItems > 0 { addItem(.separator()) } }
-    func addSidebarHeader(_ title: String) {
-      addItem(.separator())
-      addItem(.sectionHeader(title: title))
-    }
-    func sidebarSubmenu(_ title: String, symbol: String? = nil, enabled: Bool = true) -> NSMenu {
-      let (item, sub) = (addItem(withTitle: title, action: nil, keyEquivalent: ""), Self.sidebarMenu(title))
-      (item.submenu, item.image, item.isEnabled) = (sub, symbol.flatMap { .sym($0) }, enabled)
-      return sub
-    }
-    @discardableResult func sidebarAction(
-      _ title: String, symbol: String? = nil, checked: Bool = false, enabled: Bool = true,
-      identifier: String? = nil, destructive: Bool = false, perform: @escaping @MainActor () -> Void
-    ) -> NSMenuItem {
-      let item = NSMenuItem.action(title: title, symbol: symbol, identifier: identifier, perform: perform)
-      (item.state, item.isEnabled) = (checked ? .on : .off, enabled)
-      if destructive { item.attributedTitle = NSAttributedString(string: title, attributes: [.foregroundColor: NSColor.systemRed]) }
-      addItem(item)
-      return item
-    }
-  }
   extension ProjectMenu {
-    func nativeMenu(in env: NativeViewContext) -> NSMenu {
-      let menu = NSMenu.sidebarMenu()
-      populate(menu, in: env)
-      return menu
-    }
+    func nativeMenu(in env: NativeViewContext) -> NSMenu { MacTabMenu.menu(entries(in: env), enabled: env.isEnabled) }
   }
 #else
   extension ProjectMenu {
     func nativeMenu(in env: NativeViewContext, isCurrent: @escaping @MainActor () -> Bool) -> UIMenu {
-      let menu = SidebarHeadingMenu.sidebarMenu()
-      populate(menu, in: env)
-      return UIMenu(children: menu.elements(isCurrent))
+      UIMenu(children: MobileTabMenu.elements(entries(in: env), enabled: env.isEnabled, isCurrent: isCurrent))
     }
   }
 #endif
@@ -347,7 +296,7 @@ struct SidebarHeadingSource {
     let (id, title, symbol): (String, String, String)
     var hint: String?
     var press: (@MainActor () -> Void)?
-    var menu: ((Locale) -> SidebarHeadingMenu)?
+    var menu: ((Locale) -> [TabMenuEntry])?
   }
   let (title, expanded, toggle): (String, Bool, @MainActor () -> Void)
   var controls: [Control] = []
@@ -356,7 +305,7 @@ struct SidebarHeadingSource {
   init(title: String, expansion: NativeValue<Bool>) {
     (self.title, expanded, toggle) = (title, expansion.wrappedValue, { expansion.wrappedValue.toggle() })
   }
-  mutating func add(_ id: String, _ title: String, _ symbol: String, hint: String? = nil, press: (@MainActor () -> Void)? = nil, menu: ((Locale) -> SidebarHeadingMenu)? = nil) {
+  mutating func add(_ id: String, _ title: String, _ symbol: String, hint: String? = nil, press: (@MainActor () -> Void)? = nil, menu: ((Locale) -> [TabMenuEntry])? = nil) {
     controls.append(.init(id: id, title: title, symbol: symbol, hint: hint, press: press, menu: menu))
   }
   var disclosure: Control {
@@ -401,89 +350,69 @@ extension SidebarView {
   }
 }
 extension GroupSortPicker {
-  func sectionMenu(locale: Locale) -> SidebarHeadingMenu {
-    let menu = SidebarHeadingMenu.sidebarMenu()
-    menu.addSidebarHeader(locale.loc("Sort sessions by"))
-    menu.addSidebarChoices(SessionGroupSort.allCases.map { ($0, $0.title) }, selection: selection)
-    menu.addSidebarSeparator()
-    return menu
+  func sectionMenu(locale: Locale) -> [TabMenuEntry] {
+    [.header(locale.loc("Sort sessions by"))] + TabMenuEntry.choices(SessionGroupSort.allCases.map { ($0, $0.title) }, selection: selection)
   }
 }
 extension ProjectsHeaderMenu {
-  func sectionMenu(locale: Locale) -> SidebarHeadingMenu {
-    let menu = SidebarHeadingMenu.sidebarMenu()
-    if let sortSelection {
-      menu.addChoiceSubmenu(locale.loc("Sort projects by"), ProjectSort.allCases.map { ($0, $0.title) }, selection: sortSelection, enabled: state.projectSort != nil)
-    }
-    for cmd in listActions { menu.sidebarAction(locale.locText(cmd.title), symbol: cmd.symbol, perform: cmd.run) }
-    return menu
+  func sectionMenu(locale: Locale) -> [TabMenuEntry] {
+    let sort: [TabMenuEntry] = sortSelection.map {
+      [.choiceSubmenu(locale.loc("Sort projects by"), ProjectSort.allCases.map { ($0, $0.title) }, selection: $0, enabled: state.projectSort != nil)]
+    } ?? []
+    return sort + listActions.map { cmd in .item(locale.locText(cmd.title), symbol: cmd.symbol, run: cmd.run) }
   }
 }
 extension ProjectMenu {
-  fileprivate func populate(_ menu: SidebarHeadingMenu, in env: NativeViewContext) {
-    let (enabled, loc) = (env.isEnabled, env.locale)
-    for cmd in commands { menu.sidebarAction(loc.locText(cmd.title), symbol: cmd.symbol, enabled: enabled, perform: cmd.run) }
+  fileprivate func entries(in env: NativeViewContext) -> [TabMenuEntry] {
+    let loc = env.locale
+    var items: [TabMenuEntry] = commands.map { cmd in .item(loc.locText(cmd.title), symbol: cmd.symbol, run: cmd.run) }
     if let picker = sortPicker {
-      menu.addChoiceSubmenu(loc.locText(picker.title), SessionGroupSort.allCases.map { ($0, loc.locText($0.title)) }, selection: picker.selection, enabled: enabled)
+      items.append(.choiceSubmenu(loc.locText(picker.title), SessionGroupSort.allCases.map { ($0, loc.locText($0.title)) }, selection: picker.selection))
     }
-    if let showAll { menu.sidebarAction(loc.loc("Show All Sessions"), checked: showAll.value, enabled: enabled) { showAll.value.toggle() } }
+    if let showAll { items.append(.item(loc.loc("Show All Sessions"), checked: showAll.value) { showAll.value.toggle() }) }
     if let reorder = actions.reorderProjects, projects.count > 1 {
-      let move = menu.sidebarSubmenu(loc.loc("Move"), symbol: "arrow.up.arrow.down", enabled: enabled)
-      for choice in ProjectMove.allCases {
+      items.append(.submenu(loc.loc("Move"), ProjectMove.allCases.map { choice in
         let moved = projects.moved(project.id, choice)
-        move.sidebarAction(loc.locText(choice.title), enabled: enabled && !moved.isEmpty) { reorder(moved) }
-      }
+        return .item(loc.locText(choice.title), enabled: !moved.isEmpty) { reorder(moved) }
+      }, symbol: "arrow.up.arrow.down"))
     }
-    if let del = deleteCommand {
-      menu.addSidebarSeparator()
-      menu.sidebarAction(loc.locText(del.title), symbol: del.symbol, enabled: enabled, destructive: true, perform: del.run)
-    }
+    if let del = deleteCommand { items += [.divider, .item(loc.locText(del.title), symbol: del.symbol, destructive: true, run: del.run)] }
+    return items
   }
 }
 extension DisplayMenu {
-  func sectionMenu(locale: Locale) -> SidebarHeadingMenu {
-    let menu = SidebarHeadingMenu.sidebarMenu()
-    menu.addChoiceSubmenu(locale.loc("Grouping"), SessionGrouping.allCases.map { ($0, $0.title) }, selection: binding(\.groupBy))
-    menu.addChoiceSubmenu(locale.loc("Display"), scopes.map { ($0, $0.title) }, selection: binding(\.show))
-    menu.addChoiceSubmenu(locale.loc("Ordering"), SessionSort.allCases.map { ($0, $0.title) }, selection: binding(\.sortBy))
-    menu.addSidebarSeparator()
-    let details = menu.sidebarSubmenu(locale.loc("Show"))
-    for det in SessionRowDetail.allCases {
-      let sel = detailBinding(det)
-      details.sidebarAction(det.title, checked: sel.value) { sel.value.toggle() }
-    }
-    savedViews?.append(to: menu, locale: locale)
-    return menu
+  func sectionMenu(locale: Locale) -> [TabMenuEntry] {
+    var items: [TabMenuEntry] = [
+      .choiceSubmenu(locale.loc("Grouping"), SessionGrouping.allCases.map { ($0, $0.title) }, selection: binding(\.groupBy)),
+      .choiceSubmenu(locale.loc("Display"), scopes.map { ($0, $0.title) }, selection: binding(\.show)),
+      .choiceSubmenu(locale.loc("Ordering"), SessionSort.allCases.map { ($0, $0.title) }, selection: binding(\.sortBy)),
+      .divider,
+      .submenu(locale.loc("Show"), SessionRowDetail.allCases.map { det in
+        let sel = detailBinding(det)
+        return .item(det.title, checked: sel.value) { sel.value.toggle() }
+      }),
+    ]
+    if let savedViews { items += savedViews.entries(locale: locale) }
+    return items
   }
 }
 extension SidebarSavedViewMenu {
-  fileprivate func append(to menu: SidebarHeadingMenu, locale: Locale) {
-    let filters = menu.sidebarSubmenu(locale.loc("Filters"))
-    filters.addChoiceSubmenu(locale.loc("Pull request"), SidebarSessionFilters.PullRequest.allCases.map { ($0, $0.label) }, selection: binding(\.pullRequest))
-    func filter(_ title: String.LocalizationValue, _ choices: [SidebarSavedMenuState.FilterChoice], _ path: WritableKeyPath<SidebarSessionFilters, String?>) {
-      filters.addChoiceSubmenu(locale.loc(title), choices.map { ($0.id, $0.label(locale: locale)) }, selection: binding(path))
+  fileprivate func entries(locale: Locale) -> [TabMenuEntry] {
+    func filter(_ title: String.LocalizationValue, _ choices: [SidebarSavedMenuState.FilterChoice], _ path: WritableKeyPath<SidebarSessionFilters, String?>) -> TabMenuEntry {
+      .choiceSubmenu(locale.loc(title), choices.map { ($0.id, $0.label(locale: locale)) }, selection: binding(path))
     }
-    filter("Status", state.statusChoices, \.status)
-    filter("Harness", state.harnessChoices, \.harness)
-    filter("Project", state.projectChoices, \.project)
-    filters.sidebarAction(locale.loc("Clear Filters"), enabled: state.savedFilters != .init()) { actions.choose(.init()) }
-    let saved = menu.sidebarSubmenu(locale.loc("Saved Views"))
-    for view in state.savedViews { saved.sidebarAction(view.name, checked: state.matches(view)) { actions.apply(view.id) } }
-    saved.sidebarAction(locale.loc("Save Current View…")) { actions.save() }
+    let filters: [TabMenuEntry] = [
+      .choiceSubmenu(locale.loc("Pull request"), SidebarSessionFilters.PullRequest.allCases.map { ($0, $0.label) }, selection: binding(\.pullRequest)),
+      filter("Status", state.statusChoices, \.status),
+      filter("Harness", state.harnessChoices, \.harness),
+      filter("Project", state.projectChoices, \.project),
+      .item(locale.loc("Clear Filters"), enabled: state.savedFilters != .init()) { actions.choose(.init()) },
+    ]
+    var saved: [TabMenuEntry] = state.savedViews.map { view in .item(view.name, checked: state.matches(view)) { actions.apply(view.id) } }
+    saved.append(.item(locale.loc("Save Current View…")) { actions.save() })
     if !state.savedViews.isEmpty {
-      let del = saved.sidebarSubmenu(locale.loc("Delete Saved View"))
-      for view in state.savedViews { del.sidebarAction(view.name) { actions.delete(view.id) } }
+      saved.append(.submenu(locale.loc("Delete Saved View"), state.savedViews.map { view in .item(view.name) { actions.delete(view.id) } }))
     }
-  }
-}
-extension SidebarHeadingMenu {
-  func addChoiceSubmenu<Value: Equatable>(_ title: String, _ choices: [(Value, String)], selection: NativeValue<Value>, enabled: Bool = true) {
-    sidebarSubmenu(title, enabled: enabled).addSidebarChoices(choices, selection: selection, enabled: enabled)
-  }
-  func addSidebarChoices<Value: Equatable>(_ choices: [(Value, String)], selection: NativeValue<Value>, enabled: Bool = true) {
-    let cur = selection.value
-    for (val, title) in choices {
-      sidebarAction(title, checked: val == cur, enabled: enabled) { if selection.value != val { selection.value = val } }
-    }
+    return [.submenu(locale.loc("Filters"), filters), .submenu(locale.loc("Saved Views"), saved)]
   }
 }

@@ -47,7 +47,13 @@ mod tests {
         let c = connected(t);
         let (all, sess) = (
             run(c.session_comments("s1")).unwrap(),
-            run(c.sessions()).unwrap(),
+            run(c.listed_page(
+                None,
+                super::super::sessions::DEFAULT_PAGE_LIMIT,
+                super::super::sessions::ListedSessions::WithArchived,
+            ))
+            .unwrap()
+            .sessions,
         );
         let inb: Vec<_> = comment_inbox(&all, &BTreeSet::from(["c1".into()]), Some("me@x"))
             .into_iter()

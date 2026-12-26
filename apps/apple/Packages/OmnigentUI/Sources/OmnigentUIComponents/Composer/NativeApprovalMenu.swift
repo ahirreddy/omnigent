@@ -60,7 +60,7 @@ final class ComposerPickerRequests {
       let items: [NativeView?] =
         [note.map { sheet.formDetail($0) }]
         + rows.map { row in
-          values.actionButton(row.title, symbol: row.symbol, id: row.id) {
+          values.button(row.title, symbol: row.symbol, id: row.id) {
             sheet.dismiss()
             row.run()
           }
@@ -129,6 +129,17 @@ struct NativeApprovalMenu {
   func note(_ locale: Locale) -> String {
     String(
       localized: "Shift-Tab switches modes. The sandbox and model are separate.", locale: locale)
+  }
+  func menuEntries(locale: Locale) -> [TabMenuEntry] {
+    let full = !style.isStatusLine
+    let items: [TabMenuEntry] = options.map { opt in
+      .item(
+        opt.label, subtitle: full ? opt.detail : nil, symbol: full ? opt.risk.systemImage : nil,
+        id: "composer-approval-mode-\(opt.id)", enabled: canSelect(opt),
+        checked: opt.id == modes.selectedID
+      ) { choose(opt.id) }
+    }
+    return full ? [.header(modes.title)] + items + [.divider, .label(note(locale))] : items
   }
   struct Face: Equatable {
     let title, label, value, help: String
@@ -256,52 +267,13 @@ final class ApprovalMenuButton: ApprovalMenuButtonBase {
     @objc private func openMenu() { _ = accessibilityPerformShowMenu() }
     override func accessibilityPerformShowMenu() -> Bool {
       guard isEnabled, let source else { return false }
-      let (menu, full) = (NSMenu(), !source.style.isStatusLine)
-      menu.autoenablesItems = false
-      if full { menu.addItem(.sectionHeader(title: source.modes.title)) }
-      for opt in source.options {
-        let item = menu.addItem(
-          withTitle: opt.label, action: #selector(choose(_:)), keyEquivalent: "")
-        (item.target, item.representedObject) = (self, opt.id)
-        item.state = opt.id == source.modes.selectedID ? .on : .off
-        item.isEnabled = source.canSelect(opt)
-        item.setAccessibilityIdentifier("composer-approval-mode-\(opt.id)")
-        if full {
-          item.subtitle = opt.detail
-          item.image = NSImage(
-            systemSymbolName: opt.risk.systemImage, accessibilityDescription: nil)
-        }
-      }
-      if full {
-        menu.addItem(.separator())
-        let note = menu.addItem(withTitle: source.note(locale), action: nil, keyEquivalent: "")
-        note.isEnabled = false
-      }
       let pos = CGPoint(x: 0, y: isFlipped ? bounds.maxY : bounds.minY)
-      return menu.popUp(positioning: nil, at: pos, in: self)
-    }
-    @objc private func choose(_ sender: NSMenuItem) {
-      if isEnabled, let id = sender.representedObject as? String { source?.choose(id) }
+      return MacTabMenu.menu(source.menuEntries(locale: locale)).popUp(positioning: nil, at: pos, in: self)
     }
   #else
     func choices() -> [UIMenuElement] {
       guard isEnabled, let source else { return [] }
-      let full = !source.style.isStatusLine
-      let actions = source.options.map { opt in
-        let act = UIAction(
-          title: opt.label, image: full ? UIImage(systemName: opt.risk.systemImage) : nil,
-          attributes: source.canSelect(opt) ? [] : .disabled,
-          state: opt.id == source.modes.selectedID ? .on : .off
-        ) { [weak self] _ in if let self, isEnabled { self.source?.choose(opt.id) } }
-        if full { act.subtitle = opt.detail }
-        act.accessibilityIdentifier = "composer-approval-mode-\(opt.id)"
-        return act
-      }
-      return full
-        ? [
-          UIMenu(title: source.modes.title, options: .displayInline, children: actions),
-          UIAction(title: source.note(locale), attributes: .disabled) { _ in },
-        ] : actions
+      return MobileTabMenu.elements(source.menuEntries(locale: locale)) { [weak self] in self?.isEnabled == true }
     }
     override func accessibilityActivate() -> Bool {
       guard isEnabled else { return false }

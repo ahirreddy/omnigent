@@ -5,10 +5,8 @@ import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
-  typealias RoutingParagraph = NSTextField
 #else
   import UIKit
-  typealias RoutingParagraph = UITextView
 #endif
 
 final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard, TranscriptFlashRow {
@@ -175,35 +173,12 @@ enum RoutingText {
   static func font(_ style: TranscriptNativeTextStyle) -> NativeFont {
     (style.environment.values ?? TabCtx()).font(.callout)
   }
-  static func paragraph() -> RoutingParagraph {
-    #if os(macOS)
-      let view = NSTextField(wrappingLabelWithString: "")
-      (view.textColor, view.isSelectable) = (.secondaryLabelColor, true)
-      return view
-    #else
-      let view = UITextView()
-      (view.isScrollEnabled, view.isEditable, view.isSelectable) = (false, false, true)
-      (view.textContainerInset, view.textContainer.lineFragmentPadding) = (.zero, 0)
-      (view.backgroundColor, view.textColor) = (.clear, .secondaryLabel)
-      return view
-    #endif
-  }
-  static func set(_ view: RoutingParagraph, text: String, font: NativeFont) {
-    view.font = font
-    #if os(macOS)
-      if view.stringValue != text { view.stringValue = text }
-    #else
-      if view.text != text { view.text = text }
-    #endif
-  }
-  static func height(_ view: RoutingParagraph, width: CGFloat) -> CGFloat {
-    #if os(macOS)
+  #if os(macOS)
+    static func height(_ view: NSTextField, width: CGFloat) -> CGFloat {
       let rect = cgRect(0, 0, max(1, width), .greatestFiniteMagnitude)
       return ceil(view.cell?.cellSize(forBounds: rect).height ?? view.intrinsicContentSize.height)
-    #else
-      ceil(view.sizeThatFits(cgSize(max(1, width), .greatestFiniteMagnitude)).height)
-    #endif
-  }
+    }
+  #endif
 }
 final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlashRow {
   let style: TranscriptNativeTextStyle
@@ -212,7 +187,7 @@ final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlas
   private let (icon, chevron) = (NativeIcon(tintColor: .secondaryLabel), NativeIcon(tintColor: .secondaryLabel))
   private let (title, toggle) = (NativeLabel("", secondary: true), TranscriptOverlayToggle.makeOverlayToggle())
   private let headerRow = NativeStack(.horizontal, spacing: Gap.small, insets: .edges(Gap.small, Gap.tiny), alignment: .center)
-  private var (detail, body, expanded, serial) = (nil as RoutingParagraph?, nil as String?, false, -1)
+  private var (detail, body, expanded, serial) = (nil as NativeSelectableText?, nil as String?, false, -1)
   private(set) var flashFrame = CGRect.zero
   #if os(macOS)
     var kind: TranscriptTableCellKind? { .systemNotice }
@@ -236,7 +211,7 @@ final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlas
     headerRow.append(icon)
     headerRow.append(title, share: 1, hugs: true)
     headerRow.append(chevron)
-    addDecorative([headerRow], interactive: false)
+    addPassive([headerRow], interactive: false)
     toggle.configureAccessibility(role: .button, isElement: true)
     toggle.setPrimaryAction(target: self, action: #selector(disclose))
     addSubview(toggle)
@@ -302,7 +277,7 @@ final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlas
   }
   private func removeDetail() {
     #if os(macOS)
-      detail?.abortEditing()
+      detail?.textField.abortEditing()
     #endif
     detachView(&detail)
   }
@@ -328,35 +303,29 @@ final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlas
   private func placeDetail(
     _ body: String, col: TranscriptTableTextMetrics, top: CGFloat, rtl: Bool, ctx: TabCtx
   ) -> CGFloat {
-    let font = ctx.font(.callout)
+    let view = ensure(&detail) {
+      let field = NativeSelectableText("", font: ctx.font(.callout), secondary: true)
+      #if os(macOS)
+        field.textField.maximumNumberOfLines = TranscriptMarker.noticeLineLimit
+        field.textField.cell?.truncatesLastVisibleLine = true
+      #else
+        field.textView.textContainer.maximumNumberOfLines = TranscriptMarker.noticeLineLimit
+        field.textView.textContainer.lineBreakMode = .byTruncatingTail
+        field.textView.textContainerInset = UIEdgeInsets(top: Gap.small, left: Gap.medium, bottom: Gap.small, right: Gap.medium)
+        field.textView.setSurface(background: .quaternarySystemFill, cornerRadius: Theme.Radius.medium)
+      #endif
+      return field
+    }
+    (view.font, view.text, view.alignment) = (ctx.font(.callout), body, rtl ? .right : .left)
     #if os(macOS)
-      let view = mount(&detail) {
-        let field = RoutingText.paragraph()
-        field.maximumNumberOfLines = TranscriptMarker.noticeLineLimit
-        field.cell?.truncatesLastVisibleLine = true
-        return field
-      }
-      RoutingText.set(view, text: body, font: font)
-      let align: NSTextAlignment = rtl ? .right : .left
-      if view.alignment != align { view.alignment = align }
       let pad = Gap.medium - TranscriptTableFoldButton.labelInset
       let span = max(0, col.columnWidth - 2 * pad)
-      return view.stackFrame(col.columnX + pad, top + Gap.extraSmall + Gap.small, span, RoutingText.height(view, width: span)) + Gap.small
+      let bottom = view.stackFrame(col.columnX + pad, top + Gap.extraSmall + Gap.small, span, ceil(view.height(for: span))) + Gap.small
     #else
-      let view = mount(&detail) {
-        let field = UITextView(usingTextLayoutManager: false)
-        (field.isEditable, field.isSelectable, field.isScrollEnabled) = (false, true, false)
-        (field.textContainer.lineFragmentPadding, field.textContainer.maximumNumberOfLines) = (0, TranscriptMarker.noticeLineLimit)
-        field.textContainer.lineBreakMode = .byTruncatingTail
-        field.textContainerInset = UIEdgeInsets(top: Gap.small, left: Gap.medium, bottom: Gap.small, right: Gap.medium)
-        field.setSurface(background: .quaternarySystemFill, cornerRadius: Theme.Radius.medium)
-        field.textColor = .secondaryLabel
-        return field
-      }
-      RoutingText.set(view, text: body, font: font)
-      let span = ceil(view.sizeThatFits(cgSize(col.columnWidth, .greatestFiniteMagnitude)).height)
-      return view.stackFrame(col.columnX, top + Gap.extraSmall, col.columnWidth, span)
+      let bottom = view.stackFrame(col.columnX, top + Gap.extraSmall, col.columnWidth, ceil(view.height(for: col.columnWidth)))
     #endif
+    view.layoutNow()
+    return bottom
   }
   #if os(macOS)
     override func draw(_ dirtyRect: NSRect) {

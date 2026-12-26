@@ -79,8 +79,6 @@ public final class BrowserPersistentFile<Value: Codable> {
   }
   /// Writes a pending value now.
   public func flush() throws(BrowserError) { if let pending { try write(pending) } }
-  /// Whether a value is waiting to be saved.
-  public var hasPendingWrite: Bool { pending != nil }
   private func flushReportingErrors() {
     do { try flush() } catch {
       lastError = error

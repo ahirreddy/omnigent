@@ -182,7 +182,7 @@ final class TabStripSectionContainer: NativeLayoutView {
       requestLayout()
     }
     let rest = pinTabs.isEmpty ? sec.tabs : sec.tabs.filter { !$0.isPinned }
-    if pinTabs.isEmpty { tabDrop(&pinned) } else {
+    if pinTabs.isEmpty { detachView(&pinned) } else {
       let rail = pinned ?? TabStripRail(pinned: true).tabWith { insert($0, below: divider) }
       pinned = rail
       rail.update(.init(section: sec, tabs: pinTabs, pinned: true, origin: origin, scope: scope), env: env)
@@ -194,10 +194,10 @@ final class TabStripSectionContainer: NativeLayoutView {
     let (gap, pinW) = (Space.extraSmall, TabMetrics.pinnedGroupWidth(count: pinnedCount))
     let lead = pinnedCount == 0 ? 0 : pinW + 2 * gap + dividerWidth
     if let pinned {
-      pinned.place(in: rect.tabSlot(0, pinW, TabMetrics.height, rtl))
-      divider.place(in: rect.tabSlot(pinW + gap, dividerWidth, TabMetrics.height - 12, rtl))
+      pinned.place(in: rect.horizontalSlot(0, pinW, TabMetrics.height, rtl: rtl))
+      divider.place(in: rect.horizontalSlot(pinW + gap, dividerWidth, TabMetrics.height - 12, rtl: rtl))
     }
-    scrolling.place(in: rect.tabSlot(lead, max(0, rect.width - lead - gap), rect.height, rtl))
+    scrolling.place(in: rect.horizontalSlot(lead, max(0, rect.width - lead - gap), rect.height, rtl: rtl))
   }
 }
 final class TabStripSurface: NativeLayoutView {
@@ -229,10 +229,10 @@ final class TabStripSurface: NativeLayoutView {
     if next.includesControls {
       let btns = TabStripControls(state: next.state, actions: next.actions)
       if let controls { btns.update(controls, in: ctx) } else { _ = ensure(&controls) { btns.makeView(in: ctx) } }
-    } else { tabDrop(&controls) }
+    } else { detachView(&controls) }
     if next.state.split != nil { _ = ensure(&trailing) { TabStripSectionContainer() } }
     else {
-      tabDrop(&trailing)
+      detachView(&trailing)
       sectionFrames = [:]
     }
     divider.isHidden = trailing == nil

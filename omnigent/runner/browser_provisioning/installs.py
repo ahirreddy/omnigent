@@ -73,10 +73,6 @@ class Progress:
 ProgressCallback = Callable[[Progress], None]
 
 
-def ignore_progress(_progress: Progress) -> None:
-    """A :data:`ProgressCallback` for callers that show no progress."""
-
-
 def runtime_platform(system: str | None = None, machine: str | None = None) -> str:
     """This machine's bundle platform, e.g. ``"linux-x86_64"`` or ``"darwin-arm64"``.
 

@@ -17,8 +17,6 @@
   public let axis: NativeStack.Axis
   /// Optional maximum height when measured by a parent layout.
   public var maximumHeight: CGFloat? { didSet { if maximumHeight != oldValue { invalidateMeasurement() } } }
-  /// Minimum height requested during layout measurement.
-  public var minimumHeight: CGFloat = 0 { didSet { if minimumHeight != oldValue { invalidateMeasurement() } } }
   /// Maximum width for vertical documents inside wide viewports.
   public var maximumWidth: CGFloat = .greatestFiniteMagnitude { didSet { if maximumWidth != oldValue { invalidateMeasurement() } } }
   /// Padding around ``content`` inside the scroll viewport.
@@ -27,14 +25,12 @@
   public var centersShortContent: Bool { didSet { if centersShortContent != oldValue { requestLayout() } } }
   /// Optional explicit document width for horizontal scroll panes.
   public var documentWidth: CGFloat? { didSet { if documentWidth != oldValue { requestLayout() } } }
-  /// Aligns initial horizontal scroll position to the trailing edge.
-  public var alignsToEnd = false { didSet { if alignsToEnd != oldValue { requestLayout() } } }
   /// Called whenever the visible viewport changes.
   public var scrolled: ((CGRect) -> Void)?
   /// Resolves virtualized vertical children and returns a corrected vertical scroll offset.
   public var prepare: ((_ width: CGFloat, _ viewport: CGRect) -> CGFloat)?
   private let document = ScrollDocument(frame: .zero)
-  private var (isPositioning, alignedEnd, alignedRemaining) = (false, false, CGFloat(0))
+  private var isPositioning = false
   #if os(macOS)
     private var boundsObservation: (any NSObjectProtocol)?
   #endif
@@ -116,7 +112,7 @@
       let natural = content.contentSizeThatFits(width: nil)
       (width, naturalHeight) = (min(maximumWidth, limit.width ?? ((documentWidth ?? natural.width) + insets.horizontal)), natural.height)
     }
-    let height = max(minimumHeight, min(maximumHeight ?? (naturalHeight + insets.vertical), naturalHeight + insets.vertical))
+    let height = max(0, min(maximumHeight ?? (naturalHeight + insets.vertical), naturalHeight + insets.vertical))
     return CGSize(width: width, height: min(limit.height ?? height, height))
   }
   public override func arrange(in rect: CGRect) {
@@ -168,10 +164,6 @@
       ? CGRect(x: max(0, (size.width - natural.width) / 2), y: max(0, (size.height - natural.height) / 2), width: natural.width, height: natural.height)
       : insets.inset(document.bounds, rtl: isLayoutRightToLeft)
     content.place(in: document.contentFrame)
-    let (right, remaining) = (alignsToEnd != isLayoutRightToLeft, max(0, size.width - viewportSize.width))
-    guard viewportSize.width > 0, targetWidth > 0, alignedEnd != right || (alignsToEnd && alignedRemaining != remaining) else { return }
-    (alignedEnd, alignedRemaining) = (right, remaining)
-    scroll(to: CGPoint(x: right ? remaining : 0, y: 0))
   }
   private func scroll(to point: CGPoint) {
     #if os(macOS)

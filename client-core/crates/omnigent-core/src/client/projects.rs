@@ -195,7 +195,3 @@ client_methods! {
         Ok(())
     };
 }
-
-#[cfg(test)]
-#[path = "projects_tests.rs"]
-mod tests;

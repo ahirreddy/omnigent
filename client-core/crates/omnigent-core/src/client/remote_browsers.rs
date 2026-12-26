@@ -1,12 +1,10 @@
-use std::collections::BTreeSet;
-
 use super::SessionError;
 use super::sandbox_operations::{SandboxUse, managed_sandbox};
 use super::terminals::Credentialed;
 use crate::http::{HttpRequest, HttpResponse, TransportError};
 use crate::remote_browser::rest::{
-    BrowserEndpoint, BrowserProfile, BrowserTab, DeleteOutcome, MAX_PAGE, RemoteBrowserError,
-    create_response, delete_response, list_response, profiles_response,
+    BrowserEndpoint, BrowserProfile, BrowserTab, DeleteOutcome, RemoteBrowserError,
+    create_response, delete_response, profiles_response,
 };
 use crate::remote_browser::{AttachOptions, BrowserBackend};
 
@@ -28,30 +26,12 @@ client_methods! {
         self.owned_sandbox_host(session_id, account_id, provider, SandboxUse::Chrome).await;
     fn browser_request(&self, session_id: &str, build: impl FnOnce(&BrowserEndpoint) -> Result<HttpRequest, RemoteBrowserError>) -> Result<Credentialed, RemoteBrowserError> =>
         self.credentialed_request(|root| build(&BrowserEndpoint::new(root, session_id)?), RemoteBrowserError::NotConnected, invalid_request);
-    pub async fn list_remote_browsers(&self, session_id: &str) -> raw Result<Vec<BrowserTab>, RemoteBrowserError> => {
-        let (mut tabs, mut after, mut cursors) = (Vec::new(), None::<String>, BTreeSet::new());
-        loop {
-            let prepared = self.browser_request(session_id, |e| e.list_request(MAX_PAGE, after.as_deref()))?;
-            let page = self.send_browser(prepared, list_response).await?;
-            tabs.extend(page.tabs);
-            match page.last_id {
-                Some(last) if page.has_more => {
-                    if !cursors.insert(last.clone()) {
-                        return Err(RemoteBrowserError::MalformedResponse { detail: format!("the browser list cursor {last:?} repeated") });
-                    }
-                    after = Some(last);
-                }
-                _ => return Ok(tabs),
-            }
-        }
-    };
     pub async fn create_remote_browser(&self, session_id: &str, url: Option<&str>, profile: Option<&str>) -> raw Result<BrowserTab, RemoteBrowserError> =>
         self.send_browser(self.browser_request(session_id, |e| e.create_request(url, profile))?, create_response).await;
     pub async fn delete_remote_browser(&self, session_id: &str, tab_id: &str) -> raw Result<DeleteOutcome, RemoteBrowserError> =>
         self.send_browser(self.browser_request(session_id, |e| e.delete_request(tab_id))?, |r| delete_response(tab_id, r)).await;
     pub async fn list_remote_browser_profiles(&self, session_id: &str) -> raw Result<Vec<BrowserProfile>, RemoteBrowserError> =>
         self.send_browser(self.browser_request(session_id, |e| Ok(e.profiles_request()))?, profiles_response).await;
-    pub async fn remote_browsers_offered(&self) -> bool => Ok(self.remote_browser_backend().await?.is_some());
     pub async fn remote_browser_backend(&self) -> Option<BrowserBackend> => {
         let value = dispatch!(self, self.server_info(super::requests::InfoReadMode::Share).await)?;
         let bad = super::requests::malformed_detail;
@@ -90,22 +70,15 @@ mod tests {
     use super::*;
     use omnigent_protocol::remote_browser::AttachMode;
     const BROWSERS: &str = "/api/2.0/omnigent/v1/sessions/conv_a/resources/browsers";
+    const PROFILES: &str = "/api/2.0/omnigent/v1/sessions/conv_a/resources/browser_profiles";
     #[test]
-    fn list_delete_profiles_and_cycle() {
+    fn create_delete_and_profiles() {
         let t = RouteTransport::with_prefix(MOUNT, false);
-        let tab = |id: &str| {
-            format!(r#"{{"id":"{id}","type":"browser","metadata":{{"url":"about:blank"}}}}"#)
-        };
-        t.queue_ok(
-            "GET",
+        t.on(
+            "POST",
             BROWSERS,
-            [
-                format!(
-                    r#"{{"data":[{}],"has_more":true,"last_id":"btab_1"}}"#,
-                    tab("btab_1")
-                ),
-                format!(r#"{{"data":[{}],"has_more":false}}"#, tab("btab_2")),
-            ],
+            200,
+            r#"{"id":"btab_1","type":"browser","metadata":{"url":"about:blank"}}"#,
         )
         .queue(
             "DELETE",
@@ -116,22 +89,11 @@ mod tests {
             ],
         );
         let c = connected_hosted(t);
-        let ids: Vec<_> = run(c.list_remote_browsers("conv_a"))
-            .unwrap()
-            .into_iter()
-            .map(|b| b.id)
-            .collect();
-        let pg = |last: &str| {
-            format!(r#"{{"object":"list","data":[],"has_more":true,"last_id":"{last}"}}"#)
-        };
         eqs! {
-            ids => ["btab_1", "btab_2"];
+            run(c.create_remote_browser("conv_a", Some("about:blank"), None)).unwrap().id => "btab_1";
             (run(c.delete_remote_browser("conv_a", "btab_1")), run(c.delete_remote_browser("conv_a", "btab_1"))) => (Ok(DeleteOutcome::Deleted), Ok(DeleteOutcome::AlreadyGone));
             run(c.list_remote_browser_profiles("conv_a")).unwrap()[0].name => "default";
         }
-        c.transport()
-            .queue_ok("GET", BROWSERS, [pg("a"), pg("b"), pg("a")]);
-        chk! { run(c.list_remote_browsers("conv_a")) => Err(RemoteBrowserError::MalformedResponse { detail }) if detail.contains("repeated"); }
     }
     #[test]
     fn backend_detection() {
@@ -148,8 +110,8 @@ mod tests {
                 r#"{"features":{"chrome_browser":false}}"#,
             ],
         );
-        eqs! { (run(info.remote_browsers_offered()), run(info.remote_browsers_offered())) => (Ok(true), Ok(false)); }
-        chk! { run(info.remote_browsers_offered()) => Err(SessionError::MalformedResponse { .. }); }
+        eqs! { (run(info.remote_browser_backend()), run(info.remote_browser_backend())) => (Ok(Some(BrowserBackend::HostedTab)), Ok(None)); }
+        chk! { run(info.remote_browser_backend()) => Err(SessionError::MalformedResponse { .. }); }
         for want in [
             Some(BrowserBackend::Chrome),
             Some(BrowserBackend::Chrome),
@@ -163,7 +125,7 @@ mod tests {
     fn auth_disconnect_and_attach_urls() {
         use RemoteBrowserError as E;
         let t1 = RouteTransport::with_prefix(MOUNT, false);
-        t1.on("GET", BROWSERS, 401, r#"{"detail":"expired"}"#);
+        t1.on("GET", PROFILES, 401, r#"{"detail":"expired"}"#);
         let c1 = connected_hosted(t1);
         let opts = |key: Option<&str>| AttachOptions {
             mode: AttachMode::View,
@@ -177,10 +139,10 @@ mod tests {
             .unwrap();
         let tun = c1.browser_devtools_tunnel_request("conv_a", "t1").unwrap();
         let t2 = RouteTransport::with_prefix(MOUNT, false);
-        t2.ok(BROWSERS, r#"{"data":[],"has_more":false}"#);
-        let gate = t2.gate("GET", BROWSERS);
+        t2.ok(PROFILES, r#"{"data":[]}"#);
+        let gate = t2.gate("GET", PROFILES);
         let c2 = connected_hosted(t2);
-        let mut listing = std::pin::pin!(c2.list_remote_browsers("conv_a"));
+        let mut listing = std::pin::pin!(c2.list_remote_browser_profiles("conv_a"));
         assert!(still_pending(listing.as_mut()));
         c2.disconnect();
         gate.open();
@@ -190,10 +152,10 @@ mod tests {
             tun.url.ends_with("/browser-devtools/attach?ticket=t1");
             header(&att, "Authorization").is_some();
         }
-        chk! { run(c1.list_remote_browsers("conv_a")) => Err(E::Unauthorized { .. }); }
+        chk! { run(c1.list_remote_browser_profiles("conv_a")) => Err(E::Unauthorized { .. }); }
         eqs! {
             header(&chr, "Authorization") => header(&att, "Authorization");
-            (run(c1.list_remote_browsers("conv_a")), run(listing)) => (Err(E::NotConnected), Err(E::NotConnected));
+            (run(c1.list_remote_browser_profiles("conv_a")), run(listing)) => (Err(E::NotConnected), Err(E::NotConnected));
         }
     }
 }

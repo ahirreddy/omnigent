@@ -57,24 +57,18 @@ struct SessionRowMenu {
     put(actions.rename != nil && session.canRename, sloc("Rename"), rename)
     return items
   }
-  enum Entry {
-    case action(_ title: String, _ symbol: String? = nil, enabled: Bool = true, reason: String? = nil, help: String? = nil, destructive: Bool = false, perform: @MainActor () -> Void)
-    case submenu(_ title: String, _ symbol: String? = nil, children: @MainActor () -> [Self])
-    case label(String)
-    case divider
-  }
-  func entries(locale: Locale, copy: CopyAction, gadgets: OpenGadgetsAction?) -> [Entry] {
+  func entries(locale: Locale, copy: CopyAction, gadgets: OpenGadgetsAction?) -> [TabMenuEntry] {
     let loc: (String.LocalizationValue) -> String = { locale.loc($0) }
-    var items: [Entry] = []
+    var items: [TabMenuEntry] = []
     func act(_ ok: Bool, _ title: String, _ sym: String? = nil, enabled: Bool? = nil, why: String? = nil, help: String? = nil, dest: Bool = false, _ run: (@MainActor () -> Void)?) {
       guard ok, let run else { return }
-      items.append(.action(title, sym, enabled: enabled ?? (why == nil), reason: why, help: help, destructive: dest, perform: run))
+      items.append(.item(title, subtitle: why, symbol: sym, toolTip: help ?? why, enabled: enabled ?? (why == nil), destructive: dest, run: run))
     }
     func act(_ title: String, _ sym: String? = nil, enabled: Bool? = nil, why: String? = nil, help: String? = nil, dest: Bool = false, _ run: (@MainActor () -> Void)?) {
       act(true, title, sym, enabled: enabled, why: why, help: help, dest: dest, run)
     }
     act(loc("Delete Draft"), "trash", dest: true, call(actions.deleteNestedDraft))
-    if offersNestedAgent, let run = call(actions.addNestedAgent) { items += [.action(loc("Add nested agent"), "plus.square.on.square", perform: run), .divider] }
+    if offersNestedAgent, let run = call(actions.addNestedAgent) { items += [.item(loc("Add nested agent"), symbol: "plus.square.on.square", run: run), .divider] }
     act(offersPin, pinTitle, pinSym, enabled: canPin, help: canPin ? nil : loc("Unpin a session first"), togglePin)
     act(!isShared, "Share", "person.badge.plus", why: shareUnavailableReason, call(actions.share))
     act("Fork", "arrow.triangle.branch", why: actions.forkUnavailableReason?(session), call(actions.fork))
@@ -92,11 +86,9 @@ struct SessionRowMenu {
     act(loc("Open in New Window"), "macwindow.badge.plus", call(actions.openInNewWindow))
     let grids = actions.gridTargetsForMenu?() ?? actions.gridTargets
     if let open = actions.openInGrid, !session.isArchived, !grids.isEmpty, !grids.contains(where: { $0.id == session.id }) {
-      items.append(.submenu(loc("Open in Grid"), "square.grid.2x2") {
-        grids.map { target in
-          .submenu(target.title) { TabPaneEdge.allCases.map { edge in .action(loc("Split \(edge.label)")) { open(session.id, target.id, edge) } } }
-        }
-      })
+      items.append(.submenu(loc("Open in Grid"), grids.map { target in
+        .submenu(target.title, TabPaneEdge.allCases.map { edge in .item(loc("Split \(edge.label)")) { open(session.id, target.id, edge) } })
+      }, symbol: "square.grid.2x2"))
     }
     act(!session.isArchived, loc("Open in Split View"), "rectangle.split.2x1", call(actions.openInSplit))
     if let url = actions.webURL?(session) { act("Copy Link", "link", { copy(url.absoluteString, confirmation: "Link copied") }) }
@@ -104,92 +96,57 @@ struct SessionRowMenu {
     if let gadgets { act(loc("Session Gadgets…"), "rectangle.3.group", { gadgets(session.id) }) }
     return items
   }
-  private func appendPlacement(to items: inout [Entry], loc: @escaping (String.LocalizationValue) -> String) {
+  private func appendPlacement(to items: inout [TabMenuEntry], loc: @escaping (String.LocalizationValue) -> String) {
     if offersNests, let move = actions.moveToNest {
-      items.append(.submenu(loc("Move session"), "folder") {
-        (offersProjects ? [.submenu(loc("Projects"), "folder") { projectEntries(loc: loc) }] : [])
-          + [.submenu(loc("Nests"), "square.on.square") { nestEntries(loc: loc, move: move) }]
-      })
+      let children: [TabMenuEntry] = (offersProjects ? [.submenu(loc("Projects"), projectEntries(loc: loc), symbol: "folder")] : [])
+        + [.submenu(loc("Nests"), nestEntries(loc: loc, move: move), symbol: "square.on.square")]
+      items.append(.submenu(loc("Move session"), children, symbol: "folder"))
     } else if offersProjects {
-      items.append(.submenu(project == nil ? "Add to project" : "Move session", "folder") { projectEntries(loc: loc) })
+      items.append(.submenu(project == nil ? "Add to project" : "Move session", projectEntries(loc: loc), symbol: "folder"))
     }
     if let reorder = move() {
-      items.append(.submenu("Reorder", "arrow.up.arrow.down") {
-        let rows = reorder.rows()
-        return ProjectMove.allCases.map { pos in
-          let moved = rows.moved(session.id, pos)
-          return .action(pos.title, enabled: !moved.isEmpty) { reorder.save(moved) }
-        }
-      })
+      let rows = reorder.rows()
+      items.append(.submenu("Reorder", ProjectMove.allCases.map { pos in
+        let moved = rows.moved(session.id, pos)
+        return .item(pos.title, enabled: !moved.isEmpty) { reorder.save(moved) }
+      }, symbol: "arrow.up.arrow.down"))
     }
   }
-  private func projectEntries(loc: (String.LocalizationValue) -> String) -> [Entry] {
+  private func projectEntries(loc: (String.LocalizationValue) -> String) -> [TabMenuEntry] {
     guard let move = actions.moveToProject else { return [] }
-    var items: [Entry] = projects.map { target in .action(target.name, enabled: target.id != project?.id) { move(session, target) } }
+    var items: [TabMenuEntry] = projects.map { target in .item(target.name, enabled: target.id != project?.id) { move(session, target) } }
     if let newProject {
       if !items.isEmpty { items.append(.divider) }
-      items.append(.action(loc("New project…"), "folder.badge.plus", perform: newProject))
+      items.append(.item(loc("New project…"), symbol: "folder.badge.plus", run: newProject))
     }
-    if project != nil { items += [.divider, .action(loc("Remove from project")) { move(session, nil) }] }
+    if project != nil { items += [.divider, .item(loc("Remove from project")) { move(session, nil) }] }
     return items
   }
-  private func nestEntries(loc: (String.LocalizationValue) -> String, move: @escaping @MainActor (SessionSummary, SessionSummary?) -> Void) -> [Entry] {
-    var items: [Entry] = []
+  private func nestEntries(loc: (String.LocalizationValue) -> String, move: @escaping @MainActor (SessionSummary, SessionSummary?) -> Void) -> [TabMenuEntry] {
+    var items: [TabMenuEntry] = []
     if actions.canJoinNests {
-      items = nests().map { nest in .action(nest.family?.representativeTitle ?? nest.title) { move(session, nest) } }
+      items = nests().map { nest in .item(nest.family?.representativeTitle ?? nest.title) { move(session, nest) } }
       if items.isEmpty { items.append(.label(loc("No other nests"))) }
-      if let run = call(actions.searchNests) { items += [.divider, .action(loc("Search Nests…"), "magnifyingglass", perform: run)] }
+      if let run = call(actions.searchNests) { items += [.divider, .item(loc("Search Nests…"), symbol: "magnifyingglass", run: run)] }
     }
     if session.family != nil {
       if actions.canJoinNests { items.append(.divider) }
-      items.append(.action(loc("Remove from nest"), Self.leaveSym) { move(session, nil) })
+      items.append(.item(loc("Remove from nest"), symbol: Self.leaveSym) { move(session, nil) })
     }
     return items
   }
-  private func menuEntries(in env: NativeViewContext, gadgets: Bool) -> [Entry] {
+  private func menuEntries(in env: NativeViewContext, gadgets: Bool) -> [TabMenuEntry] {
     entries(locale: env.locale, copy: env.copyWithConfirmation, gadgets: gadgets ? env.openGadgets : nil)
   }
   #if os(macOS)
     var showsHoverActions: Bool { offersPin || canArchive }
     func nativeMenu(in env: NativeViewContext, includesGadgets: Bool = true) -> NSMenu {
-      let menu = NSMenu.sidebarMenu()
-      Self.append(menuEntries(in: env, gadgets: includesGadgets), to: menu, enabled: env.isEnabled)
-      return menu
-    }
-    private static func append(_ entries: [Entry], to menu: NSMenu, enabled: Bool) {
-      for entry in entries {
-        switch entry {
-        case .divider: menu.addItem(.separator())
-        case .label(let title): menu.addItem(withTitle: title, action: nil, keyEquivalent: "").isEnabled = false
-        case .submenu(let title, let sym, let children): append(children(), to: menu.sidebarSubmenu(title, symbol: sym, enabled: enabled), enabled: enabled)
-        case .action(let title, let sym, let avail, let reason, let help, let dest, let run):
-          let item = menu.sidebarAction(title, symbol: sym, enabled: enabled && avail, destructive: dest, perform: run)
-          (item.subtitle, item.toolTip) = (reason, help ?? reason)
-        }
-      }
+      MacTabMenu.menu(menuEntries(in: env, gadgets: includesGadgets), enabled: env.isEnabled)
     }
   #else
     var showsHoverActions: Bool { false }
     func nativeMenu(in env: NativeViewContext, includesGadgets: Bool = true, isCurrent: @escaping @MainActor () -> Bool) -> UIMenu {
-      UIMenu(children: Self.groups(menuEntries(in: env, gadgets: includesGadgets), enabled: env.isEnabled, isCurrent: isCurrent))
-    }
-    private static func groups(_ entries: [Entry], enabled: Bool, isCurrent: @escaping @MainActor () -> Bool) -> [UIMenuElement] {
-      entries.split { if case .divider = $0 { true } else { false } }.map { chunk in
-        UIMenu(options: .displayInline, children: chunk.compactMap { entry in
-          switch entry {
-          case .divider: return nil
-          case .label(let title): return UIAction(title: title, attributes: .disabled) { _ in }
-          case .submenu(let title, let sym, let children):
-            return UIMenu(title: title, image: sym.flatMap(NativeImage.sym), children: Self.groups(children(), enabled: enabled, isCurrent: isCurrent))
-          case .action(let title, let sym, let avail, let reason, let help, let dest, let run):
-            var attrs: UIMenuElement.Attributes = dest ? .destructive : []
-            if !enabled || !avail { attrs.insert(.disabled) }
-            let act = UIAction(title: title, image: sym.flatMap(NativeImage.sym), attributes: attrs) { _ in if isCurrent() { run() } }
-            act.subtitle = reason ?? help
-            return act
-          }
-        })
-      }
+      UIMenu(children: MobileTabMenu.elements(menuEntries(in: env, gadgets: includesGadgets), enabled: env.isEnabled, isCurrent: isCurrent))
     }
   #endif
   func paletteActions(ownerIsUnknown: Bool) -> [PagePaletteAction] {

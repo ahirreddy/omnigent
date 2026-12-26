@@ -1,17 +1,17 @@
 //! Session creation: the host and agent catalog, readiness, and selection validation.
 
-use std::collections::BTreeMap;
-
 use serde_json::{Map, Value};
 
 use crate::client::fork::agent_root_name;
-use crate::client::json::{as_object, opt_array, opt_bool, opt_object, opt_str, opt_u64, req_str};
 use crate::client::sessions::SessionSummary;
 use crate::config::approval::{
     CODEX_BYPASS_LABEL, is_codex_bypass, launch_approval_args, launch_approval_mode_menu,
 };
 use crate::config::session::{ModelChoice, canonical_harness, harness_label, is_sdk_harness};
-use crate::macros::{build, choose, lut, methods, pub_consts, pub_enums, pub_structs, table};
+use crate::http::ErrorBody;
+use crate::json::Obj;
+use crate::macros::{choose, decode_obj, lut, methods, pub_consts, pub_enums, pub_structs, table};
+use crate::session_families::SiblingDestinations;
 
 pub_enums! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum HarnessReadiness {
@@ -58,22 +58,48 @@ pub_consts! {
 }
 methods! {
     pub(crate) fn needs_authentication_reason(harness: Option<&str>) -> Option<String> { (!is_sdk_harness(harness)).then(|| AUTHENTICATION_REQUIRED.to_owned()) }
-    pub(crate) fn configured_harnesses(object: &Map<String, Value>) -> Result<Option<BTreeMap<String, HarnessReadiness>>, String> {
-        Ok(opt_object(object, "configured_harnesses")?.map(|h| h.iter().map(|(n, v)| (n.clone(), HarnessReadiness::from_value(v))).collect()))
+    pub(crate) fn configured_harnesses(object: Obj<'_>) -> Result<Option<Vec<HarnessStatus>>, String> {
+        Ok(object.obj("configured_harnesses")?.map(|h| h.0.iter().map(|(n, v)| HarnessStatus { harness: n.clone(), readiness: HarnessReadiness::from_value(v) }).collect()))
+    }
+    pub(crate) fn harness_readiness(statuses: Option<&[HarnessStatus]>, harness: &str) -> Option<HarnessReadiness> {
+        statuses?.iter().find(|s| s.harness == harness).map(|s| s.readiness)
+    }
+    #[must_use] #[cfg_attr(feature = "uniffi", uniffi::export)] pub fn harness_picker_notice(readiness: HarnessReadiness, harness: &str) -> Option<HarnessPickerNotice> => "A reported problem in the defaults picker and whether it prevents choosing that harness." {
+        readiness.picker_notice(harness).map(|(label, blocks_selection)| HarnessPickerNotice { label: label.to_owned(), blocks_selection })
     }
 }
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct CreationHost { pub host_id: String, pub name: String, pub status: String, pub sandbox_provider: Option<String>, pub configured_harnesses: Option<BTreeMap<String, HarnessReadiness>> }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct CreationAgent { pub id: String, pub name: String, pub harness: Option<String>, pub description: Option<String>, pub builtin: Option<bool>, pub mine: bool, pub changed_at: Option<u64> }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HarnessStatus { pub harness: String, pub readiness: HarnessReadiness }
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HarnessPickerNotice { pub label: String, pub blocks_selection: bool }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CreationHost {
+        pub host_id: String, pub name: String, pub status: String, pub sandbox_provider: Option<String>,
+        pub configured_harnesses: Option<Vec<HarnessStatus>>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub is_available: bool,
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CreationAgent {
+        pub id: String, pub name: String, pub harness: Option<String>, pub description: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub harness_id: String,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub harness_label: String,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub supports_creation: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub supports_model_preview: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub builtin: Option<bool>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub mine: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub changed_at: Option<u64>,
+        pub picker_section: AgentPickerSection,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub is_primary_harness: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub picker_rank: u32,
+    }
 }
 impl CreationHost {
     methods! {
         pub fn from_value(value: &Value) -> Result<Self, String> => "Decodes one host row.\n# Errors\nA description of the first field with the wrong shape." {
-            let object = as_object(value, "host")?;
-            Ok(build! { Self { host_id: req_str(object, "host_id")?, name: req_str(object, "name")?, status: req_str(object, "status")?, sandbox_provider: opt_str(object, "sandbox_provider")?, configured_harnesses: configured_harnesses(object)? } })
+            let obj = Obj::of(value, "host")?;
+            let (status, sandbox_provider) = (obj.req_str("status")?, obj.str("sandbox_provider")?);
+            let is_available = status == "online" && sandbox_provider.is_none();
+            decode_obj! { obj => Self { host_id: req_str, name: req_str, = status, = sandbox_provider, configured_harnesses = configured_harnesses(obj)?, = is_available } }
         }
         #[must_use] pub fn is_available(&self) -> bool => "Online and not a managed sandbox." { self.status == "online" && self.sandbox_provider.is_none() }
-        fn readiness(&self, harness: &str) -> Option<HarnessReadiness> { self.configured_harnesses.as_ref().and_then(|h| h.get(harness).copied()) }
+        fn readiness(&self, harness: &str) -> Option<HarnessReadiness> { harness_readiness(self.configured_harnesses.as_deref(), harness) }
         fn agent_readiness(&self, agent: &CreationAgent) -> Option<HarnessReadiness> { self.readiness(&agent.harness_id()).or_else(|| agent.harness.as_deref().and_then(|r| self.readiness(r))) }
     }
 }
@@ -83,8 +109,23 @@ pub_enums! {
 impl CreationAgent {
     methods! {
         pub fn from_value(value: &Value) -> Result<Self, String> => "Decodes one agent row.\n# Errors\nA description of the first field with the wrong shape." {
-            let o = as_object(value, "agent")?;
-            Ok(build! { Self { id: req_str(o, "id")?, name: opt_str(o, "name")?.unwrap_or_default(), harness: opt_str(o, "harness")?, description: opt_str(o, "description")?, builtin: opt_bool(o, "builtin")?, mine: false, changed_at: opt_u64(o, "updated_at")?.or(opt_u64(o, "created_at")?) } })
+            let obj = Obj::of(value, "agent")?;
+            let agent = decode_obj! { obj => Self {
+                id: req_str, name: str_or, harness: str, description: str, builtin: opt_bool,
+                mine = false, changed_at = obj.opt_u64("updated_at")?.or(obj.opt_u64("created_at")?),
+                ..Self::default()
+            } }?;
+            Ok(agent.with_derived())
+        }
+        #[must_use] pub fn with_derived(mut self) -> Self => "Populates the precomputed display and picker fields." {
+            self.harness_id = self.harness_id();
+            self.harness_label = self.harness_label();
+            self.supports_creation = self.supports_creation();
+            self.supports_model_preview = self.supports_model_preview();
+            self.picker_section = self.picker_section();
+            self.is_primary_harness = self.is_primary_harness();
+            self.picker_rank = u32::try_from(self.picker_rank()).unwrap_or(u32::MAX);
+            self
         }
         #[must_use] pub fn picker_section(&self) -> AgentPickerSection => "The picker section: harness-backed rows unless the agent is the caller's own, then built-ins, then everything else." {
             let h = self.harness_id();
@@ -163,8 +204,8 @@ pub fn launch_mcp_problem(
 impl HostWorktree {
     methods! {
         pub fn from_value(value: &Value) -> Result<Self, String> => "Decodes one worktree row.\n# Errors\nA description of the first field with the wrong shape." {
-            let o = as_object(value, "worktree")?;
-            Ok(build! { Self { path: req_str(o, "path")?, branch: opt_str(o, "branch")?, is_main: opt_bool(o, "is_main")?.unwrap_or(false) } })
+            let obj = Obj::of(value, "worktree")?;
+            decode_obj! { obj => Self { path: req_str, branch: str, is_main: bool } }
         }
     }
 }
@@ -182,86 +223,35 @@ pub_enums! {
     }
 }
 pub_structs! {
-    #[allow(clippy::struct_excessive_bools, reason = "mirrored from /v1/info")] #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct CreationCapabilities {
-        pub agent_install: bool, pub managed_sandboxes: bool, pub sandbox_providers: Vec<String>,
-        pub codex_plan_at_launch: bool, pub default_sandbox_provider: Option<String>,
-        pub sandbox_moves: SandboxMoves, pub multi_repo_providers: Vec<String>,
-        pub model_preview_providers: Vec<String>, pub default_model_providers: Vec<String>,
-        pub sandbox_profiles: bool, pub mints_sandbox_host_id: bool, pub github_connection: bool,
-        pub fork_workspaces: bool, pub smart_routing: bool,
-        pub sibling_sessions: bool, pub sibling_destinations: crate::session_families::SiblingDestinations,
-        pub mcp_registry: bool, pub automation_notice: Option<String>,
-        pub restrict_to_agent_names: Vec<String>, pub default_agent_name: Option<String>,
+    #[allow(clippy::struct_excessive_bools, reason = "mirrored from /v1/info")] #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CreationCatalog {
+        pub hosts: Vec<CreationHost>, pub agents: Vec<CreationAgent>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub agent_install: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub managed_sandboxes: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub sandbox_providers: Vec<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub codex_plan_at_launch: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub default_sandbox_provider: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub move_to_managed_sandbox: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub session_move_providers: Vec<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub multi_repo_providers: Vec<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub model_preview_providers: Vec<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub default_model_providers: Vec<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub sandbox_profiles: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub mints_sandbox_host_id: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub github_connection: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub fork_workspaces: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub smart_routing: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub sibling_sessions: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub sibling_session_destinations: Option<SiblingDestinations>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub mcp_registry: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub automation_sandbox_notice: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub default_agent_name: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub restrict_to_agent_names: Vec<String>,
     }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SandboxMoves { pub enabled: bool, pub providers: Vec<String> }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct CreationCatalog { pub hosts: Vec<CreationHost>, pub agents: Vec<CreationAgent>, pub capabilities: CreationCapabilities }
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct CreationReceipt { pub session_id: String, pub summary: Option<SessionSummary> }
 }
-impl CreationCapabilities {
-    methods! {
-        #[must_use] pub fn sandbox_provider_options(&self) -> Vec<Option<String>> => "The sandbox rows the new-session host menu offers." {
-            if !self.managed_sandboxes { Vec::new() }
-            else if self.sandbox_providers.is_empty() { vec![self.default_sandbox_provider.clone()] }
-            else { self.sandbox_providers.iter().cloned().map(Some).collect() }
-        }
-        #[must_use] pub fn sandbox_move_options(&self) -> Vec<String> => "The sandbox rows Switch Host offers." {
-            if !self.sandbox_moves.enabled { return Vec::new(); }
-            self.sandbox_provider_options().into_iter().filter_map(|p| p.or_else(|| self.default_sandbox_provider.clone())).filter(|p| self.sandbox_moves.providers.contains(p)).collect()
-        }
-        #[must_use] pub fn max_sandbox_repos(&self, provider: Option<&str>) -> usize => "How many repositories a sandbox of `provider` clones." {
-            choose! { provider.or(self.default_sandbox_provider.as_deref()).is_some_and(|n| self.multi_repo_providers.iter().any(|p| p == n)) => crate::sandbox::MAX_SANDBOX_REPOS; 1 }
-        }
-        #[must_use] pub const fn sandbox_profiles_enabled(&self) -> bool => "Whether sandboxes launch with a server-defined profile." { self.sandbox_profiles && self.managed_sandboxes }
-        #[must_use] pub fn curated(&self, agents: Vec<CreationAgent>) -> Vec<CreationAgent> => "`agents` as the deployment's picker curation offers them." {
-            if self.restrict_to_agent_names.is_empty() { return agents; }
-            let mut kept: Vec<(usize, CreationAgent)> = agents.into_iter().filter_map(|a| self.restrict_to_agent_names.iter().position(|n| *n == a.name).map(|p| (p, a))).collect();
-            kept.sort_by_key(|(p, _)| *p);
-            kept.into_iter().map(|(_, a)| a).collect()
-        }
-        pub fn from_value(value: &Value) -> Result<Self, String> => "Decodes the creation fields of a `/v1/info` body.\n# Errors\nA description of the first field with the wrong shape." {
-            let object = as_object(value, "/v1/info")?;
-            let (restrict_to_agent_names, default_agent_name) = picker_curation(object);
-            let sandbox_providers = opt_array(object, "sandbox_providers")?
-                .map(|ps| ps.iter().map(|p| p.as_str().map(str::to_owned).ok_or_else(|| "`sandbox_providers` holds a non-string".to_owned())).collect::<Result<Vec<_>, _>>())
-                .transpose()?.unwrap_or_default();
-            let features = opt_object(object, "features")?;
-            let feature = |name: &str| features.and_then(|f| f.get(name)).and_then(Value::as_bool).unwrap_or(false);
-            let provider_flags = opt_object(object, "sandbox_provider_capabilities")?;
-            let providers_where = |wanted: fn(&Value) -> bool| -> Vec<String> { provider_flags.map(|ps| ps.iter().filter(|(_, f)| wanted(f)).map(|(p, _)| p.clone()).collect()).unwrap_or_default() };
-            let connections = opt_array(object, "enabled_connections")?;
-            let connection = |w: &str| connections.is_some_and(|ns| ns.iter().any(|n| n.as_str() == Some(w)));
-            let flag = |key: &str| Ok::<_, String>(opt_bool(object, key)?.unwrap_or(false));
-            let default_sandbox_provider = opt_str(object, "sandbox_provider")?.filter(|p| !p.is_empty());
-            let automation_notice = automation_notice(object, default_sandbox_provider.as_deref())?;
-            let slash = crate::slash::SlashOptions::from_info(value)?;
-            Ok(build! { Self {
-                agent_install: flag("agent_install")?, managed_sandboxes: flag("managed_sandboxes_enabled")?,
-                sandbox_providers, codex_plan_at_launch: feature("codex_plan_at_launch"),
-                default_sandbox_provider, sandbox_moves: SandboxMoves::from_info(object)?,
-                multi_repo_providers: providers_where(|f| provider_flag(f, "multi_repo")),
-                model_preview_providers: providers_where(|f| provider_flag(f, "default_models") || provider_flag(f, "inference_models")),
-                default_model_providers: providers_where(|f| provider_flag(f, "default_models") && !provider_flag(f, "inference_models")),
-                sandbox_profiles: feature("sandbox_profiles"), mints_sandbox_host_id: flag("request_managed_sandbox_host_id")?,
-                github_connection: connection("github"), fork_workspaces: flag("session_fork_workspaces")?,
-                smart_routing: slash.smart_routing && slash.routes_native_panes && restrict_to_agent_names.is_empty(),
-                sibling_sessions: crate::session_families::sibling_sessions_enabled(object),
-                sibling_destinations: crate::session_families::SiblingDestinations::from_info(object),
-                mcp_registry: connection("mcp"), automation_notice, restrict_to_agent_names, default_agent_name,
-            } })
-        }
-    }
-}
-impl SandboxMoves {
-    methods! {
-        pub fn from_info(object: &Map<String, Value>) -> Result<Self, String> => "Reads them from a `/v1/info` body.\n# Errors\nA description of the first field with the wrong shape." {
-            let providers = opt_object(object, "sandbox_provider_capabilities")?.map(|ps| ps.iter().filter(|(_, f)| provider_flag(f, "accepts_session_move")).map(|(p, _)| p.clone()).collect()).unwrap_or_default();
-            Ok(Self { enabled: opt_bool(object, "move_to_managed_sandbox")?.unwrap_or(false), providers })
-        }
-    }
-}
 methods! {
-    fn automation_notice(object: &Map<String, Value>, provider: Option<&str>) -> Result<Option<String>, String> {
-        let notices = opt_object(object, "sandbox_provider_automation_notices")?;
+    fn automation_notice(obj: Obj<'_>, provider: Option<&str>) -> Result<Option<String>, String> {
+        let notices = obj.obj("sandbox_provider_automation_notices")?;
         Ok(provider.and_then(|p| notices.and_then(|n| n.get(p)).and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned)))
     }
     fn picker_curation(object: &Map<String, Value>) -> (Vec<String>, Option<String>) {
@@ -278,11 +268,12 @@ methods! {
     #[must_use] pub fn merge_user_agents(catalog: &[CreationAgent], user: Vec<CreationAgent>) -> Vec<CreationAgent> => "The caller's own agents to list after `catalog`." {
         let taken_names: std::collections::BTreeSet<&str> = catalog.iter().filter(|a| a.builtin != Some(false)).map(|a| agent_root_name(&a.name)).collect();
         let taken_ids: std::collections::BTreeSet<&str> = catalog.iter().map(|a| a.id.as_str()).collect();
-        let (mut by_name, mut order): (BTreeMap<String, CreationAgent>, Vec<String>) = (BTreeMap::new(), Vec::new());
+        let (mut by_name, mut order): (std::collections::BTreeMap<String, CreationAgent>, Vec<String>) = (std::collections::BTreeMap::new(), Vec::new());
         for mut agent in user {
             let root = agent_root_name(&agent.name).to_owned();
             if taken_ids.contains(agent.id.as_str()) || taken_names.contains(root.as_str()) { continue; }
             agent.mine = true;
+            let agent = agent.with_derived();
             lut! { by_name.get(&root);
                 Some(existing) if existing.changed_at.unwrap_or(0) > agent.changed_at.unwrap_or(0) => {};
                 Some(_) => { by_name.insert(root, agent); };
@@ -294,11 +285,62 @@ methods! {
 }
 impl CreationCatalog {
     methods! {
+        pub fn from_info(value: &Value) -> Result<Self, String> => "Decodes the creation capability fields of a `/v1/info` body.\n# Errors\nA description of the first field with the wrong shape." {
+            let obj = Obj::of(value, "/v1/info")?;
+            let (restrict_to_agent_names, default_agent_name) = picker_curation(obj.0);
+            let features = obj.obj("features")?;
+            let feature = |name: &str| features.and_then(|f| f.get(name)).and_then(Value::as_bool).unwrap_or(false);
+            let provider_flags = obj.obj("sandbox_provider_capabilities")?;
+            let providers_where = |wanted: fn(&Value) -> bool| -> Vec<String> { provider_flags.map(|ps| ps.0.iter().filter(|(_, f)| wanted(f)).map(|(p, _)| p.clone()).collect()).unwrap_or_default() };
+            let connections = obj.opt_arr("enabled_connections")?;
+            let connection = |w: &str| connections.is_some_and(|ns| ns.iter().any(|n| n.as_str() == Some(w)));
+            let default_sandbox_provider = obj.non_empty("sandbox_provider")?;
+            let automation_sandbox_notice = automation_notice(obj, default_sandbox_provider.as_deref())?;
+            let slash = crate::slash::SlashOptions::from_info(value)?;
+            decode_obj! { obj => Self {
+                hosts = Vec::new(), agents = Vec::new(),
+                agent_install: bool, managed_sandboxes: bool("managed_sandboxes_enabled"),
+                sandbox_providers: strs, codex_plan_at_launch = feature("codex_plan_at_launch"),
+                = default_sandbox_provider,
+                move_to_managed_sandbox: bool,
+                session_move_providers = providers_where(|f| provider_flag(f, "accepts_session_move")),
+                multi_repo_providers = providers_where(|f| provider_flag(f, "multi_repo")),
+                model_preview_providers = providers_where(|f| provider_flag(f, "default_models") || provider_flag(f, "inference_models")),
+                default_model_providers = providers_where(|f| provider_flag(f, "default_models") && !provider_flag(f, "inference_models")),
+                sandbox_profiles = feature("sandbox_profiles"), mints_sandbox_host_id: bool("request_managed_sandbox_host_id"),
+                github_connection = connection("github"), fork_workspaces: bool("session_fork_workspaces"),
+                smart_routing = slash.smart_routing && slash.routes_native_panes && restrict_to_agent_names.is_empty(),
+                sibling_sessions = crate::session_families::sibling_sessions_enabled(obj.0),
+                sibling_session_destinations = Some(SiblingDestinations::from_info(obj.0)),
+                mcp_registry = connection("mcp"), = automation_sandbox_notice, = default_agent_name, = restrict_to_agent_names,
+            } }
+        }
+        #[must_use] pub fn sibling_destinations(&self) -> SiblingDestinations => "The effective nested-session destination policy." {
+            self.sibling_session_destinations.unwrap_or_default()
+        }
+        #[must_use] pub fn sandbox_provider_options(&self) -> Vec<Option<String>> => "The sandbox rows the new-session host menu offers." {
+            if !self.managed_sandboxes { Vec::new() }
+            else if self.sandbox_providers.is_empty() { vec![self.default_sandbox_provider.clone()] }
+            else { self.sandbox_providers.iter().cloned().map(Some).collect() }
+        }
+        #[must_use] pub fn sandbox_move_options(&self) -> Vec<String> => "The sandbox rows Switch Host offers." {
+            if !self.move_to_managed_sandbox { return Vec::new(); }
+            self.sandbox_provider_options().into_iter().filter_map(|p| p.or_else(|| self.default_sandbox_provider.clone())).filter(|p| self.session_move_providers.contains(p)).collect()
+        }
+        #[must_use] pub fn max_sandbox_repos(&self, provider: Option<&str>) -> usize => "How many repositories a sandbox of `provider` clones." {
+            choose! { provider.or(self.default_sandbox_provider.as_deref()).is_some_and(|n| self.multi_repo_providers.iter().any(|p| p == n)) => crate::sandbox::MAX_SANDBOX_REPOS; 1 }
+        }
+        #[must_use] pub fn curated(&self, agents: Vec<CreationAgent>) -> Vec<CreationAgent> => "`agents` as the deployment's picker curation offers them." {
+            if self.restrict_to_agent_names.is_empty() { return agents; }
+            let mut kept: Vec<(usize, CreationAgent)> = agents.into_iter().filter_map(|a| self.restrict_to_agent_names.iter().position(|n| *n == a.name).map(|p| (p, a))).collect();
+            kept.sort_by_key(|(p, _)| *p);
+            kept.into_iter().map(|(_, a)| a).collect()
+        }
         #[must_use] pub fn starts_in_plan_mode(&self, agent_id: &str) -> bool => "Whether a session of `agent_id` can start in Plan mode." {
-            self.capabilities.codex_plan_at_launch && self.agent(agent_id).is_some_and(|a| a.harness_id() == CODEX_NATIVE)
+            self.codex_plan_at_launch && self.agent(agent_id).is_some_and(|a| a.harness_id() == CODEX_NATIVE)
         }
         #[must_use] pub fn offers_smart_routing(&self, agent_id: &str) -> bool => "Whether a new session of `agent_id` can turn Smart Routing on." {
-            self.capabilities.smart_routing && self.agent(agent_id).is_some_and(|a| crate::slash::ROUTED_NATIVE_HARNESSES.contains(&a.harness_id().as_str()))
+            self.smart_routing && self.agent(agent_id).is_some_and(|a| crate::slash::ROUTED_NATIVE_HARNESSES.contains(&a.harness_id().as_str()))
         }
         #[must_use] pub fn agent(&self, agent_id: &str) -> Option<&CreationAgent> => "The agent with `agent_id`." { self.agents.iter().find(|a| a.id == agent_id) }
         #[must_use] pub fn unavailable_reason(&self, agent_id: &str, host_id: &str) -> Option<String> => "Why `agent_id` cannot be created on `host_id`, or `None` when it can." { self.host_unavailable_reason(agent_id, host_id, None) }
@@ -318,7 +360,7 @@ impl CreationCatalog {
             if host.status != "online" { return reason("Connect this host before starting a session."); }
             let Some(agent) = self.agent(agent_id) else { return reason("Choose a registered agent."); };
             if !agent.supports_creation() { return reason("This agent's harness is not supported for creation in this app."); }
-            let empty = host.configured_harnesses.as_ref().is_none_or(BTreeMap::is_empty);
+            let empty = host.configured_harnesses.as_ref().is_none_or(Vec::is_empty);
             lut! { host.agent_readiness(agent);
                 Some(HarnessReadiness::Ready | HarnessReadiness::CliUnresponsive) => None;
                 Some(HarnessReadiness::NeedsAuthentication) => needs_authentication_reason(agent.harness.as_deref());
@@ -346,12 +388,12 @@ impl CreationCatalog {
         }
         pub fn validate_sandbox(&self, selection: &CreationSelection, target: &SandboxTarget) -> Result<(), CreationError> => "Checks a session on a new sandbox.\n# Errors\n[`CreationError::Unavailable`] with the reason." {
             let unavail = |t: String| Err(CreationError::Unavailable(t));
-            let offered = self.capabilities.sandbox_provider_options();
+            let offered = self.sandbox_provider_options();
             if offered.is_empty() || target.provider.as_ref().is_some_and(|p| !offered.contains(&Some(p.clone()))) { return unavail("This server does not offer that sandbox.".into()); }
             if self.agent(&selection.agent_id).is_none() { return unavail("Choose a registered agent.".into()); }
             self.approval_mode_offered(selection)?;
             let repos: Vec<_> = target.workspaces.iter().map(|w| crate::sandbox::split_sandbox_workspace(w)).collect();
-            if let Some(problem) = crate::sandbox::sandbox_repos_problem(&repos, self.capabilities.max_sandbox_repos(target.provider.as_deref())) { return unavail(problem); }
+            if let Some(problem) = crate::sandbox::sandbox_repos_problem(&repos, self.max_sandbox_repos(target.provider.as_deref())) { return unavail(problem); }
             Ok(())
         }
         fn approval_mode_offered(&self, selection: &CreationSelection) -> Result<(), CreationError> {
@@ -413,12 +455,9 @@ methods! {
         Value::Object(body)
     }
     pub(crate) fn creation_rejection(body: &[u8], status: u16) -> String {
-        let fallback = || format!("The server rejected session creation (HTTP {status}). Review your choices.");
-        let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(body) else { return fallback(); };
-        let msg = obj.get("error").and_then(|e| e.get("message")).and_then(Value::as_str).map(str::to_owned)
-            .or_else(|| { let d = obj.get("detail")?; d.as_str().or_else(|| d.get("message").and_then(Value::as_str)).map(str::to_owned) })
-            .or_else(|| obj.get("detail").and_then(Value::as_array).map(|is| is.iter().filter_map(|i| i.get("msg").and_then(Value::as_str)).collect::<Vec<_>>().join("; ")));
-        msg.filter(|t| !t.is_empty()).map_or_else(fallback, |t| t.chars().take(1000).collect())
+        let parsed = ErrorBody::from_bytes(body);
+        parsed.message.or(parsed.detail_messages)
+            .unwrap_or_else(|| format!("The server rejected session creation (HTTP {status}). Review your choices."))
     }
 }
 /// A git branch name the server accepts: non-empty, no whitespace, control characters, `..`, `~^:?*[\\`, no leading `-` or `/`, no trailing `/`, `.` or `.lock`.
@@ -440,18 +479,19 @@ pub fn is_branch_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::macros::build;
     use crate::testing::{eqs, for_cases};
     use serde_json::json;
     methods! {
         fn sel() -> CreationSelection { build! { CreationSelection { host_id: "host_a".into(), agent_id: "ag_codex".into(), workspace: "/work/project".into(), ..CreationSelection::default() } } }
-        fn host(status: &str, h: Option<&[(&str, HarnessReadiness)]>) -> CreationHost { build! { CreationHost { host_id: "host_a".into(), name: "Mac".into(), status: status.into(), sandbox_provider: None, configured_harnesses: h.map(|e| e.iter().map(|(k, r)| ((*k).to_owned(), *r)).collect()) } } }
+        fn host(status: &str, h: Option<&[(&str, HarnessReadiness)]>) -> CreationHost { build! { CreationHost { host_id: "host_a".into(), name: "Mac".into(), status: status.into(), sandbox_provider: None, configured_harnesses: h.map(|e| e.iter().map(|(k, r)| HarnessStatus { harness: (*k).to_owned(), readiness: *r }).collect()), is_available: status == "online" } } }
         fn agent(id: &str, harness: Option<&str>) -> CreationAgent { build! { CreationAgent { id: id.into(), name: "Custom Codex".into(), harness: harness.map(str::to_owned), ..CreationAgent::default() } } }
         fn catalog() -> CreationCatalog { build! { CreationCatalog { hosts: vec![host("online", Some(&[("codex-native", HarnessReadiness::Ready)]))], agents: vec![agent("ag_codex", Some("codex-native"))], ..CreationCatalog::default() } } }
         #[test] fn capabilities_curation_mcp_and_launch_bodies() {
-            let parse = |v: Value| CreationCapabilities::from_value(&v).unwrap();
+            let parse = |v: Value| CreationCatalog::from_info(&v).unwrap();
             let cur = parse(json!({"smart_routing_enabled": true, "sandbox_provider": "cloud", "sandbox_provider_automation_notices": {"cloud": " Keep on. "}, "picker": {"restrict_to_agent_names": [" codex ", "claude"], "default_agent_name": "claude"}}));
-            let mut cat = catalog();
-            cat.capabilities = parse(json!({"features": {"codex_plan_at_launch": true}, "smart_routing_enabled": true}));
+            let mut cat = parse(json!({"features": {"codex_plan_at_launch": true}, "smart_routing_enabled": true}));
+            (cat.hosts, cat.agents) = (catalog().hosts, catalog().agents);
             assert!(!cur.smart_routing && cat.starts_in_plan_mode("ag_codex") && cat.offers_smart_routing("ag_codex"));
             let codex = agent("ag_codex", Some("codex-native"));
             let mut routed = sel();
@@ -460,7 +500,7 @@ mod tests {
             let ids = |xs: &[&str]| xs.iter().copied().map(str::to_owned).collect::<Vec<_>>();
             assert!(body.get("model_override").is_none() && launch_mcp_problem(&ids(&["d"]), true, false).is_some());
             eqs! {
-                (cur.automation_notice.as_deref(), cur.default_agent_name.as_deref()) => (Some("Keep on."), Some("claude"));
+                (cur.automation_sandbox_notice.as_deref(), cur.default_agent_name.as_deref()) => (Some("Keep on."), Some("claude"));
                 (body["cost_control_mode_override"].as_str(), body["smart_routing_message"].as_str(), body["labels"][CODEX_COLLABORATION_MODE_LABEL].as_str()) => (Some("on"), Some("Fix"), Some("plan"));
                 body["mcp_registry_services"] => json!(["docs"]);
                 launch_mcp_services(&ids(&["w", "gone", "d", "w"]), &ids(&["d", "w"])) => ids(&["w", "d"]);

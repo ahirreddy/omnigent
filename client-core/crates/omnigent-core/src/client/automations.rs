@@ -144,7 +144,3 @@ client_methods! {
         }
     };
 }
-
-#[cfg(test)]
-#[path = "automations_tests.rs"]
-mod tests;

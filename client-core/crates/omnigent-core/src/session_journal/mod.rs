@@ -6,8 +6,10 @@ pub mod view;
 
 use serde_json::{Map, Value};
 
-use crate::client::json::{as_object, opt_array, opt_bool, opt_str, req_str};
-use crate::macros::{build, enum_table, fmt, lut, methods, pub_consts, pub_enums, pub_structs};
+use crate::json::Obj;
+use crate::macros::{
+    build, decode_obj, enum_table, lut, methods, pub_consts, pub_enums, pub_structs,
+};
 
 pub_consts! {
     pub const WAITING_FOR_YOU: &str = "Waiting for you" => "What a task waiting for the user says.";
@@ -89,25 +91,21 @@ impl JournalEntry {
         /// # Errors
         /// A description of the first field with the wrong shape.
         pub fn from_value(value: &Value) -> Result<Self, String> {
-            let object = as_object(value, "journal entry")?;
-            let integer = |k: &str| object.get(k).and_then(Value::as_i64).ok_or_else(|| fmt! { "`{k}` is not an integer" });
+            let o = Obj::of(value, "journal entry")?;
             let empty = Map::new();
-            let content = lut! { object.get("content");
-                Some(Value::Object(c)) => c; None | Some(Value::Null) => &empty;
-                Some(_) => return Err("`content` is not an object".to_owned());
-            };
+            let content = o.obj("content")?.map_or(&empty, |c| c.0);
             let s = |k: &str| content.get(k).and_then(Value::as_str).map(str::to_owned);
-            Ok(build! { Self {
-                id: req_str(object, "id")?, position: integer("position")?, created_at: integer("created_at")?,
-                scheduled_task_run_id: opt_str(object, "scheduled_task_run_id")?, step: opt_str(object, "step")?,
-                kind: JournalEntryKind::of(&req_str(object, "kind")?), workflow_id: opt_str(object, "workflow_id")?,
-                status: content.get("status").and_then(Value::as_str).and_then(StepStatus::parse),
-                text: s("text"), name: s("name"), steps: plan_steps(content),
-                version: content.get("version").and_then(Value::as_i64),
-                graph_revision: content.get("graph_revision").and_then(GraphRevision::of), description: s("description"),
-            } })
+            decode_obj! { o => Self {
+                id: req_str, position: req_i64, created_at: req_i64,
+                scheduled_task_run_id: str, step: str,
+                kind = JournalEntryKind::of(&o.req_str("kind")?), workflow_id: str,
+                status = content.get("status").and_then(Value::as_str).and_then(StepStatus::parse),
+                text = s("text"), name = s("name"), steps = plan_steps(content),
+                version = content.get("version").and_then(Value::as_i64),
+                graph_revision = content.get("graph_revision").and_then(GraphRevision::of),
+                description = s("description"),
+            } }
         }
-        #[must_use] pub fn plan_description(&self) -> Option<&str> => "Non-blank workflow description proposed with this plan." { self.description.as_deref().filter(|d| !d.trim().is_empty()) }
         #[must_use] pub fn plan_name(&self) -> Option<&str> => "Non-blank plan name." { self.name.as_deref().filter(|n| !n.trim().is_empty()) }
     }
 }
@@ -118,9 +116,8 @@ impl JournalPage {
         /// # Errors
         /// A description of the first field with the wrong shape.
         pub fn from_value(value: &Value) -> Result<Self, String> {
-            let object = as_object(value, "journal page")?;
-            let data = opt_array(object, "data")?.map(|e| e.iter().map(JournalEntry::from_value).collect::<Result<Vec<_>, _>>()).transpose()?.unwrap_or_default();
-            Ok(build! { Self { data, last_id: opt_str(object, "last_id")?, has_more: opt_bool(object, "has_more")?.unwrap_or(false) } })
+            let o = Obj::of(value, "journal page")?;
+            decode_obj! { o => Self { data: list("data", JournalEntry::from_value), last_id: str, has_more: bool } }
         }
     }
 }

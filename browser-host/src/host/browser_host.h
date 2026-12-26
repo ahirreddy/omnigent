@@ -39,7 +39,6 @@ class BrowserHost {
   CefRefPtr<Tab> NewTab(const std::string& session_id, const std::string& created_by,
                         const protocol::Viewport& viewport);
   void OnTabClosed(const std::string& tab_id);
-  CefRefPtr<CefRequestContext> request_context() const { return context_; }
   bool shutting_down() const { return shutting_down_; }
   double host_cpu_cores() const { return host_cpu_cores_; }
   int cdp_port() const { return cdp_port_; }

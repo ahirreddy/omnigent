@@ -1,7 +1,7 @@
-import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
+@_exported public import OmnigentTestPrimitives
 import Testing
 
 @testable import OmnigentUIComponents
@@ -21,29 +21,16 @@ func nval<T>(_ val: T) -> NativeValue<T> { .local(val) }
   import OmnigentViewTesting
 #endif
 // swiftlint:disable discouraged_optional_boolean discouraged_optional_collection function_parameter_count
-nonisolated func chk(_ conds: Bool..., loc: Loc = #_sourceLocation) {
-  for cond in conds { #expect(cond, sourceLocation: loc) }
-}
-nonisolated func req<T>(_ val: T?, _ msg: Comment? = nil, loc: Loc = #_sourceLocation) throws -> T {
-  try #require(val, msg, sourceLocation: loc)
-}
 nonisolated func also<T>(_ act: () throws -> Void, _ val: @autoclosure () throws -> T) rethrows -> T
 {
   try act()
   return try val()
 }
-nonisolated func reqURL(_ text: String) throws -> URL { try req(URL(string: text)) }
 nonisolated func exURL(_ path: String) throws -> URL { try reqURL("https://example.com/\(path)") }
 nonisolated func tempURL(_ name: String = UUID().uuidString) -> URL {
   FileManager.default.temporaryDirectory.appending(path: name)
 }
 nonisolated func rep(_ str: String, _ cnt: Int) -> String { String(repeating: str, count: cnt) }
-nonisolated func rng(_ loc: Int, _ len: Int) -> NSRange { NSRange(location: loc, length: len) }
-nonisolated func pos(_ xPos: CGFloat, _ yPos: CGFloat) -> CGPoint { CGPoint(x: xPos, y: yPos) }
-nonisolated func dim(_ wid: CGFloat, _ hgt: CGFloat) -> CGSize { CGSize(width: wid, height: hgt) }
-nonisolated func box(_ xPos: CGFloat, _ yPos: CGFloat, _ wid: CGFloat, _ hgt: CGFloat) -> CGRect {
-  CGRect(x: xPos, y: yPos, width: wid, height: hgt)
-}
 nonisolated func epoch(_ sec: TimeInterval) -> Date { Date(timeIntervalSince1970: sec) }
 nonisolated func attr(_ str: String) -> AttributedString { AttributedString(str) }
 nonisolated func evtSec(
@@ -55,28 +42,6 @@ nonisolated func evtSec(
 }
 @MainActor func ctx<T>(_ path: WritableKeyPath<Ctx, T>, _ val: T) -> Ctx {
   Ctx().setting(path, val)
-}
-nonisolated private func scratchSuite(_ prefix: String) throws -> (UserDefaults, String) {
-  let suite = "omnigent.test.\(prefix).\(UUID().uuidString)"
-  let defs = try req(UserDefaults(suiteName: suite))
-  return also({ defs.removePersistentDomain(forName: suite) }, (defs, suite))
-}
-nonisolated func makeDefs(_ prefix: String = "test") throws -> UserDefaults {
-  try scratchSuite(prefix).0
-}
-nonisolated func withDefs<Res>(_ prefix: String = "test", _ body: (UserDefaults) throws -> Res)
-  throws -> Res
-{
-  let (defs, suite) = try scratchSuite(prefix)
-  defer { defs.removePersistentDomain(forName: suite) }
-  return try body(defs)
-}
-@MainActor func withDefs<Res>(_ prefix: String = "test", _ body: (UserDefaults) async throws -> Res)
-  async throws -> Res
-{
-  let (defs, suite) = try scratchSuite(prefix)
-  defer { defs.removePersistentDomain(forName: suite) }
-  return try await body(defs)
 }
 enum PreviewData {
   private static let sid = "sess_7Hq2"
@@ -512,7 +477,7 @@ enum FamilyFixture {
       let pin = SessionSummary(id: "pinned", title: "Pinned one", isPinned: true)
       return .init(list: .init(sessions: [pin, beta, gamma]))
     }
-    static let (pinnedRow, betaRow, gammaRow) = (6, 10, 11)
+    static let (betaRow, gammaRow) = (10, 11)
   }
   @MainActor enum SandboxFixture {
     private static let ops = [

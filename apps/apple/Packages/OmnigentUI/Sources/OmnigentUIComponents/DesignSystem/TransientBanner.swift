@@ -206,12 +206,6 @@ extension NativeViewContext {
   /// Copies with a confirmation toast; copies silently outside a confirmation host.
   public var copyWithConfirmation: CopyAction { get { self[CopyWithConfirmationOption.self] } set { self[CopyWithConfirmationOption.self] = newValue } }
   private enum CopyWithConfirmationOption: NativeContextKey { static let defaultValue = CopyAction(presenter: nil) }
-  /// Wraps a root view in a window's copy-confirmation host.
-  public func copyConfirmations(_ build: (NativeViewContext) -> NativeView) -> NativeView {
-    let host = CopyConfirmationHost(in: self)
-    host.content = build(host.context)
-    return host
-  }
 }
 /// Hosts one copy confirmation overlay per window, preserving its timer across context updates.
 public final class CopyConfirmationHost: NativeLayoutView {
@@ -375,7 +369,8 @@ public final class CopyConfirmationHost: NativeLayoutView {
     placeholder?.place(in: CGRect(x: rect.minX + 9, y: rect.minY + 6, width: max(0, rect.width - 18), height: lineHeight))
   }
 }
-struct SearchField {
+struct SearchField: NativeControlConfiguration {
+  typealias Control = NativeSearchField
   let prompt: String
   @NativeValue var text: String
   var identifier: String?
@@ -386,14 +381,60 @@ struct SearchField {
   init(_ prompt: String, text: NativeValue<String>, identifier: String? = nil, isFocused: NativeValue<Bool>? = nil, submit: (@MainActor () -> Void)? = nil, escape: (@MainActor () -> Bool)? = nil) {
     (self.prompt, _text, self.identifier, self.isFocused, self.submit, self.escape) = (prompt, text, identifier, isFocused, submit, escape)
   }
-  func makeCoordinator() -> Coordinator { Coordinator(self) }
-  final class Coordinator: NSObject {
-    var field: SearchField
+  final class Coordinator {
     var focusToken: Int?
-    init(_ field: SearchField) { self.field = field }
-    func changed(_ text: String) { if field.text != text { field.text = text } }
-    func focusChanged(_ focused: Bool) { if let isFocused = field.isFocused, isFocused.wrappedValue != focused { isFocused.wrappedValue = focused } }
+    #if os(iOS)
+      var host: NativeSearchField?
+    #endif
   }
+  func makeCoordinator() -> Coordinator { Coordinator() }
+  func makeControl(context: Context) -> NativeSearchField { makeField() }
+  func refresh(_ control: NativeSearchField, context: Context) {
+    configure(control)
+    if control.isEnabled != context.environment.isEnabled { control.isEnabled = context.environment.isEnabled }
+    #if os(macOS)
+      if control.searchField.controlSize != context.environment.controlSize { control.searchField.controlSize = context.environment.controlSize }
+      if isFocused?.wrappedValue == true, control.searchField.currentEditor() == nil { control.focusWhenAttached() }
+    #else
+      if isFocused?.wrappedValue == true, !control.searchField.isFirstResponder { control.focusWhenAttached() }
+    #endif
+  }
+  func measure(_ proposal: ControlSizeLimit, control: NativeSearchField, context: Context) -> CGSize? {
+    let natural = control.searchField.intrinsicContentSize
+    return CGSize(width: proposal.width ?? max(0, natural.width), height: max(0, natural.height))
+  }
+  private func makeField() -> NativeSearchField {
+    let field = NativeSearchField(prompt, id: identifier)
+    field.searchField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    #if os(iOS)
+      field.searchField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    #endif
+    configure(field)
+    return field
+  }
+  private func configure(_ control: NativeSearchField) {
+    let (binding, focus) = ($text, isFocused)
+    control.onChange = { next in if binding.wrappedValue != next { binding.wrappedValue = next } }
+    control.onFocusChange = focus.map { bound in { focused in if bound.wrappedValue != focused { bound.wrappedValue = focused } } }
+    #if os(macOS)
+      control.onSubmit = submit
+    #else
+      control.onSubmit = submit ?? { [weak control] in _ = control?.searchField.resignFirstResponder() }
+    #endif
+    (control.onEscapeHandled, control.onMoveSelection) = (escape, moveSelection)
+    if control.value != text { control.value = text }
+    if control.placeholder != prompt {
+      control.placeholder = prompt
+      control.searchField.identify(identifier, label: prompt)
+    }
+  }
+  #if os(iOS)
+    func makeTextField(delegate: Coordinator) -> UISearchTextField {
+      let host = makeField()
+      delegate.host = host
+      return host.searchField
+    }
+  #endif
 }
 #if os(macOS)
   extension NSTextView {
@@ -452,45 +493,6 @@ struct SearchField {
       }
     }
   }
-  extension SearchField: NativeControlConfiguration {
-    typealias Control = MacSearchField.Field
-    func makeControl(context: Context) -> MacSearchField.Field { makeTextField(delegate: context.coordinator) }
-    func makeTextField(delegate: Coordinator) -> MacSearchField.Field {
-      let view = MacSearchField.Field()
-      (view.placeholderString, view.delegate) = (prompt, delegate)
-      view.setContentHuggingPriority(.defaultLow, for: .horizontal)
-      view.identify(identifier)
-      return view
-    }
-    func refresh(_ view: MacSearchField.Field, context: Context) { update(view, coordinator: context.coordinator, enabled: context.environment.isEnabled, size: context.environment.controlSize) }
-    func update(_ view: MacSearchField.Field, coordinator: Coordinator, enabled: Bool, size: NSControl.ControlSize) {
-      coordinator.field = self
-      if view.stringValue != text, (view.currentEditor() as? NSTextView)?.hasMarkedText() != true { view.stringValue = text }
-      if view.placeholderString != prompt { view.placeholderString = prompt }
-      if view.controlSize != size { view.controlSize = size }
-      if view.isEnabled != enabled { view.isEnabled = enabled }
-      if isFocused?.wrappedValue == true, view.currentEditor() == nil { view.requestFocus() }
-    }
-  }
-  extension SearchField.Coordinator: NSSearchFieldDelegate {
-    func controlTextDidChange(_ notification: Notification) { if let view = notification.object as? NSSearchField { changed(view.stringValue) } }
-    func controlTextDidBeginEditing(_ notification: Notification) { focusChanged(true) }
-    func controlTextDidEndEditing(_ notification: Notification) { focusChanged(false) }
-    func searchFieldDidEndSearching(_ sender: NSSearchField) { changed("") }
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-      guard !textView.hasMarkedText() else { return false }
-      switch selector {
-      case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)):
-        field.moveSelection?(selector == #selector(NSResponder.moveDown(_:)))
-        return field.moveSelection != nil
-      case #selector(NSResponder.insertNewline(_:)):
-        field.submit?()
-        return field.submit != nil
-      case #selector(NSResponder.cancelOperation(_:)): return field.escape?() ?? false
-      default: return false
-      }
-    }
-  }
   struct MacSearchField: NativeControlConfiguration {
     @NativeValue var text: String
     let (placeholder, identifier): (String, String)
@@ -498,49 +500,30 @@ struct SearchField {
     var dismiss: (@MainActor () -> Void)?
     let focusToken: Int
     let submit: @MainActor () -> Void
-    final class Field: NSSearchField {
-      private var needsKeyboard = false
-      func requestFocus() {
-        needsKeyboard = true
-        focusWhenMounted()
-      }
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        focusWhenMounted()
-      }
-      private func focusWhenMounted() {
-        guard needsKeyboard, isAttachedToWindow else { return }
-        RunLoop.main.perform { [weak self] in
-          MainActor.assumeIsolated {
-            guard let self, self.needsKeyboard, self.isAttachedToWindow else { return }
-            self.needsKeyboard = false
-            self.focusKeyboard()
-          }
-        }
-      }
-    }
     typealias Coordinator = SearchField.Coordinator
-    typealias Control = Field
-    func makeCoordinator() -> SearchField.Coordinator { searchField(for: nil).makeCoordinator() }
-    func makeControl(context: Context) -> Field {
-      let field = searchField(for: nil).makeTextField(delegate: context.coordinator)
-      (field.sendsSearchStringImmediately, context.coordinator.focusToken) = (true, focusOnInsertion ? nil : focusToken)
-      return field
+    typealias Control = NativeSearchField
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeControl(context: Context) -> NativeSearchField {
+      context.coordinator.focusToken = focusOnInsertion ? nil : focusToken
+      return searchField(for: nil).makeControl(context: context)
     }
-    func refresh(_ field: Field, context: Context) {
-      searchField(for: field).update(field, coordinator: context.coordinator, enabled: context.environment.isEnabled, size: context.environment.controlSize)
+    func refresh(_ field: NativeSearchField, context: Context) {
+      searchField(for: field).refresh(field, context: context)
       guard context.coordinator.focusToken != focusToken else { return }
       context.coordinator.focusToken = focusToken
-      field.requestFocus()
+      field.focusWhenAttached()
     }
-    private func searchField(for view: Field?) -> SearchField {
-      SearchField(placeholder, text: $text, identifier: identifier, submit: submit, escape: { [weak view] in
+    func measure(_ proposal: ControlSizeLimit, control: NativeSearchField, context: Context) -> CGSize? {
+      searchField(for: control).measure(proposal, control: control, context: context)
+    }
+    private func searchField(for control: NativeSearchField?) -> SearchField {
+      SearchField(placeholder, text: $text, identifier: identifier, submit: submit, escape: { [weak control] in
         if let dismiss {
           dismiss()
           return true
         }
         guard !text.isEmpty else { return false }
-        view?.stringValue = ""
+        control?.value = ""
         text = ""
         return true
       })
@@ -597,44 +580,5 @@ struct SearchField {
     public func textViewDidChangeSelection(_ textView: UITextView) { if !updating && !hasMarkedText { onSelection?(textView.selectedRange) } }
     /// Clears the reported selection when editing ends.
     public func textViewDidEndEditing(_ textView: UITextView) { onSelection?(nil) }
-  }
-  extension SearchField: NativeControlConfiguration {
-    typealias Control = UISearchTextField
-    func makeControl(context: Context) -> UISearchTextField { makeTextField(delegate: context.coordinator) }
-    func makeTextField(delegate: Coordinator) -> UISearchTextField {
-      let view = UISearchTextField()
-      (view.placeholder, view.autocapitalizationType, view.returnKeyType, view.delegate) = (prompt, .none, .search, delegate)
-      view.addTarget(delegate, action: #selector(Coordinator.edited(_:)), for: .editingChanged)
-      view.setContentHuggingPriority(.defaultLow, for: .horizontal)
-      view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-      view.identify(identifier)
-      return view
-    }
-    func measure(_ proposal: ControlSizeLimit, control view: UISearchTextField, context: Context) -> CGSize? {
-      let natural = view.intrinsicContentSize
-      return CGSize(width: proposal.width ?? natural.width, height: natural.height)
-    }
-    func refresh(_ view: UISearchTextField, context: Context) { update(view, coordinator: context.coordinator, enabled: context.environment.isEnabled) }
-    func update(_ view: UISearchTextField, coordinator: Coordinator, enabled: Bool) {
-      coordinator.field = self
-      if view.text != text, view.markedTextRange == nil { view.text = text }
-      if view.placeholder != prompt { view.placeholder = prompt }
-      if view.isEnabled != enabled { view.isEnabled = enabled }
-      guard isFocused?.wrappedValue == true, !view.isFirstResponder else { return }
-      Task { @MainActor [weak view] in if let view, !view.isFirstResponder { view.becomeFirstResponder() } }
-    }
-  }
-  extension SearchField.Coordinator: UITextFieldDelegate {
-    @objc func edited(_ sender: UISearchTextField) { changed(sender.text ?? "") }
-    func textFieldDidBeginEditing(_ textField: UITextField) { focusChanged(true) }
-    func textFieldDidEndEditing(_ textField: UITextField) { focusChanged(false) }
-    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-      if textField.markedTextRange != nil {
-        textField.unmarkText()
-        return false
-      }
-      if let submit = field.submit { submit() } else { textField.resignFirstResponder() }
-      return true
-    }
   }
 #endif

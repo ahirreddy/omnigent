@@ -4,10 +4,8 @@ use serde_json::Value;
 
 use super::path::PathError;
 use crate::client::SessionError;
-use crate::http::HttpResponse;
-use crate::macros::{build, fmt, lut, methods, pub_consts, pub_enums, pub_structs};
-
-pub_consts! { const MAX_MESSAGE_CHARS: usize = 1000; }
+use crate::http::{ErrorBody as ServerFailure, HttpResponse};
+use crate::macros::{build, fmt, lut, methods, pub_enums};
 
 pub_enums! {
     #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum WorkspaceError {
@@ -32,32 +30,10 @@ pub_enums! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub(super) enum NotFoundMeaning { Path, Environment, Session }
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub(super) struct ServerFailure { pub(super) code: Option<String>, pub(super) message: Option<String>, pub(super) reachable_roots: Vec<String> }
-}
-
 impl WorkspaceError {
     methods! {
         pub(super) fn malformed(context: &str, detail: impl std::fmt::Display) -> Self { Self::MalformedResponse { detail: fmt! { "{context}: {detail}" } } }
         #[must_use] pub const fn ends_connection(&self) -> bool => "Whether this error ended the connection (`401`)." { matches!(self, Self::Session(SessionError::Unauthorized { .. })) }
-    }
-}
-
-impl ServerFailure {
-    methods! {
-        pub(super) fn from_body(body: &[u8]) -> Self { serde_json::from_slice::<Value>(body).map_or_else(|_| Self::default(), |v| Self::from_value(&v)) }
-        pub(super) fn from_value(value: &Value) -> Self {
-            let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()).map(|t| t.chars().take(MAX_MESSAGE_CHARS).collect::<String>());
-            lut! { value.get("error");
-                Some(Value::Object(err)) => build! { Self {
-                    code: text(err.get("code")), message: text(err.get("message")),
-                    reachable_roots: err.get("reachable_roots").and_then(Value::as_array).map(|r| r.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default(),
-                } };
-                Some(err @ Value::String(_)) => build! { Self { message: text(Some(err)), ..Self::default() } };
-                _ => build! { Self { message: text(value.get("detail")), ..Self::default() } };
-            }
-        }
-        fn message_or(&self, fallback: impl FnOnce() -> String) -> String { self.message.clone().unwrap_or_else(fallback) }
     }
 }
 
@@ -66,7 +42,7 @@ methods! {
         let status = response.status;
         if status == 200 { return serde_json::from_slice(&response.body).map_err(|e| WorkspaceError::malformed(context, e)); }
         if (300..=399).contains(&status) { return Err(SessionError::RedirectNotAllowed { status }.into()); }
-        let failure = ServerFailure::from_body(&response.body);
+        let failure = ServerFailure::from_bytes(&response.body);
         let generic = || fmt! { "The server returned HTTP {status} for {context}." };
         Err(lut! { status;
             401 => SessionError::Unauthorized { reason: failure.message }.into();
@@ -104,8 +80,8 @@ mod tests {
         let long = fmt! { r#"{{"detail":"{}"}}"#, "x".repeat(5000) };
         assert!(fail(401, r#"{"error":"expired"}"#, M::Path).ends_connection());
         eqs! {
-            ServerFailure::from_body(br#"{"detail":"nope"}"#).message.as_deref() => Some("nope");
-            ServerFailure::from_body(long.as_bytes()).message.unwrap().chars().count() => MAX_MESSAGE_CHARS;
+            ServerFailure::from_bytes(br#"{"detail":"nope"}"#).message.as_deref() => Some("nope");
+            ServerFailure::from_bytes(long.as_bytes()).message.unwrap().chars().count() => crate::http::MAX_ERROR_MESSAGE_CHARS;
             fail(302, "", M::Path) => E::Session(SessionError::RedirectNotAllowed { status: 302 });
         }
         chk! {

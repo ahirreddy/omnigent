@@ -1,6 +1,7 @@
 //! Databricks sign-in, renewal, cancellation, sign-out race, and slice routing tests.
 
 use super::*;
+use crate::client::RENEWAL_RETRY_MS;
 use crate::connection::UrlPolicy;
 use crate::engine::lock;
 use crate::events::CoreEvent;

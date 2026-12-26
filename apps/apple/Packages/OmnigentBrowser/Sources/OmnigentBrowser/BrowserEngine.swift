@@ -194,11 +194,6 @@ nonisolated public struct BrowserProfile: Hashable, Sendable {
   public static func defaultEngine(chromiumAvailability: BrowserEngineAvailability) -> BrowserEngineKind {
     BrowserEngineKind.chromium.isSupportedOnThisPlatform && chromiumAvailability.isAvailable ? .chromium : .system
   }
-  /// Forgets the explicit choice.
-  public func resetToDefault() {
-    storedEngine = nil
-    defaults.removeObject(forKey: Self.engineDefaultsKey)
-  }
 }
 /// Every failure the embedded browser can report.
 nonisolated public enum BrowserError: Error, Hashable, Sendable {

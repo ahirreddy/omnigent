@@ -15,7 +15,6 @@
     func columnDidResize()
     func handleSingleClick()
     func handleDoubleClick()
-    func handleKeyDown(_ key: NativeListKey) -> Bool
     func handleKeyboardActivation(trigger: NativeListActivationTrigger, command: Bool) -> Bool
     func rowActions(at row: Int, edge: NSTableView.RowActionEdge) -> [NSTableViewRowAction]
     func contextMenu(at row: Int) -> NSMenu?
@@ -208,14 +207,14 @@
       guard shown.length > 0, oldEntries.indices.contains(first),
         (diff.removed.first ?? .max) <= first || (diff.inserted.first ?? .max) <= first else { return nil }
       for index in first..<min(oldEntries.count, NSMaxRange(shown)) where !diff.removed.contains(index) {
-        if case .row(_, let id) = oldEntries[index], nextMap[id] != nil, isAnchorCandidate?(id) ?? true {
+        if case .row(_, let id) = oldEntries[index], nextMap[id] != nil {
           return (id, visible.minY - tableView.rect(ofRow: index).minY)
         }
       }
       guard let range = diff.removed.rangeView.first(where: { $0.contains(first) }) else { return nil }
       let neighbor = range.lowerBound > 0 ? range.lowerBound - 1 : range.upperBound
       if oldEntries.indices.contains(neighbor), case .row(_, let id) = oldEntries[neighbor],
-        nextMap[id] != nil, isAnchorCandidate?(id) ?? true { return (id, 0) }
+        nextMap[id] != nil { return (id, 0) }
       return nil
     }
     func heightForEntry(at row: Int, width: CGFloat) -> CGFloat {
@@ -291,24 +290,14 @@
       activateSelectedRow(preferred: macRowID(at: tableView.selectedRow), trigger: trigger, command: command)
     }
     func rowActions(at row: Int, edge: NSTableView.RowActionEdge) -> [NSTableViewRowAction] {
-      guard isEnabled, let id = macRowID(at: row) else { return [] }
-      let actions: [NativeListAction] = switch edge {
-      case .trailing: trailingSwipeActions?(id) ?? []
-      case .leading: leadingSwipeActions?(id) ?? []
-      @unknown default: []
-      }
+      guard isEnabled, edge == .trailing, let id = macRowID(at: row), let actions = trailingSwipeActions?(id) else { return [] }
       return actions.filter(\.isEnabled).map { action in
         NSTableViewRowAction(style: action.isDestructive ? .destructive : .regular, title: action.title) { _, _ in action.perform() }
       }
     }
     func contextMenu(at row: Int) -> NSMenu? {
-      guard isEnabled, entries.indices.contains(row) else { return nil }
-      let actions = switch entries[row] {
-      case .row(_, let id): contextMenu?(id) ?? []
-      case .header(let sectionID, _): sectionContextMenu?(sectionID) ?? []
-      case .footer: [NativeListAction]()
-      }
-      return actions.isEmpty ? nil : NativeMenu.makeNSMenu(actions.map(\.menuItem))
+      guard isEnabled, let id = macRowID(at: row), let actions = contextMenu?(id), !actions.isEmpty else { return nil }
+      return NativeMenu.makeNSMenu(actions.map(\.menuItem))
     }
   }
   @MainActor
@@ -349,28 +338,11 @@
     }
     override func keyDown(with event: NSEvent) {
       let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-      if flags.isDisjoint(with: [.command, .control, .option]), let mapped = Self.mapKey(event), owner?.handleKeyDown(mapped) == true { return }
       if (event.keyCode == 36 || event.keyCode == 76) && owner?.activatesOnReturn == true && flags.isSubset(of: [.command])
         && owner?.handleKeyboardActivation(trigger: .keyboard, command: flags.contains(.command)) == true { return }
       if event.keyCode == 49, owner?.activatesOnSpace == true, flags.isEmpty,
         owner?.handleKeyboardActivation(trigger: .keyboard, command: false) == true { return }
       super.keyDown(with: event)
-    }
-    private static func mapKey(_ event: NSEvent) -> NativeListKey? {
-      switch event.keyCode {
-      case 126: .up
-      case 125: .down
-      case 123: .left
-      case 124: .right
-      case 36, 76: .activate
-      case 53: .escape
-      default:
-        event.characters.flatMap { chars in
-          guard let first = chars.unicodeScalars.first?.value,
-            first >= 0x20 && first != 0x7F && !(0xF700...0xF8FF).contains(first) else { return nil }
-          return .character(chars)
-        }
-      }
     }
   }
 #endif

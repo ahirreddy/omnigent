@@ -3,10 +3,9 @@ use super::pin_order::PinStamp;
 use super::requests::{
     malformed, malformed_detail, page_query, session_not_found, session_path, validate_identifier,
 };
-use super::{ClientCore, ClientEvent, SessionError, State, lock};
+use super::{ClientEvent, SessionError, State, lock};
 use crate::config::session::{ModelChoice, SessionConfiguration};
 use crate::creation::MAX_TITLE_CHARS;
-use crate::http::HttpTransport;
 use crate::intents::SessionPatch;
 use crate::reconcile::UNTITLED_SESSION;
 use crate::sandbox_state::SandboxLaunch;
@@ -29,7 +28,6 @@ pub const MUTED_LABEL: &str = "omnigent.muted";
 pub const CREATED_BY_SESSION_LABEL: &str = "omnigent.created_by_session_id";
 pub const AUTOMATION_SOURCE_LABEL: &str = "omnigent.scheduled_task_source";
 const TERMINAL_PROMPT_BLOCKED_ON: &str = "terminal prompt";
-pub const INVENTORY_PAGE_LIMIT: u32 = 500;
 pub const DEFAULT_PAGE_LIMIT: u32 = 50;
 pub const OLDER_HISTORY_PAGE_LIMIT: u32 = 200;
 pub const PINNED_PAGE_LIMIT: u32 = 50;
@@ -47,7 +45,6 @@ client_enums! {
 enum ListScope {
     Visible,
     Active,
-    Inventory,
     Pinned,
 }
 client_records! {
@@ -116,11 +113,6 @@ impl_fns! {
             c.wrapper.as_deref().is_some_and(|w| STOPPABLE_WRAPPERS.contains(&w))
                 || (c.host_id.is_some() && c.runner_bound == Some(true))
         });
-        #[must_use] pub fn preserving_newer_metadata(self, current: Option<&Self>) -> Self => {
-            let Some(cur) = current.filter(|c| c.id == self.id) else { return self; };
-            let Some(latest) = cur.configuration_revision else { return self; };
-            match self.configuration_revision { Some(inc) if inc >= latest => self, _ => cur.clone() }
-        };
     }
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -507,14 +499,11 @@ fns! {
     };
     fn list_query(after: Option<&str>, limit: u32, scope: ListScope) -> Result<Vec<(&'static str, String)>, SessionError> => {
         let mut q = sorted_page_query(after, limit)?;
-        if matches!(scope, ListScope::Visible | ListScope::Active | ListScope::Pinned) {
-            q.push((EXPAND_FAMILIES.0, EXPAND_FAMILIES.1.into()));
-        }
+        q.push((EXPAND_FAMILIES.0, EXPAND_FAMILIES.1.into()));
         let extra: &[(&str, &str)] = match scope {
             ListScope::Active => &[("visibility", "all")],
             ListScope::Pinned => &[("visibility", "all"), ("pinned", "true")],
             ListScope::Visible => &[("include_archived", "true"), ("visibility", "all")],
-            ListScope::Inventory => &[("include_archived", "true"), ("visibility", "all"), ("kind", "any")],
         };
         q.extend(extra.iter().map(|&(k, v)| (k, v.to_owned())));
         Ok(q)
@@ -543,8 +532,6 @@ fn child_link<'a>(session_id: &'a str, event: &'a ServerStreamEvent) -> Option<(
     ))
 }
 client_methods! {
-    pub async fn sessions(&self) -> Vec<SessionSummary> => Ok(self.session_page(None, DEFAULT_PAGE_LIMIT).await?.sessions);
-    pub async fn session_page(&self, after: Option<&str>, limit: u32) -> SessionPage => self.listed_page(after, limit, ListedSessions::WithArchived).await;
     pub async fn listed_page(&self, after: Option<&str>, limit: u32, listed: ListedSessions) -> SessionPage => {
         let scope = match listed { ListedSessions::Active => ListScope::Active, ListedSessions::WithArchived => ListScope::Visible };
         let mut page = dispatch!(self, self.list_page(after, limit, scope).await)?;
@@ -556,8 +543,6 @@ client_methods! {
         let honored = page.sessions.iter().all(|s| s.is_pinned || s.family.as_ref().is_some_and(|f| f.pinned));
         Ok(honored.then_some(page))
     };
-    pub async fn session_inventory(&self) -> Vec<SessionSummary> =>
-        dispatch!(self, self.collect_session_pages(ListScope::Inventory, INVENTORY_PAGE_LIMIT, None, |_| true, |_| {}).await);
     async fn list_page(&self, after: Option<&str>, limit: u32, scope: ListScope) -> SessionPage =>
         self.read_list(&list_query(after, limit, scope)?, after).await;
     pub(super) async fn read_list(&self, query: &[(&'static str, String)], after: Option<&str>) -> SessionPage => {
@@ -640,49 +625,6 @@ client_methods! {
         lock(&self.state).bump_metadata_epoch(session_id);
     };
 }
-impl<T: HttpTransport> ClientCore<T> {
-    async fn collect_session_pages(
-        &self,
-        scope: ListScope,
-        limit: u32,
-        max_items: Option<usize>,
-        mut keep: impl FnMut(&SessionSummary) -> bool,
-        mut on_page: impl FnMut(&[SessionSummary]),
-    ) -> Result<Vec<SessionSummary>, SessionError> {
-        let (mut result, mut ids, mut cursors, mut after) =
-            (Vec::new(), BTreeSet::new(), BTreeSet::new(), None::<String>);
-        loop {
-            let SessionPage {
-                sessions: page,
-                next_cursor: next,
-                ..
-            } = self.list_page(after.as_deref(), limit, scope).await?;
-            let before = result.len();
-            for summary in page {
-                if keep(&summary) && ids.insert(summary.id.clone()) {
-                    result.push(summary);
-                }
-            }
-            match next {
-                Some(cursor) if max_items.is_none_or(|cap| result.len() < cap) => {
-                    if !cursors.insert(cursor.clone()) {
-                        return Err(SessionError::InvalidPagination);
-                    }
-                    if result.len() > before {
-                        on_page(&result);
-                    }
-                    after = Some(cursor);
-                }
-                _ => {
-                    if let Some(cap) = max_items {
-                        result.truncate(cap);
-                    }
-                    return Ok(result);
-                }
-            }
-        }
-    }
-}
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
@@ -706,9 +648,6 @@ pub(crate) mod test_support {
             .unwrap()
     }
 }
-#[cfg(test)]
-#[path = "sessions_family_tests.rs"]
-mod family_tests;
 #[cfg(test)]
 mod tests {
     use super::super::test_support::prelude::*;
@@ -781,10 +720,6 @@ mod tests {
     #[test]
     fn edits_and_snapshots() {
         use SessionError as E;
-        let mut older = SessionSummary::new("same", "Old", "");
-        older.configuration_revision = Some(4);
-        let mut newer = older.clone();
-        (newer.title, newer.configuration_revision) = ("New".into(), Some(5));
         let mut v = summary_of(&json!({"labels": {"omnigent.muted": "1"}}), None, false);
         (v.permission_level, v.is_read_only) = (Some(1), true);
         let core = core_on(
@@ -815,14 +750,13 @@ mod tests {
             .ok("/v1/sessions/conv_a", row("conv_b").to_string());
         let wrong_id = run(core.fetch_snapshot("conv_a"));
         eqs! {
-            (lines_after_connect(&ro).len(), older.preserving_newer_metadata(Some(&newer)), edit_request("conv_a", SessionChange::Muted(false), Some(&v)).unwrap().patch)
-                => (0, newer, SessionPatch::Muted(false));
+            (lines_after_connect(&ro).len(), edit_request("conv_a", SessionChange::Muted(false), Some(&v)).unwrap().patch)
+                => (0, SessionPatch::Muted(false));
         }
         chk! { bad_pin => Err(E::DeliveryUncertain { .. }); bad_arr => Err(E::MalformedResponse { .. }); wrong_id => Err(E::MalformedResponse { detail }) if detail.contains("conv_b"); }
     }
     #[test]
-    fn remove_events_and_cycles() {
-        use SessionError as E;
+    fn remove_and_stream_events() {
         let live_t = RouteTransport::local();
         live_t.writable_session("[]");
         let live_core = live(live_t);
@@ -839,14 +773,6 @@ mod tests {
         idle.record_stream_event("conv_a", &evt("conv_b"));
         let after_other = lock(&idle.state).metadata_epoch("conv_a");
         idle.record_stream_event("conv_a", &evt("conv_a"));
-        let c2 = connected(RouteTransport::local());
-        let tr2 = c2.transport();
-        let pg = |id: &str| json!({"data": [row(id)], "has_more": true, "last_id": id}).to_string();
-        tr2.queue_ok("GET", "/v1/sessions", [pg("a"), pg("b"), pg("a")]);
-        assert_eq!(
-            run(c2.session_inventory()).unwrap_err(),
-            E::InvalidPagination
-        );
         asserts! { !lock(&live_core.state).live_sessions.contains("conv_a"); lock(&idle.state).metadata_epoch("conv_a") != before; }
         eqs! { (after_other, events.take().len()) => (before, 2); }
     }

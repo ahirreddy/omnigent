@@ -5,12 +5,15 @@ use url::Url;
 
 use super::policy::{MAX_FILES_PER_DRAFT, UploadFile, is_identifier};
 use super::session_resource_url;
-use crate::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
+pub use crate::http::MAX_BOUNDARY_LEN;
+use crate::http::{
+    HttpHeader, HttpRequest, HttpResponse, MultipartError, MultipartPart, TransportError,
+    multipart_body,
+};
 use crate::macros::{build, choose, methods, pub_consts, pub_enums, pub_structs};
 
 pub_consts! {
     pub const MAX_UPLOAD_RESPONSE_BYTES: usize = 64 * 1024 => "Largest upload acknowledgement read; a bigger body is not a valid acknowledgement.";
-    pub const MAX_BOUNDARY_LEN: usize = 70 => "Longest multipart boundary RFC 2046 allows.";
 }
 
 pub_structs! {
@@ -51,13 +54,14 @@ impl UploadTarget {
     methods! {
         pub fn request(&self, file: &UploadFile, boundary: &str) -> Result<HttpRequest, UploadError> => "The multipart upload request for `file`, with `boundary`.\n# Errors\n[`UploadError::InvalidIdentifier`], [`UploadError::InvalidBoundary`] or [`UploadError::BoundaryInBody`]." {
             if !is_identifier(&self.session_id) { return Err(UploadError::InvalidIdentifier { value: self.session_id.clone() }); }
-            if !is_boundary(boundary) { return Err(UploadError::InvalidBoundary { boundary: boundary.to_owned() }); }
-            let delimiter = format!("--{boundary}");
-            if contains(file.data(), delimiter.as_bytes()) { return Err(UploadError::BoundaryInBody); }
             let filename = file.filename().replace('"', "%22");
-            let mut body = format!("{delimiter}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {}\r\n\r\n", file.media_type()).into_bytes();
-            body.extend_from_slice(file.data());
-            body.extend_from_slice(format!("\r\n{delimiter}--\r\n").as_bytes());
+            let body = multipart_body(
+                &[MultipartPart { name: "file", filename: Some(&filename), content_type: file.media_type(), bytes: file.data() }],
+                boundary,
+            ).map_err(|e| match e {
+                MultipartError::InvalidBoundary => UploadError::InvalidBoundary { boundary: boundary.to_owned() },
+                MultipartError::BoundaryInBody => UploadError::BoundaryInBody,
+            })?;
             let url = session_resource_url(&self.server_url, &self.session_id, &["resources", "files"]);
             Ok(build! { HttpRequest {
                 method: "POST".into(), url: url.into(),
@@ -119,11 +123,6 @@ fn optional_string<'a>(
         Some(Value::String(v)) => Ok(Some(v)),
         Some(other) => Err(format!("{key:?} is not a string: {other}")),
     }
-}
-
-methods! {
-    fn is_boundary(b: &str) -> bool { (1..=MAX_BOUNDARY_LEN).contains(&b.len()) && b.bytes().all(|x| x.is_ascii_alphanumeric() || b"'()+_,-./:=?".contains(&x)) }
-    fn contains(haystack: &[u8], needle: &[u8]) -> bool { haystack.windows(needle.len()).any(|w| w == needle) }
 }
 
 #[cfg(test)]

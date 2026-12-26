@@ -49,6 +49,22 @@ def _close(code: int, reason: str) -> bytes:
     return _frame(KIND_CLOSE, code.to_bytes(2, "little") + reason.encode("utf-8"))
 
 
+def client_message(name: str) -> str:
+    """Read a ``client_to_host`` remote-browser fixture JSON message by stem name."""
+    return (FIXTURES_DIR / "messages" / "client_to_host" / f"{name}.json").read_text("utf-8")
+
+
+def is_h264_idr_frame(frame: bytes) -> bool:
+    """Whether *frame* is an RB H.264 new-stream keyframe whose Annex-B payload carries an SPS."""
+    flags = int.from_bytes(frame[4:6], "little")
+    payload = frame[int.from_bytes(frame[6:8], "little") :].replace(
+        b"\x00\x00\x00\x01", b"\x00\x00\x01"
+    )
+    return (
+        frame[:2] == b"RB" and frame[3] == 1 and flags & 3 == 3 and b"\x00\x00\x01\x67" in payload
+    )
+
+
 def _fixture(relative: str) -> dict[str, object]:
     loaded = json.loads((FIXTURES_DIR / relative).read_text(encoding="utf-8"))
     if not isinstance(loaded, dict):
@@ -366,6 +382,25 @@ def load_bundle_packer() -> ModuleType:
     return packer
 
 
+def bundle_packer_args(
+    packer: ModuleType,
+    *,
+    host_dir: Path,
+    out_dir: Path,
+    notices_dir: Path,
+    platform_name: str,
+    version: str = "1",
+) -> list[str]:
+    """Write placeholder license notices and return CLI args for ``package_bundle.main``."""
+    notices_dir.mkdir(exist_ok=True)
+    args = ["--host-dir", str(host_dir), "--platform", platform_name, "--version", version]
+    args += ["--cef-version", "test", "--commit", "test", "--out", str(out_dir)]
+    for name in packer.REQUIRED_NOTICES:
+        (notices_dir / name).write_text(f"{name} for the test host\n")
+        args += ["--notice", f"{name}={notices_dir / name}"]
+    return args
+
+
 def build_fake_host_bundle(root: Path, *, platform_name: str, version: str = "0.0.1") -> Path:
     """Pack this fake as *platform_name*'s host bundle with the real packer.
 
@@ -393,13 +428,14 @@ def build_fake_host_bundle(root: Path, *, platform_name: str, version: str = "0.
     packer = load_bundle_packer()
     dist = root / "dist"
     dist.mkdir()
-    notices = root / "notices"
-    notices.mkdir()
-    args = ["--host-dir", str(built), "--platform", platform_name, "--version", version]
-    args += ["--cef-version", "test", "--commit", "test", "--out", str(dist)]
-    for name in packer.REQUIRED_NOTICES:
-        (notices / name).write_text(f"{name} for the fake host\n")
-        args += ["--notice", f"{name}={notices / name}"]
+    args = bundle_packer_args(
+        packer,
+        host_dir=built,
+        out_dir=dist,
+        notices_dir=root / "notices",
+        platform_name=platform_name,
+        version=version,
+    )
     if packer.main(args) != 0:
         raise RuntimeError("package_bundle failed")
     return dist / "manifest.json"

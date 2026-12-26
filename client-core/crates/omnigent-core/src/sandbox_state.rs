@@ -3,8 +3,10 @@
 use omnigent_protocol::sessions::{SandboxStage, SandboxStatus};
 use serde_json::{Map, Value};
 
-use crate::client::json::{as_object, opt_str, put_opt, req_str};
-use crate::macros::{build, enum_table, lut, methods, pub_consts, pub_enums, pub_structs};
+use crate::json::{Obj, put_opt};
+use crate::macros::{
+    build, decode_obj, enum_table, lut, methods, pub_consts, pub_enums, pub_structs,
+};
 use crate::session_environment::sandbox_label;
 
 pub_consts! {
@@ -63,7 +65,6 @@ impl LaunchStage {
                 SandboxStage::Failed => Some(Self::Failed); SandboxStage::Unknown { .. } => None;
             }
         }
-        #[must_use] pub const fn is_in_progress(self) -> bool => "Launch is making progress." { !matches!(self, Self::Failed | Self::ActionRequired | Self::Ready) }
     }
 }
 
@@ -82,9 +83,9 @@ impl SandboxLaunch {
         /// # Errors
         /// A description of the first field with the wrong shape.
         pub fn from_value(value: &Value) -> Result<Option<Self>, String> {
-            let object = as_object(value, "sandbox launch")?;
-            let Some(stage) = LaunchStage::of(&SandboxStage::parse(&req_str(object, "stage")?)) else { return Ok(None); };
-            Ok(Some(build! { Self { stage, provider: opt_str(object, "provider")?, details: opt_str(object, "details")?, error: opt_str(object, "error")? } }))
+            let obj = Obj::of(value, "sandbox launch")?;
+            let Some(stage) = LaunchStage::of(&SandboxStage::parse(&obj.req_str("stage")?)) else { return Ok(None); };
+            decode_obj! { obj => Self { = stage, provider: str, details: str, error: str } }.map(Some)
         }
     }
 }

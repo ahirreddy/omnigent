@@ -1,11 +1,11 @@
 //! The remote browser attach state machine.
 
 use omnigent_protocol::remote_browser::{
-    AttachMode, ClientHello, ClientMessage, ControlOp, ControlReason, DialogReply, EditCommand,
-    EditOp, HeaderError, Holder, HostError, HostMessage, ImeEvent, KeyEvent, KeyframeReason,
-    MediaKind, MessageError, MobileEmulation, MouseEvent, MouseKind, NavCommand, Owner,
-    PROTOCOL_VERSION, ResizeRequest, SettingsUpdate, StillKind, TabClosedReason, TouchEvent,
-    Viewport, ViewportScope, decode_frame, features,
+    AttachMode, ClientHello, ClientMessage, ControlOp, ControlReason, EditCommand, EditOp,
+    HeaderError, Holder, HostError, HostMessage, ImeEvent, KeyEvent, KeyframeReason, MediaKind,
+    MessageError, MobileEmulation, MouseEvent, MouseKind, NavCommand, Owner, PROTOCOL_VERSION,
+    ResizeRequest, SettingsUpdate, StillKind, TabClosedReason, TouchEvent, Viewport, ViewportScope,
+    decode_frame, features,
 };
 
 use super::codec::{VideoDrop, VideoFrame, VideoOutcome, VideoTrack};
@@ -15,8 +15,8 @@ use super::input::{
 };
 use super::state::TabState;
 use crate::http::TransportError;
-use crate::realtime::backoff::{JitterSource, Retry, RetryConfig, RetryDecision};
-use crate::realtime::link::{AttemptId, LinkError};
+use crate::realtime::backoff::{JitterSource, ReconnectStep, Retry, RetryConfig};
+use crate::realtime::link::{AttemptId, Ids, LinkError, SocketEndLoss, classify_socket_end};
 use crate::realtime::{ConnectionFailure, SocketEnd, SocketMessage};
 use crate::terminal::attach::{DEFAULT_MAX_RECONNECTS, DEFAULT_RETRY};
 use crate::terminal::is_transport_close;
@@ -67,7 +67,7 @@ pub_enums! {
         Idle, Connecting, Attached { mode: AttachMode }, Reconnecting { reason: LinkError, failures: u32, delay_ms: u64 },
         Closed { reason: ClosedReason }, Stopped, Failed { error: AttachFailure }
     }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum InputKind { Mouse, Key, Ime, Nav, Resize, DialogReply, Control, Settings, Still, Edit, Touch, MobileEmulation }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum InputKind { Mouse, Key, Ime, Nav, Control, Settings, Still, Edit, Touch, MobileEmulation }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum DropReason { NotAttached, ReadOnly, NotInControl, Unsupported }
     #[derive(Debug, Clone, PartialEq)] pub enum Notice {
         ChromeNotice(String), UnknownMessage { message_type: String }, MalformedMessage(MessageError), MalformedFrame(HeaderError),
@@ -75,8 +75,8 @@ pub_enums! {
     }
     #[derive(Debug, Clone, PartialEq)] pub enum AttachInput {
         ChromeTab(ChromeTabAction), Start, Stop, Foreground, SetVisible { visible: bool }, RequestKeyframe { reason: KeyframeReason },
-        RequestStill { kind: StillKind }, Mouse(MouseEvent), Key(KeyEvent), Ime(ImeEvent), Nav(NavCommand), Resize(Viewport),
-        SetViewport(Option<ViewportRequest>), Edit(EditCommand), Touch(TouchEvent), DialogReply(DialogReply), TakeControl, ReleaseControl,
+        RequestStill { kind: StillKind }, Mouse(MouseEvent), Key(KeyEvent), Ime(ImeEvent), Nav(NavCommand),
+        SetViewport(Option<ViewportRequest>), Edit(EditCommand), Touch(TouchEvent), TakeControl, ReleaseControl,
         UpdateSettings(SettingsUpdate), ConnectFailed { attempt: AttemptId, error: TransportError }, Opened { attempt: AttemptId },
         Message { attempt: AttemptId, message: SocketMessage }, Ended { attempt: AttemptId, end: SocketEnd },
         SendFailed { attempt: AttemptId, error: TransportError }, TimerFired { token: TimerToken }
@@ -104,8 +104,8 @@ pub_structs! {
     /// Pure state machine for one remote browser attach. See the [module docs](self).
     #[allow(clippy::struct_excessive_bools, reason = "independent connection flags, each with its own transitions")]
     #[derive(Debug, Clone)] pub struct RemoteBrowserAttach<J> {
-        config: AttachConfig, options: AttachOptions, keyless: bool, jitter: J, next_attempt: u64,
-        next_timer: u64, retry: Retry, state: ConnectionState, attempt: Option<Attempt>,
+        config: AttachConfig, options: AttachOptions, keyless: bool, jitter: J, ids: Ids,
+        retry: Retry, state: ConnectionState, attempt: Option<Attempt>,
         reconnect_timer: Option<TimerToken>, ping_timer: Option<TimerToken>,
         watchdog_timer: Option<TimerToken>, input_timer: Option<TimerToken>, next_nonce: u64,
         tab: TabState, chrome: Option<ChromeState>, video: VideoTrack, coalescer: InputCoalescer,
@@ -124,7 +124,7 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
         pub fn new(config: AttachConfig, options: AttachOptions, jitter: J) -> Self => "An idle machine for an attach with `options`." {
             build! { Self {
                 retry: Retry::new(config.retry), coalescer: InputCoalescer::new(config.input_interval_ms),
-                config, options, keyless: false, jitter, next_attempt: 0, next_timer: 0,
+                config, options, keyless: false, jitter, ids: Ids::default(),
                 state: ConnectionState::Idle, attempt: None, reconnect_timer: None, ping_timer: None,
                 watchdog_timer: None, input_timer: None, next_nonce: 0, tab: TabState::default(),
                 chrome: None, video: VideoTrack::new(), visible: true, wants_control: false,
@@ -152,12 +152,12 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
                     Err(reason) => out.push(dropped(InputKind::Still, reason));
                 };
                 AttachInput::Mouse(event) => self.mouse(now_ms, event, &mut out);
-                input @ (AttachInput::Key(_) | AttachInput::Ime(_) | AttachInput::Nav(_) | AttachInput::Resize(_) | AttachInput::DialogReply(_) | AttachInput::Edit(_) | AttachInput::Touch(_)) => self.discrete_input(now_ms, input, &mut out);
+                input @ (AttachInput::Key(_) | AttachInput::Ime(_) | AttachInput::Nav(_) | AttachInput::Edit(_) | AttachInput::Touch(_)) => self.discrete_input(now_ms, input, &mut out);
                 AttachInput::SetViewport(request) => self.set_viewport(now_ms, request, &mut out);
                 AttachInput::TakeControl => self.take_control(&mut out);
                 AttachInput::ReleaseControl => self.release_control(now_ms, &mut out);
                 AttachInput::UpdateSettings(update) => self.update_settings(update, &mut out);
-                AttachInput::ConnectFailed { attempt, error } if self.is_current(attempt) => self.lose(now_ms, connection_loss(ConnectionFailure::Transport(error)), false, &mut out);
+                AttachInput::ConnectFailed { attempt, error } if self.is_current(attempt) => self.lose(now_ms, Loss::Retry(LinkError::Connection(ConnectionFailure::Transport(error))), false, &mut out);
                 AttachInput::Opened { attempt } if self.is_current(attempt) => self.opened(now_ms, &mut out);
                 AttachInput::Message { attempt, message } if self.is_current(attempt) => self.message(now_ms, message, &mut out);
                 AttachInput::Ended { attempt, end } if self.is_current(attempt) => { let loss = self.classify_end(end); self.lose(now_ms, loss, false, &mut out); };
@@ -181,7 +181,7 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
         fn is_current(&self, attempt: AttemptId) -> bool { self.current_attempt() == Some(attempt) }
         const fn is_running(&self) -> bool { matches!(self.state, ConnectionState::Connecting | ConnectionState::Attached { .. } | ConnectionState::Reconnecting { .. }) }
         fn mode(&self) -> AttachMode { self.tab.mode.clone().unwrap_or_else(|| self.options.mode.clone()) }
-        const fn timer_token(&mut self, kind: TimerKind) -> TimerToken { self.next_timer += 1; TimerToken { kind, id: self.next_timer } }
+        const fn timer_token(&mut self, kind: TimerKind) -> TimerToken { TimerToken { kind, id: self.ids.next_timer_id() } }
         fn schedule(&mut self, kind: TimerKind, delay_ms: u64, out: &mut Vec<AttachOutput>) -> TimerToken {
             let token = self.timer_token(kind);
             out.push(AttachOutput::ScheduleTimer { token, delay_ms });
@@ -208,8 +208,7 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
             }
         }
         fn connect(&mut self, out: &mut Vec<AttachOutput>) {
-            self.next_attempt += 1;
-            let id = AttemptId(self.next_attempt);
+            let id = self.ids.attempt();
             self.attempt = Some(build! { Attempt { id, opened_at_ms: None, hello: false, last_inbound_ms: 0, chrome_sequence: None } });
             let mut options = self.options.clone();
             if self.keyless { options.slice_key = None; }
@@ -246,10 +245,8 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
                 AttachInput::Key(e) => (InputKind::Key, validate_key(&e), ClientMessage::Key(e));
                 AttachInput::Ime(e) => (InputKind::Ime, validate_ime(&e), ClientMessage::Ime(e));
                 AttachInput::Nav(c) => (InputKind::Nav, validate_nav(&c), ClientMessage::Nav(c));
-                AttachInput::Resize(v) => (InputKind::Resize, validate_viewport(&v), ClientMessage::Resize(plain_resize(v)));
                 AttachInput::Edit(c) => { if !self.feature_or_drop(features::EDIT, InputKind::Edit, out) { return; } (InputKind::Edit, validate_edit(&c), ClientMessage::Edit(c)) };
                 AttachInput::Touch(e) => { if !self.feature_or_drop(features::TOUCH, InputKind::Touch, out) { return; } (InputKind::Touch, validate_touch(&e), ClientMessage::Touch(e)) };
-                AttachInput::DialogReply(r) => (InputKind::DialogReply, Ok(()), ClientMessage::DialogReply(r));
                 _ => return;
             };
             if let Err(error) = valid { out.push(AttachOutput::Notice(Notice::InvalidInput(error))); return; }
@@ -455,12 +452,11 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
         }
         fn classify_end(&self, end: SocketEnd) -> Loss {
             use AttachFailure as F;
-            lut! { end;
-                SocketEnd::Closed { code, reason } => self.classify_close(code, reason);
-                SocketEnd::HandshakeRejected { status: 401 } => Loss::Fail(F::AuthenticationRequired { detail: "the server answered the attach with HTTP 401".into() });
-                SocketEnd::HandshakeRejected { status: 403 } => Loss::Fail(F::AccessDenied { detail: "the server answered the attach with HTTP 403".into(), mode: self.options.mode.clone() });
-                SocketEnd::HandshakeRejected { status } => Loss::Retry(LinkError::HttpStatus { status });
-                SocketEnd::Failed(failure) => connection_loss(failure);
+            lut! { classify_socket_end(end);
+                SocketEndLoss::Closed { code, reason } => self.classify_close(code, reason);
+                SocketEndLoss::AuthenticationRequired { detail } => Loss::Fail(F::AuthenticationRequired { detail });
+                SocketEndLoss::AccessDenied { detail } => Loss::Fail(F::AccessDenied { detail, mode: self.options.mode.clone() });
+                SocketEndLoss::Retry(error) => Loss::Retry(error);
             }
         }
         fn classify_close(&self, code: u16, reason: String) -> Loss {
@@ -510,11 +506,11 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
                 };
                 Loss::Retry(error) => error;
             };
-            lut! { self.retry.after_loss(&error, live_for_ms, &mut self.jitter);
-                RetryDecision::GiveUp => self.fail(AttachFailure::Unrecoverable(error), out);
-                RetryDecision::Reconnect { failures, .. } if failures > self.config.max_reconnects => self.fail(AttachFailure::ReconnectBudgetExhausted { last: error, attempts: failures - 1 }, out);
-                RetryDecision::Reconnect { delay_ms, failures } => {
-                    self.set_state(ConnectionState::Reconnecting { reason: error, failures, delay_ms }, out);
+            lut! { self.retry.plan_reconnect(error, live_for_ms, self.config.max_reconnects, &mut self.jitter);
+                ReconnectStep::Unrecoverable(error) => self.fail(AttachFailure::Unrecoverable(error), out);
+                ReconnectStep::BudgetExhausted { last, attempts } => self.fail(AttachFailure::ReconnectBudgetExhausted { last, attempts }, out);
+                ReconnectStep::Reconnect { reason, failures, delay_ms } => {
+                    self.set_state(ConnectionState::Reconnecting { reason, failures, delay_ms }, out);
                     if delay_ms == 0 { self.connect(out); } else { self.reconnect_timer = Some(self.schedule(TimerKind::Reconnect, delay_ms, out)); }
                 };
             }
@@ -532,9 +528,6 @@ methods! {
         lut! { encoded; Ok(text) => out.push(AttachOutput::Send { attempt, message: SocketMessage::Text(text) }); Err(e) => out.push(AttachOutput::Notice(Notice::MalformedMessage(e))); }
     }
     const fn dropped(input: InputKind, reason: DropReason) -> AttachOutput { AttachOutput::Notice(Notice::InputDropped { input, reason }) }
-    fn connection_loss(failure: ConnectionFailure) -> Loss {
-        lut! { failure; ConnectionFailure::AuthenticationRequired { message } => Loss::Fail(AttachFailure::AuthenticationRequired { detail: message }); f @ ConnectionFailure::Transport(_) => Loss::Retry(LinkError::Connection(f)); }
-    }
 }
 
 #[cfg(test)]

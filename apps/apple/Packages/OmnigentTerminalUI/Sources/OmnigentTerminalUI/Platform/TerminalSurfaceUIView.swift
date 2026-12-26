@@ -105,7 +105,7 @@
       switch key {
       case .special(let special): controller?.press(special, modifiers: accessoryBar.takeModifiers())
       case .text(let text): sendText(text, modifiers: accessoryBar.takeModifiers())
-      case .paste: controller?.paste()
+      case .paste: controller?.perform("paste_from_clipboard")
       case .dismissKeyboard: _ = resignFirstResponder()
       }
     }
@@ -305,7 +305,7 @@
       }
     }
     override func copy(_ sender: Any?) { controller?.copy() }
-    override func paste(_ sender: Any?) { controller?.paste() }
+    override func paste(_ sender: Any?) { controller?.perform("paste_from_clipboard") }
     override func selectAll(_ sender: Any?) { controller?.selectAll() }
   }
   final class TerminalAccessoryBar: UIInputView {

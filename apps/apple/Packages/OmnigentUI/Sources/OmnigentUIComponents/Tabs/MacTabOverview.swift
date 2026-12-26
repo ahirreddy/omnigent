@@ -6,12 +6,12 @@
   extension TabOverviewAnchor {
     func presentOverview(_ state: TabsState, _ actions: TabActions, _ dismiss: @escaping @MainActor () -> Void, _ ctx: TabCtx) {
       mount(
-        MacAttachedPanel<MacSheetPanel<MacOverviewSheetContent>>(
+        MacAttachedPanel<MacSheetPanel>(
           make: { _ in
             let view = MacOverviewSheetContent()
             return MacSheetPanel(view, size: NSSize(width: 470, height: 420), style: [.titled, .docModalWindow], defaultButton: view.done, firstResponder: view.search, layoutNow: true)
           },
-          update: { $0.content.show(state: state, actions: actions, dismiss: dismiss, env: $1) },
+          update: { ($0.contentView as? MacOverviewSheetContent)?.show(state: state, actions: actions, dismiss: dismiss, env: $1) },
           dismissed: dismiss), in: ctx)
     }
     func stopOverview() { content = nil }
@@ -199,19 +199,19 @@
     override func layout() {
       super.layout()
       let (rtl, iconW) = (isLayoutRightToLeft, Theme.Control.icon)
-      icon.frame = bounds.tabSlot(8, iconW, iconW, rtl)
+      icon.frame = bounds.horizontalSlot(8, iconW, iconW, rtl: rtl)
       auxIcon.frame = icon.frame
       let lead = !fullRow && auxIcon.isHidden ? 8 : 8 + iconW + Space.medium
       var trail = bounds.width - 8
       for (view, size) in [(close, 22), (check, 14), (status, status.preferredWidth), (pin, 12)] as [(NSView, CGFloat)] where !view.isHidden && size > 0 {
         trail -= size
-        view.frame = bounds.tabSlot(trail, size, size, rtl)
+        view.frame = bounds.horizontalSlot(trail, size, size, rtl: rtl)
         trail -= 6
       }
       let wid = max(0, trail - lead)
       let (nameH, detH) = (name.intrinsicContentSize.height, detail.intrinsicContentSize.height)
-      name.frame = bounds.tabSlot(lead, wid, nameH, rtl, yOff: fullRow ? (detH + 2) / 2 : 0)
-      if fullRow { detail.frame = bounds.tabSlot(lead, wid, detH, rtl, yOff: -(nameH + 2) / 2) }
+      name.frame = bounds.horizontalSlot(lead, wid, nameH, rtl: rtl, yOffset: fullRow ? (detH + 2) / 2 : 0)
+      if fullRow { detail.frame = bounds.horizontalSlot(lead, wid, detH, rtl: rtl, yOffset: -(nameH + 2) / 2) }
     }
   }
   final class MacOverviewSheetContent: NativeLayoutView, NSCollectionViewDelegateFlowLayout, NSSearchFieldDelegate {

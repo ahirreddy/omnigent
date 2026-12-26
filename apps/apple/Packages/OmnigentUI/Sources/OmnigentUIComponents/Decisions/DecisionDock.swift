@@ -337,7 +337,6 @@ final class InlineDecisionReporter: NativeSlot {
   }
 }
 private final class DecisionSheetControl: NativeSlot {
-  var onSelect: ((String?) -> Void)?
   private var (state, actions, selection, values): (ConversationViewState, ConversationActions, String?, NativeViewContext)
   private let close: @MainActor () -> Void
   init(state: ConversationViewState, actions: ConversationActions, selection: String?, close: @escaping @MainActor () -> Void, in context: NativeViewContext) {
@@ -360,7 +359,6 @@ private final class DecisionSheetControl: NativeSlot {
   }
   private func select(_ id: String?) {
     selection = id
-    onSelect?(id)
     showSelection()
   }
   private func showSelection() {

@@ -588,6 +588,67 @@ struct RememberedAccounts {
     normalizedServerURL(serverURL.trimmedText)
   }
 }
+/// Recently connected server URLs, kept in `UserDefaults`, newest first.
+@Observable public final class RecentServers {
+  /// The `UserDefaults` key storing recent server URL strings.
+  public static let defaultsKey = "omnigent.recentServers"
+  private static let leftAtChooserKey = "omnigent.leftAtServerChooser"
+  /// Maximum number of recent servers retained.
+  public static let limit = 10
+  /// Valid recent server URLs, newest first.
+  public private(set) var urls: [URL] = []
+  /// Stored entries that could not be parsed as URLs with a scheme.
+  public private(set) var rejectedEntries: [String] = []
+  /// Backing defaults store.
+  @ObservationIgnored public let defaults: UserDefaults
+  /// Reads saved recent server URLs from `defaults`.
+  public init(defaults: UserDefaults = .standard) {
+    self.defaults = defaults
+    for entry in defaults.stringArray(forKey: Self.defaultsKey) ?? [] {
+      if let url = URL(string: entry), url.scheme != nil {
+        urls.append(url)
+      } else {
+        rejectedEntries.append(entry)
+      }
+    }
+  }
+  /// Recent server addresses as strings, newest first.
+  public var rawURLs: [String] { urls.map(\.absoluteString) }
+  /// Prepends `url`, removing any prior occurrence and capping at ``limit``.
+  public func record(_ url: URL) {
+    urls = Array(([url] + urls.filter { $0 != url }).prefix(Self.limit))
+    save()
+  }
+  /// Removes `url` from the recent list.
+  public func forget(_ url: URL) {
+    urls.removeAll { $0 == url }
+    save()
+  }
+  /// Removes entries matching `rawURL` from the recent list.
+  public func forget(_ rawURL: String) {
+    let parsed = URL(string: rawURL)
+    urls.removeAll { $0 == parsed || $0.absoluteString == rawURL }
+    save()
+  }
+  #if os(macOS)
+    /// Records whether the user left the app at the server chooser.
+    public func rememberLastWindow(in registry: ServerWindowRegistry) {
+      let last =
+        registry.entries.first { $0.id.instance == registry.keyWindow } ?? registry.entries.last
+      defaults.set(last?.id.serverURL == nil, forKey: Self.leftAtChooserKey)
+    }
+    /// The single saved workspace window to reopen on cold launch, if any.
+    public func savedWorkspace(in tabs: TabPersistence?) -> ServerWindowID? {
+      guard !defaults.bool(forKey: Self.leftAtChooserKey), let server = urls.first,
+        server.query == nil, server.fragment == nil,
+        let instance = tabs?.savedWorkspace(for: server, defaults: defaults)
+      else { return nil }
+      let id = ServerWindowID(instance: instance, serverURL: server)
+      return (try? id.origin) == nil ? nil : id
+    }
+  #endif
+  private func save() { defaults.set(urls.map(\.absoluteString), forKey: Self.defaultsKey) }
+}
 nonisolated func normalizedServerURL(_ url: String) -> String {
   var value = url.lowercased()
   while value.hasSuffix("/") { value.removeLast() }

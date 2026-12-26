@@ -89,7 +89,7 @@ fn recorded_live_turns_reconcile_with_history_without_duplicates() {
     }
     let pre_len = sync.published().unwrap().rows.len();
     let upd = sync
-        .finish_hydration(&req, &session, &session.items)
+        .finish_hydration_page(&req, &session, &session.items, None)
         .unwrap();
     let rows = &sync.published().unwrap().rows;
     eqs! { pre_len => history.len(); ids(rows) => ids(&history); }
@@ -115,11 +115,13 @@ fn mid_turn_hydration_keeps_streaming_answer_below_tool_rows() {
     for split in [first, first + 1] {
         let mut sync = ConversationSync::new(SESSION);
         let init = sync.open_stream();
-        sync.finish_hydration(&init, &session, &[]).unwrap();
+        sync.finish_hydration_page(&init, &session, &[], None)
+            .unwrap();
         feed(&mut sync, &events[..split]);
         let req = sync.request_hydration().unwrap();
         feed(&mut sync, &events[split..first + 2]);
-        sync.finish_hydration(&req, &session, &items).unwrap();
+        sync.finish_hydration_page(&req, &session, &items, None)
+            .unwrap();
         let rows = &sync.published().unwrap().rows;
         eqs! { kinds(rows) => ["user", "tool", "tool", "text"]; rows.last().unwrap().text => "The command "; }
         feed(&mut sync, &events[first + 2..]);

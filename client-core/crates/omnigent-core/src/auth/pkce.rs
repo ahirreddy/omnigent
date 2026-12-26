@@ -39,26 +39,14 @@ methods! {
         let mut body = String::new();
         for (i, (name, value)) in fields.iter().enumerate() {
             if i > 0 { body.push('&'); }
-            percent_encode_into(&mut body, name);
+            crate::deeplink::percent_encode_into(&mut body, name);
             body.push('=');
-            percent_encode_into(&mut body, value);
+            crate::deeplink::percent_encode_into(&mut body, value);
         }
         body.into_bytes()
     }
     #[must_use] pub fn percent_encode(value: &str) -> String => "Percent-encodes `value` leaving only RFC 3986 unreserved characters bare." {
-        let mut out = String::with_capacity(value.len());
-        percent_encode_into(&mut out, value);
-        out
-    }
-    fn percent_encode_into(out: &mut String, value: &str) {
-        const HEX: &[u8; 16] = b"0123456789ABCDEF";
-        for byte in value.bytes() {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') { out.push(char::from(byte)); }
-            else {
-                out.push('%');
-                for nibble in [byte >> 4, byte & 0x0F] { if let Some(d) = HEX.get(usize::from(nibble)) { out.push(char::from(*d)); } }
-            }
-        }
+        crate::deeplink::percent_encode(value)
     }
 }
 

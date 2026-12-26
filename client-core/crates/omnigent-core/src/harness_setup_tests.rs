@@ -11,8 +11,8 @@ fn codex() -> HarnessDefinition {
 fn host(avail: &Value) -> SetupHost {
     SetupHost::from_value(&json!({"host_id": "h1", "name": "Mac", "status": "online", "configured_harnesses": {"codex-native": avail}})).unwrap()
 }
-fn enabled() -> SetupFeatures {
-    SetupFeatures::from_value(&parse(
+fn enabled() -> HarnessSetupCatalog {
+    HarnessSetupCatalog::from_info(&parse(
         r#"{"features":{"harness_install":true},"installable_harnesses":["codex-native"]}"#,
     ))
     .unwrap()
@@ -24,9 +24,9 @@ fn availability_and_setup_plan_follow_readiness_and_features() {
         (json!(true), HarnessAvailability::Ready); (json!("needs-auth"), HarnessAvailability::NeedsAuth);
         (json!("binary-missing"), HarnessAvailability::BinaryMissing); (json!("weird"), HarnessAvailability::Other { value: "weird".into() });
     } { assert_eq!(HarnessAvailability::from_value(&raw), want, "{raw}"); } }
-    let (cx, en, off) = (codex(), enabled(), SetupFeatures::default());
-    let plan = |av: Value, feat: &SetupFeatures| {
-        setup_plan(Some(&cx), "codex-native", Some(&host(&av)), feat)
+    let (cx, en, off) = (codex(), enabled(), HarnessSetupCatalog::default());
+    let plan = |av: Value, cat: &HarnessSetupCatalog| {
+        cat.setup_plan(Some(&cx), "codex-native", Some(&host(&av)))
     };
     let (miss, auth, ready, manual, tmux) = (
         plan(json!("binary-missing"), &en),
@@ -40,7 +40,7 @@ fn availability_and_setup_plan_follow_readiness_and_features() {
         (auth.steps[0].status, auth.steps[1].control.clone()) => (SetupStepStatus::Done, SetupStepControl::Credential { enabled: true });
         manual.steps[0].control => SetupStepControl::Command { command: "omni setup".into() };
     }
-    asserts! { ready.all_done; ready.steps.iter().all(|s| s.control == SetupStepControl::None); !tmux.all_done; tmux.steps.last().unwrap().kind == "tmux"; setup_plan(None, "goose-native", None, &en).needs_omni_setup; }
+    asserts! { ready.all_done; ready.steps.iter().all(|s| s.control == SetupStepControl::None); !tmux.all_done; tmux.steps.last().unwrap().kind == "tmux"; en.setup_plan(None, "goose-native", None).needs_omni_setup; }
 }
 
 #[test]
@@ -79,10 +79,10 @@ fn credentials_host_ordering_and_definitions() {
         credential_body(&CredentialInput::Key { secret: " sk-1 ".into() }) => Ok(json!({"kind": "key", "secret": "sk-1"}));
         credential_body(&CredentialInput::Gateway { base_url: "https://openrouter.ai/api/v1".into(), secret: "k".into() }) => Ok(json!({"kind": "gateway", "base_url": "https://openrouter.ai/api/v1", "secret": "k"}));
         ordered.iter().map(|h| h.host_id.as_str()).collect::<Vec<_>>() => ["c", "b", "a"];
-        (ack.get("codex-native"), defs[0].setup_steps.len(), defs[1].id.as_str()) => (Some(&HarnessAvailability::Ready), 1, "codex-native");
+        (ack.iter().find(|e| e.harness == "codex-native").map(|e| &e.availability), defs[0].setup_steps.len(), defs[1].id.as_str()) => (Some(&HarnessAvailability::Ready), 1, "codex-native");
     }
     asserts! {
-        !installable(&enabled(), "codex-native", Some(&offline)); !authable(&enabled(), "codex-native", Some(&offline));
+        !enabled().installable("codex-native", Some(&offline)); !enabled().authable("codex-native", Some(&offline));
         credential_body(&CredentialInput::Key { secret: " ".into() }).is_err();
         credential_body(&CredentialInput::Gateway { base_url: "ftp://x".into(), secret: "k".into() }).is_err();
     }

@@ -291,7 +291,6 @@ nonisolated struct MarkdownStream<Element> {
   private var (closedSource, closed, scannedSource, hasDefinitions) = ("", [] as [Element], "", false)
   init(convert: @escaping Convert) { self.convert = convert }
   var closedLength: Int { closedSource.utf8.count }
-  var closedCount: Int { closed.count }
   mutating func elements(for text: String) -> [Element] {
     if !text.utf8.starts(with: closedSource.utf8) { (closedSource, closed, scannedSource, hasDefinitions) = ("", [], "", false) }
     if !text.utf8.starts(with: scannedSource.utf8) { (scannedSource, hasDefinitions) = ("", false) }

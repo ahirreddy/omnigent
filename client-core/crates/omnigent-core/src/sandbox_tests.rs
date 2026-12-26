@@ -90,6 +90,6 @@ fn profile_pages_github_listings_and_fork_branches() {
         sandbox_profile_problem(&page, "modal", None).is_some();
         sandbox_profile_problem(&empty, "modal", None).unwrap().contains("No sandbox profiles");
         SandboxProfilePage::from_value(&parse(r#"{"profiles":[{"id":1}]}"#), "modal").is_err();
-        forked.notes[0].1.ends_with("Using the default branch."); forked.notes[1].1.ends_with("Using release.");
+        forked.notes[0].note.ends_with("Using the default branch."); forked.notes[1].note.ends_with("Using release.");
     }
 }

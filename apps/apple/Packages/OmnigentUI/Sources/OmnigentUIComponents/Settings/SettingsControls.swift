@@ -27,8 +27,6 @@ extension SettingsContent {
   func hostForm(_ build: (NativeValue<Self>) -> NativeView) -> NativeView { ContentFormHost(self, build: build) }
   func refreshForm(_ view: NativeView) { (view as? ContentFormHost<Self>)?.input.value = self }
 }
-func vStack(_ spacing: CGFloat = 8, insets: ContentInsets = .zero, _ views: [NativeView]) -> NativeStack { NativeStack(spacing: spacing, insets: insets, views: views) }
-func hStack(_ spacing: CGFloat = 8, _ views: [NativeView]) -> NativeStack { NativeStack(.horizontal, spacing: spacing, views: views) }
 func settingsRow(leading: NativeView? = nil, _ middle: NativeView, trailing: [NativeView] = [], spacing: CGFloat = 8, alignment: NativeStack.Alignment = .center) -> NativeStack {
   let row = NativeStack(.horizontal, spacing: spacing, alignment: alignment)
   if let leading { row.append(leading) }
@@ -136,7 +134,7 @@ final class SettingsColumn: NativeSlot {
       (stepper.isEnabled, stepper.value) = ($0.isEnabled, value.value)
       readout?.value = "\(Int(value.value)) pt"
     }
-    let size = hStack(6, [readout, stepper])
+    let size = hRow(6, [readout, stepper])
     return showsLabel ? ContentPair(ctx.caption(label), size) : size
   }
 }
@@ -150,7 +148,7 @@ func settingsGroup(_ title: String? = nil, footer: String? = nil, in ctx: Native
   var views: [NativeView] = title.flatMap(\.nilIfEmpty).map { [ctx.formHeading($0)] } ?? []
   views.append(controls)
   if let footer = footer?.nilIfEmpty { views.append(ctx.formDetail(footer)) }
-  return vStack(Theme.Spacing.small, views)
+  return vCol(Theme.Spacing.small, views)
 }
 /// Reacts to settings written in other windows without replacing focused controls.
 public final class SettingsDefaultsMonitor: NSObject {
@@ -209,7 +207,7 @@ extension NativeViewContext {
   }
   func caption(_ title: String, detail: String? = nil) -> NativeView {
     let label = contentLabel(title, font: font(.body))
-    return detail.map { vStack(2, [label, formDetail($0)]) } ?? label
+    return detail.map { vCol(2, [label, formDetail($0)]) } ?? label
   }
   func errorView(_ text: String) -> NativeView { contentCaption(text, symbol: "exclamationmark.triangle.fill", in: self, color: .systemRed, selectable: true) }
   func noticeView(_ text: String) -> NativeView { contentCaption(text, symbol: "checkmark.circle.fill", in: self, color: .systemGreen) }
@@ -221,17 +219,6 @@ extension NativeViewContext {
     let cancel = ContentAction(title, in: self, action: action ?? dismiss)
     cancel.applyCancelKey()
     return cancel
-  }
-  func actionButton(
-    _ title: String, symbol: String? = nil, iconOnly: Bool = false, id: String? = nil,
-    enabled: Bool = true, tint: NativeColor? = nil, help: String? = nil, action: @escaping @MainActor () -> Void
-  ) -> ContentAction {
-    let btn = ContentAction(title, symbol: symbol, iconOnly: iconOnly, in: self, action: action)
-    if let id { btn.identify(id) }
-    btn.isEnabled = isEnabled && enabled
-    if let tint { btn.setTintColor(tint) }
-    if let help { btn.explain(help) }
-    return btn
   }
   func submitButton(_ title: String, id: String? = nil, primary: Bool = false, enabled: @escaping @MainActor () -> Bool = { true }, action: @escaping () -> Void) -> SettingsSubmit {
     SettingsSubmit(title, id: id, primary: primary, in: self, enabled: enabled, action: action)
@@ -248,7 +235,7 @@ extension NativeViewContext {
     return btn
   }
   func scrollPage(_ views: [NativeView], spacing: CGFloat = 16, inset: CGFloat = 16) -> NativeScrollPane {
-    NativeScrollPane(content: vStack(spacing, insets: ContentInsets(inset), views))
+    NativeScrollPane(content: vCol(spacing, insets: ContentInsets(inset), views))
   }
   func sheetLayout(heading: NativeView, id: String? = nil, spacing: CGFloat = 12, body: NativeView, footer: NativeView) -> NativeStack {
     let page = NativeStack(spacing: spacing, insets: ContentInsets(16))
@@ -283,10 +270,8 @@ final class SettingsSwitchView: NativeLayoutView {
     let bodyFont, detailFont: NativeFont
     let rtl: Bool
     init(_ row: SettingsSwitchRow, in env: NativeViewContext) {
-      var (titleRes, detailRes) = (row.title, row.detail)
-      (titleRes.locale, detailRes.locale) = (env.locale, env.locale)
       let weight: NativeFontWeight? = env.legibilityWeight == .bold ? .semibold : nil
-      (title, detail, rtl) = (String(localized: titleRes), String(localized: detailRes), env.isRightToLeft)
+      (title, detail, rtl) = (env.locale.locRes(row.title), env.locale.locRes(row.detail), env.isRightToLeft)
       (bodyFont, detailFont) = (env.font(.body, weight: weight), env.font(.subheadline, weight: weight))
     }
   }

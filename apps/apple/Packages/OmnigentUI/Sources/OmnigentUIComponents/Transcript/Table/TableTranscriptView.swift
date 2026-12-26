@@ -150,7 +150,7 @@ final class TableTranscriptView: NativeLayoutView {
     if prev == nil || vis != ctrl.isShown { next.setShown(vis) }
     let todo = cli ? nil : state.section("todos").flatMap { $0.details.isEmpty ? nil : PlanCard(section: $0) }
     if todo == nil || switched { plan.content = nil }
-    if let todo { plan.apply(update: { todo.update($0, in: ctx) }, make: { todo.makeView(in: ctx) }) }
+    if let todo { plan.mountOrUpdate(make: { todo.makeView(in: ctx) }, update: { todo.update($0, in: ctx) }) }
     if let prev, !switched {
       if lastReq != request || TranscriptSends(state).hasNewSend(since: TranscriptSends(prev)) { jumpToLatest() }
       if !state.isLoadingHistory, prev.isLoadingHistory || prev.historyReads != state.historyReads, let cur = ctrl.state {
@@ -338,7 +338,6 @@ extension TranscriptListController {
   var minimumOffset: CGFloat { -insets.top }
   var maximumOffset: CGFloat { max(minimumOffset, listHeight + insets.bottom - bnd.height) }
   var isNearBottom: Bool { maximumOffset - offY <= Gap.extraLarge + 16 }
-  var visibleRowIDs: [String] { visibleRange.filter(hasRow).map(rowID) }
   func hasRow(_ idx: Int) -> Bool { model.rows.indices.contains(idx) }
   func rowID(_ idx: Int) -> String { model.ids[idx] }
   func rowOf(_ id: String) -> Int? { model.index(of: id) }

@@ -9,7 +9,6 @@ use crate::demo::{demo_catalog, demo_configuration};
 use crate::sandbox_state::LaunchStage;
 use crate::testing::{asserts, chk, eqs};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 fn val(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap()
 }
@@ -108,13 +107,16 @@ fn configuration_edit_and_harness_switch_safety() {
     };
     let target = choice("target", "claude-native", true);
     let cat = demo_catalog();
-    let map = BTreeMap::from([
-        (
-            "claude-native".into(),
-            HarnessReadiness::NeedsAuthentication,
-        ),
-        ("agents_sdk".into(), HarnessReadiness::NeedsAuthentication),
-    ]);
+    let map = vec![
+        HarnessStatus {
+            harness: "claude-native".into(),
+            readiness: HarnessReadiness::NeedsAuthentication,
+        },
+        HarnessStatus {
+            harness: "agents_sdk".into(),
+            readiness: HarnessReadiness::NeedsAuthentication,
+        },
+    ];
     let auth = ConfigurationCatalog {
         agents: vec![target.clone()],
         host: Some(ConfigurationHost {

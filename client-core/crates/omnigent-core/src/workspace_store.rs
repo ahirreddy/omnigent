@@ -7,7 +7,7 @@ use omnigent_protocol::sessions::{SessionSnapshot, SessionStatus};
 use omnigent_protocol::{ContentPart, ItemData, ItemStatus, TextPartKind};
 use serde_json::{Map, Value};
 
-use crate::client::json::{as_object, opt_array, opt_object, opt_u64};
+use crate::json::Obj;
 use crate::macros::{build, choose, fmt, methods, pub_consts, pub_enums, pub_structs};
 
 pub_consts! {
@@ -80,19 +80,19 @@ methods! {
     pub fn decode(bytes: &[u8]) -> Result<Workspace, WorkspaceError> {
         let corrupt = |message: String| WorkspaceError::Corrupt { message };
         let value: Value = serde_json::from_slice(bytes).map_err(|e| corrupt(e.to_string()))?;
-        let obj = as_object(&value, "workspace").map_err(corrupt)?;
-        let version = opt_u64(obj, "version").map_err(corrupt)?.ok_or_else(|| corrupt("`version` is missing".into()))?;
+        let obj = Obj::of(&value, "workspace").map_err(corrupt)?;
+        let version = obj.req_u64("version").map_err(corrupt)?;
         if version != WORKSPACE_VERSION { return Err(WorkspaceError::UnsupportedVersion { version }); }
         let mut ids = BTreeSet::new();
-        let sessions = opt_array(obj, "sessions").map_err(corrupt)?.ok_or_else(|| corrupt("`sessions` is missing".into()))?.iter().map(|entry| {
-            let entry = as_object(entry, "session entry").map_err(corrupt)?;
-            let revision = opt_u64(entry, "revision").map_err(corrupt)?.ok_or_else(|| corrupt("`revision` is missing".into()))?;
+        let sessions = obj.req_arr("sessions").map_err(corrupt)?.iter().map(|entry| {
+            let entry = Obj::of(entry, "session entry").map_err(corrupt)?;
+            let revision = entry.req_u64("revision").map_err(corrupt)?;
             let snapshot: SessionSnapshot = omnigent_protocol::FromWire::from_value(entry.get("session").cloned().ok_or_else(|| corrupt("`session` is missing".into()))?).map_err(|e| corrupt(e.to_string()))?;
             if !ids.insert(snapshot.id.clone()) { return Err(WorkspaceError::DuplicateSession { id: snapshot.id }); }
             Ok(build! { WorkspaceSession { revision, snapshot } })
         }).collect::<Result<Vec<_>, WorkspaceError>>()?;
-        let drafts = opt_object(obj, "drafts").map_err(corrupt)?.map(|d| {
-            d.iter().map(|(id, t)| t.as_str().map(|s| (id.clone(), s.to_owned())).ok_or_else(|| corrupt(fmt! { "draft {id:?} is not a string" }))).collect::<Result<BTreeMap<_, _>, _>>()
+        let drafts = obj.obj("drafts").map_err(corrupt)?.map(|d| {
+            d.0.iter().map(|(id, t)| t.as_str().map(|s| (id.clone(), s.to_owned())).ok_or_else(|| corrupt(fmt! { "draft {id:?} is not a string" }))).collect::<Result<BTreeMap<_, _>, _>>()
         }).transpose()?.unwrap_or_default();
         Ok(build! { Workspace { version, sessions, drafts } })
     }

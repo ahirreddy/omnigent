@@ -273,7 +273,7 @@ class MermaidCardView: NativeSlot {
       super.viewWillMove(toWindow: newWindow)
       if newWindow == nil { closePreview() }
     }
-    func closePreview() { MarkdownSheetPanel.dismiss(&sheet) }
+    func closePreview() { MacSheetPanel.dismiss(&sheet) }
   #endif
   func show(diagram next: RichImg, source: String, showCode: @escaping () -> Void, in env: TabCtx) {
     let key = (source: source, enabled: env.isEnabled, appearance: TabThemeAppearance(env))
@@ -301,7 +301,7 @@ class MermaidCardView: NativeSlot {
     let box = vCol(platformValue(mac: CGFloat(0), ios: 4), insets: platformValue(mac: ContentInsets.zero, ios: ContentInsets(8)))
     box.append(hdr, fixed: Self.headerH)
     #if os(macOS)
-      for btn in [code, full] { btn.setTintColor(.secondaryLabelColor) }
+      for btn in [code, full] { btn.setButtonTint(.secondaryLabelColor) }
       (hdr.userInterfaceLayoutDirection, copy.font) = (env.layoutDirection, lbl.font)
       hdr.setSurface(background: env.tint(.hover))
       (pic.title, pic.imagePosition, pic.imageScaling, pic.contentTintColor, pic.image) = ("", .imageOnly, .scaleProportionallyDown, nil, next.nativeImage)

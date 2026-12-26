@@ -4,6 +4,7 @@
   import Foundation
   import OWLProtocol
   import OmnigentBrowser
+  import OmnigentTestPrimitives
   import OmnigentViewTesting
   import Testing
 
@@ -16,8 +17,6 @@
   private typealias Cfg = ChromiumConfiguration
   private typealias BErr = BrowserError
 
-  private nonisolated func chk(_ flags: Bool..., at loc: SourceLocation = #_sourceLocation) { for flag in flags { #expect(flag, sourceLocation: loc) } }
-  private func mkURL(_ raw: String) throws -> URL { try #require(URL(string: raw)) }
   private func wire(_ id: UInt64) -> Wire { Wire().u64(.promptID, id) }
   extension BrowserError { var tag: String { Mirror(reflecting: self).children.first?.label ?? "\(self)" } }
   @MainActor private final class RecordingTabDelegate: BrowserTabDelegate {
@@ -34,12 +33,14 @@
   }
   @MainActor private final class ChromiumTabFixture {
     let (session, engine): (Session, Eng), tab: Tab, rec = RecordingTabDelegate()
-    let root = FileManager.default.temporaryDirectory.appending(path: "owl-chr-\(UUID())")
+    private let tempDir: TempDir
+    var root: URL { tempDir.url }
     var sent: [(kind: OWLMessageKind, fields: WireDecoder)] = []
     var webView: WebView { tab.webView }
     init(withDelegate: Bool = true) throws {
       SystemSideEffects.install()
-      let sess = Session(configuration: SessionConfiguration(hostAppURL: root.appending(path: "a.app"), rootCacheURL: root))
+      tempDir = try TempDir("owl-chr")
+      let sess = Session(configuration: SessionConfiguration(hostAppURL: tempDir.url.appending(path: "a.app"), rootCacheURL: tempDir.url))
       let eng = Eng.attach(to: sess)
       sess.hostMinor = UInt64(OWL_PROTOCOL_MINOR)
       sess.state = .ready(HostInfo(pid: 1, cefVersion: "cef-test", chromiumVersion: "test", protocolVersion: "1.3", renderMode: .ioSurface, spawnDuration: .zero, helloDuration: .zero, readyDuration: .zero, hostInitMilliseconds: 0))
@@ -48,7 +49,6 @@
       if withDelegate { tab.delegate = rec }
       session.outgoingTap = { [weak self] kind, _, fields in self?.sent.append((kind, fields)) }
     }
-    deinit { try? FileManager.default.removeItem(at: root) }
     func feed(_ kind: UInt16, req reqID: UInt64 = 0, target: UInt64 = 0, _ enc: Wire) throws {
       session.handle(IncomingMessage(kindValue: kind, request: reqID, target: target, protocolMajor: UInt16(OWL_PROTOCOL_MAJOR), fields: try WireDecoder(enc.bytes), port: nil))
     }
@@ -70,17 +70,13 @@
       session.channel = chan
     }
     func answer(_ enc: Wire) async throws {
-      #expect(await eventually { !self.session.replies.isEmpty })
+      #expect(await eventually(timeout: .milliseconds(2_500), step: .milliseconds(5)) { !self.session.replies.isEmpty })
       try feed(.max, req: try #require(session.replies.keys.min()), enc)
     }
     func trip<Value: Sendable>(_ enc: Wire, _ call: @escaping @MainActor () async throws -> Value) async throws -> Value {
       let task = Task { try await call() }
       try await answer(enc)
       return try await task.value
-    }
-    func eventually(_ cond: () -> Bool) async -> Bool {
-      for _ in 0..<500 where !cond() { try? await Task.sleep(for: .milliseconds(5)) }
-      return cond()
     }
   }
 
@@ -94,35 +90,36 @@
       let (launch, exited, url) = (WebLayerError.launchFailed("a"), WebLayerError.hostExited(status: 9, reason: "killed"), URL(string: "https://example.test/"))
       let val: WebScriptValue = .object(["a": .array([.number(1), .null, .bool(true), .undefined])])
       let rules = BrowserURLRules(allow: ["example.test"], deny: ["bad.test"], allowLoopback: true)
-      let (web, name, root) = (Tab.webRules(rules), SessionConfiguration.hostAppName, mgr.temporaryDirectory.appending(path: "owl-chr-\(UUID())"))
-      let app = root.appending(path: "\(name).app"), exe = app.appending(path: "Contents/MacOS/\(name)")
-      try mgr.createDirectory(at: exe.deletingLastPathComponent(), withIntermediateDirectories: true)
-      defer { try? mgr.removeItem(at: root) }
-      try "#!/bin/sh\nexit 1\n".write(to: exe, atomically: true, encoding: .utf8)
-      try mgr.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
-      let eng = try #require(try ChromiumEngineFactory(configuration: cfg(app)).start() as? Eng)
-      defer { eng.session.shutdown() }
-      setenv("APP_SANDBOX_CONTAINER_ID", "test", 1)
-      defer { unsetenv("APP_SANDBOX_CONTAINER_ID") }
-      var sbCfg = cfg(app)
-      let sbFail = unavailTag(Eng.availability(configuration: sbCfg)) == "engineFailedToStart"
-      sbCfg.session.disableSandbox = true
-      try chk(
-        prov.offeredEngines == [.chromium, .system], prov.availability(of: .system) == .available, unavailTag(prov.availability(of: .chromium)) == "engineNotBundled",
-        std.hostAppURL.path.hasSuffix("Contents/Helpers/Omnigent Web Host.app"), std.renderMode == .remoteLayer, std.remoteDebuggingPort == 0,
-        Tab.convert(.navigationCancelled(url: nil)).isCancellation, Tab.convert(val) == .object(["a": .array([.number(1), .null, .bool(true), .undefined])]),
-        Tab.webPolicy(.block) == .block, web.allow == rules.allow, web.deny == rules.deny, web.allowLoopback,
-        Eng.availability(configuration: cfg(app)) == .available, eng.kind == .chromium, eng.session.configuration.hostAppURL == app,
-        ChromiumTabFixture().engine.hostVersion == "cef-test", sbFail, Eng.availability(configuration: sbCfg) == .available)
-      #expect(throws: BErr.self) { try prov.engine(for: .chromium) }
-      for (src, exp): (WebLayerError, BErr) in [
-        (launch, .engineFailedToStart(.chromium, reason: launch.localizedDescription)), (exited, .engineStopped(.chromium, reason: exited.localizedDescription)),
-        (.notReady, .tabNotReady), (.viewClosed, .tabClosed), (.scriptFailed("boom"), .scriptFailed(message: "boom")),
-        (.navigationBlocked(url: url, reason: "r"), .navigationBlocked(url: url, reason: "r")), (.rendererTerminated("r"), .contentProcessTerminated(reason: "r")),
-        (.devToolsFailed(method: "m", message: "e"), .devToolsFailed(method: "m", message: "e")), (.featureBlocked(feature: "f", detail: "d"), .featureUnsupported(feature: "f (d)", engine: .chromium)),
-      ] { #expect(Tab.convert(src) == exp) }
-      try mgr.setAttributes([.posixPermissions: 0o644], ofItemAtPath: exe.path)
-      #expect(unavailTag(Eng.availability(configuration: cfg(app))) == "engineNotBundled")
+      let (web, name) = (Tab.webRules(rules), SessionConfiguration.hostAppName)
+      try withTempDir("owl-chr") { root in
+        let app = root.appending(path: "\(name).app"), exe = app.appending(path: "Contents/MacOS/\(name)")
+        try mgr.createDirectory(at: exe.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/sh\nexit 1\n".write(to: exe, atomically: true, encoding: .utf8)
+        try mgr.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
+        let eng = try #require(try ChromiumEngineFactory(configuration: cfg(app)).start() as? Eng)
+        defer { eng.session.shutdown() }
+        setenv("APP_SANDBOX_CONTAINER_ID", "test", 1)
+        defer { unsetenv("APP_SANDBOX_CONTAINER_ID") }
+        var sbCfg = cfg(app)
+        let sbFail = unavailTag(Eng.availability(configuration: sbCfg)) == "engineFailedToStart"
+        sbCfg.session.disableSandbox = true
+        try chk(
+          prov.offeredEngines == [.chromium, .system], prov.availability(of: .system) == .available, unavailTag(prov.availability(of: .chromium)) == "engineNotBundled",
+          std.hostAppURL.path.hasSuffix("Contents/Helpers/Omnigent Web Host.app"), std.renderMode == .remoteLayer, std.remoteDebuggingPort == 0,
+          Tab.convert(.navigationCancelled(url: nil)).isCancellation, Tab.convert(val) == .object(["a": .array([.number(1), .null, .bool(true), .undefined])]),
+          Tab.webPolicy(.block) == .block, web.allow == rules.allow, web.deny == rules.deny, web.allowLoopback,
+          Eng.availability(configuration: cfg(app)) == .available, eng.kind == .chromium, eng.session.configuration.hostAppURL == app,
+          ChromiumTabFixture().engine.hostVersion == "cef-test", sbFail, Eng.availability(configuration: sbCfg) == .available)
+        #expect(throws: BErr.self) { try prov.engine(for: .chromium) }
+        for (src, exp): (WebLayerError, BErr) in [
+          (launch, .engineFailedToStart(.chromium, reason: launch.localizedDescription)), (exited, .engineStopped(.chromium, reason: exited.localizedDescription)),
+          (.notReady, .tabNotReady), (.viewClosed, .tabClosed), (.scriptFailed("boom"), .scriptFailed(message: "boom")),
+          (.navigationBlocked(url: url, reason: "r"), .navigationBlocked(url: url, reason: "r")), (.rendererTerminated("r"), .contentProcessTerminated(reason: "r")),
+          (.devToolsFailed(method: "m", message: "e"), .devToolsFailed(method: "m", message: "e")), (.featureBlocked(feature: "f", detail: "d"), .featureUnsupported(feature: "f (d)", engine: .chromium)),
+        ] { #expect(Tab.convert(src) == exp) }
+        try mgr.setAttributes([.posixPermissions: 0o644], ofItemAtPath: exe.path)
+        #expect(unavailTag(Eng.availability(configuration: cfg(app))) == "engineNotBundled")
+      }
     }
 
     @Test func dataRemovalProfileDeletionAndExtensions() async throws {
@@ -140,7 +137,7 @@
       await #expect(throws: BErr.self) { try await fix.engine.runExtensionCommand("probe", extensionID: String(repeating: "a", count: 32), in: fix.tab) }
       try fix.connect()
       defer { fix.session.tearDownConnection() }
-      let origins = try ["https://a.test/p", "https://a.test/q", "http://b.test:8080/", "file:///etc/passwd"].map(mkURL)
+      let origins = try ["https://a.test/p", "https://a.test/q", "http://b.test:8080/", "file:///etc/passwd"].map { try reqURL($0) }
       let (eng, prof, sibling) = (fix.engine, profile, fix.root.appending(path: "keep-me"))
       let remTask = Task { try await eng.removeData([.cookies, .cache, .siteData], for: prof, since: nil, origins: origins) }
       for _ in 0..<4 { try await fix.answer(Wire().bool(.success, true).string(.JSON, "{}")) }
@@ -159,7 +156,7 @@
     }
 
     @Test func navigationHistoryRequestsAgentInputAndClose() async throws {
-      let fix = try ChromiumTabFixture(), (tab, view, url) = (fix.tab, fix.webView, try mkURL("https://example.test/"))
+      let fix = try ChromiumTabFixture(), (tab, view, url) = (fix.tab, fix.webView, try reqURL("https://example.test/"))
       [tab.goBack, tab.goForward, tab.reload, tab.stopLoading, tab.stopFinding].forEach { $0() }
       _ = (tab.setAudioMuted(true), tab.load(url))
       let kinds = Set(fix.sent.map(\.kind))
@@ -169,7 +166,7 @@
       tab.load(url)
       chk(fix.sent.isEmpty, tab.state.lastError == .navigationBlocked(url: url, reason: "refused"))
       (tab.urlPolicy, tab.popupPolicy) = (nil, .block)
-      let (first, second, input) = (try mkURL("https://a.test/"), try mkURL("https://b.test/"), try #require(tab.agentInput as? ChromiumAgentInput))
+      let (first, second, input) = (try reqURL("https://a.test/"), try reqURL("https://b.test/"), try #require(tab.agentInput as? ChromiumAgentInput))
       #expect(throws: BErr.invalidURL("view-source")) { try tab.viewSourceURL() }
       (view.url, view.navigationHistory) = (first, WebNavigationHistory(entries: [WebNavigationEntry(url: first, title: "A"), WebNavigationEntry(url: second, title: "B")], currentIndex: 1))
       for key: BrowserAgentKey in [.enter, .arrowDown, .character("a")] { fix.sent = []; try input.press(key, modifiers: [.shift, .command]); #expect(!fix.sent.isEmpty) }
@@ -191,7 +188,7 @@
       try fix.recv(.audioStateChanged, Wire().bool(.audible, true).bool(.muted, true))
       tab.syncState()
       let lost = Task { try await tab.find("x", forward: false, caseSensitive: true) }
-      chk(tab.state.isAudible, tab.state.isMuted, await fix.eventually { view.pendingFind != nil })
+      chk(tab.state.isAudible, tab.state.isMuted, await eventually(timeout: .milliseconds(2_500), step: .milliseconds(5)) { view.pendingFind != nil })
       _ = (tab.close(), tab.close())
       let lostRes = try await lost.value
       chk(!lostRes.matchFound, tab.state.isClosed, view.status == .closed)

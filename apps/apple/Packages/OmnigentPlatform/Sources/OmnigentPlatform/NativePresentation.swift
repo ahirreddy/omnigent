@@ -301,6 +301,17 @@ public final class NativePopover: NSObject {
   private func finishDismiss() { take(&onDismiss)?() }
 }
 #if os(macOS)
+  extension NSAlert {
+    /// Builds an `NSAlert` with the given title, message, style, and button titles.
+    @MainActor public static func make(
+      _ title: String, message: String, style: Style = .informational, buttons: [String] = []
+    ) -> NSAlert {
+      let alert = NSAlert()
+      (alert.alertStyle, alert.messageText, alert.informativeText) = (style, title, message)
+      for label in buttons { alert.addButton(withTitle: label) }
+      return alert
+    }
+  }
   extension NativePopover: NSPopoverDelegate {
     /// Clears popover state when the user closes the popover.
     public func popoverDidClose(_ notification: Notification) {

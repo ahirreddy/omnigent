@@ -45,14 +45,14 @@ use crate::runtime::{CoreTransport, Host, Sessions, abort_opt, post};
 use crate::sessions::ProjectSummary;
 use crate::stream_driver::HistoryMsg;
 
+pub use omnigent_core::attachments::AttachmentPreview;
 pub use omnigent_core::auth::account_creation::invite_token as invite_token_from_link;
+pub use omnigent_core::events::MessageSent;
 pub use omnigent_core::paired_workspace::PairedRequestKind;
 pub use omnigent_core::{AuthMode, ServerDiscovery};
 
 ffi_records! {
-    [Clone, PartialEq, Eq] pub struct MessageSent { queued: bool, item_id: Option<String>, pending_id: Option<String>, draft: String }
     [Clone, PartialEq] pub struct DraftAttachment { id: u64, filename: String, media_type: String, byte_count: u64, is_image: bool, status: UploadStatus }
-    [Clone, PartialEq, Eq] pub struct AttachmentPreview { data: Vec<u8>, file_extension: String }
     [Clone, PartialEq] pub struct AttachmentDraft { items: Vec<DraftAttachment>, selection_error: Option<String> }
 }
 ffi_enums! {
@@ -341,22 +341,33 @@ impl_fns! {
             let (resolved, server) = (resolved.clone(), server.clone());
             self.schedule_renewal_task(generation, delay_ms, move |inner| inner.renew(generation, resolved, server));
         };
+        pub(crate) async fn finish_renewal(
+            &self,
+            generation: u64,
+            resolved: &Resolved,
+            outcome: Result<(SecretString, Option<u64>, Option<u64>), CoreError>,
+            schedule: impl FnOnce(u64),
+        ) => {
+            if self.check_generation(generation).is_err() { return; }
+            match outcome {
+                Ok((token, expires_at_ms, next_delay_ms)) => {
+                    if self.rotate_credential(generation, resolved, token, expires_at_ms).await
+                        && let Some(delay) = next_delay_ms
+                    {
+                        schedule(delay);
+                    }
+                }
+                Err(error) if error.requires_sign_in() => self.disconnect_and_require_sign_in(resolved, error),
+                Err(error) => { self.emit_connection_error(error); schedule(RENEWAL_RETRY_MS); }
+            }
+        };
         async fn renew(self: Arc<Self>, generation: u64, resolved: Resolved, server: OidcServer) => {
             if self.check_generation(generation).is_err() { return; }
             let Ok(oidc) = self.oidc() else { return };
-            let refreshed = oidc.refresh(&server, self.host.unix_ms()).await;
-            if self.check_generation(generation).is_err() { return; }
-            match refreshed {
-                Ok(session) => {
-                    let ok = self.rotate_credential(generation, &resolved, session.token.clone(), session.expires_at_ms).await;
-                    if ok && let Some(delay) = session.renewal_delay_ms(self.host.unix_ms()) { self.schedule_renewal(generation, &resolved, &server, delay); }
-                }
-                Err(error) => {
-                    let error = CoreError::from(error);
-                    if error.requires_sign_in() { self.disconnect_and_require_sign_in(&resolved, error); }
-                    else { self.emit_connection_error(error); self.schedule_renewal(generation, &resolved, &server, RENEWAL_RETRY_MS); }
-                }
-            }
+            let outcome = oidc.refresh(&server, self.host.unix_ms()).await
+                .map(|s| { let delay = s.renewal_delay_ms(self.host.unix_ms()); (s.token, s.expires_at_ms, delay) })
+                .map_err(CoreError::from);
+            self.finish_renewal(generation, &resolved, outcome, |d| self.schedule_renewal(generation, &resolved, &server, d)).await;
         };
         pub(crate) async fn rotate_credential(&self, generation: u64, resolved: &Resolved, bearer: SecretString, expires_at_ms: Option<u64>) -> bool => {
             if self.check_generation(generation).is_err() { return false; }
@@ -609,10 +620,7 @@ session_methods! {
         this.password_flow(PasswordFlow::Create(AccountCreation::Invited { invite }), username, password).await;
     async fn pending_decisions(session_id: String) -> Vec<DecisionCard> => raw |this|
         Ok(this.sessions().pending_decisions(&session_id).await?.into_iter().map(|d| DecisionCard::from_core(d, false)).collect());
-    async fn attachment_preview(session_id: String, reference: String) -> AttachmentPreview => raw |this| {
-        let p = this.sessions().attachment_preview(&session_id, &reference).await?;
-        Ok(AttachmentPreview { data: p.data, file_extension: p.file_extension.to_owned() })
-    };
+    fwd attachment_preview(session_id: String = r, reference: String = r) -> AttachmentPreview;
     async fn upload_attachment(session_id: String, item_id: u64) -> () => raw |this| this.upload_staged(&session_id, item_id, false).await;
     async fn upload_first_attachment(session_id: String, item_id: u64) -> () => raw |this| this.upload_staged(&session_id, item_id, true).await;
     async fn transfer_attachment(session_id: String, item_id: u64, first_message: bool, transport: Arc<dyn AttachmentTransport>) -> () => raw |this| {
@@ -695,11 +703,11 @@ impl_fns! {
                 else { self.sessions().upload_attachment(session_id, item, &boundary).await };
             res.map(|_| ()).map_err(CoreError::from)
         };
-        pub(crate) async fn finish_send(&self, result: Result<core::events::MessageSent, SessionError>) -> Result<MessageSent, CoreError> => {
+        pub(crate) async fn finish_send(&self, result: Result<MessageSent, SessionError>) -> Result<MessageSent, CoreError> => {
             self.events_published().await;
             let sent = result?;
             if self.is_demo() { self.post(Msg::DemoKick); }
-            Ok(sent.into())
+            Ok(sent)
         };
         #[allow(clippy::too_many_arguments, reason = "internal assembly of every part")]
         fn build(

@@ -75,8 +75,6 @@ fns! {
         Obj::of(answer, route).and_then(|o| o.req_str("path")).map_err(uncertain_ack(route));
 }
 client_methods! {
-    pub async fn clone_host_repository(&self, host_id: &str, url: &str, branch: Option<&str>, path: &str) -> String =>
-        dispatch!(self, self.clone_repository(host_id, url, branch, path).await);
     async fn clone_repository(&self, host_id: &str, url: &str, branch: Option<&str>, path: &str) -> String => {
         let route = host_path(host_id, "/repositories/clone")?;
         let body = json!({"url": url.trim(), "branch": branch.and_then(trimmed_non_empty), "path": path.trim()});
@@ -131,7 +129,3 @@ client_methods! {
         project_from(&created).map_err(uncertain_ack("/v1/projects"))
     };
 }
-
-#[cfg(test)]
-#[path = "project_repository_tests.rs"]
-mod tests;

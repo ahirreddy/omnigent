@@ -13,7 +13,7 @@ refuses it the Mac browser.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Mapping
 from typing import Any, Final, Literal
 
 import httpx
@@ -25,10 +25,11 @@ from omnigent.runner.browser_devtools.app_backend import app_backend
 from omnigent.runner.browser_devtools.app_tunnel import AppTunnels
 from omnigent.runner.browser_devtools.choice import (
     BrowserChoiceError,
+    PublishEvent,
     ask_owner,
     write_browser_target,
 )
-from omnigent.runner.browser_devtools.host_backend import PublishEvent, host_backend
+from omnigent.runner.browser_devtools.host_backend import host_backend
 from omnigent.runner.browser_devtools.server import BrowserBackend, BrowserUnavailableError
 from omnigent.runner.browser_host import BrowserHostManager
 from omnigent.stores.conversation_store import (
@@ -37,7 +38,6 @@ from omnigent.stores.conversation_store import (
 )
 
 BackendKind = Literal["local", "remote"]
-LabelReader = Callable[[str], Awaitable[Mapping[str, str]]]
 
 _DESCRIPTIONS: Final[dict[BackendKind, str]] = {
     "local": "This Mac's browser",

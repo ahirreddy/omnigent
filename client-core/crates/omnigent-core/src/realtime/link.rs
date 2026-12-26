@@ -2,7 +2,7 @@
 
 use thiserror::Error;
 
-use super::host::ConnectionFailure;
+use super::host::{ConnectionFailure, SocketEnd};
 use crate::http::TransportError;
 use crate::macros::{choose, lut, methods, pub_enums, pub_structs};
 use crate::sse::SseError;
@@ -49,7 +49,26 @@ pub_structs! {
 impl Ids {
     methods! {
         pub(crate) const fn attempt(&mut self) -> AttemptId { self.next_attempt += 1; AttemptId(self.next_attempt) }
-        pub(crate) const fn timer(&mut self, kind: TimerKind) -> TimerToken { self.next_timer += 1; TimerToken { kind, id: self.next_timer } }
+        pub(crate) const fn next_timer_id(&mut self) -> u64 { self.next_timer += 1; self.next_timer }
+        pub(crate) const fn timer(&mut self, kind: TimerKind) -> TimerToken { TimerToken { kind, id: self.next_timer_id() } }
+    }
+}
+
+pub(crate) enum SocketEndLoss {
+    Closed { code: u16, reason: String },
+    AuthenticationRequired { detail: String },
+    AccessDenied { detail: String },
+    Retry(LinkError),
+}
+
+pub(crate) fn classify_socket_end(end: SocketEnd) -> SocketEndLoss {
+    lut! { end;
+        SocketEnd::Closed { code, reason } => SocketEndLoss::Closed { code, reason };
+        SocketEnd::HandshakeRejected { status: 401 } => SocketEndLoss::AuthenticationRequired { detail: "the server answered the attach with HTTP 401".to_owned() };
+        SocketEnd::HandshakeRejected { status: 403 } => SocketEndLoss::AccessDenied { detail: "the server answered the attach with HTTP 403".to_owned() };
+        SocketEnd::HandshakeRejected { status } => SocketEndLoss::Retry(LinkError::HttpStatus { status });
+        SocketEnd::Failed(ConnectionFailure::AuthenticationRequired { message }) => SocketEndLoss::AuthenticationRequired { detail: message };
+        SocketEnd::Failed(failure @ ConnectionFailure::Transport(_)) => SocketEndLoss::Retry(LinkError::Connection(failure));
     }
 }
 

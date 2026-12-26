@@ -275,12 +275,6 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
     let list = (model.flatMap { id in modelOptions.first { $0.id == id } } ?? defaultModel)?.supportedReasoningEfforts ?? []
     return list.isEmpty || list.contains(effort) ? effort : nil
   }
-  var validated: Self {
-    var copy = self
-    if !canSelect(model: selectedModelId) { copy.selectedModelId = nil }
-    if let effort = copy.selectedEffort, !copy.efforts.isEmpty, !copy.efforts.contains(effort) { copy.selectedEffort = nil }
-    return copy
-  }
   static func effortLabel(_ effort: String) -> String {
     ["xhigh", "x-high", "extra_high"].contains(effort.lowercased()) ? "xHigh" : effort.sentenceCased
   }

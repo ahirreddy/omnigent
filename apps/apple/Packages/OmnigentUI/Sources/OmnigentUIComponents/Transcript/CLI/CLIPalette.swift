@@ -393,32 +393,6 @@ struct CLIStyledMarkdown {
     return res
   }
 }
-nonisolated enum CLIInline {
-  static func styled(_ text: AttributedString, palette pal: CLIPalette) -> AttributedString {
-    var res = AttributedString()
-    let runs = Array(text.runs)
-    for (idx, run) in runs.enumerated() {
-      var piece = AttributedString(text[run.range])
-      piece.backgroundColor = nil
-      let intent = run.inlinePresentationIntent ?? []
-      let col = intent.contains(.code) ? pal.code : (intent.contains(.stronglyEmphasized) ? pal.bold : (intent.contains(.emphasized) ? pal.italic : nil))
-      if let col { piece.foregroundColor = col.color }
-      if let link = run.link {
-        (piece.foregroundColor, piece.underlineStyle) = (pal.link.color, .single)
-        res.append(piece)
-        let next = idx + 1 < runs.count ? runs[idx + 1].link : nil
-        if next != link, String(text[run.range].characters) != link.absoluteString {
-          var url = AttributedString(link.absoluteString)
-          (url.link, url.foregroundColor, url.underlineStyle) = (link, pal.link.color, .single)
-          res.append(AttributedString(" (") + url + AttributedString(")"))
-        }
-        continue
-      }
-      res.append(piece)
-    }
-    return res
-  }
-}
 @MainActor final class CLICodeHighlightCache {
   static let shared = CLICodeHighlightCache(limit: 128)
   private struct Key: Hashable {

@@ -162,7 +162,7 @@ struct SidebarRulesAndModelTests {
       (val.projects, val.quickFilter, val.display.show) = (projects, filter, show)
       return val
     }
-    try withDefs("show-all") { defs in
+    try withDefaults("show-all") { defs in
       ProjectShowAll.set("work", true, in: defs)
       let budget = SidebarAutoLoads()
       let choices = [

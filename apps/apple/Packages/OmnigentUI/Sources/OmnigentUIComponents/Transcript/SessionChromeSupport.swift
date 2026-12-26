@@ -32,13 +32,23 @@ extension NativeView {
       addSubview(view)
     }
   }
-  func ensure<View: NativeView>(_ slot: inout View?, _ make: () -> View) -> View {
-    if let existing = slot { return existing }
+  func ensure<View: NativeView>(_ slot: inout View?, passive: Bool = false, _ make: () -> View) -> View {
+    if let existing = slot {
+      if existing.parentView !== self { addSubview(existing) }
+      return existing
+    }
     let created = make()
+    if passive { created.configureAccessibility(isElement: false) }
     addSubview(created)
     slot = created
     return created
   }
+}
+@discardableResult func detachView<View: NativeView>(_ slot: inout View?) -> Bool {
+  guard let view = slot else { return false }
+  view.removeFromSuperview()
+  slot = nil
+  return true
 }
 extension NativeListView {
   func configureNonSelectable(separators: Bool) {
@@ -67,7 +77,6 @@ extension ContentInsets {
   static var medium: Self { .init(Space.medium) }
   static var large: Self { .init(Space.large) }
   static var toolbar: Self { .init(horizontal: Space.medium, vertical: Space.small) }
-  static var compactBar: Self { .init(horizontal: Space.small, vertical: Space.extraSmall) }
   static var sheetBar: Self { .init(horizontal: Space.large, vertical: Space.medium) }
 }
 extension NativeStack {
@@ -348,7 +357,7 @@ nonisolated public struct SessionStatusLine: Hashable, Sendable {
       backgroundColor = .clear
       addTarget(target, action: action, for: .primaryActionTriggered)
     }
-    func setButtonTint(_ color: NativeColor?) { tintColor = color }
+    func setButtonTint(_ color: NativeColor?) { (tintColor, configuration?.baseForegroundColor) = (color, color) }
     func setButtonImage(_ image: NativeImage?) { setImage(image, for: .normal) }
   }
   extension NativeIconBase { func setIconTint(_ color: NativeColor?) { tintColor = color } }

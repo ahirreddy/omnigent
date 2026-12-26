@@ -13,6 +13,7 @@ import pytest
 from omnigent.browser_devtools_availability import BROWSER_TARGET_LABEL
 from omnigent.runner import pending_approvals
 from omnigent.runner.browser_devtools.choice import OWNER_ONLY, SEPARATE_LOGINS, switch_browser
+from tests.runner.test_browser_devtools_app_backend import answer_elicitation
 
 
 @pytest.fixture(autouse=True)
@@ -62,15 +63,6 @@ class _Server:
         return json.loads(result)
 
 
-async def _answer(elicitation_id: str, approved: bool) -> None:
-    """Resolve the question once the tool waits on it."""
-    for _ in range(500):
-        if pending_approvals.resolve(elicitation_id, approved):
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError(f"{elicitation_id} was never asked")
-
-
 @pytest.mark.parametrize(("target", "label"), [("remote", "remote"), ("auto", "")])
 async def test_the_agent_machine_and_auto_apply_without_asking(target: str, label: str) -> None:
     server = _Server()
@@ -84,7 +76,7 @@ async def test_the_agent_machine_and_auto_apply_without_asking(target: str, labe
 
 async def test_the_mac_browser_waits_for_the_owners_approval() -> None:
     server = _Server()
-    result, _ = await asyncio.gather(server.switch("local"), _answer("elicit_1", True))
+    result, _ = await asyncio.gather(server.switch("local"), answer_elicitation("elicit_1", True))
 
     (question,) = server.questions
     assert question["type"] == "mcp_elicitation"
@@ -99,7 +91,7 @@ async def test_the_mac_browser_waits_for_the_owners_approval() -> None:
 
 async def test_a_declined_switch_leaves_the_browser_alone() -> None:
     server = _Server()
-    result, _ = await asyncio.gather(server.switch("local"), _answer("elicit_1", False))
+    result, _ = await asyncio.gather(server.switch("local"), answer_elicitation("elicit_1", False))
 
     assert server.patches == []
     assert result["switched"] is False
@@ -108,7 +100,7 @@ async def test_a_declined_switch_leaves_the_browser_alone() -> None:
 
 async def test_the_owner_only_rule_reads_as_such() -> None:
     server = _Server(patch_status=403)
-    result, _ = await asyncio.gather(server.switch("local"), _answer("elicit_1", True))
+    result, _ = await asyncio.gather(server.switch("local"), answer_elicitation("elicit_1", True))
 
     assert result == {"error": OWNER_ONLY}
 
@@ -196,7 +188,7 @@ async def test_handoff_parks_on_the_scoped_page_and_clears_it(
                 )
             )
             if approved is not None:
-                await _answer("elicit_1", approved)
+                await answer_elicitation("elicit_1", approved)
             result = json.loads(await task)
     assert result == {"status": expected, "tab_id": "mine"}
     (question,) = server.questions

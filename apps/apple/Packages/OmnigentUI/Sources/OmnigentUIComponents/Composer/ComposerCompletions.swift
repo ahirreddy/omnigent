@@ -121,7 +121,7 @@ struct ComposerCompletions {
     label.lineBreakMode = .byTruncatingMiddle
     let icon = contentIcon(path.hasSuffix("/") ? "folder" : "doc", size: 13)
     let btn = remove.map { run in
-      ctx.actionButton("Remove \(path)", symbol: "xmark.circle.fill", iconOnly: true) { run(path) }
+      ctx.button("Remove \(path)", symbol: "xmark.circle.fill", iconOnly: true) { run(path) }
     }
     let width = min(198, label.contentSizeThatFits().width)
     return ("composer-mention-\(path)", [(icon, nil), (label, width)], btn)
@@ -432,18 +432,18 @@ final class CompletionRowView: NativeLayoutView {
     let attachSize = attach.isHidden ? .zero : attach.contentSizeThatFits()
     let attachGap = attach.isHidden ? 0 : Gap.extraSmall
     let primaryW = max(0, contentW - attachSize.width - attachGap)
-    primary.placeRTL(margin, actionTop, primaryW, rowButtonHeight, in: fullW, rtl: rtl)
+    primary.placeRTL(margin, actionTop, primaryW, rowButtonHeight, in: fullW, rtl)
     innerRow.place(in: primary.bounds)
     if !attach.isHidden {
       let top = actionTop + floor((rowButtonHeight - attachSize.height) / 2)
       attach.placeRTL(
-        margin + primaryW + attachGap, top, attachSize.width, attachSize.height, in: fullW, rtl: rtl
+        margin + primaryW + attachGap, top, attachSize.width, attachSize.height, in: fullW, rtl
       )
     }
     if !heading.isHidden {
       let size = heading.contentSizeThatFits(width: contentW)
       heading.placeRTL(
-        margin, actionTop - Gap.tiny - size.height, size.width, size.height, in: fullW, rtl: rtl)
+        margin, actionTop - Gap.tiny - size.height, size.width, size.height, in: fullW, rtl)
     }
   }
   @objc private func pick() { activate?(false) }
@@ -481,13 +481,13 @@ private final class McpPanelContent: NativeSlot {
       let titles = vCol(0, [head, nextCtx.formDetail("Enabled for this session")])
       let reload =
         canRefresh
-        ? nextCtx.actionButton("Refresh MCP servers", symbol: "arrow.clockwise", iconOnly: true) {
+        ? nextCtx.button("Refresh MCP servers", symbol: "arrow.clockwise", iconOnly: true) {
           [weak self] in self?.watch(restart: true)
         } : nil
       header.content = NativeStack.spread(titles, [reload])
     }
     if initial || (nextActions.openSettings == nil) != (oldActions.openSettings == nil) {
-      let btn = nextCtx.actionButton("Go to Settings") { [weak self] in
+      let btn = nextCtx.button("Go to Settings") { [weak self] in
         self?.actions.openSettings?()
       }
       footer.display(
@@ -543,14 +543,14 @@ private final class McpPanelContent: NativeSlot {
         perform.map { run in
           let control: NativeView =
             switch act {
-            case .signIn: ctx.actionButton("Sign in") { run(act) }
-            case .signInFromSettings: ctx.actionButton("Sign in from Settings") { run(act) }
+            case .signIn: ctx.button("Sign in") { run(act) }
+            case .signInFromSettings: ctx.button("Sign in from Settings") { run(act) }
             case .reconnect(_, let busy, let enabled):
               hRow(
                 Gap.extraSmall,
                 [
                   busy ? inspectorSpinner(compact: true) : nil,
-                  ctx.actionButton(busy ? "Reconnecting\u{2026}" : "Reconnect", enabled: enabled) {
+                  ctx.button(busy ? "Reconnecting\u{2026}" : "Reconnect", enabled: enabled) {
                     run(act)
                   },
                 ])

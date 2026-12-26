@@ -41,10 +41,6 @@ impl TerminalResource {
             let display_label = choose! { session_key.is_empty() => terminal_name.clone(); fmt! { "{terminal_name} · {session_key}" } };
             Ok(build! { Self { session_id: str_field("session_id"), environment: str_field("environment"), id, terminal_name, session_key, running, direct_attach_url, is_agent_terminal, display_label } })
         }
-        #[must_use] pub fn is_agent_terminal(&self) -> bool => "Whether this is the agent's own terminal rather than a user shell." { AGENT_TERMINAL_IDS.contains(&self.id.as_str()) }
-        #[must_use] pub fn display_label(&self) -> String => "The display label, `bash · s1`, or just the name without a session key." {
-            choose! { self.session_key.is_empty() => self.terminal_name.clone(); fmt! { "{} · {}", self.terminal_name, self.session_key } }
-        }
     }
 }
 
@@ -81,11 +77,11 @@ mod tests {
         let ok = "ws://127.0.0.1:5000/v1/x?token=a";
         let page_dec = TerminalPage::decode;
         let p = page_dec(json!({"object": "list", "data": [{"id": "t1"}], "first_id": "t1", "last_id": "t1", "has_more": false})).unwrap();
-        asserts! { !r.is_agent_terminal(); !r.is_agent_terminal; ag.is_agent_terminal(); ag.is_agent_terminal; !page_dec(json!({"data": [], "has_more": null})).unwrap().has_more; }
+        asserts! { !r.is_agent_terminal; ag.is_agent_terminal; !page_dec(json!({"data": [], "has_more": null})).unwrap().has_more; }
         eqs! {
             (r.id.as_str(), r.terminal_name.as_str(), r.session_key.as_str(), r.running, r.environment.as_deref()) => ("terminal_bash_s1", "bash", "s1", Some(true), Some("default"));
-            (r.display_label().as_str(), ag.terminal_name.as_str(), ag.session_key.as_str(), ag.running) => ("bash · s1", "claude", "main", None);
-            dec(json!({"id": "terminal_x"})).unwrap().display_label() => "terminal_x";
+            (r.display_label.as_str(), ag.terminal_name.as_str(), ag.session_key.as_str(), ag.running) => ("bash · s1", "claude", "main", None);
+            dec(json!({"id": "terminal_x"})).unwrap().display_label => "terminal_x";
             (direct(ok).as_deref(), direct("wss://evil.example/x"), direct("ws://127.0.0.1.evil.example/x")) => (Some(ok), None, None);
             page_dec(json!([])).map(|p| p.has_more) => Err("terminal list is not a JSON object".into());
             (p.terminals.len(), p.has_more) => (1, false);

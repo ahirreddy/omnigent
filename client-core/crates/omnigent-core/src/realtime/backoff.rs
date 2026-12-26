@@ -11,6 +11,11 @@ pub_structs! {
 }
 pub_enums! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub(crate) enum RetryDecision { Reconnect { delay_ms: u64, failures: u32 }, GiveUp }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub(crate) enum ReconnectStep {
+        Reconnect { reason: LinkError, failures: u32, delay_ms: u64 },
+        BudgetExhausted { last: LinkError, attempts: u32 },
+        Unrecoverable(LinkError),
+    }
 }
 
 impl Default for BackoffConfig {
@@ -81,6 +86,17 @@ impl Retry {
             }
             self.failures = self.failures.saturating_add(1);
             RetryDecision::Reconnect { delay_ms: self.config.backoff.delay_ms(self.failures, jitter), failures: self.failures }
+        }
+        pub(crate) fn plan_reconnect(&mut self, error: LinkError, live_for_ms: Option<u64>, max_reconnects: u32, jitter: &mut impl JitterSource) -> ReconnectStep {
+            match self.after_loss(&error, live_for_ms, jitter) {
+                RetryDecision::GiveUp => ReconnectStep::Unrecoverable(error),
+                RetryDecision::Reconnect { failures, .. } if failures > max_reconnects => {
+                    ReconnectStep::BudgetExhausted { last: error, attempts: failures - 1 }
+                }
+                RetryDecision::Reconnect { delay_ms, failures } => {
+                    ReconnectStep::Reconnect { reason: error, failures, delay_ms }
+                }
+            }
         }
     }
 }

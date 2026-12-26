@@ -18,14 +18,14 @@ from omnigent.runner.browser_host import (
     host_request,
 )
 from omnigent.runner.browser_routes import register_browser_routes
-from tests._helpers.fake_browser_host import install_fake_browser_host, stop_fake_browser_hosts
+from tests._helpers.fake_browser_host import (
+    FIXTURES_DIR,
+    client_message,
+    install_fake_browser_host,
+    stop_fake_browser_hosts,
+)
 
-_FIXTURES = Path(__file__).resolve().parents[2] / "client-core" / "fixtures" / "remote_browser"
 _BASE = "/v1/sessions/conv_a/resources"
-
-
-def _client_message(name: str) -> str:
-    return (_FIXTURES / "messages" / "client_to_host" / f"{name}.json").read_text("utf-8")
 
 
 class _Runner:
@@ -83,7 +83,7 @@ def runner(tmp_path: Path) -> Iterator[_Runner]:
 
 
 def test_rest_lifecycle_matches_the_fixtures(runner: _Runner) -> None:
-    create_fixture = json.loads((_FIXTURES / "rest" / "create.json").read_text("utf-8"))
+    create_fixture = json.loads((FIXTURES_DIR / "rest" / "create.json").read_text("utf-8"))
     created = runner.client.post(f"{_BASE}/browsers", json=create_fixture["request"]["body"])
     assert created.status_code == 200, created.text
     tab = created.json()
@@ -115,9 +115,9 @@ def test_rest_lifecycle_matches_the_fixtures(runner: _Runner) -> None:
         "metadata": {**tab["metadata"], "loading": True},
     }
     deleted = runner.client.delete(f"{_BASE}/browsers/{tab['id']}")
-    assert deleted.json() == json.loads((_FIXTURES / "rest" / "delete.json").read_text("utf-8"))[
-        "body"
-    ] | {"id": tab["id"]}
+    assert deleted.json() == json.loads(
+        (FIXTURES_DIR / "rest" / "delete.json").read_text("utf-8")
+    )["body"] | {"id": tab["id"]}
     assert runner.client.delete(f"{_BASE}/browsers/{tab['id']}").status_code == 404
     assert runner.client.get(f"{_BASE}/browsers/{tab['id']}").status_code == 404
     assert runner.client.get(f"{_BASE}/browsers/bad.id").status_code == 404
@@ -160,17 +160,17 @@ def test_control_attach_splices_frames_both_ways(runner: _Runner) -> None:
     with runner.client.websocket_connect(
         f"{_BASE}/browsers/{tab['id']}/attach?mode=control&v=1"
     ) as websocket:
-        websocket.send_text(_client_message("hello"))
+        websocket.send_text(client_message("hello"))
         hello = websocket.receive_json()
         assert hello["type"] == "hello"
         assert hello["tab_id"] == tab["id"] and hello["mode"] == "control"
         setup = [websocket.receive_json()["type"] for _ in range(5)]
         assert setup == ["control", "viewport", "nav", "cursor", "text_input"]
         idr = websocket.receive_bytes()
-        assert idr == (_FIXTURES / "binary_frames" / "h264_idr.bin").read_bytes()
+        assert idr == (FIXTURES_DIR / "binary_frames" / "h264_idr.bin").read_bytes()
         assert websocket.receive_bytes()[:2] == b"RB"
         for name in ("ack", "mouse_down", "key_down", "control_take"):
-            websocket.send_text(_client_message(name))
+            websocket.send_text(client_message(name))
         websocket.send_text(json.dumps({"type": "ping", "nonce": "n-1"}))
         assert websocket.receive_json() == {"type": "pong", "nonce": "n-1"}
     types = [message["type"] for message in runner.received(tab["id"])]
@@ -180,12 +180,12 @@ def test_control_attach_splices_frames_both_ways(runner: _Runner) -> None:
 def test_view_attach_drops_input_before_the_host(runner: _Runner) -> None:
     tab = runner.client.post(f"{_BASE}/browsers", json={}).json()
     with runner.client.websocket_connect(f"{_BASE}/browsers/{tab['id']}/attach") as websocket:
-        websocket.send_text(_client_message("hello"))
+        websocket.send_text(client_message("hello"))
         assert websocket.receive_json()["mode"] == "view"
         for name in ("mouse_down", "key_down", "nav_navigate", "control_take", "settings"):
-            websocket.send_text(_client_message(name))
+            websocket.send_text(client_message(name))
         websocket.send_bytes(b"RB-not-from-a-client")
-        websocket.send_text(_client_message("ack"))
+        websocket.send_text(client_message("ack"))
         websocket.send_text(json.dumps({"type": "ping", "nonce": "n-2"}))
         while (message := websocket.receive()).get("text") is None or json.loads(
             message["text"]
@@ -198,7 +198,7 @@ def test_view_attach_drops_input_before_the_host(runner: _Runner) -> None:
 def test_tab_close_reaches_the_attached_client_as_4404(runner: _Runner) -> None:
     tab = runner.client.post(f"{_BASE}/browsers", json={}).json()
     with runner.client.websocket_connect(f"{_BASE}/browsers/{tab['id']}/attach") as websocket:
-        websocket.send_text(_client_message("hello"))
+        websocket.send_text(client_message("hello"))
         assert websocket.receive_json()["type"] == "hello"
         assert runner.client.delete(f"{_BASE}/browsers/{tab['id']}").status_code == 200
         messages: list[dict[str, object]] = []

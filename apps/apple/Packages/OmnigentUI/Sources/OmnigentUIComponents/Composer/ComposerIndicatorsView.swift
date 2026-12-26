@@ -119,7 +119,7 @@ final class ComposerIndicatorsView: NativeSlot {
       { opened in
         let body = contentLabel(
           cmd, font: font, color: .secondaryText, lines: opened ? 0 : 2, selectable: true)
-        let toggle = ctx.actionButton(
+        let toggle = ctx.button(
           opened ? "Collapse command" : "Expand command",
           symbol: opened ? "chevron.down" : "chevron.right", iconOnly: true,
           id: "background-task-command-toggle"
@@ -222,15 +222,15 @@ private final class Indicator: NativeSlot {
     var buttons: [NativeView] = []
     if let actions, case .failed(_, true) = row.state {
       buttons.append(
-        ctx.actionButton(
-          "Retry", symbol: "arrow.clockwise", id: "design-request-retry",
-          help: "Send this request again"
+        ctx.button(
+          "Retry", symbol: "arrow.clockwise", help: "Send this request again",
+          id: "design-request-retry"
         ) { actions.retry(row.id) })
     }
     if let actions, row.state != .sending, row.state != .slow {
       buttons.append(
-        ctx.actionButton(
-          "Remove", symbol: "xmark", id: "design-request-remove", help: "Remove this request"
+        ctx.button(
+          "Remove", symbol: "xmark", help: "Remove this request", id: "design-request-remove"
         ) { actions.remove(row.id) })
     }
     let body: NativeView =
@@ -258,7 +258,7 @@ nonisolated public struct ComposerQuickAnswer: Hashable, Sendable {
   _ answer: ComposerQuickAnswer, dismiss: (@MainActor () -> Void)?, in ctx: NativeViewContext
 ) -> NativeView {
   let close = dismiss.map {
-    ctx.actionButton("Close", symbol: "xmark", iconOnly: true, id: "quick-answer-close", action: $0)
+    ctx.button("Close", symbol: "xmark", iconOnly: true, id: "quick-answer-close", action: $0)
   }
   let heading = ctx.text("Claude Quick Answer", style: .callout, weight: .semibold)
   let icon = contentIcon("bubble.left.and.text.bubble.right", size: 14, color: .primaryText)

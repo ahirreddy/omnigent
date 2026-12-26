@@ -43,11 +43,6 @@ client_methods! {
         if result.is_err() { sync.older_history_failed(request); }
         result
     };
-    pub async fn refresh_changed_files(&self, sync: &mut ConversationSync, environment_id: &str) -> raw Option<SyncUpdate> => {
-        let session_id = sync.session_id().to_owned();
-        dispatch!(self, self.load_changed_files(&session_id, environment_id).await)
-            .map(|update| sync.set_changed_files(environment_id, update.into()))
-    };
 }
 
 #[cfg(test)]
@@ -120,9 +115,8 @@ mod tests {
         gate.open();
         let items_len = run(read).unwrap().items.len();
         let mut sync = open_sync(&core);
-        let rev = run(core.refresh_changed_files(&mut sync, "default"))
-            .unwrap()
-            .revision;
+        let update = run(core.load_changed_files("conv_a", "default")).unwrap();
+        let rev = sync.set_changed_files("default", update.into()).revision;
         let bad_role = transport();
         bad_role.ok(ITEMS, r#"{"data":[{"id":"m1","type":"message","role":"narrator","content":"Hi"}],"has_more":false}"#);
         let c1 = connected(bad_role);
@@ -138,7 +132,7 @@ mod tests {
             err => SessionError::Sync(SyncError::Projection(ProjectionError::UnknownRole { .. }));
             run(c2.hydrate(&mut s2, &r2)) => Err(SessionError::Transport(_));
         }
-        asserts! { core.is_live_session("conv_a"); rev > 0; !c1.is_live_session("conv_a"); !s2.hydration_failed(&r2); }
+        asserts! { lock(&core.state).live_sessions.contains("conv_a"); rev > 0; !lock(&c1.state).live_sessions.contains("conv_a"); !s2.hydration_failed(&r2); }
         eqs! { &sent[sent.len() - 2..] => [format!("GET {SESS}"), format!("GET {ITEMS}")]; items_len => 1; }
     }
     #[test]

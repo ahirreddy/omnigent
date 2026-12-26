@@ -19,7 +19,7 @@ pub_consts! {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AttachmentPreview { pub data: Vec<u8>, pub file_extension: &'static str }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AttachmentPreview { pub data: Vec<u8>, pub file_extension: String }
 }
 
 pub_enums! {
@@ -90,7 +90,7 @@ methods! {
         let content_type = response.header("Content-Type");
         let file_extension = content_type.and_then(preview_extension).ok_or_else(|| PreviewError::UnsupportedMedia { content_type: content_type.map(str::to_owned) })?;
         if declared_size_exceeds(&response, MAX_PREVIEW_BYTES)? || response.body.len() > MAX_PREVIEW_BYTES { return Err(PreviewError::TooLarge); }
-        Ok(build! { AttachmentPreview { data: response.body, file_extension } })
+        Ok(build! { AttachmentPreview { data: response.body, file_extension: file_extension.to_owned() } })
     }
     pub(crate) const fn check_content_status(status: u16) -> Result<(), PreviewError> {
         lut! { status;
@@ -230,7 +230,7 @@ mod tests {
         chk! { preview_request(&local(), "../other", "f") => Err(E::InvalidIdentifier { .. }); cl("ten", Vec::new()) => Err(E::MalformedContentLength { .. }); }
         eqs! {
             (req.method.as_str(), req.headers.as_slice()) => ("GET", &[HttpHeader::new("Accept", "*/*")][..]);
-            (img.file_extension, img.data.as_slice()) => ("png", &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a][..]);
+            (img.file_extension.as_str(), img.data.as_slice()) => ("png", &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a][..]);
             cl("1", vec![b'A'; MAX_PREVIEW_BYTES + 1]) => Err(E::TooLarge);
             errs => [E::RedirectNotAllowed { status: 302 }, E::Unauthorized, E::Forbidden, E::HttpStatus { status: 404 }, E::HttpStatus { status: 500 }];
         }

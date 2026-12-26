@@ -1,7 +1,7 @@
 //! Add nested agent rules: destination policy matrix, composer host choices, and request bodies.
 
 use super::*;
-use crate::creation::{CreationCapabilities, CreationHost, HarnessReadiness};
+use crate::creation::{CreationHost, HarnessReadiness, HarnessStatus};
 use crate::session_families::SiblingDestinations;
 use crate::testing::{asserts, chk, eqs, for_cases};
 use serde_json::{Value, json};
@@ -11,9 +11,11 @@ fn host(id: &str, sandbox: Option<&str>) -> CreationHost {
         name: id.into(),
         status: "online".into(),
         sandbox_provider: sandbox.map(str::to_owned),
-        configured_harnesses: Some(
-            std::iter::once(("codex-native".into(), HarnessReadiness::Ready)).collect(),
-        ),
+        configured_harnesses: Some(vec![HarnessStatus {
+            harness: "codex-native".into(),
+            readiness: HarnessReadiness::Ready,
+        }]),
+        is_available: sandbox.is_none(),
     }
 }
 fn catalog(policy: SiblingDestinations, sandboxes: bool) -> CreationCatalog {
@@ -30,13 +32,11 @@ fn catalog(policy: SiblingDestinations, sandboxes: bool) -> CreationCatalog {
             harness: Some("codex-native".into()),
             ..CreationAgent::default()
         }],
-        capabilities: CreationCapabilities {
-            managed_sandboxes: sandboxes,
-            default_sandbox_provider: Some("modal".into()),
-            sibling_sessions: true,
-            sibling_destinations: policy,
-            ..CreationCapabilities::default()
-        },
+        managed_sandboxes: sandboxes,
+        default_sandbox_provider: Some("modal".into()),
+        sibling_sessions: true,
+        sibling_session_destinations: Some(policy),
+        ..CreationCatalog::default()
     }
 }
 fn sel(host_id: &str) -> CreationSelection {
@@ -74,7 +74,7 @@ fn destination_policy_host_choices_and_validation() {
         NestedHostChoices::new(&cur_cat, Some("sbx_source")),
     );
     let mut off = any_cat.clone();
-    off.capabilities.sibling_sessions = false;
+    off.sibling_sessions = false;
     eqs! {
         any.host_ids => ["mac", "box", "sbx_source"];
         any_cat.validate_nested(&sel("sbx_source"), &[], Some("sbx_source")) => Ok(());

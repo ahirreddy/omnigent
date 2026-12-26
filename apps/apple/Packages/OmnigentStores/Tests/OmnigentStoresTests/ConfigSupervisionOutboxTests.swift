@@ -8,7 +8,6 @@ import Testing
 @testable import OmnigentStores
 
 typealias HttpRes = HttpResponse
-typealias Loc = SourceLocation
 typealias Server = ScriptedServer
 nonisolated let baseURL = TestJSON.localBase
 nonisolated let convA = "/v1/sessions/conv_a"
@@ -28,9 +27,9 @@ func makeCore(
   sockets: FakeWebSocketTransport = .init(), databricks: DatabricksOAuthSettings? = nil,
   cache: URL? = nil
 ) throws -> ClientCore {
-  try ClientCore(
+  try makeTestCore(
     http: http, streams: streams, sockets: sockets, clock: SystemClock(),
-    scheduler: TaskScheduler(), secureStore: InMemorySecureStore(), entropy: FixedEntropySource(),
+    scheduler: TaskScheduler(),
     config: HostConfig(
       urlPolicy: .development, oidcRedirect: .none, databricks: databricks,
       cacheDirectory: cache?.path(percentEncoded: false)))
@@ -50,16 +49,6 @@ func liveStore(_ srv: Server, streams: FakeEventStreamTransport = .init()) async
   await store.connect(serverURL: baseURL)
   #expect(store.isSignedIn, "phase: \(store.phase)")
   return store
-}
-func waitFor(_ loc: Loc = #_sourceLocation, _ cond: () -> Bool) async throws {
-  let end = ContinuousClock.now + .seconds(10)
-  while !cond() {
-    if ContinuousClock.now >= end {
-      Issue.record("timed out", sourceLocation: loc)
-      return
-    }
-    try await Task.sleep(for: .milliseconds(5))
-  }
 }
 @discardableResult func held<T: Sendable>(
   _ srv: Server, _ path: String = convA, _ verb: String = "PATCH", _ act: @escaping () async -> T,
@@ -84,9 +73,7 @@ func demoSession() async throws -> DemoSession {
   try await waitFor { conv.isHydrated && !conv.rows.isEmpty }
   return DemoSession(store: store, id: id, conv: conv)
 }
-nonisolated private let fixtureRoot = (0..<7).reduce(URL(fileURLWithPath: #filePath)) { url, _ in
-  url.deletingLastPathComponent()
-}.appending(path: "client-core/fixtures")
+nonisolated private let fixtureRoot = repoRoot.appending(path: "client-core/fixtures")
 nonisolated func recorded(_ path: String) throws -> String {
   let obj = try req(
     try JSONSerialization.jsonObject(with: try Data(contentsOf: fixtureRoot.appending(path: path)))

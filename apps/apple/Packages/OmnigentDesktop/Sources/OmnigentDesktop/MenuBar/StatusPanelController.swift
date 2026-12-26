@@ -38,7 +38,7 @@ final class StatusPanelController: NSViewController {
     add("New Session", "square.and.pencil") { [weak self] in self?.newSession() }
     add("Open Omnigent", "macwindow") { [weak self] in self?.openOmnigent() }
     if desktop.localServer.capability.isAvailable {
-      add("Show Server Logs", "text.alignleft") { [weak self] in if let self { desktop.showServerLogs(openServerWindow: openWorkspace) } }
+      add("Show Server Logs", "text.alignleft") { [weak self] in self?.desktop.showServerLogs() }
     }
     add("Settings…", "gearshape") { [weak self] in
       NSApp.activate()
@@ -62,10 +62,6 @@ final class StatusPanelController: NSViewController {
       if mgr.host.canStop { LocalServerActions.stopHost(mgr) }
       else if mgr.host.canStart { LocalServerActions.startHost(mgr, fallback: self?.desktop.preferences.defaultServerURL) }
     }
-  }
-  override func viewWillAppear() {
-    super.viewWillAppear()
-    desktop.router.attachWindowOpener(openWorkspace)
   }
   private func refresh() {
     let mgr = desktop.localServer, (srv, host, count) = (mgr.server, mgr.host, sessions?.unreadCount ?? 0)

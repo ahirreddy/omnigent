@@ -39,7 +39,7 @@
         }
       } else if let menu = titlebarMenu {
         menu.stop()
-        tabDrop(&titlebarMenu)
+        detachView(&titlebarMenu)
       }
       return reposition
     }
@@ -133,7 +133,7 @@
         if !had { syncAccessible() }
         btns.show(val, env: env, hoverColor: hoverColor)
       } else if mode != nil {
-        tabDrop(&mode)
+        detachView(&mode)
         syncAccessible()
       }
       updateFace()
@@ -212,7 +212,7 @@
         } else { ensure(&hover) { TabHoverAnchor(frame: bounds) }.details = preview }
       } else if let hover {
         hover.dismiss()
-        tabDrop(&self.hover)
+        detachView(&self.hover)
       }
     }
     func currentMenu() -> NSMenu? {
@@ -403,7 +403,7 @@
       var lead: CGFloat = 0
       for item in items {
         let wid: CGFloat = item === warning ? 16 : WorkspaceToolbarIcon.side
-        item.frame = item.frame(forAlignmentRect: bounds.tabSlot(lead, wid, WorkspaceToolbarIcon.side, rtl))
+        item.frame = item.frame(forAlignmentRect: bounds.horizontalSlot(lead, wid, WorkspaceToolbarIcon.side, rtl: rtl))
         lead += wid + WorkspaceToolbarIcon.gap
       }
     }

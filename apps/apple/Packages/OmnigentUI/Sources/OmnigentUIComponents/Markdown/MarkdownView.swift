@@ -376,7 +376,6 @@ struct MessageTextBlocksView: NativeControlConfiguration {
     private var idle: BoundedCache<UInt64, MTContent>
     private(set) var made = 0
     private var style: MTStyle?
-    var idleCount: Int { idle.count }
     init(limit: Int) { idle = .init(limit: limit) }
     func checkOut(_ doc: MsgDoc) -> MTContent {
       let style = doc.palette.style

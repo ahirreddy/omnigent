@@ -70,12 +70,6 @@ public nonisolated struct NativeListRowState: Equatable, Sendable {
     (self.isSelected, self.isEnabled, self.width) = (isSelected, isEnabled, width)
   }
 }
-/// Keyboard event intercepted by ``NativeListView/onKeyDown``.
-public nonisolated enum NativeListKey: Sendable, Equatable {
-  // swiftlint:disable:next identifier_name
-  case up, down, left, right, activate, escape
-  case character(String)
-}
 /// Action entry for list context menus and swipe actions.
 public struct NativeListAction {
   /// User-facing action title.
@@ -152,8 +146,6 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
   public internal(set) var selection: Set<RowID> = []
   /// Preserves the top visible row anchor across structural diffs.
   public var preserveScrollAnchor = false
-  /// Optional filter choosing eligible scroll-anchor rows.
-  public var isAnchorCandidate: ((RowID) -> Bool)?
   /// Pins group headers to the top edge while scrolling on macOS.
   public var floatsGroupRows = false { didSet { syncMacTableFlags() } }
   /// Row sizing mode.
@@ -186,20 +178,14 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
   public var activatesOnSpace = false
   /// Invoked when a row is activated.
   public var onActivate: ((RowID, NativeListActivation) -> Void)?
-  /// Optional keyboard interceptor; return `true` to consume.
-  public var onKeyDown: ((NativeListKey) -> Bool)?
   /// Allows embedded controls inside rows to take focus on macOS.
   public var allowsInnerControlFocus = false { didSet { syncMacTableFlags() } }
   /// Type-ahead selection string provider on macOS.
   public var typeSelectString: ((RowID) -> String?)?
   /// Context menu actions for a row.
   public var contextMenu: ((RowID) -> [NativeListAction])?
-  /// Context menu actions for a section header.
-  public var sectionContextMenu: ((SectionID) -> [NativeListAction])?
   /// Trailing-edge swipe actions for a row.
   public var trailingSwipeActions: ((RowID) -> [NativeListAction])?
-  /// Leading-edge swipe actions for a row.
-  public var leadingSwipeActions: ((RowID) -> [NativeListAction])?
   /// Shows horizontal separator lines between rows.
   public var showsSeparators = false { didSet { applySeparators() } }
   /// Enables alternating row background fills on macOS.
@@ -306,14 +292,6 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     if changed { onSelectionChanged?(next) }
     return target
   }
-  /// Frame of `id` in table coordinates, or `nil` when absent.
-  public func rowRect(for id: RowID) -> CGRect? {
-    #if os(macOS)
-      rowToFlatIndex[id].map { tableView.rect(ofRow: $0) }
-    #else
-      rowToIndexPath[id].map { tableView.rectForRow(at: $0) }
-    #endif
-  }
   /// Currently mounted row view for `id`, if visible.
   public func visibleRowView(for id: RowID) -> NativeView? {
     #if os(macOS)
@@ -401,7 +379,6 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
       return UIEdgeInsets(top: contentInsets.top, left: rtl ? contentInsets.trailing : contentInsets.leading, bottom: contentInsets.bottom, right: rtl ? contentInsets.leading : contentInsets.trailing)
     }
   #endif
-  func handleKeyDown(_ key: NativeListKey) -> Bool { isEnabled ? (onKeyDown?(key) ?? false) : false }
   func firstSelectedRow() -> RowID? { sections.flatMap(\.rows).first { selection.contains($0) } }
   private func syncEmptyState() { emptyView?.isHidden = !sections.allSatisfy { $0.rows.isEmpty } }
   func flushPendingReveal() {

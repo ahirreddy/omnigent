@@ -3,36 +3,15 @@ import Foundation
 import Network
 import OmnigentCoreFFI
 import OmnigentPlatform
+import OmnigentTestSupport
 import Synchronization
 import Testing
 
 @testable import OmnigentServices
 
-#if os(macOS)
-  @testable import OmnigentTestSupport
-#else
-  import OmnigentTestSupport
-#endif
-
-private func chk(_ flags: Bool..., loc: SourceLocation = #_sourceLocation) { for ok in flags { #expect(ok, sourceLocation: loc) } }
-private func bad<Err: Error, Out>(_ err: Err.Type, loc: SourceLocation = #_sourceLocation, _ act: () throws -> Out) { #expect(throws: err, sourceLocation: loc) { _ = try act() } }
-private func bad<Err: Error & Equatable, Out>(_ err: Err, loc: SourceLocation = #_sourceLocation, _ act: () throws -> Out) { #expect(throws: err, sourceLocation: loc) { _ = try act() } }
-private func abad<Err: Error, Out>(_ err: Err.Type, loc: SourceLocation = #_sourceLocation, _ act: () async throws -> Out) async { await #expect(throws: err, sourceLocation: loc) { _ = try await act() } }
-private func abad<Err: Error & Equatable, Out>(_ err: Err, loc: SourceLocation = #_sourceLocation, _ act: () async throws -> Out) async { await #expect(throws: err, sourceLocation: loc) { _ = try await act() } }
-private func url(_ raw: String) throws -> URL { try #require(URL(string: raw)) }
 private func dat(_ str: String) -> Data { Data(str.utf8) }
 private func req(_ raw: String, _ verb: String = "GET", hdr: [HttpHeader] = [], body: Data? = nil) -> HttpRequest { .init(method: verb, url: raw, headers: hdr, body: body) }
 private func resp(_ code: Int, _ body: String = "", _ hdrs: [String: String] = [:]) -> MockHTTPServer.Response { .complete(status: code, headers: hdrs, body: dat(body)) }
-private func withDefaults(_ body: (UserDefaults) async throws -> Void) async throws {
-  let suite = "omnigent-svc-\(UUID().uuidString)", defs = try #require(UserDefaults(suiteName: suite))
-  defer { defs.removePersistentDomain(forName: suite) }
-  try await body(defs)
-}
-@discardableResult private func eventually(_ cond: @Sendable () -> Bool) async -> Bool {
-  let end = ContinuousClock.now + .seconds(5)
-  while !cond(), ContinuousClock.now < end { guard (try? await Task.sleep(for: .milliseconds(10))) != nil else { break } }
-  return cond()
-}
 private func sendNW(_ data: Data, to conn: NWConnection) async throws {
   try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
     conn.send(content: data, completion: .contentProcessed { if let err = $0 { cont.resume(throwing: err) } else { cont.resume() } })
@@ -56,22 +35,6 @@ private final class MsgSinkSpy: MessageSinkReceiving, Sendable {
   func opened() { add(.opened) }
   func message(message: SocketMessage) { add(.message(message)) }
   func ended(end: SocketEnd) { add(.ended(end)) }
-}
-private final class StubURLProtocol: URLProtocol {
-  struct Reply { let status: Int, headers: [String: String], body: Data }
-  static let reply = Mutex<Reply?>(nil)
-  static func set(_ code: Int, _ hdrs: [String: String] = [:], _ body: Data = Data()) { reply.withLock { $0 = Reply(status: code, headers: hdrs, body: body) } }
-  override static func canInit(with request: URLRequest) -> Bool { true }
-  override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-  override func stopLoading() {}
-  override func startLoading() {
-    let (tgt, rep) = (request.url ?? URL(filePath: "/"), Self.reply.withLock { $0 })
-    let res = rep.flatMap { HTTPURLResponse(url: tgt, statusCode: $0.status, httpVersion: "HTTP/1.1", headerFields: $0.headers) }
-      ?? URLResponse(url: tgt, mimeType: nil, expectedContentLength: 0, textEncodingName: nil)
-    client?.urlProtocol(self, didReceive: res, cacheStoragePolicy: .notAllowed)
-    if let body = rep?.body { client?.urlProtocol(self, didLoad: body) }
-    client?.urlProtocolDidFinishLoading(self)
-  }
 }
 @MainActor private final class FakeSignInSession: WebAuthenticationSessionRunning {
   var presentationContextProvider: (any ASWebAuthenticationPresentationContextProviding)?
@@ -113,8 +76,8 @@ private final class StubURLProtocol: URLProtocol {
     let updated = try store.get(key: key)
     for _ in 0..<2 { try store.delete(key: key) }
     let dup = Store(mode: .fileBased(build: nil), serviceName: { _ in svc }, addItem: { _ in errSecDuplicateItem })
-    bad(SecureStoreError.self) { try dup.set(key: key, value: dat("x")) }
-    bad(SecureStoreError.self) { try Store.itemData("txt" as CFString, of: "item") }
+    #expect(throws: SecureStoreError.self) { try dup.set(key: key, value: dat("x")) }
+    #expect(throws: SecureStoreError.self) { _ = try Store.itemData("txt" as CFString, of: "item") }
     let dir = mgr.temporaryDirectory.appending(path: "creds-\(UUID().uuidString)"), blk = mgr.temporaryDirectory.appending(path: "blk-\(UUID().uuidString)")
     defer { for loc in [dir, blk] { try? mgr.removeItem(at: loc) } }
     let fileStore = CredentialFileStore(directory: dir), acct = "https://workspace.example.com?o=42"
@@ -134,15 +97,15 @@ private final class StubURLProtocol: URLProtocol {
     let left = try #require(mgr.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).first)
     try mgr.setAttributes([.posixPermissions: 0o000], ofItemAtPath: left.path)
     defer { try? mgr.setAttributes([.posixPermissions: 0o600], ofItemAtPath: left.path) }
-    bad(SecureStoreError.self) { try fileStore.get(key: oidc) }
+    #expect(throws: SecureStoreError.self) { _ = try fileStore.get(key: oidc) }
     try Data().write(to: blk)
-    bad(SecureStoreError.self) { try CredentialFileStore(directory: blk).set(key: oidc, value: dat("x")) }
+    #expect(throws: SecureStoreError.self) { try CredentialFileStore(directory: blk).set(key: oidc, value: dat("x")) }
   }
 }
 
 @Suite struct HostAndAuthServicesTests {
   private func fetch(_ raw: String, method: String = "GET") async throws -> (Int, String) {
-    var request = URLRequest(url: try url(raw))
+    var request = URLRequest(url: try reqURL(raw))
     request.httpMethod = method
     let ses = URLSession(configuration: .ephemeral)
     defer { ses.finishTasksAndInvalidate() }
@@ -150,16 +113,11 @@ private final class StubURLProtocol: URLProtocol {
     return (try #require(res as? HTTPURLResponse).statusCode, String(bytes: data, encoding: .utf8) ?? "")
   }
   @Test func coreEntropyAndNetworkPath() async throws {
-    let replies = [
-      "/.well-known/omnigent.json": ManifestFixtures.localNoAuth, "/v1/info": #"{"single_user":true,"accounts_enabled":false}"#,
-      "/v1/me": #"{"user_id":"local"}"#, "/v1/sessions": #"{"object":"list","data":[],"has_more":false}"#,
-    ]
-    let srv = try await MockHTTPServer.start { replies[$0.path].map { resp(200, $0, ["Content-Type": "application/json"]) } ?? resp(404) }
+    let srv = try await MockHTTPServer.start { TestJSON.localBootstrapBodies[$0.path].map { resp(200, $0, ["Content-Type": "application/json"]) } ?? resp(404) }
     defer { srv.stop() }
-    let core = try ClientCore(
+    let core = try makeTestCore(
       http: URLSessionHttpTransport(), streams: URLSessionEventStreamTransport(), sockets: URLSessionWebSocketTransport(),
-      clock: SystemClock(), scheduler: TaskScheduler(), secureStore: InMemorySecureStore(), entropy: SystemEntropySource(),
-      config: HostConfig(urlPolicy: .development, oidcRedirect: .none))
+      clock: SystemClock(), scheduler: TaskScheduler(), entropy: SystemEntropySource())
     _ = try await core.discoverServer(serverUrl: srv.url(for: ""))
     let out = try await core.connect(serverUrl: srv.url(for: ""), expectedUserId: nil)
     let synced = await eventually { srv.requests.contains { $0.path == "/v1/sessions" } && srv.requests.contains { $0.path.hasSuffix("/updates") } }
@@ -197,7 +155,7 @@ private final class StubURLProtocol: URLProtocol {
   }
   @Test @MainActor func webAuthenticationPresenter() async throws {
     let (page, box, scheme) = (URL(filePath: "/authorize"), AnchorAndBox(), WebAuthenticationCallback.customScheme("ai.omnigent"))
-    let exp = try url("ai.omnigent:/cb?code=1"), auth = WebAuthenticationPresenter(makeSession: box.make)
+    let exp = try reqURL("ai.omnigent:/cb?code=1"), auth = WebAuthenticationPresenter(makeSession: box.make)
     func run(ephemeral: Bool = false) async throws -> URL {
       try await auth.authenticate(url: page, callback: scheme, prefersEphemeralSession: ephemeral, anchorProvider: box)
     }
@@ -225,11 +183,11 @@ private final class StubURLProtocol: URLProtocol {
     let cfg = URLSessionConfiguration.ephemeral
     cfg.protocolClasses = [StubURLProtocol.self]
     let xport = URLSessionHttpTransport(session: URLSession(configuration: cfg)), json = dat(#"{"ok":true}"#)
-    StubURLProtocol.set(200, ["Content-Type": "application/json"], json)
+    StubURLProtocol.set(200, headers: ["Content-Type": "application/json"], body: json)
     let okResp = try await xport.send(request: req("http://127.0.0.1:6767/ok"))
-    StubURLProtocol.set(404, [:], dat("missing"))
+    StubURLProtocol.set(404, body: dat("missing"))
     let miss = try await xport.send(request: req("http://127.0.0.1:6767/missing"))
-    StubURLProtocol.reply.withLock { $0 = nil }
+    StubURLProtocol.clear()
     for raw in ["http://127.0.0.1:1/plain", "not a url"] { await abad(TransportError.self) { try await xport.send(request: req(raw)) } }
     let srv = try await MockHTTPServer.start { _ in resp(307, "", ["Location": "/elsewhere"]) }
     defer { srv.stop() }
@@ -244,7 +202,7 @@ private final class StubURLProtocol: URLProtocol {
       Issue.record("unexpected TransportErrorMapping")
       return
     }
-    var refused = URLRequest(url: try url("https://user:secret@example.test/v1/skills?session_id=conv_1&path=%2Fhome"))
+    var refused = URLRequest(url: try reqURL("https://user:secret@example.test/v1/skills?session_id=conv_1&path=%2Fhome"))
     refused.setValue("host_a", forHTTPHeaderField: "X-Databricks-Omnigent-Slice-Key")
     refused.setValue("Bearer token-value", forHTTPHeaderField: "Authorization")
     let line = try #require(RefusedRequestLine.make(refused, status: 400, body: dat(#"{"error":"bad"}"#)))
@@ -278,7 +236,7 @@ private final class StubURLProtocol: URLProtocol {
     let gotBefore = await eventually { cancelSink.body == dat("before\n\n") }
     _ = (handle.cancel(), cancelCont.yield(dat("after\n\n")), cancelCont.finish())
     try await Task.sleep(for: .milliseconds(200))
-    let (ses, dropSink, loc) = (URLSession(configuration: .ephemeral), ByteSinkSpy(), try url("http://127.0.0.1:9/v1/sessions/conv_1/stream"))
+    let (ses, dropSink, loc) = (URLSession(configuration: .ephemeral), ByteSinkSpy(), try reqURL("http://127.0.0.1:9/v1/sessions/conv_1/stream"))
     let res = try #require(HTTPURLResponse(url: loc, statusCode: 400, httpVersion: nil, headerFields: [:]))
     let dropDel = EventStreamDelegate(sink: dropSink)
     dropDel.cancel()
@@ -299,7 +257,7 @@ private final class StubURLProtocol: URLProtocol {
     try await wsSrv.sendClose(code: 4001, reason: "bye")
     let closed = await eventually { sink.snap.last == .ended(.closed(code: 4001, reason: "bye")) }
     await abad(TransportError.self) { try await handle.sendText(text: "too late") }
-    let delSink = MsgSinkSpy(), task = URLSession(configuration: .ephemeral).webSocketTask(with: try url("ws://127.0.0.1:9/socket")), del = SocketDelegate(sink: delSink)
+    let delSink = MsgSinkSpy(), task = URLSession(configuration: .ephemeral).webSocketTask(with: try reqURL("ws://127.0.0.1:9/socket")), del = SocketDelegate(sink: delSink)
     _ = (del.deliver(nil, from: task), del.deliver(.text(text: "late"), from: task))
     let deny = try await MockHTTPServer.start { _ in resp(403, "forbidden") }, rejSink = MsgSinkSpy()
     _ = try xport.startSocket(request: wsReq(deny.url(for: "/socket").replacingOccurrences(of: "http://", with: "ws://")), sink: rejSink)
@@ -315,10 +273,10 @@ private final class StubURLProtocol: URLProtocol {
 
 @Suite struct PhoneRelayRoutesTests {
   @Test func proxyRoutingSecurityDowngradeRelaunchWorkspaceAndCancellation() async throws {
-    try await withDefaults { defs in
+    try await withDefaults("omnigent-svc") { defs in
       func send(_ routes: PhoneRelayRoutes, _ verb: String = "GET", _ raw: String) async throws { _ = try await URLSessionHttpTransport(routes: routes).send(request: req(raw, verb)) }
-      let routes = PhoneRelayRoutes(defaults: defs), srv = try url("https://Example.test:443/mount?o=12345")
-      let (sock, base, other) = try (url("wss://example.test/updates"), url("https://example.test"), url("https://example.test:8443"))
+      let routes = PhoneRelayRoutes(defaults: defs), srv = try reqURL("https://Example.test:443/mount?o=12345")
+      let (sock, base, other) = try (reqURL("wss://example.test/updates"), reqURL("https://example.test"), reqURL("https://example.test:8443"))
       try routes.install(PhoneRelayLink(serverURL: srv, host: "relay.local", port: 4321, key: Data(repeating: 1, count: 32)))
       for (tgtURL, proxied) in [(srv, true), (other, false)] {
         let tgt = try #require(try PhoneRelayRoutes.Target(tgtURL))
@@ -419,8 +377,8 @@ private final class StubURLProtocol: URLProtocol {
       return out
     }
     @Test func strictConnectClientHelloGatewayFrameAndRouteContainment() async throws {
-      let target = try PhoneRelayTarget(try url("https://example.com/chat")), good = "CONNECT EXAMPLE.COM:443 HTTP/1.1\r\nHost: example.com:443"
-      let ipv6 = try PhoneRelayTarget(try url("https://[::1]:8443")), (inspect, origin) = (PhoneRelayClientHello.inspect, "https://server.example")
+      let target = try PhoneRelayTarget(try reqURL("https://example.com/chat")), good = "CONNECT EXAMPLE.COM:443 HTTP/1.1\r\nHost: example.com:443"
+      let ipv6 = try PhoneRelayTarget(try reqURL("https://[::1]:8443")), (inspect, origin) = (PhoneRelayClientHello.inspect, "https://server.example")
       let msg = RelayHelloFixture.handshake(for: "SERVER.example")
       let head = RelayHelloFixture.record(Array(msg.prefix(20))), tail = RelayHelloFixture.record(Array(msg.dropFirst(20)))
       let wrong = RelayHelloFixture.record(RelayHelloFixture.handshake(for: "other.example"))
@@ -435,7 +393,7 @@ private final class StubURLProtocol: URLProtocol {
         inspect(wrong, "server.example") == .denied, inspect(dat("plain"), "server.example") == .denied,
         try PhoneRelayGateway.configured(for: origin, entries: [origin: "https://proxy.example:8443"])?.endpoint == .hostPort(host: "proxy.example", port: 8443))
       for raw in ["http://proxy.example", "https://proxy.example/path", "https://127.0.0.1"] {
-        bad(RelayError.invalidGateway) { try PhoneRelayGateway.configured(for: origin, entries: [origin: raw]) }
+        #expect(throws: RelayError.invalidGateway) { _ = try PhoneRelayGateway.configured(for: origin, entries: [origin: raw]) }
       }
       let denied = try await MockHTTPServer.start { _ in resp(403) }
       defer { denied.stop() }
@@ -443,47 +401,23 @@ private final class StubURLProtocol: URLProtocol {
       defer { remote.cancel() }
       remote.start(queue: .global())
       await abad(RelayError.gatewayDenied) { try await PhoneRelayGateway.open(remote, authority: "server.example:8443") }
-      let base = try url("https://workspace.example/team")
+      let base = try reqURL("https://workspace.example/team")
       for route in ["//other.example/team/v1/sessions", "https://other.example/team/v1/sessions", "/team-b/v1/sessions", "/team/%2e%2E/secrets", "/team/v1/items?access_token=sample"] {
         let cmd = try JSONDecoder().decode(PairedTransportRequest.self, from: dat(#"{"kind":"http","method":"GET","route":"\#(route)","headers":[]}"#))
-        bad(PairedTransportError.invalidRequest) { try cmd.unsignedRequest(serverURL: base) }
+        #expect(throws: PairedTransportError.invalidRequest) { _ = try cmd.unsignedRequest(serverURL: base) }
       }
       let pipe = Pipe()
       _ = try (pipe.fileHandleForWriting.write(contentsOf: Data([66, 0, 128, 0, 1])), pipe.fileHandleForWriting.close())
-      bad(TransportError.self) { try SandboxChromeFrame.read(from: pipe.fileHandleForReading) }
-    }
-    private func startEchoListener(_ onBytes: @escaping @Sendable (Int) -> Void) async throws -> (NWListener, UInt16) {
-      let params = NWParameters.tcp
-      (params.acceptLocalOnly, params.requiredInterfaceType) = (true, .loopback)
-      let (listener, queue) = (try NWListener(using: params, on: .any), DispatchQueue(label: "test.phone-relay.echo"))
-      listener.newConnectionHandler = { conn in
-        conn.start(queue: queue)
-        Self.echo(conn, onBytes: onBytes)
-      }
-      let port: UInt16 = try await withCheckedThrowingContinuation { cont in
-        let done = Mutex(false)
-        listener.stateUpdateHandler = { state in
-          let claim = {
-            done.withLock { flag in
-              defer { flag = true }
-              return !flag
-            }
-          }
-          switch state {
-          case .ready where claim(): cont.resume(with: listener.port.map { .success($0.rawValue) } ?? .failure(TestServerError.noPort))
-          case .failed(let err) where claim(): cont.resume(throwing: err)
-          default: break
-          }
-        }
-        listener.start(queue: queue)
-      }
-      return (listener, port)
+      #expect(throws: TransportError.self) { _ = try SandboxChromeFrame.read(from: pipe.fileHandleForReading) }
     }
     @Test func pairedClientForwardsOnlyConfiguredServerAndWorkspaceEnforcesKeyAndSignOut() async throws {
       let body = Data((0..<32_768).map { UInt8(truncatingIfNeeded: $0) }), received = Mutex(0)
-      let (listener, port) = try await startEchoListener { count in received.withLock { $0 += count } }
+      let (listener, port) = try await startLoopback(queueLabel: "test.phone-relay.echo") { conn, queue in
+        conn.start(queue: queue)
+        Self.echo(conn) { count in received.withLock { $0 += count } }
+      }
       defer { listener.cancel() }
-      let srvURL = try url("https://server.example:\(port)"), relay = MacPhoneRelay(loopback: true)
+      let srvURL = try reqURL("https://server.example:\(port)"), relay = MacPhoneRelay(loopback: true)
       defer { relay.stop() }
       let link = try await start(relay, srvURL), wrongKey = try PhoneRelayLink(serverURL: srvURL, host: link.host, port: link.port, key: PhoneRelayLink.generateKey())
       await abad(NWError.self) { try await self.connected(wrongKey).cancel() }
@@ -501,22 +435,22 @@ private final class StubURLProtocol: URLProtocol {
         #expect(trailing.isEmpty)
       } catch is NWError {}
       relay.stop()
-      let stoppedOK = relay.link == nil && !relay.isStarting, active = Mutex(true)
-      let exp = PairedWorkspaceReply.sessions([.init(id: "first", title: "Shared", readOnly: false)], loaded: true), wsURL = try url("https://server.example/one")
-      let workspace = MacPhoneRelay.Workspace(available: { active.withLock { $0 } }, handle: { if case .sessions = $0 { exp } else { .unavailable("no") } })
+      let stoppedOK = relay.link == nil && !relay.isStarting, active = Mutex(true), wsURL = try reqURL("https://server.example/one")
+      let exp = PairedWorkspaceReply.identity(.init(server: ConnectedServer(baseUrl: wsURL.absoluteString, serverName: "Shared", userId: "u1", accountId: "a1", mode: .oidc)))
+      let workspace = MacPhoneRelay.Workspace(available: { active.withLock { $0 } }, handle: { if case .identity = $0 { exp } else { .unavailable("no") } })
       let wsLink = try await start(relay, wsURL, workspace: workspace), scan = try PhoneRelayLink(scanned: wsLink.qrText)
       let wrongWS = try PhoneRelayLink(serverURL: wsURL, host: wsLink.host, port: wsLink.port, key: PhoneRelayLink.generateKey(), sharesAccount: true)
-      func exch(_ peer: PhoneRelayLink) async throws -> PairedWorkspaceReply { try await PairedWorkspaceChannel.exchange(.sessions, link: peer, host: .ipv4(.loopback)) }
+      func exch(_ peer: PhoneRelayLink) async throws -> PairedWorkspaceReply { try await PairedWorkspaceChannel.exchange(.identity, link: peer, host: .ipv4(.loopback)) }
       await abad((any Error).self) { try await exch(wrongWS) }
       chk(
         blockedReply.starts(with: dat("HTTP/1.1 403")), blockedZero, res == dat("HTTP/1.1 200 Connection Established\r\n\r\n") + hello + body,
         received.withLock { $0 } == hello.count + body.count, rotated.key != link.key, stoppedOK, scan.sharesAccount, try await exch(scan) == exp)
       active.withLock { $0 = false }
       await abad((any Error).self) { try await exch(scan) }
-      bad(RelayError.signedOut) { try relay.start(serverURL: wsURL, workspace: workspace) }
+      #expect(throws: RelayError.signedOut) { try relay.start(serverURL: wsURL, workspace: workspace) }
     }
     @Test func workspaceChunkedUploadFileScopeDenialsAndLiveRotation() async throws {
-      let (base, server) = ("https://server.example/mount", try url("https://server.example/mount")), (bytes, writer) = AsyncStream<Data>.makeStream()
+      let (base, server) = ("https://server.example/mount", try reqURL("https://server.example/mount")), (bytes, writer) = AsyncStream<Data>.makeStream()
       defer { writer.finish() }
       let upstream = try await MockHTTPServer.start { inc in
         if inc.path == "/events" { return .streaming(status: 200, headers: ["content-type": "text/event-stream"], chunks: bytes) }
@@ -538,7 +472,7 @@ private final class StubURLProtocol: URLProtocol {
           return out
         }, handle: { _ in .unavailable("unused") })
       let link = try await start(relay, server, workspace: workspace)
-      try await withDefaults { defs in
+      try await withDefaults("omnigent-svc") { defs in
         let routes = PhoneRelayRoutes(defaults: defs, workspaceHost: .ipv4(.loopback))
         try routes.install(link)
         let (http, sse, sock) = (URLSessionHttpTransport(pairedWorkspace: link, routes: routes), URLSessionEventStreamTransport(pairedWorkspace: link, routes: routes), URLSessionWebSocketTransport(pairedWorkspace: link, routes: routes))

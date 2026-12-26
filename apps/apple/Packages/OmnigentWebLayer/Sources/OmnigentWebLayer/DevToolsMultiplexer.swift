@@ -527,6 +527,4 @@ extension Session {
   public func addAgentDevToolsTarget(_ target: String, scope: String) { devTools?.multiplexer.addToScope(scope, target: target) }
   /// Closes the gate and its connections now, e.g. when the user turns agent browsing off.
   public func closeAgentDevToolsEndpoint() { devTools?.gate.close() }
-  /// Whether the agent DevTools gate is listening.
-  public var isAgentDevToolsListening: Bool { devTools?.gate.isListening ?? false }
 }

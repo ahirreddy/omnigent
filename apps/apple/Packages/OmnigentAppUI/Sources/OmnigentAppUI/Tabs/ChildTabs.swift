@@ -556,15 +556,6 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
   case remoteBrowser(sessionID: String, tabID: String)
   /// A session's primary chat: one per session in a window, closed only with its session.
   public var isPrimaryChat: Bool { if case .chat = self { true } else { false } }
-  /// A workspace tool tab (Files, Diffs, Pull Requests, Tasks, Agents, or Search).
-  var isWorkspaceTool: Bool {
-    switch self {
-    case .workspaceFiles, .workspaceChanges, .pullRequest, .workspaceTasks, .workspaceAgents,
-      .workspaceSearch:
-      true
-    default: false
-    }
-  }
   /// The session the tab belongs to.
   public var sessionID: String? {
     switch self {

@@ -80,7 +80,3 @@ client_methods! {
         }
     };
 }
-
-#[cfg(test)]
-#[path = "agent_costs_tests.rs"]
-mod tests;

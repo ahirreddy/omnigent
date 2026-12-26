@@ -124,13 +124,13 @@ final class HarnessInputRowView: NativeLayoutView {
     }
     guard apply else { return height }
     let rtl = config.rtl
-    icon.placeRTL(0, (topH - symbol) / 2, symbol, symbol, in: width, rtl: rtl)
+    icon.placeRTL(0, (topH - symbol) / 2, symbol, symbol, in: width, rtl)
     title.placeRTL(
-      titleStart, (topH - titleSize.height) / 2, titleW, titleSize.height, in: width, rtl: rtl)
+      titleStart, (topH - titleSize.height) / 2, titleW, titleSize.height, in: width, rtl)
     let btnX = inline ? width - btnW : (wrapBtn ? 0 : labelW + gap)
-    button.placeRTL(btnX, btnY, btnW, btnSize.height, in: width, rtl: rtl)
+    button.placeRTL(btnX, btnY, btnW, btnSize.height, in: width, rtl)
     preview.placeRTL(
-      previewRect.minX, previewRect.minY, previewRect.width, previewRect.height, in: width, rtl: rtl
+      previewRect.minX, previewRect.minY, previewRect.width, previewRect.height, in: width, rtl
     )
     return height
   }

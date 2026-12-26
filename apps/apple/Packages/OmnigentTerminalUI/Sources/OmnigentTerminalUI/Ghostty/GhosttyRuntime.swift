@@ -114,11 +114,6 @@ public final class GhosttyRuntime {
     }
     return unsafe cfg
   }
-  /// Checks that libghostty accepts the configuration for `appearance`.
-  public static func validate(_ appearance: TerminalAppearance) throws(GhosttyError) {
-    try initialize()
-    unsafe ghostty_config_free(try makeConfig(appearance))
-  }
   /// Applies a new appearance to the runtime and every live surface.
   public func update(appearance: TerminalAppearance) throws(GhosttyError) {
     try apply(appearance)
@@ -151,8 +146,6 @@ public final class GhosttyRuntime {
   func parse(_ surface: ghostty_surface_t, _ bytes: UnsafeBufferPointer<CChar>) {
     unsafe Self.parser.process(surface, bytes) { tick() }
   }
-  /// The app gained or lost focus.
-  public func setFocused(_ focused: Bool) { unsafe ghostty_app_set_focus(app, focused) }
   static func log(_ message: String) { logger.error("\(message, privacy: .public)") }
 }
 extension TerminalColorScheme {

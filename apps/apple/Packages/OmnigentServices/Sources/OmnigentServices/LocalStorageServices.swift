@@ -8,6 +8,7 @@ import Security
 import Synchronization
 #if os(macOS)
   import AppKit
+  import OmnigentPlatform
 #else
   public import OmnigentPlatform
   import UIKit
@@ -102,7 +103,7 @@ public final class CredentialFileStore: SecureStore, Sendable {
     _ = try access("delete", "at", key, missing: .fileNoSuchFile) { try FileManager.default.removeItem(at: $0) }
   }
   private func access<Value>(_ verb: String, _ prep: String, _ key: SecureStoreKey, missing: CocoaError.Code? = nil, _ body: (URL) throws -> Value) throws(SecureStoreError) -> Value? {
-    let acct = SHA256.hash(data: Data(key.account.utf8)).map { ($0 < 0x10 ? "0" : "") + String($0, radix: 16) }.joined()
+    let acct = SHA256.hash(data: Data(key.account.utf8)).lowerHexString
     let path = directory.appending(path: "\(key.namespace.filter { $0.isLetter || $0.isNumber || $0 == "-" })-\(acct)", directoryHint: .notDirectory)
     do { return try body(path) } catch let err as CocoaError where err.code == missing { return nil }
     catch { throw .Other(message: "Could not \(verb) the \(key.namespace) credential \(prep) \(path.path): \(error)") }

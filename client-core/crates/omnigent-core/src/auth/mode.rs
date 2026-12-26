@@ -6,7 +6,8 @@ use url::Url;
 
 use super::endpoint::ServerEndpoint;
 use super::errors::HostedAuthError;
-use crate::http::{HttpRequest, HttpResponse};
+use crate::http::{ErrorBody, HttpRequest, HttpResponse};
+use crate::json::Obj;
 use crate::macros::{build, choose, fmt, lut, methods, pub_enums, pub_structs};
 
 pub_enums! {
@@ -32,10 +33,6 @@ impl ServerAuthentication {
             else { Self::Oidc }
         }
         #[must_use] pub fn for_url(url: &Url) -> Self => "Classifies a URL by its host." { Self::for_host(url.host_str()) }
-        #[must_use] pub fn for_origin(origin: Option<&str>) -> Self => "Classifies an origin or URL string." {
-            origin.and_then(|o| Url::parse(o).ok()).map_or(Self::Oidc, |u| Self::for_url(&u))
-        }
-        #[must_use] pub const fn uses_in_web_view_auth(self) -> bool => "Only Databricks Apps keep sign-in in the web view." { matches!(self, Self::DatabricksApp) }
     }
 }
 
@@ -46,12 +43,12 @@ impl ServerInfo {
         /// [`HostedAuthError::MalformedResponse`] when the body is not a valid info object.
         pub fn from_json(body: &[u8]) -> Result<Self, HostedAuthError> {
             let value: Value = serde_json::from_slice(body).map_err(|e| malformed(&e))?;
-            let obj = value.as_object().ok_or_else(|| malformed(&"/v1/info is not an object"))?;
-            let flag = |n: &str| obj.get(n).and_then(Value::as_bool).ok_or_else(|| malformed(&fmt! { "/v1/info.{n} is not a boolean" }));
-            let login_url = lut! { obj.get("login_url"); None | Some(Value::Null) => None; Some(Value::String(u)) => Some(u.clone()); Some(_) => return Err(malformed(&"/v1/info.login_url is not a string")); };
-            let needs_setup = lut! { obj.get("needs_setup"); None | Some(Value::Null) => false; Some(Value::Bool(v)) => *v; Some(_) => return Err(malformed(&"/v1/info.needs_setup is not a boolean")); };
+            let obj = Obj::of(&value, "/v1/info").map_err(|e| malformed(&e))?;
+            let req_bool = |n: &str| obj.opt_bool(n).map_err(|e| malformed(&e))?.ok_or_else(|| malformed(&fmt! { "/v1/info.{n} is not a boolean" }));
+            let login_url = obj.str("login_url").map_err(|e| malformed(&e))?;
+            let needs_setup = obj.bool("needs_setup").map_err(|e| malformed(&e))?;
             let sidebar_read = choose! { obj.get("sidebar_snapshot").and_then(Value::as_bool) == Some(true) => SidebarRead::Snapshot; SidebarRead::SeparatePages };
-            Ok(build! { Self { single_user: flag("single_user")?, accounts_enabled: flag("accounts_enabled")?, login_url, needs_setup, sidebar_read, session_event_types: Self::session_event_types(&value).map(str::to_owned).collect() } })
+            Ok(build! { Self { single_user: req_bool("single_user")?, accounts_enabled: req_bool("accounts_enabled")?, login_url, needs_setup, sidebar_read, session_event_types: Self::session_event_types(&value).map(str::to_owned).collect() } })
         }
         pub(crate) fn session_event_types(info: &Value) -> impl Iterator<Item = &str> {
             info.get("session_event_types").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str)
@@ -90,12 +87,6 @@ methods! {
             AuthMode::Unknown { value } => AuthenticationMode::Unsupported { mode: value.clone() };
         }
     }
-    /// Maps the `/v1/info` response into a discovery result.
-    /// # Errors
-    /// As [`info_from_response`].
-    pub fn discovery_from_info_response(endpoint: &ServerEndpoint, manifest_auth: Option<&ManifestAuth>, response: &HttpResponse) -> Result<AuthenticationDiscovery, HostedAuthError> {
-        Ok(discovery_from_info(endpoint, manifest_auth, &info_from_response(response)?))
-    }
     /// The `/v1/info` response's auth fields.
     /// # Errors
     /// See [`check_json_response`] and [`ServerInfo::from_json`].
@@ -122,7 +113,7 @@ methods! {
         choose! { mime == "application/json" => Ok(()); Err(malformed(&fmt! { "expected application/json, got {mime:?}" })) }
     }
     #[must_use] pub fn error_text(body: &[u8]) -> Option<String> => "The `error` string of a JSON error body." {
-        serde_json::from_slice::<Value>(body).ok()?.get("error")?.as_str().map(str::to_owned)
+        ErrorBody::from_bytes(body).error_string
     }
 }
 
@@ -130,7 +121,7 @@ methods! {
 mod tests {
     use super::*;
     use crate::auth::testing::{APPS_DOMAIN, AZURE_WORKSPACE_DOMAIN, WORKSPACE_DOMAIN, response};
-    use crate::testing::{asserts, chk, eqs, for_cases};
+    use crate::testing::{chk, eqs, for_cases};
 
     #[test]
     fn host_classification_and_mode_resolution() {
@@ -140,14 +131,15 @@ mod tests {
             APPS_DOMAIN.to_ascii_uppercase(),
         );
         for_cases! { o in { "https://databricks.com".into(); fmt! { "https://DBC-123.CLOUD.{ws_up}" }; fmt! { "https://adb-123.{AZURE_WORKSPACE_DOMAIN}:8443/omnigent?o=123" }; } {
-            assert_eq!(A::for_origin(Some(&o)), A::DatabricksWorkspace, "{o}");
+            assert_eq!(A::for_url(&Url::parse(&o).unwrap()), A::DatabricksWorkspace, "{o}");
         }}
         for_cases! { o in { "https://databricksapps.com".into(); fmt! { "https://MY-APP.AZURE.{app_up}" }; } {
-            assert_eq!(A::for_origin(Some(&o)), A::DatabricksApp, "{o}");
+            assert_eq!(A::for_url(&Url::parse(&o).unwrap()), A::DatabricksApp, "{o}");
         }}
-        for o in "https://example.com https://notdatabricks.com https://databricks.com.example.org https://databricksapps.com.example.org https://databricks.com@example.org".split(' ').chain(["not a URL"]) {
-            assert_eq!(A::for_origin(Some(o)), A::Oidc, "{o}");
+        for o in "https://example.com https://notdatabricks.com https://databricks.com.example.org https://databricksapps.com.example.org https://databricks.com@example.org".split(' ') {
+            assert_eq!(A::for_url(&Url::parse(o).unwrap()), A::Oidc, "{o}");
         }
+        assert_eq!(A::for_host(None), A::Oidc);
         let hosted = ServerEndpoint::new("https://h.example.com/api").unwrap();
         let local = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
         let org =
@@ -162,7 +154,6 @@ mod tests {
         for_cases! { (ep, i, want) in { (&hosted, &ac, M::Accounts); (&hosted, &oi, M::Oidc); (&org, &oi, M::Proxy); (&local, &sg, M::LocalSingleUser); (&hosted, &sg, M::Proxy); } {
             assert_eq!(mode_from_info(ep, i), want);
         }}
-        asserts! { A::DatabricksApp.uses_in_web_view_auth(); !A::DatabricksWorkspace.uses_in_web_view_auth(); !A::Oidc.uses_in_web_view_auth(); }
         eqs! {
             resolve_mode(&hosted, Some(&auth(AuthMode::Oidc)), &sg) => M::Oidc;
             resolve_mode(&local, Some(&auth(AuthMode::None)), &sg) => M::LocalSingleUser;

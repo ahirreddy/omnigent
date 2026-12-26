@@ -150,11 +150,9 @@ enum SessionActivityContent: Equatable {
     let (cap, work): (CGFloat, NativeColor) = (ctx.font(.caption1).pointSize, platformValue(mac: ctx.tint(Theme.success), ios: .secondaryLabel))
     switch marker {
     case .needsYou(let requests):
-      var title = NeedsYouCapsule.title
-      title.locale = ctx.locale
       let size: CGFloat = platformValue(mac: NativeFont.preferredFont(forTextStyle: .caption2).pointSize, ios: ctx.font(.caption2).pointSize)
       self = .badge(.init(
-        title: String(localized: title), count: requests > 1 ? requests.formatted(.number.locale(ctx.locale)) : nil,
+        title: ctx.locale.locRes(NeedsYouCapsule.title), count: requests > 1 ? requests.formatted(.number.locale(ctx.locale)) : nil,
         text: ctx.tint(Theme.attention), fill: ctx.tint(.attentionFill), surface: ctx.tint(.surface), fontSize: size, bold: platformValue(mac: false, ios: ctx.legibilityWeight == .bold)))
     case .working: self = .working(animates: allowMotion && !ctx.accessibilityReduceMotion && ctx.appearsActive && ctx.windowIsActive, tint: work, fontSize: cap)
     case .background: self = .symbol("terminal", tint: work, fontSize: cap)
@@ -208,26 +206,19 @@ final class SidebarActivityView: NativeLayoutView {
     requestLayout()
     return true
   }
-  private func ensureChild<View: NativeView>(_ slot: inout View?, _ make: () -> View) -> View {
-    ensure(&slot) {
-      let view = make()
-      view.configureAccessibility(isElement: false)
-      return view
-    }
-  }
   private func applyContent(_ next: SessionActivityContent) {
     (symbol.isHidden, ageLabel.isHidden) = (true, true)
     pill?.isHidden = true
     unreadDot?.isHidden = true
     switch next {
     case .badge(let badge):
-      let view = ensureChild(&pill) { RequestBadgeView() }
+      let view = ensure(&pill, passive: true) { RequestBadgeView() }
       view.show(badge)
       view.isHidden = false
     case .working(_, let tint, let size): showSymbol("progress.indicator", tint: tint, size: size)
     case .symbol(let name, let tint, let size): showSymbol(name, tint: tint, size: size)
     case .unread(let tint):
-      let dot = ensureChild(&unreadDot) { NativeView() }
+      let dot = ensure(&unreadDot, passive: true) { NativeView() }
       dot.setSurface(background: tint, cornerRadius: Self.unreadDiameter / 2, continuous: false)
       dot.isHidden = false
     case .age(let text, let size, let bold):
@@ -282,7 +273,7 @@ final class SidebarActivityView: NativeLayoutView {
     if shouldAnimate {
       symbol.isHidden = true
       if spinner == nil { requestLayout() }
-      let indicator = ensureChild(&spinner) { NativeSpinner(size: .mini, spinning: true) }
+      let indicator = ensure(&spinner, passive: true) { NativeSpinner(size: .mini, spinning: true) }
       (indicator.isHidden, indicator.isSpinning) = (false, true)
     } else if let spinner {
       spinner.isSpinning = false
@@ -345,10 +336,10 @@ private final class RequestBadgeView: NativeLayoutView {
     fill.place(in: rect)
     let (rtl, pad, titleSize) = (isLayoutRightToLeft, Space.small, title.intrinsicContentSize)
     let titleW = ceil(titleSize.width)
-    title.place(in: rect.hSlot(pad, titleW, ceil(titleSize.height), rtl: rtl))
+    title.place(in: rect.horizontalSlot(pad, titleW, ceil(titleSize.height), rtl: rtl))
     guard !count.isHidden else { return }
     let countSize = count.intrinsicContentSize
-    count.place(in: rect.hSlot(pad + titleW + Space.tiny, ceil(countSize.width), ceil(countSize.height), rtl: rtl))
+    count.place(in: rect.horizontalSlot(pad + titleW + Space.tiny, ceil(countSize.width), ceil(countSize.height), rtl: rtl))
   }
 }
 /// Reads metadata through the active connection, scoped to the current account.

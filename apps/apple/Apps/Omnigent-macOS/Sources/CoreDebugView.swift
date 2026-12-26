@@ -122,7 +122,7 @@ struct DebugCommands {
     #endif
   }
   func menu() -> NSMenu {
-    DesktopMenu("Debug") {
+    NativeDynamicMenu("Debug") {
       $0.desktopAction(
         "Show Core Inspector", key: "d", modifiers: [.command, .option, .shift],
         perform: coreDebug?.toggle)

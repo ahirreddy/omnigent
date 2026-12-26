@@ -57,23 +57,8 @@ macro_rules! json_map {
 macro_rules! is_any {
     ($val:expr; $($pat:pat),+ $(,)?) => { matches!($val, $($pat)|+) };
 }
-macro_rules! decode_obj {
-    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* }) => { Ok::<_, String>($($ty)::+ { $($out)* }) };
-    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } ..$rest:expr $(,)?) => { Ok::<_, String>($($ty)::+ { $($out)* ..$rest }) };
-    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } = $field:ident $(, $($tail:tt)*)?) => {
-        decode_obj!(@init $obj; $($ty)::+; { $($out)* $field, } $($($tail)*)?)
-    };
-    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } $field:ident = $expr:expr $(, $($tail:tt)*)?) => {
-        decode_obj!(@init $obj; $($ty)::+; { $($out)* $field: $expr, } $($($tail)*)?)
-    };
-    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } $field:ident : $method:ident ($($arg:expr),+ $(,)?) $(, $($tail:tt)*)?) => {
-        decode_obj!(@init $obj; $($ty)::+; { $($out)* $field: $obj.$method($($arg),+)?, } $($($tail)*)?)
-    };
-    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } $field:ident : $method:ident $(, $($tail:tt)*)?) => {
-        decode_obj!(@init $obj; $($ty)::+; { $($out)* $field: $obj.$method(stringify!($field))?, } $($($tail)*)?)
-    };
-    ($obj:expr => $($ty:ident)::+ { $($body:tt)* }) => { decode_obj!(@init $obj; $($ty)::+; {} $($body)*) };
-}
+macro_rules! decode_obj { ($($tt:tt)*) => { $crate::macros::decode_obj! { $($tt)* } }; }
+macro_rules! decoders { ($($tt:tt)*) => { $crate::macros::decoders! { $($tt)* } }; }
 macro_rules! client_records {
     (@f [$(#[$m:meta])*] [$($d:path),*] $N:ident [$($out:tt)*]) => {
         $(#[$m])* #[derive(Debug, $($d,)*)] pub struct $N { $($out)* }
@@ -107,14 +92,6 @@ macro_rules! client_records {
     };
     ($( $(#[$m:meta])* $([$($d:path),* $(,)?])? $(uniffi $(($un:literal))?)? pub struct $N:ident { $($body:tt)* } )+) => {
         $(client_records!(@one $(#[$m])* $([$($d),*])? $(uniffi $(($un))?)? $N { $($body)* });)+
-    };
-}
-macro_rules! decoders {
-    ($( $v:vis fn $n:ident($o:ident, $ctx:expr) -> $($ty:ident)::+ { $($body:tt)* } )+) => {
-        $($v fn $n(value: &::serde_json::Value) -> Result<$($ty)::+, String> {
-            let $o = $crate::client::json::Obj::of(value, $ctx)?;
-            decode_obj! { $o => $($ty)::+ { $($body)* } }
-        })+
     };
 }
 macro_rules! client_methods {
@@ -216,7 +193,7 @@ pub mod inbox_items;
 mod intent_lanes;
 pub mod items;
 mod journal;
-pub(crate) mod json;
+pub(crate) use crate::json;
 pub mod paired_workspace;
 pub mod pin_order;
 pub mod proactive_agent;
@@ -453,13 +430,6 @@ client_methods! {
         listeners.entries.push((id, listener));
         id
     };
-    pub fn unsubscribe(&self, id: SubscriptionId) -> bool => {
-        let mut listeners = lock(&self.listeners);
-        let before = listeners.entries.len();
-        listeners.entries.retain(|(entry, _)| *entry != id);
-        listeners.entries.len() != before
-    };
-    pub fn listener_count(&self) -> usize => lock(&self.listeners).entries.len();
     fn dispatch(&self) => {
         let events = lock(&self.state).take_events();
         if events.is_empty() { return; }
@@ -471,10 +441,6 @@ client_methods! {
     pub async fn connect_knowing(&self, endpoint: ServerEndpoint, bearer: Option<SecretString>, expected_user_id: Option<String>, info: Option<ServerInfo>) -> ConnectedServer => {
         let connection = HostedConnection::new(endpoint, bearer, expected_user_id)?;
         dispatch!(self, self.run_connect(connection, info).await)
-    };
-    pub async fn reconnect(&self) -> ConnectedServer => {
-        let connection = lock(&self.state).connection.take().ok_or(SessionError::NotConnected)?;
-        dispatch!(self, self.run_connect(connection, None).await)
     };
     async fn run_connect(&self, mut connection: HostedConnection, info: Option<ServerInfo>) -> ConnectedServer => {
         let epoch = {
@@ -528,17 +494,12 @@ client_methods! {
         if live { state.live_sessions.insert(session_id.to_owned()); } else { state.live_sessions.remove(session_id); }
     };
     pub fn clear_live_sessions(&self) => lock(&self.state).live_sessions.clear();
-    pub fn is_live_session(&self, session_id: &str) -> bool => lock(&self.state).live_sessions.contains(session_id);
 }
 
-#[cfg(test)]
-use crate::http::HttpTransport;
 #[cfg(test)]
 pub(crate) mod test_support;
 macro_rules! test_mods { ($($m:ident),+ $(,)?) => { $(#[cfg(test)] mod $m;)+ }; }
 test_mods! {
-    discovery_tests, helpers_tests, client_tests, create_tests, configure_tests, fork_tests,
-    routing_tests, skills_tests, queue_tests, external_send_tests, export_tests,
-    attachment_previews_tests, recovery_tests, sandbox_operations_tests, agent_info_tests,
-    pull_requests_tests, workspace_pull_requests_tests, pull_request_detail_tests, journal_tests
+    tests_client, tests_families_intents, tests_creation, tests_messaging,
+    tests_harnesses, tests_projects, tests_workspace_tools, tests_admin
 }

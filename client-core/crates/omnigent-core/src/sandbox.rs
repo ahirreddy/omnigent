@@ -4,8 +4,10 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use crate::client::json::{as_object, opt_array, opt_bool, opt_object, opt_str, req_str};
-use crate::macros::{build, choose, fmt, lut, methods, pub_consts, pub_enums, pub_structs};
+use crate::json::Obj;
+use crate::macros::{
+    build, choose, decode_obj, fmt, lut, methods, pub_consts, pub_enums, pub_structs,
+};
 
 pub_consts! {
     pub const MAX_SANDBOX_REPOS: usize = 10 => "The most repositories one sandbox clones.";
@@ -30,8 +32,9 @@ pub_structs! {
     #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct GithubRepo { pub full_name: String, pub clone_url: String, pub default_branch: Option<String>, #[cfg_attr(feature = "uniffi", uniffi(name = "is_private"))] pub private: bool }
     #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct GithubRepoList { pub connected: bool, pub repos: Vec<GithubRepo>, pub truncated: bool }
     #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct RepositoryBranch { pub url: String, pub branch: Option<String>, pub pushed: Option<bool> }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ForkSandboxRepos { pub repos: Vec<SandboxRepo>, pub notes: Vec<(String, String)> }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ForkSandboxDefaults { pub repos: ForkSandboxRepos, pub profile: Option<SandboxProfile>, pub branch_check_error: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxRepoNote { pub url: String, pub note: String }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ForkSandboxRepos { pub repos: Vec<SandboxRepo>, pub notes: Vec<SandboxRepoNote> }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ForkSandboxDefaults { pub repos: Vec<SandboxRepo>, pub notes: Vec<SandboxRepoNote>, pub profile: Option<SandboxProfile>, pub branch_check_error: Option<String> }
 }
 
 impl SandboxModelStatus {
@@ -52,22 +55,11 @@ impl SandboxProfilePage {
         /// # Errors
         /// A description of the first field with the wrong shape.
         pub fn from_value(value: &Value, provider: &str) -> Result<Self, String> {
-            let object = as_object(value, "sandbox profiles")?;
-            let mut profiles = Vec::new();
-            for row in opt_array(object, "profiles")?.into_iter().flatten() {
-                let row = as_object(row, "sandbox profile")?;
-                let profile = build! { SandboxProfile {
-                    id: req_str(row, "id")?, name: req_str(row, "name")?,
-                    description: opt_str(row, "description")?.unwrap_or_default(),
-                    provider: req_str(row, "provider")?, revision: req_str(row, "revision")?,
-                } };
-                if profile.provider == provider { profiles.push(profile); }
-            }
-            Ok(build! { Self {
-                profiles, managed_providers: strings(opt_array(object, "managed_providers")?, "managed_providers")?,
-                has_more: opt_str(object, "next_cursor")?.is_some(),
-                default_profile_id: opt_object(object, "default_profile_ids")?.map(|d| opt_str(d, provider)).transpose()?.flatten().filter(|id| !id.is_empty()),
-            } })
+            let obj = Obj::of(value, "sandbox profiles")?;
+            let profiles = obj.map_objs("profiles", |r| decode_obj! { r => SandboxProfile { id: req_str, name: req_str, description: str_or, provider: req_str, revision: req_str } })?
+                .into_iter().filter(|p| p.provider == provider).collect();
+            let default_profile_id = obj.obj("default_profile_ids")?.map(|d| d.non_empty(provider)).transpose()?.flatten();
+            decode_obj! { obj => Self { = profiles, managed_providers: strs, has_more = obj.str("next_cursor")?.is_some(), = default_profile_id } }
         }
         #[must_use] pub fn requires_profile(&self, provider: &str) -> bool => "Whether a sandbox of `provider` must launch with a profile." {
             self.managed_providers.iter().any(|name| name == provider)
@@ -81,18 +73,14 @@ impl GithubRepoList {
         /// # Errors
         /// A description of the first field with the wrong shape.
         pub fn from_value(value: &Value) -> Result<Self, String> {
-            let object = as_object(value, "github repos")?;
-            let mut repos = Vec::new();
-            for row in opt_array(object, "repos")?.into_iter().flatten() {
-                let row = as_object(row, "github repo")?;
-                let full_name = req_str(row, "full_name")?;
-                repos.push(build! { GithubRepo {
-                    clone_url: opt_str(row, "clone_url")?.unwrap_or_else(|| fmt! { "https://github.com/{full_name}.git" }),
-                    full_name, default_branch: opt_str(row, "default_branch")?, private: opt_bool(row, "private")?.unwrap_or(false),
-                } });
-            }
-            let connected = opt_bool(object, "connected")?.unwrap_or(false);
-            Ok(build! { Self { repos: choose! { connected => repos; Vec::new() }, connected, truncated: opt_bool(object, "truncated")?.unwrap_or(false) } })
+            let obj = Obj::of(value, "github repos")?;
+            let repos = obj.map_objs("repos", |r| {
+                let full_name = r.req_str("full_name")?;
+                let clone_url = r.str("clone_url")?.unwrap_or_else(|| fmt! { "https://github.com/{full_name}.git" });
+                decode_obj! { r => GithubRepo { = full_name, = clone_url, default_branch: str, private: bool } }
+            })?;
+            let connected = obj.bool("connected")?;
+            decode_obj! { obj => Self { repos = choose! { connected => repos; Vec::new() }, = connected, truncated: bool } }
         }
     }
 }
@@ -186,19 +174,17 @@ methods! {
     /// # Errors
     /// A description of the first field with the wrong shape.
     pub fn github_branches(value: &Value) -> Result<Vec<String>, String> {
-        let object = as_object(value, "github branches")?;
-        if opt_bool(object, "connected")? != Some(true) { return Ok(Vec::new()); }
-        strings(opt_array(object, "branches")?, "branches")
+        let obj = Obj::of(value, "github branches")?;
+        if obj.opt_bool("connected")? != Some(true) { return Ok(Vec::new()); }
+        obj.strs("branches")
     }
     /// Decodes `GET /v1/sessions/{id}/resources/repository-branches`.
     /// # Errors
     /// A description of the first field with the wrong shape.
     pub fn repository_branches(value: &Value) -> Result<Vec<RepositoryBranch>, String> {
-        let object = as_object(value, "repository branches")?;
-        opt_array(object, "repositories")?.into_iter().flatten().map(|row| {
-            let r = as_object(row, "repository branch")?;
-            Ok(build! { RepositoryBranch { url: req_str(r, "url")?, branch: opt_str(r, "branch")?.filter(|b| !b.is_empty()), pushed: opt_bool(r, "pushed")? } })
-        }).collect()
+        Obj::of(value, "repository branches")?.map_objs("repositories", |r| {
+            decode_obj! { r => RepositoryBranch { url: req_str, branch: non_empty, pushed: opt_bool } }
+        })
     }
     #[must_use] pub fn fork_sandbox_repos(original: &[SandboxRepo], live: &[RepositoryBranch]) -> ForkSandboxRepos => "Source repos moved to pushed current branches." {
         let repeated = |urls: Vec<&str>| {
@@ -215,7 +201,7 @@ methods! {
                     Some(true) if sandbox_branch_problem(&repo.url, branch).is_none() => chosen.branch.clone_from(branch);
                     Some(false) => {
                         let fallback = choose! { repo.branch.is_empty() => "the default branch"; repo.branch.as_str() };
-                        result.notes.push((repo.url.clone(), fmt! { "\u{201c}{branch}\u{201d} isn\u{2019}t pushed. Using {fallback}." }));
+                        result.notes.push(SandboxRepoNote { url: repo.url.clone(), note: fmt! { "\u{201c}{branch}\u{201d} isn\u{2019}t pushed. Using {fallback}." } });
                     };
                     _ => {};
                 }
@@ -223,9 +209,6 @@ methods! {
             result.repos.push(chosen);
         }
         result
-    }
-    fn strings(values: Option<&Vec<Value>>, key: &str) -> Result<Vec<String>, String> {
-        values.into_iter().flatten().map(|v| v.as_str().map(str::to_owned).ok_or_else(|| fmt! { "`{key}` holds a non-string" })).collect()
     }
 }
 

@@ -1,12 +1,14 @@
 //! Session configuration: harness, model and reasoning effort, plus execution readiness.
 
-use std::collections::BTreeMap;
-
 use serde_json::{Map, Value};
 
-use crate::client::json::{as_object, opt_array, opt_bool, opt_str, put_opt, req_str};
-use crate::creation::{HarnessReadiness, needs_authentication_reason};
-use crate::macros::{build, choose, lut, methods, pub_consts, pub_enums, pub_structs, str_table};
+use crate::creation::{
+    HarnessReadiness, HarnessStatus, harness_readiness, needs_authentication_reason,
+};
+use crate::json::{Obj, put_opt};
+use crate::macros::{
+    build, choose, decode_obj, lut, methods, pub_consts, pub_enums, pub_structs, str_table,
+};
 use crate::sandbox_state::SandboxLaunch;
 
 pub_structs! {
@@ -40,17 +42,18 @@ impl ModelChoice {
         #[must_use] pub fn value(&self) -> &str => "The value sent as `model_override`: the model name, else the id." { self.model.as_deref().unwrap_or(&self.id) }
         #[must_use] pub fn matches(&self, value: Option<&str>) -> bool => "Whether `value` names this option by id or model." { value.is_some_and(|v| v == self.id || Some(v) == self.model.as_deref()) }
         pub fn from_value(value: &Value) -> Result<Self, String> => "Decodes one option (camelCase keys).\n# Errors\nA description of the first field with the wrong shape." {
-            let o = as_object(value, "model option")?;
-            let id = req_str(o, "id")?;
-            let model = opt_str(o, "model")?;
-            let display_name = opt_str(o, "displayName")?;
+            let obj = Obj::of(value, "model option")?;
+            let (id, model, display_name) = (obj.req_str("id")?, obj.str("model")?, obj.str("displayName")?);
             let title = display_name.as_deref().or(model.as_deref()).unwrap_or(&id).to_owned();
             let value = model.as_deref().unwrap_or(&id).to_owned();
-            let supported = opt_array(o, "supportedReasoningEfforts")?.map(|vs| vs.iter().map(|v| {
-                let o = as_object(v, "reasoning effort")?;
-                Ok(ReasoningChoice { reasoning_effort: req_str(o, "reasoningEffort")?, description: opt_str(o, "description")? })
+            let supported_reasoning_efforts = obj.opt_arr("supportedReasoningEfforts")?.map(|vs| vs.iter().map(|v| {
+                let r = Obj::of(v, "reasoning effort")?;
+                decode_obj! { r => ReasoningChoice { reasoning_effort: req_str("reasoningEffort"), description: str } }
             }).collect::<Result<Vec<_>, String>>()).transpose()?;
-            Ok(build! { Self { id, model, display_name, description: opt_str(o, "description")?, hidden: opt_bool(o, "hidden")?, is_default: opt_bool(o, "isDefault")?, default_reasoning_effort: opt_str(o, "defaultReasoningEffort")?, supported_reasoning_efforts: supported, title, value } })
+            decode_obj! { obj => Self {
+                = id, = model, = display_name, description: str, hidden: opt_bool, is_default: opt_bool("isDefault"),
+                default_reasoning_effort: str("defaultReasoningEffort"), = supported_reasoning_efforts, = title, = value,
+            } }
         }
         #[must_use] pub fn to_value(&self) -> Value => "The camelCase encoding [`Self::from_value`] reads." {
             let mut o = Map::new();
@@ -222,24 +225,24 @@ impl SessionConfiguration {
             Value::Object(o)
         }
         pub fn from_value(value: &Value) -> Result<Self, String> => "Decodes [`Self::to_value`]'s encoding.\n# Errors\nA description of the first field with the wrong shape." {
-            let o = as_object(value, "configuration")?;
-            let reported_reasoning_effort = o.get("reportedReasoningEffort").map(|raw| {
+            let obj = Obj::of(value, "configuration")?;
+            let reported_reasoning_effort = obj.get("reportedReasoningEffort").map(|raw| {
                 let field = serde_json::from_value(raw.clone()).map_err(|e| format!("reportedReasoningEffort: {e}"))?;
                 Ok::<_, String>(crate::reducer::ReportedValue::observation(&field).unwrap_or_default())
             }).transpose()?;
-            let models = opt_array(o, "models")?.map(|vs| vs.iter().map(ModelChoice::from_value).collect()).transpose()?.unwrap_or_default();
-            let sandbox_launch = lut! { o.get("sandboxLaunch"); None | Some(Value::Null) => None; Some(l) => SandboxLaunch::from_value(l)?.and_then(SandboxLaunch::unfinished); };
-            Ok(build! { Self {
-                agent_id: opt_str(o, "agentID")?, harness: opt_str(o, "harness")?, wrapper: opt_str(o, "wrapper")?,
-                model_override: opt_str(o, "modelOverride")?, base_model: opt_str(o, "baseModel")?, effort: opt_str(o, "effort")?,
-                model_reported: opt_bool(o, "modelReported")?, effort_reported: opt_bool(o, "effortReported")?,
-                reported_reasoning_effort, models, host_id: opt_str(o, "hostID")?, host_online: opt_bool(o, "hostOnline")?,
-                runner_online: opt_bool(o, "runnerOnline")?, runner_bound: opt_bool(o, "runnerBound")?,
-                host_resumable: opt_bool(o, "hostResumable")?, parent_id: opt_str(o, "parentID")?,
-                routing_mode: opt_str(o, "routingMode")?, approval_mode: opt_str(o, "approvalMode")?,
-                git_branch: opt_str(o, "gitBranch")?, inference_configured: opt_bool(o, "inferenceConfigured")?,
-                sandbox_launching: opt_bool(o, "sandboxLaunching")?, sandbox_launch,
-            } })
+            let sandbox_launch = lut! { obj.get("sandboxLaunch"); None | Some(Value::Null) => None; Some(l) => SandboxLaunch::from_value(l)?.and_then(SandboxLaunch::unfinished); };
+            decode_obj! { obj => Self {
+                agent_id: str("agentID"), harness: str, wrapper: str, model_override: str("modelOverride"),
+                base_model: str("baseModel"), effort: str, model_reported: opt_bool("modelReported"),
+                effort_reported: opt_bool("effortReported"), = reported_reasoning_effort,
+                models: list("models", ModelChoice::from_value), host_id: str("hostID"),
+                host_online: opt_bool("hostOnline"), runner_online: opt_bool("runnerOnline"),
+                runner_bound: opt_bool("runnerBound"), host_resumable: opt_bool("hostResumable"),
+                parent_id: str("parentID"), routing_mode: str("routingMode"),
+                approval_mode: str("approvalMode"), git_branch: str("gitBranch"),
+                inference_configured: opt_bool("inferenceConfigured"),
+                sandbox_launching: opt_bool("sandboxLaunching"), = sandbox_launch,
+            } }
         }
     }
 }
@@ -260,8 +263,8 @@ pub_structs! {
         #[cfg_attr(feature = "uniffi", uniffi(default))] pub title: String,
         #[cfg_attr(feature = "uniffi", uniffi(default))] pub preserves_history: bool,
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConfigurationHost { pub host_id: String, pub name: String, pub status: String, pub configured_harnesses: Option<BTreeMap<String, HarnessReadiness>> }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ConfigurationCatalog { pub agents: Vec<HarnessChoice>, pub host: Option<ConfigurationHost>, pub model_options: Vec<ModelChoice>, pub model_options_error: Option<String>, pub model_options_identity: Option<SessionConfiguration> }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ConfigurationHost { pub host_id: String, pub name: String, pub status: String, pub configured_harnesses: Option<Vec<HarnessStatus>> }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ConfigurationCatalog { pub agents: Vec<HarnessChoice>, pub host: Option<ConfigurationHost>, pub model_options: Vec<ModelChoice>, pub model_options_error: Option<String>, pub model_options_identity: Option<SessionConfiguration> }
 }
 impl ConfigurationEdit {
     methods! {
@@ -298,11 +301,11 @@ impl ConfigurationEdit {
 impl HarnessChoice {
     methods! {
         pub fn from_value(value: &Value) -> Result<Self, String> => "Decodes one agent row.\n# Errors\nA description of the first field with the wrong shape." {
-            let o = as_object(value, "agent")?;
-            let harness = opt_str(o, "harness")?;
+            let obj = Obj::of(value, "agent")?;
+            let harness = obj.str("harness")?;
             let title = harness_label(harness.as_deref());
             let preserves_history = listed(HISTORY_HARNESSES, &canonical_harness(harness.as_deref()));
-            Ok(build! { Self { id: req_str(o, "id")?, name: opt_str(o, "name")?.unwrap_or_default(), harness, builtin: opt_bool(o, "builtin")?, title, preserves_history } })
+            decode_obj! { obj => Self { id: req_str, name: str_or, = harness, builtin: opt_bool, = title, = preserves_history } }
         }
         #[must_use] pub fn title(&self) -> String => "The harness display label." { harness_label(self.harness.as_deref()) }
         #[must_use] pub fn preserves_history(&self) -> bool => "Whether the target harness keeps history through an in-place switch." { listed(HISTORY_HARNESSES, &canonical_harness(self.harness.as_deref())) }
@@ -311,8 +314,8 @@ impl HarnessChoice {
 impl ConfigurationHost {
     methods! {
         pub fn from_value(value: &Value) -> Result<Self, String> => "Decodes one host row.\n# Errors\nA description of the first field with the wrong shape." {
-            let o = as_object(value, "host")?;
-            Ok(build! { Self { host_id: req_str(o, "host_id")?, name: req_str(o, "name")?, status: req_str(o, "status")?, configured_harnesses: crate::creation::configured_harnesses(o)? } })
+            let obj = Obj::of(value, "host")?;
+            decode_obj! { obj => Self { host_id: req_str, name: req_str, status: req_str, configured_harnesses = crate::creation::configured_harnesses(obj)? } }
         }
     }
 }
@@ -331,7 +334,7 @@ impl ConfigurationCatalog {
             if target.builtin != Some(true) { return reason("Only built-in agents can be selected here."); }
             if !target.preserves_history() { return reason("This target cannot preserve history during an in-place switch."); }
             let Some(host) = self.host.as_ref().filter(|h| Some(h.host_id.as_str()) == current.host_id.as_deref() && h.status == "online") else { return reason("The session's host must be online."); };
-            let readiness = target.harness.as_deref().and_then(|h| { let hs = host.configured_harnesses.as_ref()?; hs.get(&canonical_harness(Some(h))).or_else(|| hs.get(h)).copied() });
+            let readiness = target.harness.as_deref().and_then(|h| { let hs = host.configured_harnesses.as_deref(); harness_readiness(hs, &canonical_harness(Some(h))).or_else(|| harness_readiness(hs, h)) });
             lut! { readiness; None => reason("Host readiness has not been reported."); Some(HarnessReadiness::Ready) => None; Some(HarnessReadiness::NeedsAuthentication) => needs_authentication_reason(target.harness.as_deref()); Some(_) => reason("This harness is not configured on the host."); }
         }
     }

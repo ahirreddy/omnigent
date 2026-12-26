@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import socket
 from collections.abc import AsyncIterator, Iterator
 from typing import Any, cast
 
@@ -37,6 +36,7 @@ from omnigent.runner.browser_host import (
     BrowserHostSettings,
 )
 from omnigent.stores.conversation_store import SCHEDULED_TASK_RUN_LABEL_KEY
+from tests._helpers.live_server import find_free_port
 
 SECRET = "a1" * 32
 OTHER_SECRET = "b2" * 32
@@ -56,12 +56,6 @@ async def _gate(secret: str) -> AsyncIterator[int]:
 
     async with serve(hold, "127.0.0.1", 0, process_request=authorize) as server:
         yield next(iter(server.sockets)).getsockname()[1]
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 def _attach(port: int, secret: str) -> dict[str, Any]:
@@ -105,7 +99,7 @@ async def test_the_app_browser_is_used_only_when_its_gate_answers_here() -> None
         async with _relay({"attach": _attach(port, OTHER_SECRET)}, sent) as client:
             with pytest.raises(BrowserUnavailableError, match="HTTP 403") as refused:
                 await app_backend(client, "conv_a")
-    async with _relay({"attach": _attach(_free_port(), SECRET)}, sent) as client:
+    async with _relay({"attach": _attach(find_free_port(), SECRET)}, sent) as client:
         with pytest.raises(BrowserUnavailableError, match="nothing here answered") as absent:
             await app_backend(client, "conv_a")
 
@@ -254,7 +248,10 @@ def remote_backend(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     pending_approvals.reset_for_tests()
 
 
-async def _answer(elicitation_id: str, approved: bool, content: dict[str, Any] | None) -> None:
+async def answer_elicitation(
+    elicitation_id: str, approved: bool, content: dict[str, Any] | None = None
+) -> None:
+    """Resolve the elicitation once the runner waits on it."""
     for _ in range(500):
         if pending_approvals.resolve(elicitation_id, approved, content):
             return
@@ -273,7 +270,8 @@ async def test_with_both_browsers_the_owner_is_asked_once_and_the_answer_kept(
                 cast(BrowserHostManager, _HostsRunHere()), lambda _s, _e: None, client
             )
             backend, _ = await asyncio.gather(
-                resolver.resolve("conv_a"), _answer("elicit_1", True, {"browser": choice})
+                resolver.resolve("conv_a"),
+                answer_elicitation("elicit_1", True, {"browser": choice}),
             )
             again = await resolver.resolve("conv_a")
         for each in (backend, again):
@@ -300,7 +298,7 @@ async def test_a_declined_question_keeps_the_mac_browser_and_is_not_asked_again(
                 cast(BrowserHostManager, _HostsRunHere()), lambda _s, _e: None, client
             )
             backend, _ = await asyncio.gather(
-                resolver.resolve("conv_a"), _answer("elicit_1", False, None)
+                resolver.resolve("conv_a"), answer_elicitation("elicit_1", False)
             )
             again = await resolver.resolve("conv_a")
         for each in (backend, again):

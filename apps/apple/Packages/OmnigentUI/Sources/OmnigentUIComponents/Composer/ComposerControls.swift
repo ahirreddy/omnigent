@@ -466,7 +466,7 @@ extension DeliveryState {
   _ text: String, dismiss: (@MainActor () -> Void)?, in ctx: NativeViewContext
 ) -> NativeView {
   let close = dismiss.map {
-    ctx.actionButton(
+    ctx.button(
       "Dismiss", symbol: "xmark", iconOnly: true, id: "composer-command-notice-dismiss", action: $0)
   }
   let body = contentLabel(text, font: Theme.codeFont, selectable: true)
@@ -483,7 +483,7 @@ extension DeliveryState {
     notice.isOffline || notice.isFailure
     ? contentIcon("wifi.slash", size: 14, color: color) : inspectorSpinner(compact: true)
   let label = ctx.text(notice.message, style: .callout, color: color, lines: 2)
-  let retry = reconnect.map { ctx.actionButton("Reconnect", id: "composer-reconnect", action: $0) }
+  let retry = reconnect.map { ctx.button("Reconnect", id: "composer-reconnect", action: $0) }
   return NativeStack.iconRow(
     icon, label, trailing: [retry], spacing: Gap.small, insets: .edges(Gap.medium, 0),
     alignment: .center

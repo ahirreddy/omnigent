@@ -14,17 +14,11 @@ private typealias TState = TerminalConnectionState
 @MainActor private func connectedStore(sockets: FakeWebSocketTransport) async throws
   -> ConnectionStore
 {
-  let core = try ClientCore(
-    http: FakeHttpTransport(routes: [
-      "/.well-known/omnigent.json": .json(ManifestFixtures.localNoAuth),
-      "/v1/info": .json(#"{"single_user":true,"accounts_enabled":false}"#),
-      "/v1/me": .json(#"{"user_id":"local"}"#),
-      "/v1/sessions": .json(#"{"object":"list","data":[],"has_more":false}"#),
-    ]), streams: FakeEventStreamTransport(), sockets: sockets, clock: SystemClock(),
-    scheduler: TaskScheduler(), secureStore: InMemorySecureStore(), entropy: FixedEntropySource(),
-    config: HostConfig(urlPolicy: .development, oidcRedirect: .none))
+  let core = try makeTestCore(
+    http: localBootstrapServer().http, sockets: sockets, clock: SystemClock(),
+    scheduler: TaskScheduler())
   let store = ConnectionStore(core: core)
-  await store.connect(serverURL: "http://127.0.0.1:6767")
+  await store.connect(serverURL: TestJSON.localBase)
   #expect(store.isSignedIn, "phase: \(store.phase)")
   return store
 }
@@ -33,11 +27,6 @@ private func attachSocket(_ sockets: FakeWebSocketTransport) async -> OpenedWebS
     let opened = await sockets.waitForOpenedSocket()
     if opened.request.url.contains("/attach") { return opened }
   }
-}
-private func waitFor(_ cond: () -> Bool) async throws {
-  let end = ContinuousClock.now + .seconds(10)
-  while !cond(), ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(5)) }
-  #expect(cond())
 }
 @MainActor @Suite(.serialized, .timeLimit(.minutes(1))) struct TerminalConnectionStateTests {
   @Test func stateMappingAndErrors() throws {
@@ -66,18 +55,16 @@ private func waitFor(_ cond: () -> Bool) async throws {
     let guidance =
       "Can’t reconnect to this terminal. Check the connection to the session’s host and try again."
     chk(mapped.allSatisfy { map($0.0) == $0.1 }, bud.message == guidance)
-    for (failure, signIn, offersRO) in [
-      (TerminalAttachFailure.accessDenied(detail: "owner only", readOnly: false), false, true),
-      (.accessDenied(detail: "x", readOnly: false), true, true),
-      (.accessDenied(detail: "x", readOnly: true), true, false),
-      (.authenticationRequired(detail: "x"), true, false), (.serverError(reason: "x"), true, false),
-      (.wrongReplica, true, false),
+    for (failure, signIn) in [
+      (TerminalAttachFailure.accessDenied(detail: "owner only", readOnly: false), false),
+      (.accessDenied(detail: "x", readOnly: false), true),
+      (.accessDenied(detail: "x", readOnly: true), true),
+      (.authenticationRequired(detail: "x"), true), (.serverError(reason: "x"), true),
+      (.wrongReplica, true),
     ] {
       let got = try fail(
         .failed(failure: failure, message: "denied: owner only", requiresSignIn: signIn))
-      chk(
-        got.readOnlyMayWork == offersRO, got.requiresSignIn == signIn,
-        got.message.contains("owner only"))
+      chk(got.requiresSignIn == signIn, got.message.contains("owner only"))
     }
   }
   @Test func readOnlyWritableResizeReconnectAndCloses() async throws {
@@ -108,7 +95,6 @@ private func waitFor(_ cond: () -> Bool) async throws {
     opened.sink.opened()
     let attached = await states.next()
     roConn.send([1, 2, 3])
-    try await waitFor { roConn.droppedInputBytes == 3 }
     opened.sink.message(message: .binary(bytes: Data("seed".utf8)))
     let seed = await output.next()
     opened.sink.ended(end: .closed(code: 4405, reason: "detached"))
@@ -117,12 +103,7 @@ private func waitFor(_ cond: () -> Bool) async throws {
     conn.send([104, 105])
     try await waitFor { socket.handle.sentBinaries.contains(Data([104, 105])) }
     conn.resize(try #require(TerminalGridSize(columns: 80, rows: 24)))
-    let clean = conn.state.acceptsInput && conn.droppedInputBytes == 0 && conn.notices.isEmpty
-    let huge = try #require(TerminalGridSize(columns: 1_000_000, rows: 1_000_000))
-    for _ in 0..<60 { conn.resize(huge) }
-    let capped = conn.notices.count == 50 && conn.notices.last?.contains("Could not resize") == true
-    conn.dismissNotices()
-    let dismissed = conn.notices.isEmpty
+    let clean = conn.state.acceptsInput
     socket.sink.ended(end: .failed(failure: .offline(message: "connection lost")))
     try await waitFor { if case .reconnecting = conn.state { true } else { false } }
     conn.foreground()
@@ -144,8 +125,8 @@ private func waitFor(_ cond: () -> Bool) async throws {
       idleRO, connRO, opened.request.url.contains("read_only=true"),
       attached == .attached(readOnly: true), !roConn.state.acceptsInput,
       opened.handle.sentBinaries.isEmpty, seed == .bytes(Array("seed".utf8)),
-      detached == .closed(.detached(reason: "detached")), clean, capped, dismissed,
-      conn.sessionID == "conv_a", conn.terminalID == "terminal_zsh_u-1", got)
+      detached == .closed(.detached(reason: "detached")), clean,
+      conn.terminalID == "terminal_zsh_u-1", got)
   }
   @Test func surfaceLifetimeFailureAndHarness() async throws {
     _ = (SystemSideEffects.install(), SystemSideEffects.reset())
@@ -159,14 +140,13 @@ private func waitFor(_ cond: () -> Bool) async throws {
     let ctrl = { store.controller(for: $0, permissionLevel: 4, hostID: nil) }
     let hCtl = { store.harnessController(permissionLevel: 4, hostID: nil) }
     let initFail =
-      store.sessionID == "conv_a" && ctrl("t1") == nil && store.controllers.isEmpty
-      && store.lastError == .appCreationFailed
+      ctrl("t1") == nil && store.controllers.isEmpty && store.lastError == .appCreationFailed
     failure = nil
     let (first, second) = (try #require(ctrl("t1")), try #require(ctrl("t2")))
     let cached =
       store.lastError == nil && ctrl("t1") === first && second !== first
       && store.controllers.count == 2
-    _ = (store.foreground(), store.close("t1"))
+    store.close("t1")
     let closed = store.controllers["t1"] == nil && store.controllers.count == 1
     store.close("never opened")
     let reopened = ctrl("t1") !== first && hCtl() == nil

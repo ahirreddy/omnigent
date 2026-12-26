@@ -1,4 +1,9 @@
-//! Shared test support: compact table and assertion macros.
+//! Shared test support: compact table, assertion, and fixture-loading helpers.
+
+#![allow(
+    clippy::redundant_pub_crate,
+    reason = "shared across crate test modules"
+)]
 
 /// Runs `$body` for each `;`-separated value bound to `$p` without `rustfmt` expanding rows.
 macro_rules! for_cases {
@@ -37,15 +42,43 @@ macro_rules! asserts {
 }
 
 /// Asserts that `format!("{val:?}")` contains every `|`-separated needle in `wants`.
-#[allow(
-    clippy::redundant_pub_crate,
-    reason = "shared across crate test modules"
-)]
 pub(crate) fn dbg_has(val: &impl std::fmt::Debug, wants: &str) {
     let text = format!("{val:?}");
     for want in wants.split('|') {
         assert!(text.contains(want), "got {text}, missing {want}");
     }
+}
+
+/// Resolves a path relative to `client-core/fixtures/`.
+pub(crate) fn fixture_path(rel: &str) -> String {
+    format!("{}/../../fixtures/{rel}", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Reads raw bytes of a fixture relative to `client-core/fixtures/`.
+pub(crate) fn fixture_bytes(rel: &str) -> Vec<u8> {
+    let full = fixture_path(rel);
+    std::fs::read(&full).unwrap_or_else(|e| panic!("reading {full}: {e}"))
+}
+
+/// Reads UTF-8 text of a fixture relative to `client-core/fixtures/`.
+pub(crate) fn fixture_text(rel: &str) -> String {
+    let full = fixture_path(rel);
+    std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("reading {full}: {e}"))
+}
+
+/// Parses a JSON fixture relative to `client-core/fixtures/`.
+pub(crate) fn fixture_json(rel: &str) -> serde_json::Value {
+    let text = fixture_text(rel);
+    serde_json::from_str(&text).unwrap_or_else(|e| panic!("parsing {rel}: {e}"))
+}
+
+/// Parses every non-empty line of a JSONL fixture relative to `client-core/fixtures/`.
+pub(crate) fn fixture_lines(rel: &str) -> Vec<serde_json::Value> {
+    fixture_text(rel)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("parsing {rel}: {e}")))
+        .collect()
 }
 
 /// Asserts every `val => wants;` pair via [`dbg_has`] without `rustfmt` wrapping.

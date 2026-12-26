@@ -16,7 +16,10 @@ let package = Package(
   name: "OmnigentPlatform",
   platforms: [.iOS("26.0"), .macOS("26.0")],
   products: [.library(name: "OmnigentPlatform", targets: ["OmnigentPlatform"])],
-  dependencies: [.package(path: "../OmnigentViewTesting")],
+  dependencies: [
+    .package(path: "../OmnigentViewTesting"),
+    .package(path: "../OmnigentTestSupport"),
+  ],
   targets: [
     .target(name: "OmnigentPlatform", swiftSettings: strictSwiftSettings),
     .testTarget(
@@ -24,6 +27,7 @@ let package = Package(
       dependencies: [
         "OmnigentPlatform",
         .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
+        .product(name: "OmnigentTestPrimitives", package: "OmnigentTestSupport"),
       ],
       swiftSettings: strictSwiftSettings),
   ],

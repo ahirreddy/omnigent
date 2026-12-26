@@ -125,36 +125,27 @@ final class QueueStripHost: NativeSlot {
   {
     let (title, id) = (kind.title(in: values.locale), kind.identifier(for: msg.id))
     let help = kind.help(running: isRunning, locale: values.locale)
-    let run = { [weak self] in self?.perform(kind, id: msg.id) }
+    let btn = ContentAction(title, symbol: kind.symbol, in: values) { [weak self] in
+      self?.perform(kind, id: msg.id)
+    }
+    btn.setButtonTint(.secondaryLabel)
     #if os(macOS)
-      let btn = MacDecisionButton(frame: .zero)
-      (btn.secondary, btn.controlSize, btn.imageScaling) = (true, .small, .scaleProportionallyDown)
+      (btn.controlSize, btn.imageScaling) = (.small, .scaleProportionallyDown)
       btn.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
-      (btn.contentTintColor, btn.onPress) = (.secondaryLabelColor, { _ in run() })
-      btn.identify(id, title: title)
-      btn.imagePosition = kind.symbol == nil ? .noImage : .imageLeading
-      btn.image = kind.symbol.flatMap {
-        NativeImage.symbol($0, pointSize: NSFont.smallSystemFontSize)
-      }
+      if let sym = kind.symbol { btn.image = .sym(sym, NSFont.smallSystemFontSize) }
     #else
-      let btn = NativeButton("")
-      btn.setSymbolTint(.secondaryLabel)
-      btn.onPress = run
       let size = values.font(.subheadline).pointSize
-      var cfg = UIButton.Configuration.plain()
-      (cfg.title, cfg.image) = (title, kind.symbol.flatMap { UIImage(systemName: $0) })
-      (cfg.imagePadding, cfg.contentInsets) = (Gap.extraSmall, .zero)
-      cfg.preferredSymbolConfigurationForImage = .init(pointSize: size, weight: .regular)
-      cfg.titleTextAttributesTransformer = .init {
+      btn.configuration?.imagePadding = Gap.extraSmall
+      btn.configuration?.contentInsets = .zero
+      btn.configuration?.preferredSymbolConfigurationForImage = .init(pointSize: size, weight: .regular)
+      btn.configuration?.titleTextAttributesTransformer = .init {
         var attrs = $0
         attrs.font = .systemFont(ofSize: size)
         return attrs
       }
-      btn.configuration = cfg
     #endif
     btn.configureAccessibility(id: id, label: title, help: help)
-    btn.setToolTip(help)
-    btn.isEnabled = values.isEnabled
+    btn.explain(help)
     let fit = btn.intrinsicContentSize
     return SizedContent(
       btn, width: fit.width + 4, height: max(platformValue(mac: 22, ios: 44), fit.height))

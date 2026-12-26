@@ -1,5 +1,6 @@
+public import Dispatch
 public import Foundation
-import Network
+public import Network
 import OSLog
 import Synchronization
 
@@ -10,17 +11,22 @@ public enum TestServerError: Error, Sendable {
   /// The server could not write to a connection.
   case sendFailed(String)
 }
-private func startLoopback(
-  queueLabel: String, configure: (NWParameters) -> Void = { _ in },
-  onConnection: @escaping @Sendable (ConnectionBox, DispatchQueue) -> Void
+/// Starts a TCP listener bound to an ephemeral loopback port.
+public func startLoopback(
+  queueLabel: String, bindIPv4Loopback: Bool = false, configure: (NWParameters) -> Void = { _ in },
+  onConnection: @escaping @Sendable (NWConnection, DispatchQueue) -> Void
 ) async throws -> (NWListener, UInt16) {
   let params = NWParameters.tcp
-  (params.acceptLocalOnly, params.requiredInterfaceType) = (true, .loopback)
+  if bindIPv4Loopback {
+    params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+  } else {
+    (params.acceptLocalOnly, params.requiredInterfaceType) = (true, .loopback)
+  }
   configure(params)
-  let (listener, queue) = (
-    try NWListener(using: params, on: .any), DispatchQueue(label: queueLabel)
-  )
-  listener.newConnectionHandler = { onConnection(ConnectionBox($0), queue) }
+  let listener =
+    bindIPv4Loopback ? try NWListener(using: params) : try NWListener(using: params, on: .any)
+  let queue = DispatchQueue(label: queueLabel)
+  listener.newConnectionHandler = { onConnection($0, queue) }
   let port: UInt16 = try await withCheckedThrowingContinuation { cont in
     let done = Locked(false)
     let claim: @Sendable () -> Bool = {
@@ -83,7 +89,7 @@ private final class ConnectionBox: @unchecked Sendable {
     try await send(content, context: .init(identifier: "frame", metadata: [meta]))
   }
 }
-final class Locked<Value: Sendable>: Sendable {
+private final class Locked<Value: Sendable>: Sendable {
   let lock: Mutex<Value>
   init(_ value: Value) { lock = Mutex(value) }
   func with<Out: Sendable>(_ body: (inout Value) throws -> Out) rethrows -> Out {
@@ -123,10 +129,15 @@ public final class MockHTTPServer: Sendable {
     (self.listener, self.port, self.recorded) = (listener, port, recorded)
   }
   /// Starts a server answering each request with `handler`.
-  public static func start(handler: @escaping Handler) async throws -> MockHTTPServer {
+  public static func start(bindIPv4Loopback: Bool = false, handler: @escaping Handler) async throws
+    -> MockHTTPServer
+  {
     let recorded = Locked<[Request]>([])
     let label = "omnigent.test.mock-http"
-    let (listener, port) = try await startLoopback(queueLabel: label) { box, queue in
+    let (listener, port) = try await startLoopback(
+      queueLabel: label, bindIPv4Loopback: bindIPv4Loopback
+    ) { conn, queue in
+      let box = ConnectionBox(conn)
       Task { await Self.serve(box, queue: queue, handler: handler, recorded: recorded) }
     }
     return MockHTTPServer(listener: listener, port: port, recorded: recorded)
@@ -185,8 +196,8 @@ public final class MockHTTPServer: Sendable {
     func head(_ status: Int, _ headers: [String: String]) -> Data {
       let reason =
         [
-          200: "OK", 201: "Created", 302: "Found", 400: "Bad Request", 403: "Forbidden",
-          404: "Not Found", 500: "Internal Server Error",
+          200: "OK", 201: "Created", 204: "No Content", 302: "Found", 400: "Bad Request",
+          403: "Forbidden", 404: "Not Found", 500: "Internal Server Error",
         ][status] ?? "Status \(status)"
       let lines = headers.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)\r\n" }.joined()
       return Data("HTTP/1.1 \(status) \(reason)\r\n\(lines)\r\n".utf8)
@@ -228,7 +239,8 @@ public final class MockWebSocketServer: Sendable {
         webSocket.autoReplyPing = true
         $0.defaultProtocolStack.applicationProtocols.insert(webSocket, at: 0)
       },
-      onConnection: { box, queue in
+      onConnection: { conn, queue in
+        let box = ConnectionBox(conn)
         state.with { $0.0.append(box) }
         Task { await Self.serve(box, queue: queue, echoPrefix: echoPrefix, state: state) }
       })

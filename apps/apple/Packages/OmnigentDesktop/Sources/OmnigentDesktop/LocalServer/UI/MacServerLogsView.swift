@@ -36,17 +36,11 @@ public enum ModalLoop {
   }
 }
 enum DesktopAlert {
-  static func make(title: String, message: String, style: NSAlert.Style = .informational, buttons: [String]) -> NSAlert {
-    let alert = NSAlert()
-    (alert.alertStyle, alert.messageText, alert.informativeText) = (style, title, message)
-    buttons.forEach { _ = alert.addButton(withTitle: $0) }
-    return alert
-  }
   static func present(
     title: String, message: String, style: NSAlert.Style = .informational, buttons: [String],
     on mainWindow: NSWindow? = NSApplication.shared.mainWindow
   ) async -> NSApplication.ModalResponse {
-    let alert = make(title: title, message: message, style: style, buttons: buttons)
+    let alert = NSAlert.make(title, message: message, style: style, buttons: buttons)
     NSApplication.shared.activate()
     guard let win = mainWindow, win.isVisible, win.attachedSheet == nil else { return await ModalLoop.run { alert.runModal() } }
     return await withCheckedContinuation { cont in alert.beginSheetModal(for: win) { cont.resume(returning: $0) } }
@@ -89,10 +83,6 @@ extension LocalHostStatus {
 extension DesktopController {
   /// Shows the server logs window.
   public func showServerLogs() { serverLogs.present() }
-  func showServerLogs(openServerWindow: @escaping (ServerWindowID) -> Void) {
-    router.attachWindowOpener(openServerWindow)
-    showServerLogs()
-  }
 }
 final class MacLogOutput: NSScrollView {
   let textView: NSTextView
@@ -276,10 +266,9 @@ public final class LocalServerLogsWindow: NSWindowController, NSWindowDelegate {
   /// Window identifier and autosave frame key.
   public static let id = "omnigent.local-server.logs"
   private let manager: LocalServerManager
-  /// Creates a logs controller for the local server and optionally connects window routing.
-  public init(manager: LocalServerManager, router: DesktopRouter? = nil, openServerWindow: ((ServerWindowID) -> Void)? = nil) {
+  /// Creates a logs controller for the local server.
+  public init(manager: LocalServerManager) {
     self.manager = manager
-    if let openServerWindow { router?.attachWindowOpener(openServerWindow) }
     super.init(window: nil)
   }
   @available(*, unavailable) required init?(coder: NSCoder) { nil }

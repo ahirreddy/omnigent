@@ -212,7 +212,6 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
     var pendingTexts: [String] { queue.pendingTexts }
     var drawsAhead: Bool { queue.context?.raster != nil }
     var hasContext: Bool { queue.context != nil }
-    func takeDocument(for key: MsgDocKey) -> MsgDoc? { store.documents.cached(key) }
     func draw(_ doc: MsgDoc, width: CGFloat, scale: CGFloat, style: MTRasterStyle, ifNeeded: (@Sendable () -> Bool)? = nil) {
       let key = MTRasterKey(document: doc.serial, width: width, scale: scale)
       guard !store.rasters.contains(key), ifNeeded != nil || drawingKeys.withLock({ $0.insert(key).inserted }) else { return }

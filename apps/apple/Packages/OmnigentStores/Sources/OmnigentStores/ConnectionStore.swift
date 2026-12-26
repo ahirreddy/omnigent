@@ -533,8 +533,7 @@ extension ConnectionStore {
     case .sessionClosed(let id): conversations[id]?.closed()
     case .sessionSuperseded(let id, let target): conversations[id]?.superseded(by: target)
     case .sessionJournalAppended(let id, let entry): tasksStores[id]?.journalAppended(entry)
-    case .changedFiles(let id, let env, let update):
-      workspaceStores[id]?.changedFilesInvalidated(environmentID: env, update: update)
+    case .changedFiles(let id, _, _):
       let changed = sessionList.session(id)
       for open in workspaceStores.keys
       where open == id || Self.sharesWorkspace(changed, sessionList.session(open)) {

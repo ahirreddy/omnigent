@@ -502,10 +502,6 @@ nonisolated public struct WorkspacePathSearchResult: Hashable, Sendable {
   public internal(set) var environmentIsAbsent = false
   @ObservationIgnored private var environmentRead: Task<Void, Never>?
   @ObservationIgnored private var checkedConnection: Int?
-  /// Bumped when the server invalidated the changed files.
-  public private(set) var changesRevision = 0
-  /// The changed files the core re-read on the last invalidation.
-  public private(set) var lastChangedFiles: ChangedFilesUpdate?
   /// The last failure outside a throwing call.
   public internal(set) var lastError: CoreError?
   @ObservationIgnored var ownerMayBrowse: () -> Bool = { false }
@@ -521,10 +517,6 @@ nonisolated public struct WorkspacePathSearchResult: Hashable, Sendable {
   private func browse(_ path: String) throws -> WorkspaceBrowseLocation {
     try core.workspaceBrowseLocation(
       sessionId: sessionID, environmentId: environmentID, path: path, allowHost: canBrowseHost)
-  }
-  func changedFilesInvalidated(environmentID: String, update: ChangedFilesUpdate) {
-    guard environmentID == self.environmentID else { return }
-    (lastChangedFiles, changesRevision) = (update, changesRevision + 1)
   }
   /// One page of the directory `path`, in tree order.
   public func listDirectory(_ path: String, after cursor: String? = nil) async throws

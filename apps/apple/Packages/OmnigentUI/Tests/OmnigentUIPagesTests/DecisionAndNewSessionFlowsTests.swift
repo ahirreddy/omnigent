@@ -17,7 +17,6 @@ private typealias Card = OmnigentUIComponents.DecisionCard
 private typealias DResp = DecisionResponse
 private typealias Conv = ConversationViewState
 private typealias NewOpts = NewSessionOptions
-private typealias NSState = NewSessionViewState
 @Suite("Decision & new session cross-platform rules") @MainActor
 struct DecisionAndNewSessionRulesTests {
   @Test func decisionAvailabilityDockFormMentionsAndAliases() async {
@@ -377,16 +376,6 @@ struct DecisionAndNewSessionRulesTests {
   }
   @Suite("New session page, menus, agents, profiles, repos, browser & hosts", .serialized)
   @MainActor struct NewSessionFlowsTests {
-    private static let catalog = CreationCatalog(
-      hosts: [
-        CreationHost(hostId: "mac", name: "Mac", status: "online"),
-        .init(hostId: "gone", name: "Old box", status: "offline"),
-      ],
-      agents: [
-        CreationAgent(id: "c1", name: "Claude One", harness: "claude", description: "Writes code"),
-        .init(id: "x1", name: "", harness: "codex"),
-        .init(id: "x2", name: "Codex Two", harness: "codex"),
-      ])
     @Test func optionsBarMenusCreateAgentAndProfiles() async throws {
       let (log, worktrees) = (ActionLog(), Val<[NewSessionWorktreeChoice]>([]))
       var optActs = NewSessionOptionActions(
@@ -444,7 +433,7 @@ struct DecisionAndNewSessionRulesTests {
             defaultBranch: nil, isPrivate: true),
         ], branches: ["acme/app": ["main", "dev"]])
       let (defs, server, chosenHost) = (
-        try makeDefs("remote-hosts"), try reqURL("https://example.test/service"), ActionLog()
+        try isolatedDefaults("remote-hosts"), try reqURL("https://example.test/service"), ActionLog()
       )
       let history = RemoteHostLaunchHistory(defaults: defs)
       let liveProvider = RemoteHostProvider(
@@ -564,7 +553,7 @@ struct DecisionAndNewSessionRulesTests {
               && saved.value.first?.mcpServers.first?.command == "npx" && scr.fields.count == base))
       }
     }
-    @Test func folderBrowserAndNewSessionSheetLifecycle() async throws {
+    @Test func folderBrowserLifecycle() async throws {
       var (reads, folderChosen, holds): ([String?], [String], Bool) = ([], [], false)
       var heldLoads: [CheckedContinuation<Void, Never>] = []
       let listings: [String: FolderListing] = [
@@ -574,30 +563,6 @@ struct DecisionAndNewSessionRulesTests {
             .init(path: "/home/me/src", name: "src"), .init(path: "/home/me/docs", name: "docs"),
           ]), "/home": .init(path: "/home", parent: "/", folders: []),
       ]
-      let (events, created, changes) = (
-        ActionLog(), Val<[(CreationSelection, String, String)]>([]), Val<[CreationSelection]>([])
-      )
-      let unavailable = Val<(@MainActor (CreationSelection) -> String?)>({ _ in nil })
-      let actions = NewSessionActions(
-        unavailableReason: { unavailable.value($0) },
-        selectionChanged: { changes.value.append($0) },
-        create: { created.value.append(($0, $1, $2)) }, reload: events.tap("reload"),
-        acknowledgeUncertain: events.tap("acknowledge"), cancel: events.tap("cancel"))
-      func sheetHost(_ model: Val<NSState>, initial: CreationSelection = .init()) -> NSView {
-        ComposerSheetHost { env in
-          ObservedSlot {
-            model.value
-          } apply: { state, slot in
-            let sheet = NewSessionView(state: state, actions: actions, initialSelection: initial)
-            slot.mount({ sheet.makeView(in: env) }, { sheet.update($0, in: env) })
-          }
-        }
-      }
-      let model = Val(NSState(catalog: .failed(message: "No route")))
-      let cascade = Val(
-        NSState(
-          catalog: .loaded(Self.catalog),
-          workspaces: .loaded([.init(path: "/src/one", name: "one")])))
       try await withSlot(
         FolderBrowserView(
           initialPath: nil,
@@ -608,9 +573,6 @@ struct DecisionAndNewSessionRulesTests {
           }, choose: { folderChosen.append($0) }, cancel: {}
         ).makeView(in: Ctx()), width: 640, height: 600
       ) { scr in
-        @MainActor func btn(_ title: String) throws -> NSButton {
-          try req(scr.drawnViews.compactMap { $0 as? NSButton }.first { $0.title == title })
-        }
         try await scr.drive(
           .slp(0.4), .drain,
           .act { win in
@@ -626,29 +588,7 @@ struct DecisionAndNewSessionRulesTests {
           },
           .exp(
             folderChosen == ["/home/me/docs"] && reads == [nil, "/home/me/src", "/home"]
-              && scr.fields.first?.stringValue == "/home"),
-          .show(sheetHost(model, initial: .init(hostId: "mac", agentId: "c1"))), .slp(0.4),
-          .hit("creation-catalog-retry"), events.got(["reload"]),
-          .run {
-            model.value = NSState(
-              catalog: .loaded(Self.catalog),
-              workspaces: .loaded([.init(path: "/src/one", name: "one")]),
-              models: .loaded([.init(id: "fast-id", model: "fast", displayName: "Fast")]))
-          }, .wait, .mnu(3, "Fast"), .wait, .typ(0, "/src/app"), .typ(1, "A title"),
-          .act { try $0.view(ContentField.self, id: "creation-first-message").focus() },
-          .type("Fix it"), .act { try $0.click(btn("Create")) },
-          .exp(
-            created.value.first?.0.workspace == "/src/app"
-              && created.value.first?.0.model == "fast" && created.value.first?.2 == "Fix it"),
-          .run { model.value.phase = .uncertain(message: "Lost it") }, .wait, .endScroll,
-          .hit("creation-acknowledge-uncertain"), .exp(events.last == "acknowledge"),
-          .run { unavailable.value = { $0.agentId == "x1" ? "Not on this host" : nil } },
-          .show(
-            sheetHost(
-              cascade, initial: .init(hostId: "mac", agentId: "c1", workspace: "", model: "fast"))),
-          .slp(0.4), .mnu(1, "Codex"), .wait,
-          .exp(changes.value.last?.agentId == "x2" && changes.value.last?.model == nil),
-          .mnu(3, "/src/one"), .wait, .exp(scr.fields.first?.stringValue == "/src/one"))
+              && scr.fields.first?.stringValue == "/home"))
       }
     }
   }

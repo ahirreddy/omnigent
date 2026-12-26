@@ -17,7 +17,7 @@ pub_enums! {
 impl DeepLinkRoute {
     methods! {
         #[must_use] pub fn encoded_path(&self) -> String => "The SPA path with the session id percent-encoded, safe to put in a URL path." {
-            lut! { self; Self::Home => "/".to_owned(); Self::Conversation { session_id } => format!("/c/{}", encode_segment(session_id)); }
+            lut! { self; Self::Home => "/".to_owned(); Self::Conversation { session_id } => format!("/c/{}", percent_encode(session_id)); }
         }
     }
 }
@@ -38,17 +38,37 @@ methods! {
         }
         String::from_utf8(bytes).ok()
     }
+    pub(crate) fn percent_decode_strict(raw: &str, plus_as_space: bool) -> Option<String> {
+        let (mut bytes, mut input) = (Vec::with_capacity(raw.len()), raw.bytes());
+        while let Some(byte) = input.next() {
+            lut! { byte;
+                b'+' if plus_as_space => bytes.push(b' ');
+                b'%' => bytes.push((hex_value(input.next()?)? << 4) | hex_value(input.next()?)?);
+                other => bytes.push(other);
+            }
+        }
+        String::from_utf8(bytes).ok()
+    }
     pub(crate) const fn hex_value(byte: u8) -> Option<u8> {
         lut! { byte; b'0'..=b'9' => Some(byte - b'0'); b'a'..=b'f' => Some(byte - b'a' + 10); b'A'..=b'F' => Some(byte - b'A' + 10); _ => None; }
     }
-    fn hex_digit(value: u8) -> char { char::from(lut! { value & 0x0F; d @ 0..=9 => b'0' + d; d => b'A' + (d - 10); }) }
-    fn encode_segment(text: &str) -> String {
-        let mut out = String::with_capacity(text.len());
-        for b in text.bytes() {
-            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') { out.push(char::from(b)); }
-            else { out.push('%'); out.push(hex_digit(b >> 4)); out.push(hex_digit(b)); }
-        }
+    pub(crate) fn percent_encode(value: &str) -> String {
+        let mut out = String::with_capacity(value.len());
+        percent_encode_into(&mut out, value);
         out
+    }
+    pub(crate) fn percent_encode_into(out: &mut String, value: &str) {
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        for byte in value.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+                out.push(char::from(byte));
+            } else {
+                out.push('%');
+                for nibble in [byte >> 4, byte & 0x0F] {
+                    if let Some(d) = HEX.get(usize::from(nibble)) { out.push(char::from(*d)); }
+                }
+            }
+        }
     }
     pub fn conversation_url(server_url: &Url, route: &DeepLinkRoute) -> Result<Url, ConversationUrlError> => "The URL that opens `route` on a server.\n# Errors\n[`ConversationUrlError::NotHierarchical`] for a URL without a path." {
         if server_url.cannot_be_a_base() { return Err(ConversationUrlError::NotHierarchical(server_url.as_str().to_owned())); }

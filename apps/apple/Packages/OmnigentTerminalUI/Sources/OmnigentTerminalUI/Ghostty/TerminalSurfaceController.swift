@@ -460,10 +460,6 @@ public final class TerminalSurfaceController {
   }
   /// Copies the selection to the system clipboard.
   public func copy() { perform("copy_to_clipboard") }
-  /// Pastes the system clipboard into the program (bracketed when it asked for it).
-  public func paste() { perform("paste_from_clipboard") }
-  /// Pastes `text` as the program expects a paste.
-  public func paste(_ text: String) { unsafe passText(text) { unsafe ghostty_surface_text($0, $1, $2) } }
   /// Selects the whole screen and scrollback.
   public func selectAll() { perform("select_all") }
   /// Whether text is selected.

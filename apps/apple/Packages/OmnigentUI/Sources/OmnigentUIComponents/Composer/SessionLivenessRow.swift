@@ -139,11 +139,11 @@ struct ExecutionContextDetails {
     }
     let controls: [NativeView] = [
       hostActions.reconnect.map {
-        ctx.actionButton(
+        ctx.button(
           "Reconnect Host", symbol: "arrow.clockwise", id: "composer-context-reconnect", action: $0)
       },
       hostActions.switchHost.map {
-        ctx.actionButton(
+        ctx.button(
           "Switch Host…", symbol: "arrow.left.arrow.right", id: "composer-context-switch-host",
           action: $0)
       },
@@ -182,9 +182,9 @@ struct SessionLivenessRow {
       row.append(ctx.text(text, style: .footnote, color: color, lines: 2))
     } else if notice.liveness.isUnreachable {
       let title = notice.failedLaunch?.line ?? notice.title
-      let btn = ctx.actionButton(
-        "\(title) — reconnect…", symbol: "wifi.slash", id: "composer-liveness-reconnect",
-        tint: ctx.tint(Theme.failure), help: "How to reconnect this session"
+      let btn = ctx.button(
+        "\(title) — reconnect…", symbol: "wifi.slash", help: "How to reconnect this session",
+        id: "composer-liveness-reconnect", tint: ctx.tint(Theme.failure)
       ) { sheets.shown = .reconnect }
       row.append(btn)
     } else {
@@ -289,13 +289,13 @@ struct ReconnectSessionSheet {
           ]))
     }
     if actions.switchHost != nil {
-      let btn = ctx.actionButton(
+      let btn = ctx.button(
         "Switch Host…", symbol: "arrow.left.arrow.right", id: "reconnect-session-switch-host"
       ) { show(.switchHost) }
       let detail = "Can’t bring that machine back? Move the session to another one instead."
       stack.append(ctx.cardSection([btn, ctx.formDetail(detail)]))
     } else if actions.resume != nil {
-      let btn = ctx.actionButton(
+      let btn = ctx.button(
         "Resume on a Machine…", symbol: "desktopcomputer", id: "reconnect-session-resume"
       ) { show(.resume) }
       let detail = "Pick one of your machines and a directory to continue the conversation there."
@@ -303,13 +303,13 @@ struct ReconnectSessionSheet {
     }
     if let check = actions.checkAgain {
       stack.append(
-        ctx.actionButton("Check Again", symbol: "arrow.clockwise", id: "reconnect-session-check") {
+        ctx.button("Check Again", symbol: "arrow.clockwise", id: "reconnect-session-check") {
           check()
           show(nil)
         })
     }
     if let fork = actions.fork {
-      let btn = ctx.actionButton(
+      let btn = ctx.button(
         "Fork Session…", symbol: "arrow.triangle.branch", id: "reconnect-session-fork"
       ) {
         show(nil)
@@ -334,7 +334,7 @@ struct ReconnectSessionSheet {
         { busy.value },
         { working in
           if working { return LoadingCaptionView(title: "Reconnecting this Mac…") }
-          return ctx.actionButton(
+          return ctx.button(
             "Reconnect This Mac", symbol: "bolt.horizontal.circle",
             id: "reconnect-session-this-machine"
           ) {

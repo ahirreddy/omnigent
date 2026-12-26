@@ -45,13 +45,10 @@ enum PaletteCatalog {
     return on ? [feature] + FocusedPaletteCommand.entries(for: commands) : [feature]
   }
   private static func pages(_ state: PaletteViewState) -> [PaletteEntry] {
-    let (scope, review) = (state.scope, "Selected pull request")
+    let scope = state.scope
     var pages: [PaletteEntry] = []
     if state.showsAutomations { pages.append(item("automations", "Go to Automations", scope, "clock", .automations, ["scheduled", "recurring", "cron"])) }
     if state.showsPullRequests { pages.append(item("all-pull-requests", "Show all pull requests", "This session", TabKind.pullRequest.systemImage, .pullRequests)) }
-    pages += state.pullRequestCommands
-    if state.canFinishReview { pages.append(item("finish-review", "Finish Review…", review, "checkmark.bubble", .finishReview)) }
-    if state.canDiscardReview { pages.append(item("discard-review", "Discard Pending Review…", review, "trash", .discardReview)) }
     if state.showsWorkflows { pages.append(item("workflows", "Go to Workflows", scope, "flowchart", .workflows, ["plan", "steps", "routine"])) }
     if state.showsUsage { pages.append(item("usage", "Go to Usage", scope, "creditcard", .usage)) }
     return pages

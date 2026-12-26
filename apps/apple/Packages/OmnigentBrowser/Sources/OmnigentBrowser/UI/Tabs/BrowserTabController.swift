@@ -245,7 +245,7 @@ public enum BrowserSettingsSections {
     /// Search, bookmarks, agent access and profile management.
     public static func browsing(environment: BrowserEnvironment) -> NativeSettingsContent { NativeSettingsContent(reuseID: MacBrowsingForm.engineID, makeView: { MacBrowsingForm() }, update: { $0.configure(environment, context: $1) }, height: { $0.height(at: $1) }) }
     /// Download folder and confirmation switch.
-    public static func downloads(settings: BrowserDownloadSettings) -> NativeSettingsContent { NativeSettingsContent(reuseID: "browser.downloads.ask", makeView: { DownloadSettingsControls(inForm: true) }, update: { $0.show(settings, in: $1) }, height: { $0.height(at: $1) }) }
+    public static func downloads(settings: BrowserDownloadSettings) -> NativeSettingsContent { NativeSettingsContent(reuseID: "browser.downloads.ask", makeView: { DownloadSettingsControls() }, update: { $0.show(settings, in: $1) }, height: { $0.height(at: $1) }) }
   }
 #else
   typealias BrowserModifiers = UIKeyModifierFlags

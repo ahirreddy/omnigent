@@ -295,7 +295,7 @@ final class QuotedDraft: NativeSlot {
       let preview = ctx.muted(quote.text, lines: 2).composerMeta(help: quote.text)
       let remove =
         canRemove
-        ? ctx.actionButton(
+        ? ctx.button(
           "Remove quote", symbol: "xmark", iconOnly: true, id: "composer-quote-remove-\(idx)"
         ) { [weak self] in self?.actions.remove?(idx) } : nil
       let line = NativeStack.iconRow(

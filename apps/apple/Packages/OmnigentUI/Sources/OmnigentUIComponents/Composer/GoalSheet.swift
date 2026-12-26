@@ -129,32 +129,28 @@ private final class GoalForm: NativeSlot {
   }
   private func controls(in ctx: NativeViewContext) -> NativeView {
     let actions = input.actions
-    let row = hRow(Gap.medium)
     let values = ctx.setting(\.isEnabled, !state.isBusy && ctx.isEnabled)
+    var leading: [NativeView] = []
     if let goal = state.goal, !state.isReadOnly {
-      if let clear = actions.clear { row.append(values.actionButton("Clear Goal", action: clear)) }
+      if let clear = actions.clear { leading.append(values.button("Clear Goal", action: clear)) }
       if let setActive = actions.setActive, goal.canPause || goal.canResume {
         let label = goal.canPause ? "Pause" : "Resume"
-        row.append(values.actionButton(label) { setActive(!goal.canPause) })
+        leading.append(values.button(label) { setActive(!goal.canPause) })
       }
     }
-    row.appendSpace()
-    if state.isBusy { row.append(inspectorSpinner(compact: true)) }
     let cancel = NativeButton("Cancel", role: .cancel, pressed: actions.dismiss)
     cancel.isEnabled = ctx.isEnabled
-    row.append(cancel)
-    row.append(
-      observing(
-        { [weak self] in self?.canSubmit ?? false },
-        { [weak self] ok in
-          guard let self else { return nil }
-          let btn = NativeButton(submitTitle, role: .primary, id: "goal-submit") { [weak self] in
-            if let self, canSubmit { input.actions.submit(objective.value, tokenBudget) }
-          }
-          btn.isEnabled = values.isEnabled && ok
-          return btn
-        }))
-    return row
+    let submit = observing(
+      { [weak self] in self?.canSubmit ?? false },
+      { [weak self] ok in
+        guard let self else { return nil }
+        let btn = NativeButton(submitTitle, role: .primary, id: "goal-submit") { [weak self] in
+          if let self, canSubmit { input.actions.submit(objective.value, tokenBudget) }
+        }
+        btn.isEnabled = values.isEnabled && ok
+        return btn
+      })
+    return sheetActionRow(leading: leading, trailing: [cancel, submit], busy: state.isBusy)
   }
   private var tokenBudget: UInt64? { UInt64(budget.value.trimmedSpaces.replacing(",", with: "")) }
   private var canSubmit: Bool {

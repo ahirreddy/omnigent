@@ -193,7 +193,7 @@ final class TranscriptPieceSlot: NativeSlot {
   private(set) var view: TranscriptPieceSlot?
   private(set) var height: CGFloat = 0
   func show(_ content: some TranscriptTablePieceContent, in parent: NativeView, resized: @escaping () -> Void) {
-    let slot = parent.mount(&view) { TranscriptPieceSlot(frame: .zero) }
+    let slot = parent.ensure(&view) { TranscriptPieceSlot(frame: .zero) }
     slot.show(content)
     height = slot.size().height
     slot.sizeChanged = { [weak self, weak slot] in
@@ -209,6 +209,21 @@ final class TranscriptPieceSlot: NativeSlot {
     view?.sizeChanged = nil
     detachView(&view)
     height = 0
+  }
+}
+@MainActor final class TranscriptRowMount {
+  let slot = TranscriptPieceSlot(frame: .zero)
+  let environment: TranscriptCollectionRowEnvironment
+  private(set) var (shown, kind) = (nil as TranscriptTableShown?, nil as TrCellKind?)
+  init(environment: TrEnv) { self.environment = TranscriptCollectionRowEnvironment(environment) }
+  @discardableResult func show(_ row: TrRow, version: Int, width: CGFloat) -> Bool {
+    environment.prepare()
+    let next = TranscriptTableShown(id: row.id, version: version, width: width)
+    guard next != shown else { return false }
+    let reuse = shown?.id == row.id
+    (shown, kind) = (next, .hosted(row.kind))
+    slot.show(row, width: width, reuse: reuse) { [environment] in environment.values }
+    return true
   }
 }
 #if os(macOS)
@@ -349,35 +364,30 @@ final class TranscriptPieceSlot: NativeSlot {
     }
   }
   final class TranscriptTableFittedCell: NativeLayoutView, TranscriptTableCell {
-    private(set) var (shown, kind) = (nil as TranscriptTableShown?, nil as TrCellKind?)
-    var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
-    private let contents = TranscriptPieceSlot(frame: .zero)
-    private let environment: TranscriptCollectionRowEnvironment
+    private let mount: TranscriptRowMount
     private var measured: CGFloat?
+    var shown: TranscriptTableShown? { mount.shown }
+    var kind: TrCellKind? { mount.kind }
+    var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
     init(environment: TrEnv) {
-      self.environment = TranscriptCollectionRowEnvironment(environment)
+      mount = TranscriptRowMount(environment: environment)
       super.init(frame: .zero)
-      attachmentDidChange = { [env = self.environment] in env.setMounted($0) }
-      addSubview(contents)
-      contents.sizeChanged = { [weak self] in
+      attachmentDidChange = { [env = mount.environment] in env.setMounted($0) }
+      addSubview(mount.slot)
+      mount.slot.sizeChanged = { [weak self] in
         guard let self, let prev = measured else { return }
-        let next = contents.size().height
+        let next = mount.slot.size().height
         guard prev != next else { return }
         measured = next
         idealSizeChanged?(self)
       }
     }
     func show(_ row: TrRow, version: Int, width: CGFloat) {
-      environment.prepare()
-      let next = TranscriptTableShown(id: row.id, version: version, width: width)
-      guard next != shown else { return }
-      let reuse = shown?.id == row.id
-      (shown, kind, measured) = (next, .hosted(row.kind), nil)
-      contents.show(row, width: width, reuse: reuse) { [environment] in environment.values }
+      if mount.show(row, version: version, width: width) { measured = nil }
     }
     var idealHeight: CGFloat {
       if let measured { return measured }
-      let next = contents.size().height
+      let next = mount.slot.size().height
       measured = next
       return next
     }
@@ -394,23 +404,20 @@ final class TranscriptPieceSlot: NativeSlot {
   }
   extension TranscriptCollectionRowView { var shownID: String? { shown?.id } }
   @MainActor final class TranscriptCollectionRowHost: TranscriptCollectionRowView {
-    let view = TranscriptPieceSlot(frame: .zero)
-    private(set) var (shown, kind) = (nil as TranscriptTableShown?, nil as TrCellKind?)
+    private let mount: TranscriptRowMount
+    var view: TranscriptPieceSlot { mount.slot }
+    fileprivate var environment: TranscriptCollectionRowEnvironment { mount.environment }
+    var shown: TranscriptTableShown? { mount.shown }
+    var kind: TrCellKind? { mount.kind }
     var heightChanged: ((TranscriptCollectionRowHost, CGFloat) -> Void)?
     var remeasures = 0
-    fileprivate let environment: TranscriptCollectionRowEnvironment
     var rowView: UIView { view }
     init(environment: TrEnv) {
-      self.environment = TranscriptCollectionRowEnvironment(environment)
-      view.sizeChanged = { [weak self] in if let self { heightChanged?(self, view.size().height) } }
+      mount = TranscriptRowMount(environment: environment)
+      mount.slot.sizeChanged = { [weak self] in if let self { heightChanged?(self, view.size().height) } }
     }
     func show(_ row: TrRow, version: Int, width: CGFloat) {
-      environment.prepare()
-      let next = TranscriptTableShown(id: row.id, version: version, width: width)
-      guard next != shown else { return }
-      let reuse = shown?.id == row.id
-      (shown, kind, remeasures) = (next, .hosted(row.kind), 0)
-      view.show(row, width: width, reuse: reuse) { [environment] in environment.values }
+      if mount.show(row, version: version, width: width) { remeasures = 0 }
     }
     func idealHeight(at width: CGFloat) -> CGFloat {
       environment.prepare()

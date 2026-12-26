@@ -9,31 +9,6 @@ import OmnigentPlatform
       scrollerStyle == .legacy && overflows ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
     }
   }
-  extension NSView {
-    func replaceTrackingArea(_ slot: inout NSTrackingArea?, options: NSTrackingArea.Options) {
-      let prev = slot
-      slot = nil
-      if let prev { removeTrackingArea(prev) }
-      let area = NSTrackingArea(rect: .zero, options: options, owner: self)
-      slot = area
-      addTrackingArea(area)
-    }
-  }
-  class MarkdownSheetPanel: NSPanel {
-    static func dismiss<Window: NSWindow>(_ slot: inout Window?) {
-      let win = slot
-      slot = nil
-      if let win { win.sheetParent?.endSheet(win) }
-    }
-    init(owner: NSWindow, maxW: CGFloat, maxH: CGFloat, minW: CGFloat, minH: CGFloat) {
-      let size = owner.contentLayoutRect.size
-      let rect = cgRect(0, 0, min(maxW, max(minW, size.width)), min(maxH, max(minH, size.height)))
-      super.init(contentRect: rect, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-      (isReleasedWhenClosed, isRestorable) = (false, false)
-    }
-    @objc func closeSheet() { sheetParent?.endSheet(self) }
-    override func cancelOperation(_ sender: Any?) { closeSheet() }
-  }
   extension NSButton {
     var captionWidth: CGFloat { (image?.size.width ?? 0) + Gap.extraSmall + attributedTitle.size().width }
     func fitHeaderCopyWidth(in fullW: CGFloat, label: NSView?) -> CGFloat {
@@ -46,15 +21,18 @@ import OmnigentPlatform
       return max(target, imagePosition != .imageOnly ? cap : 0)
     }
     func configureIcon(
-      _ symbol: String?, label: String, id: String? = nil, tip: String? = nil,
+      _ symbol: String? = nil, label: String? = nil, id: String? = nil, tip: String? = nil,
       pointSize: CGFloat? = nil, tint: NSColor? = .secondaryLabelColor,
-      accessibleCell: Bool = false, target: AnyObject? = nil, action: Selector? = nil
+      scalesDown: Bool = false, target: AnyObject? = nil, action: Selector? = nil
     ) {
-      if accessibleCell { cell = MacPressButton.AccessibleCell() }
       (isBordered, title, imagePosition, contentTintColor, self.target, self.action) = (false, "", .imageOnly, tint, target, action)
+      if scalesDown {
+        imageScaling = .scaleProportionallyDown
+        setButtonType(.momentaryPushIn)
+      }
       if let symbol { image = pointSize.flatMap { .sym(symbol, $0) } ?? .sym(symbol) }
       if let tip { setToolTip(tip) }
-      a11y(id: id, label: label)
+      if id != nil || label != nil { a11y(id: id, label: label) }
     }
   }
   extension NSAppearance {
@@ -63,8 +41,6 @@ import OmnigentPlatform
 #else
   import UIKit
   import UniformTypeIdentifiers
-  typealias MessageTextCodeControls = MessageCodeHeaderView
-  typealias MessageTextTableControls = MessageTableControlsView
   extension UITextView {
     func configureReadOnly(scrollable: Bool = false, inset: UIEdgeInsets = .zero) {
       (isScrollEnabled, isEditable, isSelectable, backgroundColor, textContainerInset) = (scrollable, false, true, .clear, inset)
@@ -512,7 +488,7 @@ final class MessageTableControlsView: NativeLayoutView {
     }
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      replaceTrackingArea(&pointerArea, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect])
+      track(&pointerArea, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect])
     }
     override func mouseMoved(with event: NSEvent) {
       super.mouseMoved(with: event)

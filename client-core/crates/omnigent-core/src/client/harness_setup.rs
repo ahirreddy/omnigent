@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use serde_json::{Value, json};
 
 use super::SessionError;
@@ -12,8 +10,8 @@ use crate::harness_accounts::{
     HostSnapshot, LoginStart, LoginStartOutcome, LoginStatus, account_key, busy_login_id,
 };
 use crate::harness_setup::{
-    CredentialInput, DetectedCredential, HarnessAvailability, HarnessSetupCatalog, SetupFeatures,
-    SetupHost, acknowledged_availability, credential_body, harness_definitions, ordered_hosts,
+    CredentialInput, DetectedCredential, HarnessAvailabilityEntry, HarnessSetupCatalog, SetupHost,
+    acknowledged_availability, credential_body, harness_definitions, ordered_hosts,
 };
 
 fns! {
@@ -31,18 +29,18 @@ fns! {
 client_methods! {
     pub dispatched harness_setup_catalog(&self) -> HarnessSetupCatalog => {
         let info = self.server_info(super::requests::InfoReadMode::Refresh).await?;
-        let features = SetupFeatures::from_value(&info).map_err(malformed_detail)?;
-        let harnesses = match self.get_json("/v1/harnesses", &[]).await {
+        let mut catalog = HarnessSetupCatalog::from_info(&info).map_err(malformed_detail)?;
+        catalog.harnesses = match self.get_json("/v1/harnesses", &[]).await {
             Ok(v) => harness_definitions(&v).map_err(malformed("/v1/harnesses"))?,
             Err(SessionError::HttpStatus { status: 404 }) => Vec::new(),
             Err(e) => return Err(e),
         };
-        let hosts = ordered_hosts(self.decoded_hosts(SetupHost::from_value).await?);
-        Ok(HarnessSetupCatalog { features, harnesses, hosts })
+        catalog.hosts = ordered_hosts(self.decoded_hosts(SetupHost::from_value).await?);
+        Ok(catalog)
     };
-    pub write_ack install_harness(&self, host_id: &str, harness: &str) -> BTreeMap<String, HarnessAvailability> =>
+    pub write_ack install_harness(&self, host_id: &str, harness: &str) -> Vec<HarnessAvailabilityEntry> =>
         ("POST", &harness_path(host_id, harness, "install")?, &json!({}), acknowledged_availability);
-    pub write_ack store_harness_credential(&self, host_id: &str, harness: &str, input: &CredentialInput) -> BTreeMap<String, HarnessAvailability> =>
+    pub write_ack store_harness_credential(&self, host_id: &str, harness: &str, input: &CredentialInput) -> Vec<HarnessAvailabilityEntry> =>
         ("POST", &harness_path(host_id, harness, "credential")?, &credential_body(input).map_err(invalid_input)?, acknowledged_availability);
     pub get_list detected_credentials(&self, host_id: &str) -> DetectedCredential =>
         (&host_path(host_id, "/credentials/detected")?, &[], "credentials", DetectedCredential::from_value);
@@ -72,7 +70,3 @@ client_methods! {
         }
     };
 }
-
-#[cfg(test)]
-#[path = "harness_setup_tests.rs"]
-mod tests;

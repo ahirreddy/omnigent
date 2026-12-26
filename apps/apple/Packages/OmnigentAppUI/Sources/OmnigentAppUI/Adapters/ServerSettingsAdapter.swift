@@ -379,7 +379,6 @@ enum TasksAdapter {
   private static let todoStatuses: [(String, NativeTaskStatus)] = [
     ("completed", .completed), ("in progress", .inProgress), ("pending", .pending),
   ]
-  struct Routes { var showRow, report: IDAction }
   struct Workflows {
     var store: WorkflowsStore
     var sharing: Bool
@@ -460,10 +459,7 @@ enum TasksAdapter {
     showTasks: @escaping VoidAction
   ) -> TaskMarkerLinks {
     links.listed = { listedTasks(tasks: tasks, conversation: conversation) }
-    links.open = { task in
-      tasks?.taskToShow = task
-      showTasks()
-    }
+    links.open = { _ in showTasks() }
     return links
   }
   private static func journalRead(_ tasks: SessionTasksStore?) -> Bool {

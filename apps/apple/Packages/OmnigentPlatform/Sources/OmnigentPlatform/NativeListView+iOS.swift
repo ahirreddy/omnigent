@@ -33,14 +33,12 @@
     }
   }
   @MainActor
-  private final class NativeListHostHeaderView: UITableViewHeaderFooterView, UIContextMenuInteractionDelegate {
+  private final class NativeListHostHeaderView: UITableViewHeaderFooterView {
     let content: NativeView
-    var menuProvider: (@MainActor () -> [NativeListAction])?
     init(content: NativeView, reuseIdentifier: String?) {
       self.content = content
       super.init(reuseIdentifier: reuseIdentifier)
       contentView.addSubview(content)
-      addInteraction(UIContextMenuInteraction(delegate: self))
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
     override func layoutSubviews() {
@@ -48,10 +46,6 @@
       content.place(in: contentView.bounds)
     }
     override func sizeThatFits(_ size: CGSize) -> CGSize { measureHosted(content, width: size.width) }
-    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-      guard let actions = menuProvider?(), !actions.isEmpty else { return nil }
-      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in NativeMenu.makeUIMenu(actions.map(\.menuItem)) }
-    }
   }
   @MainActor
   protocol TouchListBridgeOwner: AnyObject {
@@ -71,9 +65,7 @@
     func didDeselect(at path: IndexPath)
     func contextMenu(at path: IndexPath) -> UIContextMenuConfiguration?
     func trailingSwipe(at path: IndexPath) -> UISwipeActionsConfiguration?
-    func leadingSwipe(at path: IndexPath) -> UISwipeActionsConfiguration?
     func handleDoubleTap(_ recognizer: UITapGestureRecognizer)
-    func handleKeyDown(_ key: NativeListKey) -> Bool
     func handleKeyboardActivation(command: Bool) -> Bool
   }
   extension NativeListView: TouchListBridgeOwner {
@@ -223,7 +215,7 @@
       for oldPath in (tableView.indexPathsForVisibleRows ?? []).sorted() {
         guard previous.indices.contains(oldPath.section), previous[oldPath.section].rows.indices.contains(oldPath.row) else { continue }
         let id = previous[oldPath.section].rows[oldPath.row]
-        if isAnchorCandidate?(id) ?? true, let newPath = nextMap[id] { return (newPath, tableView.rectForRow(at: oldPath).minY - tableView.contentOffset.y) }
+        if let newPath = nextMap[id] { return (newPath, tableView.rectForRow(at: oldPath).minY - tableView.contentOffset.y) }
       }
       return nil
     }
@@ -253,12 +245,7 @@
       let key = "native-list-header-\(customReuseID)"
       let host = tableView.dequeueReusableHeaderFooterView(withIdentifier: key) as? NativeListHostHeaderView
         ?? NativeListHostHeaderView(content: makeHeader?(customReuseID) ?? NativeView(frame: .zero), reuseIdentifier: key)
-      let sectionID = sections[section].id
-      configureHeader?(host.content, sectionID)
-      host.menuProvider = { [weak self] in
-        guard let self, self.isEnabled else { return [] }
-        return self.sectionContextMenu?(sectionID) ?? []
-      }
+      configureHeader?(host.content, sections[section].id)
       return host
     }
     func headerHeight(in section: Int) -> CGFloat {
@@ -315,8 +302,8 @@
       guard isEnabled, let id = rowID(at: path), let actions = contextMenu?(id), !actions.isEmpty else { return nil }
       return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in NativeMenu.makeUIMenu(actions.map(\.menuItem)) }
     }
-    private func swipe(at path: IndexPath, provider: ((RowID) -> [NativeListAction])?) -> UISwipeActionsConfiguration? {
-      guard isEnabled, let id = rowID(at: path), let actions = provider?(id) else { return nil }
+    func trailingSwipe(at path: IndexPath) -> UISwipeActionsConfiguration? {
+      guard isEnabled, let id = rowID(at: path), let actions = trailingSwipeActions?(id) else { return nil }
       let items = actions.filter(\.isEnabled).map { action in
         let contextual = UIContextualAction(style: action.isDestructive ? .destructive : .normal, title: action.title) { _, _, completion in
           action.perform()
@@ -327,8 +314,6 @@
       }
       return items.isEmpty ? nil : UISwipeActionsConfiguration(actions: items)
     }
-    func trailingSwipe(at path: IndexPath) -> UISwipeActionsConfiguration? { swipe(at: path, provider: trailingSwipeActions) }
-    func leadingSwipe(at path: IndexPath) -> UISwipeActionsConfiguration? { swipe(at: path, provider: leadingSwipeActions) }
     func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
       guard isEnabled, activationPolicy == .doubleClick,
         let path = tableView.indexPathForRow(at: recognizer.location(in: tableView)), let id = rowID(at: path) else { return }
@@ -343,24 +328,12 @@
     override var canBecomeFirstResponder: Bool { canAcceptFirstResponder }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       if let key = presses.first?.key {
-        if key.modifierFlags.isDisjoint(with: [.command, .control, .alternate]), let mapped = Self.mapKey(key), owner?.handleKeyDown(mapped) == true { return }
         if key.keyCode == .keyboardReturnOrEnter, owner?.activatesOnReturn == true, key.modifierFlags.isSubset(of: [.command]),
           owner?.handleKeyboardActivation(command: key.modifierFlags.contains(.command)) == true { return }
         if key.keyCode == .keyboardSpacebar, owner?.activatesOnSpace == true, key.modifierFlags.isEmpty,
           owner?.handleKeyboardActivation(command: false) == true { return }
       }
       super.pressesBegan(presses, with: event)
-    }
-    private static func mapKey(_ key: UIKey) -> NativeListKey? {
-      switch key.keyCode {
-      case .keyboardUpArrow: .up
-      case .keyboardDownArrow: .down
-      case .keyboardLeftArrow: .left
-      case .keyboardRightArrow: .right
-      case .keyboardReturnOrEnter: .activate
-      case .keyboardEscape: .escape
-      default: key.characters.unicodeScalars.first.flatMap { $0.value >= 0x20 && $0.value != 0x7F ? .character(key.characters) : nil }
-      }
     }
   }
   @MainActor
@@ -380,7 +353,6 @@
     func tableView(_ tableView: UITableView, didDeselectRowAt indexPath: IndexPath) { owner?.didDeselect(at: indexPath) }
     func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? { owner?.contextMenu(at: indexPath) }
     func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? { owner?.trailingSwipe(at: indexPath) }
-    func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? { owner?.leadingSwipe(at: indexPath) }
     @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) { owner?.handleDoubleTap(recognizer) }
   }
 #endif

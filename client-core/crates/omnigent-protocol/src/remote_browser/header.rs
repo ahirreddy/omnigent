@@ -44,14 +44,14 @@ fn chunk_at<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
 }
 impl_fns! {
     MediaKind {
-        #[must_use] pub const fn to_wire(self) -> u8 => match self { Self::H264 => 1, Self::JpegStill => 2, Self::JpegThumbnail => 3, Self::Unknown(v) => v };
+        #[cfg(test)] #[must_use] pub(super) const fn to_wire(self) -> u8 => match self { Self::H264 => 1, Self::JpegStill => 2, Self::JpegThumbnail => 3, Self::Unknown(v) => v };
         #[must_use] pub const fn from_wire(value: u8) -> Self => match value { 1 => Self::H264, 2 => Self::JpegStill, 3 => Self::JpegThumbnail, other => Self::Unknown(other) };
     }
     HeaderError {
         #[must_use] pub const fn seq(&self) -> Option<u32> => match self { Self::UnsupportedVersion { seq, .. } | Self::BadHeaderLen { seq, .. } => Some(*seq), _ => None };
     }
     MediaHeader {
-        #[must_use] pub fn encode(&self) -> [u8; HEADER_LEN] => {
+        #[cfg(test)] #[must_use] pub(super) fn encode(&self) -> [u8; HEADER_LEN] => {
             let flags = (u16::from(self.keyframe) * FLAG_KEYFRAME) | (u16::from(self.new_stream) * FLAG_NEW_STREAM);
             let mut out = [0_u8; HEADER_LEN];
             for (offset, bytes) in [
@@ -61,12 +61,6 @@ impl_fns! {
             ] {
                 if let Some(slot) = out.get_mut(offset..offset + bytes.len()) { slot.copy_from_slice(bytes); }
             }
-            out
-        };
-        #[must_use] pub fn encode_frame(&self, payload: &[u8]) -> Vec<u8> => {
-            let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
-            out.extend_from_slice(&self.encode());
-            out.extend_from_slice(payload);
             out
         };
     }
@@ -150,7 +144,8 @@ mod tests {
             payload in proptest::collection::vec(any::<u8>(), 0..256),
         ) {
             let h = MediaHeader { kind: MediaKind::from_wire(kind), keyframe, new_stream, seq, stream_id, pts_us };
-            let enc = h.encode_frame(&payload);
+            let mut enc = h.encode().to_vec();
+            enc.extend_from_slice(&payload);
             let f = decode_frame(&enc).unwrap();
             prop_assert_eq!((f.header, f.payload, MediaKind::from_wire(kind).to_wire()), (h, payload.as_slice(), kind));
         }

@@ -15,7 +15,7 @@ fn identity() -> ExtensionIdentity {
         page_id: "example.hello-page.home".into(),
         view: "hello".into(),
         nonce: "0a1b2c".into(),
-        api_version: EXTENSION_RPC_VERSION,
+        api_version: 1,
     }
 }
 fn message(kind: &str, extra: &Value) -> String {
@@ -73,7 +73,7 @@ fn catalog_documents_and_inbound_validation() {
     chk! { parse_inbound(&req, &id) => Some(ExtensionInbound::Request { .. }); }
     eqs! {
         navigation_entries(&exts).into_iter().map(|i| i.navigation.id).collect::<Vec<_>>() => ["a.first", "b.second"];
-        (resolve_page(&exts, "example.b", "home").unwrap().1.id.as_str(), parse_inbound(&message("ready", &val("{}")), &id), host_method_permission("projects.create")) => ("example.b.home", Some(ExtensionInbound::Ready), Some(Some("projects.write")));
+        parse_inbound(&message("ready", &val("{}")), &id) => Some(ExtensionInbound::Ready);
         (r2["error"]["code"].as_str(), val(&response_message(&id, "r3", "sessions.listPage", &large))["result"].clone(), err["error"]["message"].as_str().unwrap().len()) => (Some("ResponseTooLarge"), large, MAX_ERROR_CHARS);
     }
 }

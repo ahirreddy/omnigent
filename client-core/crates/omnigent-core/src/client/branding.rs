@@ -45,7 +45,3 @@ client_methods! {
         Ok(response.body)
     };
 }
-
-#[cfg(test)]
-#[path = "branding_tests.rs"]
-mod tests;

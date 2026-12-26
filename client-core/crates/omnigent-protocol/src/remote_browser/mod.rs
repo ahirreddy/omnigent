@@ -1,9 +1,7 @@
-//! Remote agent browser protocol v1 (with the v1.1 features of section 16): the binary media header, the JSON control messages, and the runner ⇄ host socket framing.
+//! Remote agent browser protocol v1 (with the v1.1 features of section 16): the binary media header and JSON control messages.
 
 pub mod header;
 pub mod messages;
-pub mod runner_host;
-pub mod unix_frame;
 
 #[cfg(test)]
 mod fixture_tests;
@@ -22,7 +20,3 @@ pub use messages::{
     TextInputMode, TextInputUpdate, TextRange, TouchEvent, TouchKind, Viewport, ViewportScope,
     ViewportUpdate, features, modifiers,
 };
-pub use runner_host::{
-    ControlError, ControlRequest, ControlResponse, EncoderInfo, HostInfo, Preamble, TabRecord,
-};
-pub use unix_frame::{UnixFrame, UnixFrameDecoder, UnixFrameError};

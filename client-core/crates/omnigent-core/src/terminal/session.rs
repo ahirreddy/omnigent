@@ -23,7 +23,7 @@ methods! {
 
 impl TerminalInventory {
     methods! {
-        #[must_use] pub fn agent_terminal(&self) -> Option<&TerminalResource> => "The session's agent terminal, if listed." { self.terminals().iter().find(|t| t.is_agent_terminal()) }
+        #[must_use] pub fn agent_terminal(&self) -> Option<&TerminalResource> => "The session's agent terminal, if listed." { self.terminals().iter().find(|t| t.is_agent_terminal) }
         #[must_use] pub fn harness_terminal(&self, labels: &BTreeMap<String, String>, terminal_pending: bool) -> HarnessTerminal => "What a session with `labels` and the runner's `terminal_pending` flag can show in its Terminal view." {
             if !is_terminal_first(labels) { return HarnessTerminal::NotTerminalFirst; }
             lut! { self.agent_terminal(); Some(t) => HarnessTerminal::Ready { terminal: t.clone() }; None if terminal_pending => HarnessTerminal::StartingUp; None => HarnessTerminal::Unavailable; }

@@ -4,6 +4,7 @@ import Darwin
 import Foundation
 import OWLProtocol
 import OmnigentInput
+import OmnigentTestPrimitives
 import OmnigentViewTesting
 import Synchronization
 import Testing
@@ -14,21 +15,8 @@ typealias Err = WebLayerError
 private typealias NavHist = WebNavigationHistory
 private typealias ScriptVal = WebScriptValue
 
-nonisolated func chk(_ flags: Bool..., at loc: SourceLocation = #_sourceLocation) { for flag in flags { #expect(flag, sourceLocation: loc) } }
-nonisolated func req<Val>(_ val: Val?, at loc: SourceLocation = #_sourceLocation) throws -> Val { try #require(val, sourceLocation: loc) }
-nonisolated func bad<ErrType: Error, Out>(_ kind: ErrType.Type, _ act: @autoclosure () throws -> Out) -> Bool {
-  if case .failure(let err) = Result(catching: act) { err is ErrType } else { false }
-}
-nonisolated func bad<ErrType: Error & Equatable, Out>(_ err: ErrType, _ act: @autoclosure () throws -> Out) -> Bool {
-  if case .failure(let got) = Result(catching: act) { (got as? ErrType) == err } else { false }
-}
-func wait(tries: Int = 1000, step: Duration = .milliseconds(5), _ check: () -> Bool) async -> Bool {
-  for _ in 0..<tries where !check() { try? await Task.sleep(for: step) }
-  return check()
-}
 func wire() -> WireEncoder { WireEncoder() }
 func wire(_ id: UInt64) -> WireEncoder { WireEncoder().u64(.promptID, id) }
-func rng(_ loc: Int, _ len: Int) -> NSRange { NSRange(location: loc, length: len) }
 func tag(_ val: Any) -> String { Mirror(reflecting: val).children.first?.label ?? "\(val)" }
 extension WireEncoder { func raw<Val: RawRepresentable>(_ fld: OWLField, _ val: Val) -> Self where Val.RawValue == UInt64 { u64(fld, val.rawValue) } }
 func testConfig(
@@ -110,25 +98,23 @@ func withHost(
   _ script: String = "exec /bin/sleep 20", handshake: Duration? = nil, ping: Duration? = nil, hang: Duration? = nil,
   mode: RenderMode? = nil, devTools: Bool = false, _ body: (FakeHost) async throws -> Void
 ) async throws {
-  let (mgr, name) = (FileManager.default, SessionConfiguration.hostAppName)
-  let root = mgr.temporaryDirectory.appending(path: "owl-tests-\(UUID())")
-  let app = root.appending(path: "\(name).app"), dir = app.appending(path: "Contents/MacOS"), exe = dir.appending(path: name)
-  try mgr.createDirectory(at: dir, withIntermediateDirectories: true)
-  try "#!/bin/sh\n\(script)\n".write(to: exe, atomically: true, encoding: .utf8)
-  try mgr.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
-  let cfg = testConfig(host: app, root: root.appending(path: "cache")) { cfg in
-    (cfg.shutdownGrace, cfg.agentDevTools) = (.milliseconds(100), devTools)
-    if let handshake { cfg.handshakeTimeout = handshake }
-    if let ping { cfg.pingInterval = ping }
-    if let hang { cfg.hangTimeout = hang }
-    if let mode { cfg.renderMode = mode }
+  try await withTempDir("owl-tests") { root in
+    let (mgr, name) = (FileManager.default, SessionConfiguration.hostAppName)
+    let app = root.appending(path: "\(name).app"), dir = app.appending(path: "Contents/MacOS"), exe = dir.appending(path: name)
+    try mgr.createDirectory(at: dir, withIntermediateDirectories: true)
+    try "#!/bin/sh\n\(script)\n".write(to: exe, atomically: true, encoding: .utf8)
+    try mgr.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exe.path)
+    let cfg = testConfig(host: app, root: root.appending(path: "cache")) { cfg in
+      (cfg.shutdownGrace, cfg.agentDevTools) = (.milliseconds(100), devTools)
+      if let handshake { cfg.handshakeTimeout = handshake }
+      if let ping { cfg.pingInterval = ping }
+      if let hang { cfg.hangTimeout = hang }
+      if let mode { cfg.renderMode = mode }
+    }
+    let host = FakeHost(root: root, session: Session(configuration: cfg))
+    defer { _ = (host.session.process?.kill(), host.session.tearDownConnection()) }
+    try await body(host)
   }
-  let host = FakeHost(root: root, session: Session(configuration: cfg))
-  defer {
-    _ = (host.session.process?.kill(), host.session.tearDownConnection())
-    try? mgr.removeItem(at: root)
-  }
-  try await body(host)
 }
 
 @Suite("OWL browser protocol, wire format, and hostile inputs") struct BrowserProtocolTests {
@@ -169,7 +155,7 @@ func withHost(
     await #expect(throws: Err.self) { _ = try await dView.agentDrag(from: .zero, to: .zero) { .zero } }
   }
   @Test func promptsDownloadsAuthMenusPopupsAndNoDelegate() throws {
-    let (fix, https) = (ProtocolFixture(), try req(URL(string: "https://a.example/x")))
+    let (fix, https) = (ProtocolFixture(), try reqURL("https://a.example/x"))
     let dlg: WebDialogRequest = try fix.feedPick(.jsDialog, wire(7).raw(.dialogKind, OWLDialogKind.prompt).string(.message, "N?"))
     dlg.accept(text: "ans")
     let dRep = try req(fix.last(.dialogReply))
@@ -189,10 +175,8 @@ func withHost(
     let dl1: WebDownloadRequest = try fix.feedPick(.downloadRequest, wire(9).u64(.downloadID, 42))
     let dl2: WebDownloadRequest = try fix.feedPick(.downloadRequest, wire(10).u64(.downloadID, 42))
     let file = try req(dl2.save(to: URL(filePath: "/tmp/f.zip")))
-    for (rec, tot, exp) in [(Int64(-50), Int64(100), 0.0), (50, 100, 0.5), (.max, 1, 1)] {
-      try fix.feed(.downloadUpdated, wire().u64(.downloadID, 42).i64(.receivedBytes, rec).i64(.totalBytes, tot))
-      #expect(file.fractionCompleted == exp)
-    }
+    try fix.feed(.downloadUpdated, wire().u64(.downloadID, 42).i64(.receivedBytes, 50).i64(.totalBytes, 100))
+    chk(file.receivedBytes == 50, file.totalBytes == 100)
     try file.cancel()
     let dlCancelOK = fix.has(.downloadControl, .downloadCommand, OWLDownloadCommand.cancel)
     try fix.feed(.downloadUpdated, wire().u64(.downloadID, 42).raw(.downloadState, OWLDownloadState.complete))
@@ -226,16 +210,16 @@ func withHost(
     }
     let badURL = "http://10.0.0.1/"
     _ = try (fix.feed(.navigationBlocked, wire().string(.URL, badURL).string(.reason, "priv")), fix.feed(.loadError, wire().i64(.errorCode, -3).string(.URL, badURL)))
+    let navBlocked = view.lastError
     view.renderer.setComposition("日本", selectedRange: rng(2, 0), replacementRange: rng(1, 3))
     let comp = try req(fix.last(.imeSetComposition)), drag = WebDragData(text: "hi", paths: ["/tmp/a"])
     view.renderer.dragEntered(drag, at: CGPoint(x: 3, y: 4), operations: [.copy])
     let decDrag = try decJSON(WebDragData.self, fix.last(.dragEnter)?.string(.dragData))
-    var events: [WebViewEvent] = []
-    (view.uiDelegate, view.onEvent) = (nil, { events.append($0) })
+    view.uiDelegate = nil
     try fix.feed(.permissionRequest, wire(1).u64(.permissions, 1))
     chk(
-      view.lastError == .navigationBlocked(url: URL(string: badURL), reason: "priv"), comp.i64(.replaceStart) == 1, comp.i64(.replaceEnd) == 4,
-      decDrag == drag, fix.has(.permissionReply, .permissionResult, OWLPermissionResult.deny), events.contains { tag($0) == "featureBlocked" })
+      navBlocked == .navigationBlocked(url: URL(string: badURL), reason: "priv"), comp.i64(.replaceStart) == 1, comp.i64(.replaceEnd) == 4,
+      decDrag == drag, fix.has(.permissionReply, .permissionResult, OWLPermissionResult.deny), view.lastError.map(tag) == "featureBlocked")
   }
   @Test func wireFormatHostileInputsAndScripts() throws {
     let enc = wire().u64(.width, 42).i64(.errorCode, -3).double(.scale, 2.5).bool(.visible, true).string(.URL, "https://example.com/é").bytes(.PNG, [0, 1, 2, 255])
@@ -272,7 +256,7 @@ func withHost(
       bad(Err.self, try WireDecoder(hdr(.URL, .string, .max) + [1, 2, 3])), mal.u64(.width) == nil, mal.i64(.errorCode) == nil, mal.string(.title) == nil,
       mal.bool(.visible, missing: true), rep.u64(.width) == 2, ext.u64(.width) == .max, ext.i64(.errorCode) == .min, ext.double(.scale)?.isNaN == true,
       fix.recorder.requested.count == 7, main.url == nil, main.estimatedProgress.isNaN, main.compositionCharacterRects.isEmpty,
-      main.statistics.framesPresented == 1, fix.session.lastProtocolError != nil, main.status == .closed, main.title.isEmpty,
+      main.freeze.frames == 1, fix.session.lastProtocolError != nil, main.status == .closed, main.title.isEmpty,
       clamped.entries.count == 2, clamped.currentIndex == 1, bad(Err.self, try NavHist.parse(json: #"{"index":1e300,"entries":[]}"#)),
       eval(#"{"type":"object","value":{"a":[true,null,"x"]}}"#) == .object(["a": .array([.bool(true), .null, .string("x")])]),
       eval(#"{"unserializableValue":"Infinity"}"#) == .number(.infinity), DevToolsJSON.failureMessage(#"{"message":"no target"}"#) == "no target",
@@ -388,7 +372,7 @@ private nonisolated final class MuxFixture: Sendable {
     ] { #expect(try RawSocket(port: first.port).upgrade(path, host: host, extra: extra).hasPrefix("HTTP/1.1 403")) }
     let sock = try RawSocket(port: first.port), upOK = try sock.upgrade(first.path).hasPrefix("HTTP/1.1 101")
     try sock.sendText(#"{"id":7,"method":"Browser.getVersion"}"#)
-    #expect(await wait(step: .milliseconds(10)) { fix.upCount == 1 })
+    #expect(await eventually { fix.upCount == 1 })
     fix.sendUp(#"{"id":\#(fix.lastID),"result":{"product":"Chrome"}}"#)
     let raw = try JSONSerialization.jsonObject(with: Data(try sock.readText().utf8)), countBefore = gate.connectionCount
     gate.close()
@@ -398,7 +382,7 @@ private nonisolated final class MuxFixture: Sendable {
     await chk(
       gate.isListening, first.path != other.path, secret.count == 64, !"\(first)".contains(secret), upOK,
       (raw as? [String: Any])?["id"] as? Int == 7, countBefore == 1, gate.scope(forPath: first.path) == nil,
-      rotated.path != first.path, wait(step: .milliseconds(10)) { !short.isListening })
+      rotated.path != first.path, eventually { !short.isListening })
   }
   @Test func multiplexerScopingShieldAndAppRequests() async throws {
     let fix = MuxFixture()
@@ -461,16 +445,16 @@ private nonisolated final class MuxFixture: Sendable {
     let recv = Mutex<[String]>([]), closed = Mutex(false)
     pipe.start(onMessage: { data in recv.withLock { $0.append(String(bytes: data, encoding: .utf8) ?? "") } }, onClose: { closed.withLock { $0 = true } })
     pipe.send(Data(#"{"id":1}"#.utf8))
-    let gotOne = await wait(step: .milliseconds(10)) { recv.withLock { $0.count } == 1 }
+    let gotOne = await eventually { recv.withLock { $0.count } == 1 }
     proc.kill()
-    await chk(gotOne, recv.withLock { $0 } == [#"echo:{"id":1}"#], wait(step: .milliseconds(10)) { closed.withLock { $0 } })
+    await chk(gotOne, recv.withLock { $0 } == [#"echo:{"id":1}"#], eventually { closed.withLock { $0 } })
     let report = #"d=$(dirname "$0"); [ -e /dev/fd/3 ] && [ -e /dev/fd/4 ] && touch "$d/pipes"; echo "$*" > "$d/args.part" && mv "$d/args.part" "$d/args"; exec /bin/sleep 20"#
     try await withHost(report, devTools: true) { host in
       host.session.start()
       let dir = host.root.appending(path: "\(SessionConfiguration.hostAppName).app/Contents/MacOS"), args = dir.appending(path: "args")
-      #expect(await wait { FileManager.default.fileExists(atPath: args.path) })
+      #expect(await eventually(step: .milliseconds(5)) { FileManager.default.fileExists(atPath: args.path) })
       let argsText = try String(contentsOf: args, encoding: .utf8)
-      chk(argsText.contains("--owl-devtools-pipe"), FileManager.default.fileExists(atPath: dir.appending(path: "pipes").path), !host.session.isAgentDevToolsListening)
+      chk(argsText.contains("--owl-devtools-pipe"), FileManager.default.fileExists(atPath: dir.appending(path: "pipes").path), !(host.session.devTools?.gate.isListening ?? false))
       await #expect(throws: WebLayerError.notReady) { try await host.session.agentDevToolsEndpoint(scope: "conv_a") }
     }
   }

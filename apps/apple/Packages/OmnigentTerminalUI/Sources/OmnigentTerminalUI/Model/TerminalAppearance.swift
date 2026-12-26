@@ -93,8 +93,6 @@ public struct TerminalPalette: Hashable, Sendable {
 public enum GhosttyConfigText {
   private static let fileKeys: Set<String> = ["theme", "config-file", "config-default-files"]
   private static let managedKeys: Set<String> = ["command", "initial-command", "input", "env", "working-directory", "shell-integration", "clipboard-read", "clipboard-write", "clipboard-paste-protection", "confirm-close-surface"]
-  /// The configuration for `appearance`.
-  public static func make(_ appearance: TerminalAppearance, systemFontFamily: String?) -> String { base(appearance, systemFontFamily: systemFontFamily) + appearance.customConfig }
   static func base(_ appearance: TerminalAppearance, systemFontFamily: String?) -> String {
     let palette = appearance.palette
     var lines: [String] = []

@@ -17,10 +17,6 @@ pub mod nal_type {
 }
 
 pub_structs! {
-    /// Splits an Annex-B byte stream that arrives in arbitrary chunks into NAL units.
-    #[derive(Debug, Default, Clone)] pub struct NalSplitter { buffer: Vec<u8>, current: Option<usize>, scan_from: usize }
-    /// Groups NAL units into access units (ITU-T H.264 7.4.1.2.3).
-    #[derive(Debug, Default, Clone)] pub struct AccessUnitAssembler { current: Vec<Vec<u8>>, seen_vcl: bool }
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "H264ParameterSets"))] pub struct ParameterSets { pub sps: Vec<u8>, pub pps: Vec<u8> }
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct AvccUnit { pub keyframe: bool, pub params: Option<ParameterSets>, pub avcc: Vec<u8> }
     #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct VideoFrame { pub stream_id: u32, pub keyframe: bool, pub pts_us: u64, pub params: Option<ParameterSets>, pub format_changed: bool, pub avcc: Vec<u8> }
@@ -41,60 +37,6 @@ pub_enums! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub enum VideoDrop { AwaitingKeyframe { stream_id: u32 }, Malformed(CodecError) }
     #[derive(Debug, Clone, PartialEq, Eq)] pub enum VideoOutcome { Frame(VideoFrame), Dropped { reason: VideoDrop, request: Option<KeyframeReason> } }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum QueuePush { Queued, Replaced { dropped: usize }, Overflowed { dropped: usize }, Skipped }
-}
-
-impl NalSplitter {
-    methods! {
-        #[must_use] pub const fn new() -> Self => "An empty splitter." { Self { buffer: Vec::new(), current: None, scan_from: 0 } }
-        pub fn push(&mut self, chunk: &[u8]) -> Vec<Vec<u8>> => "Appends `chunk` and returns every NAL unit it completes." {
-            self.buffer.extend_from_slice(chunk);
-            let mut units = Vec::new();
-            while let Some(one) = next_start_code(&self.buffer, self.scan_from) {
-                if let Some(start) = self.current {
-                    let unit = trim_trailing_zeros(self.buffer.get(start..one.saturating_sub(2)).unwrap_or_default());
-                    if !unit.is_empty() { units.push(unit.to_vec()); }
-                }
-                self.current = Some(one + 1);
-                self.scan_from = one + 1;
-            }
-            self.scan_from = self.buffer.len().saturating_sub(2).max(self.current.unwrap_or(0));
-            let keep_from = self.current.unwrap_or(self.scan_from);
-            if keep_from > 0 {
-                self.buffer.drain(..keep_from);
-                self.scan_from -= keep_from;
-                self.current = self.current.map(|s| s - keep_from);
-            }
-            units
-        }
-        pub fn finish(&mut self) -> Option<Vec<u8>> => "The end of the stream: the last NAL unit, if any." {
-            let start = self.current.take()?;
-            let unit = trim_trailing_zeros(self.buffer.get(start..).unwrap_or_default()).to_vec();
-            self.buffer.clear();
-            self.scan_from = 0;
-            (!unit.is_empty()).then_some(unit)
-        }
-    }
-}
-
-impl AccessUnitAssembler {
-    methods! {
-        #[must_use] pub const fn new() -> Self => "An empty assembler." { Self { current: Vec::new(), seen_vcl: false } }
-        pub fn push(&mut self, nal: Vec<u8>) -> Option<Vec<u8>> => "Adds one NAL unit; returns the previous access unit when this one starts a new access unit." {
-            let k = type_of(&nal)?;
-            let first_slice = is_vcl(k) && nal.get(1).is_some_and(|b| b & 0x80 != 0);
-            let starts_new = self.seen_vcl && (matches!(k, nal_type::AUD | nal_type::SPS | nal_type::PPS | nal_type::SEI) || first_slice);
-            let finished = choose! { starts_new => self.take(); None };
-            if is_vcl(k) { self.seen_vcl = true; }
-            self.current.push(nal);
-            finished
-        }
-        pub fn finish(&mut self) -> Option<Vec<u8>> => "The end of the stream: the last access unit, if any." { self.take() }
-        fn take(&mut self) -> Option<Vec<u8>> {
-            if self.current.is_empty() { return None; }
-            self.seen_vcl = false;
-            Some(annex_b(&std::mem::take(&mut self.current)))
-        }
-    }
 }
 
 impl VideoTrack {
@@ -188,11 +130,6 @@ methods! {
             if !unit.is_empty() { units.push(unit); }
             match next { Some(o) => start = o + 1, None => return units }
         }
-    }
-    #[must_use] pub fn annex_b(units: &[Vec<u8>]) -> Vec<u8> => "NAL units joined with 4-byte start codes." {
-        let mut out = Vec::with_capacity(units.iter().map(|u| u.len() + 4).sum());
-        for u in units { out.extend_from_slice(&[0, 0, 0, 1]); out.extend_from_slice(u); }
-        out
     }
     pub fn annex_b_to_avcc(access_unit: &[u8]) -> Result<AvccUnit, CodecError> => "Converts one Annex-B access unit to AVCC and pulls out its SPS and PPS.\n# Errors\n[`CodecError`] for a payload that is not a usable access unit." {
         let units = split_nal_units(access_unit);

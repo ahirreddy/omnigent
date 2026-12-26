@@ -86,7 +86,7 @@ private final class StubBrowserHost: BrowserTabHosting {
     reopen.close(sideIDs[1])
     reopen.close(sideIDs[2])
     let back = try req(reopen.reopenClosed())
-    reopen.willClose = { mod($0) { $0.browserState = Data("final".utf8) } }
+    reopen.willClose = { modifying($0) { $0.browserState = Data("final".utf8) } }
     let wbID = reopen.open(web(), browserState: Data("first".utf8)).id
     reopen.close(wbID)
     let reopenedData = reopen.reopenClosed()?.browserState
@@ -235,12 +235,12 @@ private final class StubBrowserHost: BrowserTabHosting {
 @Suite("Routing and deep links") struct RoutingTests {
   private let (local, team): (URL, URL)
   init() throws {
-    (local, team) = (try testURL(localBase), try testURL("https://team.example.com/omnigent"))
+    (local, team) = (try reqURL(localBase), try reqURL("https://team.example.com/omnigent"))
   }
   @Test func destinationsSettingsPlansInvitesAndHistory() throws {
     let (gen, sess) = (
       SettingsDestination.tab(SettingsNavigator.generalTab),
-      try testURL("https://omni.example/c/conv_1")
+      try reqURL("https://omni.example/c/conv_1")
     )
     let (ans, prm, live) = (
       UIRow(id: "msg_2", role: .assistant, responseId: "resp_9"),
@@ -306,10 +306,10 @@ private final class StubBrowserHost: BrowserTabHosting {
         SceneLinkPlan.plan(
           try OmnigentDeepLink(parsing: $0.raw), sceneServer: $0.scene, isReady: $0.ready,
           knownServers: $0.known) == $0.expected
-      }, ServerSession.sameServer(try testURL("HTTP://127.0.0.1:6767//"), local),
+      }, ServerSession.sameServer(try reqURL("HTTP://127.0.0.1:6767//"), local),
       !ServerSession.sameServer(local, team),
       SceneLinkPlan.inviteLink(
-        server: try testURL("https://team.example.com/omnigent/"), invite: "a b")
+        server: try reqURL("https://team.example.com/omnigent/"), invite: "a b")
         == "https://team.example.com/omnigent/register?invite=a%20b",
       backPage == .inbox, fwdPage == .inbox, !tabs.history.canGoBack,
       capped.back.count == PageHistory.limit, capped.back.first == .session("s10"))
@@ -327,7 +327,7 @@ private final class StubBrowserHost: BrowserTabHosting {
       chk(
         copy == reqItem, saved.window == reqItem.window, saved.sessionID == nil,
         !reqItem.activity().isEligibleForHandoff,
-        early.receive(try testURL("omnigent://team.example.com/c/conv_a")))
+        early.receive(try reqURL("omnigent://team.example.com/c/conv_a")))
       for _ in 0..<2 {
         early.update(session: demo, restoringServer: local, knownServers: [team], in: .init())
       }
@@ -335,8 +335,8 @@ private final class StubBrowserHost: BrowserTabHosting {
       let links = PhoneDeepLinks(selection: pageSel) { _ in Issue.record("unexpected switch") }
       try chk(
         switches == [team],
-        !early.receive(testURL(PairingCode(serverURL: team.absoluteString).text)),
-        links.receive(testURL("omnigent://127.0.0.1:6767/usage")), pageSel.value == nil)
+        !early.receive(reqURL(PairingCode(serverURL: team.absoluteString).text)),
+        links.receive(reqURL("omnigent://127.0.0.1:6767/usage")), pageSel.value == nil)
       await demo.signIn.connectNow(ServerSession.demoServerURL)
       links.update(session: demo, knownServers: [], in: .init())
       #expect(pageSel.value == .usage)

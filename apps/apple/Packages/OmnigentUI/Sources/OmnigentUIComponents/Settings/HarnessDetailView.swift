@@ -87,9 +87,9 @@ public struct HarnessFixSheet: SettingsContent {
       return ctx.bar(extra.map { [cancel, $0] } ?? [cancel])
     }
     return switch state.phase {
-    case .runCommand: footer("Close", ctx.actionButton(state.isChecking ? "Checking…" : "Check Again", id: "harness-fix-check-again", enabled: !state.isChecking, action: actions.checkAgain))
+    case .runCommand: footer("Close", ctx.button(state.isChecking ? "Checking…" : "Check Again", id: "harness-fix-check-again", enabled: !state.isChecking, action: actions.checkAgain))
     case .needsSetup: footer("Close", ContentAction("Continue Setup…", in: ctx, action: actions.continueSetup))
-    case .failed: footer("Close", ctx.actionButton("Try Again", id: "harness-fix-retry", action: actions.retry))
+    case .failed: footer("Close", ctx.button("Try Again", id: "harness-fix-retry", action: actions.retry))
     case .done: footer("Done")
     case .working, .deviceCode, .waitingForOtherSignIn: footer("Cancel")
     }
@@ -105,10 +105,10 @@ public struct HarnessFixSheet: SettingsContent {
       }
       return button
     }
-    let open = ctx.actionButton("Open Sign-In Page", symbol: "arrow.up.right.square", id: "harness-fix-open-link") { ctx.openURL(link) }
-    let first = vStack(8, [ctx.caption("1. Open the ChatGPT sign-in page and choose the account for Codex."), hStack(10, [open, copyButton(link.absoluteString, title: "Copy Link")])])
+    let open = ctx.button("Open Sign-In Page", symbol: "arrow.up.right.square", id: "harness-fix-open-link") { ctx.openURL(link) }
+    let first = vCol(8, [ctx.caption("1. Open the ChatGPT sign-in page and choose the account for Codex."), hRow(10, [open, copyButton(link.absoluteString, title: "Copy Link")])])
     let codeLabel = contentLabel(code, font: .monospaced(size: ctx.font(.title2).pointSize, weight: .semibold), selectable: true).named("harness-fix-code")
-    let second = vStack(8, [ctx.caption("2. Enter this one-time code when asked:"), ContentPair(codeLabel, copyButton(code, title: "Copy Code"))])
+    let second = vCol(8, [ctx.caption("2. Enter this one-time code when asked:"), ContentPair(codeLabel, copyButton(code, title: "Copy Code"))])
     return ctx.group([first, second, DeviceSignInTimer(expiresAt: expiresAt)])
   }
 }
@@ -249,7 +249,7 @@ public struct HarnessSetupSheet: SettingsContent {
       })
       return context.sheetLayout(
         heading: ObservedContent { context.formHeading("Set Up \(input.value.state.name) on \(input.value.state.hostName)") },
-        id: "harness-setup-sheet", body: vStack(12, [steps, ObservedContent { input.value.messages(in: context) }]), footer: footer)
+        id: "harness-setup-sheet", body: vCol(12, [steps, ObservedContent { input.value.messages(in: context) }]), footer: footer)
     }
   }
   /// Refreshes the form while keeping its current credential selection.
@@ -267,10 +267,10 @@ public struct HarnessSetupSheet: SettingsContent {
     if state.allDone && !state.isLoading && !state.needsOmniSetup { views.append(ctx.formDetail("\(state.name) is ready on \(state.hostName).")) }
     if let notice = state.notice { views.append(ctx.noticeView(notice).named("harness-setup-notice")) }
     if let error = state.errorMessage { views.append(ctx.errorView(error).named("harness-setup-error")) }
-    return vStack(8, views)
+    return vCol(8, views)
   }
   private static func row(_ step: HarnessSetupStepState, input: NativeValue<Self>, credential: NativeValue<String?>, in ctx: NativeViewContext) -> NativeView {
-    let stack = vStack(10, [ObservedContent {
+    let stack = vCol(10, [ObservedContent {
       let src = input.value
       let detail = step.control == .install && src.state.isInstalling ? "Installing on \(src.state.hostName). This can take a few minutes." : step.detail
       return settingsRow(leading: icon(step.status), ctx.caption(step.title, detail: detail.nilIfEmpty), trailing: src.action(step, credential: credential, in: ctx).map { [$0] } ?? [], spacing: 10)
@@ -292,10 +292,10 @@ public struct HarnessSetupSheet: SettingsContent {
     case .none: return nil
     case .command(let command): return CopyCommandButton(command: command).makeView(in: ctx)
     case .install:
-      let install = ctx.actionButton("Install", id: "harness-setup-install", enabled: !state.isInstalling, action: actions.install)
-      return state.isInstalling ? hStack(5, [ctx.spinner(.constant(true)), install]) : install
+      let install = ctx.button("Install", id: "harness-setup-install", enabled: !state.isInstalling, action: actions.install)
+      return state.isInstalling ? hRow(5, [ctx.spinner(.constant(true)), install]) : install
     case .credential(let enabled):
-      return ctx.actionButton(credential.value == step.id ? "Cancel" : "Set Up Sign-In", id: "harness-setup-add-credential", enabled: enabled, help: enabled ? nil : "Install first, then set up sign-in.") {
+      return ctx.button(credential.value == step.id ? "Cancel" : "Set Up Sign-In", help: enabled ? nil : "Install first, then set up sign-in.", id: "harness-setup-add-credential", enabled: enabled) {
         if let authenticate = actions.authenticate { authenticate() }
         else if credential.value == step.id { credential.value = nil }
         else {
@@ -339,7 +339,7 @@ public struct HarnessCredentialForm: SettingsContent {
       guard let command = input.value.loginCommand else { return nil }
       return option("Sign in with your subscription", symbol: "person.crop.circle", in: ctx, content: ContentPair(ctx.caption("Run on \(input.value.hostName):"), CopyCommandButton(command: command).makeView(in: ctx)))
     }
-    return vStack(14, [adopt, login, keyRow(input, gateway: false, in: ctx), keyRow(input, gateway: true, in: ctx), ctx.spinner(.readOnly { input.value.isSaving })]).named("harness-credential-form")
+    return vCol(14, [adopt, login, keyRow(input, gateway: false, in: ctx), keyRow(input, gateway: true, in: ctx), ctx.spinner(.readOnly { input.value.isSaving })]).named("harness-credential-form")
   }
   private static func keyRow(_ input: NativeValue<Self>, gateway: Bool, in ctx: NativeViewContext) -> NativeView {
     let (key, address) = (NativeValue.local(""), NativeValue.local(""))
@@ -358,11 +358,11 @@ public struct HarnessCredentialForm: SettingsContent {
     guard gateway else { return option("Use an API key", symbol: "key", in: ctx, content: row) }
     let url = ContentField("Gateway base URL", text: address, in: ctx)
     url.field.identify("harness-credential-gateway-url")
-    return option("Connect a gateway", symbol: "point.3.connected.trianglepath.dotted", in: ctx, content: vStack(6, [
+    return option("Connect a gateway", symbol: "point.3.connected.trianglepath.dotted", in: ctx, content: vCol(6, [
       ctx.formDetail("Route through an OpenAI-compatible proxy (for example OpenRouter)."), url, row,
     ]))
   }
   private static func option(_ title: String, symbol: String, in ctx: NativeViewContext, content: NativeView) -> NativeView {
-    vStack(6, [contentCaption(title, symbol: symbol, in: ctx, color: .primaryText), content])
+    vCol(6, [contentCaption(title, symbol: symbol, in: ctx, color: .primaryText), content])
   }
 }

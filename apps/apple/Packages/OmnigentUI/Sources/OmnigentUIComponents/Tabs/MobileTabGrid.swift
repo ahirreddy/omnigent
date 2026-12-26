@@ -131,7 +131,7 @@
           ])
           empty = holder
         }
-      } else { view.tabDrop(&empty) }
+      } else { detachView(&empty) }
     }
     private func configure(_ cell: MobileTabGridCell, id: String) {
       guard let tab = tabs[id] else { return }

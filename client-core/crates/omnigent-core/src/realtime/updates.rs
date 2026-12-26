@@ -63,7 +63,6 @@ impl WatchSet {
         #[must_use] pub const fn is_empty(&self) -> bool => "Whether no session is watched." { self.ids.is_empty() }
         #[must_use] pub fn contains(&self, id: &str) -> bool => "Whether `id` is watched." { self.ids.iter().any(|w| w == id) }
         #[must_use] pub fn same_sessions(&self, other: &Self) -> bool => "Whether both sets watch the same sessions, in any order." { self.len() == other.len() && self.ids.iter().all(|id| other.contains(id)) }
-        #[must_use] pub fn to_message(&self) -> String => "A `watch` message requesting a full snapshot on any server." { self.message(WatchSnapshot::Full) }
         fn message(&self, snapshot: WatchSnapshot) -> String {
             let mut m = Map::new();
             m.insert("type".to_owned(), Value::String("watch".to_owned()));

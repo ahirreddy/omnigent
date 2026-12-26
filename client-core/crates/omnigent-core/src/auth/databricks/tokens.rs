@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 
 use super::error::DatabricksError;
 use super::issuer::OAuthIssuer;
-use crate::auth::{SecretString, TokenSet};
+use crate::auth::SecretString;
 use crate::macros::{build, choose, lut, methods, pub_consts, pub_structs};
 
 pub_consts! {
@@ -23,9 +23,6 @@ impl DatabricksTokens {
     methods! {
         #[must_use] pub fn is_valid(&self) -> bool => "Whether both tokens are non-empty and free of whitespace/control chars." {
             is_opaque_token(self.access_token.expose()) && is_opaque_token(self.refresh_token.expose())
-        }
-        #[must_use] pub fn to_token_set(&self) -> TokenSet => "Bundle as shared [`TokenSet`]." {
-            build! { TokenSet { access_token: self.access_token.clone(), refresh_token: Some(self.refresh_token.clone()), expires_at_ms: Some(self.expires_at_ms), user_id: None } }
         }
         #[must_use] pub const fn record_version(&self) -> u64 => "Record version this bundle is stored as." {
             choose! { self.issuer.is_some() => RECORD_VERSION_ISSUER; RECORD_VERSION_LEGACY }
@@ -149,7 +146,7 @@ mod tests {
         ] { assert_eq!(decode_record(bad.as_bytes()), Err(E::InvalidCredentialData), "{bad}"); }
         assert!(!format!("{dec:?}").contains("opaque-access"));
         eqs! {
-            (dec.access_token.expose(), dec.refresh_token.expose(), dec.expires_at_ms, dec.to_token_set().expires_at_ms) => ("opaque-access", "opaque-refresh", 1_120_000, Some(1_120_000));
+            (dec.access_token.expose(), dec.refresh_token.expose(), dec.expires_at_ms) => ("opaque-access", "opaque-refresh", 1_120_000);
             (tokens_from_response(no_ref, 0, Some(&prev), None).unwrap().refresh_token.expose(), tokens_from_response(no_ref, 0, None, None)) => ("old-refresh", Err(E::InvalidTokenResponse));
             (serde_json::from_slice::<Value>(&v1).unwrap()["version"].clone(), decode_record(&v1).unwrap()) => (json!(1), legacy);
             (serde_json::from_slice::<Value>(&v2).unwrap()["version"].clone(), decode_record(&v2).unwrap()) => (json!(2), aware);

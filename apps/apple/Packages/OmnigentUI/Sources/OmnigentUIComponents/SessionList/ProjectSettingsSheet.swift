@@ -99,7 +99,7 @@ private struct ProjectRepositoryFields {
     let sel = NativeValue({ draft.targetID }, { (draft.targetID, draft.targetChosen) = ($0, true) })
     let src = NativeValue<Int>({ draft.fromRepository ? 1 : 0 }, { draft.fromRepository = $0 == 1 })
     return vCol(Space.medium, [
-      ProjectChoicePicker("Run on", id: "project-run-on", choices.map { ProjectSettingsChoice(id: $0.id, title: $0.title) }, sel, optional: false, in: ctx),
+      ctx.formChoice("Run on", selection: sel, options: choices.map { (Optional($0.id), $0.title) }, identifier: "project-run-on", minimumLeading: 66),
       ObservedContent({ choice?.isSandbox == false }, { sourcePicker($0, src) }),
       ObservedContent({ mode }, { modeView($0, name) }),
     ])
@@ -127,7 +127,7 @@ private struct ProjectRepositoryFields {
     let row = hRow([ctx.bodyLabel("Folder")])
     row.append(ObservedContent({ folderShown(name()) }, { folderLabel($0) }), share: 1)
     row.append(ObservedContent({ draft.createsFolder }, { ctx.browseButton("project-workspace-browse", enabled: !$0 && actions.browse != nil) { browseFolder(working: true) } }))
-    let opt = SidebarOption("Create a folder using the project name", value: $draft.createsFolder, id: "project-create-folder", in: ctx)
+    let opt = ContentToggle("Create a folder using the project name", isOn: $draft.createsFolder, identifier: "project-create-folder", in: ctx)
     return vCol([contentLabel("Working Directory", font: ctx.font(.headline)), opt, row, ctx.formDetail("Optional. Sessions in this project start here.")])
   }
   private func folderLabel(_ path: String) -> NativeView {
@@ -242,9 +242,9 @@ private final class ProjectSettingsPane: NativeSlot {
       (current, ctx) = (fields, env)
       configure(fields)
     }
-    let save = SidebarDialog.button("Save", role: .accept, id: "project-settings-save", in: env, action: next.actions.save)
+    let save = env.sheetButton("Save", role: .accept, id: "project-settings-save", action: next.actions.save)
     save.isEnabled = env.isEnabled && next.state.phase == .loaded && !next.state.isSaving
-    controls.content = SidebarDialog.footer([SidebarDialog.button("Cancel", role: .cancel, in: env, action: next.actions.cancel), save])
+    controls.content = sheetActionRow(trailing: [env.sheetButton("Cancel", role: .cancel, action: next.actions.cancel), save])
     saveError.display(next.state.saveError.map { errorView($0, in: env) })
     form.invalidateMeasurement()
   }
@@ -268,7 +268,10 @@ private final class ProjectSettingsPane: NativeSlot {
     let draft = NativeValue({ [weak self] in self?.model?.draft ?? ProjectSettingsDraft() }, { [weak self] in self?.model?.draft = $0 })
     let dir = NativeSlot()
     func pick(_ title: String, _ id: String, _ choices: [ProjectSettingsChoice], _ sel: NativeValue<String?>) -> NativeView {
-      ProjectChoicePicker(title, id: id, choices, sel, in: ctx)
+      let disabled = Set(choices.filter(\.isDisabled).map(\.id))
+      return ctx.formChoice(title, selection: sel, options: [(nil, "No default")] + choices.map { (Optional($0.id), $0.title) }, identifier: id, minimumLeading: 66) {
+        $0.map { !disabled.contains($0) } ?? true
+      }
     }
     host.bind({ draft.value.hostID }) { [weak self, weak dir] id in
       guard let self else { return }
@@ -282,7 +285,7 @@ private final class ProjectSettingsPane: NativeSlot {
     }
     return [
       pick("Host", "project-settings-host", state.hosts, draft.hostID), dir, ctx.formDetail("Where new sessions run by default."),
-      SidebarOption("Random worktree", value: draft.useWorktree, id: "project-settings-worktree", in: ctx), branch,
+      ContentToggle("Random worktree", isOn: draft.useWorktree, identifier: "project-settings-worktree", in: ctx), branch,
       ctx.formDetail("Start each new session in a fresh worktree. Overrides Settings › Git. A blank base branch uses the current branch."),
       pick("Agent", "project-settings-agent", state.agents, draft.agentID),
       state.showsModel ? pick("Model", "project-settings-model", state.models, draft.model) : nil,
@@ -372,9 +375,9 @@ final class ProjectFormPresenter {
     root.append(NativeScrollPane(content: vCol(Space.medium, [field, iconEditor(in: ctx), repoSlot, failSlot])), share: 1)
     root.append(ObservedContent({ [self] in creating }) { $0 ? LoadingCaptionView(title: "Creating project…") : nil })
     root.append(ObservedContent({ [self] in valid }) { [self] ok in
-      let confirm = SidebarDialog.button(isRename ? "Rename" : "Create", role: .accept, id: "project-name-confirm", in: ctx) { [self] in create(ctx.dismiss) }
+      let confirm = ctx.sheetButton(isRename ? "Rename" : "Create", role: .accept, id: "project-name-confirm") { [self] in create(ctx.dismiss) }
       confirm.isEnabled = ok && ctx.isEnabled
-      return SidebarDialog.footer([SidebarDialog.button("Cancel", role: .cancel, in: ctx, action: ctx.dismiss), confirm])
+      return sheetActionRow(trailing: [ctx.sheetButton("Cancel", role: .cancel, action: ctx.dismiss), confirm])
     })
     return root
   }
@@ -440,25 +443,6 @@ final class ProjectFormPresenter {
     let result = await create(host, name)
     if case .success(let path) = result { repository.createdFolder = .init(hostID: host, name: name, path: path) }
     return result
-  }
-}
-private final class ProjectChoicePicker: NativeSlot {
-  private let observation = NativeObservation()
-  init(_ title: String, id: String, _ choices: [ProjectSettingsChoice], _ selection: NativeValue<String?>, optional: Bool = true, in ctx: NativeViewContext) {
-    super.init(frame: .zero)
-    var opts = choices.map { (id: Optional($0.id), title: $0.title, enabled: !$0.isDisabled) }
-    if optional { opts.insert((nil, "No default", true), at: 0) }
-    let items = opts.enumerated().map { NativeMenuItem(title: $1.title, identifier: String($0), isEnabled: $1.enabled) }
-    let picker = NativeChoicePicker(items: items, label: title, id: id) { chosen in
-      if let idx = Int(chosen), opts.indices.contains(idx), opts[idx].enabled { selection.value = opts[idx].id }
-    }
-    picker.isEnabled = ctx.isEnabled && !opts.isEmpty
-    observation.bind({ selection.value }) { [weak picker] val in
-      guard let picker, let idx = opts.firstIndex(where: { $0.id == val }) else { return }
-      picker.selectedID = String(idx)
-      picker.configureAccessibility(value: opts[idx].title)
-    }
-    content = ContentPair(ctx.bodyLabel(title), picker, minimumLeading: 66)
   }
 }
 extension NativeViewContext {

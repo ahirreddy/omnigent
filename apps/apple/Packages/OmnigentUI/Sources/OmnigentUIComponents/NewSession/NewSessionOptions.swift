@@ -189,7 +189,7 @@ private final class LaunchOptions: NativeSlot {
       let button = ContentAction(label, symbol: "arrow.triangle.branch", in: context) { [weak self] in self?.openRepositories() }
       button.explain(options.repositories.problem ?? "Repositories cloned into the sandbox")
       button.describeContent("Sandbox repositories, \(label)")
-      if options.repositories.problem != nil { button.setTintColor(Theme.warning.resolve(in: context)) }
+      if options.repositories.problem != nil { button.setButtonTint(Theme.warning.resolve(in: context)) }
       chips.addSubview(button.named("new-session-repositories"))
     }
     if let profiles = options.profiles, let changes = actions.profiles {

@@ -27,7 +27,6 @@ from omnigent.runner.browser_devtools.directory import (
     AgentTabState,
     ScopedTab,
     TabDirectoryError,
-    TabOwner,
 )
 from omnigent.runner.browser_devtools.server import (
     BIND_HOST,
@@ -46,18 +45,6 @@ _RELAY_TIMEOUT = httpx.Timeout(40.0, connect=10.0)
 _GATE_PATH: Final[re.Pattern[str]] = re.compile(r"/devtools/browser/[0-9a-f]{64}")
 # How long the app may take to dial this runner through the server.
 TUNNEL_WAIT_S: Final[float] = 20.0
-
-
-def _scoped_tab(record: Mapping[str, object]) -> ScopedTab:
-    owner = record.get("owner")
-    return ScopedTab(
-        tab_id=str(record.get("tab_id") or ""),
-        target_id=str(record.get("target_id") or ""),
-        url=str(record.get("url") or ""),
-        title=str(record.get("title") or ""),
-        owner=cast(TabOwner, owner) if owner in ("agent", "user") else "agent",
-        supports_handoff=record.get("supports_handoff") is True,
-    )
 
 
 async def devtools_request(
@@ -113,14 +100,16 @@ class AppTabDirectory:
         tabs = data.get("tabs")
         if not isinstance(tabs, list):
             raise TabDirectoryError("The Mac app answered tabs.list without a tab list.")
-        return [_scoped_tab(tab) for tab in tabs if isinstance(tab, dict)]
+        return [
+            ScopedTab.from_record(tab, id_key="tab_id") for tab in tabs if isinstance(tab, dict)
+        ]
 
     async def create_tab(self, url: str) -> ScopedTab:
         """Open a background tab in the session's tab set."""
         data = await devtools_request(
             self._server_client, self._session_id, "tabs.create", {"url": url}
         )
-        return _scoped_tab(data)
+        return ScopedTab.from_record(data, id_key="tab_id")
 
     async def close_tab(self, target_id: str) -> None:
         """Close the session's tab for *target_id*."""

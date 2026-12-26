@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
+import OmnigentTestPrimitives
 import OmnigentViewTesting
 import Testing
 
@@ -9,17 +10,6 @@ import Testing
 private let base = "https://omnigent.example.com", localUrl = "http://127.0.0.1:6767"
 private let loopback = SignInOption.loopbackBrowser(path: "/oauth/callback"), bare = ServerIdentity(baseUrl: base)
 
-private func chk(_ flags: Bool..., sourceLocation: SourceLocation = #_sourceLocation) { for flag in flags { #expect(flag, sourceLocation: sourceLocation) } }
-private func req<Val>(_ val: Val?, sourceLocation: SourceLocation = #_sourceLocation) throws -> Val { try #require(val, sourceLocation: sourceLocation) }
-private func mod<Val>(_ val: Val, _ edit: (inout Val) throws -> Void) rethrows -> Val {
-  var copy = val
-  try edit(&copy)
-  return copy
-}
-@discardableResult private func applying<Val>(_ val: Val, _ act: (Val) throws -> Void) rethrows -> Val {
-  try act(val)
-  return val
-}
 private func signPhase(_ mode: SignInMode = .oidc, _ opt: [SignInOption] = [loopback, .browserTicket], err: SignInError? = nil, name: String? = "Example") -> SignInPhase {
   .signInRequired(baseUrl: base, serverName: name, mode: mode, methods: opt, reason: err)
 }
@@ -46,8 +36,10 @@ struct AuthModelTests {
     let mkWs = { AuthScreen.workspaceSignIn(server: $0, workspaceHost: "dbc.example.com", banner: nil, isSigningIn: $1) }
     let mkRe = { AuthScreen.reauthenticate(server: $0, cause: .init(failure: $1, message: $2), option: $3) }
     let disc = ServerIdentity(baseUrl: base, serverName: "Disc", serverVersion: "0.9.2", mode: .oidc, needsSetup: true)
-    let same = AuthViewState(phase: .connecting(baseUrl: base), server: disc).screen.server
-    let other = AuthViewState(phase: .connecting(baseUrl: "https://o.example"), server: disc).screen.server
+    let same = if case .connecting(let found) = AuthViewState(phase: .connecting(baseUrl: base), server: disc).screen { found } else { nil as ServerIdentity? }
+    let other = if case .connecting(let found) = AuthViewState(phase: .connecting(baseUrl: "https://o.example"), server: disc).screen { found } else { nil as ServerIdentity? }
+    let namedScreen = AuthViewState(phase: signPhase(name: "Phase"), server: disc).screen
+    let namedOverride = if case .browserSignIn(let found, _, _, _) = namedScreen { found.serverName } else { nil as String? }
     chk(
       mapScreen() == pkr(nil), mapScreen(note: "Out.") == pkr(.notice("Out.")), mapScreen(.discovering(serverUrl: "x")) == .discovering(serverUrl: "x"),
       mapScreen(.connecting(baseUrl: base)) == .connecting(server: bare), mapScreen(signPhase()) == mkBr(nil),
@@ -60,13 +52,11 @@ struct AuthModelTests {
       mapScreen(signPhase(.localSingleUser, [], err: authErr)) == pkr(.error(authErr)), mapScreen(.connected(server: acct)) == .signedIn(account: acct),
       failed.screen == pkr(.error(netErr)), failed.prefillServerUrl == "a.example", AuthViewState(phase: .disconnected, lastServerUrl: base).prefillServerUrl == base,
       pwErr.refusalReason == "bad", refusal.refusalReason == reason, refusal.detail == nil, acct.canSignOut, !local.canSignOut, local.userLabel == "Local user",
-      same?.serverVersion == "0.9.2", same?.needsSetup == true, other?.serverName == nil,
-      AuthViewState(phase: signPhase(name: "Phase"), server: disc).screen.server?.serverName == "Phase", mapScreen(.connecting(baseUrl: base)).isBusy,
-      mapScreen(pass).isBusy, mapScreen(sig(base, dbc)).isBusy,
+      same?.serverVersion == "0.9.2", same?.needsSetup == true, other?.serverName == nil, namedOverride == "Phase",
       [SignInFailure.expired, .endedByServer, .signInRequired].allSatisfy { mapScreen(signPhase(err: oidcErr($0, "w"))) == mkRe(oidc, $0, "w", loopback) },
       [SignInMode.proxy, .unsupported(mode: "saml"), .oidc].allSatisfy {
-        let got = mapScreen(signPhase($0, []))
-        return got == .unsupported(server: srv($0), mode: $0) && got.server?.webURL?.absoluteString == base
+        let server = srv($0)
+        return mapScreen(signPhase($0, [])) == .unsupported(server: server, mode: $0) && server.webURL?.absoluteString == base
       })
   }
   @Test func errorsHostsOnboardingPairingAndValidation() throws {
@@ -149,7 +139,7 @@ struct AuthModelTests {
         start: { self.add("setup start") }, recheckCLI: { self.add("setup recheck") }, hostAfterSignIn: { self.add("setup host \($0)") },
         showLogs: { self.add("setup logs") }, installCLI: canInstall ? { @MainActor in self.add("setup install") } : nil)
     }
-    var opts: AuthViewOptions { mod(AuthViewOptions()) { $0.openURL = { self.add("open \($0.absoluteString)") } } }
+    var opts: AuthViewOptions { modifying(AuthViewOptions()) { $0.openURL = { self.add("open \($0.absoluteString)") } } }
   }
 
   extension OffscreenWindow where Content == NSView {
@@ -157,7 +147,7 @@ struct AuthModelTests {
       self.init(view.makeView(options: opts), width: wid, height: hgt)
     }
     @discardableResult func show(_ content: some AuthContent) throws -> Self {
-      try applying(self) { content.update(try req($0.allViews.compactMap { $0 as? AuthView }.first)) }
+      try applying(self) { content.update(try req($0.views(AuthView.self).first)) }
     }
     @discardableResult func update(_ content: some AuthContent) async throws -> Self {
       _ = try await (show(content), settleTasks())
@@ -166,9 +156,6 @@ struct AuthModelTests {
   }
 
   extension OffscreenWindow {
-    var fields: [NSTextField] {
-      allViews.compactMap { $0 as? NSTextField }.filter(\.isEditable).sorted { $0.convert($0.bounds, to: host).minY < $1.convert($1.bounds, to: host).minY }
-    }
     var authFrames: [CGRect] {
       let enabled = controlFrames { ($0 as? NSButton).map { $0.isEnabled && $0.alphaValue > 0 && $0.accessibilityIdentifier().hasPrefix("auth.") } ?? false }
       let disabled = allViews.compactMap { view -> CGRect? in
@@ -232,7 +219,7 @@ struct AuthModelTests {
     private func picker(
       _ dir: ServerDirectory = .init(), banner: AuthBanner? = nil, spy: AuthSpy, join: (@MainActor (String) -> Void)? = nil, startLocal: (@MainActor () -> Void)? = nil
     ) -> ServerPickerView {
-      ServerPickerView(directory: dir, prefill: "", banner: banner, validator: .preview, actions: spy.actions(), localSetup: nil, back: nil, join: join, startLocal: startLocal)
+      ServerPickerView(directory: dir, prefill: "", banner: banner, validator: .preview, actions: spy.actions(), back: nil, join: join, startLocal: startLocal)
     }
     private func flow(_ dir: ServerDirectory = .init(), local: LocalSetupState? = ready, spy: AuthSpy, canInstall: Bool = true) -> OnboardingFlowView {
       OnboardingFlowView(directory: dir, prefill: "", banner: nil, localSetup: local, validator: .preview, actions: spy.actions(local: spy.setup(canInstall: canInstall)))
@@ -279,7 +266,7 @@ struct AuthModelTests {
       let pair = OffscreenWindow(PairingSettingsView(servers: ["https://team.example.com", "http://localhost:6767"]), wid: 520, hgt: 620)
       defer { pair.close() }
       try pair.check("only reachable from this Mac", false)
-      let pop = try req(pair.allViews.compactMap { $0 as? NSPopUpButton }.first)
+      let pop = try req(pair.views(NSPopUpButton.self).first)
       try pair.pick("localhost:6767", at: pop.convert(pop.bounds, to: pair.host))
       try await pair.settled().check("http://localhost:6767").check("only reachable from this Mac")
       var pairOut: [String] = []
@@ -288,7 +275,7 @@ struct AuthModelTests {
       chk(menu.items.map(\.title).contains("Signed in as ada"), spy.log == ["signOut"], !titles.contains("Sign Out"), titles.count { $0 == "omnigent.example.com" } == 1, pairOut == ["c", "x"])
     }
     @Test func passwordAndCreateAccountForms() throws {
-      let (spy, setupSrv) = (AuthSpy(), mod(Self.accSrv) { $0.needsSetup = true }), err = SignInError(category: .transport, failure: .transport, message: "Timed out.")
+      let (spy, setupSrv) = (AuthSpy(), modifying(Self.accSrv) { $0.needsSetup = true }), err = SignInError(category: .transport, failure: .transport, message: "Timed out.")
       let form = OffscreenWindow(PasswordSignInView(server: setupSrv, banner: .error(err), isSubmitting: false, actions: spy.actions()), opts: spy.opts, hgt: 640)
       defer { form.close() }
       try #require(form.aboveFields.count >= 3)
@@ -369,8 +356,8 @@ struct AuthModelTests {
         }
       }
       let runner = { OnboardingFlowView(step: .runnerInstall(serverUrl: team), directory: .init(), localSetup: $0, actions: spy.actions(local: spy.setup())) }
-      try await runFlow(runner(mod(Self.missing) { $0.install = .installing }), spy, []) { try await $0.tapEnd().check("How do you want to join?") }
-      try await runFlow(runner(mod(Self.missing) { $0.install = .failed("download failed") }), spy, ["setup install", "connect \(team)", "setup host \(team)", "connect \(team)"]) {
+      try await runFlow(runner(modifying(Self.missing) { $0.install = .installing }), spy, []) { try await $0.tapEnd().check("How do you want to join?") }
+      try await runFlow(runner(modifying(Self.missing) { $0.install = .failed("download failed") }), spy, ["setup install", "connect \(team)", "setup host \(team)", "connect \(team)"]) {
         try await $0.clickEnd(0).clickEnd(1).update(runner(Self.ready))
       }
       try await runFlow(flow(.init(managed: Self.managed), local: nil, spy: spy), spy, ["connect https://omnigent.corp.example.com", "connect https://staging.omnigent.corp.example.com"]) { org in
@@ -398,10 +385,10 @@ struct AuthModelTests {
       #expect(throws: PairingCodeError.missingServer) { try ScannedPhoneRelay(host: "mac.local", origin: srv, serverURL: srv) { throw PairingCodeError.missingServer }.connect() }
       var dir = PairingCameraDirections(forward: ["outer"], backward: ["rear", "ultra"])
       let (rear, outer) = (PairingCameraChoice(id: "rear", forward: false), PairingCameraChoice(id: "outer", forward: true))
-      chk(steps == ["ok"], dir.canSwitch, dir.camera == rear, mod(dir) { $0.prefersForward = true }.camera == outer)
+      chk(steps == ["ok"], dir.canSwitch, dir.camera == rear, modifying(dir) { $0.prefersForward = true }.camera == outer)
       (dir.prefersForward, dir.forward) = (true, [])
-      chk(!dir.canSwitch, dir.camera == rear, mod(dir) { $0.forward = ["outer"] }.camera == outer)
-      let listOpts = mod(AuthViewOptions()) {
+      chk(!dir.canSwitch, dir.camera == rear, modifying(dir) { $0.forward = ["outer"] }.camera == outer)
+      let listOpts = modifying(AuthViewOptions()) {
         $0.phonePairingActions = PhonePairingActions(
           servers: [.init(origin: one, needsScan: false), .init(origin: two, needsScan: true)],
           readCameraCode: { _ in nil }, disconnect: { calls.append("d " + $0) }, forget: { calls.append("f " + $0) })
@@ -411,7 +398,7 @@ struct AuthModelTests {
       await list.settle()
       try await list.act("Disconnect " + one).act("Forget pairing for " + two)
       chk(!list.labels.contains("Disconnect " + two), calls == ["d " + one, "f " + two])
-      let scanner = mod(PairingScannerSheet(validator: .init { .success($0) }, connect: { scan.append($0) })) {
+      let scanner = modifying(PairingScannerSheet(validator: .init { .success($0) }, connect: { scan.append($0) })) {
         $0.camera = { receive in
           let stack = UIStackView()
           (stack.axis, stack.distribution) = (.vertical, .fillEqually)
@@ -423,7 +410,7 @@ struct AuthModelTests {
           return stack
         }
       }
-      let scanOpts = mod(AuthViewOptions()) {
+      let scanOpts = modifying(AuthViewOptions()) {
         $0.phonePairingActions = PhonePairingActions(
           servers: [], readCameraCode: { raw in
             if raw == "bad" { throw ServerURLRejection.unsupportedForMacSharing }

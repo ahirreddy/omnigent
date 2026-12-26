@@ -4,11 +4,8 @@ use serde_json::{Map, Value, json};
 
 use super::endpoint::{ServerEndpoint, ServerIdentityScope, validate_bearer};
 use super::errors::HostedAuthError;
-use super::mode::{
-    AuthenticationMode, check_json_response, discovery_from_info_response, info_request,
-};
 use super::{SecretString, SecureStore, SecureStoreKey};
-use crate::http::{HttpHeader, HttpRequest, HttpTransport};
+use crate::http::{HttpHeader, HttpRequest};
 use crate::macros::{build, lut, methods, pub_consts, pub_structs};
 
 pub_consts! {
@@ -17,43 +14,13 @@ pub_consts! {
 
 pub_structs! {
     #[derive(Clone, PartialEq, Eq)] pub struct AccountCredential { pub token: SecretString, pub user_id: String, pub expires_at_ms: u64, pub refresh_token: Option<SecretString> }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] pub struct AccountLoginOptions => "Options for [`login`]." { pub issue_refresh: bool }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] pub struct AccountLoginOptions => "Options for [`login_request`]." { pub issue_refresh: bool }
 }
 
 impl std::fmt::Debug for AccountCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("AccountCredential(redacted)")
     }
-}
-
-/// Discovers the server's mode and, only for accounts mode, signs in with a password.
-/// # Errors
-/// Unsupported authentication, discovery/response/malformed errors, or transport errors.
-#[allow(
-    clippy::future_not_send,
-    reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-)]
-pub async fn login<T: HttpTransport>(
-    transport: &T,
-    endpoint: &ServerEndpoint,
-    username: &str,
-    password: &SecretString,
-    options: AccountLoginOptions,
-    now_ms: u64,
-) -> Result<AccountCredential, HostedAuthError> {
-    if endpoint.databricks_org_id().is_some() {
-        return Err(HostedAuthError::UnsupportedAuthentication);
-    }
-    let response = transport.send(info_request(endpoint)?).await?;
-    if discovery_from_info_response(endpoint, None, &response)?.mode != AuthenticationMode::Accounts
-    {
-        return Err(HostedAuthError::UnsupportedAuthentication);
-    }
-    let response = transport
-        .send(login_request(endpoint, username, password, options)?)
-        .await?;
-    check_json_response(&response, false)?;
-    credential_from_login(&response.body, now_ms)
 }
 
 /// Saves `credential` for its account on `endpoint`.
@@ -189,7 +156,7 @@ methods! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::testing::{MemoryStore, ScriptedTransport};
+    use crate::auth::testing::{MemoryStore, body_text};
     use crate::testing::eqs;
     use futures::executor::block_on;
     const NOW: u64 = 1_700_000_000_000;
@@ -200,28 +167,23 @@ mod tests {
     #[test]
     fn login_records_and_keychain_isolation() {
         use HostedAuthError as E;
-        let (ep, t, store) = (
+        let (ep, store) = (
             ServerEndpoint::new("https://127.0.0.1:8443/api").unwrap(),
-            ScriptedTransport::new(),
             MemoryStore::default(),
         );
-        t.json(200, r#"{"single_user":false,"accounts_enabled":true}"#)
-            .json(
-                200,
-                r#"{"token":"tok","expires_in":3600,"user":{"id":"alice"},"refresh_token":"r1"}"#,
-            )
-            .json(200, r#"{"single_user":false,"accounts_enabled":true}"#)
-            .json(401, r#"{"error":"bad pw"}"#);
-        let got = block_on(login(
-            &t,
+        let req = login_request(
             &ep,
             "alice",
             &SecretString::new("pw"),
             AccountLoginOptions {
                 issue_refresh: true,
             },
+        )
+        .unwrap();
+        let got = credential_from_login(
+            br#"{"token":"tok","expires_in":3600,"user":{"id":"alice"},"refresh_token":"r1"}"#,
             NOW,
-        ))
+        )
         .unwrap();
         let (ma, mb) = (
             ServerEndpoint::new("https://omni.example/api/a").unwrap(),
@@ -242,8 +204,7 @@ mod tests {
         ))
         .unwrap();
         eqs! {
-            (got.user_id.as_str(), got.expires_at_ms, format!("{got:?}").as_str()) => ("alice", NOW + 3_600_000, "AccountCredential(redacted)");
-            block_on(login(&t, &ep, "alice", &SecretString::new("x"), AccountLoginOptions::default(), NOW)) => Err(E::Unauthorized { reason: Some("bad pw".into()) });
+            (serde_json::from_str::<Value>(&body_text(&req)).unwrap()["issue_refresh"].clone(), got.user_id.as_str(), got.expires_at_ms, format!("{got:?}").as_str()) => (json!(true), "alice", NOW + 3_600_000, "AccountCredential(redacted)");
             credential_from_login(br#"{"token":"a b","expires_in":1,"user":{"id":"a"}}"#, NOW) => Err(E::Unauthorized { reason: None });
             block_on(save_credential(&store, &ma, &cred("t", "alice", NOW), NOW)).is_err() => true;
             block_on(load_credential(&store, &aa, NOW)).unwrap().unwrap().token.expose() => "t1";

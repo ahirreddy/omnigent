@@ -117,6 +117,112 @@ import OmnigentPlatform
     #endif
   }
 }
+final class ChatImageCardSlot: NativeLayoutView {
+  let loader = TranscriptPhotoLoader()
+  var onAttach: (@MainActor () -> Void)?
+  var previewSize: ((CGFloat) -> CGSize)?
+  var placeholderColor: NativeColor = .clear
+  var placeholderMaxSize: CGSize?
+  var rightToLeft = false
+  #if os(macOS)
+    let preview = MacChatImageView(frame: .zero)
+  #else
+    private(set) var preview: MobileMarkdownImagePreview.Row?
+  #endif
+  private(set) var failure: NativeView?
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    #if os(macOS)
+      addSubviews([loader.progress, preview])
+    #endif
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if attached {
+        onAttach?()
+      } else {
+        closePreview()
+        loader.cancel()
+      }
+    }
+  }
+  func closePreview() {
+    #if os(macOS)
+      preview.closePreview()
+    #else
+      preview?.closePreview()
+    #endif
+  }
+  func reset() {
+    loader.reset()
+    #if os(macOS)
+      preview.show(nil, title: "", enabled: false)
+    #else
+      preview?.show(nil, image: nil, title: "", enabled: false)
+    #endif
+    clearFailure()
+  }
+  func clearFailure() {
+    (failure as? TranscriptAttachmentFileButton)?.retire()
+    detachView(&failure)
+  }
+  func setFailure(_ make: () -> NativeView) {
+    clearFailure()
+    _ = ensure(&failure, make)
+  }
+  func syncPreview(
+    title: String, enabled: Bool, rtl: Bool, placeholder: NativeColor? = nil, ctx: TabCtx? = nil,
+    hidesEmptyPreview: Bool = false
+  ) {
+    (rightToLeft, placeholderColor) = (rtl, placeholder ?? placeholderColor)
+    #if os(macOS)
+      loader.progress.isHidden = !loader.isLoading
+      if !loader.isLoading { loader.stopSpinner() }
+      loader.progress.configureAccessibility(label: "Loading image \(title)")
+      preview.rightToLeft = rtl
+      preview.isHidden = hidesEmptyPreview && loader.photo == nil
+      preview.show(loader.photo, title: title, enabled: enabled)
+      setNeedsRedraw()
+      requestLayout()
+    #else
+      guard isAttachedToWindow, let ctx else { return }
+      if loader.reason != nil {
+        closePreview()
+        detachView(&preview)
+        return
+      }
+      let view = ensure(&preview) { MobileMarkdownImagePreview.Row(frame: bounds) }
+      loader.display(in: view, title: title, values: ctx)
+    #endif
+  }
+  #if os(macOS)
+    private func placeholderRect(in rect: CGRect) -> CGRect {
+      guard let cap = placeholderMaxSize else { return rect }
+      return .rtl(leading: 0, top: 0, width: min(cap.width, rect.width), height: min(cap.height, rect.height), in: rect.width, rtl: rightToLeft)
+    }
+    override func draw(_ dirtyRect: NSRect) {
+      guard loader.isLoading else { return }
+      placeholderRect(in: bounds).fillRounded(radius: Theme.Radius.small, color: placeholderColor)
+    }
+    override func arrange(in rect: CGRect) {
+      let fit = previewSize?(rect.width) ?? rect.size
+      preview.placeRTL(0, 0, fit.width, fit.height, in: rect.width, rightToLeft)
+      if let failure {
+        if previewSize != nil {
+          let failSz = failure.contentSizeThatFits(width: rect.width)
+          failure.placeRTL(0, 0, min(rect.width, ceil(failSz.width)), ceil(failSz.height), in: rect.width, rightToLeft)
+        } else {
+          failure.frame = rect
+        }
+      }
+      loader.center(in: placeholderRect(in: rect))
+    }
+  #else
+    override func arrange(in rect: CGRect) {
+      preview?.frame = rect
+      failure?.frame = rect
+    }
+  #endif
+}
 @MainActor final class TranscriptImageSizes {
   struct Key: Hashable {
     var row: String
@@ -241,9 +347,7 @@ final class TranscriptMentionChips: TranscriptFlippedView {
     _ paths: [UserPrompt.Mention], layout: TranscriptCollectionStripLayout, font: NativeFont, locale: Locale,
     mirrored: Bool, foreground: NativeColor = .primaryLabel, background: NativeColor = .transcriptQuaternaryLabel
   ) {
-    var label = UserPrompt.attachedPathLabel(paths)
-    label.locale = locale
-    a11y(label: String(localized: label))
+    a11y(label: locale.locRes(UserPrompt.attachedPathLabel(paths)))
     while chips.count > paths.count { chips.removeLast().removeFromSuperview() }
     for (idx, path) in paths.enumerated() {
       if idx == chips.count {
@@ -264,7 +368,7 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       super.init(frame: frame)
       configureAccessibility(isElement: false)
       (title.lineBreakMode, clipsToBounds) = (.byTruncatingMiddle, true)
-      addDecorative([icon, title])
+      addPassive([icon, title])
     }
     required init?(coder: NSCoder) { nil }
     func show(_ path: UserPrompt.Mention, font: NativeFont, rtl: Bool, ink: NativeColor, fill: NativeColor) {
@@ -285,14 +389,14 @@ final class TranscriptMentionChips: TranscriptFlippedView {
 #if os(macOS)
   extension TranscriptMentionChips: TranscriptTableAccessorySurface {
     static func measure(_ mentions: [UserPrompt.Mention], width: CGFloat) -> CGSize {
-      TranscriptCollectionStripLayout(mentions, width: width, font: TranscriptTableCaptionLabel.font, scale: 1)?.size ?? .zero
+      TranscriptCollectionStripLayout(mentions, width: width, font: .preferredFont(forTextStyle: .caption1), scale: 1)?.size ?? .zero
     }
     func show(_ accessory: TranscriptTableAccessory, rowID _: String, width: CGFloat) {
       guard case .mentions(let mentions) = accessory, let style, let ctx = style.environment.values,
         self.accessory != accessory || shownWidth != width || styleSerial != style.serial
       else { return }
       (self.accessory, styleSerial, shownWidth) = (accessory, style.serial, width)
-      let font = TranscriptTableCaptionLabel.font
+      let font = NSFont.preferredFont(forTextStyle: .caption1)
       guard let layout = TranscriptCollectionStripLayout(mentions, width: width, font: font, scale: 1) else {
         idealSize = .zero
         return
@@ -305,77 +409,48 @@ final class TranscriptMentionChips: TranscriptFlippedView {
   extension MacChatImageView.Geometry {
     init(_ photo: MacChatPhoto) { self.init(natural: photo.image.size, canSave: photo.document != nil) }
   }
-  final class TranscriptTableImageView: NativeLayoutView, TranscriptTableBlockSurface {
+  final class TranscriptTableImageView: NativeSlot, TranscriptTableBlockSurface {
     typealias Image = TranscriptMarkdownImage
-    private let (preview, loader) = (MacChatImageView(frame: .zero), TranscriptPhotoLoader())
-    private var (key, image, failure) = (nil as TranscriptImageSizes.Key?, nil as Image?, nil as NativeView?)
-    private var (width, generation, rightToLeft) = (CGFloat(0), -1, false)
+    private let slot = ChatImageCardSlot()
+    private var (key, image) = (nil as TranscriptImageSizes.Key?, nil as Image?)
+    private var (width, generation) = (CGFloat(0), -1)
     private weak var style: TranscriptTableTextStyle?
     var piece: Int { key?.piece ?? -1 }
     var markdownTable: MarkdownTable? { nil }
     var sizeChanged: (() -> Void)?
     override init(frame: CGRect) {
       super.init(frame: frame)
-      addSubviews([loader.progress, preview])
-      attachmentDidChange = { [weak self] attached in
-        guard let self else { return }
-        if attached {
-          startIfVisible()
-        } else {
-          preview.closePreview()
-          loader.cancel()
-        }
-      }
+      slot.placeholderMaxSize = cgSize(160, 120)
+      slot.previewSize = { [weak self] _ in self?.fittedSize ?? .zero }
+      slot.onAttach = { [weak self] in self?.startIfVisible() }
+      content = slot
     }
     func show(_ image: Image, key: TranscriptImageSizes.Key, width: CGFloat, style: TranscriptTableTextStyle) {
       let changed = self.key != key || self.image != image || self.style !== style || generation != style.images.generation
       (self.width, self.style) = (width, style)
       if changed {
-        loader.reset()
-        preview.show(nil, title: "", enabled: false)
-        detachView(&failure)
+        slot.reset()
         (self.key, self.image, generation) = (key, image, style.images.generation)
       }
-      rightToLeft = style.environment.values?.isRightToLeft ?? false
-      preview.rightToLeft = rightToLeft
-      preview.show(loader.photo, title: image.alt, enabled: style.controlsEnabled)
-      loader.progress.isHidden = !loader.isLoading
-      loader.progress.a11y(label: "Loading image \(image.alt)")
-      if let reason = loader.reason, let ctx = style.environment.values { mountFailure(image, reason: reason, in: ctx) }
+      slot.syncPreview(
+        title: image.alt, enabled: style.controlsEnabled, rtl: style.environment.values?.isRightToLeft ?? false,
+        placeholder: style.palette?.hover ?? .controlBackgroundColor)
+      if let reason = slot.loader.reason, let ctx = style.environment.values { mountFailure(image, reason: reason, in: ctx) }
       startIfVisible()
-      setNeedsRedraw()
-      requestLayout()
     }
     private func mountFailure(_ image: Image, reason: String, in ctx: TabCtx) {
-      detachView(&failure)
-      _ = mount(&failure) { MarkdownImageView(source: image.source, alt: image.alt, failure: reason).makeView(in: ctx) }
+      slot.setFailure { MarkdownImageView(source: image.source, alt: image.alt, failure: reason).makeView(in: ctx) }
     }
     private var fittedSize: CGSize {
-      let known = loader.photo.map(MacChatImageView.Geometry.init) ?? key.flatMap { style?.images.geometry(for: $0) }
+      let known = slot.loader.photo.map(MacChatImageView.Geometry.init) ?? key.flatMap { style?.images.geometry(for: $0) }
       return MacChatImageView.size(known, width: width)
     }
-    var idealHeight: CGFloat { failure.map { ceil($0.contentSizeThatFits(width: width).height) } ?? fittedSize.height }
-    private func placeholderRect(in rect: CGRect) -> CGRect {
-      .rtl(leading: 0, top: 0, width: min(160, rect.width), height: min(120, rect.height), in: rect.width, rtl: rightToLeft)
-    }
-    override func draw(_ dirtyRect: NSRect) {
-      guard loader.isLoading else { return }
-      placeholderRect(in: bounds).fillRounded(radius: Theme.Radius.small, color: style?.palette?.hover ?? .controlBackgroundColor)
-    }
-    override func arrange(in rect: CGRect) {
-      let fit = fittedSize
-      preview.placeRTL(0, 0, fit.width, fit.height, in: rect.width, rightToLeft)
-      loader.center(in: placeholderRect(in: rect))
-      if let failure {
-        let failSz = failure.contentSizeThatFits(width: rect.width)
-        failure.placeRTL(0, 0, min(rect.width, ceil(failSz.width)), ceil(failSz.height), in: rect.width, rightToLeft)
-      }
-    }
+    var idealHeight: CGFloat { slot.failure.map { ceil($0.contentSizeThatFits(width: width).height) } ?? fittedSize.height }
     private func startIfVisible() {
-      guard isAttachedToWindow, loader.needsRead, let image, let style, let key else { return }
+      guard slot.isAttachedToWindow, slot.loader.needsRead, let image, let style, let key else { return }
       let links = style.environment.values?.workspaceImageLinks
       let (scope, gen) = (links?.scope, generation)
-      loader.start(
+      slot.loader.start(
         suggestedName: MarkdownImageSource(image.source)?.suggestedName,
         read: { try await MarkdownImageSource.read(image.source, using: links) },
         current: { [weak self, weak style] in
@@ -384,16 +459,15 @@ final class TranscriptMentionChips: TranscriptFlippedView {
         },
         changed: { [weak self, weak style] in
           guard let self, let style else { return }
-          if let photo = loader.photo {
-            preview.show(photo, title: image.alt, enabled: style.controlsEnabled)
+          if let photo = slot.loader.photo {
             style.images.store(.loaded(.init(photo)), for: key)
-          } else if let reason = loader.reason {
+          } else if let reason = slot.loader.reason {
             if let ctx = style.environment.values { mountFailure(image, reason: reason, in: ctx) }
             style.images.store(.failed(reason), for: key)
           }
-          loader.progress.isHidden = true
-          setNeedsRedraw()
-          requestLayout()
+          slot.syncPreview(
+            title: image.alt, enabled: style.controlsEnabled, rtl: style.environment.values?.isRightToLeft ?? false,
+            placeholder: style.palette?.hover ?? .controlBackgroundColor)
           sizeChanged?()
         })
     }
@@ -443,7 +517,7 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       contentTintColor = tint
       let renderedW = next.rendered.size.width.rounded(.up)
       if renderedW > width + 0.5 {
-        let scroll = mount(&overflow) { Overflow(frame: .zero) }
+        let scroll = ensure(&overflow) { Overflow(frame: .zero) }
         scroll.changed = { [weak self] in self?.sizeChanged?() }
         (scroll.menu, scroll.contentView.menu, scroll.face.menu) = (menu, menu, menu)
         (image, scroll.face.image, scroll.face.contentTintColor) = (nil, snapshot, tint)
@@ -534,18 +608,18 @@ final class TranscriptMentionChips: TranscriptFlippedView {
     var selectionDocument: AttrStr? { nil }
     func endMessageSelection() {}
     var flashFrame: CGRect = .zero
-    private let photo = TranscriptPhotoLoader()
+    private let slot = ChatImageCardSlot()
     private var (generation, styleSerial, message, image) = (
       -1, -1, nil as TrMsg?, nil as TrMsg.CollectionImage?
     )
-    private var (preview, actions, failure) = (
-      nil as MobileMarkdownImagePreview.Row?, nil as TranscriptCollectionAnswerFooter?, nil as NativeView?
-    )
+    private var actions: TranscriptCollectionAnswerFooter?
     private var key: TranscriptImageSizes.Key? { shown.map { .init(row: $0.id, version: $0.version) } }
     init(style: TranscriptCollectionTextStyle) {
       self.style = style
       super.init(frame: .zero)
       configureSemanticGroup()
+      slot.onAttach = { [weak self] in self?.display() }
+      addSubview(slot)
       addInteraction(UIContextMenuInteraction(delegate: self))
     }
     required init?(coder: NSCoder) { nil }
@@ -555,37 +629,26 @@ final class TranscriptMentionChips: TranscriptFlippedView {
         let msg = style.message(for: row, version: version), let img = msg.collectionImage
       else { return }
       if shown?.id != row.id || shown?.version != version || style.images.generation != generation {
-        photo.reset()
-        detachView(&failure)
-        preview?.show(nil, image: nil, title: "", enabled: false)
+        slot.reset()
       }
       (message, image, generation, styleSerial, shown) = (msg, img, style.images.generation, style.serial, next)
       identify("message-\(msg.row.id)")
       display()
       showCurrentFlash()
     }
-    override func attachmentChanged() {
-      if isAttachedToWindow {
-        display()
-      } else {
-        preview?.closePreview()
-        photo.cancel()
-      }
-    }
     private func display() {
       guard let image, let ctx = style.environment.unobservedValues else { return }
-      if isAttachedToWindow {
-        let view = mount(&preview) { MobileMarkdownImagePreview.Row(frame: .zero) }
-        photo.display(in: view, title: image.alt, values: ctx)
-        view.preview.accessibilityCustomActions = messageAccessibilityActions()
-        view.isHidden = photo.reason != nil
-        if let geom = view.geometry, let key { style.images.sizes.store(geom, for: key) }
+      slot.syncPreview(title: image.alt, enabled: ctx.isEnabled, rtl: style.layoutDirection == .rightToLeft, ctx: ctx)
+      slot.preview?.preview.accessibilityCustomActions = messageAccessibilityActions()
+      if let geom = slot.preview?.geometry, let key { style.images.sizes.store(geom, for: key) }
+      if let reason = slot.loader.reason, slot.failure == nil {
+        slot.setFailure { MarkdownImageView(source: image.source, alt: image.alt, failure: reason).makeView(in: ctx) }
       }
       place()
-      guard isAttachedToWindow, photo.needsRead, let key else { return }
+      guard isAttachedToWindow, slot.loader.needsRead, let key else { return }
       let reader = ctx.workspaceImageLinks
       let (scope, gen) = (reader?.scope, generation)
-      photo.start(
+      slot.loader.start(
         suggestedName: MarkdownImageSource(image.source)?.suggestedName, scale: ctx.displayScale,
         read: { try await MarkdownImageSource.read(image.source, using: reader) },
         current: { [weak self] in
@@ -595,21 +658,21 @@ final class TranscriptMentionChips: TranscriptFlippedView {
         changed: { [weak self] in self?.resizeIfHeightChanged { self?.display() } })
     }
     private func place() {
-      guard let shown, let key, let message, let image else { return }
+      guard let shown, let key, let message else { return }
       let col = style.metrics(width: shown.width)
       let (width, rtl) = (col.columnWidth, style.layoutDirection == .rightToLeft)
-      let known = preview?.geometry ?? style.images.sizes.cached(key)
-      let size = MobileMarkdownImagePreview.Geometry.size(known, in: .init(width: width, height: nil))
-      preview?.frame = cgRect(col.columnX + (rtl ? width - size.width : 0), 0, size.width, size.height)
-      var bottom = size.height
-      if let reason = photo.reason, let ctx = style.environment.unobservedValues {
-        let view = mount(&failure) { MarkdownImageView(source: image.source, alt: image.alt, failure: reason).makeView(in: ctx) }
-        let fit = view.contentSizeThatFits(width: width)
-        let boxW = min(fit.width, width)
-        bottom = view.stackFrame(col.columnX + (rtl ? width - boxW : 0), 0, boxW, ceil(fit.height))
+      let size: CGSize
+      if let failure = slot.failure {
+        let fit = failure.contentSizeThatFits(width: width)
+        size = cgSize(min(fit.width, width), ceil(fit.height))
+      } else {
+        let known = slot.preview?.geometry ?? style.images.sizes.cached(key)
+        size = MobileMarkdownImagePreview.Geometry.size(known, in: .init(width: width, height: nil))
       }
+      var bottom = slot.stackFrame(col.columnX + (rtl ? width - size.width : 0), 0, size.width, size.height)
+      slot.layoutNow()
       if message.decoration.showsActions || message.decoration.workedFor != nil {
-        let footer = mount(&actions) { TranscriptCollectionAnswerFooter(style: style) }
+        let footer = ensure(&actions) { TranscriptCollectionAnswerFooter(style: style) }
         footer.sizeChanged = { [weak self] in self?.resizeIfHeightChanged { self?.display() } }
         let ftrH = footer.show(message.row, decoration: message.decoration, width: width)
         bottom = footer.stackFrame(col.columnX, bottom + (ftrH > 0 ? Gap.small : 0), width, ftrH)
@@ -685,7 +748,7 @@ final class TranscriptMentionChips: TranscriptFlippedView {
         clearMentions()
         return
       }
-      let view = mount(&mentionChips) { TranscriptMentionChips(frame: rect) }
+      let view = ensure(&mentionChips) { TranscriptMentionChips(frame: rect) }
       view.frame = rect
       view.show(paths, layout: chips, font: style.captionFont, locale: style.locale, mirrored: style.layoutDirection == .rightToLeft)
     }

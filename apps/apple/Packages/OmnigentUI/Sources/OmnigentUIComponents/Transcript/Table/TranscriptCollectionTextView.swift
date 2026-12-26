@@ -23,7 +23,7 @@ extension TrRow {
     var (messageStatus, actionFooter, fileCards, promptButton, mentionChips, avatarView, workedLabel) = (
       nil as TranscriptStatusLabel?, nil as TranscriptCollectionAnswerFooter?,
       nil as TranscriptFileCards?, nil as UIButton?, nil as TranscriptMentionChips?,
-      nil as TranscriptAvatarView?, nil as NativeLabel?
+      nil as AuthorAvatar.View?, nil as NativeLabel?
     )
     var (sizeChanged, drawingLanded, cannotDraw, redrawPosition):
       (((TranscriptCollectionTextView) -> Void)?, ((TranscriptCollectionTextView) -> Void)?, ((String) -> Void)?, ((String) -> Double?)?) =
@@ -81,8 +81,8 @@ extension TrRow {
         guard let self, let palette = style.palette, let chrome = doc?.chrome[blk] else { return nil }
         return switch chrome {
         case .code(let code, let lang):
-          MessageTextCodeControls(code: code, language: lang, palette: palette) { [style] in style.setCodeWrap(false) }
-        case .table(let tbl): MessageTextTableControls(table: tbl, environment: style.environment, palette: palette)
+          MessageCodeHeaderView(code: code, language: lang, palette: palette) { [style] in style.setCodeWrap(false) }
+        case .table(let tbl): MessageTableControlsView(table: tbl, environment: style.environment, palette: palette)
         }
       }
       view.refreshChrome()
@@ -189,7 +189,7 @@ extension TrRow {
         }
       }
       if msg.hasTrailingFigures {
-        let view = mount(&figures) { TranscriptCollectionFigures(style: style) }
+        let view = ensure(&figures) { TranscriptCollectionFigures(style: style) }
         view.sizeChanged = { [weak self] in
           guard let self, let msg = message, let shown, let doc = document, let ras = runView?.raster else { return }
           let prev = frames?.height
@@ -228,7 +228,7 @@ extension TrRow {
         detach(&promptButton)
         clearActionFooter()
       }
-      let editor = mount(&prose) { TranscriptCollectionLiveProse(owner: self) }
+      let editor = ensure(&prose) { TranscriptCollectionLiveProse(owner: self) }
       document = doc
       editor.show(msg, document: doc, width: style.textWidth(of: msg, width: next.width), sameAnswer: sameAnswer, appends: appends)
       if msg.role == .user {
@@ -291,9 +291,10 @@ extension TrRow {
         detach(&avatarView)
         return
       }
-      let view = mount(&avatarView) { TranscriptAvatarView(frame: frame) }
+      let view = ensure(&avatarView) { AuthorAvatar.View(frame: frame) }
       view.frame = frame
-      view.show(author: author)
+      view.show(name: author, size: frame.height)
+      view.layoutNow()
       view.accessibilityCustomActions = messageAccessibilityActions()
     }
     func placeStatus(_ msg: TrMsg, in parent: UIView, column: CGRect) -> CGFloat {
@@ -311,7 +312,7 @@ extension TrRow {
       return status.frame.maxY - column.maxY
     }
     func placeLongPrompt(_ msg: TrMsg, editor: TranscriptCollectionLiveProse, width: CGFloat) -> TranscriptCollectionTextFrames {
-      let btn = mount(&promptButton) {
+      let btn = ensure(&promptButton) {
         let btn = TouchPrimaryActionButton(type: .system)
         if let lbl = btn.titleLabel { (lbl.numberOfLines, lbl.lineBreakMode) = (0, .byWordWrapping) }
         btn.setPrimaryAction { [weak self] in
@@ -348,7 +349,7 @@ extension TrRow {
         frames.height = ceil(frames.content.maxY + Gap.row)
       }
       if let worked = msg.decoration.workedFor, let frame = frames.worked {
-        let lbl = mount(&workedLabel) {
+        let lbl = ensure(&workedLabel) {
           let lbl = NativeLabel("", secondary: true)
           lbl.a11y(id: "worked-for")
           return lbl
@@ -365,7 +366,7 @@ extension TrRow {
         return
       }
       setPromptOpacity(awaiting ? 0.9 : 1)
-      let footer = mount(&actionFooter) { TranscriptCollectionAnswerFooter(style: style) }
+      let footer = ensure(&actionFooter) { TranscriptCollectionAnswerFooter(style: style) }
       footer.sizeChanged = { [weak self] in self?.showAgain() }
       let hgt = footer.show(msg.row, decoration: msg.decoration, width: frames.content.width)
       let gap = (awaiting || hasPromptState) ? Gap.extraSmall : Gap.small
@@ -560,7 +561,7 @@ extension TrRow {
         clearSubmission()
         return
       }
-      let btn = mount(&submitButton) {
+      let btn = ensure(&submitButton) {
         let btn = TouchPrimaryActionButton(type: .system)
         if let lbl = btn.titleLabel { (lbl.numberOfLines, lbl.lineBreakMode) = (0, .byWordWrapping) }
         btn.titleLabel?.textAlignment = .center

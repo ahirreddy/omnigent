@@ -74,12 +74,8 @@ import UniformTypeIdentifiers
     chk(conv.decisions.cards.count == 1, conv.composer.text == "ship it", store.splitState != nil)
     store.close(inbox)
     await screen.wait { store.splitState == nil }
-    let keyDown = try req(
-      NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: .command,
-        timestamp: ProcessInfo.processInfo.systemUptime,
-        windowNumber: screen.activeWindow.windowNumber, context: nil, characters: "\r",
-        charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+    let keyDown = try TestEvents.key(
+      characters: "\r", keyCode: 36, modifiers: .command, window: screen.activeWindow)
     #expect(screen.activeWindow.performKeyEquivalent(with: keyDown))
     await screen.wait { conv.decisions.cards.isEmpty }
     conv.composer.text = ""
@@ -133,7 +129,7 @@ import UniformTypeIdentifiers
     #endif
     let defs = try scratchDefaults()
     let mkGroups: (String?) -> Groups = { acct in
-      run(Groups()) {
+      applying(Groups()) {
         $0.gridLibrary = SessionGridLibrary(defaults: defs)
         if let acct { $0.useGrids(account: acct) }
       }
@@ -184,10 +180,10 @@ import UniformTypeIdentifiers
   private static let newRow =
     #"{"id":"conv_new","status":"idle","created_at":1,"agent_id":"ag_claude","host_id":"mac","permission_level":4}"#
   private func isolatedForm() throws -> NewSessionForm {
-    try run(NewSessionForm()) { $0.preferences = try scratchDefaults() }
+    try applying(NewSessionForm()) { $0.preferences = try scratchDefaults() }
   }
   @Test func defaultsMenusErrorsAndOfflineHosts() async throws {
-    let srv = run(newSessionServer()) {
+    let srv = applying(newSessionServer()) {
       $0.list(
         "/v1/sessions", [sessionRow("conv_a", host: "mac", workspace: "/work/recent", updatedAt: 5)]
       )
@@ -344,8 +340,8 @@ import UniformTypeIdentifiers
       view.navigation(from: "conv_a"), view.serverLinkOpener(browser.opener, openSettings: nil)
     )
     chk(
-      run(sel) { _ in nav.nextSession?() }.page == .session("conv_b"),
-      run(sel) { _ in nav.previousSession?() }.page == .session("conv_c"))
+      applying(sel) { _ in nav.nextSession?() }.page == .session("conv_b"),
+      applying(sel) { _ in nav.previousSession?() }.page == .session("conv_c"))
     view.setDisplay(view.sidebarModel.display.with(show: .archived))
     chk(list.filter == .archived, SidebarDisplayDefaults.load().show == .archived)
     view.setQuickFilter(nil)
@@ -353,10 +349,10 @@ import UniformTypeIdentifiers
       ("\(localBase)/c/conv_b", Dest.session("conv_b")), ("\(localBase)/usage", .usage),
       ("\(localBase)/", nil),
     ] {
-      _ = await opener.open(try testURL(raw))
+      _ = await opener.open(try reqURL(raw))
       #expect(sel.page == expected)
     }
-    _ = await opener.open(try testURL("https://example.com/"))
+    _ = await opener.open(try reqURL("https://example.com/"))
     let rowA = try summary(sess)
     view.drop(rowA, .move(to: project, unpin: true))
     await wait { srv.hits(pathA, "PATCH") == 2 }
@@ -467,8 +463,8 @@ import UniformTypeIdentifiers
     )
     SidebarDisplayDefaults.save(opts, defs)
     let switching = ServerSwitching(
-      servers: try ["\(localBase)/", localBase, "https://omni.example.com"].map(testURL),
-      organizationServers: [try testURL("https://OMNI.example.com/")], switchTo: { _ in },
+      servers: try ["\(localBase)/", localBase, "https://omni.example.com"].map { try reqURL($0) },
+      organizationServers: [try reqURL("https://OMNI.example.com/")], switchTo: { _ in },
       addServer: {})
     chk(
       rList.editError?.message == "This session has no agent to fork.",
@@ -489,7 +485,7 @@ import UniformTypeIdentifiers
         permission: 4, editable: true, createdAt: Int64(5_000 - idx), owner: "me",
         projectID: idx % 3 == 2 ? nil : "p\(idx % 3)")
     }
-    return run(SessionListStore()) {
+    return applying(SessionListStore()) {
       ($0.viewerID, $0.projects) = ("me", projects)
       $0.apply(.reset(sessions: rows))
     }
@@ -504,7 +500,7 @@ import UniformTypeIdentifiers
     }
     func row(_ idx: Int, _ edit: (inout OmnigentCoreFFI.SessionSummary) -> Void)
       -> SessionListChange
-    { .upsert(sessions: [mod(list.session("s\(idx)") ?? Fix.summary("s\(idx)"), edit)]) }
+    { .upsert(sessions: [modifying(list.session("s\(idx)") ?? Fix.summary("s\(idx)"), edit)]) }
     for disp in [Self.plain, Self.byStatus, .init(show: .mine)] {
       let (cur, subMemo) = (Self.makeList(), SidebarStateMemo())
       for edit in [
@@ -525,23 +521,23 @@ import UniformTypeIdentifiers
     let read = { _ = state(list, Self.plain) }
     chk(
       paged.paging.hasMore, paged.paging.isLoading, memo.builds == 1,
-      !notifies(read) { list.apply(row(2) { $0.title = "Renamed" }) },
-      notifies(read) { list.apply(row(4) { $0.isPinned = true }) },
+      !observationNotifies(read) { list.apply(row(2) { $0.title = "Renamed" }) },
+      observationNotifies(read) { list.apply(row(4) { $0.isPinned = true }) },
       state(list, Self.plain) == fresh(list, Self.plain))
     let (list2, live) = (Self.makeList(4), SidebarAdapter.live(list))
     let read2 = { _ = state(list2, Self.byStatus) }
     read2()
     chk(
-      !notifies(read2) { list.apply(row(1) { $0.status = .running }) },
-      notifies(read2) {
+      !observationNotifies(read2) { list.apply(row(1) { $0.status = .running }) },
+      observationNotifies(read2) {
         list2.apply(
-          .upsert(sessions: [mod(list2.session("s1") ?? Fix.summary("s1")) { $0.status = .running }]
+          .upsert(sessions: [modifying(list2.session("s1") ?? Fix.summary("s1")) { $0.status = .running }]
           ))
       },
-      !notifies({ _ = live.filterCount(.needsResponse) }, { list.unreadIDs = ["s0"] }),
-      notifies({ _ = live.inboxBadge() }, { list.unreadIDs = [] }),
-      !notifies({ _ = live.row("s1", true) }, { list.apply(row(2) { $0.preview = "other" }) }),
-      notifies({ _ = live.row("s1", true) }, { list.apply(row(1) { $0.preview = "mine" }) }),
+      !observationNotifies({ _ = live.filterCount(.needsResponse) }, when: { list.unreadIDs = ["s0"] }),
+      observationNotifies({ _ = live.inboxBadge() }, when: { list.unreadIDs = [] }),
+      !observationNotifies({ _ = live.row("s1", true) }, when: { list.apply(row(2) { $0.preview = "other" }) }),
+      observationNotifies({ _ = live.row("s1", true) }, when: { list.apply(row(1) { $0.preview = "mine" }) }),
       live.row("s1", true)?.session.preview == "mine", live.row("gone", true) == nil)
     let dirMemo = SidebarStateMemo()
     let dir: (Bool) -> [SessionProject] = {
@@ -556,9 +552,9 @@ import UniformTypeIdentifiers
     }
     chk(
       dir(false).isEmpty, !dir(true).isEmpty, dirMemo.builds == 2,
-      notifies({ _ = readFilt() }, { list2.setDraft("s0", true) }),
+      observationNotifies({ _ = readFilt() }, when: { list2.setDraft("s0", true) }),
       filters.matching(readFilt()).map(\.id) == ["s0"],
-      notifies({ _ = readFilt() }, { list2.setDraft("s0", false) }),
+      observationNotifies({ _ = readFilt() }, when: { list2.setDraft("s0", false) }),
       filters.matching(readFilt()).isEmpty)
   }
 }

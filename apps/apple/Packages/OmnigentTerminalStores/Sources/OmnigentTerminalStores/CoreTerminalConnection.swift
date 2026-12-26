@@ -12,14 +12,8 @@ public final class CoreTerminalConnection: TerminalConnection {
   public let states: AsyncStream<TerminalConnectionState>
   /// The current connection state.
   public private(set) var state: TerminalConnectionState = .idle
-  /// Input bytes dropped while detached or read-only.
-  public private(set) var droppedInputBytes: UInt64 = 0
-  /// Unusable frames and resize failures, newest last.
-  public private(set) var notices: [String] = []
   /// Timestamp of the most recent input sent to this shell.
   @ObservationIgnored public private(set) var lastInput: ContinuousClock.Instant?
-  /// The session identifier.
-  public var sessionID: String { attach.sessionID }
   /// The terminal identifier.
   public var terminalID: String { attach.terminalID }
   @ObservationIgnored private let attach: TerminalAttach
@@ -53,10 +47,7 @@ public final class CoreTerminalConnection: TerminalConnection {
   }
   /// Reports the renderer's grid size to the server.
   public func resize(_ size: TerminalGridSize) {
-    do {
-      try attach.resize(
-        columns: UInt16(clamping: size.columns), rows: UInt16(clamping: size.rows))
-    } catch { note("Could not resize the terminal to \(size): \(error.message)") }
+    try? attach.resize(columns: UInt16(clamping: size.columns), rows: UInt16(clamping: size.rows))
   }
   /// Starts attaching to the terminal.
   public func start() { attach.start() }
@@ -64,8 +55,6 @@ public final class CoreTerminalConnection: TerminalConnection {
   public func stop() { attach.stop() }
   /// Notifies the attach driver that the app or window became visible.
   public func foreground() { attach.foreground() }
-  /// Clears accumulated ``notices``.
-  public func dismissNotices() { notices = [] }
   private func handle(_ event: TerminalAttachEvent) {
     switch event {
     case .state(let core):
@@ -76,13 +65,8 @@ public final class CoreTerminalConnection: TerminalConnection {
     case .output(let bytes): outputContinuation.yield(.bytes(bytes))
     case .resetScreen: outputContinuation.yield(.resetScreen)
     case .clipboardWrite(let text): outputContinuation.yield(.clipboardWrite(text))
-    case .inputDropped(let byteCount, _): droppedInputBytes += byteCount
-    case .notice(let message): note(message)
+    case .inputDropped, .notice: break
     }
-  }
-  private func note(_ message: String) {
-    notices.append(message)
-    if notices.count > 50 { notices.removeFirst(notices.count - 50) }
   }
   /// Maps a core attach state into the view's connection state.
   nonisolated public static func state(_ state: TerminalAttachState) -> TerminalConnectionState {
@@ -105,12 +89,8 @@ public final class CoreTerminalConnection: TerminalConnection {
           message:
             "Can’t reconnect to this terminal. Check the connection to the session’s host and try again."
         ))
-    case .failed(.accessDenied(_, false), let message, let requiresSignIn):
-      .failed(
-        TerminalFailure(message: message, requiresSignIn: requiresSignIn, readOnlyMayWork: true))
     case .failed(_, let message, let requiresSignIn):
-      .failed(
-        TerminalFailure(message: message, requiresSignIn: requiresSignIn, readOnlyMayWork: false))
+      .failed(TerminalFailure(message: message, requiresSignIn: requiresSignIn))
     }
   }
 }

@@ -111,7 +111,7 @@
         let jumpOK = scr.isAtEnd && ctrl.follow.follows
         await scr.drag(to: 120)
         let (loaded, pageAnchor) = (log.take().contains("older"), try req(ctrl.readingAnchor()))
-        await prepend(live, turns(4), on: scr)
+        await prepend(live, TFix.turns(4), on: scr)
         chk(startOK, awayOK, jumpOK, loaded, scr.isReading(pageAnchor), scr.offset > 400)
       }
       let (place, reopenConv) = (TranscriptReadingPlace(), Live.session(turns: 20))
@@ -123,13 +123,15 @@
       }
       try await withCollection(reopenConv, env: ctx(\.transcriptReadingPlace, place)) { scr, ctrl in
         let reopenOK = ctrl !== firstCtrl && scr.isReading(try req(saved)) && !ctrl.follow.follows
-        _ = (scr.env.focus.focus("u12", in: Fix.header.id), await scr.settle(.milliseconds(500)))
-        chk(reopenOK, ctrl.visibleRowIDs.contains("u12"), scr.env.focus.flashedRowID == "u12")
+        _ = (scr.env.focus.focus("u12", in: TFix.header.id), await scr.settle(.milliseconds(500)))
+        chk(
+          reopenOK, ctrl.model.index(of: "u12").map(ctrl.visibleRange.contains) == true,
+          scr.env.focus.flashedRowID == "u12")
       }
     }
     @Test func recycledTablesUpdatesInsetsAndTools() async throws {
       let live = Live.session(turns: 16)
-      live.state.rows.insert(ans("grid", "| Step | ms |\n| --- | ---: |\n| 6 | 37 |"), at: 0)
+      live.state.rows.insert(TFix.answer("grid", "| Step | ms |\n| --- | ---: |\n| 6 | 37 |"), at: 0)
       try await withCollection(live) { scr, ctrl in
         let idx = try req(ctrl.model.index(of: "grid"))
         _ = (ctrl.measureKeeping(idx), ctrl.rebuildOffsets())
@@ -160,24 +162,24 @@
         Live.session(turns: 0), CCtrl(), TranscriptRowsPacer(interval: .zero)
       )
       let content = TranscriptTableInputs(
-        state: conv([]),
+        state: TFix.conv([]),
         liveRows: LiveTranscriptRows { (rows: src.state.rows, revision: src.state.revision) },
         pacer: pacer, layout: Memo(), controller: ctrl, actions: .init(), rail: RailM(),
         keys: .init(), isCLI: false)
       let updates = TranscriptTableUpdates(controller: ctrl)
       let win = try InProcessWindow(view: ctrl.collectionView)
       defer { win.close() }
-      _ = (updates.update(content, environment: .init()), pacer.hold(), src.append(usr("second")))
+      _ = (updates.update(content, environment: .init()), pacer.hold(), src.append(TFix.user("second")))
       await win.settle()
       let heldOut = ctrl.model.index(of: "second") == nil
       _ = (pacer.release(), content.setShown(false), await win.settle())
       let shownIn = also({ content.setShown(true) }, ctrl.model.index(of: "second") != nil)
-      _ = (updates.detach(), src.append(usr("detached")), await win.settle())
+      _ = (updates.detach(), src.append(TFix.user("detached")), await win.settle())
       chk(heldOut, shownIn, ctrl.model.index(of: "detached") == nil)
       let (start, shellLive, args) = (
         epoch(1_700_000_000), Live.session(turns: 0), #"{"command":"printf hello\npwd"}"#
       )
-      var running = Fix.toolCall(
+      var running = TFix.toolCall(
         "last", summary: args, status: "in_progress", details: [det("arguments", args, code: true)])
       (running.createdAt, running.isStreaming) = (start, true)
       (shellLive.state.rows, shellLive.state.header.status) = (
@@ -188,7 +190,7 @@
         let shell = try req(ctrl.realizedHost(at: idx) as? TranscriptShellCell)
         let closed = ctrl.model.height(at: idx)
         _ = (shell.header.toggle.tap(), await scr.settle())
-        var done = tRes("last-result", "last")
+        var done = TFix.toolResult("last-result", callID: "last")
         (done.createdAt, done.text) = (start.addingTimeInterval(13), "hello")
         _ = (shellLive.append(done), await scr.settle())
         let copy = try req(shell.header.toggle.accessibilityCustomActions?.last)
@@ -197,11 +199,11 @@
           copy.actionHandler?(copy) == true, UIPasteboard.general.string == "hello")
       }
       let (sumConv, opened) = (Live.session(turns: 0), HostLog())
-      let readCall = tCall(
-        "read-one", "Read",
-        dets: [det("arguments", #"{"file_path":"/work/sample/App.swift"}"#, code: true)])
+      let readCall = TFix.toolCall(
+        "read-one", title: "Read",
+        details: [det("arguments", #"{"file_path":"/work/sample/App.swift"}"#, code: true)])
       (sumConv.state.rows, sumConv.state.header.status) = (
-        [usr("question")] + toolPair("first") + [readCall, tRes("read-one-r", "read-one")], .idle
+        [TFix.user("question")] + toolPair("first") + [readCall, TFix.toolResult("read-one-r", callID: "read-one")], .idle
       )
       let links = WorkspaceFileLinks(
         root: { "/work/sample" }, home: { nil }, listFolder: { _ in .init(files: []) },
@@ -214,7 +216,7 @@
         let closed = ctrl.model.height(at: idx)
         _ = (sum.header.toggle.tap(), await scr.settle())
         let kids = try req(sum.subviews.compactMap { $0 as? TranscriptToolGroupChildren }.first)
-        try req(kids.cards.compactMap { $0 as? TranscriptToolChildCard }.last).header.fileButton
+        try req(kids.cards.compactMap { $0 as? TranscriptShellCell }.last).header.fileButton
           .tap()
         chk(ctrl.model.height(at: idx) > closed, opened.entries == ["App.swift"])
       }

@@ -13,11 +13,8 @@ namespace rb {
 enum NalType : uint8_t {
   kNalSlice = 1,
   kNalIdr = 5,
-  kNalSei = 6,
   kNalSps = 7,
   kNalPps = 8,
-  kNalAud = 9,
-  kNalFiller = 12,
 };
 
 struct NalUnit {
@@ -46,8 +43,6 @@ class FlvDemuxer {
   std::vector<AccessUnit> TakeAccessUnits();
   /// Non-empty once the stream is malformed. Sticky.
   const std::string& error() const { return error_; }
-  const std::vector<uint8_t>& sps() const { return sps_; }
-  const std::vector<uint8_t>& pps() const { return pps_; }
 
  private:
   bool ParseTag(uint8_t type, const uint8_t* data, size_t size, uint32_t timestamp);

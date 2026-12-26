@@ -94,7 +94,7 @@ impl HostedConnection {
             let r = transport
                 .send(self.build_request("GET", "/v1/info", &[], "application/json")?)
                 .await?;
-            ServerInfo::from_json(&self.checked(&r)?.body)?
+            ServerInfo::from_json(&Self::checked(&r)?.body)?
         };
         let single_user = self
             .paired_single_user
@@ -111,7 +111,7 @@ impl HostedConnection {
         let me_resp = transport
             .send(self.build_request("GET", "/v1/me", &[], "application/json")?)
             .await?;
-        let me: Value = serde_json::from_slice(&self.checked(&me_resp)?.body).map_err(|e| {
+        let me: Value = serde_json::from_slice(&Self::checked(&me_resp)?.body).map_err(|e| {
             HostedAuthError::MalformedResponse {
                 detail: format!("/v1/me: {e}"),
             }
@@ -142,46 +142,7 @@ impl HostedConnection {
         } })
     }
 
-    /// Applies the auth-relevant status policy to a response: a `401` ends the connection.
-    /// # Errors
-    /// [`HostedAuthError`].
-    pub fn check_response<'r>(
-        &mut self,
-        response: &'r HttpResponse,
-    ) -> Result<&'r HttpResponse, HostedAuthError> {
-        if response.status == 401 {
-            self.disconnect();
-        }
-        self.checked(response)
-    }
-
-    /// `GET path` and decode JSON, with the connected-state and status policy applied.
-    /// # Errors
-    /// [`HostedAuthError`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    pub async fn get_json<T: HttpTransport>(
-        &mut self,
-        transport: &T,
-        path: &str,
-        query: &[(&str, &str)],
-    ) -> Result<Value, HostedAuthError> {
-        let resp = transport
-            .send(self.request("GET", path, query, "application/json")?)
-            .await?;
-        let resp = self.check_response(&resp)?;
-        serde_json::from_slice(&resp.body).map_err(|e| HostedAuthError::MalformedResponse {
-            detail: format!("{path}: {e}"),
-        })
-    }
-
-    #[allow(
-        clippy::unused_self,
-        reason = "kept a method so connect and check_response share one policy"
-    )]
-    fn checked<'r>(&self, response: &'r HttpResponse) -> Result<&'r HttpResponse, HostedAuthError> {
+    fn checked(response: &HttpResponse) -> Result<&HttpResponse, HostedAuthError> {
         lut! { response.status;
             200..=299 => Ok(response);
             300..=399 => Err(HostedAuthError::RedirectNotAllowed);
@@ -197,7 +158,7 @@ mod tests {
     use super::*;
     use crate::auth::endpoint::DATABRICKS_ORG_HEADER;
     use crate::auth::testing::{ScriptedTransport, WORKSPACE_DOMAIN, header};
-    use crate::testing::{chk, eqs};
+    use crate::testing::eqs;
     use futures::executor::block_on;
     const MOUNT: &str = "/api/2.0/omnigent";
     const TOKEN: &str = "fixture-token-not-a-real-credential";
@@ -214,7 +175,7 @@ mod tests {
             let t_bad = ScriptedTransport::new(); t_bad.json(200, HOSTED_INFO);
             let mut c_bad = HostedConnection::new(ep, None, None).unwrap();
             let th = ScriptedTransport::new();
-            th.json(200, HOSTED_INFO).json(200, r#"{"user_id":"alice"}"#).json(401, "{}").json(200, HOSTED_INFO).json(200, r#"{"user_id":"bob"}"#);
+            th.json(200, HOSTED_INFO).json(200, r#"{"user_id":"alice"}"#).json(200, HOSTED_INFO).json(200, r#"{"user_id":"bob"}"#);
             let mut conn = HostedConnection::new(hosted(), Some(SecretString::new(TOKEN)), None).unwrap();
             eqs! {
                 block_on(local.connect(&t)).unwrap().user_id => "local";
@@ -224,14 +185,13 @@ mod tests {
                 block_on(conn.connect(&th)).unwrap().user_id => "alice";
             }
             conn.rotate_bearer(SecretString::new("renewed")).unwrap();
-            eqs! { block_on(conn.get_json(&th, "/v1/sessions", &[])) => Err(E::Unauthorized { reason: None }); (conn.is_connected(), block_on(conn.connect(&th))) => (false, Err(E::IdentityMismatch)); }
+            eqs! { block_on(conn.connect(&th)) => Err(E::IdentityMismatch); conn.is_connected() => false; }
             let ep_org = ServerEndpoint::new(&format!("https://fixture.cloud.{WORKSPACE_DOMAIN}:8443{MOUNT}?o=123")).unwrap();
             let to = ScriptedTransport::new();
-            to.json(200, HOSTED_INFO).json(200, r#"{"user_id":"alice"}"#).json(403, "{}").json(200, "bad");
+            to.json(200, HOSTED_INFO).json(200, r#"{"user_id":"alice"}"#);
             let mut co = HostedConnection::new(ep_org, Some(SecretString::new(TOKEN)), None).unwrap();
             block_on(co.connect(&to)).unwrap();
-            eqs! { header(&to.take()[0], DATABRICKS_ORG_HEADER) => Some("123"); block_on(co.get_json(&to, "/v1/x", &[])) => Err(E::Forbidden); }
-            chk! { block_on(co.get_json(&to, "/v1/x", &[])) => Err(E::MalformedResponse { .. }); }
+            eqs! { header(&to.take()[0], DATABRICKS_ORG_HEADER) => Some("123"); }
         }
     }
 }

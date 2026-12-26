@@ -23,7 +23,7 @@ use omnigent_core::auth::databricks::{
 };
 use url::Url;
 
-use crate::client::{ClientCore, Inner, RENEWAL_RETRY_MS};
+use crate::client::{ClientCore, Inner};
 use crate::connection::{DatabricksOAuthSettings, Resolved};
 use crate::engine::{Msg, lock};
 use crate::errors::{CoreError, DatabricksErrorKind};
@@ -187,20 +187,13 @@ impl_fns! {
         };
         async fn renew_databricks(self: Arc<Self>, generation: u64, resolved: Resolved, scope: CredentialScope) => {
             if self.check_generation(generation).is_err() { return; }
-            let tokens = self.databricks_tokens(&scope, &LookupMode::Cached).await;
-            if self.check_generation(generation).is_err() { return; }
-            match tokens {
-                Ok(Some(tokens)) => if self.rotate_credential(generation, &resolved, tokens.access_token.clone(), Some(tokens.expires_at_ms)).await {
-                    self.schedule_databricks_retry(generation, &resolved, &scope, refresh_due_in_ms(&tokens, self.host.unix_ms()));
-                },
-                Ok(None) => self.disconnect_and_require_sign_in(&resolved, DatabricksError::ReauthenticationRequired.into()),
-                Err(e) if e.is_cancelled() => {}
-                Err(error) => {
-                    let error = CoreError::from(error);
-                    if error.requires_sign_in() { self.disconnect_and_require_sign_in(&resolved, error); }
-                    else { self.emit_connection_error(error); self.schedule_databricks_retry(generation, &resolved, &scope, RENEWAL_RETRY_MS); }
-                }
-            }
+            let outcome = match self.databricks_tokens(&scope, &LookupMode::Cached).await {
+                Ok(Some(t)) => Ok((t.access_token.clone(), Some(t.expires_at_ms), Some(refresh_due_in_ms(&t, self.host.unix_ms())))),
+                Ok(None) => Err(DatabricksError::ReauthenticationRequired.into()),
+                Err(e) if e.is_cancelled() => return,
+                Err(error) => Err(CoreError::from(error)),
+            };
+            self.finish_renewal(generation, &resolved, outcome, |d| self.schedule_databricks_retry(generation, &resolved, &scope, d)).await;
         };
         pub(crate) async fn forget_databricks_grant(&self, resolved: &Resolved) -> Result<(), CoreError> => {
             let (auth, scope) = (self.databricks_auth()?, self.databricks_scope(resolved)?);

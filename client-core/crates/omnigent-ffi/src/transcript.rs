@@ -23,7 +23,7 @@ pub use omnigent_core::session_mcp::{
     McpAccount, McpLive as McpLiveState, McpPanel, McpPanelRow, McpSignIn,
 };
 use omnigent_core::session_tools as tools;
-pub use omnigent_core::session_tools::GoalControl;
+pub use omnigent_core::session_tools::{GoalControl, SideChatDelivery, SideChatStart};
 pub use omnigent_core::stream_log::StreamLogEntry as StreamLogEvent;
 pub use omnigent_protocol::goal::{SessionGoal, SessionGoalObservation};
 pub use omnigent_protocol::question_reply::QuestionReply;
@@ -76,15 +76,11 @@ ffi_records! {
         rows: Vec<RowOp>, header: Option<SessionHeader>, sections: Option<Vec<EventSection>>,
     }
     [Clone, PartialEq, Eq]
-    pub struct SideChatStart { draft: String, delivery: SideChatDelivery }
-    [Clone, PartialEq, Eq]
     pub struct CreatedSideChat { session_id: String, first_message: FirstMessage }
 }
 
 ffi_enums! {
     pub enum RowOp { Insert { index: u32, row: Row }, Update { index: u32, row: Row }, Remove { id: String } }
-    [Clone, Copy, PartialEq, Eq]
-    pub enum SideChatDelivery { ForkThenSend, SendToParent }
     pub enum StartedSideChat { Created { side_chat: CreatedSideChat }, AwaitingFork }
 }
 
@@ -126,7 +122,6 @@ struct_from! {
             is_placeholder: h.metadata_revision.is_none(),
         },
     };
-    tools::SideChatStart => SideChatStart { same: [draft], into: [delivery] };
     tools::CreatedSideChat => CreatedSideChat { same: [session_id], into: [first_message] };
 }
 
@@ -135,10 +130,6 @@ enum_from! {
         S::Insert { index, row } => Self::Insert { index, row: row.into() },
         S::Update { index, row } => Self::Update { index, row: row.into() },
         S::Remove { id } => Self::Remove { id },
-    };
-    tools::SideChatDelivery => SideChatDelivery {
-        S::ForkThenSend => Self::ForkThenSend,
-        S::SendToParent { .. } => Self::SendToParent,
     };
     tools::StartedSideChat => StartedSideChat {
         unit: [AwaitingFork],
@@ -161,29 +152,11 @@ impl TranscriptChange {
 export_fns! {
     fn apply_row_ops(rows: Vec<Row>, ops: Vec<RowOp>) -> Result<Vec<Row>, CoreError> => {
         let mut rows = rows;
-        for op in ops {
-            match op {
-                RowOp::Insert { index, row } => {
-                    let at = usize::try_from(index).unwrap_or(usize::MAX);
-                    if at > rows.len() {
-                        return Err(core_error(core::RowOpError::OutOfBounds { index, len: rows.len() }));
-                    }
-                    rows.insert(at, row);
-                }
-                RowOp::Update { index, row } => {
-                    let (len, at) = (rows.len(), usize::try_from(index).unwrap_or(usize::MAX));
-                    let slot = rows.get_mut(at).ok_or_else(|| core_error(core::RowOpError::OutOfBounds { index, len }))?;
-                    if slot.id != row.id {
-                        return Err(core_error(core::RowOpError::IdMismatch { index, expected: row.id, found: slot.id.clone() }));
-                    }
-                    *slot = row;
-                }
-                RowOp::Remove { id } => {
-                    let at = rows.iter().position(|r| r.id == id).ok_or_else(|| core_error(core::RowOpError::MissingRow { id }))?;
-                    rows.remove(at);
-                }
-            }
-        }
+        core::apply_row_ops_by(&mut rows, ops.into_iter().map(|op| match op {
+            RowOp::Insert { index, row } => core::RowOpAction::Insert { index, row },
+            RowOp::Update { index, row } => core::RowOpAction::Update { index, row },
+            RowOp::Remove { id } => core::RowOpAction::Remove { id },
+        }), |r| &r.id).map_err(core_error)?;
         Ok(rows)
     };
     fn tasks_view(entries: Vec<JournalEntry>, native_tasks: Vec<NativeTask>, native_markers: Vec<String>, context: TasksContext) -> TasksView => {
@@ -192,15 +165,6 @@ export_fns! {
     };
     fn merge_journal_entries(entries: Vec<JournalEntry>, added: Vec<JournalEntry>) -> Vec<JournalEntry>
         => journal::merge_journal_entries(&[&entries, &added]);
-    fn side_chat_start(harness: Option<String>, quote: Option<String>) -> SideChatStart
-        => tools::side_chat_start(harness.as_deref(), quote.as_deref()).into();
-    fn message_forks_side_chat(harness: Option<String>, text: String) -> bool => tools::message_forks_side_chat(harness.as_deref(), &text);
-    fn offers_side_chat(harness: Option<String>, side_chat_allowed: Option<bool>, permission_level: Option<i64>) -> bool
-        => tools::offers_side_chat(harness.as_deref(), side_chat_allowed, permission_level);
-    fn codex_plan_mode(wrapper: Option<String>, collaboration_mode: Option<String>) -> Option<bool>
-        => tools::codex_plan_mode(wrapper.as_deref(), collaboration_mode.as_deref());
-    fn goal_control(wrapper: Option<String>, harness: Option<String>, agent_name: Option<String>, parent_id: Option<String>) -> Option<GoalControl>
-        => tools::goal_control(wrapper.as_deref(), harness.as_deref(), agent_name.as_deref(), parent_id.as_deref());
 }
 
 session_methods! {

@@ -42,7 +42,6 @@ import OmnigentUIComponents
     var updater: SparkleUpdater?
   #endif
   let workspace: ServerWindowWorkspace
-  var owner: ServerWindowOwner = .scene
   init(id: NativeValue<ServerWindowID>, services: AppServices) {
     (_id, self.services) = (id, services)
     workspace = services.workspace(for: id.wrappedValue.instance)
@@ -60,8 +59,8 @@ import OmnigentUIComponents
     get { workspace.selection }
     nonmutating set { workspace.selection = newValue }
   }
-  func makeView(in context: NativeViewContext = .init()) -> ServerWorkspaceView {
-    ServerWorkspaceView(self, context: context)
+  func makeView(in context: NativeViewContext = .init(), ownsLifetime: Bool = true) -> ServerWorkspaceView {
+    ServerWorkspaceView(self, context: context, ownsLifetime: ownsLifetime)
   }
   func settingsPage(_ settings: SettingsNavigator) -> AppSettingsView {
     #if OMNIGENT_CHROMIUM
@@ -214,34 +213,9 @@ import OmnigentUIComponents
     _ route: OmnigentDesktop.DeepLinkRoute, in session: ServerSession,
     openSettingsAt: OpenSettingsDestinationAction
   ) {
-    switch route {
-    case .home: selection = nil
-    case .conversation(let sid): Task { selection = await session.showLinkedSession(sid) }
-    case .file(let sid, let pth, let cid):
-      Task { selection = await session.showLinkedFile(pth, commentID: cid, in: sid) ?? selection }
-    case .message(let sid, let mid):
-      session.transcriptFocus.focus(mid, in: sid)
-      Task { selection = await session.showLinkedSession(sid) }
-    case .page(let page): selection = DeepLinkDestinations.selection(for: page)
-    case .automation(let id):
-      session.connection.pages?.requestedAutomationID = id
-      selection = .automations
-    case .workflow(let id):
-      session.connection.workflows?.requestedWorkflowID = id
-      selection = .workflows
-    case .canvas(let brd, let sid):
-      session.connection.pages?.requestedCanvasLink = CanvasLinkRequest(board: brd, sessionID: sid)
-      selection = .canvas
-    case .extensionPage(let eid, let rte): selection = .extensionPage(extensionID: eid, route: rte)
-    case .settings(let sec):
-      openSettingsAt(
-        DeepLinkDestinations.settings(section: sec, server: session.connection.supervisedServerURL))
-    case .register(let inv):
-      if let srv = id.serverURL, let lnk = SceneLinkPlan.inviteLink(server: srv, invite: inv) {
-        session.signIn.openInvite(lnk)
-      }
-    case .approval: session.approvalLink = ApprovalLinkRequest(route)
-    }
+    session.applyDeepLinkRoute(
+      route, server: id.serverURL, settingsServer: session.connection.supervisedServerURL,
+      select: { selection = $0 }, openSettings: openSettingsAt)
   }
   func connectBoundServer(_ session: ServerSession, force: Bool) async {
     guard let url = id.serverURL, force || !Self.isConnecting(session, to: url) else { return }
@@ -298,6 +272,7 @@ import OmnigentUIComponents
 @MainActor final class ServerWorkspaceView: NativeLayoutView {
   let session: ServerSession
   private let (root, reporter): (ServerWindowRoot, ServerWindowContent)
+  private let ownsLifetime: Bool
   private let settings: SettingsPageHost
   private let composer: MacWorkspaceComposerHost
   private let (state, floating, debug) = (
@@ -309,13 +284,13 @@ import OmnigentUIComponents
   private var (lifetime, attention): (Task<Void, Never>?, DesktopAttentionMonitor?) = (nil, nil)
   private var (menuBar, inspector): (MenuBarSessionRegistration?, NativeSheet?) = (nil, nil)
   private weak var mounted: NSWindow?
-  init(_ root: ServerWindowRoot, context: NativeViewContext) {
+  init(_ root: ServerWindowRoot, context: NativeViewContext, ownsLifetime: Bool) {
     let ses = root.start()
-    (self.root, session) = (root, ses)
+    (self.root, session, self.ownsLifetime) = (root, ses, ownsLifetime)
     (self.context, commands, pane) = (context, nil, nil)
     (previousServer, applyingAppearance) = (root.id.serverURL, false)
     reporter = ServerWindowContent(
-      id: root.$id, desktop: root.services.desktop, owner: root.owner,
+      id: root.$id, desktop: root.services.desktop,
       status: { root.status(ses, showing: root.workspace.selection) },
       onRoute: { root.follow($0, in: ses, settings: root.settings) })
     let page = root.settingsPage(root.settings)
@@ -362,7 +337,7 @@ import OmnigentUIComponents
       (NSWindow.willCloseNotification, #selector(detach)),
     ] { NotificationCenter.default.addObserver(self, selector: sel, name: name, object: win) }
     let (srv, inst) = (root.services, root.id.instance)
-    if root.owner == .scene {
+    if ownsLifetime {
       srv.desktop.registry.setSettingsPage(for: inst, ServerWindowRoot.windowPage(root.settings))
       lifetime = Task { [root, session] in await root.run(session) }
     }

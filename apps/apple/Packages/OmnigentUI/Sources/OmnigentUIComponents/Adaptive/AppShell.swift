@@ -103,17 +103,6 @@ public struct ShellTabs {
   let stripSpace: TitlebarStripSpace
   #if os(macOS)
     weak var sidebar: NSSplitViewItem?
-    func applySidebarRequest(_ visibility: SidebarVisibility, in window: NSWindow?) -> Bool {
-      guard let window, window.isVisible, !window.inLiveResize, visibility == .all || visibility == .detailOnly,
-        let sidebar, sidebar.canCollapse, SidebarSlide.collapsesAtOnce(sidebar), !splitViewShows(visibility),
-        let controller = sidebar.viewController.parent as? NSSplitViewController
-      else { return false }
-      controller.toggleSidebar(nil)
-      return splitViewShows(visibility)
-    }
-    func splitViewShows(_ visibility: SidebarVisibility) -> Bool { sidebar.map { $0.isCollapsed == (visibility == .detailOnly) } ?? false }
-  #else
-    func splitViewShows(_ visibility: SidebarVisibility) -> Bool { false }
   #endif
   init(_ visibility: SidebarVisibility, saved: WindowSidebarVisibility? = nil) {
     (self.visibility, stripSpace, self.saved) = (visibility, TitlebarStripSpace(isSidebarHidden: visibility == .detailOnly), saved)
@@ -294,23 +283,15 @@ private final class ShellBody: NativeLayoutView {
     panes.placeInShell(rect)
   }
 }
+extension SidebarView: SlotContent {}
+extension TabStrip: SlotContent {}
 extension NativeSlot {
-  func showSidebar(_ sidebar: SidebarView, in context: NativeViewContext) { mountOrUpdate(make: { sidebar.makeView(in: context) }, update: { sidebar.update($0, in: context) }) }
+  func showSidebar(_ sidebar: SidebarView, in context: NativeViewContext) { show(sidebar, in: context) }
   func showStrip(_ tabs: TabStripContent?, in context: NativeViewContext) {
-    guard let tabs else {
-      content = nil
-      return
-    }
-    let strip = TabStrip(state: tabs.state, actions: tabs.actions, isInTitlebar: true, includesControls: false)
-    mountOrUpdate(make: { strip.makeView(in: context) }, update: { strip.update($0, in: context) })
+    show(tabs.map { TabStrip(state: $0.state, actions: $0.actions, isInTitlebar: true, includesControls: false) }, in: context)
   }
   func showConversation(_ items: ConversationToolbarItems?, in context: NativeViewContext) {
-    guard let items else {
-      content = nil
-      return
-    }
-    let controls = ConversationToolbar(items: items)
-    mountOrUpdate(make: { controls.makeView(in: context) }, update: { controls.update($0, in: context) })
+    show(items.map { ConversationToolbar(items: $0) }, in: context)
   }
 }
 #if os(macOS)

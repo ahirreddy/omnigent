@@ -52,8 +52,13 @@ from omnigent.runner.browser_provisioning.system_packages import (
     install_permission,
     library_packages,
 )
+from tests._helpers.chrome_devtools_mcp import (
+    chrome_devtools_startup_states,
+    recording_startup_server,
+)
 from tests._helpers.fake_browser_host import (
     build_fake_host_bundle,
+    bundle_packer_args,
     load_bundle_packer,
     stop_fake_browser_hosts,
 )
@@ -297,12 +302,9 @@ def test_packing_needs_every_license_notice_and_never_ships_x264(tmp_path: Path)
     built.mkdir()
     (built / "omnigent-browser-host").write_text("host")
     notices = tmp_path / "notices"
-    notices.mkdir()
-    args = ["--host-dir", str(built), "--platform", "linux-x86_64", "--version", "1"]
-    args += ["--cef-version", "test", "--commit", "test", "--out", str(tmp_path)]
-    for name in packer.REQUIRED_NOTICES:
-        (notices / name).write_text(name)
-        args += ["--notice", f"{name}={notices / name}"]
+    args = bundle_packer_args(
+        packer, host_dir=built, out_dir=tmp_path, notices_dir=notices, platform_name="linux-x86_64"
+    )
 
     with pytest.raises(SystemExit, match=r"missing license notices: libjpeg-turbo-LICENSE\.txt$"):
         packer.main(args[:-2])
@@ -331,13 +333,13 @@ def test_a_linux_bundle_needing_a_newer_glibc_than_the_floor_is_refused(
         "0000000000001000 g    DF .text  0000000000000010 (GLIBC_2.40) exported\n"
     )
     monkeypatch.setattr(packer, "_dynamic_symbols", lambda path: symbols)
-    notices = tmp_path / "notices"
-    notices.mkdir()
-    args = ["--host-dir", str(built), "--platform", "linux-x86_64", "--version", "1"]
-    args += ["--cef-version", "test", "--commit", "test", "--out", str(tmp_path)]
-    for name in packer.REQUIRED_NOTICES:
-        (notices / name).write_text(name)
-        args += ["--notice", f"{name}={notices / name}"]
+    args = bundle_packer_args(
+        packer,
+        host_dir=built,
+        out_dir=tmp_path,
+        notices_dir=tmp_path / "notices",
+        platform_name="linux-x86_64",
+    )
 
     with pytest.raises(
         SystemExit, match=r"glibc floor 2\.31: omnigent-browser-host needs GLIBC_2\.38\."
@@ -742,36 +744,19 @@ def test_a_failed_node_install_says_both_what_was_missing_and_why(
 # ---- session status: the app sees the install as chrome_devtools starting --------------
 
 
-def _recording_server(posted: list[dict[str, object]]) -> httpx.AsyncClient:
-    def handler(request: httpx.Request) -> httpx.Response:
-        posted.append(json.loads(request.content))
-        return httpx.Response(202, json={"queued": False})
-
-    return httpx.AsyncClient(
-        transport=httpx.MockTransport(handler), base_url="http://server.example.com"
-    )
-
-
-def _startup(posted: list[dict[str, object]]) -> list[object]:
-    states: list[object] = []
-    for body in posted:
-        assert body["type"] == "external_mcp_startup"
-        data = body["data"]
-        assert isinstance(data, dict) and data["merge"] is True
-        states.append(data["servers"]["chrome_devtools"])
-    return states
-
-
 async def test_a_session_shows_the_install_and_then_ready(
     provisioning_manager: BrowserHostManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(session_prep, "toolchain_ready", lambda: True)
     posted: list[dict[str, object]] = []
-    async with _recording_server(posted) as server:
+    async with recording_startup_server(posted) as server:
         preparer = SessionBrowserPreparer(provisioning_manager, server)
         preparer.prepare("conv_a")
         await preparer.wait("conv_a")
-        assert _startup(posted) == [{"status": "starting"}, {"status": "ready"}]
+        assert chrome_devtools_startup_states(posted) == [
+            {"status": "starting"},
+            {"status": "ready"},
+        ]
         # Installed now: another session reports nothing.
         preparer.prepare("conv_b")
         await preparer.wait("conv_b")
@@ -787,14 +772,14 @@ async def test_a_session_that_needs_x264_shows_the_command(
     monkeypatch.setattr(session_prep, "toolchain_ready", lambda: True)
     posted: list[dict[str, object]] = []
     manager = BrowserHostManager(_settings(tmp_path))
-    async with _recording_server(posted) as server:
+    async with recording_startup_server(posted) as server:
         preparer = SessionBrowserPreparer(manager, server)
         preparer.prepare("conv_a")
         await preparer.wait("conv_a")
         # A failure is not retried on every turn.
         preparer.prepare("conv_a")
         await preparer.wait("conv_a")
-    states = _startup(posted)
+    states = chrome_devtools_startup_states(posted)
     assert states[0] == {"status": "starting"}
     failed = states[1]
     assert isinstance(failed, dict) and failed["status"] == "failed"
@@ -813,7 +798,7 @@ async def test_a_local_only_session_does_not_install_the_host(
     async def labels(_session_id: str) -> dict[str, str]:
         return {"omnigent.browser_target": "local"}
 
-    async with _recording_server(posted) as server:
+    async with recording_startup_server(posted) as server:
         preparer = SessionBrowserPreparer(provisioning_manager, server, labels=labels)
         preparer.prepare("conv_a")
         await preparer.wait("conv_a")

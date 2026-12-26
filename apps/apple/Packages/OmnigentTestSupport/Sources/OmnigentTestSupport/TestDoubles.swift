@@ -2,19 +2,14 @@ public import Foundation
 public import OmnigentCoreFFI
 import Synchronization
 
-/// A clock the test moves by hand.
+/// A fixed clock returning monotonic 0 and a fixed Unix time.
 public final class TestClock: Clock, Sendable {
-  private let state = Mutex<(UInt64, UInt64)>((0, 1_700_000_000_000))
   /// Creates a clock at monotonic 0 and a fixed Unix time.
   public init() {}
-  /// The monotonic time, as set by the test.
-  public func monotonicMs() -> UInt64 { state.withLock { $0.0 } }
-  /// The wall-clock time, as set by the test.
-  public func unixTimeMs() -> UInt64 { state.withLock { $0.1 } }
-  /// Moves both clocks forward by `milliseconds`.
-  public func advance(byMs milliseconds: UInt64) {
-    state.withLock { $0 = ($0.0 + milliseconds, $0.1 + milliseconds) }
-  }
+  /// The fixed monotonic time (0).
+  public func monotonicMs() -> UInt64 { 0 }
+  /// The fixed wall-clock time.
+  public func unixTimeMs() -> UInt64 { 1_700_000_000_000 }
 }
 /// A scheduler for tests whose sleeps are scaled by `sleepScale`.
 public final class TestScheduler: Scheduler, Sendable {

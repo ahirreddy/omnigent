@@ -440,7 +440,6 @@ nonisolated struct SessionGrid: Codable, Equatable, Identifiable {
   var name: String?
   var layout: PaneLayout<String>
   var terminalSessions: Set<String> = []
-  var showsWorkspace = false
   var lastActive: String
   var sessions: [String] { layout.keys }
   func title(_ sessionTitle: (String) -> String?) -> String {

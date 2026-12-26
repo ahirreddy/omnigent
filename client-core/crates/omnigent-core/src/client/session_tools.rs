@@ -35,29 +35,34 @@ const COLLABORATION_LABEL: &str = "omnigent.codex_native.collaboration_mode";
 const PLAN: &str = "plan";
 
 client_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum SideChatDelivery { ForkThenSend, SendToParent { prefix: String } }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SideChatDelivery { ForkThenSend, SendToParent }
     #[derive(Debug, Clone, PartialEq)] pub enum StartedSideChat { Created(CreatedSideChat), AwaitingFork }
     #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum GoalControl {
         Managed, Command { backend: String },
     }
 }
 client_records! {
-    [Clone, PartialEq, Eq] pub struct SideChatStart { draft: String, delivery: SideChatDelivery }
+    [Clone, PartialEq, Eq] uniffi pub struct SideChatStart { draft: String, delivery: SideChatDelivery }
     [Clone, Default, PartialEq, Eq] pub struct SideChatConfig { model_override: Option<String>, reasoning_effort: Option<String> }
     [Clone, PartialEq] pub struct CreatedSideChat { session_id: String, first_message: FirstMessage }
 }
 fns! {
     fn side_chat_delivery(harness: Option<&str>) -> SideChatDelivery =>
-        if harness == Some(CODEX_NATIVE_HARNESS) { SideChatDelivery::SendToParent { prefix: SIDE_CHAT_COMMAND_PREFIX.to_owned() } }
+        if harness == Some(CODEX_NATIVE_HARNESS) { SideChatDelivery::SendToParent }
         else { SideChatDelivery::ForkThenSend };
-    #[must_use] pub fn side_chat_start(harness: Option<&str>, quote: Option<&str>) -> SideChatStart =>
-        SideChatStart { draft: quote.map(|q| reply_quote("", q)).unwrap_or_default(), delivery: side_chat_delivery(harness) };
-    #[must_use] pub fn message_forks_side_chat(harness: Option<&str>, text: &str) -> bool => {
-        let SideChatDelivery::SendToParent { prefix } = side_chat_delivery(harness) else { return false; };
-        text.trim_start().strip_prefix(prefix.as_str()).is_some_and(|q| !q.trim().is_empty())
-    };
-    #[must_use] pub fn offers_side_chat(harness: Option<&str>, side_chat_allowed: Option<bool>, permission_level: Option<i64>) -> bool =>
-        harness.is_some_and(|h| !h.is_empty()) && side_chat_allowed.unwrap_or_else(|| permission_level.is_none_or(|l| l >= OWNER_LEVEL));
+    #[must_use] #[cfg_attr(feature = "uniffi", uniffi::export)]
+    #[allow(clippy::needless_pass_by_value, reason = "UniFFI exported functions receive owned Option<String>")]
+    pub fn side_chat_start(harness: Option<String>, quote: Option<String>) -> SideChatStart =>
+        SideChatStart { draft: quote.as_deref().map(|q| reply_quote("", q)).unwrap_or_default(), delivery: side_chat_delivery(harness.as_deref()) };
+    #[must_use] #[cfg_attr(feature = "uniffi", uniffi::export)]
+    #[allow(clippy::needless_pass_by_value, reason = "UniFFI exported functions receive owned Option<String>")]
+    pub fn message_forks_side_chat(harness: Option<String>, text: &str) -> bool =>
+        side_chat_delivery(harness.as_deref()) == SideChatDelivery::SendToParent
+            && text.trim_start().strip_prefix(SIDE_CHAT_COMMAND_PREFIX).is_some_and(|q| !q.trim().is_empty());
+    #[must_use] #[cfg_attr(feature = "uniffi", uniffi::export)]
+    #[allow(clippy::needless_pass_by_value, reason = "UniFFI exported functions receive owned Option<String>")]
+    pub fn offers_side_chat(harness: Option<String>, side_chat_allowed: Option<bool>, permission_level: Option<i64>) -> bool =>
+        harness.as_deref().is_some_and(|h| !h.is_empty()) && side_chat_allowed.unwrap_or_else(|| permission_level.is_none_or(|l| l >= OWNER_LEVEL));
     #[must_use] pub fn side_chat_source_id(labels: &BTreeMap<String, String>) -> Option<&str> =>
         labels.get(SIDE_CHAT_SOURCE_LABEL)
             .or_else(|| (labels.get(SIDE_CHAT_LABEL).map(String::as_str) == Some("1")).then(|| labels.get(FORK_SOURCE_LABEL)).flatten())
@@ -76,16 +81,20 @@ fns! {
         let forked = labels.is_some_and(|l| l.get(SIDE_CHAT_LABEL).map(String::as_str) == Some("1"));
         (forked && harness != Some(CODEX_NATIVE_HARNESS)).then_some(created_at)
     };
-    #[must_use] pub fn codex_plan_mode(wrapper: Option<&str>, collaboration_mode: Option<&str>) -> Option<bool> =>
-        (wrapper == Some(CODEX_NATIVE_WRAPPER)).then(|| collaboration_mode.is_some_and(|m| m.eq_ignore_ascii_case(PLAN)));
-    #[must_use] pub fn goal_control(wrapper: Option<&str>, harness: Option<&str>, agent_name: Option<&str>, parent_id: Option<&str>) -> Option<GoalControl> => {
-        match crate::config::session::native_goal_source(harness, wrapper) {
+    #[must_use] #[cfg_attr(feature = "uniffi", uniffi::export)]
+    #[allow(clippy::needless_pass_by_value, reason = "UniFFI exported functions receive owned Option<String>")]
+    pub fn codex_plan_mode(wrapper: Option<String>, collaboration_mode: Option<String>) -> Option<bool> =>
+        (wrapper.as_deref() == Some(CODEX_NATIVE_WRAPPER)).then(|| collaboration_mode.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(PLAN)));
+    #[must_use] #[cfg_attr(feature = "uniffi", uniffi::export)]
+    #[allow(clippy::needless_pass_by_value, reason = "UniFFI exported functions receive owned Option<String>")]
+    pub fn goal_control(wrapper: Option<String>, harness: Option<String>, agent_name: Option<String>, parent_id: Option<String>) -> Option<GoalControl> => {
+        match crate::config::session::native_goal_source(harness.as_deref(), wrapper.as_deref()) {
             Some("codex-native") => return Some(GoalControl::Managed),
             Some("claude-native") => return Some(GoalControl::Command { backend: "Claude".to_owned() }),
             _ => {}
         }
-        let polly = parent_id.is_none_or(str::is_empty) && agent_name.is_some_and(|n| n.eq_ignore_ascii_case("polly"));
-        let backend = match harness { Some("claude-sdk") => "Claude", Some("codex") => "Codex", _ => return None };
+        let polly = parent_id.as_deref().is_none_or(str::is_empty) && agent_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("polly"));
+        let backend = match harness.as_deref() { Some("claude-sdk") => "Claude", Some("codex") => "Codex", _ => return None };
         polly.then(|| GoalControl::Command { backend: backend.to_owned() })
     };
     #[must_use] #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -141,10 +150,10 @@ client_methods! {
     };
     pub async fn start_side_chat(&self, source_id: &str, harness: Option<&str>, text: &str, config: &SideChatConfig) -> StartedSideChat => match side_chat_delivery(harness) {
         SideChatDelivery::ForkThenSend => self.create_side_chat(source_id, text, config).await.map(StartedSideChat::Created),
-        SideChatDelivery::SendToParent { prefix } => dispatched!(self, {
+        SideChatDelivery::SendToParent => dispatched!(self, {
             if text.trim().is_empty() { return Err(SessionError::EmptyMessage); }
             validate_identifier(source_id)?;
-            self.post_message(source_id, &format!("{prefix}{text}"), &SendPayload::Message, &[], true, None).await.map(|_| StartedSideChat::AwaitingFork)
+            self.post_message(source_id, &format!("{SIDE_CHAT_COMMAND_PREFIX}{text}"), &SendPayload::Message, &[], true, None).await.map(|_| StartedSideChat::AwaitingFork)
         }),
     };
     pub dispatched create_side_chat(&self, source_id: &str, text: &str, config: &SideChatConfig) -> CreatedSideChat => {
@@ -195,8 +204,6 @@ client_methods! {
         lock(&self.state).request_rehydration(session_id);
         Ok(decoded.snapshot.labels.value().and_then(|l| l.get(COLLABORATION_LABEL)).is_some_and(|m| m == PLAN))
     };
-    pub async fn session_goal(&self, session_id: &str) -> Option<SessionGoal> =>
-        self.refresh_session_goal(session_id, true).await;
     pub dispatched refresh_session_goal(&self, session_id: &str, strict: bool) -> Option<SessionGoal> => {
         validate_identifier(session_id)?;
         let path = goal_path(session_id);
@@ -235,7 +242,3 @@ client_methods! {
     pub async fn dismiss_quick_answer(&self, session_id: &str) -> () =>
         self.write_empty("POST", &session_path(session_id, "/events")?, Some(&json!({ "type": "external_btw_dismiss", "data": {} }))).await;
 }
-
-#[cfg(test)]
-#[path = "session_tools_tests.rs"]
-mod tests;

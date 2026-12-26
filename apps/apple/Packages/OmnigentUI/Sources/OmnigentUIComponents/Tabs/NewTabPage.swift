@@ -402,7 +402,7 @@ private final class NewTabLauncherCard: NativeLayoutView {
   }
   private func updateChooser(for item: NewTabLauncher) {
     guard !item.choices.isEmpty else {
-      tabDrop(&chooser)
+      detachView(&chooser)
       return
     }
     let sel: String? = if case .terminal(_, let name) = item { name } else { nil }

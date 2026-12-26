@@ -9,23 +9,10 @@ use super::{
     LiveReducer, Outcome, ReducerError, Row, RowRole, SessionEventState, SessionHeader, TurnStatus,
     apply_row_ops, project_item,
 };
+pub(crate) use crate::testing::{fixture_json as fixture, fixture_lines};
 use omnigent_protocol::{ConversationItem, ElicitationRequest, FromWire};
 use serde_json::Value;
 use std::fmt::Write as _;
-fn fixture_text(path: &str) -> String {
-    let full = format!("{}/../../fixtures/{path}", env!("CARGO_MANIFEST_DIR"));
-    std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("reading {full}: {e}"))
-}
-pub(crate) fn fixture(path: &str) -> Value {
-    parse_json(&fixture_text(path))
-}
-pub(crate) fn fixture_lines(path: &str) -> Vec<Value> {
-    fixture_text(path)
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(parse_json)
-        .collect()
-}
 pub(crate) fn events(name: &str) -> Vec<Value> {
     fixture_lines(&format!("events/{name}"))
 }

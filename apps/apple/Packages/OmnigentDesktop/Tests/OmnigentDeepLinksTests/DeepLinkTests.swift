@@ -72,14 +72,14 @@ import Testing
       #expect(web(dbc + tail, dbc + "/omnigent/") == exp)
     }
     let (srv, path) = ("https://example.com/tools/?o=7", "Guide + Notes/café & ?.md")
-    let page = try #require(URL(string: "https://example.com/tools/c/c1?o=7")), cmt = try #require(Route.fileCommentURL(session: page, path: path, commentID: "c+1"))
+    let cmt = "https://example.com/tools/c/c1?o=7&file=Guide+%2B+Notes%2Fcaf%C3%A9+%26+%3F.md&comment=c%2B1"
     let expFile = Route.file(sessionID: "c1", path: path, commentID: "c+1"), sharePage = try #require(URL(string: "https://example.com:8443/a%20b/c/c1?o=7#priv"))
     let (share, fShare) = try (#require(Route.mobileShareURL(session: sharePage)), #require(Route.mobileShareURL(session: sharePage, file: path)))
     #expect(
       ["http://127.0.0.1:6768/c/a", "https://127.0.0.1:6767/c/a", "mailto:x@example.com"].allSatisfy { web($0, loc) == nil }
-        && cmt.absoluteString.contains("%2B") && web(cmt.absoluteString, srv) == expFile
-        && ["https://o.example/tools/?o=7", "https://example.com/app/?o=7", "https://example.com/tools/?o=8"].allSatisfy { web(cmt.absoluteString, $0) == nil }
-        && Route.fileCommentURL(session: page, path: "/outside", commentID: "1") == nil && share.absoluteString == "omnigent://example.com:8443/c/c1"
+        && web(cmt, srv) == expFile
+        && ["https://o.example/tools/?o=7", "https://example.com/app/?o=7", "https://example.com/tools/?o=8"].allSatisfy { web(cmt, $0) == nil }
+        && share.absoluteString == "omnigent://example.com:8443/c/c1"
         && Route.mobileShareURL(session: sharePage, file: "../other") == nil && (try parse(fShare.absoluteString).route == .file(sessionID: "c1", path: path, commentID: nil)))
   }
 }

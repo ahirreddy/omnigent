@@ -1,5 +1,6 @@
 public import Foundation
 public import OmnigentCoreFFI
+import OmnigentPlatform
 
 /// A view-state wrapper forwarding dynamic member lookups to an underlying core record.
 nonisolated public protocol CoreRecordWrapping {
@@ -21,7 +22,6 @@ nonisolated extension Int64 { var unixDate: Date { Date(timeIntervalSince1970: D
 nonisolated extension Date { var unixSeconds: Int64 { Int64(timeIntervalSince1970) } }
 nonisolated extension String {
   var nilIfEmpty: String? { isEmpty ? nil : self }
-  var trimmedNonEmpty: String? { trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }
   var sentenceCased: String { prefix(1).uppercased() + dropFirst() }
 }
 nonisolated extension CaseIterable where Self: Equatable {
@@ -30,14 +30,6 @@ nonisolated extension CaseIterable where Self: Equatable {
 nonisolated extension Equatable {
   func pick<Out>(in order: [Self], _ values: Out...) -> Out { values[order.firstIndex(of: self) ?? values.count - 1] }
 }
-nonisolated protocol ProviderLinkDated {
-  var createdAt: String? { get }
-  var url: String? { get }
-}
-nonisolated extension ProviderLinkDated {
-  var date: Date? { parseISO8601Date(createdAt) }
-  var pageURL: URL? { url.flatMap(URL.init(string:)) }
-}
 nonisolated extension Sequence {
   func keyed<Key: Hashable>(by key: (Element) -> Key, keepFirst: Bool = true) -> [Key: Element] {
     Dictionary(map { (key($0), $0) }, uniquingKeysWith: { first, last in keepFirst ? first : last })
@@ -45,10 +37,6 @@ nonisolated extension Sequence {
 }
 nonisolated extension Sequence where Element == String? {
   func joinedNonNil(_ separator: String = " \u{00B7} ") -> String { compactMap(\.self).joined(separator: separator) }
-}
-nonisolated func parseISO8601Date(_ raw: String?) -> Date? {
-  let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
-  return raw.flatMap { (try? Date($0, strategy: .iso8601)) ?? (try? Date($0, strategy: fractional)) }
 }
 /// User response to a decision card.
 public typealias DecisionResponse = OmnigentCoreFFI.DecisionResponse

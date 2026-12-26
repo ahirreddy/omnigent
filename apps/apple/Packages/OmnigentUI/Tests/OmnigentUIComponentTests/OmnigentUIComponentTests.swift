@@ -30,7 +30,7 @@ struct ComponentCrossPlatformTests {
     var (translucent, unknownBase) = (CustomTheme.default, CustomTheme.default)
     (translucent.translucentSidebar, unknownBase.basePalette) = (true, "no-such-palette")
     let swapped = OTheme.omni.withSystemAccent()
-    try withDefs("theme-persist") { store in
+    try withDefaults("theme-persist") { store in
       let prefs = TPrefs(defaults: store)
       (prefs.mode, prefs.paletteID, prefs.terminal, prefs.custom.contrast) = (
         .dark, "dracula", .light, 80
@@ -65,12 +65,12 @@ struct ComponentCrossPlatformTests {
     let down = try req(TerminalSplitState.splitting(right, with: "bash_2", axis: .rows))
     let closed = try req(down.removing(.shell("bash_2")))
     let geom = right.layout.geometry(in: box(0, 0, 400, 300))
-    let store = try makeDefs("terminal-split")
+    let store = try isolatedDefaults("terminal-split")
     let panes = TPanes(sessionID: "conv_a", defaults: store)
     _ = (panes.split(with: "a", axis: .rows), panes.resize(at: [], to: 0.3))
     let persistOK = TPanes(sessionID: "conv_a", defaults: store).state == panes.state
     panes.remove(.shell("a"))
-    let tracked = TPanes(sessionID: "conv_t", defaults: try makeDefs("ts-t"))
+    let tracked = TPanes(sessionID: "conv_t", defaults: try isolatedDefaults("ts-t"))
     for shell in ["a", "b"] { tracked.split(with: shell, axis: .columns) }
     tracked.follow(listedTerminalIDs: ["agent", "a"])
     let trackedOK = tracked.state?.layout.keys == [.agent, .shell("a")]
@@ -148,16 +148,15 @@ struct ComponentCrossPlatformTests {
       }
     }
     @Test func alertFocusBannersCopyThemeAndScroll() async throws {
-      func copyHost(in env: Ctx) -> NSView {
-        NativeStack(views: [
-          ContentAction("Copy", in: env) {
-            env.copyWithConfirmation("the text", confirmation: "Link copied")
-          }
-        ])
-      }
+      let copyHost = CopyConfirmationHost(in: Ctx())
+      copyHost.content = NativeStack(views: [
+        ContentAction("Copy", in: copyHost.context) {
+          copyHost.context.copyWithConfirmation("the text", confirmation: "Link copied")
+        }
+      ])
       _ = (Side.reset(), Side.showAlertSheets())
       defer { Side.reset() }
-      let (log, store) = (ActionLog(), try makeDefs("theme-settings"))
+      let (log, store) = (ActionLog(), try isolatedDefaults("theme-settings"))
       let prefs = TPrefs(defaults: store)
       let withAction = Val<TransientBanner?>(.init(message: "Reply sent", actionTitle: "Open"))
       try await withSlot(width: 400, height: 300, resetSideEffects: false) { screen in
@@ -174,16 +173,8 @@ struct ComponentCrossPlatformTests {
           .show(
             NSView().transientBanner(withAction.binding, in: Ctx()) { log.add("run \($0.message)") }
           ), .has("Reply sent", "Open"), .ctl(0), log.got(["run Reply sent"]),
-          .exp(withAction.value == nil), .show(Ctx().copyConfirmations(copyHost)), .ctl(0),
+          .exp(withAction.value == nil), .show(copyHost), .ctl(0),
           .has("Link copied"), .exp(copiedText() == "the text"))
-        for (height, want): (CGFloat, CGFloat) in [(30, 30), (500, 100)] {
-          screen.show(
-            NativeStack(views: [
-              boundedScrollView(SizedContent(NSView(), height: height), maxHeight: 100)
-            ]))
-          let scroll = try screen.first(NSScrollView.self)
-          chk(scroll.frame.height == want, height <= 100 || scroll is InnerScrollView)
-        }
         let other = try req(OTheme.builtIn.last { $0.id != prefs.paletteID })
         screen.resize(800, 1_600)
         screen.show(
@@ -224,16 +215,6 @@ struct ComponentCrossPlatformTests {
         _ = (horiz.reset(), try horiz.send(steps))
         chk(horiz.inner.taken.count == innerCnt, horiz.outer.taken.count == outerCnt)
       }
-      let slot = LiveSlot(CGFloat(100)) { width, _ in
-        NativeStack(views: [
-          SidewaysScrollView(content: SizedContent(NSView(), width: width, height: 40))
-        ])
-      }
-      try withWindow(slot, width: 300, height: 200) { screen in
-        let initiallyNone = screen.views(NSScrollView.self).isEmpty
-        slot.show(600, on: screen)
-        chk(initiallyNone, try screen.first(InnerScrollView.self).documentView?.frame.width == 600)
-      }
     }
   }
   @Suite("Adaptive shell, peek & sidebar slide", .serialized) @MainActor
@@ -261,7 +242,7 @@ struct ComponentCrossPlatformTests {
         ?? []
     }
     @Test func shellPeekToggleToolbarsAndSlide() async throws {
-      try withDefs("adaptive-launch") { defaults in
+      try withDefaults("adaptive-launch") { defaults in
         chk(
           SidebarLaunchState.read(defaults) == nil,
           ([("peek", .peek), ("collapsed", .collapsed), ("other", nil)]
@@ -344,29 +325,10 @@ struct ComponentCrossPlatformTests {
         _ = (MainLoop.run(for: 0.15), controller.toggleSidebar(nil), MainLoop.run(for: 0.05))
         chk(sideItem.isCollapsed, slide.isSliding == (mode == .prerendered))
         if mode == .prerendered {
-          let columns = ShellColumns(.all)
-          columns.sidebar = sideItem
           MainLoop.run(for: SidebarSlide.duration + 0.3)
-          chk(!slide.isSliding, columns.applySidebarRequest(.all, in: win), !sideItem.isCollapsed)
+          chk(!slide.isSliding, SidebarSlide.collapsesAtOnce(sideItem))
         }
       }
-    }
-  }
-#elseif os(iOS)
-  @Suite("Bounded iOS scroll views", .serialized) @MainActor struct TouchInnerScrollViewTests {
-    @Test(arguments: [30, 500]) func boundedHeight(contentHeight: Int) async throws {
-      let height = CGFloat(contentHeight)
-      let content = boundedScrollView(SizedContent(UIView(), height: height), maxHeight: 100)
-      let measured = content.contentSizeThatFits(width: 200).height
-      let window = try InProcessWindow(view: UIView(), width: 320, height: 640)
-      defer { window.close() }
-      window.controller.view.addSubview(content)
-      content.frame = box(0, 100, 200, measured)
-      await window.settle()
-      let scroll = try req(window.views(UIScrollView.self).first)
-      scroll.scrollRectToVisible(box(0, height - 1, 1, 1), animated: false)
-      chk(measured == min(100, height), scroll.bounds.height == min(100, height))
-      chk(scroll.contentSize.height == height, abs(scroll.bounds.maxY - height) < 1)
     }
   }
 #endif

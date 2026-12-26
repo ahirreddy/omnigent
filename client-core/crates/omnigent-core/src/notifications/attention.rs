@@ -15,7 +15,7 @@ pub_consts! {
 
 pub_structs! {
     #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ViewContext { pub active_session_id: Option<String>, pub window_focused: bool }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AttentionNotification { pub session_id: String, pub kind: NotificationKind, pub title: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AttentionNotification { pub session_id: String, pub kind: NotificationKind, pub title: Option<String>, pub body: String }
     #[derive(Debug, Clone, PartialEq, Eq)] struct DeferredTurnEnd { due_ms: u64, notification: AttentionNotification }
     /// Turn-end and elicitation transitions across session-list snapshots.
     #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct AttentionTracker {
@@ -97,7 +97,8 @@ methods! {
     fn is_archived(row: &SessionListItem) -> bool { row.archived.value() == Some(&true) }
     fn elicitation_count(row: &SessionListItem) -> u64 { row.pending_elicitations_count.value().copied().unwrap_or(0) }
     fn notification(row: &SessionListItem, kind: NotificationKind) -> AttentionNotification {
-        build! { AttentionNotification { session_id: row.id.clone(), kind, title: row.title.value().cloned() } }
+        let body = lut! { kind; NotificationKind::Approval => ELICITATION_BODY; NotificationKind::Completed | NotificationKind::Failed => IDLE_BODY; }.to_owned();
+        build! { AttentionNotification { session_id: row.id.clone(), kind, title: row.title.value().cloned(), body } }
     }
     pub fn unread_badge_ids(rows: &[SessionListItem], view: &ViewContext, is_unseen: impl Fn(&SessionListItem) -> bool) -> BTreeSet<String> => "Sessions counting toward the app badge." {
         rows.iter().filter(|r| !is_archived(r) && !view.is_viewing(&r.id) && (elicitation_count(r) > 0 || is_unseen(r))).map(|r| r.id.clone()).collect()

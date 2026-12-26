@@ -24,17 +24,16 @@ import Testing
       Row(
         id: "o\(idx)", role: .tool,
         activity: .init(kind: .toolResult, title: "bash", summary: "ok"), callId: "call\(idx)",
-        responseId: rsp), ans("a\(idx)", "## Step \(idx)\n\nCalls `process(batch:)`.", rsp),
+        responseId: rsp), TFix.answer("a\(idx)", "## Step \(idx)\n\nCalls `process(batch:)`.", responseID: rsp),
     ]
   }
 }
 @Suite("Transcript layout, turns, memoization and domain rules") @MainActor
 struct TranscriptLayoutAndDomainTests {
   private let sampleRows = [
-    usr("u1", "Fix the bug"), ans("a1", "Looking", "r1"), usr("u2", "And add tests"),
+    TFix.user("u1", "Fix the bug"), TFix.answer("a1", "Looking", responseID: "r1"), TFix.user("u2", "And add tests"),
     Row(id: "a2", role: .assistant, text: "On it", isStreaming: true, responseId: "r2"),
   ]
-  private func items(_ rows: [Row]) -> [TranscriptItem] { TranscriptLayout.items(for: rows) }
   private func call(_ id: String, cid: String? = nil, title: String = "Bash", rsp: String? = "r")
     -> Row
   {
@@ -47,57 +46,56 @@ struct TranscriptLayoutAndDomainTests {
       id: "\(id)-result", role: .tool, activity: .init(kind: .toolResult, title: "Output"),
       callId: cid ?? id, responseId: rsp)
   }
-  private func segs(_ rows: [Row], run: Bool = false) -> [TurnSegment] {
-    TurnLayout.segments(items(rows), isRunning: run)
-  }
   @Test func toolGroupingWorkedFoldsMemoizationAndRelay() throws {
-    let grouped = items([
+    let grouped = TranscriptLayout.items(for: [
       Row(
         id: "res", role: .tool, activity: .init(kind: .resource, title: "Terminal"),
-        isActivityOnly: true), usr("u1", "Hi"), call("c1", cid: "a", title: "c1", rsp: nil),
+        isActivityOnly: true), TFix.user("u1", "Hi"), call("c1", cid: "a", title: "c1", rsp: nil),
       call("c2", cid: "b", title: "c2", rsp: nil),
       Row(id: "r1", role: .tool, activity: .init(kind: .toolResult, title: "r1"), callId: "a"),
-      ans("a1", "Done", "r"),
+      TFix.answer("a1", "Done", responseID: "r"),
     ])
-    let settled = segs([
-      usr("u", "Hi"), call("c1"), res("c1"),
+    let settled = TurnLayout.segments(TranscriptLayout.items(for: [
+      TFix.user("u", "Hi"), call("c1"), res("c1"),
       Row(id: "think", role: .tool, activity: .init(kind: .reasoning, title: "R"), responseId: "r"),
       Row(
         id: "err", role: .tool, activity: .init(kind: .error, title: "E", isFailure: true),
-        responseId: "r"), ans("a1", "Done", "r"),
-    ])
+        responseId: "r"), TFix.answer("a1", "Done", responseID: "r"),
+    ]), isRunning: false)
     guard case .tools(_, let ents) = grouped[1],
       case .worked(_, let rsp, let wItems, let isLive) = settled[1]
     else {
       Issue.record("expected tool group and worked fold")
       return
     }
-    let notice = Fix.activityRow(
+    let notice = TFix.activityRow(
       .systemNotice, id: "n1", title: "Timer fired", status: "timer_fired")
-    let noticed = segs([usr("u"), tCall("c1"), ans("a1"), notice, tCall("c2"), ans("a2")])
-    var taskM = Fix.activityRow(
+    let noticed = TurnLayout.segments(
+      TranscriptLayout.items(for: [TFix.user("u"), TFix.toolCall("c1"), TFix.answer("a1"), notice, TFix.toolCall("c2"), TFix.answer("a2")]),
+      isRunning: false)
+    var taskM = TFix.activityRow(
       .taskMarker, id: "task", title: "Started", summary: "Explore", status: "delegated",
       details: [det("session", "child-1", code: true)])
     taskM.responseId = "subagent_task"
-    var timed = [tCall("first"), taskM, tCall("second"), ans("answer")]
+    var timed = [TFix.toolCall("first"), taskM, TFix.toolCall("second"), TFix.answer("answer")]
     for (idx, sec) in [0.0, 4.0, 5.0, 10.0].enumerated() { timed[idx].createdAt = epoch(sec) }
     let (memo, dMemo) = (Memo(), Memo())
-    var state = conv(sampleRows, status: .running)
-    _ = (memo.entries(for: state), memo.entries(for: conv(sampleRows, status: .running)))
+    var state = TFix.conv(sampleRows, status: .running)
+    _ = (memo.entries(for: state), memo.entries(for: TFix.conv(sampleRows, status: .running)))
     let comps1 = memo.computations
     state.rows[3].text += " now"
     var dRows = benchRows(4)
     let lastIdx = dRows.count - 1
     dRows[lastIdx].isStreaming = true
-    var dState = conv(dRows, status: .running)
+    var dState = TFix.conv(dRows, status: .running)
     dState.turnDurations = ["r3": 4]
     _ = dMemo.entries(for: dState)
     dState.rows[lastIdx].text += " more"
     let streamBlks = dMemo.blocks(for: dState)
     let reused = dMemo.prefixReuses
     (dState.rows[lastIdx].isStreaming, dState.header.status) = (false, .idle)
-    var steer = conv([
-      usr("u1", "Fix"), ans("a1", "Start", "r1"), usr("u2", "Tests"), ans("a2", "Done", "r1"),
+    var steer = TFix.conv([
+      TFix.user("u1", "Fix"), TFix.answer("a1", "Start", responseID: "r1"), TFix.user("u2", "Tests"), TFix.answer("a2", "Done", responseID: "r1"),
     ])
     steer.turnDurations = ["r1": 30]
     let sEnts = Memo().entries(for: steer)
@@ -112,9 +110,9 @@ struct TranscriptLayoutAndDomainTests {
       Acts(openSession: { opened.add("new \($0)") }, openURL: { links.append($0) }))
     let url = try reqURL("https://example.com")
     _ = (pub.openSession?("child"), openURL(url))
-    let tState = conv(
-      [usr("u1", "Checks"), call("c1", rsp: "r1"), res("c1", rsp: "r1"), ans("a1", "Ok", "r1")],
-      more: true)
+    let tState = TFix.conv(
+      [TFix.user("u1", "Checks"), call("c1", rsp: "r1"), res("c1", rsp: "r1"), TFix.answer("a1", "Ok", responseID: "r1")],
+      hasMore: true)
     let chat = Memo().tableRows(for: tState, isCLI: false, offersOlder: true)
     let cli = Memo().tableRows(for: tState, isCLI: true, offersOlder: false)
     chk(
@@ -124,9 +122,10 @@ struct TranscriptLayoutAndDomainTests {
       wItems.map(\.id) == ["tools:c1", "think"], !isLive,
       noticed.map(\.id) == ["u", "worked:tools:c1", "a1", "n1", "worked:tools:c2", "a2"],
       TurnLayout.workDurations(
-        segs(timed), byResponse: ["resp-1": 10], timestamps: ["task": epoch(50)])
+        TurnLayout.segments(TranscriptLayout.items(for: timed), isRunning: false),
+        byResponse: ["resp-1": 10], timestamps: ["task": epoch(50)])
         == ["tools:first": 4, "tools:second": 6],
-      items(toolPair("ok", "mcp__omnigent__sys_journal_write_status", out: #"{"ok": true}"#))
+      TranscriptLayout.items(for: toolPair("ok", "mcp__omnigent__sys_journal_write_status", out: #"{"ok": true}"#))
         .isEmpty,
       comps1 == 1, memo.entries(for: state).map(\.segment) == TranscriptView.segments(for: state),
       memo.computations == 2, reused == 1, streamBlks.contains { $0.id == "footer:a3" },
@@ -151,7 +150,7 @@ struct TranscriptLayoutAndDomainTests {
       Issue.record("Expected summary and active execution")
       return
     }
-    rows += [ans("reply", "Done", "r"), res("five")]
+    rows += [TFix.answer("reply", "Done", responseID: "r"), res("five")]
     var firstT = ToolEntry(call: call("first"), result: res("first"))
     firstT.call?.createdAt = start
     firstT.result?.createdAt = start.addingTimeInterval(3)
@@ -180,7 +179,7 @@ struct TranscriptLayoutAndDomainTests {
     let forking = Acts(
       forkFrom: { _ in },
       messageURL: { URL(string: "https://omnigent.example.com/c/s?message=\($0.id)") })
-    let answer = ans("a1", "Done.", "resp_1")
+    let answer = TFix.answer("a1", "Done.", responseID: "resp_1")
     var (stream, refused, editActs, quoteActs) = (answer, Acts(), Acts(), Acts())
     let (edited, quotes) = (HostLog(), HostLog())
     (
@@ -191,7 +190,7 @@ struct TranscriptLayoutAndDomainTests {
     let editItems = MessageActionItem.items(
       for: Row(id: "u1", role: .user, text: "Fix it", author: "ada"), actions: editActs)
     editItems[1].perform()
-    for item in MessageActionItem.quoteItems(for: ans("a1", "  Done.\n", "r1"), actions: quoteActs)
+    for item in MessageActionItem.quoteItems(for: TFix.answer("a1", "  Done.\n", responseID: "r1"), actions: quoteActs)
     { item.perform() }
     chk(
       live.map(\.id) == ["tool-summary:one", "tool:three", "tool:four", "tool:five"],
@@ -241,7 +240,7 @@ struct TranscriptLayoutAndDomainTests {
     subState.decisionPhases[PData.subagentCommand.id] = .answered(summary: "Approved")
     let found = TranscriptFind.matchingRows(
       [
-        usr("a", "CAFÉ"),
+        TFix.user("a", "CAFÉ"),
         Row(
           id: "b", role: .assistant, attachments: [.init(id: "f", kind: .file, title: "cafe.txt")]),
         Row(id: "d", role: .tool, text: "Cafe", isActivityOnly: true),
@@ -257,7 +256,7 @@ struct TranscriptLayoutAndDomainTests {
       return Conv(
         header: head,
         rows: row.map {
-          [Fix.activityRow(.error, id: "f", title: "E", summary: $0, isFailure: true)]
+          [TFix.activityRow(.error, id: "f", title: "E", summary: $0, isFailure: true)]
         } ?? [],
         errorMessage: err)
     }
@@ -326,15 +325,14 @@ struct TranscriptTableModelAndPacerTests {
       rows.append(Row(id: "r\(rows.count)", role: .assistant, text: txt))
       revision += 1
     }
-    func prepend(_ id: String) { (rows, revision) = ([usr(id, id)] + rows, revision + 1) }
+    func prepend(_ id: String) { (rows, revision) = ([TFix.user(id, id)] + rows, revision + 1) }
     var reader: LiveTranscriptRows { .init { (self.rows, self.revision) } }
   }
   private func rows(_ state: Conv, memo: Memo = Memo()) -> TranscriptTableRows {
     memo.tableRows(for: state, isCLI: false, offersOlder: true)
   }
-  private func state(_ cnt: Int, from first: Int = 0) -> Conv { conv(turns(cnt, from: first)) }
   @Test func tableModelHeightsOffsetsPacerAndTurnRail() async throws {
-    var (model, cur) = (TModel(), state(2))
+    var (model, cur) = (TModel(), TFix.conv(TFix.turns(2)))
     _ = model.replaceRows(rows(cur))
     let (setW, ansIdx) = (model.setWidth(600), try req(model.index(of: "a1")))
     let est = model.provideHeight(at: ansIdx)
@@ -343,7 +341,7 @@ struct TranscriptTableModelAndPacerTests {
     let (prevOrder, chg) = (model.ids, model.replaceRows(rows(cur)))
     let keptOrd = ptr(prevOrder) == ptr(model.ids)
     let memo = Memo()
-    var (histConv, histM) = (state(4), TModel())
+    var (histConv, histM) = (TFix.conv(TFix.turns(4)), TModel())
     let initial = rows(histConv, memo: memo)
     let hist = try req(initial.history)
     _ = histM.replaceRows(initial)
@@ -370,7 +368,7 @@ struct TranscriptTableModelAndPacerTests {
     let held = pacer.published == 1
     pacer.release()
     var navModel = TModel()
-    _ = navModel.replaceRows(rows(state(4, from: 5)))
+    _ = navModel.replaceRows(rows(TFix.conv(TFix.turns(4, startingAt: 5))))
     let six = try req(navModel.index(of: "a6"))
     var follow = TurnRailFollow()
     let rModel = RailM()

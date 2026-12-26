@@ -29,7 +29,7 @@
           try req(ctrl.readingAnchor()), drv.offset, !ctrl.follow.follows
         )
         live.stream("streamed", "A reply\n\nwith\n\nseveral\n\nparagraphs")
-        _ = (try await drv.run(), live.append(usr("u-next", "And then?")), try await drv.run())
+        _ = (try await drv.run(), live.append(TFix.user("u-next", "And then?")), try await drv.run())
         let stayedOK =
           abs(drv.offset - offset) < 1 && ctrl.isReading(anchor) && ctrl.follow.pill.isShown
         _ = (ctrl.jumpToLatest(), try await drv.run())
@@ -62,10 +62,10 @@
         live.state.isLoadingHistory = true
         try await drv.run()
         let stayedLoad = ctrl.isReading(anchor)
-        _ = (live.prependPage(turns(4)), try await drv.run())
+        _ = (live.prependPage(TFix.turns(4)), try await drv.run())
         chk(loaded, stayedLoad, ctrl.isReading(anchor), drv.offset > 400)
       }
-      let (rowless, source) = (Live.rowless(hasMore: true), LRows(turns(20, from: 100)))
+      let (rowless, source) = (Live.rowless(hasMore: true), LRows(TFix.turns(20, startingAt: 100)))
       rowless.state.isLoadingHistory = true
       try await withTable(rowless, rows: source, acts: pagingActs) { drv, ctrl in
         ctrl.textStyle.surface = .textKit
@@ -73,7 +73,7 @@
         let anchor = try req(ctrl.readingAnchor())
         (rowless.state.isLoadingHistory, rowless.state.historyReads) = (false, 1)
         try #require(await drv.win.waitUntil { ctrl.state?.isLoadingHistory == false })
-        source.prepend(turns(4))
+        source.prepend(TFix.turns(4))
         try #require(await drv.win.waitUntil { ctrl.model.index(of: "u0") != nil })
         chk(ctrl.isReading(anchor))
       }
@@ -124,7 +124,7 @@
           })
         _ = (drv.win.focus(txt), txt.setSelectedRange(rng(0, 1)))
         let anchor = try req(ctrl.readingAnchor())
-        _ = (focConv.prependPage(turns(2, from: 4)), try await drv.run())
+        _ = (focConv.prependPage(TFix.turns(2, startingAt: 4)), try await drv.run())
         chk(ctrl.isReading(anchor), drv.win.responder === txt, txt.selectedRange() == rng(0, 1))
       }
       _ = log.take()
@@ -132,56 +132,56 @@
       try await withTable(refill, acts: pagingActs) { drv, ctrl in
         try drv.drag(to: ctrl.minimumOffset + ctrl.clipView.bounds.height * 3)
         let (firstLoad, anchor) = (log.entries == ["older"], try req(ctrl.readingAnchor()))
-        try await refill.finishLoad(drv.win, page: [usr("earlier", "Earlier")])
+        try await refill.finishLoad(drv.win, page: [TFix.user("earlier", "Earlier")])
         chk(firstLoad, ctrl.isReading(anchor), log.take() == ["older", "older"])
       }
     }
     @Test func linksUpdatesTakeoverAndFind() async throws {
       let (focus, linkConv, linkSrc) = (
-        TFocus.linking(to: "u1"), Live.rowless(hasMore: true), LRows(turns(6, from: 10))
+        TFocus.linking(to: "u1"), Live.rowless(hasMore: true), LRows(TFix.turns(6, startingAt: 10))
       )
       try await withTable(
         linkConv, rows: linkSrc, acts: pagingActs, env: ctx(\.transcriptFocus, focus)
       ) { drv, ctrl in
         let load1 = await drv.win.waitUntil { log.entries == ["older"] }
-        try await linkSrc.readPage(turns(2), of: linkConv, hasMore: false, on: drv.win)
+        try await linkSrc.readPage(TFix.turns(2), of: linkConv, hasMore: false, on: drv.win)
         let flashed = await drv.win.waitUntil { focus.flashedRowID == "u1" }
         chk(
           load1, flashed, focus.messageID(in: TFix.header.id) == nil,
           ctrl.rowRect(try ctrl.idx("u1")).intersects(ctrl.clipView.bounds))
       }
-      let (srcA, srcB, ctrl) = (LRows([usr("first")]), LRows([usr("second")]), TCtrl())
+      let (srcA, srcB, ctrl) = (LRows([TFix.user("first")]), LRows([TFix.user("second")]), TCtrl())
       let (pacer, layout, rail, keys) = (
         TranscriptRowsPacer(interval: .zero), Memo(), RailM(), TranscriptTableKeys()
       )
       let updates = TranscriptTableUpdates(controller: ctrl)
       func inputs(_ id: String, _ src: LRows) -> TranscriptTableInputs {
-        var state = conv([])
+        var state = TFix.conv([])
         state.header.id = id
         return .init(
           state: state, liveRows: src.reader, pacer: pacer, layout: layout, controller: ctrl,
           actions: .init(), rail: rail, keys: keys, isCLI: false)
       }
       await withWindow(NSView()) { win in
-        _ = (updates.update(inputs("a", srcA), environment: Ctx()), srcA.prepend([usr("old-page")]))
+        _ = (updates.update(inputs("a", srcA), environment: Ctx()), srcA.prepend([TFix.user("old-page")]))
         let next = inputs("b", srcB)
         updates.update(next, environment: Ctx())
         let switched = ctrl.model.index(of: "first") == nil && ctrl.model.index(of: "second") != nil
-        srcB.prepend([usr("new-page")])
+        srcB.prepend([TFix.user("new-page")])
         let updated = await win.waitUntil {
           keys.hasUserMessages && rail.turns.map(\.id) == ["new-page", "second"]
         }
-        _ = (next.setShown(false), srcB.prepend([usr("hidden-page")]))
+        _ = (next.setShown(false), srcB.prepend([TFix.user("hidden-page")]))
         let hidOut = ctrl.model.index(of: "hidden-page") == nil
         next.setShown(true)
         let (shownIn, pub) = (ctrl.model.index(of: "hidden-page") != nil, pacer.published)
-        _ = (updates.detach(), srcB.prepend([usr("after-detach")]))
+        _ = (updates.detach(), srcB.prepend([TFix.user("after-detach")]))
         let pubGrew = await win.waitUntil { pacer.published > pub }
         chk(
           switched, updated, hidOut, shownIn, pubGrew, ctrl.model.index(of: "after-detach") == nil)
       }
       _ = log.take()
-      let (takeSrc, takeConv) = (LRows(turns(20, from: 10)), Live.rowless(hasMore: true))
+      let (takeSrc, takeConv) = (LRows(TFix.turns(20, startingAt: 10)), Live.rowless(hasMore: true))
       try await withTable(takeConv, rows: takeSrc, acts: pagingActs) { drv, ctrl in
         let scroll = try req(drv.scrollView)
         ctrl.jumpToTop()
@@ -191,12 +191,12 @@
         defer { drv.win.liveScroll(scroll, began: false) }
         drv.move(to: drv.offset - 60)
         let anchor = try req(ctrl.readingAnchor())
-        takeSrc.prepend(turns(2, from: 4))
+        takeSrc.prepend(TFix.turns(2, startingAt: 4))
         (takeConv.state.isLoadingHistory, takeConv.state.historyReads) = (false, 1)
         let arrived = await drv.win.waitUntil { ctrl.model.index(of: "u4") != nil }
         chk(firstOlder, arrived, !ctrl.position.seeksTop, ctrl.isReading(anchor))
       }
-      let (findFocus, find, src) = (TFocus(), TranscriptFind(), LRows([usr("recent", "a match")]))
+      let (findFocus, find, src) = (TFocus(), TranscriptFind(), LRows([TFix.user("recent", "a match")]))
       (find.query, _) = ("match", find.show())
       try await withTranscript(width: Self.width, height: 80) {
         TranscriptFindBar(
@@ -208,7 +208,7 @@
         try await win.drive(
           .evn { fld.currentEditor() === $0.responder },
           .til(find.selected == "recent" && log.entries == ["older"]),
-          .run { src.prepend([ans("older", "another match")]) },
+          .run { src.prepend([TFix.answer("older", "another match")]) },
           .til(find.matches == ["older", "recent"]), .run { find.step(forward: false) },
           .til(findFocus.messageID(in: TFix.header.id) == "older"))
       }
@@ -217,8 +217,8 @@
     @Test func foldRecyclingDecisionsFormsAndHistory() async throws {
       let foldRows = (0..<24).flatMap { turn -> [Row] in
         [
-          usr("u\(turn)", "Question \(turn)"), tCall("c\(turn)", sum: "ls step-\(turn)"),
-          tRes("o\(turn)", "c\(turn)"), ans("a\(turn)", rep("Line of \(turn)\n\n", 5), "r\(turn)"),
+          TFix.user("u\(turn)", "Question \(turn)"), TFix.toolCall("c\(turn)", summary: "ls step-\(turn)"),
+          TFix.toolResult("o\(turn)", callID: "c\(turn)"), TFix.answer("a\(turn)", rep("Line of \(turn)\n\n", 5), responseID: "r\(turn)"),
         ]
       }
       try await withTable(Live.of(foldRows)) { drv, ctrl in
@@ -246,7 +246,7 @@
       let approval = DecisionCard(
         id: "card", carryingSessionId: TFix.header.id, title: "Apply?", detail: "Do it",
         kind: .approval)
-      var appState = conv(turns(6))
+      var appState = TFix.conv(TFix.turns(6))
       appState.decisions = [approval]
       let surfaces = DecisionSurfaces()
       try await withTable(Live(appState), env: ctx(\.decisionSurfaces, surfaces)) { drv, ctrl in
@@ -261,7 +261,7 @@
       let form = DecisionCard(
         id: "form", carryingSessionId: TFix.header.id, title: "Name it", detail: "",
         kind: .form(fields: [.init(key: "title", title: "Title", kind: .text, required: false)]))
-      var (formState, formActs) = (conv(turns(2, from: 10)), Acts())
+      var (formState, formActs) = (TFix.conv(TFix.turns(2, startingAt: 10)), Acts())
       formState.decisions = [form]
       formActs.respond = { _, _ in Issue.record("Typing submitted the form") }
       try await withTable(Live(formState), acts: formActs, env: ctx(\.decisionSurfaces, .init())) {
@@ -279,7 +279,7 @@
           .type("a"), .wait, .run { drv.move(to: drv.offset - 8) }, .wait, .type("b"), .wait,
           .exp(editor.string == "ab" && win.activeWindow.firstResponder === editor))
       }
-      let live = Live.of(turns(4, from: 10), hasMore: true)
+      let live = Live.of(TFix.turns(4, startingAt: 10), hasMore: true)
       try await withTable(live, acts: pagingActs) { drv, _ in
         let win = drv.win
         _ = (drv.move(to: 0), try win.expectShows("Load earlier messages"))
@@ -287,7 +287,7 @@
           win.controlFrames.first { $0.width > 28 && $0.width < 400 && $0.minY < 100 })
         _ = (log.take(), try win.click(loadBtn.center))
         try await win.drive(
-          log.got(["older"]), .run { live.prependPage(turns(3)) }, .run(), .til(drv.offset > 200),
+          log.got(["older"]), .run { live.prependPage(TFix.turns(3)) }, .run(), .til(drv.offset > 200),
           .has("Question 10"))
       }
       let position = TranscriptReadingPosition()
@@ -330,7 +330,7 @@
       let log = HostLog()
       var acts = Acts()
       acts.replyWithSelection = log.tap("reply")
-      let live = Live.of([usr("first", "Before α here"), ans("last", "After Ω tail")])
+      let live = Live.of([TFix.user("first", "Before α here"), TFix.answer("last", "After Ω tail")])
       try await withConv(live, acts, 900, 550) { win in
         let (first, last) = (try editor("Before", in: win), try editor("After", in: win))
         try drag(from: point(at: 7, in: first), to: point(at: 7, in: last), in: win)
@@ -345,8 +345,8 @@
       let folded = Row(
         id: "folded", role: .user, text: "Shown preview\nPrivate", originSessionId: "peer")
       let blkConv = Live.of([
-        usr("start", "Header first"), folded,
-        ans("body", "| Label | Val |\n|---|---|\n| Item | A |\n\nLast phrase"),
+        TFix.user("start", "Header first"), folded,
+        TFix.answer("body", "| Label | Val |\n|---|---|\n| Item | A |\n\nLast phrase"),
       ])
       try await withConv(blkConv, acts, 440, 700) { win in
         _ = (TDrv(screen: win).move(to: 0), try await letTasksRun(win))
@@ -361,7 +361,7 @@
         for txt in ["First pane here", "Second pane there"] {
           stack.append(
             TranscriptView(
-              state: conv([ans("row", txt)]), actions: acts, scrollToLatestRequest: 0
+              state: TFix.conv([TFix.answer("row", txt)]), actions: acts, scrollToLatestRequest: 0
             ).makeView(in: base), share: 1)
         }
         return stack
@@ -409,7 +409,7 @@
               txt.writeSelection(to: Side.pasteboard, types: txt.writablePasteboardTypes),
               copiedText() == exp, Side.pasteboard.data(forType: .rtf) == nil)
             slot.show(
-              MessageRowView(row: ans("a1", "Some words to right click."), decoration: .init())
+              MessageRowView(row: TFix.answer("a1", "Some words to right click."), decoration: .init())
                 .makeView(in: .init()), on: $0)
           })
         let rowTxt = try req(MFix.contentViews(in: win).first).textView

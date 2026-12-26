@@ -6,6 +6,7 @@ import IOSurface
 import OWLProtocol
 import OWLProtocolCallers
 import OmnigentInput
+import OmnigentTestPrimitives
 import OmnigentViewTesting
 import QuartzCore
 import Testing
@@ -54,22 +55,22 @@ private final class ListeningChannel {
     let (list, (right, receive)) = (try ListeningChannel(), try makeSendRight())
     defer { withExtendedLifetime(right) {} }
     try list.send(kind: .hello, payload: wire().string(.token, "secret").bytes, port: receive, disp: MACH_MSG_TYPE_MAKE_SEND)
-    #expect(await wait { list.msgs.count == 1 })
+    #expect(await eventually(step: .milliseconds(5)) { list.msgs.count == 1 })
     let msg = try req(list.msgs.first)
     _ = try (list.sendGarbage(), list.send(kind: .pong, port: receive, disp: MACH_MSG_TYPE_MAKE_SEND_ONCE))
-    let gotErrs = await wait { list.errs.count >= 2 }, inlineMax = Int(OWL_INLINE_PAYLOAD_MAX)
+    let gotErrs = await eventually(step: .milliseconds(5)) { list.errs.count >= 2 }, inlineMax = Int(OWL_INLINE_PAYLOAD_MAX)
     let blobs = [inlineMax - 8, inlineMax, 1 << 20].map { size in (0..<size).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ size) } }
     for blob in blobs { try list.send(kind: .evaluate, payload: wire().bytes(.PNG, blob).bytes) }
-    let gotBlobs = await wait { list.msgs.count == 1 + blobs.count }
+    let gotBlobs = await eventually(step: .milliseconds(5)) { list.msgs.count == 1 + blobs.count }
     _ = try (list.channel.expect(pid: 1), list.send(kind: .pong))
-    let rej = await wait { list.errs.contains { $0.contains("Rejected") } }, svc = "ai.omnigent.tests.taken.\(UUID())"
+    let rej = await eventually(step: .milliseconds(5)) { list.errs.contains { $0.contains("Rejected") } }, svc = "ai.omnigent.tests.taken.\(UUID())"
     let first = try HostChannel.listen(serviceName: svc)
     defer { withExtendedLifetime(first) {} }
     let (peerCh, (peerRight, peerRecv)) = (try ListeningChannel(), try makeSendRight())
     _ = try (peerCh.channel.adoptPeer(peerRight), peerCh.channel.send(.ping))
     let dupPeer = bad(Err.self, try peerCh.channel.adoptPeer(try makeSendRight().0))
     destroyReceive(peerRecv)
-    let died = await wait { peerCh.evts.contains { tag($0) == "peerDied" } }
+    let died = await eventually(step: .milliseconds(5)) { peerCh.evts.contains { tag($0) == "peerDied" } }
     for (listen, fault) in [
       (true, OWL_CHANNEL_FAULT_QUEUE_LIMIT), (true, OWL_CHANNEL_FAULT_ALLOC),
       (false, OWL_CHANNEL_FAULT_ALLOCATE_PORT), (false, OWL_CHANNEL_FAULT_ARM_DEAD_NAME),
@@ -102,15 +103,14 @@ private final class ListeningChannel {
     let view = prof.makeWebView(initialURL: URL(string: "https://example.com"))
     await #expect(throws: Err.notReady) { try await view.evaluateJavaScript("1") }
     sess.start()
-    let eph = sess.makeEphemeralProfile()
     chk(
       sess.profile(identifier: "server:a", persistence: .persistent) === prof, sess.profile(identifier: "server:a", persistence: .ephemeral) !== prof,
-      eph !== sess.makeEphemeralProfile(), prof.storageKey.count == 32, view.status == .waitingForHost,
+      prof.storageKey.count == 32, view.status == .waitingForHost,
       sess.state == .failed(.hostNotBundled(path: config.hostAppURL.path)))
     try await withHost("exit 7") { host in
       let exView = host.session.profile(identifier: "a", persistence: .ephemeral).makeWebView(), exp = Err.hostExited(status: 7, reason: "exited")
       host.session.start()
-      await chk(wait { host.session.state != .launching }, host.session.state == .failed(exp), exView.status == .unavailable(exp))
+      await chk(eventually(step: .milliseconds(5)) { host.session.state != .launching }, host.session.state == .failed(exp), exView.status == .unavailable(exp))
     }
     try await withHost(handshake: .milliseconds(50)) { host in
       host.session.start()
@@ -121,7 +121,7 @@ private final class ListeningChannel {
     ] {
       try await withHost { host in
         _ = try (host.session.start(), host.session.handle(make(host)))
-        await chk(wait { host.session.state != .launching }, tag(host.session.state) == "failed")
+        await chk(eventually(step: .milliseconds(5)) { host.session.state != .launching }, tag(host.session.state) == "failed")
       }
     }
     try await withHost(ping: .milliseconds(10), hang: .milliseconds(30)) { host in
@@ -130,19 +130,19 @@ private final class ListeningChannel {
       host.session.outgoingTap = { kind, _, _ in sent.append(kind) }
       _ = try (host.session.start(), host.session.handle(host.hello()), host.session.handle(incoming(.ready)))
       chk(host.session.isReady, sent == [.profileCreate, .viewCreate])
-      let hung = await wait { if case .crashed(.hostUnresponsive) = host.session.state { true } else { false } }
+      let hung = await eventually(step: .milliseconds(5)) { if case .crashed(.hostUnresponsive) = host.session.state { true } else { false } }
       chk(hung, tag(hView.status) == "unavailable")
     }
     try await withHost(ping: .milliseconds(10), hang: .seconds(30)) { host in
       let (right, receive) = try makeSendRight()
       _ = try (host.session.start(), host.session.handle(host.hello(port: right)), host.session.handle(incoming(.ready)), destroyReceive(receive))
-      #expect(await wait { host.session.state == .crashed(.channelFailed("The host closed its channel.")) })
+      #expect(await eventually(step: .milliseconds(5)) { host.session.state == .crashed(.channelFailed("The host closed its channel.")) })
     }
     try await withHost("trap '' TERM; while :; do /bin/sleep 1; done") { host in
       host.session.restart()
       let first = try req(host.session.process)
       host.session.restart()
-      let (second, exited) = try await (req(host.session.process), wait { !first.isRunning })
+      let (second, exited) = try await (req(host.session.process), eventually(step: .milliseconds(5)) { !first.isRunning })
       host.session.shutdown()
       chk(first.pid != second.pid, exited, host.session.state == .stopped, !second.isRunning)
     }
@@ -166,7 +166,7 @@ private final class ListeningChannel {
     func run<Res: Sendable>(_ replies: [WireEncoder], _ call: @escaping () async throws -> Res) async throws -> Res {
       let task = Task { try await call() }
       for enc in replies {
-        #expect(await wait { !fix.session.replies.isEmpty })
+        #expect(await eventually(step: .milliseconds(5)) { !fix.session.replies.isEmpty })
         fix.session.handle(try rawIncoming(req: try req(fix.session.replies.keys.first), enc))
       }
       return try await task.value
@@ -179,23 +179,23 @@ private final class ListeningChannel {
     let isoVal = try await run([tree, ok(#"{"executionContextId":7}"#), ok(#"{"result":{"value":2}}"#)]) { try await view.evaluateIsolatedJavaScript("1", worldName: "tools") }
     let navVal = try await run([stale, tree, ok(#"{"executionContextId":9}"#), ok(#"{"result":{"value":4}}"#)]) { try await view.evaluateIsolatedJavaScript("3", worldName: "tools") }
     let pending = Task { try await view.snapshotPNG() }
-    #expect(await wait { !fix.session.replies.isEmpty })
+    #expect(await eventually(step: .milliseconds(5)) { !fix.session.replies.isEmpty })
     fix.session.failReplies(.viewClosed)
     await #expect(throws: Err.viewClosed) { try await pending.value }
     let timedOut = try makeConnected(timeout: .milliseconds(10))
     defer { timedOut.session.tearDownConnection() }
     await #expect(throws: Err.self) { try await timedOut.webView.snapshotPNG() }
-    let root = FileManager.default.temporaryDirectory.appending(path: "owl-tests-\(UUID())")
-    defer { try? FileManager.default.removeItem(at: root) }
-    let storage = Session(configuration: testConfig(root: root)), dir = storage.storageDirectory(forProfileIdentifier: "../../evil")
-    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let profile = storage.profile(identifier: "../../evil", persistence: .persistent), deleted = try storage.deletePersistentStorage(identifier: "../../evil")
-    try storage.sweepPendingDeletions()
-    try "not json".write(to: storage.pendingDeletionsURL, atomically: true, encoding: .utf8)
-    chk(
-      evalVal == .number(2), pngVal == Data([1, 2]), isoVal == .number(2), navVal == .number(4), view.isolatedContexts["tools"] == 9,
-      dir.lastPathComponent.hasPrefix("Profile-"), !dir.path.contains("evil"), deleted, profile.isClosed,
-      !FileManager.default.fileExists(atPath: dir.path), bad(Err.self, try storage.sweepPendingDeletions()))
+    try withTempDir("owl-tests") { root in
+      let storage = Session(configuration: testConfig(root: root)), dir = root.appending(path: "Profile-\(Profile.storageKey(for: "../../evil"))", directoryHint: .isDirectory)
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      let profile = storage.profile(identifier: "../../evil", persistence: .persistent), deleted = try storage.deletePersistentStorage(identifier: "../../evil")
+      try storage.sweepPendingDeletions()
+      try "not json".write(to: storage.pendingDeletionsURL, atomically: true, encoding: .utf8)
+      chk(
+        evalVal == .number(2), pngVal == Data([1, 2]), isoVal == .number(2), navVal == .number(4), view.isolatedContexts["tools"] == 9,
+        dir.lastPathComponent.hasPrefix("Profile-"), !dir.path.contains("evil"), deleted, profile.isClosed,
+        !FileManager.default.fileExists(atPath: dir.path), bad(Err.self, try storage.sweepPendingDeletions()))
+    }
   }
 }
 
@@ -218,26 +218,6 @@ private final class MenuActionRecorder: NSObject {
   private(set) var runs = 0
   @objc func act() { runs += 1 }
 }
-private final class SilentResponder: NSResponder {
-  var keyDowns = 0
-  override func keyDown(with event: NSEvent) { keyDowns += 1 }
-  override func keyUp(with event: NSEvent) {}
-  override func noResponder(for eventSelector: Selector) {}
-}
-private final class FakeDragInfo: NSObject, NSDraggingInfo {
-  let draggingPasteboard: NSPasteboard, (draggingLocation, draggedImageLocation) = (NSPoint(x: 10, y: 20), NSPoint.zero)
-  let draggingDestinationWindow: NSWindow? = nil, draggedImage: NSImage? = nil, draggingSource: Any? = nil
-  let (draggingSequenceNumber, springLoadingHighlight) = (1, NSSpringLoadingHighlight.none)
-  var draggingSourceOperationMask: NSDragOperation = [.copy, .move], draggingFormation: NSDraggingFormation = .none
-  var (animatesToDestination, numberOfValidItemsForDrop) = (false, 1)
-  init(pasteboard: NSPasteboard) { draggingPasteboard = pasteboard }
-  func slideDraggedImage(to screenPoint: NSPoint) {}
-  func enumerateDraggingItems(
-    options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?, classes classArray: [AnyClass],
-    searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:], using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
-  ) {}
-  func resetSpringLoading() {}
-}
 private struct HostedSurf { let fix: ProtocolFixture, view: WebSurfaceView, win: NSWindow, sink: SilentResponder }
 
 @Suite("Web surface, commands, input, layers, and freeze diagnostics", .serialized)
@@ -250,16 +230,6 @@ struct WebSurfaceTests {
     (window.contentView, fix.sent) = (surface, [])
     unsafe surface.nextResponder = sink
     return HostedSurf(fix: fix, view: surface, win: window, sink: sink)
-  }
-  private func keyEvt(_ chars: String = "a", code: UInt16 = 0, flags: NSEvent.ModifierFlags = [], win: NSWindow) throws -> NSEvent {
-    try req(NSEvent.keyEvent(
-      with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: win.windowNumber,
-      context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code))
-  }
-  private func mouseEvt(_ type: NSEvent.EventType, time: TimeInterval = 0, win: NSWindow? = nil) throws -> NSEvent {
-    try req(NSEvent.mouseEvent(
-      with: type, location: CGPoint(x: 5, y: 5), modifierFlags: [], timestamp: time, windowNumber: win?.windowNumber ?? 0,
-      context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
   }
   private func uhKey(_ code: UInt64, _ mods: UInt64, _ char: UInt64) -> WireEncoder {
     wire().u64(.nativeKeyCode, code).u64(.modifiers, mods).u64(.character, char).u64(.unmodifiedCharacter, char)
@@ -279,7 +249,10 @@ struct WebSurfaceTests {
     defer { win.contentView = nil }
     surface.setFrameSize(CGSize(width: 200, height: 100))
     let focused = win.makeFirstResponder(surface)
-    _ = try (surface.mouseDown(with: mouseEvt(.leftMouseDown, win: win)), surface.mouseUp(with: mouseEvt(.leftMouseUp, win: win)), surface.keyDown(with: keyEvt(flags: .command, win: win)))
+    _ = try (
+      surface.mouseDown(with: TestEvents.mouse(.leftMouseDown, at: pos(5, 5), window: win, timestamp: 0)),
+      surface.mouseUp(with: TestEvents.mouse(.leftMouseUp, at: pos(5, 5), pressure: 1, window: win, timestamp: 0)),
+      surface.keyDown(with: TestEvents.key(modifiers: .command, window: win, timestamp: 0)))
     let gotInput = fix.sent.count { $0.kind == .inputMouse } == 2 && fix.last(.inputKey) != nil
     try fix.feed(.textSelectionChanged, wire().string(.text, "picked").i64(.rangeStart, 2).i64(.rangeEnd, 8))
     let mirror = unsafe surface.attributedSubstring(forProposedRange: rng(2, 6), actualRange: nil), none = rng(NSNotFound, 0)
@@ -289,7 +262,7 @@ struct WebSurfaceTests {
     let board = NSPasteboard(name: NSPasteboard.Name("ai.omnigent.tests.\(UUID())"))
     defer { board.releaseGlobally() }
     _ = (board.clearContents(), board.setString("text", forType: .string))
-    let info = FakeDragInfo(pasteboard: board), entered = surface.draggingEntered(info)
+    let info = DraggingInfoStub(pasteboard: board, sourceOperationMask: [.copy, .move]), entered = surface.draggingEntered(info)
     try fix.feed(.dragCursor, wire().raw(.dragOperations, WebDragOperations.move))
     let (upd, drop) = (surface.draggingUpdated(info), surface.performDragOperation(info))
     fix.session.hostMinor = 0
@@ -300,7 +273,7 @@ struct WebSurfaceTests {
     let unfocusedVal = win.makeFirstResponder(nil) && !surface.validateUserInterfaceItem(item)
     let focusedVal = win.makeFirstResponder(surface) && surface.validateUserInterfaceItem(item)
     fix.sent = []
-    let keyOK = surface.performKeyEquivalent(with: try keyEvt("c", code: 8, flags: .command, win: win)), keyOnly = fix.sent.allSatisfy { $0.kind == .inputKey }
+    let keyOK = surface.performKeyEquivalent(with: try TestEvents.key(characters: "c", keyCode: 8, modifiers: .command, window: win, timestamp: 0)), keyOnly = fix.sent.allSatisfy { $0.kind == .inputKey }
     fix.sent = []
     try fix.feed(.keyUnhandled, uhKey(8, InputModifiers.command.rawValue, 99))
     let copySent = fix.sent.map(\.kind) == [.editCommand] && fix.has(.editCommand, .editCommand, OWLEditCommand.copy)
@@ -315,7 +288,7 @@ struct WebSurfaceTests {
   @Test func commandsVisibilityAgentInputUnhandledKeysAndLayerHost() throws {
     let fix = ProtocolFixture(), view = fix.session.profile(identifier: "l", persistence: .ephemeral).makeWebView()
     (view.status, fix.sent) = (.creating, [])
-    try view.load(req(URL(string: "https://a.example/")))
+    try view.load(reqURL("https://a.example/"))
     _ = (view.setZoomLevel(1), view.setFocused(true))
     chk(fix.sent.isEmpty, view.navigationPendingCreation)
     try fix.feed(.viewCreated, target: view.id)
@@ -343,7 +316,7 @@ struct WebSurfaceTests {
     let closedOK = bad(Err.viewClosed, try ren.agentPress(.enter))
     let sWin = mkWin(ShortcutWindow.self), sHost = hosted(sWin), (sFix, sSurf, sSink) = (sHost.fix, sHost.view, sHost.sink)
     sWin.onShortcut = { sSurf.keyDown(with: $0) }
-    let perfOK = try sWin.makeFirstResponder(sSurf) && sSurf.performKeyEquivalent(with: keyEvt(flags: .command, win: sWin))
+    let perfOK = try sWin.makeFirstResponder(sSurf) && sSurf.performKeyEquivalent(with: TestEvents.key(modifiers: .command, window: sWin, timestamp: 0))
     sFix.sent = []
     try sFix.feed(.keyUnhandled, uhKey(0, InputModifiers.command.rawValue, 97))
     sWin.contentView = nil
@@ -355,7 +328,7 @@ struct WebSurfaceTests {
     defer { restore() }
     let ctrlFn = InputTranslator.modifiers([.control, .function]).rawValue
     for (flags, mods, runs) in [(NSEvent.ModifierFlags.control, InputModifiers.control.rawValue, 0), ([.control, .function], ctrlFn, 1)] {
-      pFix.webView.renderer.forwardKeyEvent(try keyEvt("c", code: 8, flags: flags, win: pWin))
+      pFix.webView.renderer.forwardKeyEvent(try TestEvents.key(characters: "c", keyCode: 8, modifiers: flags, window: pWin, timestamp: 0))
       try pFix.feed(.keyUnhandled, uhKey(8, mods, 99))
       chk(target.runs == runs, pSink.keyDowns == 1)
     }
@@ -390,7 +363,7 @@ struct WebSurfaceTests {
     }
     (sess.uptimeNanos, view.url, sess.freezeLines) = ({ nowNanos }, URL(string: "https://example.com/secret/path?token=abc"), [])
     _ = try (view.setVisible(true), fix.feed(.presented, wire().u64(.sequence, 1)))
-    view.renderer.forwardMouseEvent(try mouseEvt(.leftMouseDown, time: 50.5), location: .zero)
+    view.renderer.forwardMouseEvent(try TestEvents.mouse(.leftMouseDown, at: pos(5, 5), timestamp: 50.5), location: .zero)
     let evtTime = fix.last(.inputMouse)?.double(.eventTime)
     tick(2_100_000_000)
     let line = try req(sess.freezeLines.last)
@@ -403,13 +376,13 @@ struct WebSurfaceTests {
     try fix.feed(.healthReport, wire().u64(.healthKind, 99).string(.text, String(repeating: "x", count: 5000)))
     let bigLen = sess.freezeLines.last?.count
     try fix.feed(.healthReport, wire().u64(.healthKind, 1))
-    view.renderer.forwardMouseEvent(try mouseEvt(.leftMouseDown, time: Double(nowNanos) / 1e9 - 1.5), location: .zero)
+    view.renderer.forwardMouseEvent(try TestEvents.mouse(.leftMouseDown, at: pos(5, 5), timestamp: Double(nowNanos) / 1e9 - 1.5), location: .zero)
     let (lateLine, stateOpen) = (sess.freezeLines.last, sess.freezeStateText(now: nowNanos))
     sess.outgoingTap = nil
     sess.channel?.invalidate()
     chk(
       pres1.isEmpty, ioMode, pres2 == [1], pop1.isEmpty, pop2 == [5], hidPop == 6, hidAgain == nil, remOK, host.mode == nil,
-      host.rootLayer.sublayers?.count == 2, fFix.webView.statistics.framesPresented == 2, fFix.last(.frameAck)?.u64(.surfaceIndex) == 1,
+      host.rootLayer.sublayers?.count == 2, fFix.webView.freeze.frames == 2, fFix.last(.frameAck)?.u64(.surfaceIndex) == 1,
       fFix.webView.lastError == .renderingUnavailable("A frame arrived without its surface."), evtTime == 50.5,
       line.hasPrefix("kind=client-stall view=\(view.id) stalled_ms=2100 line=1 "), line.contains("site=example.com"), !line.contains("secret"),
       recLine == "kind=client-recovered view=\(view.id) stalled_ms=2500 frames=2", timerLine?.hasPrefix("kind=client-timer-late ") == true,

@@ -111,7 +111,7 @@ import OmnigentPlatform
       { self.hostID },
       { id in
         let btnCtx = ctx.setting(\.isEnabled, ctx.isEnabled && id != nil)
-        return btnCtx.actionButton(
+        return btnCtx.button(
           "Browse Folders…", symbol: "folder", iconOnly: true, id: "host-move-browse"
         ) {
           guard let id else { return }

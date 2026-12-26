@@ -3,11 +3,12 @@
 use omnigent_core as core;
 pub use omnigent_core::auth::mode::AuthenticationMode;
 pub use omnigent_core::events::{ChangedFile as ChangedFileSummary, ChangedFilesUpdate};
+pub use omnigent_core::notifications::AttentionNotification;
 pub use omnigent_core::notifications::route::NotificationKind;
 
 use crate::decisions::DecisionCard;
 use crate::errors::CoreError;
-use crate::macros::{enum_from, ffi_enums, ffi_records, struct_from};
+use crate::macros::{enum_from, ffi_enums, ffi_records};
 use crate::project_driver::ProjectFolderPaging;
 use crate::sessions::{ProjectSortMode, ProjectSummary, SessionListChange};
 use crate::terminal::{HarnessTerminal, TerminalRow};
@@ -33,10 +34,6 @@ ffi_records! {
     pub struct ConnectedServer {
         base_url: String, server_name: Option<String>, user_id: String, account_id: String,
         mode: AuthenticationMode,
-    }
-    [Clone, PartialEq, Eq]
-    pub struct AttentionNotification {
-        session_id: String, kind: NotificationKind, title: Option<String>, body: String,
     }
 }
 
@@ -114,9 +111,4 @@ enum_from!(core::realtime::ConnectionState => LinkState {
     S::Reconnecting { reason, failures, delay_ms } =>
         Self::Reconnecting { reason: reason.into(), failures, delay_ms },
     S::Failed { error } => Self::Failed { error: error.into() },
-});
-
-struct_from!(core::notifications::attention::AttentionNotification => AttentionNotification {
-    same: [session_id, kind, title],
-    pre(n): { body: n.default_body().to_owned() },
 });

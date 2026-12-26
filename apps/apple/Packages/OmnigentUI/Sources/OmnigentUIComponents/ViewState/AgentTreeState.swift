@@ -1,6 +1,7 @@
 import CoreGraphics
 public import Foundation
 public import OmnigentCoreFFI
+import OmnigentPlatform
 
 nonisolated extension AgentActivity: @retroactive CaseIterable {
   /// All activity cases in display order.

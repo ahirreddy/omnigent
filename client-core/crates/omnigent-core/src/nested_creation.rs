@@ -33,14 +33,14 @@ pub_structs! {
 impl NestedHostChoices {
     methods! {
         #[must_use] pub fn new(catalog: &CreationCatalog, source_host_id: Option<&str>) -> Self => "Choices left by `catalog`'s policy for `source_host_id`." {
-            let policy = catalog.capabilities.sibling_destinations;
+            let policy = catalog.sibling_destinations();
             let host_ids = catalog.hosts.iter().filter(|h| {
                 let is_source = Some(h.host_id.as_str()) == source_host_id;
                 (h.sandbox_provider.is_none() || is_source) && destination_refusal(policy, source_host_id, NestedDestination::Host(&h.host_id)).is_none()
             }).map(|h| h.host_id.clone()).collect();
             build! { Self {
                 host_ids,
-                offers_new_sandbox: !catalog.capabilities.sandbox_provider_options().is_empty() && destination_refusal(policy, source_host_id, NestedDestination::NewSandbox).is_none(),
+                offers_new_sandbox: !catalog.sandbox_provider_options().is_empty() && destination_refusal(policy, source_host_id, NestedDestination::NewSandbox).is_none(),
                 offers_connect_host: policy == SiblingDestinations::AnyHost,
             } }
         }
@@ -68,8 +68,8 @@ impl CreationCatalog {
             self.validate_sandbox(selection, target)
         }
         fn nested_offered(&self, source_host_id: Option<&str>, destination: NestedDestination<'_>) -> Result<(), CreationError> {
-            if !self.capabilities.sibling_sessions { return Err(CreationError::Unavailable(NESTED_AGENTS_UNAVAILABLE.to_owned())); }
-            destination_refusal(self.capabilities.sibling_destinations, source_host_id, destination).map_or(Ok(()), |r| Err(CreationError::Unavailable(r)))
+            if !self.sibling_sessions { return Err(CreationError::Unavailable(NESTED_AGENTS_UNAVAILABLE.to_owned())); }
+            destination_refusal(self.sibling_destinations(), source_host_id, destination).map_or(Ok(()), |r| Err(CreationError::Unavailable(r)))
         }
     }
 }

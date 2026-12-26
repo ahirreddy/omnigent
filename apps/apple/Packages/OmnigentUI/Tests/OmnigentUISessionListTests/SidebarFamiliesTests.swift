@@ -230,7 +230,7 @@
         let footer = try req(coord.outline.ids.firstIndex(of: .paging))
         _ = (chk(scrollSpy.calls.isEmpty), tbl.scrollRowToVisible(footer))
         chk(await win.waitUntil { scrollSpy.calls == ["load more"] })
-        try await withDefs("disc") { defs in
+        try await withDefaults("disc") { defs in
           let account = "https://example.test\nviewer"
           var (disc, autoProj, emptyAcc) = (Fix.state, proj("runs", "Automation", ["beta"]), side())
           autoProj.isPlaceholder = true

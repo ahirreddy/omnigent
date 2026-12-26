@@ -336,21 +336,91 @@ extension ServerSession {
     return ServerChoice.normalizedID(lhs.absoluteString)
       == ServerChoice.normalizedID(rhs.absoluteString)
   }
-  func applyImmediateRoute(_ route: LinkRoute) -> NavTarget? {
+  enum DeepLinkOpenResult { case opened, failed, fallback }
+  private enum DeepLinkStep {
+    case handled, unhandledSettings
+    case navigate(@MainActor () async -> NavTarget?)
+  }
+  /// Applies `route` immediately where possible, returning a cancellable task for async lookups.
+  @discardableResult public func applyDeepLinkRoute(
+    _ route: OmnigentDeepLinks.DeepLinkRoute, server: URL? = nil, settingsServer: String? = nil,
+    select: @escaping @MainActor (SidebarDestination?) -> Void,
+    openSettings: OpenSettingsDestinationAction? = nil
+  ) -> Task<Void, Never>? {
+    guard
+      case .navigate(let resolve) = stepDeepLinkRoute(
+        route, settingsServer: settingsServer, select: select, openSettings: openSettings,
+        register: { invite in
+          if let server, let link = SceneLinkPlan.inviteLink(server: server, invite: invite) {
+            signIn.openInvite(link)
+          }
+        })
+    else { return nil }
+    return Task {
+      if let destination = await resolve(), !Task.isCancelled { select(destination) }
+    }
+  }
+  func openDeepLinkRoute(
+    _ route: LinkRoute, account: String?, settingsServer: String?,
+    select: @escaping @MainActor (NavTarget?) -> Void, openSettings: OpenSettingsDestinationAction?
+  ) async -> DeepLinkOpenResult {
+    switch stepDeepLinkRoute(
+      route, settingsServer: settingsServer, select: select, openSettings: openSettings,
+      register: { _ in select(nil) })
+    {
+    case .handled: return .opened
+    case .unhandledSettings: return .fallback
+    case .navigate(let resolve):
+      if case .file = route, connection.connectedServer?.accountId != account { return .failed }
+      guard let destination = await resolve() else { return .failed }
+      select(destination)
+      return .opened
+    }
+  }
+  // One case per route across applyImmediateRoute and stepDeepLinkRoute so new routes fail to compile.
+  private func applyImmediateRoute(_ route: LinkRoute, select: @MainActor (NavTarget?) -> Void)
+    -> Bool
+  {
     switch route {
-    case .page(let page): return DeepLinkDestinations.selection(for: page)
+    case .page(let page): select(DeepLinkDestinations.selection(for: page))
     case .automation(let id):
       connection.pages?.requestedAutomationID = id
-      return .automations
+      select(.automations)
     case .workflow(let id):
       connection.workflows?.requestedWorkflowID = id
-      return .workflows
+      select(.workflows)
     case .canvas(let board, let sessionID):
       connection.pages?.requestedCanvasLink = CanvasLinkRequest(board: board, sessionID: sessionID)
-      return .canvas
+      select(.canvas)
     case .extensionPage(let extensionID, let route):
-      return .extensionPage(extensionID: extensionID, route: route)
-    case .home, .conversation, .file, .message, .settings, .register, .approval: return nil
+      select(.extensionPage(extensionID: extensionID, route: route))
+    case .home: select(nil)
+    case .approval: approvalLink = ApprovalLinkRequest(route)
+    case .conversation, .file, .message, .settings, .register: return false
+    }
+    return true
+  }
+  private func stepDeepLinkRoute(
+    _ route: LinkRoute, settingsServer: String?, select: @MainActor (NavTarget?) -> Void,
+    openSettings: OpenSettingsDestinationAction?, register: @MainActor (String) -> Void
+  ) -> DeepLinkStep {
+    if applyImmediateRoute(route, select: select) { return .handled }
+    switch route {
+    case .conversation(let sessionID):
+      return .navigate { await self.showLinkedSession(sessionID) }
+    case .file(let sessionID, let path, let commentID):
+      return .navigate { await self.showLinkedFile(path, commentID: commentID, in: sessionID) }
+    case .message(let sessionID, let messageID):
+      transcriptFocus.focus(messageID, in: sessionID)
+      return .navigate { await self.showLinkedSession(sessionID) }
+    case .settings(let section):
+      guard let openSettings else { return .unhandledSettings }
+      openSettings(DeepLinkDestinations.settings(section: section, server: settingsServer))
+      return .handled
+    case .register(let invite):
+      register(invite)
+      return .handled
+    case .page, .automation, .workflow, .canvas, .extensionPage, .home, .approval: return .handled
     }
   }
 }
@@ -462,43 +532,11 @@ public enum SceneReturn {
       pending = (route, origin)
       switchServer(server)
     }
-    // One case per route: a new route fails to compile here instead of going nowhere.
     private func apply(_ route: LinkRoute, server: URL?) {
-      if let destination = session?.applyImmediateRoute(route) {
-        selection = destination
-        return
-      }
-      switch route {
-      case .home: selection = nil
-      case .conversation(let sessionID): showChat(sessionID)
-      case .file(let sessionID, let path, let commentID):
-        navigation = Task { [weak self, session] in
-          if let destination = await session?.showLinkedFile(
-            path, commentID: commentID, in: sessionID), !Task.isCancelled
-          {
-            self?.selection = destination
-          }
-        }
-      case .message(let sessionID, let messageID):
-        session?.transcriptFocus.focus(messageID, in: sessionID)
-        showChat(sessionID)
-      case .settings(let section):
-        // The screen shows the scene's own server.
-        context.openSettingsAt?(DeepLinkDestinations.settings(section: section, server: nil))
-      case .register(let invite):
-        if let server, let link = SceneLinkPlan.inviteLink(server: server, invite: invite) {
-          session?.signIn.openInvite(link)
-        }
-      case .approval: session?.approvalLink = ApprovalLinkRequest(route)
-      case .page, .automation, .workflow, .canvas, .extensionPage: break
-      }
-    }
-    private func showChat(_ sessionID: String) {
-      guard let session else { return }
-      navigation = Task { [weak self] in
-        let destination = await session.showLinkedSession(sessionID)
-        if !Task.isCancelled { self?.selection = destination }
-      }
+      // Settings opens for the scene's own server (settingsServer: nil).
+      navigation = session?.applyDeepLinkRoute(
+        route, server: server, select: { [weak self] in self?.selection = $0 },
+        openSettings: context.openSettingsAt)
     }
   }
   /// The server and page requested for a new iPad window.

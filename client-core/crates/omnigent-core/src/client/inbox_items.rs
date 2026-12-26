@@ -50,7 +50,3 @@ client_methods! {
     pub get automation_failures(&self, after: Option<&str>) -> AutomationFailurePage =>
         (AUTOMATION_INBOX_PATH, &cursor_query(INBOX_PAGE_SIZE, after), AutomationFailurePage::from_value);
 }
-
-#[cfg(test)]
-#[path = "inbox_items_tests.rs"]
-mod tests;

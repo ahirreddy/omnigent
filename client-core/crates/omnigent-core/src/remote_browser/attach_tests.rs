@@ -202,7 +202,7 @@ fn handshake_frames_and_malformed_recovery() {
         ntc_of(&h.host("unknown_type")) => "UnknownMessage";
         ntc_of(&h.host("error")) => "HostError";
         sent(&h.run(In::RequestKeyframe { reason: KeyframeReason::Flush })) => "[KeyframeRequest { reason: Flush }]";
-        ntc_of(&h.run(In::Resize(Viewport { w: 10, h: 10, dpr: 1.0 }))) => "BadViewport";
+        ntc_of(&h.run(In::SetViewport(Some(ViewportRequest { viewport: Viewport { w: 10, h: 10, dpr: 1.0 }, mobile: MobileEmulation::Off })))) => "BadViewport";
         sent(&idr) => "[Ack { seq: 1 }]";
         idr[1] => "stream_id: 7|keyframe: true|format_changed: true";
         h.frame("h264_delta")[1] => "keyframe: false";
@@ -230,9 +230,6 @@ fn control_coalescing_view_gating_and_v1_1_features() {
     h.run(In::Mouse(mouse(MouseKind::Move, 3.0)));
     let msgs = sent(&h.run(key(false)));
     mchk! { &msgs[0] => Msg::Mouse(e) if (e.x - 3.0).abs() < f64::EPSILON; &msgs[1] => Msg::Key(_); }
-    let dlg = sent(&h.run(In::DialogReply(parse(
-        r#"{"id":"d1","accept":true,"text":"ok"}"#,
-    ))));
     let bad_in = h.run(In::Mouse(mouse(MouseKind::Move, f64::NAN)));
     h.run(In::ReleaseControl);
     h.host("control_agent");
@@ -268,7 +265,6 @@ fn control_coalescing_view_gating_and_v1_1_features() {
     sc.host("control_user_this");
     dbg_has_all! {
         took => "Control { op: Take }";
-        dlg => "DialogReply|\"d1\"|accept: true";
         ntc_of(&bad_in) => "InvalidInput";
         ntc_of(&not_ctrl) => "NotInControl";
         ntc_of(&ro_take) => "ReadOnly";

@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import socket
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -33,16 +32,12 @@ from omnigent.runner.browser_devtools.app_tunnel import (
 from omnigent.runner.browser_devtools.resolver import RunnerBrowserResolver
 from omnigent.runner.browser_devtools.server import BrowserDevtoolsService, BrowserUnavailableError
 from omnigent.runner.browser_host import BrowserHostManager, BrowserHostSettings
+from tests._helpers.live_server import find_free_port
 from tests._helpers.polling import poll_until_async
+from tests.runner.test_browser_devtools_service import cdp_request, serve_scripted_cdp
 
 SECRET = "c3" * 32
 OFFLINE = {"error": "no browser renderer is connected"}
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 @contextlib.asynccontextmanager
@@ -62,19 +57,6 @@ async def _runner_routes(tunnels: AppTunnels) -> AsyncIterator[int]:
     finally:
         server.should_exit = True
         await serving
-
-
-async def _scripted_browser(connection: ClientConnection) -> None:
-    """Answer every command; discovery announces this session's tab and a private one."""
-    async for frame in connection:
-        message = json.loads(frame)
-        if message["method"] == "Target.setDiscoverTargets":
-            for target in ("MINE", "PERSONAL"):
-                info = {"targetId": target, "type": "page", "url": f"https://{target}.test/"}
-                await connection.send(
-                    json.dumps({"method": "Target.targetCreated", "params": {"targetInfo": info}})
-                )
-        await connection.send(json.dumps({"id": message["id"], "result": {}}))
 
 
 class _MacApp:
@@ -97,7 +79,10 @@ class _MacApp:
         if not self.online:
             return httpx.Response(200, json=OFFLINE)
         if body["op"] == "attach":
-            data: dict[str, Any] = {"port": _free_port(), "path": f"/devtools/browser/{SECRET}"}
+            data: dict[str, Any] = {
+                "port": find_free_port(),
+                "path": f"/devtools/browser/{SECRET}",
+            }
         elif body["op"] == "tunnel":
             data = {}
             if self.dials:
@@ -114,21 +99,13 @@ class _MacApp:
         async with connect(f"ws://127.0.0.1:{self.route_port}{path}?ticket={ticket}") as dial_in:
             self.dial_in = dial_in
             with contextlib.suppress(ConnectionClosed):
-                await _scripted_browser(dial_in)
+                await serve_scripted_cdp(dial_in)
 
     async def go_offline(self) -> None:
         self.online = False
         assert self.dial_in is not None
         await self.dial_in.close()
         await asyncio.gather(*self._tasks)
-
-
-async def _request(connection: ClientConnection, request_id: int, method: str) -> dict[str, Any]:
-    await connection.send(json.dumps({"id": request_id, "method": method, "params": {}}))
-    while True:
-        message = json.loads(await connection.recv())
-        if message.get("id") == request_id:
-            return message
 
 
 async def test_an_agent_elsewhere_drives_the_mac_browser_until_the_app_goes_offline(
@@ -145,13 +122,13 @@ async def test_an_agent_elsewhere_drives_the_mac_browser_until_the_app_goes_offl
             await service.ensure_started()
             try:
                 async with connect(service.endpoint_for("conv_a")) as agent:
-                    listed = await _request(agent, 1, "Target.getTargets")
+                    listed = await cdp_request(agent, 1, "Target.getTargets")
                     await mac.go_offline()
                     with pytest.raises(ConnectionClosed) as closed:
                         await agent.recv()
                 # The agent's next call reconnects; with the app gone the resolver moves on.
                 async with connect(service.endpoint_for("conv_a")) as agent:
-                    unavailable = await _request(agent, 2, "Target.getTargets")
+                    unavailable = await cdp_request(agent, 2, "Target.getTargets")
             finally:
                 await service.stop()
 

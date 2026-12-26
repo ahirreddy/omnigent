@@ -3,19 +3,9 @@ use super::*;
 use crate::reconcile::{ConversationSync, HistoryItems, HistoryPaging, history_rows};
 use crate::reducer::{ActivityKind, TurnStatus};
 use crate::sessions::saved_summaries;
-use crate::testing::{asserts, eqs, for_cases};
+use crate::testing::{asserts, eqs, fixture_json as fixture, fixture_path, for_cases};
 use omnigent_protocol::{ConversationItem, FromWire, SessionListItem, SessionSnapshot};
 use serde_json::{Value, json};
-fn fixture(path: &str) -> Value {
-    serde_json::from_str(
-        &std::fs::read_to_string(format!(
-            "{}/../../fixtures/{path}",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap(),
-    )
-    .unwrap()
-}
 fn snap(raw: &str) -> SessionSnapshot {
     SessionSnapshot::from_json(raw.as_bytes()).unwrap()
 }
@@ -58,12 +48,7 @@ fn rt_conv(conv: &SavedConversation) -> SavedConversation {
 }
 fn fixture_items() -> Vec<ConversationItem> {
     let mut items = Vec::new();
-    for entry in std::fs::read_dir(format!(
-        "{}/../../fixtures/items",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap()
-    {
+    for entry in std::fs::read_dir(fixture_path("items")).unwrap() {
         let Ok(raw) = std::fs::read_to_string(entry.unwrap().path()) else {
             continue;
         };

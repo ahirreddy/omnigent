@@ -4,7 +4,7 @@ public import OmnigentCoreFFI
 /// One saved workflow row in the Run a workflow picker, backed by ``SavedWorkflow``.
 @dynamicMemberLookup
 nonisolated public struct WorkflowRowState: Hashable, Sendable, Identifiable, CoreRecordWrapping {
-  var (workflow, isBusy): (SavedWorkflow, Bool)
+  var workflow: SavedWorkflow
   /// Core key path for dynamic member lookup.
   public static var coreKeyPath: WritableKeyPath<Self, SavedWorkflow> { \.workflow }
   /// Workflow id.
@@ -13,9 +13,8 @@ nonisolated public struct WorkflowRowState: Hashable, Sendable, Identifiable, Co
     get { workflow.sharedWithMe ? (workflow.ownerDisplayName ?? "someone else") : nil }
     set { (workflow.sharedWithMe, workflow.ownerDisplayName) = (newValue != nil, newValue) }
   }
-  var isReadOnly: Bool { workflow.sharedWithMe }
   /// Creates a row from a core workflow record.
-  public init(_ workflow: SavedWorkflow, isBusy: Bool = false) { (self.workflow, self.isBusy) = (workflow, isBusy) }
+  public init(_ workflow: SavedWorkflow) { self.workflow = workflow }
 }
 /// Payload sent when running a workflow from the composer.
 nonisolated public struct RunWorkflowRequest: Hashable, Sendable {
@@ -170,5 +169,4 @@ public final class TaskMarkerLinks {
   public init(listed: @escaping @MainActor () -> ListedTasks = { .hidden }, open: @escaping @MainActor (String?) -> Void = { _ in }) {
     (self.listed, self.open) = (listed, open)
   }
-  convenience init(taskIDs: Set<String>, open: @escaping @MainActor (String?) -> Void) { self.init(listed: { .shown(taskIDs) }, open: open) }
 }

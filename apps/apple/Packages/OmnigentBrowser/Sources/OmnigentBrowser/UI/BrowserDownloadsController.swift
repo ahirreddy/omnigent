@@ -25,7 +25,7 @@ final class BrowserDownloadsButton: NativeLayoutView {
   }
 }
 final class BrowserDownloadsView: NativeLayoutView {
-  private let list = BrowserRowList(rowHeight: 78), preferences = DownloadSettingsControls(inForm: false), content = NativeStack(.vertical, spacing: 10), items = NativeObservation(), selection = NativeObservation()
+  private let list = BrowserRowList(rowHeight: 78), preferences = DownloadSettingsControls(), content = NativeStack(.vertical, spacing: 10), items = NativeObservation(), selection = NativeObservation()
   init(center: BrowserDownloadCenter, settings: BrowserDownloadSettings, profileIdentifier: String? = nil) {
     super.init(frame: CGRect(x: 0, y: 0, width: 380, height: 320))
     identify("browser.downloadsList")

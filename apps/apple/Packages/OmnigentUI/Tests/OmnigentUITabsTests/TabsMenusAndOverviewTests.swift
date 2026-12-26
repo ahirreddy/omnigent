@@ -226,7 +226,7 @@
       }
     }
     @Test func newTabSplitFocusAndSideChatPages() async throws {
-      let (spy, defs) = (TabSpy(), try makeDefs("tabs"))
+      let (spy, defs) = (TabSpy(), try isolatedDefaults("tabs"))
       func makePage(_ state: NTState, _ acts: NewTabPageActions) -> NSView {
         NewTabPage(state: state, actions: acts).makeView(in: ctx(\.settingsDefaults, defs))
       }

@@ -427,7 +427,7 @@
         if state.canControl { groups.append(action("Paste in Page", icon: "doc.on.clipboard", id: "chrome.paste") { [store] in store.paste() }) }
         return UIMenu(children: groups)
       }
-      let (viewportMenu, site) = (UIMenu(title: "Viewport: \(state.mode.title)", image: UIImage(systemName: "aspectratio"), identifier: .init("remote-browser.viewport"), children: store.viewportMenuItems(includeMobile: true, editCustomSize: editCustomSize).map(Self.uiElement)), state.mode.requestsMobileSite)
+      let (viewportMenu, site) = (UIMenu(title: "Viewport: \(state.mode.title)", image: UIImage(systemName: "aspectratio"), identifier: .init("remote-browser.viewport"), children: NativeMenu.makeUIMenu(store.viewportMenuItems(includeMobile: true, editCustomSize: editCustomSize)).children), state.mode.requestsMobileSite)
       groups += [
         UIMenu(options: .displayInline, children: [
           viewportMenu,
@@ -452,13 +452,6 @@
       else if status.canTakeOver { button = action("Take Over", icon: "hand.point.up.left", id: "menu.takeOver") { [store] in store.takeControl() } }
       else { return action(status.message, icon: "eye", id: "menu.control", enabled: false) {} }
       return UIMenu(title: status.message, options: .displayInline, children: [button])
-    }
-    private static func uiElement(_ entry: NativeMenuItem) -> UIMenuElement {
-      let image = entry.symbol.flatMap { UIImage(systemName: $0) }
-      if !entry.children.isEmpty { return UIMenu(title: entry.title, image: image, identifier: entry.identifier.map(UIMenu.Identifier.init), children: entry.children.map(uiElement)) }
-      let item = UIAction(title: entry.title, image: image, identifier: entry.identifier.map(UIAction.Identifier.init), attributes: entry.isEnabled ? [] : .disabled, state: entry.isSelected ? .on : .off) { _ in entry.perform() }
-      item.accessibilityIdentifier = entry.identifier
-      return item
     }
     private func action(_ title: String, icon: String? = nil, id: String, enabled: Bool = true, perform: @escaping @MainActor () -> Void) -> UIAction {
       let identifier = "remote-browser.\(id)"

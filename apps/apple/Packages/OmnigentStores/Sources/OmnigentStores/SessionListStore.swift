@@ -808,7 +808,7 @@ extension SessionSummary {
   /// Supplies a workspace's saved open folders when its live or cached account becomes known.
   @ObservationIgnored public var savedOpenFolders: ((String) -> Set<String>)?
   @ObservationIgnored private var restoredAccount: String?
-  @ObservationIgnored private var sidebarFolders: Set<String> = []
+  @ObservationIgnored private(set) var sidebarFolders: Set<String> = []
   @ObservationIgnored var core: ClientCore?
   @ObservationIgnored var reportFailure: (CoreError) -> Void = { _ in }
   /// Creates paging with nothing loaded beyond the first page.
@@ -831,7 +831,6 @@ extension SessionSummary {
     sidebarFolders = folderIDs
     core?.setOpenProjectFolders(folderIds: sidebarFolders.sorted())
   }
-  var openFolderIDs: Set<String> { sidebarFolders }
   func folderFailed(_ folderID: String, _ error: CoreError) { reportFailure(error) }
   func pagingChanged(hasMore: Bool, isLoading: Bool) {
     setIfChanged(self, \.hasMore, hasMore)

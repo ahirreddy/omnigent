@@ -188,16 +188,6 @@ std::vector<std::string> HostFeatures() {
           kFeatureSelection,     kFeatureScrollMetrics,   kFeatureTouch};
 }
 
-bool IsValidTabId(const std::string& id) {
-  if (id.empty() || id.size() > 128) return false;
-  for (char c : id) {
-    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                    (c >= '0' && c <= '9') || c == '_' || c == '-';
-    if (!ok) return false;
-  }
-  return true;
-}
-
 bool IsValidProfileName(const std::string& name) {
   if (name.empty() || name.size() > 32) return false;
   for (size_t i = 0; i < name.size(); ++i) {

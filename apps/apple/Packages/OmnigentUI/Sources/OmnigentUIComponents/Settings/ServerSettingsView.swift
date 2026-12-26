@@ -18,7 +18,6 @@ public struct ServerSettingsView: SettingsContent {
   fileprivate let hostedPane: @MainActor (ServerSettingsPane) -> NativeView?
   fileprivate let hostedRevision: Int
   static let paneListWidth: CGFloat = 200
-  static let minimumSize = CGSize(width: 440, height: 400)
   /// The host can prepend device settings and supply a pane backed by the app's own stores.
   public init(
     state: ServerSettingsViewState, selectedServer: NativeValue<String?>,
@@ -168,7 +167,7 @@ private final class ServerSettingsDetail: NativeSlot {
       identify(pane.map { "server-settings-\($0.rawValue)" } ?? "server-settings-none")
       page.content = pane.flatMap(source.hostedPane)
       hosted = page.content != nil
-      let column = vStack(10, insets: hosted ? .zero : ContentInsets(12), [error, loading])
+      let column = vCol(10, insets: hosted ? .zero : ContentInsets(12), [error, loading])
       if hosted {
         column.append(page, share: 1)
         content = column
@@ -239,7 +238,7 @@ struct AccountSettingsPane: SettingsPane {
   static func controls(_ input: NativeValue<Self>, in ctx: NativeViewContext) -> NativeView {
     let identity = ObservedContent {
       guard let account = input.value.account else { return nil }
-      let name = vStack(2, [contentLabel(account.userID, font: ctx.font(.body), selectable: true)])
+      let name = vCol(2, [contentLabel(account.userID, font: ctx.font(.body), selectable: true)])
       if account.isAdmin { name.append(ctx.formDetail("Administrator")) }
       let trailing: [NativeView] = input.value.actions.signOut.map { signOut in
         [ContentAction("Sign Out…", in: ctx) {
@@ -255,7 +254,7 @@ struct AccountSettingsPane: SettingsPane {
     let password = ObservedContent({ input.value.account?.canChangePassword ?? true }, {
       $0 ? ChangePasswordPane.controls(.readOnly { ChangePasswordPane(actions: input.value.actions) }, in: ctx) : nil
     })
-    return vStack(16, [identity, administration, password])
+    return vCol(16, [identity, administration, password])
   }
 }
 struct ChangePasswordPane: SettingsPane {
@@ -381,7 +380,7 @@ struct SessionTitleInstructionsPane: SettingsPane {
           }
         }
       }
-      let footer = vStack(8, [buttons, ObservedContent { notice.value.map { ctx.formDetail($0) } }])
+      let footer = vCol(8, [buttons, ObservedContent { notice.value.map { ctx.formDetail($0) } }])
       return [ctx.group("Title instructions", footer: "Guidance for automatic session titles, such as a format, language or prefix. Leave blank to use the server's title instructions, or the default prompt.", [editor, footer])]
     }
   }
@@ -391,15 +390,15 @@ struct SessionTitleInstructionsPane: SettingsPane {
     switch state {
     case .failed:
       status = "Couldn't load your title instructions."
-      if let retry = actions.load { buttons.append(ctx.actionButton("Retry", id: prefix + "retry") { retry(.sessions) }) }
+      if let retry = actions.load { buttons.append(ctx.button("Retry", id: prefix + "retry") { retry(.sessions) }) }
     case .loading: break
     case .ready(let saved, let limit):
       let (trimmed, count) = (draft.trimmed, TitleInstructionsState.length(of: draft))
       let (dirty, canSave) = (saved != trimmed, !saving && actions.saveTitleInstructions != nil)
       tooLong = count > limit
       status = "\(count) / \(limit) characters" + (tooLong ? " — shorten to save" : "")
-      if !saved.isEmpty { buttons.append(ctx.actionButton("Clear", id: prefix + "clear", enabled: canSave && !dirty) { persist(nil) }) }
-      buttons.append(ctx.actionButton(saving ? "Saving…" : "Save", id: prefix + "save", enabled: canSave && dirty && !tooLong) { persist(trimmed.nilIfEmpty) })
+      if !saved.isEmpty { buttons.append(ctx.button("Clear", id: prefix + "clear", enabled: canSave && !dirty) { persist(nil) }) }
+      buttons.append(ctx.button(saving ? "Saving…" : "Save", id: prefix + "save", enabled: canSave && dirty && !tooLong) { persist(trimmed.nilIfEmpty) })
     }
     return ctx.bar(buttons, leading: ctx.formDetail(status, color: tooLong ? .systemRed : .secondaryText).named(prefix + "status"))
   }
@@ -458,7 +457,7 @@ public struct ImportReviewView: SettingsContent {
     switch phase {
     case .connecting: return LoadingCaptionView(title: "Connecting this Mac…")
     case .checking: return LoadingCaptionView(title: "Checking your harnesses…")
-    case .failed(let message): return vStack(10, [context.formHeading("Couldn’t Read Your Harnesses"), context.errorView(message)])
+    case .failed(let message): return vCol(10, [context.formHeading("Couldn’t Read Your Harnesses"), context.errorView(message)])
     case .loaded(let host, let harnesses):
       guard let first = harnesses.first else { return contentCaption("Nothing to import from your harnesses", symbol: "tray", in: context) }
       let shown = NativeValue({ harnesses.first { $0.id == tab.value } ?? first }, { tab.value = $0.id })
@@ -483,6 +482,6 @@ public struct ImportReviewView: SettingsContent {
     ] where !items.isEmpty {
       views.append(context.group(title.map { "\($0) · \(items.count)" }, items.map { contentCaption($0, symbol: symbol, in: context) }))
     }
-    return vStack(16, views)
+    return vCol(16, views)
   }
 }

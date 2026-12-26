@@ -1,11 +1,47 @@
 public import Foundation
 public import OmnigentCoreFFI
+@_exported public import OmnigentTestPrimitives
 import Synchronization
 
+/// The repository root, derived from this source file's location under `apps/apple/Packages/`.
+public let repoRoot: URL = (0..<7).reduce(URL(filePath: #filePath)) { url, _ in
+  url.deletingLastPathComponent()
+}
+/// Builds a `ClientCore` wired to test doubles by default; override any host trait as needed.
+public func makeTestCore(
+  http: any HttpTransport,
+  streams: any EventStreamTransport = FakeEventStreamTransport(),
+  sockets: any WebSocketTransport = FakeWebSocketTransport(),
+  clock: any Clock = TestClock(),
+  scheduler: any Scheduler = TestScheduler(),
+  secureStore: any SecureStore = InMemorySecureStore(),
+  entropy: any EntropySource = FixedEntropySource(),
+  config: HostConfig = HostConfig(urlPolicy: .development, oidcRedirect: .none)
+) throws -> ClientCore {
+  try ClientCore(
+    http: http, streams: streams, sockets: sockets, clock: clock, scheduler: scheduler,
+    secureStore: secureStore, entropy: entropy, config: config)
+}
+/// Creates a ``ScriptedServer`` preconfigured with local unauthenticated bootstrap routes.
+public func localBootstrapServer(
+  info: String? = nil, extra: [String: HttpResponse] = [:]
+) -> ScriptedServer {
+  let server = ScriptedServer()
+  if let info { server.json("/v1/info", info) }
+  server.routes(extra)
+  return server
+}
 /// Shared JSON fixtures and builders for store and app tests.
 public enum TestJSON {
   /// Default local test server base URL.
   public static let localBase = "http://127.0.0.1:6767"
+  /// Default JSON response bodies for a local unauthenticated server bootstrap.
+  public static let localBootstrapBodies: [String: String] = [
+    "/.well-known/omnigent.json": ManifestFixtures.localNoAuth,
+    "/v1/info": #"{"single_user":true,"accounts_enabled":false}"#,
+    "/v1/me": #"{"user_id":"local"}"#,
+    "/v1/sessions": #"{"object":"list","data":[],"has_more":false}"#,
+  ]
   /// Encodes a list response JSON envelope.
   public static func list(_ items: [String], extra: String = "") -> HttpResponse {
     .json(#"{"object":"list","data":[\#(items.joined(separator: ","))],"has_more":false\#(extra)}"#)
@@ -21,12 +57,18 @@ public enum TestJSON {
 }
 /// Mutable scripted HTTP server built on ``FakeHttpTransport`` and ``RouteGate``.
 public final class ScriptedServer: Sendable {
-  private struct Store {
+  private struct Store: Sendable {
     var routes: [String: @Sendable (HttpRequest) -> HttpResponse] = [:]
     var gates: [String: RouteGate] = [:]
     var fails: [String: TransportError] = [:]
   }
-  private let store = Locked(Store())
+  private final class StoreBox: Sendable {
+    private let lock = Mutex(Store())
+    func with<Out: Sendable>(_ body: (inout Store) throws -> Out) rethrows -> Out {
+      try lock.withLock { try body(&$0) }
+    }
+  }
+  private let store = StoreBox()
   /// The backing transport recording all requests.
   public let http: FakeHttpTransport
   /// Creates a server preconfigured with local single-user discovery and empty session list.
@@ -45,11 +87,7 @@ public final class ScriptedServer: Sendable {
       if let err { throw err }
       return handler?(req) ?? .json(#"{"detail":"not found"}"#, status: 404)
     }
-    routes([
-      "/.well-known/omnigent.json": .json(ManifestFixtures.localNoAuth),
-      "/v1/info": .json(#"{"single_user":true,"accounts_enabled":false}"#),
-      "/v1/me": .json(#"{"user_id":"local"}"#), "/v1/sessions": TestJSON.list([]),
-    ])
+    routes(TestJSON.localBootstrapBodies.mapValues { .json($0) })
   }
   private func key(_ path: String, _ verb: String?) -> String {
     verb.map { "\($0) \(path)" } ?? path
@@ -217,40 +255,4 @@ public enum CoreFix {
       details: details.map { DetailSection(id: $0.0, title: $0.0, text: $0.1, isCode: false) },
       sessionId: nil)
   }
-}
-private let scratchSuites = Mutex<[String]>([])
-private let scratchCleanup: Void = {
-  atexit {
-    for name in scratchSuites.withLock({ $0 }) {
-      UserDefaults.standard.removePersistentDomain(forName: name)
-    }
-  }
-}()
-/// Returns an isolated `UserDefaults` suite cleaned up on process exit.
-public func scratchDefaults() throws -> UserDefaults {
-  _ = scratchCleanup
-  let name = "omnigent-tests-\(UUID().uuidString)"
-  scratchSuites.withLock { $0.append(name) }
-  guard let defs = UserDefaults(suiteName: name) else {
-    throw TestServerError.sendFailed("could not create defaults suite")
-  }
-  return defs
-}
-/// Runs `body` with a fresh temporary directory removed on exit.
-public func withTempDir<Out>(_ prefix: String = "omnigent", _ body: (URL) throws -> Out) rethrows
-  -> Out
-{
-  let dir = FileManager.default.temporaryDirectory.appending(
-    path: "\(prefix)-\(UUID().uuidString)", directoryHint: .isDirectory)
-  defer { try? FileManager.default.removeItem(at: dir) }
-  return try body(dir)
-}
-/// Async variant of ``withTempDir(_:_:)``.
-public func withTempDir<Out>(_ prefix: String = "omnigent", _ body: (URL) async throws -> Out)
-  async rethrows -> Out
-{
-  let dir = FileManager.default.temporaryDirectory.appending(
-    path: "\(prefix)-\(UUID().uuidString)", directoryHint: .isDirectory)
-  defer { try? FileManager.default.removeItem(at: dir) }
-  return try await body(dir)
 }

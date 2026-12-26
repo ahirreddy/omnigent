@@ -1,6 +1,8 @@
 import CryptoKit
 public import Foundation
+public import OSLog
 public import Observation
+import OmnigentPlatform
 import OmnigentRemoteBrowser
 public import OmnigentUIComponents
 
@@ -298,6 +300,25 @@ public struct TabGroupState {
   }
   func fileURL(_ key: String) -> URL {
     directory.appending(path: "\(key).json", directoryHint: .notDirectory)
+  }
+  /// The `UserDefaults` key overriding the tabs directory (for tests and UI tests).
+  public static let directoryDefaultsKey = "OmnigentTabsDirectory"
+  /// Opens the configured tab store, checking ``directoryDefaultsKey`` before Application Support.
+  public static func openDefault(
+    defaults: UserDefaults = .standard,
+    bundleID: String,
+    isDemo: Bool = false,
+    logger: Logger
+  ) -> TabPersistence? {
+    if let directory = defaults.string(forKey: Self.directoryDefaultsKey) {
+      return TabPersistence(directory: URL(filePath: directory))
+    }
+    do {
+      return try Self.applicationSupport(bundleID: bundleID, isDemo: isDemo)
+    } catch {
+      logger.error("Tabs will not be saved: \(error.localizedDescription, privacy: .public)")
+      return nil
+    }
   }
   /// The store under `Application Support/<bundle id>`.
   public static func applicationSupport(bundleID: String, isDemo: Bool = false) throws

@@ -79,8 +79,6 @@ typealias PendingChromeFrame = (received: ContinuousClock.Instant, frame: Chrome
   public var canSendInput: Bool { if case .attached(.control) = snapshot.connection { snapshot.control?.holder == .this } else { false } }
   /// The protocol v1.1 features the host offers (all off until it says).
   public var capabilities: RemoteBrowserCapabilities { snapshot.capabilities }
-  /// Whether the remote viewport is this device's rather than the agent's.
-  public var showsOwnViewport: Bool { snapshot.viewportScope == .control }
   /// Whether the edit commands are available: in control of a host that has them.
   public var canEdit: Bool { canSendInput && capabilities.edit }
   var navigationDisabled: Bool { isEnded || (isChrome && !canSendInput) }

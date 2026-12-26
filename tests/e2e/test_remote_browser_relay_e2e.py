@@ -36,22 +36,23 @@ import pytest
 from websockets.sync.client import ClientConnection, connect
 
 from omnigent.runner.browser_host import BrowserHostSettings, detect_encoder, host_request
-from tests._helpers.fake_browser_host import install_fake_browser_host, stop_fake_browser_hosts
+from tests._helpers.fake_browser_host import (
+    FIXTURES_DIR,
+    client_message,
+    install_fake_browser_host,
+    is_h264_idr_frame,
+    stop_fake_browser_hosts,
+)
 from tests._helpers.server_runner import server_runner
 from tests._helpers.session import bind_session_runner, bundle_files, post_session_bundle
 from tests.e2e.helpers import HEALTH_TIMEOUT_S, POLL_INTERVAL_S
 
-_FIXTURES = Path(__file__).resolve().parents[2] / "client-core" / "fixtures" / "remote_browser"
 _AGENT_CONFIG = (
     "spec_version: 1\nname: browser_fixture_agent\nprompt: Fixture agent.\n"
     "executor:\n  model: mock-model\n  config:\n    harness: openai-agents\n"
 )
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="browser hosts use Unix sockets")
-
-
-def _client_message(name: str) -> str:
-    return (_FIXTURES / "messages" / "client_to_host" / f"{name}.json").read_text("utf-8")
 
 
 def _host_messages(browser_dir: Path, tab_id: str) -> list[dict[str, object]]:
@@ -138,22 +139,22 @@ def test_client_attaches_through_server_relay_to_runner_spawned_host(tmp_path: P
 
         attach = f"{browser.attach_base}/{tab_id}/attach"
         with connect(f"{attach}?mode=control&v=1") as websocket:
-            websocket.send(_client_message("hello"))
+            websocket.send(client_message("hello"))
             hello = json.loads(websocket.recv(timeout=30))
             assert hello["type"] == "hello" and hello["tab_id"] == tab_id
             assert hello["mode"] == "control"
             setup = [json.loads(websocket.recv(timeout=10))["type"] for _ in range(5)]
             assert setup == ["control", "viewport", "nav", "cursor", "text_input"]
             idr = websocket.recv(timeout=10)
-            assert idr == (_FIXTURES / "binary_frames" / "h264_idr.bin").read_bytes()
+            assert idr == (FIXTURES_DIR / "binary_frames" / "h264_idr.bin").read_bytes()
             assert isinstance(websocket.recv(timeout=10), bytes)
-            websocket.send(_client_message("mouse_down"))
+            websocket.send(client_message("mouse_down"))
             websocket.send(json.dumps({"type": "ping", "nonce": "e2e"}))
             assert json.loads(websocket.recv(timeout=10)) == {"type": "pong", "nonce": "e2e"}
         with connect(attach) as viewer:
-            viewer.send(_client_message("hello"))
+            viewer.send(client_message("hello"))
             assert json.loads(viewer.recv(timeout=30))["mode"] == "view"
-            viewer.send(_client_message("key_down"))
+            viewer.send(client_message("key_down"))
             viewer.send(json.dumps({"type": "ping", "nonce": "view"}))
             while (frame := viewer.recv(timeout=10)) and (
                 isinstance(frame, bytes) or json.loads(frame).get("type") != "pong"
@@ -217,17 +218,6 @@ def _click(websocket: ClientConnection, x: int, y: int) -> None:
         websocket.send(json.dumps({**message, "modifiers": modifiers}))
 
 
-def _is_idr(frame: bytes) -> bool:
-    flags = int.from_bytes(frame[4:6], "little")
-    payload = frame[int.from_bytes(frame[6:8], "little") :]
-    return (
-        frame[:2] == b"RB"
-        and frame[3] == 1
-        and flags & 3 == 3
-        and b"\x00\x00\x01\x67" in (payload.replace(b"\x00\x00\x00\x01", b"\x00\x00\x01"))
-    )
-
-
 def test_real_host_streams_h264_and_takes_input_through_the_relay(tmp_path: Path) -> None:
     host_bin = os.environ.get("OMNIGENT_TEST_BROWSER_HOST_BIN")
     if not host_bin:
@@ -257,7 +247,7 @@ def test_real_host_streams_h264_and_takes_input_through_the_relay(tmp_path: Path
             attach = f"{browser.attach_base}/{tab_id}/attach"
             with connect(f"{attach}?mode=control&v=1", max_size=16 * 1024 * 1024) as websocket:
                 attached = time.monotonic()
-                websocket.send(_client_message("hello"))
+                websocket.send(client_message("hello"))
                 setup: list[dict[str, object]] = []
                 while not isinstance(frame := websocket.recv(timeout=30), bytes):
                     setup.append(json.loads(frame))
@@ -270,7 +260,7 @@ def test_real_host_streams_h264_and_takes_input_through_the_relay(tmp_path: Path
                     "cursor",
                     "text_input",
                 ]
-                assert _is_idr(frame), frame[:24].hex()
+                assert is_h264_idr_frame(frame), frame[:24].hex()
                 websocket.send(json.dumps({"type": "ack", "seq": 1}))
 
                 def loaded(message: dict[str, object]) -> bool:
@@ -299,12 +289,12 @@ def test_real_host_streams_h264_and_takes_input_through_the_relay(tmp_path: Path
                 )
                 _message, media = _until(websocket, lambda m: m.get("title") == "Two", timeout=15)
             with connect(attach, max_size=16 * 1024 * 1024) as viewer:
-                viewer.send(json.dumps({**json.loads(_client_message("hello")), "mode": "view"}))
+                viewer.send(json.dumps({**json.loads(client_message("hello")), "mode": "view"}))
                 hello = json.loads(viewer.recv(timeout=30))
                 assert hello["mode"] == "view"
                 while not isinstance(frame := viewer.recv(timeout=30), bytes):
                     continue
-                assert _is_idr(frame)
+                assert is_h264_idr_frame(frame)
             print(
                 f"real host: tab create {create_s:.2f}s (includes host start), "
                 f"first IDR {first_frame_s * 1000:.0f} ms after attach, "

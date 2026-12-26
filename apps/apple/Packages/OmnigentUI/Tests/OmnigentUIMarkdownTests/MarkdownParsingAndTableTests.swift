@@ -40,7 +40,7 @@ struct MarkdownParsingAndModelTests {
       }
     }
     let (pal, src) = (CLIPalette.fallback, "let x = 1 // hi")
-    let (hiC, spC) = (CodeHighlightCache(limit: 4), CodeSpanCache(limit: 4))
+    let spC = CodeSpanCache(limit: 4)
     let cli = CLICodeHighlightCache(limit: 4).attributed(src, language: "swift", palette: pal)
     let rawSpans: [(CodeToken, Range<Int>)] = [
       (.inserted, 0..<2), (.deleted, 1..<3), (.header, 4..<40),
@@ -69,9 +69,7 @@ struct MarkdownParsingAndModelTests {
       tok("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new", "diff").map(\.0) == [
         .header, .header, .header, .deleted, .inserted,
       ], cli.runs.first { cli.str($0) == "let" }?.foregroundColor == pal.italic.color,
-      hiC.attributed("let x", language: "swift", scheme: .light)?.runs.contains {
-        $0.foregroundColor != nil
-      } == true, spC.spans(src, language: "Swift extra") == High.spans(src, language: "swift"),
+      spC.spans(src, language: "Swift extra") == High.spans(src, language: "swift"),
       safe.runs.map { safe.str($0) } == ["ab", "cd", "ef"],
       safe.runs.map(\.foregroundColor) == [.green, nil, .blue],
       MarkdownParser.safeURL("https://example.com") != nil,
@@ -88,7 +86,7 @@ struct MarkdownParsingAndModelTests {
       Paths.linkedPath("file://other.example/etc/hosts") == nil,
       target.url.flatMap(WorkspaceFileTarget.init(url:)) == target,
       tagged.map(\.0) == ["src/a.ts:3", "docs/x.md"], tagged.map(\.1) == [nil, true])
-    try withDefs("message-text") { defs in
+    try withDefaults("message-text") { defs in
       let def = MessageTextSurface(defaults: defs)
       defs.set("textkit", forKey: MessageTextSurface.key)
       chk(def == .raster, MessageTextSurface(defaults: defs) == .textKit)
@@ -232,13 +230,13 @@ struct MarkdownParsingAndModelTests {
         entry("a", "Read", "path: x/a"), entry("b", "Read", "path: x/b"),
         entry("c", "Grep", "path: src\npattern: q"),
       ].map(CLIToolStep.init))
-    try withDefs("cli-style") { defs in
+    try withDefaults("cli-style") { defs in
       let prefs = TranscriptPreferences(defaults: defs)
       (prefs.style, prefs.fontSize) = (.cli, 15)
       let reloaded = TranscriptPreferences(defaults: defs)
       let canvas = SRGB(hex: 0xFFFFFF)
       chk(
-        bStream.closedCount > 3, !cache.contains("P 0."), cache.contains("P 2."), warmBefore,
+        bStream.closedLength > 0, !cache.contains("P 0."), cache.contains("P 2."), warmBefore,
         MarkdownCache.shared.contains(live),
         MarkdownTableText.markdown(table)
           == "| Name | Note |\n| --- | ---: |\n| a\\|b | says \"hi\", twice |\n| tab\there | two lines |\n",
@@ -250,9 +248,6 @@ struct MarkdownParsingAndModelTests {
         SRGB.contrast(SRGB(hex: 0xFFE680).ensuringContrast(4.5, against: [canvas]), canvas) >= 4.5,
         blocks.compactMap { if case .footer(_, let txt) = $0 { txt } else { nil } }
           == ["Worked for 12s \u{2022} \(MessageTimestamp.format(finished, now: finished))"],
-        String(
-          CLIInline.styled(try firstPara("[A link](https://example.com)"), palette: pal).characters)
-          == "A link (https://example.com)",
         docCache.document(for: keyA, palette: MessageTextFixture.palette) === docA,
         !CLITextLayout.layOut(build, width: 140, metrics: style.metrics).overflows.isEmpty,
         CLITextLayout.layOut(build, width: 900, metrics: style.metrics).overflows.isEmpty,

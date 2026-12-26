@@ -62,18 +62,10 @@ struct TerminalStatusCard: Equatable {
   }
 }
 
-@MainActor final class TerminalControllerHolder {
-  var result: Result<TerminalSurfaceController, GhosttyError>?
-  func load(_ connection: any TerminalConnection, make: (any TerminalConnection) throws(GhosttyError) -> TerminalSurfaceController = { try TerminalSurfaceController(connection: $0) }) {
-    guard result == nil else { return }
-    do { result = .success(try make(connection)) } catch { result = .failure(error) }
-  }
-}
-
 /// A terminal surface with connection status, find, read-only state and clipboard consent.
 public final class SessionTerminalView: NativeLayoutView {
-  private let page = AttachedTerminalView(frame: .zero), holder = TerminalControllerHolder(), observation = NativeObservation()
-  private var defaultsObservation: NativeDefaultsObservation?, connection: (any TerminalConnection)?, current: TerminalSurfaceController?, unavailable: TerminalUnavailableView?, appliedAppearance: TerminalAppearance?, mounted = false
+  private let page = AttachedTerminalView(frame: .zero), observation = NativeObservation()
+  private var defaultsObservation: NativeDefaultsObservation?, current: TerminalSurfaceController, appliedAppearance: TerminalAppearance?, mounted = false
   #if os(macOS)
     private var keyboard: PageFocusView?, (shown, active) = (false, false)
   #endif
@@ -82,17 +74,10 @@ public final class SessionTerminalView: NativeLayoutView {
   /// Allows the pane owner to disable terminal actions while presenting modal UI.
   public var isEnabled = true { didSet { if oldValue != isEnabled { updatePage() } } }
   /// Mounts the existing controller when the view enters a window.
-  public convenience init(controller: TerminalSurfaceController, opener: TerminalLinkOpener? = nil) {
-    self.init(frame: .zero)
-    (current, openTerminalURL) = (controller, opener)
-  }
-  /// Builds a controller for the connection once, when first shown.
-  public convenience init(connection: any TerminalConnection, opener: TerminalLinkOpener? = nil) {
-    self.init(frame: .zero)
-    (self.connection, openTerminalURL) = (connection, opener)
-  }
-  private override init(frame: CGRect) {
-    super.init(frame: frame)
+  public init(controller: TerminalSurfaceController, opener: TerminalLinkOpener? = nil) {
+    current = controller
+    super.init(frame: .zero)
+    openTerminalURL = opener
     addSubview(page)
     attachmentDidChange = { [weak self] in self?.movedToWindow($0) }
     onAppearanceChange { [weak self] in self?.applyAppearance() }
@@ -104,8 +89,7 @@ public final class SessionTerminalView: NativeLayoutView {
       return
     }
     page.unmount()
-    unavailable?.removeFromSuperview()
-    (holder.result, connection, current, appliedAppearance, unavailable) = (nil, nil, controller, nil, nil)
+    (current, appliedAppearance) = (controller, nil)
     if mounted { attach() }
   }
   /// Whether this pane is visible and is the active pane.
@@ -117,7 +101,7 @@ public final class SessionTerminalView: NativeLayoutView {
         addSubview(view)
         keyboard = view
       }
-      keyboard?.update(target: current?.view, isShown: isShown, isActive: isActive)
+      keyboard?.update(target: current.view, isShown: isShown, isActive: isActive)
     #endif
   }
   private func movedToWindow(_ visible: Bool) {
@@ -136,19 +120,6 @@ public final class SessionTerminalView: NativeLayoutView {
     }
   }
   private func attach() {
-    if let connection, current == nil {
-      holder.load(connection)
-      switch holder.result {
-      case .success(let controller): current = controller
-      case .failure(let error) where unavailable == nil:
-        let failure = TerminalUnavailableView(message: error.description)
-        failure.frame = bounds
-        addSubview(failure)
-        unavailable = failure
-      default: break
-      }
-    }
-    guard let current else { return }
     page.frame = bounds
     observation.observe { [weak self] in self?.updatePage() }
     #if os(macOS)
@@ -157,13 +128,13 @@ public final class SessionTerminalView: NativeLayoutView {
     applyAppearance()
   }
   private func updatePage() {
-    guard mounted, let current else { return }
+    guard mounted else { return }
     var context = NativeViewContext(view: self)
     context.isEnabled = isEnabled
     page.show(current, opener: openTerminalURL, context: context)
   }
   private func applyAppearance() {
-    guard mounted, let current, current.view.parentView === page else { return }
+    guard mounted, current.view.parentView === page else { return }
     let scheme = TerminalThemeMode.current(in: self)
     var appearance = current.runtime.appearance
     appearance.colorScheme = scheme
@@ -174,26 +145,8 @@ public final class SessionTerminalView: NativeLayoutView {
       updatePage()
     } catch { current.report(error.description) }
   }
-  /// Arranges the terminal surface and fallback error view.
-  public override func arrange(in rect: CGRect) {
-    page.place(in: rect)
-    unavailable?.place(in: rect)
-  }
-}
-
-final class TerminalUnavailableView: NativeLayoutView {
-  private let stack: NativeStack
-  init(message: String) {
-    let (title, detail) = (NativeLabel("Terminal unavailable", font: .preferredFont(forTextStyle: .headline)), NativeLabel(message, secondary: true))
-    [title, detail].forEach { $0.align(.center) }
-    stack = NativeStack(.vertical, spacing: 8, alignment: .center, views: [NativeIcon(symbol: "exclamationmark.triangle", pointSize: 28), title, detail])
-    super.init(frame: .zero)
-    addSubview(stack)
-  }
-  override func arrange(in rect: CGRect) {
-    let size = stack.contentSizeThatFits(width: min(520, rect.width * 0.92))
-    stack.place(x: floor(rect.minX + (rect.width - size.width) / 2), y: floor(rect.minY + (rect.height - size.height) / 2), width: size.width, height: size.height)
-  }
+  /// Arranges the terminal surface.
+  public override func arrange(in rect: CGRect) { page.place(in: rect) }
 }
 
 #if os(macOS)

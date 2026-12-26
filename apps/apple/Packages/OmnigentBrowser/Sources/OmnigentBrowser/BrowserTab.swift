@@ -274,8 +274,6 @@ nonisolated public struct BrowserURLRules: BrowserURLPolicy, Codable, Hashable {
   public var allowLoopback: Bool
   /// Creates rules. The defaults suit agents: web schemes only, no private addresses.
   public init(schemes: [String] = ["http", "https"], allow: [String] = [], deny: [String] = [], blockPrivateAddresses: Bool = true, allowLoopback: Bool = false) { (self.schemes, self.allow, self.deny, self.blockPrivateAddresses, self.allowLoopback) = (schemes.map { $0.lowercased() }, allow, deny, blockPrivateAddresses, allowLoopback) }
-  /// Rules that allow everything.
-  public static let unrestricted = Self(schemes: [], blockPrivateAddresses: false)
   /// Itself.
   public var rules: Self { self }
   /// Evaluates `url` against scheme, deny, loopback, private-IP, and allow rules.

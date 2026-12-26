@@ -87,7 +87,7 @@ struct ComposerRulesAndConfigurationTests {
       rul(quote, "").sendBlockedReason == nil, rul(send, "n").sendBlockedReason == nil,
       rul(send, "n", que: false).sendBlockedReason == "Sending",
       !DeliveryState.uncertain(message: "x").acceptsSend(canQueue: true), cfgOK,
-      cfg.validated.selectedModelId == nil, routed.modelTitle == "Smart Routing",
+      routed.modelTitle == "Smart Routing",
       routed.effortTitle == nil,
       Samp.context.summary() == "Codex · Mac Studio · omnigent / auth-refresh",
       ExecutionContext.serverDisplayName(

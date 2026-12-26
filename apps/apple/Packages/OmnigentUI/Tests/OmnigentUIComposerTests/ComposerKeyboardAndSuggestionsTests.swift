@@ -193,9 +193,11 @@
       forkActs.extras.forkToContinue = { forks += 1 }
       try await withSlot { win in
         let env = ctx(\.composerLayoutStyle, .card)
+        var cliComposer = ComposerView(draft: .constant("d"), state: readOnly, actions: forkActs)
+        cliComposer.isCLI = true
         for view in [
           ComposerView(draft: .constant("d"), state: readOnly, actions: forkActs).makeView(in: env),
-          CLIComposer(draft: .constant("d"), state: readOnly, actions: forkActs).makeView(in: env),
+          cliComposer.makeView(in: env),
         ] {
           try await win.drive(
             .run { forks = 0 }, .show(view), .hit("composer-fork-to-continue"), .exp(forks == 1))
@@ -260,7 +262,7 @@
           set(mod, nil, CState(tray: tray)))
         try win.click(win.clickPoint(try req(win.chips.first)))
         _ = settled { win.popoverWindow?.contentView != nil }
-        let popRows = win.popoverViews.compactMap { ($0 as? MacSubagentRow)?.button }
+        let popRows = win.popoverViews.compactMap { ($0 as? SubagentRowView)?.button }
           .filter(\.isEnabled).map { $0.frameIn() }.sorted { $0.midY > $1.midY }
         try #require(popRows.count == 2)
         try win.clickInPopover(at: popRows[1].center)

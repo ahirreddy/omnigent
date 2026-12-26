@@ -29,16 +29,6 @@ enum AppKitSwizzle {
   }
 }
 
-extension NSAlert {
-  static func make(
-    _ title: String, message: String, style: Style = .informational, buttons: [String] = []
-  ) -> NSAlert {
-    let alert = NSAlert()
-    (alert.alertStyle, alert.messageText, alert.informativeText) = (style, title, message)
-    for lbl in buttons { alert.addButton(withTitle: lbl) }
-    return alert
-  }
-}
 extension NSTextField {
   static func make(
     _ text: String = "", wrapping: Bool = false, font: NSFont? = nil, color: NSColor? = nil,

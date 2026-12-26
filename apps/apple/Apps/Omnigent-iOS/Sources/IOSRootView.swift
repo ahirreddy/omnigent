@@ -352,21 +352,11 @@ extension UIColor {
 
 @Observable final class IOSWorkspace {
   static let lastServerKey = "omnigent.lastServer"
-  static let recentServersKey = "omnigent.recentServers"
+  static let recentServers = RecentServers()
   static let isDemoLaunch = ProcessInfo.processInfo.arguments.contains("-OmnigentDemo")
-  static let tabPersistence: TabPersistence? = {
-    if let dir = UserDefaults.standard.string(forKey: "OmnigentTabsDirectory") {
-      return TabPersistence(directory: URL(filePath: dir))
-    }
-    do {
-      return try TabPersistence.applicationSupport(
-        bundleID: Bundle.main.bundleIdentifier ?? "ai.omnigent.ios", isDemo: isDemoLaunch)
-    } catch {
-      Logger(subsystem: "ai.omnigent.ios", category: "app").error(
-        "Tabs will not be saved: \(error.localizedDescription, privacy: .public)")
-      return nil
-    }
-  }()
+  static let tabPersistence: TabPersistence? = TabPersistence.openDefault(
+    bundleID: Bundle.main.bundleIdentifier ?? "ai.omnigent.ios", isDemo: isDemoLaunch,
+    logger: Logger(subsystem: "ai.omnigent.ios", category: "app"))
   let request: PhoneWindowRequest?
   private let windowID: UUID
   private var directSession: ServerSession?
@@ -513,31 +503,22 @@ extension UIColor {
     selectPairing(nil)
   }
   private func bindRecents(_ session: ServerSession) {
-    let def = UserDefaults.standard
-    func update(in tgt: ServerSession?, cap: Bool = false, _ mutate: (inout [String]) -> Void) {
-      guard let tgt else { return }
-      var list = def.stringArray(forKey: Self.recentServersKey) ?? []
-      mutate(&list)
-      def.set(cap ? Array(list.prefix(10)) : list, forKey: Self.recentServersKey)
-      tgt.signIn.directory = ServerDirectory(recentServers: list)
-    }
-    session.signIn.directory = ServerDirectory(
-      recentServers: def.stringArray(forKey: Self.recentServersKey) ?? [])
+    let recents = Self.recentServers
+    session.signIn.directory = ServerDirectory(recentServers: recents.rawURLs)
     session.signIn.onServerChange = { [weak self, weak session] url in
       guard let self, let session else { return }
       guard let url else {
-        def.removeObject(forKey: Self.lastServerKey)
+        recents.defaults.removeObject(forKey: Self.lastServerKey)
         selection = nil
         return
       }
-      def.set(url.absoluteString, forKey: Self.lastServerKey)
-      update(in: session, cap: true) {
-        $0.removeAll { $0 == url.absoluteString }
-        $0.insert(url.absoluteString, at: 0)
-      }
+      recents.defaults.set(url.absoluteString, forKey: Self.lastServerKey)
+      recents.record(url)
+      session.signIn.directory = ServerDirectory(recentServers: recents.rawURLs)
     }
     session.signIn.forgetServer = { [weak session] url in
-      update(in: session) { $0.removeAll { $0 == url } }
+      recents.forget(url)
+      session?.signIn.directory = ServerDirectory(recentServers: recents.rawURLs)
     }
   }
   func serverSwitching(_ session: ServerSession) -> ServerSwitching {

@@ -195,8 +195,6 @@ nonisolated public struct ServerWindowID: Hashable, Codable, Sendable, Identifia
   /// The same window bound to another server.
   public func rebound(to serverURL: URL?) -> Self { Self(instance: instance, serverURL: serverURL) }
 }
-/// Determines who attaches the native window and provides the router's window opener.
-nonisolated public enum ServerWindowOwner: Sendable { case scene, appKit }
 /// What a server window tells the desktop shell about itself.
 public struct ServerWindowStatus {
   /// Whether the window is connected and can navigate.
@@ -236,26 +234,19 @@ public enum ServerWindowScene {
 /// Owns route delivery and reports the viewed session and badge without redrawing the workspace.
 public final class ServerWindowContent: NativeLayoutView {
   private struct Report: Equatable { let id: ServerWindowID, isReady: Bool, viewedSessionID: String?, unreadCount: Int }
-  private let desktop: DesktopController, owner: ServerWindowOwner, registration = UUID(), observation = NativeObservation()
-  private var mounted: UUID?, id: NativeValue<ServerWindowID>, status: @MainActor () -> ServerWindowStatus, onRoute: @MainActor (DeepLinkRoute) -> Void
+  private let desktop: DesktopController, registration = UUID(), observation = NativeObservation()
+  private let id: NativeValue<ServerWindowID>, status: @MainActor () -> ServerWindowStatus, onRoute: @MainActor (DeepLinkRoute) -> Void
+  private var mounted: UUID?
   /// Wraps a window’s content. Supply a status reader so only the fields it uses are observed.
   public init(
-    id: NativeValue<ServerWindowID>, desktop: DesktopController, owner: ServerWindowOwner = .scene,
+    id: NativeValue<ServerWindowID>, desktop: DesktopController,
     status: @escaping @MainActor () -> ServerWindowStatus, onRoute: @escaping @MainActor (DeepLinkRoute) -> Void
   ) {
-    (self.id, self.desktop, self.owner, self.status, self.onRoute) = (id, desktop, owner, status, onRoute)
+    (self.id, self.desktop, self.status, self.onRoute) = (id, desktop, status, onRoute)
     super.init(frame: .zero)
   }
   /// The menu bar resolves this on demand for the active window.
   public var focusedServerWindow: FocusedServerWindow { FocusedServerWindow(id: id.value, actions: status().actions) }
-  /// Updates a pane’s callbacks while preserving its views and its route registration.
-  public func update(
-    id: NativeValue<ServerWindowID>, status: @escaping @MainActor () -> ServerWindowStatus,
-    onRoute: @escaping @MainActor (DeepLinkRoute) -> Void
-  ) {
-    (self.id, self.status, self.onRoute) = (id, status, onRoute)
-    if mounted != nil { observe() }
-  }
   public override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
     detach()
@@ -280,7 +271,7 @@ public final class ServerWindowContent: NativeLayoutView {
       if mounted != cur.instance {
         if let mounted { reg.suspendContent(registration, for: mounted) }
         mounted = cur.instance
-        if owner == .scene { reg.attach(win, to: cur) }
+        reg.attach(win, to: cur)
         reg.registerContent(registration, for: cur.instance) { [weak self] in self?.onRoute($0) }
       }
       reg.update(cur, isReady: shown.isReady, viewedSessionID: shown.viewedSessionID, unreadCount: shown.unreadCount)

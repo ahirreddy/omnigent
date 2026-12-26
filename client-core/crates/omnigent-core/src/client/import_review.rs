@@ -42,9 +42,9 @@ client_methods! {
         Ok(review)
     };
     async fn review_harness(&self, host: &SetupHost, harness: &str, label: &str) -> Option<ImportReviewHarness> => {
-        let readiness = host.harnesses.as_ref().and_then(|h| h.get(harness));
+        let readiness = host.availability(harness);
         if readiness == Some(&HarnessAvailability::BinaryMissing) { return Ok(None); }
-        let gateway = host.gateway_inference.as_ref().and_then(|g| g.get(harness)).copied().unwrap_or(false);
+        let gateway = host.gateway(harness).unwrap_or(false);
         let read = self.host_inventory(&host.host_id, harness).await?;
         let entry = ImportReviewHarness {
             harness: harness.to_owned(), label: label.to_owned(),
@@ -64,7 +64,3 @@ client_methods! {
         Ok((entry.credential.is_some() || carries).then_some(entry))
     };
 }
-
-#[cfg(test)]
-#[path = "import_review_tests.rs"]
-mod tests;

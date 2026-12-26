@@ -1,8 +1,6 @@
 //! Loopback servers authenticate by their reported auth mode rather than assuming single-user.
 
-use super::accounts::{
-    AccountLoginOptions, load_credential, login, remove_credential, save_credential,
-};
+use super::accounts::{credential_from_login, load_credential, remove_credential, save_credential};
 use super::{
     SecretString,
     endpoint::ServerEndpoint,
@@ -33,7 +31,7 @@ fn loopback_modes_mismatch_guards_accounts_and_single_user_connect() {
         native_redirect_uris: vec![],
     };
     let single = info(SINGLE);
-    let (tr, pw) = (ScriptedTransport::new(), SecretString::new("pw"));
+    let tr = ScriptedTransport::new();
     for (body, tok) in [(ACCOUNTS, None), (SINGLE, Some(TOKEN))] {
         tr.json(200, body);
         let mut conn = HostedConnection::new(ep.clone(), tok.map(SecretString::new), None).unwrap();
@@ -42,28 +40,11 @@ fn loopback_modes_mismatch_guards_accounts_and_single_user_connect() {
             Err(HostedAuthError::UnsupportedAuthentication)
         );
     }
-    tr.json(200, SINGLE);
-    let bad = block_on(login(
-        &tr,
-        &ep,
-        "alice",
-        &pw,
-        AccountLoginOptions::default(),
+    let store = MemoryStore::default();
+    let cred = credential_from_login(
+        format!(r#"{{"token":"{TOKEN}","expires_in":3600,"user":{{"id":"alice"}}}}"#).as_bytes(),
         NOW,
-    ));
-    let (store, tr2) = (MemoryStore::default(), ScriptedTransport::new());
-    tr2.json(200, ACCOUNTS).json(
-        200,
-        &format!(r#"{{"token":"{TOKEN}","expires_in":3600,"user":{{"id":"alice"}}}}"#),
-    );
-    let cred = block_on(login(
-        &tr2,
-        &ep,
-        "alice",
-        &pw,
-        AccountLoginOptions::default(),
-        NOW,
-    ))
+    )
     .unwrap();
     let scope = block_on(save_credential(&store, &ep, &cred, NOW)).unwrap();
     let loaded = block_on(load_credential(&store, &scope, NOW))
@@ -86,7 +67,6 @@ fn loopback_modes_mismatch_guards_accounts_and_single_user_connect() {
     s_conn.disconnect();
     eqs! {
         (mode_from_info(&ServerEndpoint::new("http://127.0.0.1:6797").unwrap(), &info(ACCOUNTS)), resolve_mode(&ServerEndpoint::new("http://127.0.0.1:6797").unwrap(), Some(&hdr), &single), resolve_mode(&remote, Some(&hdr), &single)) => (AuthenticationMode::Accounts, AuthenticationMode::LocalSingleUser, AuthenticationMode::Proxy);
-        bad => Err(HostedAuthError::UnsupportedAuthentication);
         header(&tr3.take()[1], "Authorization") => Some(format!("Bearer {TOKEN}").as_str());
         block_on(load_credential(&store, &scope, NOW)) => Ok(None);
     }

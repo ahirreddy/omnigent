@@ -21,13 +21,18 @@ let package = Package(
   name: "OmnigentInput",
   platforms: [.iOS("26.0"), .macOS("26.0")],
   products: [.library(name: "OmnigentInput", targets: ["OmnigentInput"])],
-  dependencies: [.package(path: "../OmnigentViewTesting")],
+  dependencies: [
+    .package(path: "../OmnigentViewTesting"),
+    .package(path: "../OmnigentTestSupport"),
+  ],
   targets: [
     .target(name: "OmnigentInput", swiftSettings: mainActorSwiftSettings),
     .testTarget(
       name: "OmnigentInputTests",
       dependencies: [
-        .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"), "OmnigentInput",
+        .product(name: "OmnigentViewTesting", package: "OmnigentViewTesting"),
+        .product(name: "OmnigentTestPrimitives", package: "OmnigentTestSupport"),
+        "OmnigentInput",
       ],
       swiftSettings: mainActorSwiftSettings
     ),

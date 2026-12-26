@@ -21,11 +21,12 @@ mod state;
 pub(crate) mod tests;
 
 use crate::macros::{choose, fmt, methods, pub_enums};
-use crate::realtime::StreamEvent;
 pub use activity::{ProjectionError, drop_handback_results, interrupted_reply, project_item};
 pub use live::{BrowserActionRequest, Effects, LiveReducer, Outcome};
 use omnigent_protocol::{DecodeError, FromWire, ServerStreamEvent};
-pub use ops::{ChangeSet, RowOp, RowOpError, apply_row_ops, diff_rows};
+pub use ops::{
+    ChangeSet, RowOp, RowOpAction, RowOpError, apply_row_ops, apply_row_ops_by, diff_rows,
+};
 pub use presentation::{
     EventSection, capitalized, display_text, effort_label, fingerprint, model_label, sections,
 };
@@ -85,9 +86,6 @@ impl LiveReducer {
         pub fn apply_value(&mut self, value: Value) -> Result<Outcome, ReducerError> => "Decodes and applies one stream event payload (the SSE `data:` JSON).\n# Errors\nAs [`decode_event`] and [`LiveReducer::apply`]." {
             let Some(event) = decode_event(value, self.snapshot().id())? else { return Ok(Outcome::default()); };
             self.apply(&event)
-        }
-        pub fn apply_stream_event(&mut self, event: &StreamEvent) -> Result<Outcome, ReducerError> => "Decodes and applies one event from the session stream machine.\n# Errors\nAs [`LiveReducer::apply_value`]." {
-            self.apply_value(Value::Object(event.data.clone()))
         }
     }
 }

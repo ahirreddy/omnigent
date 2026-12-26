@@ -32,7 +32,3 @@ client_methods! {
         self.get_decoded(&path, &query, raw_items_page).await
     };
 }
-
-#[cfg(test)]
-#[path = "execution_logs_tests.rs"]
-mod tests;

@@ -84,18 +84,10 @@ extension NativeViewContext {
     get { self[NilContextKey<TabCommandActions, TabCommandActions>.self] }
     set { self[NilContextKey<TabCommandActions, TabCommandActions>.self] = newValue }
   }
-  var pageBack: PageBackAction? {
-    get { self[NilContextKey<PageBackAction, PageBackAction>.self] }
-    set { self[NilContextKey<PageBackAction, PageBackAction>.self] = newValue }
-  }
   var tabDragTracker: TabDragTracker? {
     get { self[NilContextKey<TabDragTracker, TabDragTracker>.self] }
     set { self[NilContextKey<TabDragTracker, TabDragTracker>.self] = newValue }
   }
-}
-struct PageBackAction {
-  let perform: @MainActor () -> Void
-  init(_ perform: @escaping @MainActor () -> Void) { self.perform = perform }
 }
 extension OmnigentCommands {
   func close(_ acts: TabCommandActions?) -> [WindowMenuCommand] {
@@ -142,15 +134,23 @@ public enum TabMenuEntry {
   /// Leaf command item with title, optional metadata, and handler.
   public struct Item {
     let title: String
-    var (subtitle, symbol, identifier, help, enabled): (String?, String?, String?, String?, Bool) = (nil, nil, nil, nil, true)
+    var (subtitle, symbol, identifier, help, toolTip): (String?, String?, String?, String?, String?) = (nil, nil, nil, nil, nil)
+    var (enabled, checked, destructive) = (true, false, false)
     let run: @MainActor () -> Void
     /// Creates a menu command item.
-    public init(title: String, symbol: String? = nil, identifier: String? = nil, help: String? = nil, enabled: Bool = true, run: @escaping @MainActor () -> Void) {
-      (self.title, self.symbol, self.identifier, self.help, self.enabled, self.run) = (title, symbol, identifier, help, enabled, run)
+    public init(
+      title: String, subtitle: String? = nil, symbol: String? = nil, identifier: String? = nil,
+      help: String? = nil, toolTip: String? = nil, enabled: Bool = true, checked: Bool = false,
+      destructive: Bool = false, run: @escaping @MainActor () -> Void
+    ) {
+      (self.title, self.subtitle, self.symbol, self.identifier, self.help, self.toolTip) = (title, subtitle, symbol, identifier, help, toolTip)
+      (self.enabled, self.checked, self.destructive, self.run) = (enabled, checked, destructive, run)
     }
   }
   case action(Item)
-  case submenu(String, [Self], symbol: String? = nil, identifier: String? = nil)
+  case submenu(String, [Self], symbol: String? = nil, identifier: String? = nil, enabled: Bool = true)
+  case header(String)
+  case label(String)
   case divider
 }
 struct TabContextMenu {
@@ -302,7 +302,7 @@ enum TabMetrics {
       obs.removeAll()
       pending?.cancel()
       stop()
-      tabDrop(&card)
+      detachView(&card)
       pending = nil
     }
   }

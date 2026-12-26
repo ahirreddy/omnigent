@@ -6,6 +6,15 @@ use super::presentation::EventSection;
 use super::state::{Decision, Row, SessionHeader};
 use crate::macros::{methods, pub_enums, pub_structs};
 
+/// A single insert, update, or remove step over an arbitrary row representation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(missing_docs, reason = "variant and field names mirror RowOp directly")]
+pub enum RowOpAction<R> {
+    Insert { index: u32, row: R },
+    Update { index: u32, row: R },
+    Remove { id: String },
+}
+
 pub_enums! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub enum RowOp { Insert { index: u32, row: Row }, Update { index: u32, row: Row }, Remove { id: String } }
     #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum RowOpError {
@@ -33,30 +42,62 @@ impl ChangeSet {
     }
 }
 
+/// Applies `ops` to `rows` in order, comparing row identities via `id_of`.
+///
+/// # Errors
+/// An op that does not fit `rows`; `rows` keeps the ops applied before it.
+pub fn apply_row_ops_by<R>(
+    rows: &mut Vec<R>,
+    ops: impl IntoIterator<Item = RowOpAction<R>>,
+    id_of: impl Fn(&R) -> &str,
+) -> Result<(), RowOpError> {
+    for op in ops {
+        match op {
+            RowOpAction::Insert { index, row } => {
+                let at = position(index);
+                if at > rows.len() {
+                    return Err(RowOpError::OutOfBounds {
+                        index,
+                        len: rows.len(),
+                    });
+                }
+                rows.insert(at, row);
+            }
+            RowOpAction::Update { index, row } => {
+                let len = rows.len();
+                let slot = rows
+                    .get_mut(position(index))
+                    .ok_or(RowOpError::OutOfBounds { index, len })?;
+                if id_of(slot) != id_of(&row) {
+                    return Err(RowOpError::IdMismatch {
+                        index,
+                        expected: id_of(&row).to_owned(),
+                        found: id_of(slot).to_owned(),
+                    });
+                }
+                *slot = row;
+            }
+            RowOpAction::Remove { id } => {
+                let at = rows
+                    .iter()
+                    .position(|r| id_of(r) == id)
+                    .ok_or(RowOpError::MissingRow { id })?;
+                rows.remove(at);
+            }
+        }
+    }
+    Ok(())
+}
+
 methods! {
     fn position(index: u32) -> usize { usize::try_from(index).unwrap_or(usize::MAX) }
     pub(super) fn index_of(position: usize) -> u32 { u32::try_from(position).unwrap_or(u32::MAX) }
     pub fn apply_row_ops(rows: &mut Vec<Row>, ops: &[RowOp]) -> Result<(), RowOpError> => "Applies `ops` to `rows` in order: the reference semantics a host store must follow.\n# Errors\nAn op that does not fit `rows`; `rows` keeps the ops applied before it." {
-        for op in ops {
-            match op {
-                RowOp::Insert { index, row } => {
-                    let at = position(*index);
-                    if at > rows.len() { return Err(RowOpError::OutOfBounds { index: *index, len: rows.len() }); }
-                    rows.insert(at, row.clone());
-                }
-                RowOp::Update { index, row } => {
-                    let len = rows.len();
-                    let slot = rows.get_mut(position(*index)).ok_or(RowOpError::OutOfBounds { index: *index, len })?;
-                    if slot.id != row.id { return Err(RowOpError::IdMismatch { index: *index, expected: row.id.clone(), found: slot.id.clone() }); }
-                    *slot = row.clone();
-                }
-                RowOp::Remove { id } => {
-                    let at = rows.iter().position(|r| r.id == *id).ok_or_else(|| RowOpError::MissingRow { id: id.clone() })?;
-                    rows.remove(at);
-                }
-            }
-        }
-        Ok(())
+        apply_row_ops_by(rows, ops.iter().cloned().map(|op| match op {
+            RowOp::Insert { index, row } => RowOpAction::Insert { index, row },
+            RowOp::Update { index, row } => RowOpAction::Update { index, row },
+            RowOp::Remove { id } => RowOpAction::Remove { id },
+        }), |r| &r.id)
     }
     pub(super) fn diff_ids(old_ids: &[String], new: &[Row], changed: &dyn Fn(&Row) -> bool) -> Vec<RowOp> {
         let new_ids: HashSet<&str> = new.iter().map(|r| r.id.as_str()).collect();

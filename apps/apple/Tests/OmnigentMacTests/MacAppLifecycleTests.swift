@@ -68,13 +68,7 @@ import UserNotifications
 }
 @MainActor enum FakeServerSession {
   static func make(http: FakeHttpTransport) throws -> ServerSession {
-    ServerSession(
-      connection: ConnectionStore(
-        core: try ClientCore(
-          http: http, streams: FakeEventStreamTransport(), sockets: FakeWebSocketTransport(),
-          clock: TestClock(), scheduler: TestScheduler(), secureStore: InMemorySecureStore(),
-          entropy: FixedEntropySource(), config: .init(urlPolicy: .development, oidcRedirect: .none)
-        )))
+    ServerSession(connection: ConnectionStore(core: try makeTestCore(http: http)))
   }
 }
 enum HostedOffscreen {
@@ -90,12 +84,6 @@ enum HostedOffscreen {
   let win = NSWindow(contentRect: rect, styleMask: style, backing: .buffered, defer: true)
   win.isReleasedWhenClosed = false
   return win
-}
-private func isolatedDefaults() throws -> UserDefaults {
-  let suite = "OmnigentMacTests.\(UUID().uuidString)"
-  let defs = try req(UserDefaults(suiteName: suite))
-  defs.removePersistentDomain(forName: suite)
-  return defs
 }
 
 @MainActor struct MacAppCoreAndEditionTests {
@@ -399,7 +387,7 @@ private func isolatedDefaults() throws -> UserDefaults {
     let liveSession = svcs.makeServerSession()
     var openedWins: [ServerWindowID] = []
     scratch.desktop.router.requestWindow = {}
-    scratch.desktop.router.attachWindowOpener { openedWins.append($0) }
+    scratch.desktop.router.primaryWindowOpener = { openedWins.append($0) }
     svcs.openSession(on: url, session: "session-1")
     _ = try await waitUntil({ !openedWins.isEmpty }, seconds: 1, stepMs: 5)
     func attachPage(_ sess: String) -> (UUID, UUID) {
@@ -568,7 +556,7 @@ private func isolatedDefaults() throws -> UserDefaults {
       del.services.bind()
       var (wins, issues) = ([] as [ServerWindowID], [] as [DesktopIssue])
       del.desktop.onIssue = { issues.append($0) }
-      del.desktop.router.attachWindowOpener { wins.append($0) }
+      del.desktop.router.primaryWindowOpener = { wins.append($0) }
       if let preKnown, let url = URL(string: preKnown) { del.services.recentServers.record(url) }
       del.application(.shared, open: [try reqURL(urlText)])
       if waitsForIssue {

@@ -374,7 +374,7 @@ final class MessageTextImageView: NativeView {
     }
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      replaceTrackingArea(&pointerArea, options: [.mouseMoved, .cursorUpdate, .activeInActiveApp, .inVisibleRect])
+      track(&pointerArea, options: [.mouseMoved, .cursorUpdate, .activeInActiveApp, .inVisibleRect])
     }
     override func mouseMoved(with event: NSEvent) {
       super.mouseMoved(with: event)

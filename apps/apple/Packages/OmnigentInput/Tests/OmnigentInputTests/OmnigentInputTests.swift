@@ -1,5 +1,7 @@
 #if os(macOS)
   import AppKit
+  import OmnigentTestPrimitives
+  import OmnigentViewTesting
   import Testing
 
   @testable import OmnigentInput
@@ -35,40 +37,20 @@
     }
   }
   @MainActor @Suite struct OmnigentInputTests {
-    private func chk(_ flags: Bool..., sourceLocation: SourceLocation = #_sourceLocation) {
-      for flag in flags { #expect(flag, sourceLocation: sourceLocation) }
-    }
-    private func keyEvt(
-      _ type: Evt.EventType = .keyDown, _ code: UInt16 = 0, _ chars: String = "",
-      flags: Evt.ModifierFlags = [], extra: (String?, Bool) = (nil, false)
-    ) throws -> Evt {
-      try #require(
-        Evt.keyEvent(
-          with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
-          context: nil, characters: chars, charactersIgnoringModifiers: extra.0 ?? chars,
-          isARepeat: extra.1, keyCode: code))
-    }
-    private func mouseEvt(_ type: Evt.EventType, clicks: Int = 1) throws -> Evt {
-      try #require(
-        Evt.mouseEvent(
-          with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
-          context: nil, eventNumber: 0, clickCount: clicks, pressure: 0))
-    }
     private func ptr(_ evt: Evt) -> PointerInput? { Trans.pointerInput(for: evt, location: .zero) }
     @Test func keyboardPointerWheelAndCursors() throws {
       func kbd(
         _ type: Evt.EventType = .keyDown, _ code: UInt16 = 0, _ chars: String = "",
         flags: Evt.ModifierFlags = [], extra: (String?, Bool) = (nil, false)
       ) throws -> [NativeKeyInput] {
-        Trans.keyInputs(for: try keyEvt(type, code, chars, flags: flags, extra: extra))
+        Trans.keyInputs(
+          for: try TestEvents.key(
+            type, characters: chars, ignoringModifiers: extra.0, keyCode: code, modifiers: flags,
+            isRepeat: extra.1))
       }
       func scroll(_ precise: Bool, _ dltX: Int32, _ dltY: Int32) throws -> PointerInput {
-        let wheel = try #require(
-          CGEvent(
-            scrollWheelEvent2Source: nil, units: precise ? .pixel : .line, wheelCount: 2,
-            wheel1: dltY, wheel2: dltX, wheel3: 0))
-        let evt = try #require(Evt(cgEvent: wheel))
-        return try #require(ptr(evt))
+        try #require(
+          ptr(try TestEvents.scroll(deltaY: dltY, deltaX: dltX, units: precise ? .pixel : .line)))
       }
       let all: Evt.ModifierFlags = [.capsLock, .shift, .control, .option, .command, .numericPad]
       let expM: InputModifiers = [
@@ -115,21 +97,22 @@
         ], line.kind == .wheel, line.deltaX == 2 * Trans.lineScrollPoints, pix.deltaY == 7,
         line.deltaY == -3 * Trans.lineScrollPoints, ext.deltaX.isFinite, ext.deltaY.isFinite,
         cursors.count == PageCursor.allCases.count, cursors.allSatisfy { $0.0.nsCursor === $0.1 },
-        Trans.keyInputs(for: mouseEvt(.leftMouseDown)).isEmpty, ptr(keyEvt()) == nil,
-        Trans.impliedButtons(mouseEvt(.mouseMoved)) == 0)
+        Trans.keyInputs(for: TestEvents.mouse(.leftMouseDown, pressure: 0)).isEmpty,
+        ptr(TestEvents.key(characters: "")) == nil,
+        Trans.impliedButtons(TestEvents.mouse(.mouseMoved, pressure: 0)) == 0)
       for (evtType, kind, btn) in [
         (Evt.EventType.leftMouseDown, PointerEventKind.press, PointerButton.left),
         (.leftMouseUp, .release, .left), (.rightMouseDown, .press, .right),
         (.otherMouseUp, .release, .middle),
       ] {
-        let inp = try #require(ptr(try mouseEvt(evtType, clicks: 0)))
+        let inp = try #require(ptr(try TestEvents.mouse(evtType, clickCount: 0, pressure: 0)))
         chk(inp.kind == kind, inp.button == btn, inp.clickCount == 1)
       }
       for (idx, evtType, mod) in [
         (0, Evt.EventType.leftMouseDragged, InputModifiers.leftMouse),
         (1, .rightMouseDragged, .rightMouse), (2, .otherMouseDragged, .middleMouse),
       ] {
-        let evt = try mouseEvt(evtType)
+        let evt = try TestEvents.mouse(evtType, pressure: 0)
         let inp = ptr(evt)
         chk(
           Trans.impliedButtons(evt) == (1 << idx), inp?.kind == .move,
@@ -138,16 +121,11 @@
       for (evtType, kind) in [
         (Evt.EventType.mouseEntered, PointerEventKind.move), (.mouseExited, .leave),
       ] {
-        let evt = try #require(
-          unsafe Evt.enterExitEvent(
-            with: evtType, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
-            context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
-        #expect(ptr(evt)?.kind == kind)
+        #expect(ptr(try TestEvents.enterExit(evtType))?.kind == kind)
       }
     }
     @Test func composerCallbacksLifecycleResendAndPayloads() throws {
       let nsf = NSNotFound
-      func rng(_ loc: Int, _ len: Int = 0) -> NSRange { NSRange(location: loc, length: len) }
       let (none, rep, sink) = (rng(nsf), rng(3, 1), RecordingSink())
       let cmp = TextInputComposer(sink: sink)
       func mark(_ text: Any, loc: Int = 1, rep: NSRange? = nil) {
@@ -167,13 +145,13 @@
           input.inputMethod = { for act in ops { act() } }
           ctx = input
         }
-        target.keyDown(try keyEvt(.keyDown, code, "a"), context: ctx)
+        target.keyDown(try TestEvents.key(.keyDown, characters: "a", keyCode: code), context: ctx)
         return sink.calls
       }
       mark("ni", loc: 2)
       let hadMark = cmp.hasMarkedText && cmp.markedRange == rng(0, 2)
       _ = (ins("你"), mark("x"), cmp.unmarkText(), mark("", loc: 0))
-      cmp.keyDown(try keyEvt(.keyDown, 0, "a"), context: nil)
+      cmp.keyDown(try TestEvents.key(.keyDown, characters: "a", keyCode: 0), context: nil)
       let direct = [
         "compose ni 2 \(nsf)", "commit 你 \(nsf)", "compose x 1 \(nsf)", "finish false", "cancel",
         "key 0",

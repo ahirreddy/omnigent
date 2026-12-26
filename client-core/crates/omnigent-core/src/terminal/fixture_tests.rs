@@ -43,7 +43,7 @@ fn recorded_requests_decoders_errors_and_delete_outcomes() {
     let created = resource_response(Ok(resp(&create))).unwrap();
     let page = list_response(Ok(resp(&list_cap))).unwrap();
     let ids: Vec<String> = page.terminals.iter().map(|t| t.id.clone()).collect();
-    let is_agent = page.terminals[1].is_agent_terminal();
+    let is_agent = page.terminals[1].is_agent_terminal;
     let mut inv = TerminalInventory::new(created.session_id.unwrap());
     inv.apply_snapshot(page.terminals);
     for name in ["recorded-create-idempotent.json", "recorded-get.json"] {
@@ -55,7 +55,7 @@ fn recorded_requests_decoders_errors_and_delete_outcomes() {
         sent => create["request"]["body"];
         (created.id.as_str(), created.terminal_name.as_str(), created.running) => ("terminal_shell_u-cap001", "shell", Some(true));
         ids => ["terminal_shell_u-cap001", "terminal_tui_main"];
-        inv.user_shells(0).len() => 1;
+        inv.terminals().len() => 2;
     }
     asserts! { req.url.ends_with(path); list_req.url.ends_with(list_cap["request"]["path"].as_str().unwrap()); is_agent; }
 }

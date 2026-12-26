@@ -167,7 +167,7 @@ extension TranscriptTableCLIText {
       let pad = Gap.extraSmall
       let actions = clusterActions ?? TranscriptMessageActionsView()
       clusterActions = actions
-      let view = mount(&cluster) {
+      let view = ensure(&cluster) {
         let box = TranscriptFlippedView(frame: .zero)
         box.addSubview(actions)
         return box
@@ -299,7 +299,7 @@ extension TranscriptTableCLIText {
     func show(_ decorations: [CLITextDecoration], style: TranscriptTableCLIStyle) {
       guard decorations != shown || style.serial != shownSerial else { return }
       (shown, shownSerial) = (decorations, style.serial)
-      CATransaction.withoutActions { root.sublayers = decorations.compactMap { layer(for: $0, style: style) } }
+      withoutLayerAnimations { root.sublayers = decorations.compactMap { layer(for: $0, style: style) } }
     }
     private func layer(for dec: CLITextDecoration, style: TranscriptTableCLIStyle) -> CALayer? {
       switch dec {

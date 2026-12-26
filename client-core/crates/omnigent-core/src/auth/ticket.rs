@@ -3,15 +3,13 @@
 use serde_json::{Value, json};
 use url::Url;
 
+use super::SecretString;
 use super::accounts::{AccountCredential, credential_from_login};
 use super::endpoint::ServerEndpoint;
 use super::errors::HostedAuthError;
-use super::mode::{
-    AuthenticationMode, check_json_response, discovery_from_info_response, error_text, info_request,
-};
-use super::pkce::{CODE_CHALLENGE_METHOD, PkcePair};
-use super::{EntropySource, SecretString};
-use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport};
+use super::mode::{check_json_response, error_text};
+use super::pkce::CODE_CHALLENGE_METHOD;
+use crate::http::{HttpHeader, HttpRequest, HttpResponse};
 use crate::macros::{build, fmt, lut, methods, pub_consts, pub_enums, pub_structs};
 
 pub_consts! {
@@ -38,52 +36,6 @@ impl std::fmt::Debug for BrowserLogin {
 }
 pub_enums! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub enum PollStatus { Pending, Complete(AccountCredential) }
-}
-
-/// Discovers the mode and, only for OIDC, starts a browser ticket with a fresh PKCE pair.
-/// # Errors
-/// Unsupported authentication, entropy, upgrade-required, redirect, response, or transport errors.
-#[allow(
-    clippy::future_not_send,
-    reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-)]
-pub async fn begin_browser_login<T: HttpTransport>(
-    transport: &T,
-    endpoint: &ServerEndpoint,
-    entropy: &dyn EntropySource,
-    now_ms: u64,
-) -> Result<BrowserLogin, HostedAuthError> {
-    if endpoint.databricks_org_id().is_some() {
-        return Err(HostedAuthError::UnsupportedAuthentication);
-    }
-    let response = transport.send(info_request(endpoint)?).await?;
-    if discovery_from_info_response(endpoint, None, &response)?.mode != AuthenticationMode::Oidc {
-        return Err(HostedAuthError::UnsupportedAuthentication);
-    }
-    let pkce = PkcePair::generate(entropy)?;
-    let response = transport
-        .send(ticket_request(endpoint, &pkce.challenge)?)
-        .await?;
-    browser_login_from_response(endpoint, &response, pkce.verifier, now_ms)
-}
-
-/// One poll of a started browser login.
-/// # Errors
-/// Redirect, expiry, rejection, credential, response, or transport errors.
-#[allow(
-    clippy::future_not_send,
-    reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-)]
-pub async fn poll_browser_login<T: HttpTransport>(
-    transport: &T,
-    endpoint: &ServerEndpoint,
-    login: &BrowserLogin,
-    now_ms: u64,
-) -> Result<PollStatus, HostedAuthError> {
-    let response = transport
-        .send(poll_request(endpoint, login, now_ms)?)
-        .await?;
-    poll_status_from_response(login, &response)
 }
 
 fn trusted_login_path<'a>(
@@ -128,7 +80,7 @@ methods! {
     }
     /// Validates the `cli-login` answer and maps its login path through the mount.
     /// # Errors
-    /// See [`begin_browser_login`].
+    /// Upgrade-required, redirect, or malformed response errors.
     pub fn browser_login_from_response(endpoint: &ServerEndpoint, response: &HttpResponse, verifier: SecretString, now_ms: u64) -> Result<BrowserLogin, HostedAuthError> {
         check_json_response(response, false)?;
         let body: Value = serde_json::from_slice(&response.body).map_err(|e| HostedAuthError::MalformedResponse { detail: fmt! { "/auth/cli-login: {e}" } })?;
@@ -153,7 +105,7 @@ methods! {
     }
     /// `GET /auth/cli-poll?ticket=<t>` with the verifier header.
     /// # Errors
-    /// See [`poll_browser_login`].
+    /// Redirect, expiry, or endpoint errors.
     pub fn poll_request(endpoint: &ServerEndpoint, login: &BrowserLogin, now_ms: u64) -> Result<HttpRequest, HostedAuthError> {
         if login.base_url != endpoint.base_url() { return Err(HostedAuthError::RedirectNotAllowed); }
         if login.expires_at_ms <= now_ms { return Err(HostedAuthError::BrowserLoginExpired { reason: None }); }
@@ -163,7 +115,7 @@ methods! {
     }
     /// Maps a poll response.
     /// # Errors
-    /// See [`poll_browser_login`].
+    /// Expiry, rejection, credential, or response errors.
     pub fn poll_status_from_response(login: &BrowserLogin, response: &HttpResponse) -> Result<PollStatus, HostedAuthError> {
         lut! { response.status;
             202 => return Ok(PollStatus::Pending);
@@ -186,13 +138,10 @@ methods! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::pkce::code_challenge_s256;
-    use crate::auth::testing::{FixedEntropy, ScriptedTransport, body_text, header, response};
+    use crate::auth::pkce::{PkcePair, code_challenge_s256};
+    use crate::auth::testing::{FixedEntropy, body_text, header, response};
     use crate::testing::{asserts, eqs};
-    use futures::executor::block_on;
     const NOW: u64 = 1_700_000_000_000;
-    const OIDC_INFO: &str =
-        r#"{"single_user":false,"accounts_enabled":false,"login_url":"/auth/login"}"#;
     fn ep() -> ServerEndpoint {
         ServerEndpoint::new("https://127.0.0.1:8443/api/2.0/omnigent").unwrap()
     }
@@ -200,36 +149,41 @@ mod tests {
     #[test]
     fn pkce_ticket_polling_validation_and_retry_policy() {
         use HostedAuthError as E;
-        let t = ScriptedTransport::new();
-        t.json(200, OIDC_INFO)
-            .json(
-                200,
-                r#"{"ticket":"t1","login_url":"/auth/login?ticket=t1&reauth=1"}"#,
-            )
-            .json(202, r#"{"status":"pending"}"#)
-            .json(
-                200,
-                r#"{"token":"tok","user_id":"alice","expires_in":3600,"refresh_token":"r1"}"#,
-            );
-        let login = block_on(begin_browser_login(
-            &t,
-            &ep(),
-            &FixedEntropy::counting(),
-            NOW,
-        ))
-        .unwrap();
-        let ch = serde_json::from_str::<Value>(&body_text(&t.take()[1])).unwrap()["code_challenge"]
+        let pkce = PkcePair::generate(&FixedEntropy::counting()).unwrap();
+        let ticket_req = ticket_request(&ep(), &pkce.challenge).unwrap();
+        let ch = serde_json::from_str::<Value>(&body_text(&ticket_req)).unwrap()["code_challenge"]
             .as_str()
             .unwrap()
             .to_owned();
+        let login = browser_login_from_response(
+            &ep(),
+            &response(
+                200,
+                "application/json",
+                r#"{"ticket":"t1","login_url":"/auth/login?ticket=t1&reauth=1"}"#,
+            ),
+            pkce.verifier,
+            NOW,
+        )
+        .unwrap();
+        let poll_req = poll_request(&ep(), &login, NOW + 1).unwrap();
+        let verifier_ch = code_challenge_s256(header(&poll_req, CODE_VERIFIER_HEADER).unwrap());
         assert_eq!(
-            block_on(poll_browser_login(&t, &ep(), &login, NOW + 1)),
+            poll_status_from_response(
+                &login,
+                &response(202, "application/json", r#"{"status":"pending"}"#)
+            ),
             Ok(PollStatus::Pending)
         );
-        let verifier_ch = code_challenge_s256(header(&t.take()[0], CODE_VERIFIER_HEADER).unwrap());
-        let PollStatus::Complete(cred) =
-            block_on(poll_browser_login(&t, &ep(), &login, NOW + 2)).unwrap()
-        else {
+        let PollStatus::Complete(cred) = poll_status_from_response(
+            &login,
+            &response(
+                200,
+                "application/json",
+                r#"{"token":"tok","user_id":"alice","expires_in":3600,"refresh_token":"r1"}"#,
+            ),
+        )
+        .unwrap() else {
             panic!("cred")
         };
         for bad in [
@@ -262,7 +216,7 @@ mod tests {
         asserts! { !format!("{login:?}").contains("t1"); is_jwt_shaped("aaa.bbb.ccc"); !is_jwt_shaped("aaa.bbb.ccc; Domain=x"); should_keep_polling(&E::HttpStatus { status: 502 }); !should_keep_polling(&E::BrowserLoginExpired { reason: None }); }
         eqs! {
             verifier_ch => ch; (cred.user_id.as_str(), cred.expires_at_ms) => ("alice", NOW + 3_600_000);
-            block_on(poll_browser_login(&t, &ep(), &login, login.expires_at_ms)) => Err(E::BrowserLoginExpired { reason: None });
+            poll_request(&ep(), &login, login.expires_at_ms) => Err(E::BrowserLoginExpired { reason: None });
             up => Err(E::LoginUpgradeRequired { message: Some("Update".into()) });
         }
     }

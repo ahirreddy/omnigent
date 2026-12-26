@@ -78,8 +78,7 @@ fn writable() -> SessionSnapshot {
 }
 fn h_sse(base: &str, label: &str) -> Vec<Value> {
     let rel = format!("{base}--{label}.jsonl");
-    let full = format!("{}/../../fixtures/sse/{rel}", env!("CARGO_MANIFEST_DIR"));
-    if std::path::Path::new(&full).exists() {
+    if std::path::Path::new(&crate::testing::fixture_path(&format!("sse/{rel}"))).exists() {
         sse_data(&rel)
     } else {
         Vec::new()
@@ -111,7 +110,7 @@ impl Sync {
         s: &SessionSnapshot,
         xs: &[ConversationItem],
     ) -> SyncUpdate {
-        self.0.finish_hydration(r, s, xs).unwrap()
+        self.0.finish_hydration_page(r, s, xs, None).unwrap()
     }
     fn done_min(&mut self, r: &HydrationRequest, extra: &str) -> SyncUpdate {
         self.done(r, &min_snap(extra), &[])
@@ -174,39 +173,13 @@ fn state_hydration_streaming_and_consumed_input_fixtures() {
 }
 
 #[test]
-fn configuration_epochs_slow_reads_and_buffer_preservation() {
-    let sse = |s: &str| sse_data(&format!("SessionConfiguration--{s}"));
-    let finish = |s: &mut Sync, r: &ConfigurationRead, f: &str| {
-        s.0.finish_configuration_read(r, &cfg_snap(f))
-            .map(|(h, _)| h)
-    };
-    let stale_err = Err(ConfigurationReadError::ChangedElsewhere);
-    let n1 = "StreamEventCrossingSnapshotReadRejectsStaleConfiguration";
-    let mut sc = Sync::new();
-    let r1 = sc.0.begin_configuration_read(SESSION);
-    sc.send(&sse(&format!("{n1}--event.jsonl")));
-    let n2 = "ListEventCrossingSnapshotReadRejectsStaleConfiguration";
-    let mut lc = Sync::new();
-    let r2 = lc.0.begin_configuration_read(SESSION);
-    lc.push_low_ws(&format!("{n2}--ws.jsonl"));
-    let n3 = "StableConfigurationReadSupersedesBufferedSettingsButKeepsText";
-    let mut buf = Sync::new();
-    buf.0.request_hydration().unwrap();
-    buf.send(&sse(&format!("{n3}--buffered.jsonl")));
-    let r3 = buf.0.begin_configuration_read(SESSION);
-    finish(&mut buf, &r3, &format!("{n3}.json")).unwrap();
+fn slow_history_and_sparse_hydration_preserve_newer_metadata() {
     let n4 = "SlowHistoryCannotRollbackNewerMetadata";
     let mut slow = Sync::new();
     let items = history(&format!("items/SessionConfiguration--{n4}--items.json"));
     let req4 = slow.0.open_stream();
     slow.push_low_ws(&format!("{n4}--ws.jsonl"));
     let upd4 = slow.done(&req4, &cfg_snap(&format!("{n4}--session.json")), &items);
-    let n5 = "SlowListAndInventoryCannotRollbackNewerMetadata";
-    let mut list = Sync::new();
-    let page = rows_of(&resp(&format!("{CONFIG}{n5}--list.json")));
-    let r5 = list.0.begin_list_read();
-    list.push_low_ws(&format!("{n5}--ws.jsonl"));
-    let headers = list.0.finish_list_read(&r5, &page).unwrap().headers;
     let n6 = "SparseChangeHydrationCannotOverwriteLaterCompleteMetadata";
     let mut sp = Sync::new();
     let orig = cfg_snap(&format!("{n6}--session.json"));
@@ -221,9 +194,7 @@ fn configuration_epochs_slow_reads_and_buffer_preservation() {
     sp.done(&req6, &orig, &[]);
     assert!(upd4.hydrate.is_some());
     eqs! {
-        (finish(&mut sc, &r1, &format!("{n1}--snapshot.json")), finish(&mut lc, &r2, &format!("{n2}--snapshot.json"))) => (stale_err.clone(), stale_err);
-        (effort_of(lc.0.ledger().header(SESSION)), effort_of(Some(slow.hdr())), effort_of(headers.first()), effort_of(Some(sp.hdr()))) => (Some("low"), Some("low"), Some("low"), Some("low"));
-        buf.0.buffered_event_types() => ["response.output_text.delta"];
+        (effort_of(Some(slow.hdr())), effort_of(Some(sp.hdr()))) => (Some("low"), Some("low"));
     }
 }
 

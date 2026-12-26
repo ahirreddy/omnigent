@@ -38,6 +38,7 @@ typealias Val<Value> = EditedValue<Value>
 }
 #if os(macOS)
   import AppKit
+  import OmnigentTestPrimitives
   import OmnigentViewTesting
   import OmnigentViewTextReading
   import Testing
@@ -92,7 +93,6 @@ typealias Val<Value> = EditedValue<Value>
   }
   extension CGRect { var center: CGPoint { pos(midX, midY) } }
   extension NSMenu {
-    var titles: [String] { items.filter { !$0.isSeparatorItem }.map(\.title) }
     func item(named title: String) -> NSMenuItem? {
       for item in items {
         if item.title == title { return item }
@@ -121,39 +121,13 @@ typealias Val<Value> = EditedValue<Value>
       let area = try req(trackingAreas.first { $0.options.contains(.mouseEnteredAndExited) })
       let (win, center) = (try req(unsafe self.window), point ?? bounds.center)
       chk(area.owner === self, point == nil || area.rect.contains(center))
-      let evt = try req(
-        unsafe NSEvent.enterExitEvent(
-          with: inside ? .mouseEntered : .mouseExited, location: convert(center, to: nil),
-          modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-          windowNumber: win.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0,
-          userData: nil))
+      let evt = try TestEvents.enterExit(
+        inside ? .mouseEntered : .mouseExited, at: convert(center, to: nil), window: win)
       inside ? mouseEntered(with: evt) : mouseExited(with: evt)
     }
   }
   @MainActor func copiedText() -> String? { Side.pasteboard.string(forType: .string) }
-  @MainActor private func axAttr(_ name: String, of elem: NSObject) -> Any? {
-    elem.responds(to: NSSelectorFromString(name)) ? elem.value(forKey: name) : nil
-  }
-  @MainActor private func axWalk(
-    roots: [Any], includeLegacy: Bool = false, visit: (NSObject) -> Bool
-  ) {
-    var (pending, seen) = (roots, Set<ObjectIdentifier>())
-    let legacy = NSSelectorFromString("accessibilityAttributeValue:")
-    while let next = pending.popLast() {
-      guard let obj = next as? NSObject, seen.insert(ObjectIdentifier(obj)).inserted else {
-        continue
-      }
-      if visit(obj) { return }
-      if let kids = axAttr("accessibilityChildren", of: obj) as? [Any] {
-        pending.append(contentsOf: kids)
-      } else if includeLegacy && obj.responds(to: legacy),
-        let kids = unsafe obj.perform(legacy, with: "AXChildren")?.takeUnretainedValue() as? [Any]
-      {
-        pending.append(contentsOf: kids)
-      }
-    }
-  }
-  enum ComposerKey { static let (tab, returnKey, escape): (UInt16, UInt16, UInt16) = (48, 36, 53) }
+  enum ComposerKey { static let (tab, returnKey): (UInt16, UInt16) = (48, 36) }
   extension OffscreenWindow {
     var sheet: NSWindow? { window.attachedSheet }
     var responder: NSResponder? { window.firstResponder }
@@ -165,7 +139,6 @@ typealias Val<Value> = EditedValue<Value>
         $0.isVis && (exact ? $0.stringValue == txt : $0.stringValue.contains(txt))
       }
     }
-    func views<V: NSView>(_ type: V.Type) -> [V] { allViews.compactMap { $0 as? V } }
     func first<V: NSView>(_ type: V.Type) throws -> V { try req(views(type).first) }
     func view<V: NSView>(_ type: V.Type, id: String, visibleOnly: Bool = false) throws -> V {
       try req(views(type).first { $0.axID == id && (!visibleOnly || $0.isVis) }, "missing \(id)")
@@ -223,12 +196,9 @@ typealias Val<Value> = EditedValue<Value>
       _ type: NSEvent.EventType, location: CGPoint, delay: TimeInterval = 0,
       window target: NSWindow? = nil, count: Int = 1, pressure: Float = 1
     ) throws -> NSEvent {
-      try req(
-        NSEvent.mouseEvent(
-          with: type, location: location, modifierFlags: [],
-          timestamp: ProcessInfo.processInfo.systemUptime + delay,
-          windowNumber: (target ?? window).windowNumber, context: nil, eventNumber: 1,
-          clickCount: count, pressure: pressure))
+      try TestEvents.mouse(
+        type, at: location, clickCount: count, pressure: pressure, window: target ?? window,
+        timestamp: ProcessInfo.processInfo.systemUptime + delay)
     }
     func sendMouse(_ type: NSEvent.EventType, _ pnt: CGPoint) throws {
       let evt = try mouseEvent(type, location: host.convert(pnt, to: nil))
@@ -282,44 +252,6 @@ typealias Val<Value> = EditedValue<Value>
       _ = (try await letTasksRun(passes: 12), dest.concludeDragOperation(info))
       try await letTasksRun()
     }
-    func withAccessibilityTree<Res>(_ body: () throws -> Res) throws -> Res {
-      let set = NSSelectorFromString("accessibilitySetValue:forAttribute:")
-      _ = unsafe NSApp.perform(set, with: true, with: "AXEnhancedUserInterface")
-      defer { _ = unsafe NSApp.perform(set, with: false, with: "AXEnhancedUserInterface") }
-      let result = try body()
-      settle(0.2)
-      return result
-    }
-    private func findAX(_ id: String, roots: [Any], includeLegacy: Bool) throws -> NSObject {
-      var found: NSObject?
-      axWalk(roots: roots, includeLegacy: includeLegacy) { obj in
-        guard axAttr("accessibilityIdentifier", of: obj) as? String == id else { return false }
-        return also({ found = obj }, true)
-      }
-      return try req(found, "\(id)")
-    }
-    func accessibilityElement(_ id: String) throws -> NSObject {
-      try findAX(id, roots: [activeWindow.contentView ?? host], includeLegacy: true)
-    }
-    private func axFrame(of obj: NSObject, in view: NSView, win: NSWindow) throws -> CGRect {
-      let raw = try req((axAttr("accessibilityFrame", of: obj) as? NSValue)?.rectValue)
-      return view.convert(win.convertFromScreen(raw), from: nil)
-    }
-    func accessibilityFrame(_ id: String) throws -> CGRect {
-      try axFrame(
-        of: accessibilityElement(id), in: activeWindow.contentView ?? host, win: activeWindow)
-    }
-    func clickElement(_ id: String) throws {
-      try click(withAccessibilityTree { try accessibilityFrame(id) }.center)
-    }
-    func listElementFrame(_ id: String) throws -> CGRect {
-      try axFrame(
-        of: findAX(id, roots: allViews.filter(\.isVis), includeLegacy: false), in: host, win: window
-      )
-    }
-    func clickListElement(_ id: String) throws {
-      try click(withAccessibilityTree { try listElementFrame(id) }.center)
-    }
     func eventually(_ cond: @MainActor () throws -> Bool) async throws -> Bool {
       try await waitUntil(timeout: .seconds(10), cond)
     }
@@ -334,11 +266,6 @@ typealias Val<Value> = EditedValue<Value>
     var secureFields: [NSSecureTextField] { views(NSSecureTextField.self) }
     var searchFields: [NSSearchField] { views(NSSearchField.self) }
     var segmentedControls: [NSSegmentedControl] { views(NSSegmentedControl.self) }
-    var textFields: [NSTextField] {
-      views(NSTextField.self).filter {
-        $0.isEditable && !($0 is NSSecureTextField || $0 is NSSearchField)
-      }
-    }
     var firstTextField: NSTextField? {
       allViews.lazy.compactMap { $0 as? NSTextField }.first(where: \.isEditable)
     }
@@ -351,19 +278,13 @@ typealias Val<Value> = EditedValue<Value>
       try replaceText(in: req(textFields.first { $0.placeholderString == holder }), with: text)
     }
     func fillField(_ text: String) throws { try replaceText(in: firstField(), with: text) }
-    var fields: [NSTextField] {
-      let root = activeWindow.contentView
-      return views(NSTextField.self).filter(\.isEditable).sorted {
-        $0.frameIn(root).minY < $1.frameIn(root).minY
-      }
-    }
     func focusEditor() { _ = (textView.map { window.makeFirstResponder($0) }, settle(0.05)) }
     private var freshControls: [CGRect] {
       controlFrames { view in
         (view as? ComposerActionButton)?.isEnabled == true
           || (view as? ComposerEditorButtonView)?.isEnabled == true
           || (view as? MacDecisionButton)?.isEnabled == true
-          || (view as? MacApprovalSummaryButton)?.isEnabled == true
+          || (view as? DecisionSummaryButton)?.isEnabled == true
           || ((view as? MacPressButton)?.axID.hasPrefix("draft-attachment-") == true)
       }
     }
@@ -452,12 +373,8 @@ typealias Val<Value> = EditedValue<Value>
       _ = (scr.scrollTo(pos(0, maxY)), settle(0.1))
     }
     func pressShortcut(keyCode: UInt16, characters: String, modifiers: Mod) throws -> Bool {
-      let evt = try req(
-        NSEvent.keyEvent(
-          with: .keyDown, location: .zero, modifierFlags: modifiers,
-          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-          context: nil, characters: characters, charactersIgnoringModifiers: characters,
-          isARepeat: false, keyCode: keyCode))
+      let evt = try TestEvents.key(
+        characters: characters, keyCode: keyCode, modifiers: modifiers, window: window)
       return also({ settle(0.05) }, window.performKeyEquivalent(with: evt))
     }
     private func key(_ cod: UInt16, _ chr: String, _ mod: Mod = []) throws {
@@ -510,31 +427,6 @@ typealias Val<Value> = EditedValue<Value>
       }
       return nil
     }
-  }
-  @MainActor final class DraggingInfoStub: NSObject, NSDraggingInfo {
-    let draggingDestinationWindow: NSWindow?
-    let draggingLocation: NSPoint
-    let draggingPasteboard: NSPasteboard
-    var draggingSourceOperationMask: NSDragOperation { .every }
-    var draggedImageLocation: NSPoint { draggingLocation }
-    var (draggedImage, draggingSource): (NSImage?, Any?) = (nil, nil)
-    var draggingSequenceNumber: Int { 1 }
-    var draggingFormation: NSDraggingFormation = .none
-    var (animatesToDestination, numberOfValidItemsForDrop) = (false, 1)
-    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
-    init(window: NSWindow?, location: NSPoint, string: String) {
-      (draggingDestinationWindow, draggingLocation) = (window, location)
-      let pbd = NSPasteboard(name: .init("DraggingInfoStub-\(UUID())"))
-      draggingPasteboard = pbd
-      _ = (pbd.clearContents(), pbd.setString(string, forType: .string))
-    }
-    func slideDraggedImage(to screenPoint: NSPoint) {}
-    func enumerateDraggingItems(
-      options enumOpts: NSDraggingItemEnumerationOptions, for view: NSView?,
-      classes classArray: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any],
-      using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
-    ) {}
-    func resetSpringLoading() {}
   }
   @MainActor enum MessageTextFixture {
     static let ramp = TypeRamp(body: TypeRamp.defaultBody)
@@ -677,26 +569,6 @@ typealias Val<Value> = EditedValue<Value>
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
   }
-  @MainActor func withWindow<Res>(
-    _ view: NSView, width: CGFloat = 700, height: CGFloat = 600,
-    appearance: NSAppearance.Name = .darkAqua, styleMask: NSWindow.StyleMask = [.borderless],
-    resetSideEffects: Bool = true, _ body: (Win) throws -> Res
-  ) rethrows -> Res {
-    if resetSideEffects { Side.reset() }
-    let scr = Win(view, width: width, height: height, appearance: appearance, styleMask: styleMask)
-    defer { scr.close() }
-    return try body(scr)
-  }
-  @MainActor func withWindow<Res>(
-    _ view: NSView, width: CGFloat = 700, height: CGFloat = 600,
-    appearance: NSAppearance.Name = .darkAqua, styleMask: NSWindow.StyleMask = [.borderless],
-    resetSideEffects: Bool = true, _ body: (Win) async throws -> Res
-  ) async rethrows -> Res {
-    if resetSideEffects { Side.reset() }
-    let scr = Win(view, width: width, height: height, appearance: appearance, styleMask: styleMask)
-    defer { scr.close() }
-    return try await body(scr)
-  }
   @MainActor func withSlot<Res>(
     _ view: NSView = NSView(), width: CGFloat = 700, height: CGFloat = 600,
     appearance: NSAppearance.Name = .darkAqua, styleMask: NSWindow.StyleMask = [.borderless],
@@ -714,16 +586,6 @@ typealias Val<Value> = EditedValue<Value>
     try await withWindow(
       ViewSlot(view), width: width, height: height, appearance: appearance, styleMask: styleMask,
       resetSideEffects: resetSideEffects, body)
-  }
-  @MainActor func axInfo(under root: NSObject) -> [String: String] {
-    var map: [String: String] = [:]
-    axWalk(roots: [root]) { obj in
-      if let id = axAttr("accessibilityIdentifier", of: obj) as? String {
-        map[id] = axAttr("accessibilityLabel", of: obj) as? String ?? ""
-      }
-      return false
-    }
-    return map
   }
   @MainActor func settingsFormRoot<Pane: SettingsContent>(
     store: UserDefaults, scheme: InterfaceScheme? = nil, _ pane: Pane

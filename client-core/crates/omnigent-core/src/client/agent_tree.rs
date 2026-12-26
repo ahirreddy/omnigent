@@ -17,7 +17,7 @@ pub const AGENT_TREE_DEPTH: u32 = 3;
 const MAX_PARENT_HOPS: usize = 8;
 const MAX_LISTS: usize = 64;
 const PREVIEW_ITEMS: u32 = 20;
-const PREVIEW_CHARS: usize = 150;
+pub(super) const PREVIEW_CHARS: usize = 150;
 pub(crate) const WRAPPER_LABEL: &str = "omnigent.wrapper";
 const NATIVE_SUBAGENT_WRAPPERS: [&str; 4] = [
     "codex-native-ui-subagent",
@@ -139,7 +139,7 @@ fns! {
     };
     pub fn decode_child_sessions(value: &Value) -> Result<Vec<ChildSessionRow>, String> =>
         Obj::of(value, "child sessions response")?.req_list("data", decode_child);
-    fn decode_child(value: &Value) -> Result<ChildSessionRow, String> => {
+    pub(super) fn decode_child(value: &Value) -> Result<ChildSessionRow, String> => {
         let row = Obj::of(value, "child session")?;
         let id = row.non_empty("id")?.ok_or("`id` is missing")?;
         let last_task_error = row.obj("last_task_error")?.and_then(|e| {
@@ -177,7 +177,7 @@ fns! {
         snapshot.agent_name.value().filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| "main".to_owned())
     };
     fn first_line(message: &str) -> Option<String> => message.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_owned);
-    fn preview(text: &str) -> Option<String> => {
+    pub(super) fn preview(text: &str) -> Option<String> => {
         let text = text.trim();
         if text.is_empty() { return None; }
         let mut preview: String = text.chars().take(PREVIEW_CHARS).collect();
@@ -260,7 +260,3 @@ client_methods! {
         }))
     };
 }
-
-#[cfg(test)]
-#[path = "agent_tree_tests.rs"]
-mod tests;

@@ -141,23 +141,43 @@ nonisolated enum MessageTimestamp {
   }
 }
 struct AuthorAvatar {
+  static let defaultSize: CGFloat = 24
   let name: String
   var initials: String?
-  var size: CGFloat = 24
+  var size: CGFloat = defaultSize
   var isIdle = false
   static let palette: [UInt32] = [0x2563C9, 0x7C3AED, 0xB8236A, 0xA8470F, 0x0F766E, 0x4F46E5, 0x2E7D32]
   static let idle: UInt32 = 0x5F6368
   func makeView(in ctx: TabCtx) -> NativeView {
-    let letters = initials.map { $0.isEmpty ? "?" : String($0.prefix(2)).uppercased() } ?? Self.initials(name)
-    let lbl = contentLabel(letters, font: .systemFont(ofSize: 11, weight: .bold), color: .white, lines: 1)
-    let circle = vCol(0, alignment: .center)
-    circle.appendSpace()
-    circle.append(lbl)
-    circle.appendSpace()
-    circle.setSurface(background: NativeColor(hex: isIdle ? Self.idle : Self.color(for: name)), cornerRadius: size / 2, continuous: false)
-    circle.explain(name)
-    lbl.describeContent(isIdle ? "\(name), idle" : name)
-    return SizedContent(circle, width: size, height: size)
+    let view = View(frame: cgRect(0, 0, size, size))
+    view.show(name: name, initials: initials, size: size, isIdle: isIdle)
+    return SizedContent(view, width: size, height: size)
+  }
+  final class View: NativeLayoutView {
+    private let label = NativeLabel("", font: .systemFont(ofSize: 11, weight: .bold), lines: 1)
+    private var key: (String, String?, CGFloat, Bool)?
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      (label.textColor, clipsToBounds) = (.white, true)
+      label.align(.center)
+      label.configureAccessibility(isElement: false)
+      addSubview(label)
+      configureAccessibility(role: .staticText, isElement: true)
+    }
+    func show(name: String, initials: String? = nil, size: CGFloat = AuthorAvatar.defaultSize, isIdle: Bool = false) {
+      let next = (name, initials, size, isIdle)
+      guard key.map({ $0 != next }) ?? true else { return }
+      key = next
+      label.value = initials.map { $0.isEmpty ? "?" : String($0.prefix(2)).uppercased() } ?? AuthorAvatar.initials(name)
+      setSurface(background: NativeColor(hex: isIdle ? AuthorAvatar.idle : AuthorAvatar.color(for: name)), cornerRadius: size / 2, continuous: false)
+      explain(name)
+      describeContent(isIdle ? "\(name), idle" : name)
+      requestLayout()
+    }
+    override func arrange(in rect: CGRect) {
+      let hgt = ceil(label.contentSizeThatFits(width: rect.width).height)
+      label.place(x: 0, y: floor((rect.height - hgt) / 2), width: rect.width, height: hgt)
+    }
   }
   static func initials(_ text: String) -> String {
     let chars = text.split { " ._@".contains($0) }.prefix(2).compactMap(\.first).map(String.init).joined().uppercased()

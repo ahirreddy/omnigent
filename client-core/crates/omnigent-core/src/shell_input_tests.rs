@@ -19,7 +19,7 @@ fn detects_offsets_and_enforces_context_and_ownership() {
     let cl = shell_input("!ls", Some("claude-native"), Some(2), def).unwrap();
     for_cases! { (mentions, quotes, review_comments, want) in {
         (true, false, false, SHELL_MENTION_REFUSAL); (false, true, false, SHELL_QUOTE_REFUSAL); (false, false, true, SHELL_REVIEW_COMMENT_REFUSAL);
-    } { assert_eq!(shell_input("!ls", Some("claude-native"), None, ShellSendContext { mentions, quotes, review_comments }).unwrap().refusal, Some(want)); } }
+    } { assert_eq!(shell_input("!ls", Some("claude-native"), None, ShellSendContext { mentions, quotes, review_comments }).unwrap().refusal.as_deref(), Some(want)); } }
     let cx = |lvl| {
         shell_input("!ls", Some("codex-native"), lvl, def)
             .unwrap()
@@ -27,6 +27,6 @@ fn detects_offsets_and_enforces_context_and_ownership() {
     };
     eqs! {
         (shell_input("!ls", Some("codex"), None, def), shell_input("!ls", None, None, def)) => (None, None);
-        (cl.offset, cl.refusal, cx(Some(4)), cx(None), cx(Some(3))) => (0, None, None, None, Some(SHELL_OWNER_REFUSAL));
+        (cl.refusal, cx(Some(4)), cx(None), cx(Some(3)).as_deref()) => (None, None, None, Some(SHELL_OWNER_REFUSAL));
     }
 }

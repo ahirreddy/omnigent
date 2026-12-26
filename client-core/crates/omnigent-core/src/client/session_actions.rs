@@ -46,7 +46,3 @@ impl_fns! {
         };
     }
 }
-
-#[cfg(test)]
-#[path = "session_actions_tests.rs"]
-mod tests;

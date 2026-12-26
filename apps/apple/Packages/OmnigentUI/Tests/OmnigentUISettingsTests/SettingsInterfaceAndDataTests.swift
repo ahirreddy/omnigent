@@ -22,7 +22,7 @@ struct SettingsCrossPlatformLogicTests {
       .init(
         categories: ["General", "Appearance"], serverPanes: [.harnesses], serversCategory: nil,
         isMac: false))
-    try withDefs("SettingsPortability") { defaults in
+    try withDefaults("SettingsPortability") { defaults in
       defaults.set("dark", forKey: "web-theme")
       defaults.set(true, forKey: GitPreferences.alwaysUseWorktreeKey)
       defaults.set(14.0, forKey: "omnigent:ui-font-size")
@@ -112,12 +112,14 @@ struct SettingsCrossPlatformLogicTests {
     }
     private let log = ActionLog()
     private let store: UserDefaults
-    init() throws { store = try makeDefs("settings-ui") }
+    init() throws { store = try isolatedDefaults("settings-ui") }
     @Test func settingsPageNavigationAndSearch() async throws {
       let (selection, focusRequest, darkCanvas) = (Val("No such category"), Val(true), Val(false))
       let (family, familyReady) = (Val(""), Val(false))
       let categories = [
-        SettingsPageCategory("General", systemImage: "gearshape", content: lbl("General pane")),
+        SettingsPageCategory(
+          "General", systemImage: "gearshape", make: { _ in lbl("General pane") },
+          update: { _, _ in }),
         SettingsPageCategory(
           "Appearance", systemImage: "paintpalette",
           make: { env in
@@ -131,7 +133,8 @@ struct SettingsCrossPlatformLogicTests {
               ])
           }, update: { pane, env in (pane.subviews.last as? FontRow)?.update(env) }),
         SettingsPageCategory(
-          "Servers", systemImage: "network", isWide: true, content: lbl("Servers pane")),
+          "Servers", systemImage: "network", isWide: true, make: { _ in lbl("Servers pane") },
+          update: { _, _ in }),
       ]
       let search = SettingsSearchConfiguration(
         entries: SettingsSearchIndex.entries(

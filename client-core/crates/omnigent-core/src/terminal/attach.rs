@@ -6,8 +6,10 @@ use super::codec::{ClientFrame, FrameError, GridSize, ServerFrame};
 use super::rest::AttachOptions;
 use crate::http::TransportError;
 use crate::macros::{build, choose, lut, methods, pub_consts, pub_enums, pub_structs};
-use crate::realtime::backoff::{BackoffConfig, JitterSource, Retry, RetryConfig, RetryDecision};
-use crate::realtime::link::{AttemptId, Ids, LinkError, TimerKind, TimerToken};
+use crate::realtime::backoff::{BackoffConfig, JitterSource, ReconnectStep, Retry, RetryConfig};
+use crate::realtime::link::{
+    AttemptId, Ids, LinkError, SocketEndLoss, TimerKind, TimerToken, classify_socket_end,
+};
 use crate::realtime::{ConnectionFailure, SocketEnd, SocketMessage};
 
 pub_consts! {
@@ -87,7 +89,6 @@ impl<J: JitterSource> TerminalAttach<J> {
         }
         pub const fn state(&self) -> &AttachState => "The current state." { &self.state }
         pub fn current_attempt(&self) -> Option<AttemptId> => "The attempt in flight, if any." { self.attempt.as_ref().map(|a| a.id) }
-        pub const fn grid_size(&self) -> Option<GridSize> => "The last grid size the renderer reported." { self.size }
         pub fn handle(&mut self, now_ms: u64, input: AttachInput) -> Vec<AttachOutput> => "Applies one input at `now_ms` and returns the work it causes, in order." {
             let mut out = Vec::new();
             match input {
@@ -96,7 +97,7 @@ impl<J: JitterSource> TerminalAttach<J> {
                 AttachInput::Foreground => self.foreground(now_ms, &mut out),
                 AttachInput::Input { bytes } => self.input(bytes, &mut out),
                 AttachInput::Resize { size } => { self.size = Some(size); self.send_size(&mut out); }
-                AttachInput::ConnectFailed { attempt, error } if self.is_current(attempt) => self.lose(now_ms, connection_loss(ConnectionFailure::Transport(error)), false, &mut out),
+                AttachInput::ConnectFailed { attempt, error } if self.is_current(attempt) => self.lose(now_ms, Loss::Retry(LinkError::Connection(ConnectionFailure::Transport(error))), false, &mut out),
                 AttachInput::Opened { attempt } if self.is_current(attempt) => self.opened(now_ms, &mut out),
                 AttachInput::Message { attempt, message } if self.is_current(attempt) => self.message(now_ms, message, &mut out),
                 AttachInput::Ended { attempt, end } if self.is_current(attempt) => { let loss = self.classify_end(end); self.lose(now_ms, loss, false, &mut out); }
@@ -166,12 +167,11 @@ impl<J: JitterSource> TerminalAttach<J> {
             });
         }
         fn classify_end(&self, end: SocketEnd) -> Loss {
-            lut! { end;
-                SocketEnd::Closed { code, reason } => self.classify_close(code, reason);
-                SocketEnd::HandshakeRejected { status: 401 } => Loss::Fail(AttachFailure::AuthenticationRequired { detail: "the server answered the attach with HTTP 401".to_owned() });
-                SocketEnd::HandshakeRejected { status: 403 } => Loss::Fail(AttachFailure::AccessDenied { detail: "the server answered the attach with HTTP 403".to_owned(), read_only: self.options.read_only });
-                SocketEnd::HandshakeRejected { status } => Loss::Retry(LinkError::HttpStatus { status });
-                SocketEnd::Failed(failure) => connection_loss(failure);
+            lut! { classify_socket_end(end);
+                SocketEndLoss::Closed { code, reason } => self.classify_close(code, reason);
+                SocketEndLoss::AuthenticationRequired { detail } => Loss::Fail(AttachFailure::AuthenticationRequired { detail });
+                SocketEndLoss::AccessDenied { detail } => Loss::Fail(AttachFailure::AccessDenied { detail, read_only: self.options.read_only });
+                SocketEndLoss::Retry(error) => Loss::Retry(error);
             }
         }
         fn classify_close(&self, code: u16, reason: String) -> Loss {
@@ -210,11 +210,11 @@ impl<J: JitterSource> TerminalAttach<J> {
                 }
                 Loss::Retry(error) => error,
             };
-            match self.retry.after_loss(&error, live_for_ms, &mut self.jitter) {
-                RetryDecision::GiveUp => self.fail(AttachFailure::Unrecoverable(error), out),
-                RetryDecision::Reconnect { failures, .. } if failures > self.config.max_reconnects => self.fail(AttachFailure::ReconnectBudgetExhausted { last: error, attempts: failures - 1 }, out),
-                RetryDecision::Reconnect { delay_ms, failures } => {
-                    self.set_state(AttachState::Reconnecting { reason: error, failures, delay_ms }, out);
+            match self.retry.plan_reconnect(error, live_for_ms, self.config.max_reconnects, &mut self.jitter) {
+                ReconnectStep::Unrecoverable(error) => self.fail(AttachFailure::Unrecoverable(error), out),
+                ReconnectStep::BudgetExhausted { last, attempts } => self.fail(AttachFailure::ReconnectBudgetExhausted { last, attempts }, out),
+                ReconnectStep::Reconnect { reason, failures, delay_ms } => {
+                    self.set_state(AttachState::Reconnecting { reason, failures, delay_ms }, out);
                     if delay_ms == 0 { self.connect(out); } else {
                         let token = self.ids.timer(TimerKind::Reconnect);
                         self.reconnect_timer = Some(token);
@@ -235,12 +235,6 @@ methods! {
         matches!(code, 1001 | 1005 | 1006 | 1011 | 1012 | 1013 | 1014)
     }
     fn contract_loss(message: &str) -> Loss { Loss::Fail(AttachFailure::Unrecoverable(LinkError::HostContract { message: message.to_owned() })) }
-    fn connection_loss(failure: ConnectionFailure) -> Loss {
-        lut! { failure;
-            ConnectionFailure::AuthenticationRequired { message } => Loss::Fail(AttachFailure::AuthenticationRequired { detail: message });
-            failure @ ConnectionFailure::Transport(_) => Loss::Retry(LinkError::Connection(failure));
-        }
-    }
 }
 
 #[cfg(test)]

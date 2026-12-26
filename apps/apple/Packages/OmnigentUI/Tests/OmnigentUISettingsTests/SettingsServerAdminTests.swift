@@ -17,7 +17,7 @@
   struct SettingsServerAdminTests {
     private let log = ActionLog()
     private let store: UserDefaults
-    init() throws { store = try makeDefs("settings-server") }
+    init() throws { store = try isolatedDefaults("settings-server") }
     private func srvState(
       panes: [SrvPane] = SrvPane.allCases, _ edit: (inout SrvSt) -> Void = { _ in }
     ) -> SrvSt {
@@ -41,9 +41,6 @@
       }
         ?? ServerSettingsView(state: state, selectedServer: server.binding, actions: actions)
         .makeView()
-    }
-    private func formRoot<Pane: SettingsContent>(_ pane: Pane) -> NSView {
-      settingsFormRoot(store: store, pane)
     }
     @Test func serverSettingsWindowAccountSessionsAdvisorAndFallbackPanes() async throws {
       let (gate, log) = (AsyncGate(), log)
@@ -97,7 +94,7 @@
           .see(["Host's own Git"], hidden: ["Worktrees"]))
         _ = log.take()
         @MainActor func form<Pane: SettingsContent>(_ pane: Pane) -> UIStep {
-          .act { _ = (Side.reset(), $0.show(formRoot(pane))) }
+          .act { _ = (Side.reset(), $0.show(settingsFormRoot(store: store, pane))) }
         }
         try await scr.drive(
           form(

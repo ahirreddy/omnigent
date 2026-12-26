@@ -143,7 +143,7 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
     #endif
     if allowNative, let toolRow {
       clearDetails(drop: true, keep: .tools)
-      let view = mount(&toolItems) { TranscriptTableFoldToolGroup(style: style, disclosures: disclosures) }
+      let view = ensure(&toolItems) { TranscriptTableFoldToolGroup(style: style, disclosures: disclosures) }
       view.group.setRowSizeChanged { [weak self] in self?.itemsSizeChanged() }
       #if os(macOS)
         view.show(toolRow, version: shown.version, width: width)
@@ -257,7 +257,7 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
     } else { detachView(&plan) }
   }
   private func showPlan(_ section: EventSection, expanded: Bool, at top: CGFloat, width: CGFloat, gap: CGFloat) {
-    let card = mount(&plan) { NativePlanCardView(frame: .zero) }
+    let card = ensure(&plan) { NativePlanCardView(frame: .zero) }
     let (key, ctx) = (PlanCard.disclosureKey(section), style.environment.unobservedValues ?? TabCtx())
     card.update(section, expanded: expanded, environment: ctx) { [weak self, weak card] open in
       guard let self, let card, plan === card else { return }
@@ -291,7 +291,7 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
     if !showsLoad { button?.removeFromSuperview() }
     if showsLoading {
       let pad = initialRead ? EmptyTranscriptView.loadingPadding : 0
-      let view = mount(&loading) { LoadingCaptionView(title: "") }
+      let view = ensure(&loading) { LoadingCaptionView(title: "") }
       view.title = initialRead ? EmptyTranscriptView.loadingTitle : TranscriptTableHeader.History.loadingTitle
       view.identify(initialRead ? EmptyTranscriptView.loadingIdentifier : TranscriptTableHeader.History.loadingIdentifier)
       let rowGap = initialRead ? TranscriptTableHeaderView.rowGap(isCLI: false) : gap
@@ -299,7 +299,7 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
     }
     loading?.removeFromSuperview()
     guard showsLoad else { return top }
-    let control = mount(&button) {
+    let control = ensure(&button) {
       NativeButton(
         TranscriptTableHeader.History.loadTitle, symbol: TranscriptTableHeader.History.loadSymbol,
         role: .link, id: TranscriptTableHeader.History.loadIdentifier
@@ -447,25 +447,5 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
         else { 0 }
     }
     func settle() {}
-  }
-  struct TranscriptTableCaptionLabel {
-    static let font = NSFont.preferredFont(forTextStyle: .caption1)
-    static let textHeight = ceil(font.ascender - font.descender + font.leading)
-    static let baseline = NSLayoutManager().defaultBaselineOffset(for: font)
-    let image: NSImage?
-    let imageFrame: CGRect
-    let (textTop, height): (CGFloat, CGFloat)
-    init(symbol: String, font: NSFont = Self.font, weight: NSFont.Weight = .regular) {
-      let base = font == Self.font ? Self.baseline : NSLayoutManager().defaultBaselineOffset(for: font)
-      let textH = ceil(font.ascender - font.descender + font.leading)
-      let cfg = NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: weight)
-      let img = NativeImage.symbol(symbol)?.withSymbolConfiguration(cfg)
-      image = img
-      let size = img?.size ?? .zero
-      let top = img.map { base - font.capHeight / 2 - (size.height - $0.alignmentRect.midY) } ?? 0
-      textTop = -min(0, top)
-      imageFrame = CGRect(origin: cgPoint(0, textTop + top), size: size)
-      height = max(textH, top + size.height) + textTop
-    }
   }
 #endif

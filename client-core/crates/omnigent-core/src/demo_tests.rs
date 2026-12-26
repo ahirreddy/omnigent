@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::client::{
-    sessions::{SessionChange, SummaryStatus},
+    events::SendPayload,
+    sessions::{DEFAULT_PAGE_LIMIT, ListedSessions, SessionChange, SummaryStatus},
     test_support::{DEBUG, record, run},
 };
 use crate::creation::CreationSelection;
@@ -31,7 +32,7 @@ fn sel() -> CreationSelection {
 }
 fn send(core: &ClientCore<DemoTransport>, id: &str, text: &str) -> Result<(), SessionError> {
     core.set_live_session(id, true);
-    run(core.send_message(id, text)).map(|_| ())
+    run(core.send_command(id, text, SendPayload::Message)).map(|_| ())
 }
 fn texts(session: &WorkspaceSession) -> Vec<String> {
     session
@@ -60,11 +61,13 @@ impl WorkspaceStorage for MemoryFile {
 fn sample_sessions_stream_and_interrupt() {
     let core = sample();
     let demo = core.transport();
-    let ids: BTreeSet<String> = run(core.sessions())
-        .unwrap()
-        .into_iter()
-        .map(|s| s.id)
-        .collect();
+    let ids: BTreeSet<String> =
+        run(core.listed_page(None, DEFAULT_PAGE_LIMIT, ListedSessions::WithArchived))
+            .unwrap()
+            .sessions
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
     let rec = record(&core);
     let r = run(core.create_session(&sel(), "  Streaming  ")).unwrap();
     let created = r.summary.clone().unwrap();

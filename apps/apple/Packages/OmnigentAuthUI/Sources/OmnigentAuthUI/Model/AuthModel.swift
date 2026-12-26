@@ -187,8 +187,6 @@ public nonisolated struct ServerDirectory: Hashable, Sendable {
   public var serversAreForced: Bool
   /// User's recent non-managed servers, newest first.
   public var recentServers: [String]
-  /// Whether neither managed nor recent servers are present.
-  public var isEmpty: Bool { managed.isEmpty && recentServers.isEmpty }
   /// Creates a server directory.
   public init(managed: [ManagedServerEntry] = [], serversAreForced: Bool = false, recentServers: [String] = []) {
     (self.managed, self.serversAreForced, self.recentServers) = (managed, serversAreForced, recentServers)
@@ -411,23 +409,6 @@ public nonisolated enum AuthScreen: Hashable, Sendable {
     case .databricksWorkspace(let host, _, _, _): .workspaceSignIn(server: server, workspaceHost: host, banner: banner, isSigningIn: busy)
     case let chosen? where !busy: .browserSignIn(server: server, option: chosen, alternatives: alternatives, banner: banner)
     default: .signingIn(server: server, option: option)
-    }
-  }
-  /// Server associated with this screen, if any.
-  public var server: ServerIdentity? {
-    switch self {
-    case .serverPicker, .discovering: nil
-    case .password(let srv, _, _), .createAccount(let srv, _, _, _), .browserSignIn(let srv, _, _, _), .reauthenticate(let srv, _, _),
-      .workspaceSignIn(let srv, _, _, _), .signingIn(let srv, _), .awaitingBrowserApproval(let srv, _), .connecting(let srv), .unsupported(let srv, _): srv
-    case .signedIn(let account): account.server
-    }
-  }
-  /// Whether work is currently in flight on this screen.
-  public var isBusy: Bool {
-    switch self {
-    case .discovering, .signingIn, .awaitingBrowserApproval, .connecting: true
-    case .password(_, _, let busy), .createAccount(_, _, _, let busy), .workspaceSignIn(_, _, _, let busy): busy
-    case .serverPicker, .browserSignIn, .reauthenticate, .unsupported, .signedIn: false
     }
   }
 }

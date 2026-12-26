@@ -27,8 +27,6 @@ public final class TerminalStore {
     makeController:
       @escaping (CoreTerminalConnection) throws(GhosttyError) -> TerminalSurfaceController
   ) { (self.terminals, self.makeController) = (terminals, makeController) }
-  /// The session identifier.
-  public var sessionID: String { terminals.sessionID }
   /// Returns or creates the surface controller for `terminalID`.
   public func controller(for terminalID: String, permissionLevel: Int64?, hostID: String?)
     -> TerminalSurfaceController?
@@ -56,9 +54,5 @@ public final class TerminalStore {
   /// Detaches `terminalID` and releases its surface controller.
   public func close(_ terminalID: String) {
     controllers.removeValue(forKey: terminalID)?.connection?.stop()
-  }
-  /// Resumes pending reconnects when the app or window becomes visible.
-  public func foreground() {
-    for controller in controllers.values { controller.connection?.foreground() }
   }
 }

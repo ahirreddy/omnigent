@@ -63,7 +63,7 @@ extension NativeViewContext {
   @discardableResult func confirmItem<Item>(_ binding: NativeValue<Item?>, _ title: String, _ message: String, _ accept: String, id: String? = nil, _ action: (@MainActor (Item) -> Void)?) -> Bool {
     confirmItem(binding, { _ in title }, { _ in message }, accept, id: id, action)
   }
-  func loc(_ key: String.LocalizationValue) -> String { String(localized: key, locale: locale) }
+  func loc(_ key: String.LocalizationValue) -> String { locale.loc(key) }
   func bodyLabel(_ text: String, secondary: Bool = false, lines: Int = 0) -> ContentLabel {
     contentLabel(text, font: font(.body), color: secondary ? .secondaryText : .primaryText, lines: lines)
   }
@@ -178,16 +178,16 @@ extension NativeViewContext {
     private func presentArchiveWorktree(title: String, message: String, destructive: String, cancel: @escaping @MainActor () -> Void, finish: @escaping @MainActor (Bool, Bool) -> Void) -> Bool {
       var remember = false
       return presentSheet(title, size: CGSize(width: 420, height: 380), showsDone: false, onDismiss: cancel) { sheet in
-        let opt = SidebarOption("Remember my choice", value: NativeValue({ remember }, { remember = $0 }), id: "archive-worktree-remember", in: sheet)
+        let opt = ContentToggle("Remember my choice", isOn: NativeValue({ remember }, { remember = $0 }), identifier: "archive-worktree-remember", in: sheet)
         func done(_ del: Bool) {
           sheet.dismiss()
           finish(del, remember)
         }
         return NativeScrollPane(content: vCol(Space.medium, insets: ContentInsets(20), [
           sheet.bodyLabel(message), opt,
-          SidebarDialog.button(destructive, role: .destructive, id: "archive-worktree-delete", in: sheet) { done(true) },
-          SidebarDialog.button("Archive Only", role: .accept, id: "archive-worktree-keep", in: sheet) { done(false) },
-          SidebarDialog.button("Cancel", role: .cancel, in: sheet, action: sheet.dismiss),
+          sheet.sheetButton(destructive, role: .destructive, id: "archive-worktree-delete") { done(true) },
+          sheet.sheetButton("Archive Only", role: .accept, id: "archive-worktree-keep") { done(false) },
+          sheet.sheetButton("Cancel", role: .cancel, action: sheet.dismiss),
         ]))
       } != nil
     }
@@ -292,9 +292,9 @@ struct DeleteSessionsSheet {
       dismiss()
       run()
     }
-    root.append(SidebarDialog.footer([
-      SidebarDialog.button("Cancel", role: .cancel, in: ctx) { finish(cancel) },
-      SidebarDialog.button("Delete", role: .destructive, id: "delete-sessions-confirm", in: ctx) { finish { delete(selection.chosen) } },
+    root.append(sheetActionRow(trailing: [
+      ctx.sheetButton("Cancel", role: .cancel) { finish(cancel) },
+      ctx.sheetButton("Delete", role: .destructive, id: "delete-sessions-confirm") { finish { delete(selection.chosen) } },
     ]))
     return root
   }
@@ -303,58 +303,15 @@ struct DeleteSessionsSheet {
     var rows: [NativeView?] = [contentLabel("Optionally delete the local git branches of these worktree sessions. This is irreversible.", font: ctx.font(.callout), color: .secondaryText)]
     if list.count > 1 {
       let ids = Set(list.map(\.id))
-      rows.append(SidebarOption("All branches", value: NativeValue({ selection.chosen == ids }, { selection.chosen = $0 ? ids : [] }), id: "delete-branches-all", in: ctx))
+      rows.append(ContentToggle("All branches", isOn: NativeValue({ selection.chosen == ids }, { selection.chosen = $0 ? ids : [] }), identifier: "delete-branches-all", in: ctx))
     }
     for row in list {
       guard let branch = branches[row.id] else { continue }
-      let val = NativeValue({ selection.chosen.contains(row.id) }, { selection.chosen.set(row.id, $0) })
-      let opt = SidebarOption(branch, value: val, id: "delete-branch-checkbox", label: "Delete branch " + branch, font: Theme.codeFont, in: ctx)
+      let val = NativeValue({ selection.chosen.contains(row.id) }, { selection.chosen.setMember(row.id, present: $0) })
+      let opt = ContentToggle(branch, isOn: val, identifier: "delete-branch-checkbox", label: "Delete branch " + branch, font: Theme.codeFont, in: ctx)
       rows.append(vCol(2, [opt, contentLabel(row.title, font: ctx.font(.caption1), color: .secondaryText, lines: 2)]))
     }
     return vCol(Space.small, insets: ContentInsets(Space.medium), rows)
-  }
-}
-extension Set {
-  mutating func set(_ member: Element, _ present: Bool) { if present { insert(member) } else { remove(member) } }
-}
-final class SidebarOption: NativeSlot {
-  private let observation = NativeObservation()
-  init(_ title: String, value: NativeValue<Bool>, id: String, label: String? = nil, font: NativeFont? = nil, in ctx: NativeViewContext) {
-    super.init(frame: .zero)
-    #if os(macOS)
-      let btn = ContentAction(title, in: ctx) { value.value.toggle() }
-      btn.setButtonType(.switch)
-      btn.font = font ?? ctx.font(.body)
-      btn.configureAccessibility(id: id, label: label ?? title)
-      content = btn
-      observation.bind({ value.value }, update: { [weak btn] in btn?.state = $0 ? .on : .off })
-    #else
-      let toggle = NativeToggle(label: label ?? title, id: id) { value.value = $0 }
-      toggle.isEnabled = ctx.isEnabled
-      let caption = contentLabel(title, font: font ?? ctx.font(.body))
-      caption.configureAccessibility(isElement: false)
-      content = NativeStack.spread(caption, [toggle])
-      observation.bind({ value.value }, update: { [weak toggle] in toggle?.isOn = $0 })
-    #endif
-  }
-}
-enum SidebarDialog {
-  enum Role { case cancel, accept, destructive }
-  static func button(_ title: String, role: Role, id: String? = nil, in ctx: NativeViewContext, action: @escaping @MainActor () -> Void) -> ContentAction {
-    let btn = ContentAction(title, in: ctx, action: action)
-    btn.identify(id)
-    #if os(macOS)
-      (btn.isBordered, btn.bezelStyle, btn.hasDestructiveAction, btn.keyEquivalent) = (true, .push, role == .destructive, role == .cancel ? "\u{1b}" : "\r")
-    #else
-      if role == .destructive { btn.tintColor = .systemRed }
-    #endif
-    return btn
-  }
-  static func footer(_ actions: [ContentAction]) -> NativeStack {
-    let footer = hRow(Space.medium)
-    footer.appendSpace()
-    for action in actions { footer.append(action) }
-    return footer
   }
 }
 /// Server title search results for the Nests picker.
@@ -467,7 +424,7 @@ private final class NestPickerPane: NativeLayoutView {
     private var currentRowHeight: CGFloat = 28
   #endif
   init(context: NativeViewContext) {
-    (cancel, leave) = (SidebarDialog.button("Cancel", role: .cancel, in: context) {}, ContentAction("Remove from Nest", in: context) {})
+    (cancel, leave) = (context.sheetButton("Cancel", role: .cancel) {}, ContentAction("Remove from Nest", in: context) {})
     super.init(frame: .zero)
     addSubview(content)
     configureAccessibility(id: "nest-picker", label: "Move to nest", role: .group)

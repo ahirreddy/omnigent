@@ -67,9 +67,6 @@ impl Budget {
 }
 
 methods! {
-    #[must_use] pub fn host_method_permission(method: &str) -> Option<Option<&'static str>> => "Permission needed by a host method." {
-        HOST_METHODS.iter().find(|(n, _)| *n == method).map(|(_, p)| *p)
-    }
     #[must_use] #[cfg_attr(feature = "uniffi", uniffi::export(name = "extension_granted_methods"))] pub fn granted_host_methods(permissions: &[String]) -> Vec<String> => "Sorted host methods granted by `permissions`." {
         let mut granted: Vec<_> = HOST_METHODS.iter()
             .filter(|(_, p)| p.is_none_or(|need| permissions.iter().any(|h| h == need)))

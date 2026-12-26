@@ -24,12 +24,8 @@ fn val(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap()
 }
 fn recorded() -> Vec<JournalEntry> {
-    let full = format!(
-        "{}/../../fixtures/journal/recorded-journal-newest.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let page = JournalPage::from_value(&val(
-        &std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{full}: {e}"))
+    let page = JournalPage::from_value(&crate::testing::fixture_json(
+        "journal/recorded-journal-newest.json",
     ))
     .unwrap();
     merge_journal_entries(&[&page.data])

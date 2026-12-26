@@ -9,18 +9,6 @@ enum ConversationAdapter {
   static let (offlineStatus, offlineEmptyStatus) = (
     "Offline \u{2014} showing saved messages", "Offline \u{2014} no messages saved for this session"
   )
-  static func state(_ store: ChatStore, summary: CoreSession?) -> ConversationViewState {
-    let paging = history(store)
-    var out = liveState(store, summary: summary)
-    (out.revision, out.hasMoreHistory, out.isLoadingHistory, out.historyReads) = (
-      store.displayRevision, paging.hasMore, paging.isLoading, paging.completedReads
-    )
-    out.rows =
-      store.rows.map(OmnigentUIComponents.Row.init)
-      + ConversationRowsProjection.pendingRows(
-        store.pendingMessages, nativeQueue: store.composer.nativeQueue)
-    return out
-  }
   static func viewer(_ server: OmnigentCoreFFI.ConnectedServer?) -> String? {
     guard let id = server?.userId, !id.isEmpty, id != "local" else { return nil }
     return id
@@ -237,7 +225,7 @@ final class MessageMediaEnvironment {
       download = asyncAction { await WorkspaceFileSaver.save($0, from: store, report: report) }
     #else
       download = asyncAction {
-        await WorkspaceFilePresenter.present($0, from: store, as: .share, report: report)
+        await WorkspaceFilePresenter.present($0, from: store, report: report)
       }
     #endif
     return WorkspaceFileLinks(

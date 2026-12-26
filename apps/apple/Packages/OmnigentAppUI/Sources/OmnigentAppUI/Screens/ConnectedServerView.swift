@@ -585,7 +585,6 @@ public struct ConnectedServerView {
       focused: tabs.currentSessionID ?? grid.lastActive,
       terminal: Set(grid.sessions.filter { tabs.viewMode($0) == .terminal }))
   }
-  // swiftlint:disable cyclomatic_complexity
   func serverLinkOpener(_ fallback: ExternalURLOpener, openSettings: OpenSettingsDestinationAction?)
     -> ExternalURLOpener
   {
@@ -600,32 +599,16 @@ public struct ConnectedServerView {
       guard let server, let route = DeepLinkRoute(webURL: url, server: server) else {
         return await fallback.open(url)
       }
-      if let destination = session.applyImmediateRoute(route) {
-        selection.value = destination
-        return true
+      switch await session.openDeepLinkRoute(
+        route, account: account, settingsServer: settingsServer,
+        select: { selection.value = $0 }, openSettings: openSettings)
+      {
+      case .opened: return true
+      case .failed: return false
+      case .fallback: return await fallback.open(url)
       }
-      switch route {
-      case .home, .register: selection.value = nil
-      case .conversation(let sessionID):
-        selection.value = await session.showLinkedSession(sessionID)
-      case .file(let sessionID, let path, let commentID):
-        guard session.connection.connectedServer?.accountId == account,
-          let destination = await session.showLinkedFile(path, commentID: commentID, in: sessionID)
-        else { return false }
-        selection.value = destination
-      case .message(let sessionID, let messageID):
-        session.transcriptFocus.focus(messageID, in: sessionID)
-        selection.value = await session.showLinkedSession(sessionID)
-      case .settings(let section):
-        guard let openSettings else { return await fallback.open(url) }
-        openSettings(DeepLinkDestinations.settings(section: section, server: settingsServer))
-      case .approval: session.approvalLink = ApprovalLinkRequest(route)
-      case .page, .automation, .workflow, .canvas, .extensionPage: break
-      }
-      return true
     }
   }
-  // swiftlint:enable cyclomatic_complexity
   func openNestPicker(for session: UISession) {
     let list = connection.sessionList
     sidebarModel.nestPicker = NestPickerFlow(

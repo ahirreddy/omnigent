@@ -60,8 +60,6 @@ nonisolated public enum BrowserDownloadState: Sendable, Hashable {
   public func clearFinished(profileIdentifier: String) { items.removeAll { $0.state.isFinal && $0.profileIdentifier == profileIdentifier } }
   /// One profile's downloads, newest first.
   public func items(profileIdentifier: String) -> [BrowserDownload] { items.filter { $0.profileIdentifier == profileIdentifier } }
-  /// Whether anything is still downloading.
-  public var hasActiveDownloads: Bool { items.contains { !$0.state.isFinal } }
 }
 /// Download preferences: the save folder and whether to ask each time.
 @Observable public final class BrowserDownloadSettings {
@@ -156,18 +154,6 @@ public final class KeychainBrowserCredentialStore: BrowserCredentialStore {
   private static func failure(_ operation: String, _ status: OSStatus) -> BrowserError {
     .credentialStoreFailed("Keychain \(operation) failed: \(SecCopyErrorMessageString(status, nil) as String? ?? "OSStatus \(status)") (\(status)).")
   }
-}
-/// Keeps credentials in memory; for tests and previews.
-public final class InMemoryBrowserCredentialStore: BrowserCredentialStore {
-  private var items: [BrowserProtectionSpace: BrowserCredential] = [:]
-  /// Creates an empty store.
-  public init() {}
-  /// Returns the in-memory credential for `space`, if any.
-  public func credential(for space: BrowserProtectionSpace) -> BrowserCredential? { items[space] }
-  /// Stores `credential` for `space` in memory.
-  public func save(_ credential: BrowserCredential, for space: BrowserProtectionSpace) { items[space] = credential }
-  /// Removes any in-memory credential for `space`.
-  public func removeCredential(for space: BrowserProtectionSpace) { items[space] = nil }
 }
 /// A remembered permission decision.
 nonisolated public enum BrowserPermissionDecision: String, Sendable, Hashable, Codable { case allow, deny }

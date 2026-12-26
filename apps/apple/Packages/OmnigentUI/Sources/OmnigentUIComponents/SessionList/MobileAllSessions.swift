@@ -550,7 +550,7 @@
       let (rtl, inset) = (display.env.rtl, display.branch == nil ? 0 : SessionFamilyMetrics.step + SessionFamilyMetrics.lead)
       let trail = max(inset, bounds.width - sizes.trailingWidth)
       func center(_ view: UIView, _ off: CGFloat, _ size: CGSize) {
-        view.frame = bounds.hSlot(off, min(size.width, max(0, bounds.width - off)), size.height, rtl: rtl)
+        view.frame = bounds.horizontalSlot(off, min(size.width, max(0, bounds.width - off)), size.height, rtl: rtl)
       }
       center(harness, display.trailingHarness ? max(inset, trail - sizes.leadingWidth) : inset, sizes.harness)
       center(shared, trail, sizes.shared)

@@ -4,9 +4,9 @@ use serde_json::Value;
 use super::SessionError;
 use super::requests::{invalid_identifier, malformed, session_path};
 use crate::sandbox::{
-    ForkSandboxDefaults, ForkSandboxRepos, GithubRepoList, SANDBOX_PROFILE_LIMIT,
-    SANDBOX_REPO_LABEL, SandboxProfile, SandboxProfilePage, fork_sandbox_repos, github_branches,
-    repository_branches, split_sandbox_workspace,
+    ForkSandboxDefaults, GithubRepoList, SANDBOX_PROFILE_LIMIT, SANDBOX_REPO_LABEL, SandboxProfile,
+    SandboxProfilePage, fork_sandbox_repos, github_branches, repository_branches,
+    split_sandbox_workspace,
 };
 
 fns! {
@@ -48,19 +48,17 @@ client_methods! {
         };
         let profile = match &snapshot.sandbox_profile { Field::Present(v) => decode_profile(v), _ => None };
         let mut defaults = ForkSandboxDefaults {
-            repos: ForkSandboxRepos { repos: original.clone(), notes: Vec::new() },
-            profile, branch_check_error: None,
+            repos: original.clone(), notes: Vec::new(), profile, branch_check_error: None,
         };
         if !original.is_empty() && (original.len() == 1 || self.creation_capabilities().await?.fork_workspaces) {
             match self.get_json(&path, &[]).await.and_then(|v| repository_branches(&v).map_err(malformed(&path))) {
-                Ok(live) => defaults.repos = fork_sandbox_repos(&original, &live),
+                Ok(live) => {
+                    let forked = fork_sandbox_repos(&original, &live);
+                    (defaults.repos, defaults.notes) = (forked.repos, forked.notes);
+                }
                 Err(error) => defaults.branch_check_error = Some(error.to_string()),
             }
         }
         Ok(defaults)
     };
 }
-
-#[cfg(test)]
-#[path = "sandbox_tests.rs"]
-mod tests;

@@ -126,7 +126,6 @@ bool SocketServer::Send(uint64_t id, std::vector<uint8_t> bytes) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto found = connections_.find(id);
     if (found == connections_.end() || found->second->closing) return false;
-    found->second->queued_bytes += bytes.size();
     found->second->outbound.push_back(std::move(bytes));
   }
   Wake();
@@ -144,24 +143,12 @@ void SocketServer::Close(uint64_t id, uint16_t code, const std::string& reason) 
     if (found == connections_.end() || found->second->closing) return;
     Connection& conn = *found->second;
     std::vector<uint8_t> frame = EncodeCloseFrame(code, reason.substr(0, 123));
-    conn.queued_bytes += frame.size();
     conn.outbound.push_back(std::move(frame));
     conn.closing = true;
     conn.close_code = code;
     conn.close_reason = reason;
   }
   Wake();
-}
-
-size_t SocketServer::connection_count() {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return connections_.size();
-}
-
-size_t SocketServer::QueuedBytes(uint64_t id) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  auto found = connections_.find(id);
-  return found == connections_.end() ? 0 : found->second->queued_bytes;
 }
 
 void SocketServer::Accept() {
@@ -259,7 +246,6 @@ bool SocketServer::WriteTo(Connection* conn) {
       return false;
     }
     conn->outbound_offset += static_cast<size_t>(n);
-    conn->queued_bytes -= static_cast<size_t>(n);
     if (conn->outbound_offset == front.size()) {
       conn->outbound.pop_front();
       conn->outbound_offset = 0;

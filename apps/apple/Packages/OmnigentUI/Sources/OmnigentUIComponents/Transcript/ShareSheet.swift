@@ -55,43 +55,10 @@ final class InspectorFormSheet: NativeLayoutView {
     if contentIsAttached { attachmentDidChange?(true) }
   }
   static func strip() -> NativeStack { hRow(Space.small, insets: .sheetBar) }
-  static func action(
-    _ label: String, id: String, primary: Bool = false, cancel: Bool = false,
-    in ctx: NativeViewContext, perform: @escaping @MainActor () -> Void
-  ) -> ContentAction {
-    let button = ContentAction(label, in: ctx, action: perform).named(id)
-    #if os(macOS)
-      (button.isBordered, button.bezelStyle) = (true, .push)
-      if primary { button.keyEquivalent = "\r" }
-      if cancel { button.keyEquivalent = "\u{1b}" }
-    #else
-      if primary {
-        button.configuration?.background.backgroundColor = ctx.controlAccent
-        button.configuration?.baseForegroundColor = .white
-      }
-    #endif
-    return button
-  }
   static func alert(
     _ text: String, symbol: String = "exclamationmark.triangle.fill", color: ThemeColor,
     in ctx: NativeViewContext
   ) -> NativeView { contentCaption(text, symbol: symbol, in: ctx, color: ctx.tint(color)) }
-  static func commitBar(primary: ContentAction, cancel: ContentAction, busy: Bool) -> NativeView {
-    #if os(macOS)
-      let row = strip()
-      row.appendSpace()
-      if busy { row.append(inspectorSpinner(compact: true)) }
-      row.append(cancel)
-      row.append(primary)
-      return row
-    #else
-      primary.configuration?.showsActivityIndicator = busy
-      let stack = vCol(Space.small, insets: .sheetBar)
-      stack.append(primary, fixed: 44)
-      stack.append(cancel, fixed: 44)
-      return stack
-    #endif
-  }
 }
 private final class ShareSheetContent: NativeLayoutView {
   private let (sheet, managed, access) = (InspectorFormSheet(), NativeSlot(), NativeSlot())
@@ -272,9 +239,7 @@ private final class ShareSheetContent: NativeLayoutView {
       row.append(share.named("share-link"))
     }
     row.appendSpace()
-    row.append(
-      InspectorFormSheet.action(
-        "Done", id: "share-done", primary: true, in: ctx, perform: input.done))
+    row.append(ctx.sheetButton("Done", role: .primary, id: "share-done", action: input.done))
     return row
   }
   private func copy(_ link: URL, duration: Duration) {
@@ -395,8 +360,7 @@ private final class ShareMobileContent: NativeSlot {
               "Scan with your phone’s camera to open this \(code.path == nil ? "session" : "file") in Omnigent.",
               font: sheet.font(.body)), SizedContent(tile.makeView(), width: 224, height: 224),
             sheet.formDetail("Existing session permissions apply."),
-            InspectorFormSheet.action(
-              "Close", id: "share-mobile-close", cancel: true, in: sheet, perform: sheet.dismiss),
+            sheet.sheetButton("Close", role: .cancel, id: "share-mobile-close", action: sheet.dismiss),
           ])
         return NativeScrollPane(content: body, centersShortContent: true)
       })
@@ -730,13 +694,13 @@ private final class ForkSheetContent: NativeLayoutView {
       0, (status.map { [vCol(0, insets: pad, [$0])] } ?? []) + [bar(problem: message.blocker)])
   }
   private func bar(problem: String?) -> NativeView {
-    let cancel = InspectorFormSheet.action(
-      state.isCreating ? "Close" : "Cancel", id: "fork-cancel", cancel: true, in: ctx,
-      perform: actions.cancel)
+    let cancel = ctx.sheetButton(
+      state.isCreating ? "Close" : "Cancel", role: .cancel, id: "fork-cancel",
+      action: actions.cancel)
     let recovery = state.kind == .anotherDirectory
     let title = recovery ? "Continue" : (state.needsDestination ? "Clone & start" : "Clone")
-    let commit = InspectorFormSheet.action(
-      title, id: recovery ? "fork-continue" : "fork-clone", primary: true, in: ctx
+    let commit = ctx.sheetButton(
+      title, role: .primary, id: recovery ? "fork-continue" : "fork-clone"
     ) { [weak self] in
       guard let self, !state.isForking, state.startProblem(choices) == nil else { return }
       var submitted = choices
@@ -745,7 +709,7 @@ private final class ForkSheetContent: NativeLayoutView {
     }
     commit.isEnabled = ctx.isEnabled && !state.isForking && problem == nil
     commit.explain(problem)
-    return InspectorFormSheet.commitBar(primary: commit, cancel: cancel, busy: state.isForking)
+    return sheetCommitFooter(primary: commit, cancel: cancel, busy: state.isForking, insets: .sheetBar)
   }
   private func directoryActions(in ctx: NativeViewContext) {
     recent.isHidden = state.recentDirectories.isEmpty

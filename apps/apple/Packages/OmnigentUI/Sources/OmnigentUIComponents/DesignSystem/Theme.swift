@@ -14,28 +14,10 @@ import Synchronization
 nonisolated public enum DesignTokens {
   /// Corner radius for cards and controls.
   public static let radius: CGFloat = 8
-  /// Light-mode page background.
-  public static let lightBackground = NativeColor.white
-  /// Light-mode primary text.
-  public static let lightForeground = NativeColor(red: 0.067, green: 0.090, blue: 0.110, alpha: 1)
   /// Light-mode secondary text.
   public static let lightMutedForeground = NativeColor(red: 0.435, green: 0.435, blue: 0.435, alpha: 1)
-  /// Light-mode hairline borders.
-  public static let lightBorder = NativeColor(red: 0.910, green: 0.925, blue: 0.941, alpha: 1)
-  /// Dark-mode page background.
-  public static let darkBackground = NativeColor(red: 0.118, green: 0.098, blue: 0.153, alpha: 1)
-  /// Dark-mode primary text.
-  public static let darkForeground = NativeColor(red: 0.910, green: 0.925, blue: 0.941, alpha: 1)
   /// Dark-mode secondary text.
   public static let darkMutedForeground = NativeColor(red: 0.572, green: 0.643, blue: 0.702, alpha: 1)
-  /// Dark-mode hairline borders.
-  public static let darkBorder = NativeColor(red: 0.215, green: 0.219, blue: 0.230, alpha: 1)
-  /// Page background for the active color scheme.
-  public static func background(_ scheme: InterfaceScheme) -> NativeColor { scheme == .dark ? darkBackground : lightBackground }
-  /// Primary text color for the active color scheme.
-  public static func foreground(_ scheme: InterfaceScheme) -> NativeColor { scheme == .dark ? darkForeground : lightForeground }
-  /// Hairline border color for the active color scheme.
-  public static func border(_ scheme: InterfaceScheme) -> NativeColor { scheme == .dark ? darkBorder : lightBorder }
 }
 /// Layout width class derived from horizontal size class (iOS) or container width (macOS).
 nonisolated public enum LayoutWidth: Hashable, Sendable {
@@ -113,7 +95,7 @@ enum Theme {
     static let (small, medium): (CGFloat, CGFloat) = (8, DesignTokens.radius)
     static let (large, bubble, composer): (CGFloat, CGFloat, CGFloat) = (16, 20, 24)
   }
-  static let (transcriptWidth, inboxWidth, userMessageWidth): (CGFloat, CGFloat, CGFloat) = (736, 880, 516)
+  static let (transcriptWidth, userMessageWidth): (CGFloat, CGFloat) = (736, 516)
   enum Typography {
     static let proseSize: CGFloat = platformValue(mac: 15, ios: 17)
     static var code: NativeFont { Theme.codeFont }
@@ -162,15 +144,6 @@ enum Theme {
       if count == limit { break }
     }
     return count
-  }
-  static func relativeDate(_ date: Date, now: Date) -> String {
-    let calendar = Calendar.current
-    if calendar.isDate(date, inSameDayAs: now) { return date.formatted(date: .omitted, time: .shortened) }
-    let formatter = DateFormatter()
-    (formatter.calendar, formatter.timeZone) = (calendar, calendar.timeZone)
-    let days = calendar.dateComponents([.day], from: date, to: now).day
-    formatter.setLocalizedDateFormatFromTemplate(days.map { (0..<7).contains($0) } == true ? "EEE" : "MMMd")
-    return formatter.string(from: date)
   }
 }
 /// Brand color layer of one theme in one color scheme.
@@ -453,40 +426,6 @@ public final class ThemeBackdrop: NativeLayoutView {
     }
   }
 }
-final class SidewaysScrollView: NativeLayoutView {
-  private let document: NativeView
-  private var pane: NativeScrollPane?
-  init(content: NativeView) {
-    document = content
-    super.init(frame: .zero)
-    addSubview(content)
-  }
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let natural = document.contentSizeThatFits()
-    let width = limit.width ?? natural.width
-    return CGSize(width: width, height: ceil(natural.height) + Self.legacyScrollerHeight(overflows: natural.width > width + 0.5))
-  }
-  override func arrange(in rect: CGRect) {
-    let size = document.contentSizeThatFits()
-    guard size.width > rect.width + 0.5 else {
-      if let pane {
-        document.removeFromSuperview()
-        pane.removeFromSuperview()
-        self.pane = nil
-        addSubview(document)
-      }
-      document.place(x: isLayoutRightToLeft ? rect.maxX - size.width : rect.minX, y: rect.minY, width: size.width, height: size.height)
-      return
-    }
-    if pane == nil {
-      document.removeFromSuperview()
-      let content = Self.makeHorizontalScrollPane(document)
-      addSubview(content)
-      pane = content
-    }
-    pane?.place(in: rect)
-  }
-}
 extension NativeView {
   /// Counts a body evaluation under `name` for the Debug frame monitor; no-op in Release.
   public func countsRenders(_ name: String) -> Self {
@@ -528,7 +467,6 @@ nonisolated enum LayoutTally {
 }
 #if os(macOS)
   typealias InnerScrollView = NativeInnerScrollView
-  func boundedScrollView(_ content: NativeView, maxHeight: CGFloat) -> NativeScrollPane { NativeScrollPane(content: content, maximumHeight: maxHeight, scrollView: InnerScrollView(frame: .zero)) }
   extension ThemeBackdrop {
     fileprivate func configureFlexibleSizing() { (wantsLayer, autoresizingMask) = (true, [.width, .height]) }
     fileprivate static func sidebarTintColor(_ tint: NativeColor?, appearance: Appearance) -> NativeColor? { !appearance.solid && !appearance.contrast && !appearance.flat ? tint?.applyingOpacity(0.24) : tint }
@@ -546,12 +484,7 @@ nonisolated enum LayoutTally {
       return effect
     }
   }
-  extension SidewaysScrollView {
-    fileprivate static func legacyScrollerHeight(overflows: Bool) -> CGFloat { overflows && NSScroller.preferredScrollerStyle == .legacy ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0 }
-    fileprivate static func makeHorizontalScrollPane(_ document: NativeView) -> NativeScrollPane { NativeScrollPane(content: document, axis: .horizontal, scrollView: InnerScrollView(frame: .zero)) }
-  }
 #else
-  func boundedScrollView(_ content: NativeView, maxHeight: CGFloat) -> NativeScrollPane { NativeScrollPane(content: content, maximumHeight: maxHeight) }
   extension ThemeBackdrop {
     fileprivate func configureFlexibleSizing() { autoresizingMask = [.flexibleWidth, .flexibleHeight] }
     fileprivate static func sidebarTintColor(_ tint: NativeColor?, appearance: Appearance) -> NativeColor? { tint }
@@ -568,9 +501,5 @@ nonisolated enum LayoutTally {
       effect.cornerConfiguration = .corners(radius: .fixed(appearance.radius))
       return effect
     }
-  }
-  extension SidewaysScrollView {
-    fileprivate static func legacyScrollerHeight(overflows: Bool) -> CGFloat { 0 }
-    fileprivate static func makeHorizontalScrollPane(_ document: NativeView) -> NativeScrollPane { NativeScrollPane(content: document, axis: .horizontal, scrollView: UIScrollView(frame: .zero)) }
   }
 #endif

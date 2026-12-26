@@ -99,13 +99,11 @@ final class SwitchGroupsView: NativeSlot {
   init(_ kinds: [SettingsSwitchGroup.Kind], in ctx: NativeViewContext) {
     (self.kinds, self.ctx) = (kinds, ctx)
     super.init(frame: .zero)
-    content = vStack(Theme.Spacing.extraLarge, kinds.map { kind in
+    content = vCol(Theme.Spacing.extraLarge, kinds.map { kind in
       let group = kind.group(ctx.settingsDefaults)
       let views = group.rows.map { $0.makeView(in: ctx) }
       controls += views
-      var title = group.title
-      title.locale = ctx.locale
-      return ctx.group(String(localized: title), views)
+      return ctx.group(ctx.locale.locRes(group.title), views)
     })
     apply(ctx)
   }
@@ -187,7 +185,7 @@ final class PickerVisibilityControls: NativeSlot {
     self.ctx = ctx
     summary = contentLabel("", font: ctx.font(.caption1)).named("settings.picker-visibility-summary")
     (edit, reset, retry) = (ContentAction("Edit…", in: ctx) {}, ContentAction("Show All", in: ctx) {}, ContentAction("Retry", in: ctx) {}.named("settings.picker-visibility-retry"))
-    actions = hStack(8, [retry, edit, reset])
+    actions = hRow(8, [retry, edit, reset])
     super.init(frame: .zero)
     edit.configureAccessibility(id: "settings.picker-visibility-edit", label: "Edit which agents the pickers show")
     reset.configureAccessibility(id: "settings.picker-visibility-reset", label: "Show all agents in the pickers")
@@ -201,7 +199,7 @@ final class PickerVisibilityControls: NativeSlot {
     }
     retry.invoke = { [weak self] in self?.read() }
     let label = ctx.caption("Show in agent pickers", detail: "Choose which of this server's harnesses and agents appear when you start a chat or set a project default. Existing sessions are unaffected, and the entry you have selected always stays visible.")
-    content = ContentPair(vStack(3, [label, summary]), actions)
+    content = ContentPair(vCol(3, [label, summary]), actions)
     update(source, in: ctx)
   }
   deinit { task?.cancel() }
@@ -362,14 +360,14 @@ private final class SettingsDataControls: NativeSlot {
       return flow.status.map { ctx.formDetail($0) }
     }
     let buttons = [
-      ctx.actionButton("Export…", id: "settings.data.export") { [weak self] in self?.save() },
-      ctx.actionButton("Import…", id: "settings.data.import") { [weak self] in self?.open() },
-      ctx.actionButton("Reset to Defaults…", id: "settings.data.reset") { [weak self] in
+      ctx.button("Export…", id: "settings.data.export") { [weak self] in self?.save() },
+      ctx.button("Import…", id: "settings.data.import") { [weak self] in self?.open() },
+      ctx.button("Reset to Defaults…", id: "settings.data.reset") { [weak self] in
         guard let self else { return }
         _ = ctx.setting(\.presentationAnchor, self).confirm("Reset appearance?", message: "This will reset every appearance choice back to its default.", accept: "Reset", destructive: true, action: flow.resetAppearance)
       },
     ]
-    content = ctx.group("Settings data", footer: "Settings files move between this app and Omnigent on the web.", platformValue(mac: [ContentPair(message, hStack(10, buttons))], ios: [message] + buttons))
+    content = ctx.group("Settings data", footer: "Settings files move between this app and Omnigent on the web.", platformValue(mac: [ContentPair(message, hRow(10, buttons))], ios: [message] + buttons))
   }
   #if os(macOS)
     private func save() {

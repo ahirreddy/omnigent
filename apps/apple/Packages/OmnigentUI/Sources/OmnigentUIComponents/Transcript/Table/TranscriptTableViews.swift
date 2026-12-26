@@ -28,14 +28,6 @@ extension MainRunLoop {
     after seconds: TimeInterval, _ work: @escaping @MainActor @Sendable () -> Void
   ) { perform(after: seconds) { MainActor.assumeIsolated { work() } } }
 }
-extension CATransaction {
-  static func withoutActions(_ body: () -> Void) {
-    begin()
-    setDisableActions(true)
-    defer { commit() }
-    body()
-  }
-}
 @MainActor @Observable final class TranscriptTableEnvironment {
   @ObservationIgnored private(set) var unobservedValues: TabCtx?
   @ObservationIgnored private(set) var version: UInt64 = 0
@@ -147,20 +139,15 @@ struct TranscriptStatusPresentation {
   let (isInterrupted, isEmphasized): (Bool, Bool)
   let tint: ThemeColor?
   init?(_ acc: TranscriptTableAccessory, rowID: String, locale: Locale) {
-    func loc(_ res: LocalizedStringResource) -> String {
-      var copy = res
-      copy.locale = locale
-      return String(localized: copy)
-    }
     switch acc {
     case .interrupted:
       (title, symbol, identifier, isInterrupted, tint, isEmphasized) = (
-        loc(InterruptedLabel.title), InterruptedLabel.symbol,
+        locale.locRes(InterruptedLabel.title), InterruptedLabel.symbol,
         InterruptedLabel(rowID: rowID).identifier, true, nil, false)
     case .startupDelivery(let outcome):
       let del = StartupDeliveryLabel(outcome: outcome, rowID: rowID)
       (title, symbol, identifier, isInterrupted, tint, isEmphasized) = (
-        loc(del.title), StartupDeliveryLabel.symbol, del.identifier, false, nil, false)
+        locale.locRes(del.title), StartupDeliveryLabel.symbol, del.identifier, false, nil, false)
     case .promptState(let state):
       (title, symbol, identifier, isInterrupted, tint, isEmphasized) = (
         state.title(locale: locale), state.symbol, "prompt-state-\(rowID)", false, state.color, true)
@@ -317,11 +304,6 @@ nonisolated extension CGRect {
     rtl: Bool
   ) -> CGRect { cgRect(rtl ? containerWidth - leading - width : leading, top, width, height) }
 }
-extension NativeSlot {
-  func apply(update: (NativeView) -> Void, make: () -> NativeView) {
-    if let mounted = content { update(mounted) } else { content = make() }
-  }
-}
 extension NativeLayoutView {
   @discardableResult func fitAndLayout(x: CGFloat = 0, y: CGFloat = 0, width: CGFloat) -> CGFloat {
     let hgt = ceil(preferredSize(in: .init(width: width)).height)
@@ -362,22 +344,6 @@ extension NativeView {
         animations: { self.alpha = value }, completion: { _ in completion?() })
     #endif
   }
-  func mount<View: NativeView>(_ slot: inout View?, make: () -> View) -> View {
-    if let existing = slot {
-      if existing.parentView !== self { addSubview(existing) }
-      return existing
-    }
-    let created = make()
-    slot = created
-    addSubview(created)
-    return created
-  }
-}
-@discardableResult func detachView<View: NativeView>(_ slot: inout View?) -> Bool {
-  guard let view = slot else { return false }
-  view.removeFromSuperview()
-  slot = nil
-  return true
 }
 extension NativeIcon {
   func showSymbol(
@@ -607,15 +573,6 @@ enum TranscriptTableCellKind: Hashable {
     }
   }
   extension NativeView {
-    func ensureHoverTracking(
-      _ slot: inout NSTrackingArea?,
-      options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect]
-    ) {
-      guard slot == nil else { return }
-      let area = NSTrackingArea(rect: .zero, options: options, owner: self)
-      addTrackingArea(area)
-      slot = area
-    }
     func setAccessibilityLabelOptional(_ label: String?) {
       setAccessibilityLabel(label)
       (self as? NSControl)?.cell?.setAccessibilityLabel(label)
@@ -726,7 +683,7 @@ enum TranscriptTableCellKind: Hashable {
         return
       }
       wantsLayer = true
-      CATransaction.withoutActions {
+      withoutLayerAnimations {
         let (clear, opaque) = (CGColor(gray: 0, alpha: 0), CGColor(gray: 0, alpha: 1))
         let (first, last) = isFlipped ? (top, bot) : (bot, top)
         (edgeMask.frame, edgeMask.colors, edgeMask.startPoint, edgeMask.endPoint) = (

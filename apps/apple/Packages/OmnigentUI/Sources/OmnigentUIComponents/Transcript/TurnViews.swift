@@ -503,7 +503,7 @@ final class MessageActionsHost: ContentMenuHost {
     private var hover: NSTrackingArea?
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      ensureHoverTracking(&hover)
+      track(&hover)
     }
     override var acceptsFirstResponder: Bool { true }
     private func mark(_ path: ReferenceWritableKeyPath<MessageActionVisibility, Bool>, _ val: Bool) {

@@ -21,8 +21,6 @@ nonisolated public struct RemoteModifiers: OptionSet, Hashable, Sendable {
   public static let meta = Self(rawValue: 1 << 3)
   /// Caps Lock.
   public static let capsLock = Self(rawValue: 1 << 4)
-  /// Num Lock.
-  public static let numLock = Self(rawValue: 1 << 5)
   /// The left button is down.
   public static let leftButton = Self(rawValue: 1 << 6)
   /// The middle button is down.

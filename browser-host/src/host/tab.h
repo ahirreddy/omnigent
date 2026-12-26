@@ -42,7 +42,6 @@ class Tab : public CefClient,
   void SetHandoff(const std::string& id, const std::optional<std::string>& reason);
   void SetAgentState(const std::string& state);
   bool has_browser() const { return browser_ != nullptr; }
-  bool target_known() const { return !target_id_.empty(); }
   void WhenTargetKnown(std::function<void()> callback);
 
   bool Create(const std::string& url, CefRefPtr<CefRequestContext> context);
@@ -54,7 +53,6 @@ class Tab : public CefClient,
   void Attach(uint64_t connection, const std::string& mode);
   void OnClientMessage(uint64_t connection, const Json& message);
   void Detach(uint64_t connection);
-  size_t viewer_count() const { return viewers_.size(); }
 
   bool StartRecording(const std::string& path, int max_frames, std::string* error);
   int StopRecording();

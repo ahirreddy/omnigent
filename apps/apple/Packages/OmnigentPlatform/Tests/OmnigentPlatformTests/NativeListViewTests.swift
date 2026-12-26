@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OmnigentTestPrimitives
 import Testing
 
 @testable import OmnigentPlatform
@@ -17,21 +18,12 @@ import Testing
   import MetricKit
 #endif
 
-private func pnt(_ across: CGFloat, _ down: CGFloat) -> CGPoint { CGPoint(x: across, y: down) }
-private func dim(_ wid: CGFloat, _ hgt: CGFloat) -> CGSize { CGSize(width: wid, height: hgt) }
-private func box(_ wid: CGFloat, _ hgt: CGFloat) -> CGRect { CGRect(x: 0, y: 0, width: wid, height: hgt) }
-private func chk(_ flags: Bool..., sourceLocation: SourceLocation = #_sourceLocation) { for flag in flags { #expect(flag, sourceLocation: sourceLocation) } }
-private func req<Val>(_ val: Val?, sourceLocation: SourceLocation = #_sourceLocation) throws -> Val { try #require(val, sourceLocation: sourceLocation) }
-private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclosure () throws -> Out) -> Bool {
-  if case .failure(let err) = Result(catching: act) { err is Err } else { false }
-}
-
 @MainActor @Suite struct NativeListAndPrimitivesTests {
   private typealias List = NativeListView
   private final class RowBox: NativeLayoutView { var (boundID, lastState) = (nil as String?, nil as NativeListRowState?) }
   @MainActor @Observable final class ObservedModel { var (text, selected) = (nil as String?, false) }
   private func mount<Section: Hashable, Row: Hashable>(_ list: List<Section, Row>, _ wid: CGFloat = 300, _ hgt: CGFloat = 200) {
-    list.frame = box(wid, hgt)
+    list.frame = box(0, 0, wid, hgt)
     #if os(macOS)
       _ = (list.layoutSubtreeIfNeeded(), list.tableView.layoutSubtreeIfNeeded())
       if list.tableView.numberOfRows > 0 { list.tableView.prepareContent(in: list.tableView.visibleRect) }
@@ -44,10 +36,9 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
   }
   #if os(macOS)
     private func key(_ list: List<Int, String>, _ str: String, _ code: UInt16, _ mods: NSEvent.ModifierFlags = []) {
-      if let evt = NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: mods, timestamp: 0, windowNumber: 0,
-        context: nil, characters: str, charactersIgnoringModifiers: str, isARepeat: false, keyCode: code)
-      { list.tableView.keyDown(with: evt) }
+      if let evt = try? TestEvents.key(characters: str, keyCode: code, modifiers: mods) {
+        list.tableView.keyDown(with: evt)
+      }
     }
   #endif
   @Test func diffsFlatSectionedAndEmpty() {
@@ -92,14 +83,10 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
     chk(diffsOK, replay(dupOld, dupNew, NativeTableRowDiff(from: dupOld, to: dupNew)) == dupNew, firstB?.boundID == "b", secondB === firstB, flat.visibleRowView(for: "c") == nil, shownEmpty, secHidden, headers.contains("s2"), tblOK, !empty.isHidden)
   }
   @Test func selectionKeyboardRevealAndHeights() {
-    var (history, keys, acts) = ([] as [Set<String>], [] as [NativeListKey], [] as [(String, NativeListActivation)])
+    var (history, acts) = ([] as [Set<String>], [] as [(String, NativeListActivation)])
     let list: List<Int, String> = makeList()
     (list.selectionMode, list.activatesOnReturn, list.activatesOnSpace) = (.single(allowsEmpty: true), true, true)
     (list.canSelect, list.onSelectionChanged, list.onActivate) = ({ $0 != "skip" }, { history.append($0) }, { acts.append(($0, $1)) })
-    list.onKeyDown = { key in
-      keys.append(key)
-      return key == .escape || key == .down
-    }
     _ = (list.apply(rows: ["first", "skip", "third"]), mount(list))
     let isSel = { (list.visibleRowView(for: $0) as? RowBox)?.lastState?.isSelected == true }
     list.setSelection(["first"])
@@ -107,24 +94,30 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
     list.requestFocus()
     let movedOK = moved == "third" && list.selection == ["third"] && history == [["third"]] && !isSel("first") && isSel("third")
     #if os(macOS)
-      for (str, code, mods) in [("\r", UInt16(36), NSEvent.ModifierFlags.command), (" ", 49, []), ("", 125, []), ("\u{1b}", 53, [])] { key(list, str, code, mods) }
+      for (str, code, mods) in [("\r", UInt16(36), NSEvent.ModifierFlags.command), (" ", 49, [])] { key(list, str, code, mods) }
       list.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
       let expActs: [NativeListActivation] = [.init(trigger: .keyboard, commandModifier: true), .init(trigger: .keyboard, commandModifier: false)]
-      let keyOK = acts.map(\.0) == ["third", "third"] && acts.map(\.1) == expActs && keys.suffix(2) == [.down, .escape] && list.selection == ["first"]
+      let keyOK = acts.map(\.0) == ["third", "third"] && acts.map(\.1) == expActs && list.selection == ["first"]
     #else
       let keyOK = true
     #endif
     let scr: List<Int, String> = makeList(.fixed(40))
     _ = (scr.apply(rows: (0..<50).map(String.init)), scr.reveal("30", position: .top), mount(scr, 260, 120))
     #if os(macOS)
-      let revOK = abs((scr.scrollView?.contentView.bounds.minY ?? -1) - (scr.rowRect(for: "30")?.minY ?? 0)) < 1
+      let revOK = abs((scr.scrollView?.contentView.bounds.minY ?? -1) - scr.tableView.rect(ofRow: 30).minY) < 1
     #else
-      let revOK = scr.rowRect(for: "30") != nil
+      let revOK = scr.tableView.rectForRow(at: IndexPath(row: 30, section: 0)).minY > 0
     #endif
     var expanded = false
     let noScroll = List<Int, String>(scrolls: false, rowHeight: .measured(estimated: 30) { id, _ in (id == "b" && expanded) ? 90 : 30 }, makeRow: { _ in RowBox(frame: .zero) }, configureRow: { _, _, _ in })
     _ = (noScroll.apply(rows: ["a", "b", "c"]), mount(noScroll, 240, 200))
-    let fit = { noScroll.preferredSize(in: .init(width: 240)).height }, beforeH = (fit(), noScroll.rowRect(for: "b")?.height)
+    let fit = { noScroll.preferredSize(in: .init(width: 240)).height }
+    #if os(macOS)
+      let rowHeightB = { noScroll.tableView.rect(ofRow: 1).height }
+    #else
+      let rowHeightB = { noScroll.tableView.rectForRow(at: IndexPath(row: 1, section: 0)).height }
+    #endif
+    let beforeH = (fit(), rowHeightB())
     expanded = true
     noScroll.invalidateRowHeights(["b"])
     #if os(macOS)
@@ -133,10 +126,10 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
     #else
       let scrOK = true
     #endif
-    chk(initOK, movedOK, keyOK, revOK, beforeH == (90, 30), fit() == 150, noScroll.rowRect(for: "b")?.height == 90, scrOK)
+    chk(initOK, movedOK, keyOK, revOK, beforeH == (90, 30), fit() == 150, rowHeightB() == 90, scrOK)
   }
   @Test func viewsStylingMenusAndControls() throws {
-    let view = NativeView(frame: box(80, 32))
+    let view = NativeView(frame: box(0, 0, 80, 32))
     view.configureAccessibility(id: "demo", label: "Demo", value: "Active", help: "Details", role: .button, isElement: true, selected: true)
     view.setSurface(background: .surfaceFill, border: .separator, borderWidth: 1, cornerRadius: 8, continuous: true)
     _ = (view.setOpacity(0.5), view.setNeedsRedraw(), view.setToolTip("Hint"))
@@ -182,7 +175,7 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       let btnOK = btn.accessibilityActivate()
     #endif
     let blur = NativeBlurSurface(style: .hudWindow, cornerRadius: 12, content: lbl), miniW = mini.intrinsicContentSize.width
-    blur.arrange(in: box(120, 40))
+    blur.arrange(in: box(0, 0, 120, 40))
     chk(
       viewOK, !view.isAttachedToWindow, !firstTrk.isHovered, !trk.isHovered, hovers.isEmpty, icon != nil, mono.lineHeight > 0, mono.boldVariant().pointSize == 13,
       NativeFont.monospacedDigit(size: 13).lineHeight > 0, menuOK, miniW > 0, reg.intrinsicContentSize.width >= miniW, spinning, !reg.isSpinning,
@@ -253,11 +246,6 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       var calls = 0
       @objc func cancel() { calls += 1 }
     }
-    private func withWin(_ view: NSView, _ wid: CGFloat = 340, _ hgt: CGFloat = 180, _ body: (OffscreenWindow<NSView>) throws -> Void) throws {
-      let win = OffscreenWindow(view, width: wid, height: hgt)
-      defer { win.close() }
-      try body(win)
-    }
     @Test func coreShimsAndLifetime() async throws {
       let (first, rep, btn) = (NSTextField(labelWithString: "First"), NSButton(), NSButton()), slot = NativeSlot(content: first)
       slot.content = first
@@ -271,7 +259,7 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
         Pasteboard.copy(txt)
         return Pasteboard.string == txt
       }
-      let (link, badURL, rec, ctx) = try (req(URL(string: "https://example.com/a?b=c")), req(URL(string: "nope://x")), Recorder(), Ctx())
+      let (link, badURL, rec, ctx) = try (reqURL("https://example.com/a?b=c"), reqURL("nope://x"), Recorder(), Ctx())
       try await ExternalURLOpener.open(link)
       let hostOK = autoreleasepool { () -> Bool in
         let host = TestConfiguration(text: "Before", recorder: rec).makeView(in: ctx), editor = host.control
@@ -282,7 +270,7 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       let (minSz, bigSz) = (dim(100, 120), dim(720, 620))
       var frame = CGRect(x: 1, y: 2, width: 3, height: 4)
       let orig = NativeValue(get: { frame }, set: { frame = $0 }).field(\.origin), readOnly = NativeValue.constant(3)
-      (frame.size.width, orig.value, readOnly.value) = (5, pnt(9, 7), 6)
+      (frame.size.width, orig.value, readOnly.value) = (5, pos(9, 7), 6)
       enum Option: NativeContextKey { static let defaultValue = "shared" }
       var child = ctx
       child[Option.self] = "child"
@@ -295,14 +283,14 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
     }
     @Test func viewsLayoutAndSheets() throws {
       var retries = 0
-      try withWin(HostReconnectView(wasAttached: false) { retries += 1 }) { try $0.clickControl(at: 0) }
+      try withWindow(HostReconnectView(wasAttached: false) { retries += 1 }, width: 340, height: 180, resetSideEffects: false) { try $0.clickControl(at: 0) }
       let load = LoadingCaptionView(title: "Loading")
-      try withWin(load) { win in
-        let cap = try req(win.allViews.compactMap { $0 as? NSTextField }.first)
+      try withWindow(load, width: 340, height: 180, resetSideEffects: false) { win in
+        let cap = try req(win.views(NSTextField.self).first)
         load.title = "History"
         chk(retries == 1, cap.stringValue == "History", Ctx(view: load).isDark, load.intrinsicContentSize.height > cap.intrinsicContentSize.height)
       }
-      let stk = NativeStack(.horizontal, spacing: 4, insets: ContentInsets(5)), (first, hid, last) = (NSView(), NSView(), NSView()), rect = box(110, 30)
+      let stk = NativeStack(.horizontal, spacing: 4, insets: ContentInsets(5)), (first, hid, last) = (NSView(), NSView(), NSView()), rect = box(0, 0, 110, 30)
       hid.isHidden = true
       _ = (stk.append(first, fixed: 20), stk.append(hid, fixed: 30), stk.append(last, share: 1), stk.arrange(in: rect))
       let ltrOK = first.frame.minX == 5 && last.frame.width == 76 && last.frame.maxX == 105
@@ -315,14 +303,14 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       _ = (stk.setViews([last, first, add]), stk.arrange(in: rect))
       let doc = NativeStack(views: [NSTextField(wrappingLabelWithString: String(repeating: "Wrap this sentence. ", count: 20))])
       let narrow = doc.contentSizeThatFits(width: 140), pane = NativeScrollPane(content: doc, maximumHeight: 64), cappedH = pane.contentSizeThatFits(width: 140).height
-      pane.arrange(in: box(140, 64))
+      pane.arrange(in: box(0, 0, 140, 64))
       let docH = doc.frame.height
       pane.replaceContent(NSTextField(labelWithString: "Done"))
       chk(
         ltrOK, rtlOK, unhidW == 42, unsafe hid.superview == nil, unsafe add.superview === stk, last.frame.maxX == 105, first.frame.width == 20,
         first.frame.maxX == last.frame.minX - 4, add.frame.minX == 5, narrow.height > doc.contentSizeThatFits(width: 440).height,
         cappedH == 64, docH >= narrow.height, pane.contentSizeThatFits(width: 140).height < 64, unsafe doc.superview == nil)
-      try withWin(NSView(), 480, 360) { win in
+      try withWindow(NSView(), width: 480, height: 360, resetSideEffects: false) { win in
         let tgt = CancelTarget()
         var (dismissals, presented) = (0, nil as Ctx?)
         let hnd = try req(Ctx(view: win.host).presentSheet("Details", size: dim(320, 200), onDismiss: { dismissals += 1 }, content: { ctx in
@@ -372,13 +360,6 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
     for dur in durs { out.record(dur) }
     return out
   }
-  #if DEBUG
-    @MainActor private func waitUntil(seconds: TimeInterval = 1.5, _ cond: () -> Bool) async -> Bool {
-      let end = Date().addingTimeInterval(seconds)
-      while !cond(), Date() < end { guard (try? await Task.sleep(for: .milliseconds(5))) != nil else { return cond() } }
-      return cond()
-    }
-  #endif
   @Test func metricsAndSignposts() {
     var (steady, empty) = (FrameStats(), FrameStats())
     for _ in 0..<60 { steady.record(interval: Self.at60, expected: Self.at60) }
@@ -449,12 +430,12 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
       let (tok1, tok2, tok3) = (DarwinNotifications.observe(one) { hits1 += 1 }, DarwinNotifications.observe(one) { twin += 1 }, DarwinNotifications.observe(two) { hits2 += 1 })
       defer { for tok in [tok2, tok3] { DarwinNotifications.cancel(tok) } }
       _ = unsafe notify_post(two)
-      let hitTwo = await waitUntil { hits2 == 1 }
+      let hitTwo = await eventually(timeout: .milliseconds(1500), step: .milliseconds(5)) { hits2 == 1 }
       _ = unsafe notify_post(one)
-      let hitBoth = await waitUntil { hits1 == 1 && twin == 1 }
+      let hitBoth = await eventually(timeout: .milliseconds(1500), step: .milliseconds(5)) { hits1 == 1 && twin == 1 }
       for token in [tok1, tok1, -1, .max] { DarwinNotifications.cancel(token) }
       _ = unsafe notify_post(one)
-      let (hitTwin, ovf) = await (waitUntil { twin == 2 }, String(repeating: "9", count: 40))
+      let (hitTwin, ovf) = await (eventually(timeout: .milliseconds(1500), step: .milliseconds(5)) { twin == 2 }, String(repeating: "9", count: 40))
       let cmds = PerfCommandFile.commands(in: "1 begin\r\n \n\(ovf) ovf\n-3 neg\nbad\n2  sp \n")
       let temp = FileManager.default.temporaryDirectory.appending(path: "Perf-\(UUID().uuidString)"), missingMod = PerfCommandFile.modified(temp) == nil
       try Data("1 begin\n".utf8).write(to: temp)
@@ -475,14 +456,14 @@ private nonisolated func bad<Err: Error, Out>(_ kind: Err.Type, _ act: @autoclos
         let name = "omnigent-hook-\(UUID().uuidString)"
         var heard: [String] = []
         let host = PerformanceHooks([name]) { heard.append($0) }
-        let win = NSWindow(contentRect: box(20, 20), styleMask: [.borderless], backing: .buffered, defer: false)
+        let win = NSWindow(contentRect: box(0, 0, 20, 20), styleMask: [.borderless], backing: .buffered, defer: false)
         (win.isReleasedWhenClosed, win.contentView) = (false, host)
         host.layoutSubtreeIfNeeded()
         _ = unsafe notify_post("ai.omnigent.perf.\(name)")
-        let gotFirst = await waitUntil { heard == [name] }
+        let gotFirst = await eventually(timeout: .milliseconds(1500), step: .milliseconds(5)) { heard == [name] }
         win.contentView = nil
         _ = unsafe notify_post("ai.omnigent.perf.\(name)")
-        _ = await waitUntil(seconds: 0.1) { false }
+        _ = await eventually(timeout: .milliseconds(100), step: .milliseconds(5)) { false }
         chk(
           mon.link == nil, zeroDur == 0, posDur > 0, mon.second.duration == 0, FrameMonitor.subsystem == "ai.omnigent.perf", met.reads == 1,
           MetricKitLog.logLine("m", Data("{\"a\":1}".utf8)) == "m {\"a\":1}", MetricKitLog.logLine("d", Data([0xFF, 0xFE])) == nil, gotFirst, heard == [name])

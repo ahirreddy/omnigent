@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::client::json::{as_object, opt_bool, opt_str, opt_u64, req_str};
-use crate::macros::{build, choose, methods, pub_consts, pub_enums, pub_structs, table};
+use crate::json::Obj;
+use crate::macros::{choose, decode_obj, methods, pub_consts, pub_enums, pub_structs, table};
 
 pub_consts! {
     pub const AGENT_HARNESSES: [(&str, &str); 6] = table! {
@@ -25,8 +25,8 @@ pub_structs! {
     #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct AgentDraft {
         pub name: String, pub description: String, pub instructions: String, pub harness: String, pub model: String, pub mcp_servers: Vec<McpServerDraft>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ManagedAgent {
-        pub id: String, pub name: String, pub description: Option<String>, pub harness: Option<String>, pub created_at: Option<u64>, pub updated_at: Option<u64>, pub builtin: bool,
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ManagedAgent {
+        pub id: String, pub name: String, pub description: Option<String>, pub harness: Option<String>, pub harness_label: String, pub created_at: Option<u64>, pub updated_at: Option<u64>, pub builtin: bool,
     }
     #[derive(Debug, Clone, PartialEq)] pub struct BundledSession { pub receipt: crate::creation::CreationReceipt, pub launch: crate::fork::RunnerLaunch }
 }
@@ -83,19 +83,29 @@ impl McpServerDraft {
 impl ManagedAgent {
     methods! {
         pub fn from_value(value: &Value) -> Result<Self, String> => "Decodes one agent row.\n# Errors\nA description of the first field with the wrong shape." {
-            let o = as_object(value, "agent")?;
-            Ok(build! { Self {
-                id: req_str(o, "id")?, name: opt_str(o, "name")?.unwrap_or_default(), description: opt_str(o, "description")?,
-                harness: opt_str(o, "harness")?, created_at: opt_u64(o, "created_at")?, updated_at: opt_u64(o, "updated_at")?,
-                builtin: opt_bool(o, "builtin")?.unwrap_or(false),
-            } })
+            let obj = Obj::of(value, "agent")?;
+            let harness = obj.str("harness")?;
+            let harness_label = managed_harness_label(harness.as_deref());
+            decode_obj! { obj => Self {
+                id: req_str, name: str_or, description: str, = harness, = harness_label,
+                created_at: opt_u64, updated_at: opt_u64, builtin: bool,
+            } }
         }
         #[must_use] pub fn harness_label(&self) -> String => "The harness display label." {
-            let harness = self.harness.as_deref().unwrap_or_default();
-            AGENT_HARNESSES.iter().find(|(id, _)| *id == harness)
-                .map_or_else(|| crate::config::session::harness_label(self.harness.as_deref()), |(_, l)| (*l).to_owned())
+            managed_harness_label(self.harness.as_deref())
         }
     }
+}
+
+fn managed_harness_label(harness: Option<&str>) -> String {
+    let raw = harness.unwrap_or_default();
+    AGENT_HARNESSES
+        .iter()
+        .find(|(id, _)| *id == raw)
+        .map_or_else(
+            || crate::config::session::harness_label(harness),
+            |(_, l)| (*l).to_owned(),
+        )
 }
 
 methods! {

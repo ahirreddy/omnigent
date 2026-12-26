@@ -466,7 +466,7 @@ final class DecisionFileRow: NativeLayoutView {
     guard changed || self.divides != divides else { return }
     if changed { content = Content(file, style: style) }
     (self.divides, metrics) = (divides, nil)
-    setTransparentForRedraw()
+    makeTransparentDrawing(redraw: true)
     configureAccessibility(label: content?.label, role: .staticText, isElement: true)
     setToolTip(file.path)
     setNeedsRedraw()

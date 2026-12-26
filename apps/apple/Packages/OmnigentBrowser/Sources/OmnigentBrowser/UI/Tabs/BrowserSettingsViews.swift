@@ -13,7 +13,7 @@ internal import OmnigentPlatform
 final class DownloadSettingsControls: NativeLayoutView {
   private let folder = NativeLabel.browser(style: .callout), askLabel = NativeLabel.browser("Ask where to save each download", lines: 0, style: .callout), ask = NativeToggle(id: "browser.downloads.ask"), change: NativeButton? = browserValue(mac: .bordered(""), touch: nil), stack = NativeStack(.vertical, spacing: 6)
   private var settings: BrowserDownloadSettings?, locale: Locale?
-  init(inForm: Bool) {
+  init() {
     super.init(frame: .zero)
     ask.onChange = { [weak self] in self?.settings?.askBeforeDownload = $0 }
     let folderRow = NativeStack(.horizontal, spacing: 8).with(folder, share: 1)

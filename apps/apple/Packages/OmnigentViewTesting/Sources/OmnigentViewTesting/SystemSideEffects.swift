@@ -16,8 +16,6 @@
       public var alertMessages: [String] = []
       /// Messages of alerts that offered a suppression checkbox.
       public var suppressibleAlertMessages: [String] = []
-      /// How many open or save panels it tried to show.
-      public var panelCount = 0
     }
     private typealias OpenedHandler = @convention(block) (NSRunningApplication?, NSError?) -> Void
     private typealias ResponseHandler = @convention(block) (Int) -> Void
@@ -237,16 +235,13 @@
     }
     private static func installPanels() {
       let run: @convention(c) (NSSavePanel, Selector) -> Int = { _, _ in
-        Self.note { $0.panelCount += 1 }
-        return Self.state.withLock { $0.panelResponse.rawValue }
+        Self.state.withLock { $0.panelResponse.rawValue }
       }
       let sheet: PanelSheet = { _, _, win, done in
-        Self.note { $0.panelCount += 1 }
         done?(
           (Self.windowAnswer(for: win)?.panel ?? Self.state.withLock { $0.panelResponse }).rawValue)
       }
       let begin: @convention(c) (NSSavePanel, Selector, ResponseHandler?) -> Void = { _, _, done in
-        Self.note { $0.panelCount += 1 }
         done?(Self.state.withLock { $0.panelResponse.rawValue })
       }
       let chosen: PanelURL = { panel, sel in

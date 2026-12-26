@@ -276,7 +276,7 @@ private typealias Row = OmnigentUIComponents.Row
     var (openedWins, openedSet) = ([] as [ServerWindowID], [] as [SettingsDestination])
     var asked: [URL] = []
     scratch.desktop.router.requestWindow = {}
-    scratch.desktop.router.attachWindowOpener { openedWins.append($0) }
+    scratch.desktop.router.primaryWindowOpener = { openedWins.append($0) }
     let bind = WindowBinding(ServerWindowID(serverURL: nil))
     let root = ServerWindowRoot(
       id: NativeValue(get: { bind.id }, set: { bind.id = $0 }), services: scratch.services)

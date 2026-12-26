@@ -7,7 +7,6 @@ public import OmnigentUIComponents
 #if os(macOS)
   import AppKit
 #else
-  import QuickLook
   import UIKit
 #endif
 struct WorktreeSeed: Hashable { let folder, branch: String }
@@ -495,12 +494,8 @@ struct WorkspaceFileExport {
   }
 #else
   enum WorkspaceFilePresenter {
-    enum Presentation { case share, quickLook }
-    private static var previewSource: PreviewSource?
-    static func present(
-      _ path: String, from store: WorkspaceStore, as presentation: Presentation,
-      report: @escaping IDAction
-    ) async {
+    static func present(_ path: String, from store: WorkspaceStore, report: @escaping IDAction) async
+    {
       let file: URL
       do {
         file = try WorkspaceFileExport.temporary.write(
@@ -521,31 +516,13 @@ struct WorkspaceFileExport {
         report("No window is showing to share \(WorkspaceFileExport.fileName(of: path)) from.")
         return
       }
-      let controller: UIViewController
-      switch presentation {
-      case .share:
-        controller = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-      case .quickLook:
-        let (preview, dataSource) = (QLPreviewController(), PreviewSource(file: file))
-        (previewSource, preview.dataSource) = (dataSource, dataSource)
-        controller = preview
-      }
+      let controller = UIActivityViewController(activityItems: [file], applicationActivities: nil)
       if let pop = controller.popoverPresentationController {
         let bounds = presenter.view.bounds
         (pop.sourceView, pop.permittedArrowDirections) = (presenter.view, [])
         pop.sourceRect = CGRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1)
       }
       presenter.present(controller, animated: true)
-    }
-    private final class PreviewSource: NSObject, QLPreviewControllerDataSource {
-      let file: URL
-      init(file: URL) { self.file = file }
-      nonisolated func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
-      nonisolated func previewController(
-        _ controller: QLPreviewController, previewItemAt index: Int
-      ) -> any QLPreviewItem {
-        file as NSURL  // swiftlint:disable:this legacy_objc_type
-      }
     }
   }
 #endif

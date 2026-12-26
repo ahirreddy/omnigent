@@ -56,11 +56,11 @@ final class PaneArrangementAnchor: NativeSlot {
   func open() {
     #if os(macOS)
       guard let source else { return }
-      mount(MacAttachedPanel<MacSheetPanel<PaneEditorView>>(
+      mount(MacAttachedPanel<MacSheetPanel>(
         make: { dismiss in
           let view = PaneEditorView().tabWith { $0.dismiss = dismiss }
           return MacSheetPanel(view, size: NSSize(width: 530, height: 445), defaultButton: view.done, firstResponder: view.done, id: "arrange-panes-sheet")
-        }, update: { $0.content.show(source, in: $1) }, dismissed: { [weak self] in self?.content = nil }), in: ctx)
+        }, update: { ($0.contentView as? PaneEditorView)?.show(source, in: $1) }, dismissed: { [weak self] in self?.content = nil }), in: ctx)
     #else
       guard let source, sheet == nil else { return }
       sheet = ctx.presentSheet("Arrange Panes", showsDone: false, onDismiss: { [weak self] in
@@ -338,7 +338,7 @@ final class PaneEditorView: NativeLayoutView {
     }
     presetsRow.isHidden = cnt < 2
     for (preset, btn) in presetBtns {
-      btn.setTitle(loc.locKey(preset.rawValue))
+      btn.setTitle(loc.locText(preset.rawValue))
       btn.isHidden = preset == .grid && cnt < 3
     }
     (selStack.isHidden, selected.value) = (moving, focusName)
@@ -350,7 +350,7 @@ final class PaneEditorView: NativeLayoutView {
     if let moveSrc {
       let prompt = loc.loc("Move \(src.title(moveSrc))")
       moveLbl.value = prompt
-      syncPicker(placePick, &placeSig, [(Self.swapID, loc.loc("Swap positions"))] + TabPaneEdge.allCases.map { ($0.rawValue, loc.locKey($0.label)) }, placement?.rawValue ?? Self.swapID, prompt)
+      syncPicker(placePick, &placeSig, [(Self.swapID, loc.loc("Swap positions"))] + TabPaneEdge.allCases.map { ($0.rawValue, loc.locText($0.label)) }, placement?.rawValue ?? Self.swapID, prompt)
     }
     info.value = loc.loc("Choose a destination pane in the layout.")
     let hideSplits = moving || src.split == nil

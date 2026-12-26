@@ -23,12 +23,12 @@
         + [code.map { det("code", $0) }, rem.map { det("remediation", $0) }].compactMap(\.self) + [
           det("cause", "The cause")
         ]
-      return Fix.activityRow(
+      return TFix.activityRow(
         .error, title: "Turn failed", summary: "The message", details: dets, isFailure: true,
         recovery: rec)
     }
     private func receipt(_ dets: [DetailSection], title: String = "Questions answered") -> Row {
-      var row = Fix.activityRow(
+      var row = TFix.activityRow(
         .answeredDecision, id: "item:answer", title: title, status: "submitted", details: dets)
       row.agent = "claude-native-ui"
       return row
@@ -44,7 +44,7 @@
       func rowV(_ row: Row, _ convActs: Acts = acts) -> NSView {
         MessageRowView(row: row, decoration: .init()).makeView(in: ctx(convActs))
       }
-      try await withSlot(rowV(ans("a", "Body"))) { win in
+      try await withSlot(rowV(TFix.answer("a", "Body"))) { win in
         let menu = try req(win.firstContextMenu())
         let titles = ["Copy", "Fork from Here\u{2026}", "Copy Link", "Share", "Copy Message ID"]
         for item in titles.prefix(3) { try win.choose(item, in: menu) }
@@ -59,9 +59,9 @@
         let longTxt = rep("a", UserPrompt.collapseThreshold + 5)
         let expLbl = UserPrompt.expandTitle(longTxt)
         try await win.drive(
-          .show(rowV(Fix.questionReply("u"))),
+          .show(rowV(TFix.questionReply("u"))),
           .act { try $0.choose("Edit and Resend", in: req($0.firstContextMenu())) },
-          .show(rowV(ans("a"), refused)),
+          .show(rowV(TFix.answer("a"), refused)),
           .exp(
             menuOK && log.take() == ["edit:\u{21AA} Re: Color?\nBlue\n\nLarge"]
               && (try win.firstContextMenu()?.items.first { $0.title.hasPrefix("Fork") }?.isEnabled
@@ -79,13 +79,13 @@
       for _ in 0..<200 where focus.flashedRowID != nil {
         try await Task.sleep(for: .milliseconds(5))
       }
-      var thought = Fix.activityRow(.reasoning, isStreaming: true)
+      var thought = TFix.activityRow(.reasoning, isStreaming: true)
       var liveSt = TranscriptReasoningState(disclosures: disc)
       let liveDur = also({ liveSt.show(thought) }, liveSt.duration)
       thought.isStreaming = false
       liveSt.show(thought)
       chk(focus.flashedRowID == nil, liveDur == nil, liveSt.duration != nil)
-      let catchup = Live.of((0..<10).flatMap { [usr("u\($0)"), ans("a\($0)")] })
+      let catchup = Live.of((0..<10).flatMap { [TFix.user("u\($0)"), TFix.answer("a\($0)")] })
       try await withWindow(
         TableTranscriptHost(conversation: catchup, actions: .init()).makeView(), width: 500,
         height: 232
@@ -95,7 +95,7 @@
         let (scroll, reading) = (try req(drv.scrollView), drv.offset)
         try await win.drive(
           .act { $0.liveScroll(scroll, began: true) },
-          .run { catchup.append(ans("late", "One more line")) }, .run(200),
+          .run { catchup.append(TFix.answer("late", "One more line")) }, .run(200),
           .exp(drv.offset == reading), .act { $0.liveScroll(scroll, began: false) },
           .til(drv.offset > reading + 10))
       }
@@ -167,7 +167,7 @@
         notes: [:])
       try await withSlot(
         ActivityRowView(
-          row: actRow(.terminal, dets: [det("input", "make"), det("stdout", "built")])
+          row: TFix.activityRow(.terminal, details: [det("input", "make"), det("stdout", "built")])
         ).makeView(in: .init())
       ) { win in
         try await win.drive(
@@ -185,8 +185,8 @@
           .exp(opened.entries == [child.id]))
       }
       let rConv = Live.of([
-        tCall("tool"),
-        Fix.activityRow(
+        TFix.toolCall("tool"),
+        TFix.activityRow(
           .retry, id: "retry", title: "Retrying", summary: "Attempt 2", isStreaming: true),
       ])
       try await withTable(rConv, width: 420, height: 720) { drv, ctrl in
@@ -199,9 +199,9 @@
         }
         chk(wasOn, (try? host.firstSubview(LoopingLayerHost.self)) == nil)
       }
-      let aside = actRow(
-        .sidechat, "aside", sum: "Unused",
-        dets: [
+      let aside = TFix.activityRow(
+        .sidechat, id: "aside", summary: "Unused",
+        details: [
           det("question", "Which **task**?"),
           det("answer", "See [notes](https://example.com/notes)."),
         ])
@@ -209,7 +209,7 @@
       (aActs.openSideChat, aActs.openURL) = (
         { sideOpened.append($0) }, { links.add($0.absoluteString) }
       )
-      try await withRows([usr("q"), tCall("call"), aside, ans("a", "Done.")], acts: aActs) {
+      try await withRows([TFix.user("q"), TFix.toolCall("call"), aside, TFix.answer("a", "Done.")], acts: aActs) {
         win, ctrl in
         let card = try req(
           ctrl.cell(aside.id, as: DiscCell.self).content as? TranscriptSideQuestionCard)
@@ -227,7 +227,7 @@
   struct TranscriptMarkersAndWorkedTests {
     init() { Side.reset() }
     private func thought(_ txt: String = "Read **example** source.", live: Bool = false) -> Row {
-      Fix.activityRow(
+      TFix.activityRow(
         .reasoning, id: "thought", summary: "Inspecting", details: [det("summary", txt)],
         isStreaming: live)
     }
@@ -254,10 +254,10 @@
       var subActs = Acts()
       (subActs.openChild, subActs.openSession) = (log.tap("child"), log.tap("session"))
       func subMark(_ id: String) -> Row {
-        actRow(.subagentMarker, id, title: "Completed", sum: "Inspect", dets: [det("session", id)])
+        TFix.activityRow(.subagentMarker, id: id, title: "Completed", summary: "Inspect", details: [det("session", id)])
       }
       try await withRows(
-        [usr("p"), tCall("first"), subMark("nested"), ans("a"), subMark("last")], acts: subActs
+        [TFix.user("p"), TFix.toolCall("first"), subMark("nested"), TFix.answer("a"), subMark("last")], acts: subActs
       ) { win, ctrl in
         let (_, fold) = try ctrl.workedFold()
         _ = (fold.button.axPress(), try await letTasksRun(win))
@@ -270,7 +270,7 @@
           log.take() == ["child nested", "session last"])
       }
       let nConv = Live.of([
-        Fix.activityRow(
+        TFix.activityRow(
           .systemNotice, id: "timer", title: "Timer fired", status: "timer_fired",
           details: [det("body", "Check build")])
       ])
@@ -286,8 +286,8 @@
       }
       let list = Val(ListedTasks.shown(["test"]))
       let links = TaskMarkerLinks(listed: { list.value }, open: { log.add($0 ?? "plan") })
-      let plan = Fix.activityRow(.taskMarker, id: "plan", title: "Made a plan", status: "plan")
-      let task = Fix.activityRow(
+      let plan = TFix.activityRow(.taskMarker, id: "plan", title: "Made a plan", status: "plan")
+      let task = TFix.activityRow(
         .taskMarker, id: "m1", title: "Completed", summary: "Run tests", status: "done",
         details: [det("task", "test", code: true), det("text", "All green"), det("list", "Plan")])
       try await withRows([plan, task], env: ctx(\.taskMarkerLinks, links)) { win, ctrl in
@@ -308,8 +308,8 @@
     }
     @Test func workedFoldsLiveReasoningDiffAndTools() async throws {
       let rows = [
-        usr("q"), thought(), tCall("first", "Read"), tRes("out", "first", out: "Actual"),
-        ans("a", "Done."),
+        TFix.user("q"), thought(), TFix.toolCall("first", title: "Read"), TFix.toolResult("out", callID: "first", output: "Actual"),
+        TFix.answer("a", "Done."),
       ]
       try await withRows(rows) { win, ctrl in
         let (foldIdx, fold) = try ctrl.workedFold()
@@ -318,7 +318,7 @@
         let grp = try content.firstSubview(TranscriptToolSummaryCell.self)
         _ = (grp.header.toggle.performClick(nil), win.settle())
         try req(
-          grp.firstSubview(TranscriptToolGroupChildren.self).cards.first as? TranscriptToolChildCard
+          grp.firstSubview(TranscriptToolGroupChildren.self).cards.first as? TranscriptShellCell
         ).header.toggle.performClick(nil)
         win.settle()
         chk(
@@ -326,7 +326,7 @@
           fold.itemsView == nil, ctrl.disclosures.madeChoice("tool-first") == true)
       }
       let live = Live(
-        conv([usr("q"), thought("First.\n\nInspect **source**.", live: true)], status: .running))
+        TFix.conv([TFix.user("q"), thought("First.\n\nInspect **source**.", live: true)], status: .running))
       try await withTable(live, height: 720) { drv, _ in
         let (win, reason) = (drv.win, try drv.win.first(TranscriptReasoningFold.self))
         let prose = try reason.firstSubview(MessageTextContentView.self)
@@ -398,7 +398,7 @@
         shell.idealHeight > closedH, log.entries == ["resized"], copies == ["echo ok", "ok"],
         shown1, worked.show([grp, tItem], id: "w1", version: 1, width: 340),
         (try? worked.firstSubview(TranscriptReasoningFold.self)) === reason1,
-        !worked.show([tItem, .message(ans("a1", "Unsupported"))], id: "w1", version: 2, width: 340))
+        !worked.show([tItem, .message(TFix.answer("a1", "Unsupported"))], id: "w1", version: 2, width: 340))
     }
   }
 #endif

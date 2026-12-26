@@ -104,7 +104,7 @@ private typealias Keys = AppShortcuts
             id: "home", title: "Home", detail: "Server", symbol: "server.rack",
             target: .server("home"))
         ], hasNextRequest: false)
-      let (performed, srcID, store) = (Val<[PaletteTarget]>([]), UUID(), try makeDefs())
+      let (performed, srcID, store) = (Val<[PaletteTarget]>([]), UUID(), try isolatedDefaults())
       let cmds = PaletteCatalog.entries(state: baseState, commands: SessCmds())
       func palette(search: (@MainActor @Sendable (String, Int) async -> PalRes)? = nil) -> NSView {
         CommandPalette(state: baseState, commands: cmds, findsSessions: false, search: search) {

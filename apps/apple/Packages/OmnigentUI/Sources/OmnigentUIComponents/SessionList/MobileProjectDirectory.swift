@@ -430,38 +430,14 @@
         guard let self else { return false }
         return self.account == account && self.title == title && env.isEnabled && buttons.map(\.id) == ids
       }
-      if let ctrl = buttons.first(where: { $0.id == id }) { return ctrl.menu?(locale).elements(valid) ?? [] }
+      if let ctrl = buttons.first(where: { $0.id == id }) { return MobileTabMenu.elements(ctrl.menu?(locale) ?? [], isCurrent: valid) }
       guard id == SidebarHeadingSource.overflowID(for: title) else { return [] }
-      return buttons.dropFirst(inlineCount).map { ctrl in
-        let (label, img) = (locale.locText(ctrl.title), NativeImage.sym(ctrl.symbol))
-        if let menu = ctrl.menu?(locale) { return UIMenu(title: label, image: img, children: menu.elements(valid)) }
-        let act = UIAction(title: label, image: img) { [weak self] _ in if valid() { self?.buttons.first { $0.id == ctrl.id }?.press?() } }
-        act.accessibilityIdentifier = ctrl.id
-        return act
+      let entries: [TabMenuEntry] = buttons.dropFirst(inlineCount).map { ctrl in
+        let label = locale.locText(ctrl.title)
+        if let sub = ctrl.menu?(locale) { return .submenu(label, sub, symbol: ctrl.symbol) }
+        return .item(label, symbol: ctrl.symbol, id: ctrl.id) { [weak self] in self?.buttons.first { $0.id == ctrl.id }?.press?() }
       }
-    }
-  }
-  final class SidebarHeadingMenu {
-    var title = ""
-    private var items: [(@escaping () -> Bool) -> UIMenuElement] = []
-    static func sidebarMenu() -> SidebarHeadingMenu { SidebarHeadingMenu() }
-    func addSidebarSeparator() {}
-    func addSidebarHeader(_ heading: String) { title = heading }
-    func sidebarSubmenu(_ title: String, symbol: String? = nil, enabled: Bool = true) -> SidebarHeadingMenu {
-      let sub = SidebarHeadingMenu()
-      items.append { valid in UIMenu(title: title, image: symbol.flatMap(NativeImage.sym), children: sub.elements { enabled && valid() }) }
-      return sub
-    }
-    func sidebarAction(_ title: String, symbol: String? = nil, checked: Bool = false, enabled: Bool = true, destructive: Bool = false, perform: @escaping @MainActor () -> Void) {
-      items.append { valid in
-        var attrs: UIMenuElement.Attributes = destructive ? .destructive : []
-        if !enabled { attrs.insert(.disabled) }
-        return UIAction(title: title, image: symbol.flatMap(NativeImage.sym), attributes: attrs, state: checked ? .on : .off) { _ in if enabled && valid() { perform() } }
-      }
-    }
-    func elements(_ valid: @escaping () -> Bool) -> [UIMenuElement] {
-      let kids = items.map { $0(valid) }
-      return title.isEmpty ? kids : [UIMenu(title: title, options: .displayInline, children: kids)]
+      return MobileTabMenu.elements(entries, isCurrent: valid)
     }
   }
   final class MobilePhoneSidebarHeaderView: NativeLayoutView {
@@ -513,16 +489,16 @@
     }
     override func arrange(in rect: CGRect) {
       let (rtl, end) = (isLayoutRightToLeft, rect.width - (close.isHidden ? 0 : closeSize))
-      if !close.isHidden { close.place(in: rect.hSlot(end, closeSize, closeSize, rtl: rtl)) }
+      if !close.isHidden { close.place(in: rect.horizontalSlot(end, closeSize, closeSize, rtl: rtl)) }
       if home.isHidden {
         let target = Theme.Control.target
         let wide = actions.fit(in: end - target - title.intrinsicContentSize.width)
-        back.place(in: rect.hSlot(0, target, target, rtl: rtl))
-        title.place(in: rect.hSlot(target, max(0, end - wide - target), rect.height, rtl: rtl))
-        if !actions.isHidden { actions.place(in: rect.hSlot(end - wide, wide, target, rtl: rtl)) }
+        back.place(in: rect.horizontalSlot(0, target, target, rtl: rtl))
+        title.place(in: rect.horizontalSlot(target, max(0, end - wide - target), rect.height, rtl: rtl))
+        if !actions.isHidden { actions.place(in: rect.horizontalSlot(end - wide, wide, target, rtl: rtl)) }
       } else {
         let wide = max(0, end - homeInset - Space.small)
-        home.place(in: rect.hSlot(homeInset, wide, home.frames(width: wide).size.height, rtl: rtl))
+        home.place(in: rect.horizontalSlot(homeInset, wide, home.frames(width: wide).size.height, rtl: rtl))
       }
     }
   }

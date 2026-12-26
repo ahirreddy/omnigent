@@ -38,8 +38,6 @@ nonisolated public struct BrowserBookmark: Codable, Hashable, Identifiable, Send
   }
   /// Every bookmark (not folders), bar first.
   public var allBookmarks: [BrowserBookmark] { (bar.flattened + other.flattened).filter { !$0.isFolder } }
-  /// Every folder, for "add to" pickers.
-  public var allFolders: [BrowserBookmark] { (bar.flattened + other.flattened).filter(\.isFolder) }
   /// The first bookmark for `url`.
   public func bookmark(for url: URL) -> BrowserBookmark? { allBookmarks.first { $0.url == url } }
   /// Whether `url` is bookmarked.
@@ -53,14 +51,8 @@ nonisolated public struct BrowserBookmark: Codable, Hashable, Identifiable, Send
   /// Adds a bookmark to a folder (the bar by default).
   @discardableResult public func add(url: URL, title: String, to folderID: UUID? = nil) throws(BrowserError) -> BrowserBookmark {
     let bookmark = BrowserBookmark(title: title.isEmpty ? url.absoluteString : title, url: url)
-    try insert(bookmark, into: folderID ?? bar.id)
+    try mutate(missing: "No folder has that ID.") { root in Self.modify(&root, id: folderID ?? bar.id) { Self.append(bookmark, to: &$0, at: nil) } }
     return bookmark
-  }
-  /// Adds a folder.
-  @discardableResult public func addFolder(title: String, to folderID: UUID? = nil) throws(BrowserError) -> BrowserBookmark {
-    let folder = BrowserBookmark(folder: title)
-    try insert(folder, into: folderID ?? bar.id)
-    return folder
   }
   /// Bookmarks `url` in the bar, or removes every bookmark of it.
   @discardableResult public func toggle(url: URL, title: String) throws(BrowserError) -> Bool {
@@ -106,7 +98,6 @@ nonisolated public struct BrowserBookmark: Codable, Hashable, Identifiable, Send
     try commit(bar: nextBar, other: nextOther)
     return (parsed.toolbar + parsed.other).flatMap(\.flattened).filter { !$0.isFolder }.count
   }
-  private func insert(_ item: BrowserBookmark, into folderID: UUID) throws(BrowserError) { try mutate(missing: "No folder has that ID.") { root in Self.modify(&root, id: folderID) { Self.append(item, to: &$0, at: nil) } } }
   private func mutate(missing: String, _ change: (inout BrowserBookmark) -> Bool) throws(BrowserError) {
     var (nextBar, nextOther) = (bar, other)
     guard change(&nextBar) || change(&nextOther) else { throw .notAllowed(missing) }

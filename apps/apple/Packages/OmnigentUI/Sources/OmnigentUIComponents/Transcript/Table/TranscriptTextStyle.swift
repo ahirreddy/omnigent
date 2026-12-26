@@ -117,10 +117,6 @@ import OmnigentPlatform
       codeRadius: Theme.Radius.large, codeChrome: codeChrome, tableChrome: tableChrome)
   }
 }
-private func avatarRoundedBoldFont(size: CGFloat) -> NativeFont {
-  let bold = NativeFont.systemFont(ofSize: size, weight: .bold)
-  return bold.fontDescriptor.withDesign(.rounded).flatMap { NativeFont(descriptor: $0, size: size) } ?? bold
-}
 #if os(macOS)
   extension TranscriptNativeTextStyle {
     @discardableResult func refresh() -> Bool {
@@ -336,7 +332,7 @@ private func avatarRoundedBoldFont(size: CGFloat) -> NativeFont {
         height = (bottom + Gap.row).rounded(.up)
       case .user:
         if hasAvatar {
-          let side = TranscriptAvatarView.size
+          let side = AuthorAvatar.defaultSize
           avatar = cgRect(actionsTrailing - side, 0, side, side)
         }
         let bubbleW = (sizes.map(\.width).max() ?? 0) + 2 * Gap.large
@@ -430,56 +426,7 @@ private func avatarRoundedBoldFont(size: CGFloat) -> NativeFont {
       return size
     }
   }
-  final class TranscriptAvatarView: TranscriptPassiveView {
-    static let (size, minimumScale): (CGFloat, CGFloat) = (24, 0.8)
-    private(set) var initials = ""
-    private var color = NSColor.clear
-    override init(frame: CGRect = .zero) {
-      super.init(frame: frame)
-      configureAccessibility(role: .staticText, isElement: true)
-    }
-    required init?(coder: NSCoder) { nil }
-    func show(author: String) {
-      let (nextInitials, nextColor) = (AuthorAvatar.initials(author), NativeColor(hex: AuthorAvatar.color(for: author)))
-      setToolTip(author)
-      a11y(label: author)
-      guard nextInitials != initials || nextColor != color else { return }
-      (initials, color) = (nextInitials, nextColor)
-      setNeedsRedraw()
-    }
-    static func font(scale: CGFloat) -> NSFont { avatarRoundedBoldFont(size: 11 * scale) }
-    override func draw(_ dirtyRect: NSRect) {
-      color.setFill()
-      NSBezierPath(ovalIn: bounds).fill()
-      func label(_ scale: CGFloat) -> AttrStr { .styled(initials, font: Self.font(scale: scale), color: .white) }
-      let full = label(1)
-      let fullW = full.size().width
-      let text = fullW > bounds.width && fullW > 0 ? label(max(Self.minimumScale, bounds.width / fullW)) : full
-      let size = text.size()
-      text.draw(at: cgPoint(((bounds.width - size.width) / 2).rounded(), ((bounds.height - size.height) / 2).rounded()))
-    }
-  }
 #else
-  final class TranscriptAvatarView: UILabel {
-    private var author = ""
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      (font, textAlignment, textColor, adjustsFontSizeToFitWidth, minimumScaleFactor) = (
-        avatarRoundedBoldFont(size: 11), .center, .white, true, 0.8
-      )
-      (baselineAdjustment, clipsToBounds) = (.alignCenters, true)
-      setSurface(cornerRadius: frame.height / 2, continuous: false)
-      setInteractionEnabled(true)
-      configureAccessibility(role: .staticText, isElement: true)
-    }
-    required init?(coder: NSCoder) { nil }
-    func show(author: String) {
-      guard self.author != author else { return }
-      (self.author, text, backgroundColor) = (author, AuthorAvatar.initials(author), NativeColor(hex: AuthorAvatar.color(for: author)))
-      setToolTip(author)
-      a11y(label: author)
-    }
-  }
   extension TranscriptNativeTextStyle {
     @discardableResult func refresh() -> Bool { environment.values.map { refresh(from: $0, wrapsCode: wrapsCode) } ?? false }
     @discardableResult func refresh(from ctx: TabCtx, wrapsCode: Bool) -> Bool {
@@ -776,7 +723,7 @@ private func avatarRoundedBoldFont(size: CGFloat) -> NativeFont {
       if msg.row.isStreaming {
         actionFooter?.sizeChanged = nil
         detachView(&actionFooter)
-        let status = mount(&responding) { TranscriptRespondingView(style: style) }
+        let status = ensure(&responding) { TranscriptRespondingView(style: style) }
         status.sizeChanged = { [weak self] in self?.owner?.showAgain() }
         status.show(width: width, preparing: msg.isPreparing)
         status.accessibilityCustomActions = msg.isPreparing ? owner.messageAccessibilityActions() : nil
@@ -785,7 +732,7 @@ private func avatarRoundedBoldFont(size: CGFloat) -> NativeFont {
         responding?.sizeChanged = nil
         detachView(&responding)
         if msg.decoration.showsActions || msg.decoration.workedFor != nil {
-          let actions = mount(&actionFooter) { TranscriptCollectionAnswerFooter(style: style) }
+          let actions = ensure(&actionFooter) { TranscriptCollectionAnswerFooter(style: style) }
           actions.sizeChanged = { [weak self] in self?.owner?.showAgain() }
           hgt = actions.show(msg.row, decoration: msg.decoration, width: width)
         } else {

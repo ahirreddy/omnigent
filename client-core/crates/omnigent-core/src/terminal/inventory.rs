@@ -30,9 +30,7 @@ impl TerminalInventory {
         pub fn new(session_id: impl Into<String>) -> Self => "Empty inventory for `session_id`." {
             build! { Self { session_id: session_id.into(), terminals: Vec::new(), activity: BTreeMap::new() } }
         }
-        #[must_use] pub fn session_id(&self) -> &str => "The session." { &self.session_id }
         #[must_use] pub fn terminals(&self) -> &[TerminalResource] => "Terminals in creation order." { &self.terminals }
-        #[must_use] pub fn get(&self, id: &str) -> Option<&TerminalResource> => "Terminal with `id`." { self.terminals.iter().find(|t| t.id == id) }
         pub fn apply_snapshot(&mut self, terminals: Vec<TerminalResource>) => "Replaces list with snapshot, preserving active pulses for remaining terminals." {
             self.terminals = Vec::with_capacity(terminals.len());
             for t in terminals { self.upsert(t); }
@@ -82,9 +80,6 @@ impl TerminalInventory {
         #[must_use] pub fn rows(&self, now_ms: u64) -> Vec<TerminalRow> => "Every terminal with its badge." {
             self.terminals.iter().map(|r| build! { TerminalRow { resource: r.clone(), status: self.status(r, now_ms) } }).collect()
         }
-        #[must_use] pub fn user_shells(&self, now_ms: u64) -> Vec<TerminalRow> => "User shells excluding the agent terminal." {
-            self.rows(now_ms).into_iter().filter(|r| !r.resource.is_agent_terminal()).collect()
-        }
         #[must_use] pub fn next_activity_expiry(&self, now_ms: u64) -> Option<u64> => "Earliest active badge lapse timestamp." {
             self.activity.values().map(|at| at.saturating_add(ACTIVITY_WINDOW_MS)).filter(|e| *e > now_ms).min()
         }
@@ -124,11 +119,15 @@ mod tests {
             r#"{"type":"session.resource.deleted","resource_id":"terminal_zsh_u-1","resource_type":"terminal","session_id":"conv_1"}"#,
         );
         eqs! {
-            TerminalInventory::new("conv_a").session_id() => "conv_a";
             (inv.apply_event(&created, 0), inv.apply_event(&created, 0)) => (Ok(true), Ok(true));
-            (inv.terminals().len(), inv.user_shells(0).len(), inv.apply_event(&pulse, 10_000)) => (2, 1, Ok(true));
+            (inv.terminals().len(), inv.apply_event(&pulse, 10_000)) => (2, Ok(true));
         }
-        let shell = inv.get("terminal_zsh_u-1").unwrap().clone();
+        let shell = inv
+            .terminals()
+            .iter()
+            .find(|t| t.id == "terminal_zsh_u-1")
+            .unwrap()
+            .clone();
         eqs! {
             (inv.status(&shell, 10_000), inv.next_activity_expiry(10_000)) => (TerminalStatus::Active, Some(11_500));
             (inv.status(&shell, 11_500), inv.next_activity_expiry(11_500)) => (TerminalStatus::Idle, None);

@@ -101,16 +101,12 @@ public final class FixtureRemoteBrowserDriver: RemoteBrowserDriverProtocol {
   public nonisolated func key(input: KeyInput) throws { log("key \(input.kind) \(input.key)") }
   /// Records the operation.
   public nonisolated func ime(input: ImeInput) throws { log("ime \(input.op) \(input.text ?? "")") }
-  /// Records the size; the fixture viewport is fixed.
-  public nonisolated func resize(viewport: RemoteViewport) throws { log("resize \(viewport.width)x\(viewport.height)") }
   /// Records the touch.
   public nonisolated func touch(input: TouchInput) throws { log("touch \(input.kind) \(Int(input.x)),\(Int(input.y))") }
   /// Gives this client control.
   public nonisolated func takeControl() { emitState { $0.snapshot.control = .init(owner: .user, holder: .this, userId: nil, handoff: nil) } }
   /// Hands control to the agent.
   public nonisolated func releaseControl() { emitState { $0.snapshot.control = .init(owner: .agent, holder: .nobody, userId: nil, handoff: nil) } }
-  /// Records the reply.
-  public nonisolated func replyDialog(id: String, accept: Bool, text: String?) { log("dialog \(id) \(accept)") }
   /// Records the call.
   public nonisolated func updateSettings(update: RemoteBrowserSettingsUpdate) { log("settings") }
   /// Connects and starts playing.
@@ -359,14 +355,5 @@ private nonisolated struct FixtureFrameEntry: Decodable {
   enum CodingKeys: String, CodingKey {
     case index, offset, length, keyframe
     case ptsMicroseconds = "pts_us"
-  }
-}
-extension RemoteBrowserTabController {
-  /// A local fixture with recorded video. Navigating to a URL containing "small" plays 640×400.
-  public static func fixture(id: String = "btab_fixture", url: String = "https://example.com/") -> RemoteBrowserTabController {
-    FixtureRemoteBrowser.shared.addTab(id: id, url: url)
-    let store = RemoteBrowserStore(sessionID: "fixture", tabID: id)
-    store.attach(using: FixtureRemoteBrowser.shared, mode: .control, hostID: nil)
-    return RemoteBrowserTabController(store: store)
   }
 }

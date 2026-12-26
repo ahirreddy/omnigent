@@ -40,7 +40,7 @@ public struct ServerPickerView: AuthContent {
   /// Creates the server picker screen.
   public init(
     directory: ServerDirectory, prefill: String, banner: AuthBanner?, validator: ServerURLValidator, actions: AuthActions,
-    localSetup: LocalSetupState? = nil, back: (@MainActor () -> Void)? = nil, join: (@MainActor (String) -> Void)? = nil,
+    back: (@MainActor () -> Void)? = nil, join: (@MainActor (String) -> Void)? = nil,
     startLocal: (@MainActor () -> Void)? = nil
   ) {
     (self.directory, self.prefill, self.banner, self.validator, self.actions, self.back, self.join, self.startLocal) =

@@ -235,7 +235,7 @@ nonisolated struct SidebarPeek: Equatable {
     static func read(_ defaults: UserDefaults) -> Self { defaults.string(forKey: "omnigent:sidebar-slide").flatMap(Self.init(rawValue:)) ?? .prerendered }
   }
   @MainActor final class SidebarSlide {
-    static let (duration, inspectorDuration): (CFTimeInterval, CFTimeInterval) = (0.25, 0.2)
+    static let duration: CFTimeInterval = 0.25
     static let collapse: CAAnimation = {
       let animation = CABasicAnimation()
       animation.duration = 0
@@ -244,10 +244,9 @@ nonisolated struct SidebarPeek: Equatable {
     static let animationKey = "sidebar slide"
     static var holdsAnimations = false
     weak var controller: NSSplitViewController?
-    let (mode, isInspector): (SidebarSlideMode, Bool)
+    let mode: SidebarSlideMode
     private weak var sidebarItem: NSSplitViewItem?
     private var (watch, start): (NSKeyValueObservation?, Start?) = (nil, nil)
-    private(set) weak var outgoingInspector: NSView?
     private var (transitions, moved, clipped): ([CALayer], [CALayer], [(layer: CALayer, wasMasking: Bool)]) = ([], [], [])
     private var (clicks, generation): (Any?, Int) = (nil, 0)
     private(set) var isSliding = false
@@ -260,21 +259,9 @@ nonisolated struct SidebarPeek: Equatable {
     private struct Start {
       let hides: Bool
       let detail: NSRect
-      let distance: CGFloat
-      let centeredWidth: CGFloat?
-      func detailOffset(to end: NSRect) -> CGFloat {
-        let shift = detail.midX - end.midX
-        guard let centeredWidth else { return shift }
-        let margin = max(0, (max(detail.width, end.width) - centeredWidth) / 2)
-        return min(margin, max(-margin, shift)) * distance
-      }
     }
-    init(_ controller: NSSplitViewController, mode: SidebarSlideMode, inspector: NSSplitViewItem? = nil) {
-      (self.controller, self.mode, isInspector) = (controller, mode, inspector != nil)
-      if let inspector {
-        (inspector.animations, sidebarItem) = (["collapsed": Self.collapse], inspector)
-        return
-      }
+    init(_ controller: NSSplitViewController, mode: SidebarSlideMode) {
+      (self.controller, self.mode) = (controller, mode)
       guard let sidebar = controller.splitViewItems.first(where: { $0.behavior == .sidebar }) else { return }
       (sidebarItem, sidebar.animations) = (sidebar, ["collapsed": Self.collapse])
       watch = sidebar.observe(\.isCollapsed, options: [.prior, .old, .new]) { [weak self] _, change in
@@ -283,37 +270,16 @@ nonisolated struct SidebarPeek: Equatable {
       }
     }
     nonisolated static func collapsesAtOnce(_ item: NSSplitViewItem) -> Bool { (item.animations["collapsed"] as? CAAnimation)?.duration == 0 }
-    func setInspectorCollapsed(_ collapsed: Bool, animated: Bool, centeredWidth: CGFloat, panel: NSView?, in host: NSView) {
-      guard let sidebarItem else { return }
-      if !animated { finish() }
-      guard sidebarItem.isCollapsed != collapsed else { return }
-      if animated {
-        willSlide(centeredWidth: centeredWidth)
-        if collapsed, start != nil, let panel, panel.isDescendant(of: sidebarItem.viewController.view) {
-          let frame = panel.convert(panel.bounds, to: host)
-          panel.wantsLayer = true
-          host.addSubview(panel)
-          (panel.frame, outgoingInspector) = (frame, panel)
-          clip(host.layer)
-        }
-      }
-      sidebarItem.isCollapsed = collapsed
-      if start != nil { didSlide() }
-    }
     private var detailItem: NSSplitViewItem? { controller?.splitViewItems.last { $0.behavior == .default && $0 !== sidebarItem } }
-    private func willSlide(centeredWidth: CGFloat? = nil) {
-      let distance = isInspector ? remainingInspectorTravel() : 1
+    private func willSlide() {
       finish()
-      if !isInspector {
-        Self.holdsAnimations = true
-        Self.holdAnimationGroup()
-      }
+      Self.holdsAnimations = true
+      Self.holdAnimationGroup()
       guard mode == .prerendered, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
         let controller, controller.isViewLoaded, let window = unsafe controller.view.window,
         window.isVisible, !window.inLiveResize, let sidebar = sidebarItem, let detail = detailItem?.viewController.view
       else { return }
-      start = Start(hides: !sidebar.isCollapsed, detail: detail.convert(detail.bounds, to: nil), distance: distance, centeredWidth: centeredWidth)
-      guard !isInspector else { return }
+      start = Start(hides: !sidebar.isCollapsed, detail: detail.convert(detail.bounds, to: nil))
       for layer in [controller.splitView.layer, Self.titlebar(in: window)?.layer].compactMap({ $0 }) {
         let transition = CATransition()
         (transition.type, transition.duration, transition.timingFunction) = (.fade, Self.duration, CAMediaTimingFunction(name: .easeInEaseOut))
@@ -321,20 +287,11 @@ nonisolated struct SidebarPeek: Equatable {
         transitions.append(layer)
       }
     }
-    private func remainingInspectorTravel() -> CGFloat {
-      if let start { return 1 - start.distance }
-      guard isSliding, let view = outgoingInspector ?? sidebarItem?.viewController.view, view.bounds.width > 0,
-        let layer = view.layer, let move = layer.animation(forKey: Self.animationKey) as? CABasicAnimation
-      else { return 1 }
-      let offset = layer.presentation()?.transform.m41 ?? (move.fromValue as? CGFloat ?? 0)
-      let hidden = min(1, abs(offset) / view.bounds.width)
-      return outgoingInspector == nil ? 1 - hidden : hidden
-    }
     private func didSlide() {
-      let (revision, inspector) = (generation, isInspector)
+      let revision = generation
       MainRunLoop.onMain { [weak self] in
         if self?.generation == revision { self?.animate() }
-        if !inspector { Self.settle() }
+        Self.settle()
       }
     }
     private static func settle() {
@@ -350,7 +307,7 @@ nonisolated struct SidebarPeek: Equatable {
     private func animate() {
       guard let start else { return }
       self.start = nil
-      guard start.distance > 0, let controller, let window = unsafe controller.view.window, let detail = detailItem?.viewController.view, let detailLayer = detail.layer else {
+      guard let controller, let window = unsafe controller.view.window, let detail = detailItem?.viewController.view, let detailLayer = detail.layer else {
         finish()
         return
       }
@@ -358,69 +315,56 @@ nonisolated struct SidebarPeek: Equatable {
       window.layoutIfNeeded()
       guard self.generation == generation else { return }
       isSliding = true
-      let duration = isInspector ? Self.inspectorDuration * start.distance : Self.duration
       let split = controller.splitView
       let bounds = split.convert(split.bounds, to: nil)
-      holdClicks(in: window, inside: isInspector ? bounds : nil)
+      holdClicks(in: window)
       let end = detail.convert(detail.bounds, to: nil)
       let timing = CAMediaTimingFunction(name: .easeInEaseOut)
-      CATransaction.begin()
-      CATransaction.setDisableActions(true)
-      let ends: @Sendable () -> Void = { [weak self] in
-        MainActor.assumeIsolated {
-          guard let self, generation == self.generation else { return }
-          self.finish()
+      withoutLayerAnimations {
+        let ends: @Sendable () -> Void = { [weak self] in
+          MainActor.assumeIsolated {
+            guard let self, generation == self.generation else { return }
+            self.finish()
+          }
+        }
+        CATransaction.setCompletionBlock(ends)
+        MainRunLoop.perform(after: Self.duration + 0.25, ends)
+        if let parent = unsafe detail.superview { clip(parent.layer) }
+        let shift = start.detail.midX - end.midX
+        if shift != 0 { slide(detailLayer, from: shift, timing: timing) }
+        if !start.hides, let sidebar = sidebarItem?.viewController.view, let sidebarLayer = sidebar.layer {
+          let frame = sidebar.convert(sidebar.bounds, to: nil)
+          let offset = frame.midX > end.midX ? bounds.maxX - frame.minX : bounds.minX - frame.maxX
+          slide(sidebarLayer, from: offset, timing: timing)
         }
       }
-      CATransaction.setCompletionBlock(ends)
-      MainRunLoop.perform(after: duration + 0.25, ends)
-      if isInspector { clip(split.layer) }
-      if let parent = unsafe detail.superview, !isInspector || parent !== split { clip(parent.layer, toBounds: !isInspector) }
-      let shift = start.detailOffset(to: end)
-      if shift != 0 { slide(detailLayer, from: shift, duration: duration, timing: timing) }
-      if let sidebar = start.hides ? outgoingInspector : sidebarItem?.viewController.view, let sidebarLayer = sidebar.layer {
-        let frame = sidebar.convert(sidebar.bounds, to: nil)
-        let offset = frame.midX > end.midX ? bounds.maxX - frame.minX : bounds.minX - frame.maxX
-        slide(sidebarLayer, from: start.hides ? offset * (1 - start.distance) : offset * start.distance, to: start.hides ? offset : 0, duration: duration, timing: timing)
-      }
-      CATransaction.commit()
     }
-    private func slide(_ layer: CALayer, from: CGFloat, to: CGFloat = 0, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
+    private func slide(_ layer: CALayer, from: CGFloat, timing: CAMediaTimingFunction) {
       let move = CABasicAnimation(keyPath: "transform.translation.x")
-      (move.fromValue, move.toValue, move.duration, move.timingFunction, move.fillMode, move.isRemovedOnCompletion) = (from, to, duration, timing, .both, false)
+      (move.fromValue, move.toValue, move.duration, move.timingFunction, move.fillMode, move.isRemovedOnCompletion) = (from, 0, Self.duration, timing, .both, false)
       layer.add(move, forKey: Self.animationKey)
       moved.append(layer)
     }
-    private func clip(_ layer: CALayer?, toBounds: Bool = true) {
-      guard let layer, layer.masksToBounds != toBounds else { return }
+    private func clip(_ layer: CALayer?) {
+      guard let layer, !layer.masksToBounds else { return }
       clipped.append((layer, layer.masksToBounds))
-      layer.masksToBounds = toBounds
+      layer.masksToBounds = true
     }
-    private func holdClicks(in window: NSWindow, inside area: NSRect?) {
+    private func holdClicks(in window: NSWindow) {
       guard clicks == nil else { return }
       let number = window.windowNumber
       clicks = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-        guard event.windowNumber == number, area?.contains(event.locationInWindow) != false else { return event }
+        guard event.windowNumber == number else { return event }
         return MainActor.assumeIsolated { self?.isSliding == true } ? nil : event
       }
     }
     func finish() {
       (start, generation) = (nil, generation + 1)
       for layer in moved { layer.removeAnimation(forKey: Self.animationKey) }
-      let panel = outgoingInspector
       for layer in transitions { layer.removeAnimation(forKey: kCATransition) }
       for (layer, wasMasking) in clipped { layer.masksToBounds = wasMasking }
       if let clicks { NSEvent.removeMonitor(clicks) }
-      (moved, outgoingInspector, transitions, clipped, clicks, isSliding) = ([], nil, [], [], nil, false)
-      panel?.removeFromSuperview()
-    }
-    static func controller(holding view: NSView) -> NSSplitViewController? {
-      var ancestor = unsafe view.superview
-      while let current = ancestor {
-        if let split = current as? NSSplitView, let controller = split.delegate as? NSSplitViewController { return controller }
-        ancestor = unsafe current.superview
-      }
-      return nil
+      (moved, transitions, clipped, clicks, isSliding) = ([], [], [], nil, false)
     }
     static func titlebar(in window: NSWindow) -> NSView? {
       var view = unsafe window.standardWindowButton(.closeButton)?.superview

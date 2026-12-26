@@ -229,7 +229,7 @@ final class BrowserFindBar: NativeLayoutView {
       window.makeFirstResponder(commandsActive && page?.window === window ? page : nil)
     }
     fileprivate func installPlatformChrome() {
-      (field.isBordered, field.drawsBackground, field.focusRingType, field.lineBreakMode) = (false, false, .none, .byTruncatingMiddle)
+      field.configureBrowserAddressInput()
       star.onPress = { [model] in model.toggleBookmark() }
       addSubview(star)
       controls.observe { [weak self] in self?.updateMacControls() }
@@ -254,7 +254,7 @@ final class BrowserFindBar: NativeLayoutView {
     fileprivate func arrangePlatformChrome(in rect: CGRect) {
       let height = min(30, rect.height)
       capsule.place(x: 0, y: 0, width: rect.width, height: height)
-      capsule.setSurface(background: NativeColor.primaryLabel.withAlphaComponent(hasFocus ? 0.11 : 0.07), border: NativeColor.controlAccent.withAlphaComponent(0.6), borderWidth: hasFocus ? 1.5 : 0, cornerRadius: height / 2)
+      capsule.styleBrowserAddressCapsule(focused: hasFocus, height: height)
       icon.place(x: leadingX(in: rect, offset: 10, width: 16), y: height / 2 - 8, width: 16, height: 16)
       star.place(x: leadingX(in: rect, offset: rect.width - 30, width: 26), y: 0, width: 26, height: height)
       let (textHeight, textWidth) = (ceil(field.intrinsicContentSize.height), max(1, rect.width - (star.isHidden ? 42 : 66)))
@@ -269,7 +269,7 @@ final class BrowserFindBar: NativeLayoutView {
     fileprivate var value: String { get { stringValue } set { if newValue != stringValue { stringValue = newValue } } }
     fileprivate func selectAllInput() { selectText(nil) }
     fileprivate func resignInput() { if currentEditor() != nil { window?.makeFirstResponder(nil) } }
-    fileprivate func disableAutocorrect() { if let editor = currentEditor() as? NSTextView { (editor.isAutomaticTextReplacementEnabled, editor.isAutomaticSpellingCorrectionEnabled) = (false, false) } }
+    fileprivate func disableAutocorrect() { disableBrowserAddressAutocorrect() }
     override func becomeFirstResponder() -> Bool {
       let accepted = super.becomeFirstResponder()
       if accepted { focusChanged?(true) }

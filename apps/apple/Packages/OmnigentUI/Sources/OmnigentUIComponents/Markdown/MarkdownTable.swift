@@ -213,7 +213,7 @@ extension ControlSizeLimit {
       }
     }
   }
-  final class MacExpandedMarkdownTable: MarkdownSheetPanel {
+  final class MacExpandedMarkdownTable: MacSheetPanel {
     init(table: MDTable, values: TabCtx, owner: NSWindow) {
       super.init(owner: owner, maxW: 960, maxH: 640, minW: 320, minH: 240)
       let style = MTStyle(environment: values, code: MessageCodeFont())

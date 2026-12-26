@@ -31,7 +31,3 @@ client_methods! {
         "PUT", TITLE_INSTRUCTIONS_PATH, &json!({ "instructions": instructions.map(str::trim).filter(|t| !t.is_empty()) }), SessionTitleInstructions::from_value
     );
 }
-
-#[cfg(test)]
-#[path = "user_settings_tests.rs"]
-mod tests;

@@ -282,7 +282,7 @@ public enum AppShortcuts {
     let recent: [WindowMenuCommand] = ctx?.recentSessions.map { rec in
       [.init("Next Recent Session", Keys.recentSessions) { rec.step(1) }, .init("Previous Recent Session", Keys.recentSessionsBack) { rec.step(-1) }]
     } ?? []
-    return [.init("Back", Keys.goBack, ctx?.pageBack?.perform ?? tabs?.goBack), .init("Forward", Keys.goForward, tabs?.goForward)] + recent + [
+    return [.init("Back", Keys.goBack, tabs?.goBack), .init("Forward", Keys.goForward, tabs?.goForward)] + recent + [
       .divider, .init("Command Palette…", Keys.commandPalette, pal?.openPalette),
       .init("Find Session by Name…", Keys.findSession, pal?.findSession), .init("Keyboard Shortcuts…", Keys.keyboardShortcuts, pal?.openShortcuts),
     ]
@@ -424,14 +424,18 @@ extension ServerCommandActions: FocusedActions {
 #if os(macOS)
   extension OmnigentCommands {
     /// Makes a menu that follows the active window as the user changes focus.
-    public func menu(_ title: String, groups: [Group]) -> NSMenu { WorkspaceMenu(title: title, source: self, groups: groups) }
+    public func menu(_ title: String, groups: [Group]) -> NSMenu {
+      let menu = NativeDynamicMenu(title) { for group in groups { append(group, to: $0) } }
+      menu.autoenablesItems = false
+      return menu
+    }
     /// Appends a group to a File or View menu that the desktop also populates.
     public func append(_ group: Group, to menu: NSMenu) {
       let values = context()
       if group == .sessionList {
         let item = menu.addItem(withTitle: "Session List", action: nil, keyEquivalent: "")
         if let commands = values?.sessionListCommands {
-          item.submenu = commands.forwarding { context()?.sessionListCommands }.menu(locale: values?.locale ?? .current)
+          item.submenu = MacTabMenu.menu(commands.forwarding { context()?.sessionListCommands }.entries(locale: values?.locale ?? .current))
         } else {
           item.isEnabled = false
         }
@@ -443,38 +447,13 @@ extension ServerCommandActions: FocusedActions {
           continue
         }
         let (title, shortcut) = (command.title, command.shortcut)
-        let item = WorkspaceMenuItem(command) { items(group, in: context()).first { $0.title == title && $0.shortcut == shortcut }?.run?() }
+        let item = NativeMenuActionItem(
+          title, keyEquivalent: shortcut?.key.input ?? "", modifiers: shortcut?.modifiers ?? [], symbol: command.symbol,
+          perform: command.run == nil ? nil : { items(group, in: context()).first { $0.title == title && $0.shortcut == shortcut }?.run?() })
         if group == .aliases { (item.isHidden, item.allowsKeyEquivalentWhenHidden) = (true, true) }
         menu.addItem(item)
       }
     }
-  }
-  nonisolated private final class WorkspaceMenu: NSMenu, NSMenuDelegate {
-    private let (source, groups): (OmnigentCommands, [OmnigentCommands.Group])
-    @MainActor init(title: String, source: OmnigentCommands, groups: [OmnigentCommands.Group]) {
-      (self.source, self.groups) = (source, groups)
-      super.init(title: title)
-      (delegate, autoenablesItems) = (self, false)
-      menuNeedsUpdate(self)
-    }
-    @available(*, unavailable) required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-    @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
-      menu.removeAllItems()
-      for group in groups { source.append(group, to: menu) }
-    }
-  }
-  nonisolated private final class WorkspaceMenuItem: NSMenuItem, NSMenuItemValidation {
-    private let (available, run): (Bool, @MainActor () -> Void)
-    @MainActor init(_ command: WindowMenuCommand, run: @escaping @MainActor () -> Void) {
-      (self.run, available) = (run, command.run != nil)
-      super.init(title: command.title, action: #selector(invoke), keyEquivalent: "")
-      (target, isEnabled, keyEquivalentModifierMask) = (self, available, [])
-      command.shortcut?.apply(to: self)
-      if let symbol = command.symbol { image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-    }
-    @available(*, unavailable) required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-    @MainActor func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { available }
-    @MainActor @objc private func invoke() { if isEnabled { run() } }
   }
 #else
   /// The scene’s menu bar and hardware-keyboard responder. All actions stay in the current scene.
@@ -500,8 +479,8 @@ extension ServerCommandActions: FocusedActions {
         builder.insertSibling(UIMenu(title: title, children: elements(group, context)), afterMenu: .view)
       }
       if let display = context?.sessionListCommands {
-        let choices = display.forwarding { [weak self] in self?.commandContext()?.sessionListCommands }.menu(locale: context?.locale ?? .current)
-        builder.insertChild(UIMenu(title: "Session List", children: choices.elements { true }), atEndOfMenu: .view)
+        let choices = display.forwarding { [weak self] in self?.commandContext()?.sessionListCommands }.entries(locale: context?.locale ?? .current)
+        builder.insertChild(UIMenu(title: "Session List", children: MobileTabMenu.elements(choices)), atEndOfMenu: .view)
       }
     }
     open override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -755,25 +734,25 @@ struct SessionListCommandActions: FocusedActions {
     if setGroupSort != nil { copy.setGroupSort = { latest()?.setGroupSort?($0, $1) } }
     return copy
   }
-  func menu(locale: Locale) -> SidebarHeadingMenu {
+  func entries(locale: Locale) -> [TabMenuEntry] {
     let savedViews = saved.flatMap { state in savedActions.map { SidebarSavedViewMenu(state: state, actions: $0) } }
-    let menu = DisplayMenu(options: options, showsShared: showsShared, savedViews: savedViews, set: set).sectionMenu(locale: locale)
-    guard let setGroupSort, !groups.isEmpty else { return menu }
-    #if os(macOS)
-      menu.addItem(.separator())
-    #endif
-    var projects: SidebarHeadingMenu?
+    var items = DisplayMenu(options: options, showsShared: showsShared, savedViews: savedViews, set: set).sectionMenu(locale: locale)
+    guard let setGroupSort, !groups.isEmpty else { return items }
+    items.append(.divider)
+    var projectSubmenus: [TabMenuEntry] = []
     for choice in groups {
-      let submenu: SidebarHeadingMenu
+      let sortEntries = TabMenuEntry.choices(
+        SessionGroupSort.allCases.map { ($0, $0.title) },
+        selection: GroupSortPicker(sort: choice.sort) { setGroupSort(choice.group, $0) }.selection)
       if choice.group == .pinned {
-        submenu = menu.sidebarSubmenu(String(localized: "Sort Pinned Sessions By", locale: locale))
+        items.append(.submenu(String(localized: "Sort Pinned Sessions By", locale: locale), sortEntries))
       } else {
-        let projectMenu = projects ?? menu.sidebarSubmenu(String(localized: "Sort Project Sessions By", locale: locale))
-        projects = projectMenu
-        submenu = projectMenu.sidebarSubmenu(choice.title)
+        projectSubmenus.append(.submenu(choice.title, sortEntries))
       }
-      submenu.addSidebarChoices(SessionGroupSort.allCases.map { ($0, $0.title) }, selection: GroupSortPicker(sort: choice.sort) { setGroupSort(choice.group, $0) }.selection)
     }
-    return menu
+    if !projectSubmenus.isEmpty {
+      items.append(.submenu(String(localized: "Sort Project Sessions By", locale: locale), projectSubmenus))
+    }
+    return items
   }
 }

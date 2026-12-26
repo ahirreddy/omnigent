@@ -2,7 +2,6 @@
 
 use thiserror::Error;
 
-use crate::auth::error_text::{PlatformError, connection_error_message};
 use crate::auth::{EntropyError, SecureStoreError};
 use crate::http::TransportError;
 use crate::macros::{lut, methods, pub_enums};
@@ -61,48 +60,25 @@ impl From<SecureStoreError> for DatabricksError {
     }
 }
 
-/// A failure that ends a workspace connection: one of ours, or a platform error the host saw directly (a page load, or a request outside the core).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkspaceFailure<'a> {
-    /// A Databricks sign-in, credential, or session failure.
-    Databricks(&'a DatabricksError),
-    /// A platform error, classified by domain and code.
-    Platform(&'a PlatformError),
-}
-
-methods! {
-    #[must_use] pub fn workspace_error_message(failure: WorkspaceFailure<'_>, internal_features: bool) -> Option<String> => "What to show when a workspace connection fails." {
-        lut! { failure; WorkspaceFailure::Databricks(e) => e.user_message(); WorkspaceFailure::Platform(e) => Some(connection_error_message(e, internal_features)); }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::error_text::{
-        JAMF_COMPLIANCE_MESSAGE, NS_URL_ERROR_CANNOT_FIND_HOST, NS_URL_ERROR_DOMAIN,
-    };
-    use crate::macros::build;
     use crate::testing::{asserts, eqs};
 
     #[test]
-    fn errors_silence_cancellation_sanitize_host_details_and_map_dns_guidance() {
-        use {DatabricksError as E, WorkspaceFailure as F};
+    fn errors_silence_cancellation_and_sanitize_host_details() {
+        use DatabricksError as E;
         let st = E::Storage(SecureStoreError::Unavailable {
             message: "-25308".into(),
         });
         let tr = E::from_transport(TransportError::Other {
             message: "secret".into(),
         });
-        let dns = build! { PlatformError { domain: NS_URL_ERROR_DOMAIN.into(), code: NS_URL_ERROR_CANNOT_FIND_HOST, localized_description: "not found".into() } };
         let r403 = E::Rejected { status: 403 };
         asserts! { E::Cancelled.is_cancelled() && E::Cancelled.user_message().is_none(); !st.to_string().contains("-25308"); !tr.to_string().contains("secret"); }
         eqs! {
             E::from_transport(TransportError::Cancelled).user_message() => None;
-            workspace_error_message(F::Platform(&dns), true).as_deref() => Some(JAMF_COMPLIANCE_MESSAGE);
-            workspace_error_message(F::Platform(&dns), false).as_deref() => Some("not found");
-            workspace_error_message(F::Databricks(&E::Cancelled), true) => None;
-            workspace_error_message(F::Databricks(&r403), true).as_deref() => Some("Databricks rejected session creation (HTTP 403).");
+            r403.user_message().as_deref() => Some("Databricks rejected session creation (HTTP 403).");
         }
     }
 }

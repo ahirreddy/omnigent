@@ -60,9 +60,8 @@ public struct OmnigentSettingsView {
   /// Places edition-specific General groups after the built-in server and shortcut controls.
   public init(
     desktop: DesktopController, recentServers: [URL] = [], extraTabs: [SettingsTabItem] = [],
-    selection: NativeValue<String>? = nil, browserSettings: @escaping @MainActor () -> [DesktopSettingsSection] = { [] }
+    browserSettings: @escaping @MainActor () -> [DesktopSettingsSection] = { [] }
   ) {
-    _ = selection
     (self.desktop, self.recentServers, self.extraTabs, self.browserSettings) =
       (desktop, recentServers, extraTabs, browserSettings)
   }

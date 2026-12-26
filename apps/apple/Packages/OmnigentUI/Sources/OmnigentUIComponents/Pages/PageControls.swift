@@ -29,9 +29,6 @@ extension NativeValue where Value: Equatable {
     })
   }
 }
-extension NativeValue where Value == String {
-  func prefixing(_ limit: Int) -> Self { NativeValue({ value }, { value = String($0.prefix(limit)) }) }
-}
 extension NativeSlot { func display(_ view: NativeView?) { (content, isHidden) = (view, view == nil) } }
 func vCol(_ spacing: CGFloat = Theme.Spacing.small, insets: ContentInsets = .zero, alignment: NativeStack.Alignment = .fill, _ views: [NativeView?] = []) -> NativeStack { NativeStack.column(spacing: spacing, insets: insets, alignment: alignment, views) }
 func vCol(_ views: [NativeView?], insets: ContentInsets = .zero, alignment: NativeStack.Alignment = .fill) -> NativeStack { NativeStack.column(spacing: Theme.Spacing.small, insets: insets, alignment: alignment, views) }
@@ -56,9 +53,21 @@ extension NativeStack {
   func set(_ views: [NativeView?]) { setViews(views.compactMap(\.self)) }
 }
 extension TabMenuEntry {
-  static func item(_ title: String, symbol: String? = nil, id: String? = nil, help: String? = nil, enabled: Bool = true, run: @escaping @MainActor () -> Void) -> TabMenuEntry { .action(.init(title: title, symbol: symbol, identifier: id, help: help, enabled: enabled, run: run)) }
+  static func item(
+    _ title: String, subtitle: String? = nil, symbol: String? = nil, id: String? = nil,
+    help: String? = nil, toolTip: String? = nil, enabled: Bool = true, checked: Bool = false,
+    destructive: Bool = false, run: @escaping @MainActor () -> Void
+  ) -> TabMenuEntry {
+    .action(.init(title: title, subtitle: subtitle, symbol: symbol, identifier: id, help: help, toolTip: toolTip, enabled: enabled, checked: checked, destructive: destructive, run: run))
+  }
+  static func choices<Value: Equatable>(_ options: [(Value, String)], selection: NativeValue<Value>, enabled: Bool = true) -> [TabMenuEntry] {
+    let cur = selection.value
+    return options.map { val, title in .item(title, enabled: enabled, checked: val == cur) { if selection.value != val { selection.value = val } } }
+  }
+  static func choiceSubmenu<Value: Equatable>(_ title: String, _ options: [(Value, String)], selection: NativeValue<Value>, enabled: Bool = true) -> TabMenuEntry {
+    .submenu(title, choices(options, selection: selection, enabled: enabled), enabled: enabled)
+  }
 }
-enum PageButtonStyle { case plain, secondary, primary }
 final class PageSheet: NativeLayoutView {
   struct Validation {
     let enabled: Bool
@@ -145,10 +154,14 @@ extension NativeViewContext {
   func text(_ value: String, style: NativeFont.TextStyle = .body, weight: NativeFont.Weight? = nil, color: NativeColor = .primaryText, lines: Int = 0) -> ContentLabel {
     contentLabel(value, font: font(style, weight: weight), color: color, lines: lines)
   }
-  func button(_ title: String, symbol: String? = nil, iconOnly: Bool = false, style: PageButtonStyle = .plain, help: String? = nil, id: String? = nil, enabled: Bool = true, action: @escaping @MainActor () -> Void) -> ContentAction {
+  func button(
+    _ title: String, symbol: String? = nil, iconOnly: Bool = false, help: String? = nil,
+    id: String? = nil, enabled: Bool = true, tint: NativeColor? = nil,
+    action: @escaping @MainActor () -> Void
+  ) -> ContentAction {
     let control = ContentAction(title, symbol: symbol, iconOnly: iconOnly, in: self, action: action)
-    if style != .plain { control.applyProminentChrome(primary: style == .primary, in: self) }
     control.isEnabled = isEnabled && enabled
+    if let tint { control.setButtonTint(tint) }
     if let help { control.explain(help) }
     if let id { control.identify(id) }
     return control

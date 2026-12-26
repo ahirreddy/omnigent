@@ -267,7 +267,7 @@ final class ComposerActionGroupView: NativeLayoutView {
     if let rect {
       var offset: CGFloat = 0
       func slot(_ size: CGSize, _ space: CGFloat) -> CGRect {
-        let placed = rect.horizontalSlot(offset, width: size.width, height: size.height, rtl: rtl)
+        let placed = rect.horizontalSlot(offset, size.width, size.height, rtl: rtl)
         offset += size.width + space
         return placed
       }

@@ -447,32 +447,7 @@ public enum PairedWorkspaceRequest: Codable, Sendable {
 /// A snapshot or action result returned by the signed-in Mac.
 public enum PairedWorkspaceReply: Codable, Sendable, Equatable {
   case identity(PairedWorkspaceIdentity)
-  case sessions([Session], loaded: Bool)
-  case conversation([Message], loaded: Bool)
-  case sent
   case unavailable(String)
-  /// A session visible to the account that enabled sharing.
-  public struct Session: Codable, Identifiable, Sendable, Equatable {
-    /// Stable identity in the Mac workspace.
-    public let id: String
-    /// Current session title.
-    public let title: String
-    /// Whether the account can only read this session.
-    public let readOnly: Bool
-    /// Creates a session list entry.
-    public init(id: String, title: String, readOnly: Bool) { (self.id, self.title, self.readOnly) = (id, title, readOnly) }
-  }
-  /// A text entry in a shared conversation.
-  public struct Message: Codable, Identifiable, Sendable, Equatable {
-    /// Stable identity in the Mac workspace.
-    public let id: String
-    /// Display name for the message author.
-    public let author: String
-    /// Visible message text.
-    public let text: String
-    /// Creates a transcript entry.
-    public init(id: String, author: String, text: String) { (self.id, self.author, self.text) = (id, author, text) }
-  }
 }
 enum PairedWorkspaceChannel {
   static let serviceType = "_omni-share._tcp"

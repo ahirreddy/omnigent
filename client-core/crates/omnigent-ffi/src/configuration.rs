@@ -4,48 +4,21 @@ use omnigent_core::config::approval as approval_core;
 pub use omnigent_core::config::approval::{ApprovalModeOption, ApprovalRisk};
 use omnigent_core::config::session as core;
 pub use omnigent_core::config::session::{
-    ConfigurationEdit, HarnessChoice, ModelChoice, ReasoningChoice, SessionConfiguration,
+    ConfigurationCatalog, ConfigurationEdit, ConfigurationHost, HarnessChoice, ModelChoice,
+    ReasoningChoice, SessionConfiguration,
 };
-pub use omnigent_core::creation::HarnessReadiness;
+pub use omnigent_core::creation::{HarnessReadiness, HarnessStatus};
 
 use crate::client::ClientCore;
-use crate::macros::{
-    bidi_struct_from, entry_pairs, export_fns, ffi_records, session_methods, u64_of,
-};
+use crate::macros::{export_fns, ffi_records, session_methods, u64_of};
 use crate::sessions::SessionSummary;
 
 ffi_records! {
-    pub struct HarnessStatus { harness: String, readiness: HarnessReadiness }
-    pub struct ConfigurationHost {
-        host_id: String, name: String, status: String,
-        configured_harnesses: Option<Vec<HarnessStatus>>,
-    }
-    [Clone, PartialEq, Eq]
-    pub struct ConfigurationCatalog {
-        agents: Vec<HarnessChoice>, host: Option<ConfigurationHost>,
-        model_options: Vec<ModelChoice>, model_options_error: Option<String>,
-        model_options_identity: Option<SessionConfiguration>,
-    }
     pub struct ConfigurationLabels { harness: String, model: String, effort: String, identity: String }
     pub struct ApprovalModeMenu {
         harness: String, options: Vec<ApprovalModeOption>,
         selected: Option<String>, next: Option<String>,
     }
-}
-
-entry_pairs! {
-    pub(crate) (harness_statuses, harness_map): HarnessReadiness => HarnessStatus { harness, readiness };
-}
-
-bidi_struct_from! {
-    core::ConfigurationHost, ConfigurationHost {
-        same: [host_id, name, status],
-        to_b(h): { configured_harnesses: h.configured_harnesses.map(harness_statuses) },
-        to_a(h): { configured_harnesses: h.configured_harnesses.map(harness_map) },
-    };
-    core::ConfigurationCatalog, ConfigurationCatalog {
-        same: [agents, model_options, model_options_error, model_options_identity], opt_into: [host],
-    };
 }
 
 fn approval_menu(m: approval_core::ApprovalModeMenu, with_next: bool) -> ApprovalModeMenu {
@@ -91,16 +64,16 @@ export_fns! {
         edit
     };
     fn configuration_with_catalog_models(catalog: ConfigurationCatalog, current: SessionConfiguration) -> SessionConfiguration
-        => core::ConfigurationCatalog::from(catalog).configuration_by_adding_model_options(&current);
+        => catalog.configuration_by_adding_model_options(&current);
     fn harness_switch_unavailable_reason(catalog: ConfigurationCatalog, target: HarnessChoice, current: SessionConfiguration) -> Option<String>
-        => core::ConfigurationCatalog::from(catalog).unavailable_reason(&target, &current);
+        => catalog.unavailable_reason(&target, &current);
     fn approval_mode_menu(configuration: SessionConfiguration) -> Option<ApprovalModeMenu>
         => approval_core::approval_mode_menu(&configuration).map(|m| approval_menu(m, true));
 }
 
 session_methods! {
     fwd configuration_snapshot(session_id: String = r) -> SessionSummary => into;
-    fwd configuration_catalog(session_id: String = r) -> ConfigurationCatalog => into;
+    fwd configuration_catalog(session_id: String = r) -> ConfigurationCatalog;
     async fn apply_configuration(session_id: String, edit: ConfigurationEdit) -> SessionSummary
         => into |s| s.apply_configuration(&edit, &session_id);
     async fn switch_harness(session_id: String, target_id: String, baseline: SessionConfiguration) -> SessionSummary

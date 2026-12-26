@@ -1,12 +1,12 @@
 import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
-public import OmnigentPlatform
+import OmnigentPlatform
 
 #if os(macOS)
-  public import AppKit
+  import AppKit
 #else
-  public import UIKit
+  import UIKit
 #endif
 struct TranscriptComposer: SlotContent {
   let draft: ComposerDraft
@@ -24,20 +24,6 @@ struct TranscriptComposer: SlotContent {
 }
 nonisolated enum ComposerDraftText {
   static func hasText(_ text: String) -> Bool { !text.trimmed.isEmpty }
-}
-/// Full-width CLI composer band with prompt, status line, and trailing controls.
-public struct CLIComposer {
-  private let composer: ComposerView
-  /// Binds the CLI editor to a conversation draft, actions, and focus requests.
-  public init(draft: NativeValue<String>, state: ComposerViewState, actions: ComposerActions, focusRequest: Int = 0) {
-    var content = ComposerView(draft: draft, state: state, actions: actions, focusRequest: focusRequest)
-    content.isCLI = true
-    composer = content
-  }
-  /// Builds a terminal-style composer with the conversation's native text editor.
-  public func makeView(in ctx: NativeViewContext = .init()) -> NativeView { composer.makeView(in: ctx) }
-  /// Refreshes state without remounting the text editor.
-  public func update(_ view: NativeView, in ctx: NativeViewContext) { composer.update(view, in: ctx) }
 }
 struct CLIStatusLine {
   let state: ComposerViewState

@@ -67,7 +67,7 @@ private func isSignInRequired(_ phase: ConnectionPhase) -> Bool {
     await waitTen("restore") { second.store.isSignedIn }
     let third = try launchAccounts(
       secure, defaults: defs,
-      routes: mod(accountsRoutes) {
+      routes: modifying(accountsRoutes) {
         $0["/v1/me"] = .json(#"{"detail":"Token revoked"}"#, status: 401)
       })
     await third.connectNow(accountsURL)
@@ -159,7 +159,7 @@ private func isSignInRequired(_ phase: ConnectionPhase) -> Bool {
       session.signIn.onServerChange = { saved = $0 }
       let ctrl = PhoneRelayPairingController(routes: routes)
       let controls = ctrl.actions(for: session) { opened = $0 }
-      let (origin, server) = ("https://team.example.com", try testURL("https://team.example.com"))
+      let (origin, server) = ("https://team.example.com", try reqURL("https://team.example.com"))
       let link = try PhoneRelayLink(
         serverURL: server, host: "desk.local", port: 443, key: PhoneRelayLink.generateKey(),
         sharesAccount: true)
@@ -198,7 +198,7 @@ private func isSignInRequired(_ phase: ConnectionPhase) -> Bool {
   private let tokPath = "/auth/native-token"
   private let pollPath = "/auth/cli-poll"
   private func oidcServer() -> ScriptedServer {
-    run(ScriptedServer()) {
+    applying(ScriptedServer()) {
       $0.routeAll([
         "/.well-known/omnigent.json": ManifestFixtures.oidc,
         "/v1/info": #"{"single_user":false,"accounts_enabled":false}"#,
@@ -455,7 +455,7 @@ private func isSignInRequired(_ phase: ConnectionPhase) -> Bool {
     )
     func recover(_ path: String, host: String?, sandbox: Bool = false) async {
       await recEnv.flow.fork(
-        mod(ForkChoices(agentID: "ag_clone", directory: path, start: false, hostID: host)) {
+        modifying(ForkChoices(agentID: "ag_clone", directory: path, start: false, hostID: host)) {
           $0.isSandbox = sandbox
         }, open: { rec.sessions.append($0) }, report: { rec.reports.append($0) })
     }

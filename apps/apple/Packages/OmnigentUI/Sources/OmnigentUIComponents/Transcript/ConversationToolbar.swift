@@ -105,10 +105,10 @@ private final class BarView: NativeSlot {
     if items.offersTerminal, items.isRegular, !items.tabCarriesViewSwitch {
       let mode = items.mode
       #if os(macOS)
-        let buttons = MacTabModeButtons { mode.value = $0 }
+        let buttons = TabModeSwitchView { mode.value = $0 }
         buttons.show(mode.value, env: ctx, hoverColor: .secondaryText.applyingOpacity(0.1))
       #else
-        let buttons = MobileTabModeSwitch(frame: .zero)
+        let buttons = TabModeSwitchView(frame: .zero)
         buttons.choose = { mode.value = $0 }
         buttons.show(mode.value, in: ctx)
       #endif

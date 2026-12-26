@@ -92,7 +92,3 @@ client_methods! {
         super::projects::project_from(&ack).map_err(uncertain_ack(&path))
     });
 }
-
-#[cfg(test)]
-#[path = "project_settings_tests.rs"]
-mod tests;

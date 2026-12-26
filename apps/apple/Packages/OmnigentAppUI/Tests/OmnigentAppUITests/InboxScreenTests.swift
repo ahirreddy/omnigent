@@ -154,14 +154,14 @@ import Testing
         == mOther.connectedServer?.baseUrl, !hasMem())
     typealias Nav = SettingsNavigator
     let nav2 = Nav()
-    let takenReq = run(nav2) {
+    let takenReq = applying(nav2) {
       $0.show(.server(url: "https://a.example.com", pane: .importSessions))
     }.takeServerRequest()
     chk(
       Nav().tab == Nav.generalTab, nav2.tab == Nav.serversTab,
       takenReq?.url == "https://a.example.com", takenReq?.pane == .importSessions,
       nav2.takeServerRequest() == nil,
-      run(nav2) { $0.show(.tab(Nav.terminalTab)) }.tab == Nav.terminalTab)
+      applying(nav2) { $0.show(.tab(Nav.terminalTab)) }.tab == Nav.terminalTab)
     for item in [
       RouteExpect(
         dest: .tab(Nav.appearanceTab), scene: localBase, url: localBase, page: .app(.appearance)),
@@ -182,9 +182,9 @@ import Testing
     for _ in 0..<2 { router.screenAppeared() }
     chk(
       router.path == [.server(.archived)], router.navigator.takeServerRequest()?.url == localBase,
-      run(router) { $0.appearance.open?() }.path == [.app(.appearance)],
-      run(router) { $0.screen.open?() }.path.isEmpty,
-      run(router) { $0.notifications.open?() }.path == [.app(.notifications)])
+      applying(router) { $0.appearance.open?() }.path == [.app(.appearance)],
+      applying(router) { $0.screen.open?() }.path.isEmpty,
+      applying(router) { $0.notifications.open?() }.path == [.app(.notifications)])
   }
   @Test func workspaceFileExportWritesAndReplacesCleanly() throws {
     try withTempDir("WorkspaceExportDownload") { dir in

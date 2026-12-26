@@ -10,12 +10,12 @@ use crate::macros::pub_structs;
 pub(crate) use catalog::asset_path;
 pub use catalog::{
     Extension, ExtensionBundle, ExtensionNavigation, ExtensionNavigationEntry, ExtensionPage,
-    decode_catalog, navigation_entries, resolve_page,
+    decode_catalog, navigation_entries,
 };
 pub use document::{build_extension_document, build_host_page};
 pub use messages::{
     ExtensionInbound, dispose_message, error_response_message, event_message, granted_host_methods,
-    host_method_permission, init_message, parse_inbound, response_message,
+    init_message, parse_inbound, response_message,
 };
 pub use params::{
     StorageWrite, cached_projects_result, external_url_param, new_session_project_param,
@@ -29,14 +29,8 @@ pub use sessions::{
 
 /// Marks every bridge message, both ways.
 pub const EXTENSION_RPC_SOURCE: &str = "omnigent-extension";
-/// The bridge protocol version this host speaks.
-pub const EXTENSION_RPC_VERSION: u32 = 1;
 /// The largest request, event or response, counted as the web counts it.
 pub const MAX_EXTENSION_MESSAGE_BYTES: usize = 64 * 1024;
-/// Requests an extension may have in flight at once.
-pub const MAX_PENDING_HOST_REQUESTS: u32 = 32;
-/// How long a host method may take, and how long a page may take to say it is ready.
-pub const HOST_REQUEST_TIMEOUT_SECONDS: u32 = 10;
 /// The longest error text sent to an extension or shown for one.
 pub const MAX_ERROR_CHARS: usize = 512;
 

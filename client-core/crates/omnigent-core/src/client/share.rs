@@ -57,8 +57,6 @@ fns! {
     };
 }
 client_methods! {
-    pub async fn session_grants(&self, session_id: &str) -> Vec<SessionGrant> =>
-        self.session_permissions(session_id).await.map(|p| p.grants);
     pub async fn workspace_sharing(&self, session_id: &str) -> WorkspaceSharing => {
         let path = session_path(session_id, "")?;
         WorkspaceSharing::from_snapshot(&path, dispatch!(self, self.get_json(&path, &[]).await)?)
@@ -120,7 +118,7 @@ mod tests {
             chk! { run(core.grant_session_access("conv_a", u, lvl)) => Err(E::InvalidIdentifier { .. }); }
         }}
         let writes_before = core.transport().writes().len();
-        let grants = run(core.session_grants("conv_a")).unwrap();
+        let grants = run(core.session_permissions("conv_a")).unwrap().grants;
         let granted = run(core.grant_session_access("conv_a", " bob@x.com ", 2))
             .unwrap()
             .level;
@@ -142,7 +140,7 @@ mod tests {
             .queue_ok("GET", PERMS, [page("a"), page("a")]);
         chk! {
             run(core.grant_session_access("s1", "ada", 2)) => Err(E::DeliveryUncertain { .. });
-            run(core.session_grants("conv_b")) => Err(E::MalformedResponse { .. });
+            run(core.session_permissions("conv_b")) => Err(E::MalformedResponse { .. });
         }
         let capped = core_queue_ok(
             "GET",
@@ -150,12 +148,9 @@ mod tests {
             (0..=MAX_GRANT_PAGES).map(|i| page(&format!("c{i}"))),
         );
         eqs! {
-            run(core.session_grants("conv_a")) => Err(E::InvalidPagination);
-            run(capped.session_grants("conv_a")).unwrap() => [];
+            run(core.session_permissions("conv_a")) => Err(E::InvalidPagination);
+            run(capped.session_permissions("conv_a")).unwrap().grants => [];
             capped.transport().taken().iter().filter(|r| path_of(r).ends_with("/permissions")).count() => MAX_GRANT_PAGES;
         }
     }
 }
-#[cfg(test)]
-#[path = "share_tests.rs"]
-mod permission_tests;

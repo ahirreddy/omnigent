@@ -3,8 +3,7 @@
 #![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::*;
 use crate::auth::testing::{
-    FixedEntropy, GatedTransport, MemoryStore, ScriptedTransport, body_text, header, join2,
-    poll_once,
+    FixedEntropy, GatedTransport, MemoryStore, ScriptedTransport, body_text, join2, poll_once,
 };
 use crate::testing::{asserts, chk, eqs, for_cases};
 use futures::executor::block_on;
@@ -245,20 +244,12 @@ fn refresh_rotation_coalescing_handover_and_sign_out() {
         g3.open();
         (r, a)
     }));
-    let cc = new_creds();
-    cc.transport()
-        .push(Ok(resp(200, "https://idp.example.com", b"{}")));
-    let accepted = block_on(cc.is_accepted(
-        &srv(),
-        &SecretString::new("s1"),
-        SessionPresentation::Cookie("ap_session"),
-    ));
-    assert!(report.is_complete());
+    assert!(report.delete_error.is_none());
     chk! { r500 => Err(OErr::Network { .. }); }
     eqs! {
         (r_miss, sess.renewal_delay_ms(NOW), rot) => (Err(missing.clone()), Some(540_000), Some(grant("r2", Some("u1"))));
         (a.unwrap().token.expose(), b.unwrap().token.expose(), cg1.transport().inner.take().len()) => ("session-2", "session-2", 1);
         (res.unwrap().token.expose(), in_flight, after) => ("session-3", Err(OErr::Cancelled), Err(missing));
-        (accepted, header(&cc.transport().take()[0], "Cookie"), OidcGrant::from_record(br#"{"version":2,"refreshToken":"r"}"#)) => (Ok(true), Some("ap_session=s1"), None);
+        OidcGrant::from_record(br#"{"version":2,"refreshToken":"r"}"#) => None;
     }
 }

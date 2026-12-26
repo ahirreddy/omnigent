@@ -162,7 +162,7 @@
       return menu
     }
     @objc func copy(_ sender: Any?) { controller?.copy() }
-    @objc func paste(_ sender: Any?) { controller?.paste() }
+    @objc func paste(_ sender: Any?) { controller?.perform("paste_from_clipboard") }
     @objc override func selectAll(_ sender: Any?) { controller?.selectAll() }
     @objc func findTerminal(_ sender: Any?) { controller?.startSearch() }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {

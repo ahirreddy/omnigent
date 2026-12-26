@@ -181,9 +181,8 @@ fns! {
         use core::InputKind as K;
         match input {
             K::Mouse => "mouse input", K::Key => "key input", K::Ime => "text input", K::Nav => "navigation",
-            K::Resize => "resize", K::DialogReply => "dialog reply", K::Control => "control request",
-            K::Settings => "settings change", K::Still => "still request", K::Edit => "edit command",
-            K::Touch => "touch input", K::MobileEmulation => "mobile emulation",
+            K::Control => "control request", K::Settings => "settings change", K::Still => "still request",
+            K::Edit => "edit command", K::Touch => "touch input", K::MobileEmulation => "mobile emulation",
         }
     };
     fn sentence(text: &str) -> String => {

@@ -33,10 +33,10 @@ client_records! {
     }
     [Clone, PartialEq] pub struct ForkedSession { receipt: CreationReceipt, launch: RunnerLaunch }
     uniffi pub struct ForkHost { host_id: String, name: String, unavailable_reason: Option<String> }
-    [Clone, PartialEq, Eq] pub struct ForkPlan {
+    uniffi pub struct ForkPlan {
         agents: Vec<CreationAgent>, agent_id: String, directory: String, host_id: Option<String>,
-        start_unavailable_reason: Option<String>, hosts: Vec<ForkHost>, offers_sandbox: bool,
-        is_coding: bool, source_sandbox_provider: Option<String>,
+        start_unavailable_reason: Option<String>, ?hosts: Vec<ForkHost>, ?offers_sandbox: bool,
+        ?is_coding: bool, ?source_sandbox_provider: Option<String>,
     }
     [Clone, Default, PartialEq, Eq] uniffi pub struct ForkModelCatalog {
         models: Vec<ModelChoice>, selected_model: Option<String>, selected_effort: Option<String>,
@@ -97,7 +97,7 @@ fns! {
         let mut agents = vec![CreationAgent {
             id: source_agent_id.clone(), name: format!("{root} (same as original)"),
             harness: configuration.and_then(|c| c.harness.clone()), description: None, ..CreationAgent::default()
-        }];
+        }.with_derived()];
         if let Some(catalog) = catalog {
             agents.extend(catalog.agents.iter().filter(|a| {
                 a.id != source_agent_id && agent_root_name(&a.name) != root && fork_target_carries_history(a.harness.as_deref())
@@ -111,7 +111,7 @@ fns! {
         });
         ForkPlan {
             hosts: fork_hosts(host_id.as_deref(), catalog), is_coding: !workspace.is_empty(), source_sandbox_provider,
-            offers_sandbox: catalog.is_some_and(|c| c.capabilities.managed_sandboxes), agents, agent_id: source_agent_id,
+            offers_sandbox: catalog.is_some_and(|c| c.managed_sandboxes), agents, agent_id: source_agent_id,
             directory: if workspace.starts_with('/') { workspace.to_owned() } else { String::new() },
             host_id, start_unavailable_reason,
         }
@@ -119,11 +119,11 @@ fns! {
     fn fork_hosts(host_id: Option<&str>, catalog: Option<&CreationCatalog>) -> Vec<ForkHost> => {
         let Some(catalog) = catalog else { return Vec::new(); };
         let mut hosts: Vec<ForkHost> = catalog.hosts.iter().filter(|h| {
-            h.sandbox_provider.is_none() || (catalog.capabilities.sibling_sessions && h.status == "online" && Some(h.host_id.as_str()) == host_id)
+            h.sandbox_provider.is_none() || (catalog.sibling_sessions && h.status == "online" && Some(h.host_id.as_str()) == host_id)
         }).map(|h| ForkHost {
             host_id: h.host_id.clone(),
             name: if h.sandbox_provider.is_some() { "Same sandbox".into() } else { h.name.clone() },
-            unavailable_reason: host_unavailable_reason(Some(h), catalog.capabilities.sibling_sessions),
+            unavailable_reason: host_unavailable_reason(Some(h), catalog.sibling_sessions),
         }).collect();
         hosts.sort_by_key(|h| (h.unavailable_reason.is_some(), Some(h.host_id.as_str()) != host_id));
         hosts
@@ -133,7 +133,7 @@ fns! {
             return Some("The original session has no host to start the copy on.".to_owned());
         };
         let Some(catalog) = catalog else { return Some("The host list has not loaded.".to_owned()); };
-        host_unavailable_reason(catalog.hosts.iter().find(|h| h.host_id == host_id), catalog.capabilities.sibling_sessions)
+        host_unavailable_reason(catalog.hosts.iter().find(|h| h.host_id == host_id), catalog.sibling_sessions)
     };
     fn host_unavailable_reason(host: Option<&CreationHost>, source_sandbox: bool) -> Option<String> => {
         let Some(host) = host else { return Some("The original session's host is no longer registered.".to_owned()); };
@@ -211,8 +211,6 @@ client_methods! {
         };
         Ok(ForkModelCatalog::for_agent(agent, source, models))
     };
-    pub async fn fork_session(&self, request: &ForkRequest) -> ForkedSession =>
-        self.fork_session_reporting(request, |_| async {}).await;
     pub async fn fork_session_reporting [F: Future<Output = ()>] (&self, request: &ForkRequest, created: impl FnOnce(String) -> F) -> ForkedSession => dispatched!(self, {
         validate_request(request)?;
         let epoch = lock(&self.state).epoch;
