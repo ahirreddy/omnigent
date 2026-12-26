@@ -289,7 +289,7 @@ fn late_callbacks_reentrant_listener_shutdown_and_read_driver() {
     h2.core.shutdown();
     h2.pump();
     eqs! { (handle.cancels.load(Ordering::SeqCst), lock(&socket.closes).len()) => (1, 1); }
-    assert!(call! { h2, c => c.mark_session_seen(SESSION.into()).await }.is_err());
+    assert!(call! { h2, c => c.set_session_unread(SESSION.into(), false).await }.is_err());
 
     let folder = TempFolder::new("read-driver-device-marks");
     let launch = || {

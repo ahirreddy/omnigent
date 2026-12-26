@@ -534,8 +534,6 @@ nonisolated public struct WorkspacePathSearchResult: Hashable, Sendable {
   public func listDirectory(_ path: String, after cursor: String? = nil) async throws
     -> WorkspaceDirectoryPage
   { try await browse(path).list(after: cursor, limit: nil) }
-  /// The file `path`'s bytes as the server returned them.
-  public func fileBytes(_ path: String) async throws -> Data { try await browse(path).bytes().bytes }
   /// The whole file `path`, downloaded without the read cap.
   public func downloadBytes(_ path: String) async throws -> Data {
     try await browse(path).download(offset: nil, length: nil).bytes

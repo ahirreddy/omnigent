@@ -14,7 +14,7 @@ pub use omnigent_core::reducer::{
 };
 pub use omnigent_core::session_journal::tasks::{NativeTask, NativeTaskStatus, StepState};
 pub use omnigent_core::session_journal::view::{TaskAction, TaskDetail, TasksContext};
-use omnigent_core::session_journal::{self as journal, messages as journal_messages, view};
+use omnigent_core::session_journal::{self as journal, view};
 pub use omnigent_core::session_journal::{GraphRevision, JournalEntry, PlanStep, StepStatus};
 use omnigent_core::session_mcp as mcp_core;
 pub use omnigent_core::session_mcp::{
@@ -259,8 +259,6 @@ export_fns! {
     };
     fn merge_journal_entries(entries: Vec<JournalEntry>, added: Vec<JournalEntry>) -> Vec<JournalEntry>
         => journal::merge_journal_entries(&[&entries, &added]);
-    fn continue_plan_message(plan_name: Option<String>) -> String => journal_messages::continue_plan_message(plan_name.as_deref());
-    fn stop_plan_message(plan_name: Option<String>) -> String => journal_messages::stop_plan_message(plan_name.as_deref());
     fn side_chat_start(harness: Option<String>, quote: Option<String>) -> SideChatStart
         => tools::side_chat_start(harness.as_deref(), quote.as_deref()).into();
     fn message_forks_side_chat(harness: Option<String>, text: String) -> bool => tools::message_forks_side_chat(harness.as_deref(), &text);

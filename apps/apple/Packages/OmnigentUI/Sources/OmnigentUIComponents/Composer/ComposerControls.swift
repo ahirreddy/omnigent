@@ -368,7 +368,7 @@ struct ComposerSendRules {
       isRunning: state.isRunning, canSteer: state.canSteer, hasQueue: !state.queue.isEmpty,
       canQueue: offersQueue, prefersSteer: state.prefersSteer)
     guard regular != .send else { return .send }
-    if state.attachments.isEmpty, state.mentions.isEmpty, state.reviewComments.isEmpty {
+    if state.attachments.isEmpty, state.mentions.isEmpty {
       let pat = #"^/[A-Za-z0-9][\w:-]*(\s|$)"#
       let nativeSlash =
         state.configuration?.harness?.hasSuffix("-native") == true && firstContentScalar == "/"
@@ -404,7 +404,7 @@ struct ComposerSendRules {
     }
     let empty =
       !state.sendsWithoutText && firstContentScalar == nil && state.attachments.isEmpty
-      && state.mentions.isEmpty && state.quotes.isEmpty && state.reviewComments.isEmpty
+      && state.mentions.isEmpty && state.quotes.isEmpty
     return empty
       ? (state.purpose == .start ? "Enter a message to get started" : "Type a message.") : nil
   }
@@ -415,7 +415,7 @@ struct ComposerSendRules {
   }
   var hasContent: Bool {
     state.sendsWithoutText || !draft.isEmpty || !state.attachments.isEmpty
-      || !state.mentions.isEmpty || !state.quotes.isEmpty || !state.reviewComments.isEmpty
+      || !state.mentions.isEmpty || !state.quotes.isEmpty
   }
   var placeholder: String { prompts.full }
   var prompts: (full: String, compact: String?) {

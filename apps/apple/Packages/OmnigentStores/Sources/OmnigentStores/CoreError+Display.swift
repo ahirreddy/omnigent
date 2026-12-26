@@ -11,10 +11,10 @@ extension CoreError {
     }
     switch self {
     case .InvalidUrl(let msg), .Decode(let msg), .Watch(let msg), .Sync(let msg),
-      .ConfigurationRead(let msg), .RowOps(let msg), .Settings(let msg), .DeepLink(let msg),
-      .Notification(let msg), .Entropy(let msg), .Attachment(let msg), .InvalidState(let msg),
+      .ConfigurationRead(let msg), .RowOps(let msg),
+      .Entropy(let msg), .Attachment(let msg), .InvalidState(let msg),
       .MessageCache(let msg), .Session(_, let msg, _, _, _), .Auth(_, _, let msg, _),
-      .Oidc(_, _, let msg), .Link(_, let msg, _), .ManagedConfig(let msg, _, _),
+      .Oidc(_, _, let msg), .Link(_, let msg, _),
       .SecureStore(let msg, _), .Workspace(_, let msg, _), .Terminal(_, let msg, _),
       .RemoteBrowser(_, let msg, _):
       return msg

@@ -1,12 +1,8 @@
 use thiserror::Error;
 
 use crate::auth::errors::{HostedAuthError, OidcError};
-use crate::config::managed::ManagedConfigError;
-use crate::config::settings::SettingsError;
-use crate::deeplink::DeepLinkError;
 use crate::http::TransportError;
 use crate::macros::pub_enums;
-use crate::notifications::route::NotificationError;
 use crate::realtime::{LinkError, WatchError};
 use crate::reconcile::{ConfigurationReadError, SyncError};
 use crate::reducer::RowOpError;
@@ -24,9 +20,5 @@ pub_enums! {
         #[error("{0}")] Sync(#[from] SyncError),
         #[error("{0}")] ConfigurationRead(#[from] ConfigurationReadError),
         #[error("{0}")] RowOps(#[from] RowOpError),
-        #[error("{0}")] Settings(#[from] SettingsError),
-        #[error("{0}")] ManagedConfig(#[from] ManagedConfigError),
-        #[error("{0}")] DeepLink(#[from] DeepLinkError),
-        #[error("{0}")] Notification(#[from] NotificationError),
     }
 }

@@ -1,6 +1,5 @@
 //! Databricks workspace OAuth, token management, and org routing.
 pub mod attempt;
-pub mod bootstrap;
 pub mod client;
 pub mod config;
 pub mod error;
@@ -12,7 +11,6 @@ pub mod scope;
 mod test_support;
 pub mod token_manager;
 pub mod tokens;
-pub mod web_context;
 
 pub use attempt::{AuthorizationResponse, OAUTH_SCOPE, OAuthAttempt};
 pub use client::OAuthClient;
@@ -23,4 +21,3 @@ pub use login::LoginManager;
 pub use scope::CredentialScope;
 pub use token_manager::TokenManager;
 pub use tokens::DatabricksTokens;
-pub use web_context::{WebContext, WorkspaceSession};

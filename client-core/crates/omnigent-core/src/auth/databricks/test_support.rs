@@ -101,7 +101,6 @@ impl TokenHarness {
         pub(super) fn save(&mut self, scope: &CredentialScope, tokens: &DatabricksTokens) -> Result<(), DatabricksError> { let m = self.manager.save(scope, tokens)?; self.apply(m) }
         pub(super) fn save_signed_in(&mut self, sign_in: &SignIn, tokens: &DatabricksTokens) -> Result<(), DatabricksError> { let m = self.manager.save_signed_in(sign_in, tokens)?; self.apply(m) }
         pub(super) fn clear(&mut self, scope: &CredentialScope) -> Result<(), DatabricksError> { let m = self.manager.clear(scope); self.apply(m) }
-        pub(super) fn is_current(&self, scope: &CredentialScope, candidate: &DatabricksTokens) -> Result<bool, DatabricksError> { self.manager.is_current(scope, block_on(self.store.get(scope.store_key())), candidate) }
     }
     pub(super) fn complete_with(
         &mut self,

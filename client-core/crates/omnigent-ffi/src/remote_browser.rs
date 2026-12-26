@@ -251,10 +251,10 @@ enum_from! {
 
 export_fns! {
     const fn remote_browser_mode(permission_level: Option<i64>) -> RemoteBrowserMode => {
-        if omnigent_core::terminal::can_type(permission_level) {
-            RemoteBrowserMode::Control
-        } else {
-            RemoteBrowserMode::View
+        match permission_level {
+            None => RemoteBrowserMode::Control,
+            Some(level) if level >= omnigent_core::terminal::OWNER_LEVEL => RemoteBrowserMode::Control,
+            Some(_) => RemoteBrowserMode::View,
         }
     };
 }

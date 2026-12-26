@@ -16,7 +16,6 @@ pub mod oidc;
 pub mod oidc_session;
 pub mod pkce;
 pub mod ticket;
-pub mod workspace;
 
 #[cfg(test)]
 mod loopback_tests;

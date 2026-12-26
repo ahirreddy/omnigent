@@ -257,52 +257,6 @@ private final class ComposerPullRequestRowView: ComposerInteractiveRow {
     placeRowButton(in: box)
   }
 }
-/// A local review comment attached to the draft.
-nonisolated public struct ComposerReviewComment: Hashable, Sendable, Identifiable {
-  /// The comment's id.
-  public var id: String
-  /// "src/a.rs:3–5 (new)".
-  public var label: String
-  /// "src/a.rs · New line 3–5".
-  public var detail: String
-  /// The comment.
-  public var body: String
-  /// Creates a chip.
-  public init(id: String, label: String, detail: String, body: String) {
-    (self.id, self.label, self.detail, self.body) = (id, label, detail, body)
-  }
-  /// Creates a chip for a comment on `lines` of one side of `path`.
-  public static func make(
-    id: String, path: String, old: Bool, lines: ClosedRange<UInt64>, body: String
-  ) -> Self {
-    let line =
-      lines.lowerBound == lines.upperBound
-      ? "\(lines.upperBound)" : "\(lines.lowerBound)\u{2013}\(lines.upperBound)"
-    return Self(
-      id: id, label: "\(path):\(line) (\(old ? "old" : "new"))",
-      detail: "\(path) \u{00B7} \(old ? "Old" : "New") line \(line)", body: body)
-  }
-}
-@MainActor func composerReviewChips(
-  _ comments: [ComposerReviewComment], open: (@MainActor (String) -> Void)?,
-  delete: (@MainActor (String) -> Void)?, in ctx: NativeViewContext
-) -> NativeView {
-  composerChipStrip(comments, in: ctx) { item in
-    let btn = ctx.actionButton(
-      item.label, symbol: "text.bubble", help: "\(item.detail)\n\(item.body)"
-    ) {
-      open?(item.id)
-    }.composerMeta(label: "Open local review comment \(item.label)")
-    let remove: NativeView? = delete.map { action in
-      let label = "Delete local review comment \(item.label)"
-      return ctx.actionButton(
-        label, symbol: "xmark.circle.fill", iconOnly: true, help: "Delete comment"
-      ) { action(item.id) }
-    }
-    let width = min(214, btn.contentSizeThatFits().width)
-    return ("composer-review-comment-\(item.id)", [(btn, width)], remove)
-  }
-}
 final class QuotedDraft: NativeSlot {
   private var (fields, quotes): ([Int: ContentField], [String]) = ([:], [])
   private var (canRemove, canEdit, enabled) = (false, false, false)

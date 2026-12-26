@@ -17,6 +17,7 @@ public struct ServerSettingsView: SettingsContent {
   fileprivate let leadingSections: NativeView?
   fileprivate let pushPane: (@MainActor (ServerSettingsPane) -> Void)?
   fileprivate let hostedPane: @MainActor (ServerSettingsPane) -> NativeView?
+  fileprivate let hostedRevision: Int
   static let paneListWidth: CGFloat = 200
   static let minimumSize = CGSize(width: 440, height: 400)
   /// The host can prepend device settings and supply a pane backed by the app's own stores.
@@ -24,10 +25,13 @@ public struct ServerSettingsView: SettingsContent {
     state: ServerSettingsViewState, selectedServer: NativeValue<String?>,
     selectedPane: NativeValue<ServerSettingsPane?>? = nil, actions: ServerSettingsActions,
     leadingSections: NativeView? = nil, pushPane: (@MainActor (ServerSettingsPane) -> Void)? = nil,
+    hostedRevision: Int = 0,
     hostedPane: @escaping @MainActor (ServerSettingsPane) -> NativeView? = { _ in nil }
   ) {
     (self.state, self.selectedServer, self.selectedPane, self.actions) = (state, selectedServer, selectedPane, actions)
-    (self.leadingSections, self.pushPane, self.hostedPane) = (leadingSections, pushPane, hostedPane)
+    (self.leadingSections, self.pushPane, self.hostedPane, self.hostedRevision) = (
+      leadingSections, pushPane, hostedPane, hostedRevision
+    )
   }
   /// Builds the navigation list for this server's settings.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
@@ -161,6 +165,7 @@ private final class ServerSettingsDetail: NativeSlot {
   private struct Key: Equatable {
     let server, user: String?
     let pane: ServerSettingsPane?
+    let hostedRevision: Int
   }
   private var (key, load): (Key?, Task<Void, Never>?) = (nil, nil)
   private var hosted = false
@@ -169,7 +174,9 @@ private final class ServerSettingsDetail: NativeSlot {
   private let (loading, shield) = (LoadingCaptionView(title: "Loading…"), NativeView(frame: .zero))
   deinit { load?.cancel() }
   func apply(_ source: ServerSettingsView, pane: ServerSettingsPane?, in ctx: NativeViewContext) {
-    let next = Key(server: source.selectedServer.value, user: source.state.account?.userID, pane: pane)
+    let next = Key(
+      server: source.selectedServer.value, user: source.state.account?.userID, pane: pane,
+      hostedRevision: source.hostedRevision)
     let (changed, reload) = (next != key, next.pane != key?.pane || next.server != key?.server || key == nil)
     key = next
     var values = ctx.setting(\.presentationAnchor, self)

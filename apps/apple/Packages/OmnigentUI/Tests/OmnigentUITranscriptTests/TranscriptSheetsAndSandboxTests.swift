@@ -376,20 +376,19 @@ import Testing
         chk(popText.contains { $0.contains("Modal Sandbox") }, wakeLog.entries.contains("wake"))
         chk(localBrowser?.contains("This Mac") == true, noBrowser == nil, noSbx == nil)
       }
-      let plan = EventSection(
-        id: "todos", title: "Plan", summary: "",
-        details: [
-          .init(id: "1", title: "Completed: first", text: "Read the code"),
-          .init(id: "2", title: "In progress: second", text: "Write the test"),
-          .init(id: "3", title: "Pending: third", text: "Ship it"),
-        ])
-      var emptyPlan = plan
-      emptyPlan.details = []
-      try await withSlot(PlanAccordion(section: plan).makeView(), width: 500, height: 600) {
-        try await $0.drive(
-          .see(["Plan · 1 of 3 done", "Write the test"], hidden: ["Ship it"]), .ctl(0),
-          .has("Read the code", "Ship it"), .ctl(0), .slp(0.3), .not("Ship it"),
-          .show(PlanAccordion(section: emptyPlan).makeView()), .has("Plan · 0 of 0 done"))
+      let todos = SectionReading.todos(
+        EventSection(
+          id: "todos", title: "Plan", summary: "",
+          details: [
+            .init(id: "1", title: "Completed: first", text: "Read the code"),
+            .init(id: "2", title: "In progress: second", text: "Write the test"),
+            .init(id: "3", title: "Pending: third", text: "Ship it"),
+          ]))
+      let checklist = PlanChecklist(
+        todos: todos, maxHeight: 240, horizontalInset: 12, verticalInset: 12
+      ).makeView(in: Ctx())
+      try await withSlot(checklist, width: 500, height: 300) {
+        try await $0.drive(.has("Read the code", "Write the test", "Ship it"))
       }
     }
   }

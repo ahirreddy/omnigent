@@ -14,20 +14,10 @@ pub_enums! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub enum HarnessTerminal { NotTerminalFirst, StartingUp, Unavailable, Ready { terminal: TerminalResource } }
 }
 
-/// Whether the caller may attach interactively.
-#[must_use]
-#[cfg_attr(feature = "uniffi", uniffi::export(name = "terminal_can_type"))]
-pub const fn can_type(permission_level: Option<i64>) -> bool {
-    match permission_level {
-        None => true,
-        Some(level) => level >= OWNER_LEVEL,
-    }
-}
-
 methods! {
     #[must_use] pub fn is_terminal_first(labels: &BTreeMap<String, String>) -> bool => "Whether a session with `labels` shows its harness TUI (a Chat/Terminal switcher)." { labels.get(TERMINAL_UI_LABEL).map(String::as_str) == Some(TERMINAL_UI_VALUE) }
     #[must_use] pub fn attach_options(permission_level: Option<i64>, host_id: Option<&str>) -> AttachOptions => "The attach options for a caller with `permission_level` on a session hosted by `host_id`." {
-        build! { AttachOptions { read_only: !can_type(permission_level), slice_key: host_id.filter(|id| !id.is_empty()).map(str::to_owned) } }
+        build! { AttachOptions { read_only: permission_level.is_some_and(|level| level < OWNER_LEVEL), slice_key: host_id.filter(|id| !id.is_empty()).map(str::to_owned) } }
     }
 }
 
@@ -44,7 +34,7 @@ impl TerminalInventory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{asserts, eqs};
+    use crate::testing::eqs;
     use serde_json::json;
 
     #[test]
@@ -64,10 +54,10 @@ mod tests {
             TerminalResource::decode(json!({"id": "terminal_codex_main"})).unwrap(),
         );
         inv.apply_snapshot(vec![shell, tui.clone()]);
-        asserts! { can_type(None); can_type(Some(4)); !can_type(Some(3)); !can_type(Some(1)); }
         eqs! {
             inv.harness_terminal(&tf, false) => H::Ready { terminal: tui };
             attach_options(Some(2), Some("host_1")) => AttachOptions { read_only: true, slice_key: Some("host_1".into()) };
+            attach_options(Some(4), None) => AttachOptions::default();
             attach_options(None, Some("")) => AttachOptions::default();
         }
     }

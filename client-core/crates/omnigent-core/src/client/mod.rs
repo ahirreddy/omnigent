@@ -200,7 +200,6 @@ pub mod configure;
 pub mod create;
 mod create_nested;
 mod custom_agents;
-pub mod databricks_session;
 mod error;
 pub mod events;
 pub mod execution_logs;
@@ -213,7 +212,6 @@ pub mod gadgets;
 pub mod harness_inventory;
 mod harness_setup;
 pub mod host_switch;
-pub mod html_comments;
 mod hydration;
 pub mod import_review;
 pub mod inbox;
@@ -224,8 +222,6 @@ mod journal;
 pub(crate) mod json;
 pub mod mcp_tools;
 pub mod paired_workspace;
-pub mod pdf_comments;
-pub mod pending_pull_request_review;
 pub mod pin_order;
 pub mod policy_registry;
 pub mod proactive_agent;
@@ -233,11 +229,7 @@ pub mod project_repository;
 pub mod project_settings;
 pub mod projects;
 pub mod pull_request_detail;
-pub mod pull_request_discovery;
-pub mod pull_request_edits;
-pub mod pull_request_lifecycle;
 pub mod pull_request_publication;
-pub mod pull_request_queue;
 pub mod pull_requests;
 mod recovery;
 mod remote_browsers;
@@ -261,11 +253,7 @@ pub mod stream_log;
 mod terminals;
 pub mod user_settings;
 mod workflows;
-pub mod workspace_comparison;
 mod workspace_connect;
-pub mod workspace_file_link;
-mod workspace_pull_request_images;
-mod workspace_pull_request_writes;
 mod workspace_pull_requests;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -558,6 +546,6 @@ test_mods! {
     discovery_tests, helpers_tests, client_tests, create_tests, configure_tests, fork_tests,
     routing_tests, skills_tests, queue_tests, external_send_tests, export_tests,
     attachment_previews_tests, recovery_tests, sandbox_operations_tests, agent_info_tests,
-    pull_requests_tests, workspace_comparison_tests, workspace_pull_requests_tests,
-    pull_request_detail_tests, mcp_tools_tests, journal_tests
+    pull_requests_tests, workspace_pull_requests_tests, pull_request_detail_tests, mcp_tools_tests,
+    journal_tests
 }

@@ -1,13 +1,9 @@
-//! Saved workflows: reusable plans an agent runs step by step and descendant runs shown in Chat's Tasks tab.
+//! Saved workflows: reusable plans an agent runs step by step.
 
 use serde_json::{Map, Value};
 
-use crate::client::json::{as_object, opt_array, opt_bool, opt_object, opt_str, req_str};
-use crate::macros::{build, choose, lut, methods, pub_consts, pub_enums, pub_structs};
-use crate::session_journal::{GraphRevision, JournalEntry, PlanStep, plan_steps};
-
-pub mod graph;
-pub mod runs;
+use crate::client::json::{as_object, opt_array, opt_bool, opt_str, req_str};
+use crate::macros::{build, choose, lut, methods, pub_consts, pub_structs};
 
 pub_consts! {
     pub const WORKFLOW_SKILL: &str = "workflow" => "The framework skill that plans and runs a workflow (`/workflow <description>`).";
@@ -15,26 +11,12 @@ pub_consts! {
     pub const REVIEW_PLAN_FIRST: &str = "Let me review the plan before you start the work." => "Added when the user reviews the plan before work starts.";
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum RunSessionStatus { Idle, Running, Failed }
-}
-
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SavedWorkflow {
         pub id: String, pub name: String, pub description: String, pub is_draft: bool, pub shared_with_me: bool,
         pub owner_display_name: Option<String>, pub shareable: bool, pub created_at: i64, pub updated_at: i64,
     }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RunProgress { pub total: u32, pub started: u32, pub done: u32, pub needs_input: u32, pub failed: u32 }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RunStarter { pub session_id: String, pub title: String }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[allow(clippy::struct_excessive_bools, reason = "independent facts of the server's record, mirrored one to one")] #[allow(clippy::use_self, reason = "UniFFI names the nested runs' record type from the field as written")] pub struct WorkflowRun {
-        pub id: String, pub workflow_id: String, pub plan_graph_revision: Option<GraphRevision>, pub session_id: String, pub title: String,
-        pub started_at: i64, pub is_current: bool, pub session_status: RunSessionStatus, pub background_work_running: bool,
-        pub sandbox_launching: bool, pub archived: bool, pub progress: RunProgress, pub steps: Vec<PlanStep>, pub statuses: Vec<JournalEntry>,
-        pub workflow_name: Option<String>, pub started_by: Option<RunStarter>, pub descendant_runs: Vec<WorkflowRun>,
-        pub descendant_run_count: u32, pub descendant_runs_cursor: Option<String>, pub descendant_runs_active: bool,
-    }
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct WorkflowPage { pub workflows: Vec<SavedWorkflow>, pub next_cursor: Option<String> }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct WorkflowRunPage { pub runs: Vec<WorkflowRun>, pub next_cursor: Option<String> }
 }
 
 impl SavedWorkflow {
@@ -72,53 +54,12 @@ impl WorkflowPage {
     }
 }
 
-impl WorkflowRun {
-    methods! {
-        pub fn from_value(value: &Value) -> Result<Self, String> => "Decodes a run of `GET /v1/workflows/{id}/runs` or its descendant pages.\n# Errors\nA description of the first field with the wrong shape." {
-            let o = as_object(value, "workflow run")?;
-            let progress = opt_object(o, "progress")?.map(|p| -> Result<RunProgress, String> {
-                Ok(build! { RunProgress { total: count(p, "total")?, started: count(p, "started")?, done: count(p, "done")?, needs_input: count(p, "needs_input")?, failed: count(p, "failed")? } })
-            }).transpose()?.unwrap_or_default();
-            let session_status = lut! { opt_str(o, "session_status")?.as_deref(); Some("running") => RunSessionStatus::Running; Some("failed") => RunSessionStatus::Failed; _ => RunSessionStatus::Idle; };
-            let started_by = opt_object(o, "started_by")?.map(|s| -> Result<RunStarter, String> {
-                Ok(RunStarter { session_id: req_str(s, "session_id")?, title: opt_str(s, "title")?.unwrap_or_default() })
-            }).transpose()?;
-            Ok(build! { Self {
-                id: req_str(o, "id")?, workflow_id: opt_str(o, "workflow_id")?.unwrap_or_default(),
-                plan_graph_revision: graph_revision(o.get("plan_graph_revision")), session_id: req_str(o, "session_id")?,
-                title: opt_str(o, "title")?.unwrap_or_default(), started_at: opt_i64(o, "started_at")?.unwrap_or(0),
-                is_current: opt_bool(o, "is_current")?.unwrap_or(false), session_status,
-                background_work_running: opt_bool(o, "background_work_running")?.unwrap_or(false),
-                sandbox_launching: opt_bool(o, "sandbox_launching")?.unwrap_or(false),
-                archived: opt_bool(o, "archived")?.unwrap_or(false), progress, steps: plan_steps(o),
-                statuses: opt_vec(o, "statuses", JournalEntry::from_value)?, workflow_name: opt_str(o, "workflow_name")?,
-                started_by, descendant_runs: opt_vec(o, "descendant_runs", Self::from_value)?,
-                descendant_run_count: count(o, "descendant_run_count")?, descendant_runs_cursor: opt_str(o, "descendant_runs_cursor")?,
-                descendant_runs_active: opt_bool(o, "descendant_runs_active")?.unwrap_or(false),
-            } })
-        }
-    }
-}
-
-impl WorkflowRunPage {
-    methods! {
-        pub fn from_value(value: &Value) -> Result<Self, String> => "Decodes a page of runs.\n# Errors\nA description of the first field with the wrong shape." {
-            let o = as_object(value, "workflow run list")?;
-            Ok(Self { runs: opt_vec(o, "data", WorkflowRun::from_value)?, next_cursor: opt_str(o, "next_cursor")? })
-        }
-    }
-}
-
 methods! {
     fn opt_i64(object: &Map<String, Value>, key: &str) -> Result<Option<i64>, String> {
         lut! { object.get(key); None | Some(Value::Null) => Ok(None); Some(v) => v.as_i64().map(Some).ok_or_else(|| format!("`{key}` is not an integer")); }
     }
-    fn count(object: &Map<String, Value>, key: &str) -> Result<u32, String> { Ok(u32::try_from(opt_i64(object, key)?.unwrap_or(0).max(0)).unwrap_or(u32::MAX)) }
     fn opt_vec<T>(object: &Map<String, Value>, key: &str, parse: fn(&Value) -> Result<T, String>) -> Result<Vec<T>, String> {
         opt_array(object, key)?.map(|rows| rows.iter().map(parse).collect()).transpose().map(Option::unwrap_or_default)
-    }
-    fn graph_revision(value: Option<&Value>) -> Option<GraphRevision> {
-        lut! { value?; Value::String(t) => Some(GraphRevision::Text(t.clone())); Value::Number(n) => n.as_i64().map(GraphRevision::Number); _ => None; }
     }
     fn append_run_options(paragraphs: &mut Vec<String>, details: &str, review_plan_first: bool) {
         if !details.trim().is_empty() { paragraphs.push(details.trim().to_owned()); }

@@ -95,8 +95,4 @@ client_methods! {
         }
         Err(SessionError::InvalidPagination)
     };
-    pub async fn unlink_session_pull_request(&self, session_id: &str, url: &str) -> () => {
-        let path = session_path(session_id, "/pull-requests")?;
-        dispatch!(self, self.write(self.prepare("DELETE", &path, &[("url", url.to_owned())], None)?).await.map(drop))
-    };
 }

@@ -18,7 +18,7 @@ pub_consts! {
 
 pub_enums! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SandboxRepoField { Repository, Branch }
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SandboxModelStatus { #[default] Ready, Empty, Unavailable, Unconfigured, Unsupported }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] pub enum SandboxModelStatus { #[default] Ready, Empty, Unavailable, Unconfigured, Unsupported }
 }
 
 pub_structs! {

@@ -22,7 +22,12 @@ public import OmnigentStores
   /// The app's registry.
   public static let shared = SupervisionConnections()
   private struct Entry { weak var connection: ConnectionStore? }
+  private struct WebHostEntry {
+    weak var connection: ConnectionStore?
+    let host: EmbeddedWebPagesHost
+  }
   private var entries: [String: Entry] = [:]
+  private var webHosts: [ObjectIdentifier: WebHostEntry] = [:]
   /// Creates an empty registry.
   public init() {}
   /// Records that `connection` is signed in to its server.
@@ -30,6 +35,26 @@ public import OmnigentStores
     guard let server = connection.supervisedServerURL else { return }
     entries = entries.filter { $0.value.connection != nil && $0.value.connection !== connection }
     entries[Self.key(server)] = Entry(connection: connection)
+  }
+  /// Associates a session's `EmbeddedWebPagesHost` with its `ConnectionStore` so Settings reuses it.
+  func registerWebPages(_ host: EmbeddedWebPagesHost, for connection: ConnectionStore) {
+    pruneWebHosts()
+    webHosts[ObjectIdentifier(connection)] = WebHostEntry(connection: connection, host: host)
+  }
+  /// Returns an existing `EmbeddedWebPagesHost` registered for `connection`, if any.
+  func existingWebPages(for connection: ConnectionStore) -> EmbeddedWebPagesHost? {
+    pruneWebHosts()
+    return webHosts[ObjectIdentifier(connection)]?.host
+  }
+  /// Returns the shared `EmbeddedWebPagesHost` for `connection`, creating one lazily if needed.
+  func webPages(for connection: ConnectionStore, isDemo: Bool = false) -> EmbeddedWebPagesHost {
+    if let existing = existingWebPages(for: connection) { return existing }
+    let created = EmbeddedWebPagesHost(connection: connection, isDemo: isDemo)
+    webHosts[ObjectIdentifier(connection)] = WebHostEntry(connection: connection, host: created)
+    return created
+  }
+  private func pruneWebHosts() {
+    webHosts = webHosts.filter { $0.value.connection != nil }
   }
   /// The signed-in connection to `serverURL`, if a window or scene has one.
   public func connection(for serverURL: String) -> ConnectionStore? {
@@ -694,6 +719,10 @@ enum SupervisionNotificationCategories {
           routes.forget(serverURL: url)
           refresh()
         })
+    }
+    func isPairedSession(_ connection: ConnectionStore) -> Bool {
+      sessions.allObjects.first(where: { $0.connection === connection })?.signIn.pairedDisconnect
+        != nil
     }
     func disconnectPairedSession(_ connection: ConnectionStore) -> Bool {
       guard let scene = sessions.allObjects.first(where: { $0.connection === connection }),

@@ -104,22 +104,11 @@ macro_rules! callback_error {
 
 callback_error! {
     pub enum EntropyError { #[error("random bytes unavailable: {message}")] Unavailable, "unexpected entropy error" }
-    pub enum SettingsStorageError { #[error("{message}")] Failed, "unexpected settings storage error" }
 }
 
 #[uniffi::export(with_foreign)]
 pub trait EntropySource: Send + Sync {
     fn random_bytes(&self, len: u32) -> Result<Vec<u8>, EntropyError>;
-}
-#[uniffi::export(with_foreign)]
-pub trait SettingsStorage: Send + Sync {
-    fn get(&self, key: String) -> Result<Option<String>, SettingsStorageError>;
-    fn set(&self, key: String, value: Option<String>) -> Result<(), SettingsStorageError>;
-}
-#[uniffi::export(with_foreign)]
-pub trait ManagedPreferenceSource: Send + Sync {
-    fn value(&self, key: String, domain: String) -> Option<String>;
-    fn is_forced(&self, key: String, domain: String) -> bool;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

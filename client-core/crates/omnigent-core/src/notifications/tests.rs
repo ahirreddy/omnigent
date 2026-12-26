@@ -1,45 +1,19 @@
-//! Notification routing, ledger deduplication, push HTTP contract, and attention tracking.
+//! Attention tracking and unread badge rules.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::*;
-use crate::auth::SecretString;
-use crate::auth::endpoint::ServerEndpoint;
-use crate::auth::testing::WORKSPACE_DOMAIN;
-use crate::http::{HttpRequest, HttpResponse};
-use crate::testing::{asserts, chk, eqs, for_cases};
+use crate::testing::{asserts, eqs, for_cases};
 use omnigent_protocol::SessionListItem;
-use serde_json::{Value, json};
-type NErr = NotificationError;
+use serde_json::json;
+
 type NKind = NotificationKind;
-type PErr = PushError;
-type Pres = PushPresentation;
-const TOKEN: &str = "fixture-token-not-a-real-credential";
-const BASE: &str = "https://example.invalid";
-fn payload(server: &str, user: &str, ws: &str, session: &str, event: &str) -> Value {
-    json!({"omnigent": {"version": 1, "server_url": server, "user_id": user, "workspace_id": ws, "session_id": session, "event_id": event, "kind": "approval"}})
-}
-fn route(value: &Value) -> NotificationRoute {
-    NotificationRoute::from_payload(value).unwrap()
-}
-fn resp(status: u16, body: &str) -> HttpResponse {
-    HttpResponse {
-        status,
-        headers: Vec::new(),
-        body: body.as_bytes().to_vec(),
-    }
-}
-fn header<'a>(req: &'a HttpRequest, name: &str) -> Option<&'a str> {
-    req.headers
-        .iter()
-        .find(|h| h.name.eq_ignore_ascii_case(name))
-        .map(|h| h.value.as_str())
-}
+
 fn view(active: Option<&str>, window_focused: bool) -> ViewContext {
     ViewContext {
         active_session_id: active.map(str::to_owned),
         window_focused,
     }
 }
+
 fn row(spec: &str) -> SessionListItem {
     let mut parts = spec.split_whitespace();
     let (id, st) = (parts.next().unwrap(), parts.next().unwrap());
@@ -56,6 +30,7 @@ fn row(spec: &str) -> SessionListItem {
     }
     serde_json::from_value(item).unwrap()
 }
+
 fn play(tr: &mut AttentionTracker, vw: &ViewContext, script: &str) -> Vec<AttentionNotification> {
     let mut last = Vec::new();
     for step in script.split(';').map(str::trim) {
@@ -64,74 +39,6 @@ fn play(tr: &mut AttentionTracker, vw: &ViewContext, script: &str) -> Vec<Attent
         last = tr.observe(&rows, vw, at.parse().unwrap(), true);
     }
     last
-}
-
-#[test]
-fn scoped_route_ledger_and_push_http_contract() {
-    let pay = |srv: &str, sess: &str| payload(srv, "alice", "0", sess, "e");
-    let canon = route(&pay("https://EXAMPLE.invalid:443/api/one/", "conv_a"));
-    let mut bad = pay(BASE, "conv_a");
-    bad["omnigent"]["version"] = json!(2);
-    let mut ledger = NotificationLedger::new();
-    let first = route(&payload(BASE, "alice", "0", "conv_a", "event_a"));
-    let (ins1, ins2) = (ledger.insert(&first), ledger.insert(&first));
-    let mut ledger = NotificationLedger::from_json(&ledger.to_json()).unwrap();
-    let ev = |i: usize| route(&payload(BASE, "alice", "0", "conv_a", &format!("e_{i}")));
-    let mut bounded = NotificationLedger::new();
-    for i in 0..=MAX_LEDGER_ENTRIES {
-        assert!(bounded.insert(&ev(i)));
-    }
-    let ep = ServerEndpoint::new(BASE).unwrap();
-    let reg = PushRegistration::new(
-        "install_a",
-        "ab",
-        "sandbox",
-        "ai.test",
-        ["conv_b", "conv_a", "conv_a"].map(str::to_owned),
-    )
-    .unwrap();
-    let req = register_request(&ep, None, &reg).unwrap();
-    let body: Value = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
-    let root = format!("https://fixture.cloud.{WORKSPACE_DOMAIN}/api/2.0/omnigent");
-    let req2 = register_request(
-        &ServerEndpoint::new(&format!("{root}?o=123")).unwrap(),
-        Some(&SecretString::new(TOKEN)),
-        &reg,
-    )
-    .unwrap();
-    let mut seen = NotificationLedger::new();
-    let p1 = foreground_presentation(
-        &first,
-        Some(&first.scope),
-        &view(Some("conv_a"), true),
-        &mut seen,
-    );
-    let p2 = foreground_presentation(
-        &first,
-        Some(&first.scope),
-        &ViewContext::default(),
-        &mut seen,
-    );
-    let p3 = foreground_presentation(
-        &first,
-        Some(&first.scope),
-        &view(Some("conv_a"), false),
-        &mut NotificationLedger::new(),
-    );
-    asserts! {
-        NotificationScope::new("http://127.0.0.1:6767", "local", "0").unwrap().is_loopback_development();
-        !NotificationScope::new("http://127.0.0.1", "alice", "0").unwrap().is_loopback_development();
-        ins1; !ins2; !ledger.insert(&first); bounded.len() == MAX_LEDGER_ENTRIES; bounded.insert(&ev(0));
-        capabilities_response(Ok(resp(200, r#"{"available":false,"missing_configuration":["APNS"],"workspace_id":"0","local_development":null}"#))).is_ok();
-        !req2.url.contains('?'); req2.url.starts_with(&format!("{root}/v1/notifications/"));
-    }
-    chk! { NotificationRoute::from_payload(&pay("file:///tmp", "conv_a")) => Err(NErr::InvalidServerUrl(_)); NotificationRoute::from_payload(&bad) => Err(NErr::UnsupportedVersion { .. }); }
-    eqs! {
-        (canon.scope.server_url(), NotificationRoute::from_payload(&json!({"navigatePath":"/s/a"})), NotificationRoute::from_payload(&pay(BASE, "../other"))) => ("https://example.invalid/api/one", Err(NErr::MissingPayload), Err(NErr::InvalidIdentifier { field: "session_id" }));
-        (req.method.as_str(), body["session_ids"].clone(), header(&req2, "X-Databricks-Org-Id")) => ("PUT", json!(["conv_a", "conv_b"]), Some("123"));
-        (mutation_response(Ok(resp(404, ""))), mutation_response(Ok(resp(401, ""))), capabilities_response(Ok(resp(302, "")))) => (Ok(PushSupport::Unsupported), Err(PErr::Unauthorized), Err(PErr::Redirect { status: 302 }));
-        (p1, p2, p3) => (Pres::SuppressViewed, Pres::Duplicate, Pres::Present);
-    }
 }
 
 #[test]

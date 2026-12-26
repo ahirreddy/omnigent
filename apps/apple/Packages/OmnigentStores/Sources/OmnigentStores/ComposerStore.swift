@@ -86,8 +86,6 @@ public import OmnigentCoreFFI
   var rules = ConfigurationRules()
   /// Workspace paths matching the draft's `@` mention, for the `@` menu.
   public internal(set) var mentionCandidates: [String] = []
-  /// Local review comments attached to the draft, sent after its text.
-  public internal(set) var reviewComments: [LocalReviewComment] = []
   /// Workspace paths tagged with `@`, shown as chips and sent as marker lines ahead of the text.
   public internal(set) var mentions: [String] = [] {
     didSet {
@@ -153,8 +151,7 @@ public import OmnigentCoreFFI
   /// Whether a send could start now.
   public var canSend: Bool {
     !isSending && !isBlocked
-      && (!draftMessage.trimmed.isEmpty || !attachments.items.isEmpty || !mentions.isEmpty
-        || !reviewComments.isEmpty)
+      && (!draftMessage.trimmed.isEmpty || !attachments.items.isEmpty || !mentions.isEmpty)
   }
   private func draftDidChange() {
     guard !isRestoring else { return }
@@ -350,7 +347,7 @@ extension ComposerStore {
   public func shellInput(text: String, permissionLevel: Int64?) -> ShellInput? {
     composerShellInput(
       text: text, harness: configuration?.harness, permissionLevel: permissionLevel,
-      mentions: !mentions.isEmpty, quotes: !quotes.isEmpty, reviewComments: !reviewComments.isEmpty)
+      mentions: !mentions.isEmpty, quotes: !quotes.isEmpty, reviewComments: false)
   }
   /// Hides ``commandNotice``.
   public func dismissCommandNotice() {
@@ -375,7 +372,7 @@ extension ComposerStore {
     guard trimmed.hasPrefix("/") || trimmed.hasPrefix("$"), let configuration else { return nil }
     return OmnigentCoreFFI.slashAction(
       text: message,
-      hasAttachments: !attachments.items.isEmpty || !mentions.isEmpty || !reviewComments.isEmpty,
+      hasAttachments: !attachments.items.isEmpty || !mentions.isEmpty,
       configuration: configuration, skills: skills, options: commandOptions)
   }
   var commandOptions: SlashOptions {
@@ -530,18 +527,6 @@ extension ComposerStore {
       _ = try await core.runSkill(
         sessionId: sessionID, text: message, name: name, arguments: arguments)
     } != nil
-  }
-  /// Attaches a comment, once.
-  public func attachReviewComment(_ comment: LocalReviewComment) {
-    if !reviewComments.contains(where: { $0.id == comment.id }) { reviewComments.append(comment) }
-  }
-  /// Takes a comment off the draft.
-  public func detachReviewComment(_ id: String) { reviewComments.removeAll { $0.id == id } }
-  func withReviewComments(_ message: String) -> String {
-    guard !reviewComments.isEmpty else { return message }
-    let authored = !text.trimmed.isEmpty || quotes.contains { !$0.before.trimmed.isEmpty }
-    let context = formatLocalReviewComments(comments: reviewComments, includeInstruction: !authored)
-    return message.trimmed.isEmpty ? context : "\(message)\n\n\(context)"
   }
   /// What tells one answer from the next.
   public static func quickAnswerKey(question: String, answer: String) -> String {

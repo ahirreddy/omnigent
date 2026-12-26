@@ -8,12 +8,8 @@ use super::pull_requests::{PullRequestStatus, SessionPullRequest};
 use super::requests::{malformed, malformed_detail, rejected, rejection_message, session_path};
 use crate::macros::str_table;
 
-#[path = "pull_request_changes.rs"]
-pub mod changes;
 #[path = "pull_request_polling.rs"]
 pub mod polling;
-#[path = "pull_request_reviews.rs"]
-pub mod reviews;
 
 use polling::PullRequestPolling;
 
@@ -83,9 +79,6 @@ client_records! {
         warnings: Vec<String>, capabilities: PullRequestCapabilities, pull_request: Option<PullRequestDetail>,
         polling: PullRequestPolling, accounts: Vec<PullRequestAccount>, selected_account: Option<String>,
         base_remotes: Vec<PullRequestBaseRemote>, request_name: Option<String>, workspace_host: Option<String>,
-    }
-    [Clone, Default, PartialEq, Eq, Hash] uniffi pub struct PullRequestPatch {
-        patch: String, unavailable: Option<String>, ?head_sha: Option<String>, ?base_sha: Option<String>,
     }
 }
 impl_fns! {
@@ -180,7 +173,7 @@ impl_fns! {
     }
 }
 fns! {
-    pub(super) fn reviewer_kind(value: Option<&str>) -> ReviewerKind => if value == Some("team") { ReviewerKind::Team } else { ReviewerKind::User };
+    fn reviewer_kind(value: Option<&str>) -> ReviewerKind => if value == Some("team") { ReviewerKind::Team } else { ReviewerKind::User };
     fn review_state(value: Option<&str>) -> ReviewState => str_table! { value.unwrap_or_default();
         "APPROVED" => ReviewState::Approved, "COMMENTED" => ReviewState::Commented,
         "CHANGES_REQUESTED" => ReviewState::ChangesRequested, "DISMISSED" => ReviewState::Dismissed,
@@ -201,13 +194,13 @@ fns! {
             passing: u64, failing: u64, pending: u64, cancelled: u64, skipped: u64, total: u64, partial: bool, = runs,
         }}
     };
-    pub fn decode_labels(object: &Map<String, Value>, key: &str) -> Result<Vec<PullRequestLabel>, String> =>
+    fn decode_labels(object: &Map<String, Value>, key: &str) -> Result<Vec<PullRequestLabel>, String> =>
         Obj(object).map_objs(key, |l| decode_obj! { l => PullRequestLabel { name: req_str, color: str, description: str } });
-    pub fn decode_reviewers(object: &Map<String, Value>, key: &str) -> Result<Vec<PullRequestReviewer>, String> =>
+    fn decode_reviewers(object: &Map<String, Value>, key: &str) -> Result<Vec<PullRequestReviewer>, String> =>
         Obj(object).map_objs(key, |r| decode_obj! { r => PullRequestReviewer {
             login: req_str, kind = reviewer_kind(r.str("kind")?.as_deref()), state = review_state(r.str("state")?.as_deref()),
         }});
-    pub fn decode_comment(comment: &Map<String, Value>) -> Result<PullRequestComment, String> => {
+    pub(super) fn decode_comment(comment: &Map<String, Value>) -> Result<PullRequestComment, String> => {
         let obj = Obj(comment);
         decode_obj! { obj => PullRequestComment {
             publication = super::pull_request_publication::CommentPublication::read(comment),
@@ -279,29 +272,13 @@ fns! {
         Ok(match obj.nested("auth", "selected_account")? {
             Some(login) => Some(login), None => obj.str("selected_account")?,
         }.filter(|l| !l.is_empty()));
-    pub(super) fn github_resource(session_id: &str, resource: &str) -> Result<String, SessionError> =>
-        session_path(session_id, &format!("/resources/github/{resource}"));
-    pub(super) fn pr_query(pr_url: Option<&str>) -> Vec<(&'static str, String)> =>
+    fn pr_query(pr_url: Option<&str>) -> Vec<(&'static str, String)> =>
         pr_url.map(|url| vec![("pr_url", url.to_owned())]).unwrap_or_default();
-    fn decode_patch(value: &Value) -> Result<PullRequestPatch, String> => {
-        let obj = Obj::of(value, "session.github.pr_diff")?;
-        let unavailable = obj.str("unavailable_reason")?.map(|reason| -> Result<String, String> {
-            Ok(obj.str("message")?.unwrap_or_else(|| if reason == "pr_outside_workspace" {
-                "The diff is unavailable for a pull request outside this workspace's repository."
-            } else {
-                "The diff is unavailable. Refresh, or open the pull request on its provider."
-            }.to_owned()))
-        }).transpose()?;
-        decode_obj! { obj => PullRequestPatch { patch: str_or, = unavailable, head_sha: str, base_sha: str } }
-    };
 }
 client_methods! {
-    pub(super) async fn host_resource_read(&self, path: &str, query: &[(&str, String)]) -> Value =>
-        self.host_resource_read_at(path, &[], query).await;
-    pub(super) async fn host_resource_read_at(&self, path: &str, segments: &[&str], query: &[(&str, String)]) -> Value => {
-        if let Some(value) = self.read_host_pull_request_resource(path, segments, query).await? { return Ok(value); }
-        let mut prepared = self.prepare("GET", path, query, None)?;
-        if !segments.is_empty() { prepared.request.url = changes::append_segments(&prepared.request.url, segments)?; }
+    async fn host_resource_read(&self, path: &str, query: &[(&str, String)]) -> Value => {
+        if let Some(value) = self.read_host_pull_request_resource(path, query).await? { return Ok(value); }
+        let prepared = self.prepare("GET", path, query, None)?;
         let response = self.send_checked(prepared, None).await?;
         let body: Option<Value> = serde_json::from_slice(&response.body).ok();
         match response.status {
@@ -325,14 +302,8 @@ client_methods! {
 }
 
 #[cfg(test)]
-#[path = "pull_request_changes_tests.rs"]
-mod changes_tests;
-#[cfg(test)]
 #[path = "pull_request_polling_tests.rs"]
 mod polling_tests;
-#[cfg(test)]
-#[path = "pull_request_reviews_tests.rs"]
-mod reviews_tests;
 #[cfg(test)]
 #[path = "pull_request_text_tests.rs"]
 mod text_tests;

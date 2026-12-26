@@ -1,4 +1,4 @@
-//! Decoded workspace listings: directory pages, path search, changed files, environments and session files.
+//! Decoded workspace listings: directory pages, path search, changed files, and environments.
 
 use serde_json::{Map, Value};
 
@@ -10,7 +10,6 @@ use crate::macros::{build, lut, methods, pub_enums, pub_structs};
 pub_enums! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "WorkspaceEntryKind"))] pub enum EntryKind { File, Directory, Symlink, Other, Unknown { value: String } }
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "WorkspaceChangeStatus"))] pub enum ChangeStatus { Created, Modified, Deleted, Unknown { value: String } }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum FileSave { Saved(FileWritten), Conflict { latest: Option<String> } }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub(super) enum Rooting { Listing, Search }
 }
 
@@ -21,11 +20,7 @@ pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspaceChangedFile"))] pub struct ChangedFileEntry { pub path: WorkspacePath, pub status: ChangeStatus, pub size: Option<u64>, pub modified_at: Option<i64>, pub lines_added: Option<u64>, pub lines_removed: Option<u64> }
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct ChangesList { pub entries: Vec<ChangedFileEntry>, pub has_more: bool }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspaceChangeTotals"))] pub struct ChangeTotals { pub created: u64, pub modified: u64, pub deleted: u64, pub lines_added: u64, pub lines_removed: u64 }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct FileDiffContent { pub path: WorkspacePath, pub before: Option<String>, pub after: Option<String> }
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct WorkspaceEnvironment { pub id: String, pub name: Option<String>, pub role: Option<String>, pub environment_type: Option<String>, pub root: Option<String>, pub home: Option<String>, pub unconfined: Option<bool> }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SessionFile { pub id: String, pub filename: String, pub size: Option<u64>, pub created_at: Option<i64> }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SessionFilesPage { pub files: Vec<SessionFile>, pub next_cursor: Option<String> }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct FileWritten { pub path: WorkspacePath, pub created: bool, pub bytes_written: Option<u64> }
 }
 
 impl EntryKind {
@@ -130,20 +125,6 @@ methods! {
             Ok(ChangesList { entries: entries.iter().map(changed_entry).collect::<Result<Vec<_>, _>>()?, has_more })
         })
     }
-    pub(super) fn file_diff(value: &Value, requested: &WorkspacePath) -> Result<FileDiffContent, WorkspaceError> {
-        decode("file diff", || {
-            let o = as_object(value, "file diff")?;
-            let path = match opt_str(o, "path")? { Some(raw) => server_path(&raw)?, None => requested.clone() };
-            if &path != requested { return Err(format!("asked for {requested}, got {path}")); }
-            Ok(FileDiffContent { path, before: opt_str(o, "before")?, after: opt_str(o, "after")? })
-        })
-    }
-    pub(super) fn file_written(value: &Value, requested: &WorkspacePath) -> Result<FileWritten, WorkspaceError> {
-        decode("file save", || {
-            let o = as_object(value, "file save")?;
-            Ok(FileWritten { path: requested.clone(), created: opt_bool(o, "created")?.unwrap_or(false), bytes_written: opt_u64(o, "bytes_written")? })
-        })
-    }
     fn environment(value: &Value) -> Result<WorkspaceEnvironment, String> {
         let o = as_object(value, "environment")?;
         let empty = Map::new();
@@ -155,25 +136,7 @@ methods! {
             unconfined: reachable.map(|r| opt_bool(r, "unconfined")).transpose()?.flatten(),
         } })
     }
-    pub(super) fn environments(value: &Value) -> Result<Vec<WorkspaceEnvironment>, WorkspaceError> {
-        decode("environments", || list_data(as_object(value, "environments")?)?.iter().map(environment).collect())
-    }
     pub(super) fn single_environment(value: &Value) -> Result<WorkspaceEnvironment, WorkspaceError> { decode("environment", || environment(value)) }
-    fn session_file(value: &Value) -> Result<SessionFile, String> {
-        let o = as_object(value, "file")?;
-        let empty = Map::new();
-        let meta = opt_object(o, "metadata")?.unwrap_or(&empty);
-        let filename = match opt_str(meta, "filename")? { Some(n) => n, None => opt_str(o, "name")?.ok_or("`metadata.filename` is missing")? };
-        Ok(SessionFile { id: req_str(o, "id")?, filename, size: opt_u64(meta, "bytes")?, created_at: opt_i64(meta, "created_at")? })
-    }
-    pub(super) fn session_files(value: &Value, after: Option<&str>) -> Result<SessionFilesPage, WorkspaceError> {
-        decode("session files", || {
-            let o = as_object(value, "session files")?;
-            let files = list_data(o)?.iter().map(session_file).collect::<Result<Vec<_>, _>>()?;
-            let has_more = opt_bool(o, "has_more")?.unwrap_or(false);
-            Ok(SessionFilesPage { files, next_cursor: next_cursor(o, after, has_more)? })
-        })
-    }
 }
 
 #[cfg(test)]
@@ -211,7 +174,6 @@ mod tests {
                 changes(&json!({"object": "list"})).is_err(); changes(&json!({"data": [{"path": "../x", "status": "created"}]})).is_err();
             }
             chk! {
-                file_diff(&json!({"path": "b.rs", "diff": "patch"}), &asked) => Err(WorkspaceError::MalformedResponse { detail }) if detail == "file diff: asked for a.rs, got b.rs";
                 changes(&json!({"data": [{"path": ""}]})) => Err(WorkspaceError::MalformedResponse { detail }) if detail.contains("environment root");
                 changes(&json!(5)) => Err(WorkspaceError::MalformedResponse { detail }) if detail.contains("not an object");
             }
@@ -220,9 +182,6 @@ mod tests {
                 (tot.modified, tot.lines_added, tot.lines_removed) => (3, u64::MAX, u64::MAX);
                 ent(json!({"path": "", "type": "dir"}), &root) => Err("an entry names the environment root".into());
                 (unk.kind, unk.name.as_str()) => (EntryKind::Unknown { value: "fifo".into() }, "x");
-                file_diff(&json!({"diff": "patch"}), &asked).unwrap().path => asked;
-                session_file(&json!({"id": "f", "name": "n.txt"})).unwrap().filename => "n.txt";
-                session_file(&json!({"id": "f"})).unwrap_err() => "`metadata.filename` is missing";
                 require_list(obj.as_object().unwrap(), &asked) => Err(kind_err);
                 directory_page(&stuck, &root, None).unwrap().next_cursor.as_deref() => Some("a");
                 (&cunk.entries[0].status, &cunk.entries[1].status) => (&ChangeStatus::Unknown { value: String::new() }, &ChangeStatus::Unknown { value: "conflicted".into() });

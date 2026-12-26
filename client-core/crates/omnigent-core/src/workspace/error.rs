@@ -29,7 +29,7 @@ pub_enums! {
         #[error("{path} is a {actual}, not a {expected}.")] UnexpectedKind { path: String, expected: &'static str, actual: &'static str },
         #[error("The server returned workspace data this app could not read. Check the server version.")] MalformedResponse { detail: String },
     }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub(super) enum NotFoundMeaning { Path, Diff, ContentSearch, Environment, Session }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub(super) enum NotFoundMeaning { Path, Environment, Session }
 }
 
 pub_structs! {
@@ -83,9 +83,7 @@ methods! {
     fn not_found(meaning: NotFoundMeaning, path: &str, failure: &ServerFailure) -> WorkspaceError {
         let missing = failure.code.as_deref() == Some("not_found");
         lut! { meaning;
-            NotFoundMeaning::Diff if missing => WorkspaceError::NotChanged { path: path.to_owned() };
             NotFoundMeaning::Path if missing => build! { WorkspaceError::NotFound { path: path.to_owned(), message: failure.message_or(|| fmt! { "{path} was not found." }) } };
-            NotFoundMeaning::ContentSearch if failure.message.as_deref().is_some_and(|m| m.contains("content search is disabled")) => WorkspaceError::ContentSearchDisabled;
             _ => WorkspaceError::Unavailable { message: failure.message_or(|| "This session has no workspace files.".into()) };
         }
     }
@@ -109,8 +107,6 @@ mod tests {
             ServerFailure::from_body(br#"{"detail":"nope"}"#).message.as_deref() => Some("nope");
             ServerFailure::from_body(long.as_bytes()).message.unwrap().chars().count() => MAX_MESSAGE_CHARS;
             fail(302, "", M::Path) => E::Session(SessionError::RedirectNotAllowed { status: 302 });
-            fail(404, r#"{"error":{"code":"not_found","message":"x"}}"#, M::Diff) => E::NotChanged { path: "src/a.rs".into() };
-            fail(404, r#"{"detail":"Workspace content search is disabled"}"#, M::ContentSearch) => E::ContentSearchDisabled;
         }
         chk! {
             fail(403, r#"{"error":{"message":"no","reachable_roots":["/w"]}}"#, M::Path) => E::PathUnreachable { .. };

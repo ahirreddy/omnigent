@@ -32,9 +32,6 @@ extension NativeValue where Value: Equatable {
 extension NativeValue where Value == String {
   func prefixing(_ limit: Int) -> Self { NativeValue({ value }, { value = String($0.prefix(limit)) }) }
 }
-extension NativeValue where Value == String? {
-  func orEmpty() -> NativeValue<String> { NativeValue<String>({ value ?? "" }, { value = $0 }) }
-}
 extension NativeSlot { func display(_ view: NativeView?) { (content, isHidden) = (view, view == nil) } }
 func vCol(_ spacing: CGFloat = Theme.Spacing.small, insets: ContentInsets = .zero, alignment: NativeStack.Alignment = .fill, _ views: [NativeView?] = []) -> NativeStack { NativeStack.column(spacing: spacing, insets: insets, alignment: alignment, views) }
 func vCol(_ views: [NativeView?], insets: ContentInsets = .zero, alignment: NativeStack.Alignment = .fill) -> NativeStack { NativeStack.column(spacing: Theme.Spacing.small, insets: insets, alignment: alignment, views) }
@@ -184,20 +181,7 @@ extension NativeViewContext {
 }
 #if os(macOS)
   extension ContentField { func setEmailInput() {} }
-  extension NativeButton { func styleDisclosureLink(font: NativeFont, rtl: Bool) { (alignment, self.font, contentTintColor) = (rtl ? .right : .left, font, .secondaryLabel) } }
-  extension NativeScrollView {
-    func configureTwoAxisScroll(document: NativeView) {
-      (document.wantsLayer, drawsBackground) = (true, false)
-      (hasVerticalScroller, hasHorizontalScroller, autohidesScrollers) = (true, true, true)
-      documentView = document
-    }
-    func setCanvasContentSize(_ size: CGSize) {}
-  }
   extension NativeView {
-    var containsFocusedResponder: Bool {
-      guard let responder = unsafe window?.firstResponder as? NSView else { return false }
-      return responder === self || responder.isDescendant(of: self)
-    }
     func hideFromAccessibility() {
       setAccessibilityElement(false)
       setAccessibilityChildren([])
@@ -210,21 +194,7 @@ extension NativeViewContext {
       (field.textContentType, field.keyboardType) = (.emailAddress, .emailAddress)
     }
   }
-  extension NativeButton {
-    func styleDisclosureLink(font: NativeFont, rtl: Bool) {
-      (contentHorizontalAlignment, tintColor) = (.leading, .secondaryLabel)
-      configuration?.baseForegroundColor = .secondaryLabel
-    }
-  }
-  extension NativeScrollView {
-    func configureTwoAxisScroll(document: NativeView) {
-      contentInsetAdjustmentBehavior = .never
-      addSubview(document)
-    }
-    func setCanvasContentSize(_ size: CGSize) { contentSize = size }
-  }
   extension NativeView {
-    var containsFocusedResponder: Bool { isFocused || isFirstResponder || subviews.contains { $0.containsFocusedResponder } }
     func hideFromAccessibility() { accessibilityElementsHidden = true }
   }
 #endif

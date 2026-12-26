@@ -41,6 +41,8 @@ struct EmbeddedWebRoutes {
   var openNewSession: @MainActor (String?) -> Void
   var openWorkspaceTab: (@MainActor (EmbeddedWorkspaceTabRequest) -> Void)?
   var syncTabTitle: (@MainActor (String) -> Void)?
+  var onSignOut: (@MainActor () -> Void)?
+  var syncSettingsSection: (@MainActor (String) -> Void)?
 }
 
 /// Owns a single loopback `LocalWebAppBridge` and a warm pool (size 1 normally, growing only for
@@ -55,18 +57,25 @@ struct EmbeddedWebRoutes {
 
   private(set) var availability: Availability = .idle
 
-  @ObservationIgnored private weak var session: ServerSession?
+  @ObservationIgnored private weak var connection: ConnectionStore?
+  @ObservationIgnored private let isDemo: Bool
   @ObservationIgnored private var bridge: LocalWebAppBridge?
   @ObservationIgnored private var startTask: Task<Void, Never>?
   @ObservationIgnored private var boundAccount: String?
   @ObservationIgnored private var boundGeneration: UInt64 = 0
+  @ObservationIgnored private var serverBaseURL: String?
   @ObservationIgnored private var slots: [WebSPASlot] = []
   @ObservationIgnored private var webDataStore = WKWebsiteDataStore.nonPersistent()
   @ObservationIgnored private var observers: [any NSObjectProtocol] = []
   private static let maxWarmSlots = 6
 
-  init(session: ServerSession) {
-    self.session = session
+  convenience init(session: ServerSession) {
+    self.init(connection: session.connection, isDemo: session.isDemo)
+  }
+
+  init(connection: ConnectionStore, isDemo: Bool = false) {
+    self.connection = connection
+    self.isDemo = isDemo
     observers.append(
       NotificationCenter.default.addObserver(
         forName: UserDefaults.didChangeNotification,
@@ -95,16 +104,14 @@ struct EmbeddedWebRoutes {
 
   /// Whether the host has an active online server connection to retry loading the SPA.
   var canRetry: Bool {
-    guard let session else { return false }
-    let conn = session.connection
-    return !session.isDemo && conn.isSignedIn && !conn.isOffline
+    guard let conn = connection else { return false }
+    return !isDemo && conn.isSignedIn && !conn.isOffline
   }
 
   /// Ensures the loopback bridge is started for the currently signed-in server.
   func ensureStarted() {
-    guard let session else { return }
-    let conn = session.connection
-    guard !session.isDemo, conn.isSignedIn, !conn.isOffline, let core = conn.core,
+    guard let conn = connection else { return }
+    guard !isDemo, conn.isSignedIn, !conn.isOffline, let core = conn.core,
       let server = conn.connectedServer
     else {
       reset()
@@ -116,6 +123,7 @@ struct EmbeddedWebRoutes {
       boundAccount = server.accountId
       boundGeneration = conn.signedInGeneration
     }
+    serverBaseURL = server.baseUrl
     guard availability == .idle else { return }
     availability = .starting
 
@@ -198,6 +206,7 @@ struct EmbeddedWebRoutes {
     path: String,
     routePrefix: String,
     forceNavigation: Bool,
+    allowsSettingsNavigation: Bool,
     routes: EmbeddedWebRoutes,
     context: ViewContext
   ) -> WebSPASlot? {
@@ -209,24 +218,24 @@ struct EmbeddedWebRoutes {
     if let existing = slots.first(where: { $0.owner == owner }) {
       existing.slotKey = slotKey
       existing.update(
-        path: fullPath, routePrefix: fullPrefix, forceNavigation: forceNavigation, routes: routes,
-        appearance: appearance)
+        path: fullPath, routePrefix: fullPrefix, forceNavigation: forceNavigation,
+        allowsSettingsNavigation: allowsSettingsNavigation, routes: routes, appearance: appearance)
       touch(existing)
       return existing
     }
     if let slotKey, let keyed = slots.first(where: { $0.owner == nil && $0.slotKey == slotKey }) {
       keyed.owner = owner
       keyed.update(
-        path: fullPath, routePrefix: fullPrefix, forceNavigation: forceNavigation, routes: routes,
-        appearance: appearance)
+        path: fullPath, routePrefix: fullPrefix, forceNavigation: forceNavigation,
+        allowsSettingsNavigation: allowsSettingsNavigation, routes: routes, appearance: appearance)
       touch(keyed)
       return keyed
     }
     if slotKey == nil, let warm = slots.last(where: { $0.owner == nil && $0.slotKey == nil }) {
       warm.owner = owner
       warm.update(
-        path: fullPath, routePrefix: fullPrefix, forceNavigation: forceNavigation, routes: routes,
-        appearance: appearance)
+        path: fullPath, routePrefix: fullPrefix, forceNavigation: forceNavigation,
+        allowsSettingsNavigation: allowsSettingsNavigation, routes: routes, appearance: appearance)
       touch(warm)
       return warm
     }
@@ -236,8 +245,8 @@ struct EmbeddedWebRoutes {
       reusable.owner = owner
       reusable.slotKey = slotKey
       reusable.update(
-        path: fullPath, routePrefix: fullPrefix, forceNavigation: true, routes: routes,
-        appearance: appearance)
+        path: fullPath, routePrefix: fullPrefix, forceNavigation: true,
+        allowsSettingsNavigation: allowsSettingsNavigation, routes: routes, appearance: appearance)
       touch(reusable)
       return reusable
     }
@@ -247,7 +256,9 @@ struct EmbeddedWebRoutes {
       bridge: bridge,
       dataStore: webDataStore,
       mountPath: mountPath,
+      publicBaseURL: serverBaseURL,
       initialPath: fullPath,
+      allowsSettingsNavigation: allowsSettingsNavigation,
       routes: routes,
       appearance: appearance
     )
@@ -366,6 +377,7 @@ struct EmbeddedWebPage: PageContent {
   let routePrefix: String
   let slotKey: String?
   let forceNavigation: Bool
+  let allowsSettingsNavigation: Bool
   let routes: EmbeddedWebRoutes
 
   init(
@@ -375,6 +387,7 @@ struct EmbeddedWebPage: PageContent {
     routePrefix: String? = nil,
     slotKey: String? = nil,
     forceNavigation: Bool = false,
+    allowsSettingsNavigation: Bool = false,
     routes: EmbeddedWebRoutes
   ) {
     self.host = host
@@ -383,6 +396,7 @@ struct EmbeddedWebPage: PageContent {
     self.routePrefix = routePrefix ?? path
     self.slotKey = slotKey
     self.forceNavigation = forceNavigation
+    self.allowsSettingsNavigation = allowsSettingsNavigation
     self.routes = routes
   }
 
@@ -465,6 +479,7 @@ private final class EmbeddedWebPageView: NativeSlot {
         path: page.path,
         routePrefix: page.routePrefix,
         forceNavigation: page.forceNavigation,
+        allowsSettingsNavigation: page.allowsSettingsNavigation,
         routes: page.routes,
         context: context
       ) {
@@ -548,12 +563,15 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 
 private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
   private static let handlerName = "omnigentHost"
+  private static let archivedRetentionDaysKey = "omnigent:archived-retention-days"
 
   var owner: ObjectIdentifier?
   var slotKey: String?
   let webView: WKWebView
   private let bridge: LocalWebAppBridge
   private let mountPath: String
+  private let publicBaseURL: String?
+  private var allowsSettingsNavigation: Bool
   private var routes: EmbeddedWebRoutes
   private var currentPath: String
   private var hasFinishedInitialLoad = false
@@ -565,7 +583,9 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     bridge: LocalWebAppBridge,
     dataStore: WKWebsiteDataStore,
     mountPath: String,
+    publicBaseURL: String?,
     initialPath: String,
+    allowsSettingsNavigation: Bool,
     routes: EmbeddedWebRoutes,
     appearance: WebAppearanceSnapshot
   ) {
@@ -573,6 +593,8 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     self.slotKey = slotKey
     self.bridge = bridge
     self.mountPath = mountPath
+    self.publicBaseURL = publicBaseURL
+    self.allowsSettingsNavigation = allowsSettingsNavigation
     self.routes = routes
     self.currentPath = initialPath
     self.lastAppearance = appearance
@@ -583,7 +605,11 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     let controller = WKUserContentController()
     controller.addUserScript(
       WKUserScript(
-        source: Self.bootstrapScript(appearance: appearance),
+        source: Self.bootstrapScript(
+          appearance: appearance, publicBaseURL: publicBaseURL,
+          allowsSettingsNavigation: allowsSettingsNavigation,
+          archivedRetentionDays: UserDefaults.standard.string(
+            forKey: Self.archivedRetentionDaysKey)),
         injectionTime: .atDocumentStart,
         forMainFrameOnly: true
       )
@@ -644,10 +670,19 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     path: String,
     routePrefix: String,
     forceNavigation: Bool,
+    allowsSettingsNavigation: Bool,
     routes: EmbeddedWebRoutes,
     appearance: WebAppearanceSnapshot
   ) {
     self.routes = routes
+    if self.allowsSettingsNavigation != allowsSettingsNavigation {
+      self.allowsSettingsNavigation = allowsSettingsNavigation
+      if hasFinishedInitialLoad {
+        webView.evaluateJavaScript(
+          "window.__omnigentSetAllowsSettings && window.__omnigentSetAllowsSettings(\(allowsSettingsNavigation ? "true" : "false"));",
+          completionHandler: nil)
+      }
+    }
     syncAppearance(appearance)
     if !forceNavigation && Self.isWithinPrefix(currentPath, prefix: routePrefix) {
       return
@@ -717,10 +752,21 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
       guard let rawPath = payload["path"] as? String else { return }
       let stripped = stripMount(from: rawPath)
       currentPath = rawPath
-      if let projectName = projectNameForWebPath(stripped) {
+      if allowsSettingsNavigation, let section = settingsSectionForWebPath(stripped) {
+        routes.syncSettingsSection?(section)
+      } else if let projectName = projectNameForWebPath(stripped) {
         routes.syncProjectByName(projectName)
       } else if let dest = destinationForWebPath(stripped) {
         routes.syncDestination(dest)
+      }
+    case "settingsPref":
+      guard let key = payload["key"] as? String, key == Self.archivedRetentionDaysKey else {
+        return
+      }
+      if let value = payload["value"] as? String, !value.isEmpty {
+        UserDefaults.standard.set(value, forKey: key)
+      } else {
+        UserDefaults.standard.removeObject(forKey: key)
       }
     case "openWorkspaceTab":
       guard let sessionID = payload["sessionId"] as? String,
@@ -797,6 +843,13 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     }
   }
 
+  private func settingsSectionForWebPath(_ pathAndQuery: String) -> String? {
+    let path = pathAndQuery.split(separator: "?", maxSplits: 1).first.map(String.init) ?? pathAndQuery
+    guard path.hasPrefix("/settings/") else { return nil }
+    let section = String(path.dropFirst("/settings/".count)).split(separator: "/", maxSplits: 1).first
+    return section.flatMap { $0.isEmpty ? nil : String($0) }
+  }
+
   private func projectNameForWebPath(_ pathAndQuery: String) -> String? {
     let path = pathAndQuery.split(separator: "?", maxSplits: 1).first.map(String.init) ?? pathAndQuery
     guard path.hasPrefix("/projects/") else { return nil }
@@ -837,6 +890,26 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
       return
     }
     if isBridgeURL(url) {
+      if allowsSettingsNavigation {
+        let logical = stripMount(from: url.path)
+        if logical == "/login" || logical.hasPrefix("/auth/logout") {
+          routes.onSignOut?()
+          decisionHandler(.cancel)
+          return
+        }
+        // OAuth provider connects need real-origin cookies & redirect callback in the system browser.
+        if logical.hasPrefix("/v1/connections/"), logical.hasSuffix("/connect"),
+          let base = publicBaseURL, var target = URL(string: base)
+        {
+          let section =
+            logical.contains("/mcp") || currentPath.contains("/settings/mcp")
+            ? "mcp" : "integrations"
+          target.append(path: "settings/\(section)")
+          routes.openExternalURL(target)
+          decisionHandler(.cancel)
+          return
+        }
+      }
       decisionHandler(.allow)
       return
     }
@@ -998,7 +1071,10 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     return String(wrapped.dropFirst().dropLast())
   }
 
-  private static func bootstrapScript(appearance: WebAppearanceSnapshot) -> String {
+  private static func bootstrapScript(
+    appearance: WebAppearanceSnapshot, publicBaseURL: String?, allowsSettingsNavigation: Bool,
+    archivedRetentionDays: String?
+  ) -> String {
     let css = """
       aside.conversations-sidebar,
       [data-testid="sidebar-scrim"],
@@ -1015,10 +1091,38 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
       """
     let cssLiteral = jsonString(css) ?? "\"\""
     let appearanceLiteral = appearance.jsonLiteral()
+    let publicBaseLiteral = publicBaseURL.flatMap(jsonString) ?? "null"
+    let allowsSettingsLiteral = allowsSettingsNavigation ? "true" : "false"
+    let retentionLiteral = archivedRetentionDays.flatMap(jsonString) ?? "null"
+    let retentionKeyLiteral =
+      jsonString(Self.archivedRetentionDaysKey) ?? "\"omnigent:archived-retention-days\""
     return """
       (() => {
         if (window.__omnigentNativeBridgeInstalled) return;
         window.__omnigentNativeBridgeInstalled = true;
+        window.__OMNIGENT_PUBLIC_BASE_URL__ = \(publicBaseLiteral);
+        window.__omnigentAllowsSettings = \(allowsSettingsLiteral);
+        window.__omnigentSetAllowsSettings = function(v) { window.__omnigentAllowsSettings = !!v; };
+
+        const syncedPrefKey = \(retentionKeyLiteral);
+        try {
+          const initialRetention = \(retentionLiteral);
+          if (initialRetention !== null) localStorage.setItem(syncedPrefKey, initialRetention);
+          const origSetItem = Storage.prototype.setItem;
+          const origRemoveItem = Storage.prototype.removeItem;
+          Storage.prototype.setItem = function(key, value) {
+            origSetItem.call(this, key, value);
+            if (this === window.localStorage && key === syncedPrefKey) {
+              try { window.webkit?.messageHandlers?.\(handlerName)?.postMessage({ type: "settingsPref", key, value: String(value) }); } catch (_) {}
+            }
+          };
+          Storage.prototype.removeItem = function(key) {
+            origRemoveItem.call(this, key);
+            if (this === window.localStorage && key === syncedPrefKey) {
+              try { window.webkit?.messageHandlers?.\(handlerName)?.postMessage({ type: "settingsPref", key, value: null }); } catch (_) {}
+            }
+          };
+        } catch (_) {}
 
         function setStorage(key, value) {
           try {
@@ -1105,12 +1209,16 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         }
 
         function isNativeOwnedPath(logicalPath) {
-          return logicalPath === "/"
+          if (logicalPath === "/"
             || logicalPath === "/new"
             || logicalPath.startsWith("/c/")
-            || logicalPath === "/settings"
-            || logicalPath.startsWith("/settings/")
-            || logicalPath.startsWith("/approve/");
+            || logicalPath.startsWith("/approve/")) {
+            return true;
+          }
+          if (logicalPath === "/settings" || logicalPath.startsWith("/settings/")) {
+            return !window.__omnigentAllowsSettings;
+          }
+          return false;
         }
 
         function postHost(type, path) {

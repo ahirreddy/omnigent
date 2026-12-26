@@ -14,8 +14,8 @@ use omnigent_core::nested_creation as nested_core;
 pub use omnigent_core::nested_creation::{NestedHostChoices, NestedRequest};
 use omnigent_core::sandbox as sandbox_core;
 pub use omnigent_core::sandbox::{
-    GithubRepo, GithubRepoList, SandboxModelStatus, SandboxProfile, SandboxProfilePage,
-    SandboxRepo, SandboxRepoField, SandboxRepoProblem,
+    GithubRepo, GithubRepoList, SandboxProfile, SandboxProfilePage, SandboxRepo, SandboxRepoField,
+    SandboxRepoProblem,
 };
 pub use omnigent_core::sandbox_state::{
     LaunchStage as SandboxLaunchStage, SandboxLaunch, SandboxOperation, SandboxOperationOutcome,
@@ -70,9 +70,6 @@ ffi_records! {
     pub struct CreatedSession { receipt: CreationReceipt, first_message: FirstMessage }
     [Clone, PartialEq, Eq]
     pub struct HarnessPickerNotice { label: String, blocks_selection: bool }
-    pub struct SandboxModelPreview {
-        models: Vec<ModelChoice>, configured: bool, status: SandboxModelStatus, error: Option<String>,
-    }
     pub struct SandboxRepoNote { url: String, note: String }
     pub struct ForkSandboxDefaults {
         repos: Vec<SandboxRepo>, notes: Vec<SandboxRepoNote>,
@@ -194,7 +191,6 @@ impl From<CreationCatalog> for core::CreationCatalog {
 struct_from! {
     core::CreationReceipt => CreationReceipt { same: [session_id], opt_into: [summary] };
     core_create::CreatedSession => CreatedSession { into: [receipt, first_message] };
-    sandbox_core::SandboxModelPreview => SandboxModelPreview { same: [configured, status, error], vec_into: [models] };
     fork_core::ForkedSession => ForkedSession { into: [receipt, launch] };
     fork_core::ForkPlan => ForkPlan {
         same: [agent_id, directory, host_id, start_unavailable_reason, hosts, offers_sandbox, is_coding, source_sandbox_provider],
@@ -337,7 +333,6 @@ session_methods! {
     fwd create_nested_session(selection: CreationSelection = r, request: NestedRequest = r, title: String = r, first_message: Option<String> = d) -> CreationReceipt => into;
     fwd create_nested_session_and_send(selection: CreationSelection = r, request: NestedRequest = r, title: String = r, text: String = r) -> CreatedSession => into;
     fwd sandbox_profiles(provider: String = r, search: String = r, profile_id: Option<String> = d) -> SandboxProfilePage;
-    fwd sandbox_model_preview(provider: String = r, harness: String = r, agent_id: String = r) -> SandboxModelPreview => into;
     fwd github_repos() -> GithubRepoList;
     fwd github_branches(full_name: String = r) -> Vec<String>;
     fwd fork_sandbox_defaults(source_id: String = r) -> ForkSandboxDefaults => into;

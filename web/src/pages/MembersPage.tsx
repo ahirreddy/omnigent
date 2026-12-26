@@ -562,6 +562,17 @@ function NewPasswordField({ userId, value }: { userId: string; value: string }) 
 function rebaseUrl(serverUrl: string): string {
   try {
     const parsed = new URL(serverUrl);
+    const publicBase = (window as unknown as { __OMNIGENT_PUBLIC_BASE_URL__?: unknown })
+      .__OMNIGENT_PUBLIC_BASE_URL__;
+    if (typeof publicBase === "string" && publicBase.length > 0) {
+      const base = new URL(publicBase);
+      const basePath = base.pathname.replace(/\/+$/, "");
+      const path =
+        basePath && parsed.pathname !== basePath && !parsed.pathname.startsWith(`${basePath}/`)
+          ? `${basePath}${parsed.pathname}`
+          : parsed.pathname;
+      return `${base.origin}${path}${parsed.search}${parsed.hash}`;
+    }
     // Apply the deployment base path (e.g. `/proxy/6767`) so the invite link
     // resolves under a subpath proxy. `withBasePath` is idempotent, so a
     // server that already emits a prefixed path (via

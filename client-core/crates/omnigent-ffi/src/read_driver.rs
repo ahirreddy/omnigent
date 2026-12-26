@@ -132,8 +132,6 @@ impl_fns! {
 }
 
 session_methods! {
-    async fn mark_session_seen(session_id: String) -> () => raw |this|
-        this.send_read_mark(|r| ReadMsg::MarkSeen(session_id, r)).await;
     async fn set_session_unread(session_id: String, unread: bool) -> () => raw |this|
         this.send_read_mark(|r| if unread { ReadMsg::MarkUnread(session_id, r) } else { ReadMsg::MarkSeen(session_id, r) }).await;
 }

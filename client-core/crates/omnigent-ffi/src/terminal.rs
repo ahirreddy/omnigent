@@ -8,7 +8,7 @@ use omnigent_core::realtime::{AttemptId, SplitMix64};
 use omnigent_core::terminal as core;
 pub use omnigent_core::terminal::{
     ClosedReason as TerminalClosedReason, DropReason as TerminalInputDropReason, ShellActivity,
-    TerminalStatus, can_type as terminal_can_type,
+    TerminalStatus,
 };
 use omnigent_protocol::ServerStreamEvent;
 

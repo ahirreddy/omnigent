@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-public import OmnigentCoreFFI
+import OmnigentCoreFFI
 public import OmnigentPlatform
 
 #if os(macOS)
@@ -65,14 +65,6 @@ extension NativeListView {
 func directedFrame(_ rect: CGRect, in width: CGFloat, inset: CGFloat = 0, rtl: Bool) -> CGRect {
   let span = max(0, rect.width)
   return CGRect(x: inset + (rtl ? width - rect.minX - span : rect.minX), y: rect.minY, width: span, height: max(0, rect.height))
-}
-func makeMainTimer(
-  interval: TimeInterval, tolerance: TimeInterval? = nil, fire: @escaping @MainActor () -> Void
-) -> Timer {
-  let timer = Timer(timeInterval: interval, repeats: true) { _ in MainActor.assumeIsolated(fire) }
-  timer.tolerance = tolerance ?? (interval * 0.1)
-  RunLoop.main.add(timer, forMode: .common)
-  return timer
 }
 nonisolated func platformValue<Value>(mac: Value, ios: Value) -> Value {
   #if os(macOS)
@@ -412,80 +404,6 @@ nonisolated public struct SessionStatusLine: Hashable, Sendable {
   }
   typealias PlanChecklistScrollBase = UIScrollView
 #endif
-struct PlanAccordion {
-  let section: EventSection
-  func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let view = PlanContent()
-    update(view, in: context)
-    return view
-  }
-  func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? PlanContent)?.show(SectionReading.todos(section), in: context)
-  }
-}
-private final class PlanContent: NativeLayoutView {
-  private let (stack, card) = (NativeStack(), NativeStack())
-  private let (divider, steps) = (contentDivider(), NativeSlot())
-  private var (todos, context, expanded) = ([SectionReading.Todo](), NativeViewContext(), false)
-  private lazy var toggle = PressableContent(NativeSlot(), label: "Plan", in: context) {
-    [weak self] in
-    self?.expanded.toggle()
-    self?.refresh()
-  }
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    identify("plan-accordion")
-    toggle.button.identify("plan-accordion-toggle")
-    card.setViews([toggle, divider, steps])
-    stack.append(card)
-    addSubview(stack)
-  }
-  func show(_ todos: [SectionReading.Todo], in context: NativeViewContext) {
-    (self.todos, self.context) = (todos, context)
-    let margin: CGFloat = context.layoutWidth == .compact ? 10 : 16
-    stack.insets = .init(top: Space.small, leading: margin, trailing: margin)
-    card.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.large)
-    refresh()
-  }
-  private func refresh() {
-    let done = todos.count { $0.state == .completed }
-    let progress = "\(done) of \(todos.count) done"
-    let active =
-      expanded
-      ? nil
-      : todos.first { $0.state == .inProgress }.map {
-        contentLabel($0.text, font: context.font(.caption1), color: .secondaryText, lines: 1)
-      }
-    let text = NativeStack.column(
-      spacing: 1,
-      [contentLabel("Plan · \(progress)", font: context.font(.callout, weight: .semibold)), active])
-    let ring = ProgressRing(fraction: todos.isEmpty ? 0 : Double(done) / Double(todos.count))
-    let chevron = contentIcon(expanded ? "chevron.down" : "chevron.up", size: 12)
-    let line = NativeStack.iconRow(
-      ring.makeView(in: context), text, trailing: [chevron], spacing: Space.medium,
-      insets: .toolbar, alignment: .center)
-    (toggle.content, toggle.button.isEnabled) = (line, context.isEnabled)
-    toggle.button.configureAccessibility(
-      label: "Plan, \(progress)", value: expanded ? "Expanded" : "Collapsed",
-      help: expanded ? "Hides the plan steps" : "Shows the plan steps")
-    toggle.button.setToolTip(expanded ? "Hide the plan" : "Show the plan")
-    (divider.isHidden, steps.isHidden) = (!expanded, !expanded)
-    if expanded {
-      let list = PlanChecklist(
-        todos: todos, maxHeight: 240, horizontalInset: Space.medium, verticalInset: Space.medium)
-      steps.mount(list, in: context)
-    }
-    invalidateMeasurement()
-  }
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    stack.preferredSize(in: .init(width: min(limit.width ?? Theme.transcriptWidth, Theme.transcriptWidth)))
-  }
-  override func arrange(in rect: CGRect) {
-    let width = min(rect.width, Theme.transcriptWidth)
-    let height = stack.preferredSize(in: .init(width: width)).height
-    stack.place(x: rect.midX - width / 2, y: 0, width: width, height: height)
-  }
-}
 struct ProgressRing {
   let fraction: Double
   var size: CGFloat = 18

@@ -24,6 +24,6 @@ pub use rest::{
     shell_activity_response, user_session_key,
 };
 pub use session::{
-    HarnessTerminal, OWNER_LEVEL, TERMINAL_UI_LABEL, TERMINAL_UI_VALUE, attach_options, can_type,
+    HarnessTerminal, OWNER_LEVEL, TERMINAL_UI_LABEL, TERMINAL_UI_VALUE, attach_options,
     is_terminal_first,
 };

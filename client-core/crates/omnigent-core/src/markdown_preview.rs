@@ -23,7 +23,6 @@ const SPANS: [Span; 3] = table! {
 
 /// Markdown as plain text on one line, for a preview that cuts it short.
 #[must_use]
-#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn markdown_preview_text(markdown: &str) -> String {
     markdown_preview_inner(markdown)
 }

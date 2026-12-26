@@ -234,13 +234,6 @@ client_methods! {
     };
     pub async fn send_command(&self, session_id: &str, text: &str, payload: SendPayload) -> MessageSent =>
         self.send_dispatched(session_id, text, &payload, true, AttachmentSource::Staged).await;
-    pub dispatched send_workflow_run_message(&self, session_id: &str, workflow_run_id: &str, text: &str) -> MessageSubmission => {
-        let path = session_path(session_id, "/events")?;
-        validate_identifier(workflow_run_id)?;
-        let mut body = message_body(text, &[]);
-        if let Some(event) = body.as_object_mut() { event.insert("workflow_run_id".to_owned(), json!(workflow_run_id)); }
-        decode_ack(&path, &self.write_json("POST", &path, &body).await.map_err(refused_write(session_id))?)
-    };
     pub async fn send_reply(&self, session_id: &str, text: &str) -> MessageSent =>
         self.send_dispatched(session_id, text, &SendPayload::Message, false, AttachmentSource::Nothing).await.map_err(|e| match e {
             SessionError::HostOffline { .. } => SessionError::HostOffline { message: HOST_OFFLINE_REPLY.to_owned() },

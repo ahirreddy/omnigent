@@ -46,11 +46,6 @@ enum ComposerAdapter {
     (out.mcpPanel, out.quickAnswer) = (mcpPanel(store, server: server), quickAnswer(store))
     (out.slashCommandsNote, out.mentionsNote) = (composer.skillsProblem, composer.mentionProblem)
     (out.mentions, out.quotes) = (composer.mentions, composer.quotes)
-    out.reviewComments = composer.reviewComments.map {
-      ComposerReviewComment.make(
-        id: $0.id, path: $0.path, old: $0.anchor.side == .left,
-        lines: ($0.anchor.startLine ?? $0.anchor.line)...$0.anchor.line, body: $0.body)
-    }
     out.approvalPickerRequest = composer.approvalPickerRequests
     (out.editLoads, out.asksToReplaceDraft) = (composer.editLoads, composer.pendingEdit != nil)
     out.connection = windowShowsOutage && !store.isOffline ? nil : connection(store)

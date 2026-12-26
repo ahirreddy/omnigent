@@ -1,16 +1,17 @@
-//! A pull request's live detail and the changes the panel makes to it.
+//! A pull request's live detail, availability mapping, and disconnect handling.
 
 use super::pull_request_detail::{
     CheckBucket, HOST_OFFLINE, PullRequestAvailability as Av, PullRequestCondition as C,
     PullRequestDetail, PullRequestInfo, ReviewState as RS, ReviewerKind as RK,
 };
-use super::pull_request_edits::{MergeMethod as M, ReviewerTarget};
 use super::pull_requests::PullRequestStatus;
 use super::test_support::prelude::*;
 use SessionError as E;
+
 const INFO: &str = "/v1/sessions/conv_a/resources/github";
 const PR: &str = "https://github.com/o/r/pull/7";
 const READY: &str = r##"{"available":true,"branch":"fix","repo":{"name_with_owner":"o/r"},"selected_pr_url":"https://github.com/o/r/pull/7","provider":"github","provider_display":{"display_name":"GitHub","number_prefix":"#"},"auth":{"authenticated":true},"capabilities":{"label_editing":true,"merging":true,"comment_posting":false},"tracking_available":true,"warnings":["slow"],"discovery_warnings":["gitlab down"],"prs":[{"url":"https://github.com/o/r/pull/7","host":"github.com","repository":"o/r","number":7,"title":"Fix","relationship":"created","state":"OPEN"}],"pr":{"number":7,"title":"Fix","state":"OPEN","url":"https://github.com/o/r/pull/7","is_draft":false,"head_sha":"abc","checks":{"passing":2,"failing":0,"pending":0,"total":2,"runs":[{"name":"lint","bucket":"passing"},{"name":"x","bucket":"odd"}]},"comments":[{"author":"bob","body":"LGTM"}],"reviewers":[{"login":"core","kind":"team","state":"PENDING"},{"login":"bob","kind":"user","state":"APPROVED"}],"labels":[{"name":"bug","color":"d73a4a"}],"merge_state_status":"CLEAN","auto_merge":null}}"##;
+
 fn info(body: &str) -> PullRequestInfo {
     PullRequestInfo::from_value(&json_str(body)).unwrap()
 }
@@ -106,93 +107,4 @@ fn info_reads_and_disconnect_contracts() {
     assert!(!core.is_connected());
     chk! { r503 => Err(E::HostOffline { message }) if message == HOST_OFFLINE; r401 => Err(E::Unauthorized { .. }); }
     eqs! { (query_value(&first, "pr_url").as_deref(), run(pending)) => (Some(PR), Err(E::NotConnected)); }
-}
-
-#[test]
-fn patch_and_edits_wire_contracts() {
-    let tr = RouteTransport::local();
-    let route = |s: &str| format!("{INFO}/{s}");
-    tr.queue_ok(
-        "GET",
-        &route("diff"),
-        [
-            r#"{"patch":"diff --git a/x b/x\n"}"#,
-            r#"{"patch":"","unavailable_reason":"pr_outside_workspace"}"#,
-        ],
-    );
-    tr.on_ok("POST", &route("prs"), READY)
-        .on_ok(
-            "POST",
-            &route("labels"),
-            r#"{"labels":[{"name":"bug","color":"d73a4a"}]}"#,
-        )
-        .on_ok(
-            "GET",
-            &route("labels"),
-            r#"{"data":[{"name":"a"}],"has_more":true}"#,
-        )
-        .on_ok(
-            "GET",
-            &route("reviewers"),
-            r#"{"data":[{"login":"core","kind":"team"}]}"#,
-        )
-        .on_ok(
-            "POST",
-            &route("reviewers"),
-            r#"{"reviewers":[{"login":"core","kind":"team","state":"PENDING"}]}"#,
-        )
-        .on_ok(
-            "GET",
-            &route("merge-options"),
-            r#"{"methods":["squash","octopus"],"default":"squash"}"#,
-        )
-        .on_ok("POST", &route("merge"), "{}")
-        .on_ok(
-            "POST",
-            &route("comments"),
-            r#"{"comment":{"author":"me","body":"hi"}}"#,
-        )
-        .on(
-            "POST",
-            &route("disable-auto-merge"),
-            400,
-            r#"{"detail":"cannot disable auto-merge"}"#,
-        );
-    let core = connected(tr);
-    let (p1, p2) = (
-        run(core.pull_request_patch("conv_a", Some(PR), None)).unwrap(),
-        run(core.pull_request_patch("conv_a", Some(PR), None)).unwrap(),
-    );
-    let linked = run(core.link_pull_request("conv_a", &format!(" {PR} ")))
-        .unwrap()
-        .selected_url;
-    run(core.unlink_pull_request("conv_a", PR)).unwrap();
-    let lbl = run(core.update_pull_request_labels("conv_a", PR, &["bug".into()], &[])).unwrap();
-    let repo_lbls = run(core.pull_request_repository_labels("conv_a", PR)).unwrap();
-    let cand = run(core.pull_request_review_candidates("conv_a", PR)).unwrap();
-    let revs = run(core.update_pull_request_reviewers(
-        "conv_a",
-        PR,
-        &[ReviewerTarget {
-            login: "core".into(),
-            kind: RK::Team,
-        }],
-        &[],
-    ))
-    .unwrap();
-    let opts = run(core.pull_request_merge_options("conv_a", PR)).unwrap();
-    run(core.merge_pull_request("conv_a", PR, M::Squash, "abc")).unwrap();
-    let cmt = run(core.post_pull_request_comment("conv_a", PR, "hi")).unwrap();
-    let dis = run(core.disable_pull_request_auto_merge("conv_a", PR));
-    let bodies = core.transport().write_bodies();
-    asserts! { p1.patch.starts_with("diff --git"); p2.unavailable.unwrap().contains("outside"); repo_lbls.has_more; }
-    chk! {
-        dis => Err(E::Rejected { status: 400, message }) if message == "cannot disable auto-merge";
-        run(core.merge_pull_request("conv_a", PR, M::Merge, "")) => Err(E::InvalidInput { .. });
-    }
-    eqs! {
-        (linked.as_deref(), lbl[0].name.as_str(), cand.items[0].kind, revs[0].state) => (Some(PR), "bug", RK::Team, RS::Pending);
-        (opts.methods, opts.default_method, cmt.author.as_deref()) => (vec![M::Squash], Some(M::Squash), Some("me"));
-        (bodies[0].clone(), bodies[4].clone()) => (json!({"url": PR, "action": "attach"}), json!({"pr_url": PR, "merge_method": "squash", "expected_head": "abc"}));
-    }
 }

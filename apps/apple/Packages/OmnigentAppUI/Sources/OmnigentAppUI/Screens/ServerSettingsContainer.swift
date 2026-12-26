@@ -38,6 +38,38 @@ public struct ServerSettingsContainer {
     (self.connections, self.opener, self.navigator) = (connections, opener, navigator)
     (self.openSession, self.leadingSections) = (openSession, leadingSections)
   }
+  /// Uses the embedded web SPA for server management panes by default (opt out via `OmnigentNativeServerSettings`).
+  public static var usesEmbeddedWebSettings: Bool {
+    !UserDefaults.standard.bool(forKey: "OmnigentNativeServerSettings")
+      && ProcessInfo.processInfo.environment["OMNIGENT_NATIVE_SERVER_SETTINGS"] != "1"
+  }
+  static func embeddedWebPath(for pane: ServerSettingsPane, focus: HarnessSettingsFocus? = nil)
+    -> String?
+  {
+    switch pane {
+    case .harnesses:
+      var path = "/settings/harnesses"
+      if let harness = focus?.harness, !harness.isEmpty {
+        let encoded = harness.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? harness
+        path += "/\(encoded)"
+      }
+      if let host = focus?.hostID, !host.isEmpty {
+        let encoded = host.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? host
+        path += "?host=\(encoded)"
+      }
+      return path
+    case .customAgents: return "/settings/custom-agents"
+    case .mcp: return "/settings/mcp"
+    case .integrations: return "/settings/integrations"
+    case .importSessions: return "/settings/import"
+    case .adminGeneral: return "/settings/admin"
+    case .members: return "/settings/members"
+    case .policies: return "/settings/policies"
+    case .sharing: return "/settings/sharing"
+    case .archived: return "/settings/archived"
+    case .account, .sessions, .advisor, .git: return nil
+    }
+  }
   /// The selected server and its panes share the same stores while the page is mounted.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let view = Mounted(frame: .zero)
@@ -92,6 +124,17 @@ public struct ServerSettingsContainer {
         if let account, let info = store?.info.value {
           navigator.recordServerPanes(ServerSettingsAdapter.panes(info), for: account)
         }
+        let webHost: EmbeddedWebPagesHost? =
+          if ServerSettingsContainer.usesEmbeddedWebSettings, let connection,
+            connection.isSignedIn, !connection.isOffline, !isPairedSession(connection)
+          {
+            SupervisionConnections.shared.webPages(for: connection)
+          } else { nil }
+        if let webHost, webHost.availability == .idle { webHost.ensureStarted() }
+        let webReady: Bool =
+          if let webHost {
+            if case .ready = webHost.availability { true } else { false }
+          } else { false }
         var state = ServerSettingsAdapter.state(
           store, servers: servers.map(ServerSettingsContainer.choice),
           projects: connection?.sessionList.projects ?? [],
@@ -109,9 +152,60 @@ public struct ServerSettingsContainer {
               openWebSettings: container.openWebSettings, signOut: container.signOut
             ).actions()
           } ?? ServerSettingsActions(), leadingSections: container.leadingSections,
-          pushPane: container.pushPane,
+          pushPane: container.pushPane, hostedRevision: webReady ? 1 : 0,
           hostedPane: { pane in
             guard let connection else { return nil }
+            if webReady, let webHost, let account,
+              let path = ServerSettingsContainer.embeddedWebPath(
+                for: pane, focus: pane == .harnesses ? navigator.takeHarnessFocus() : nil)
+            {
+              let selectedURL = fields.selected.flatMap(URL.init(string:))
+              let routes = EmbeddedWebRoutes(
+                openDestination: { _ in },
+                syncDestination: { _ in },
+                syncProjectByName: { _ in },
+                openLinkedSession: { sessionID in
+                  #if os(macOS)
+                    navigator.close()
+                  #endif
+                  if let selectedURL { container.openSession?(selectedURL, sessionID) }
+                },
+                openLinkedFile: { _, _, sessionID in
+                  #if os(macOS)
+                    navigator.close()
+                  #endif
+                  if let selectedURL { container.openSession?(selectedURL, sessionID) }
+                },
+                openLinkedMessage: { sessionID, _ in
+                  #if os(macOS)
+                    navigator.close()
+                  #endif
+                  if let selectedURL { container.openSession?(selectedURL, sessionID) }
+                },
+                openSettings: { section in
+                  if let section, let next = DeepLinkDestinations.serverPane(section) {
+                    fields.pane = next
+                  }
+                },
+                openApproval: { _ in },
+                openExternalURL: { url in Task { _ = await container.opener.open(url) } },
+                openNewSession: { _ in
+                  #if os(macOS)
+                    navigator.close()
+                  #endif
+                },
+                onSignOut: { container.signOut(connection) },
+                syncSettingsSection: { section in
+                  if let next = DeepLinkDestinations.serverPane(section), fields.pane != next {
+                    fields.pane = next
+                  }
+                })
+              return EmbeddedWebPage(
+                host: webHost, title: pane.title, path: path,
+                slotKey: "settings:\(account.serverURL)", forceNavigation: true,
+                allowsSettingsNavigation: true, routes: routes
+              ).makeView(in: context)
+            }
             switch pane {
             case .harnesses:
               return HarnessesSettingsView(connection: connection, navigator: navigator).makeView(
@@ -487,6 +581,7 @@ struct PhoneSettingsRoute: Equatable {
   func screenAppeared() { if let page = pendingPage { (pendingPage, path) = (nil, [page]) } }
 }
 #if os(macOS)
+  private func isPairedSession(_ connection: ConnectionStore) -> Bool { false }
   private func disconnectPairedSession(_ connection: ConnectionStore) -> Bool { false }
   extension SettingsNavigator {
     /// Shows the window's Settings page, at `destination` or where it last was.
@@ -628,6 +723,9 @@ struct PhoneSettingsRoute: Equatable {
     }
   }
 #else
+  private func isPairedSession(_ connection: ConnectionStore) -> Bool {
+    PhoneRelayPairingController.shared.isPairedSession(connection)
+  }
   private func disconnectPairedSession(_ connection: ConnectionStore) -> Bool {
     PhoneRelayPairingController.shared.disconnectPairedSession(connection)
   }

@@ -266,9 +266,12 @@ public enum DeepLinkDestinations {
     }
   }
   static func serverPane(_ section: String) -> ServerSettingsPane? {
-    section == "custom-agents"
-      ? .customAgents
-      : section == "import" ? .importSessions : ServerSettingsPane(rawValue: section)
+    switch section {
+    case "custom-agents": .customAgents
+    case "import": .importSessions
+    case "admin": .adminGeneral
+    default: ServerSettingsPane(rawValue: section)
+    }
   }
 }
 /// What a single-server scene (an iPhone or iPad window) does with an `omnigent://` link.

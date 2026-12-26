@@ -581,7 +581,7 @@ enum SessionToolsAdapter {
         else { return }
         let composer = store.composer
         guard composer.text.isEmpty, composer.attachments.items.isEmpty, composer.quotes.isEmpty,
-          composer.mentions.isEmpty, composer.reviewComments.isEmpty
+          composer.mentions.isEmpty
         else {
           return report("Send or clear the message you are writing before changing the goal.")
         }

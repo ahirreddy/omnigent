@@ -227,11 +227,10 @@ extension NativeSlot {
   }
 }
 final class DraftAccessories: NativeSlot {
-  private let (attachments, mentions) = (NativeSlot(), NativeSlot())
-  private let (reviews, quotes) = (NativeSlot(), NativeSlot())
+  private let (attachments, mentions, quotes) = (NativeSlot(), NativeSlot(), NativeSlot())
   override init(frame: CGRect) {
     super.init(frame: frame)
-    content = vCol([attachments, mentions, reviews, quotes])
+    content = vCol([attachments, mentions, quotes])
   }
   func refresh(state: ComposerViewState, actions: ComposerActions, in ctx: NativeViewContext) {
     attachments.show(when: !state.attachments.isEmpty, make: DraftAttachmentStripView()) {
@@ -247,18 +246,12 @@ final class DraftAccessories: NativeSlot {
     mentions.content =
       state.mentions.isEmpty
       ? nil : composerMentionChips(state.mentions, remove: removeMention, in: ctx)
-    reviews.content =
-      state.reviewComments.isEmpty
-      ? nil
-      : composerReviewChips(
-        state.reviewComments, open: actions.extras.openReviewComment,
-        delete: actions.extras.deleteReviewComment, in: ctx)
     quotes.show(when: !state.quotes.isEmpty, make: QuotedDraft()) {
       $0.refresh(
         quotes: state.quotes, actions: actions.extras.quotes,
         isEnabled: state.availability.reason == nil, in: ctx)
     }
-    syncVisibility([attachments, mentions, reviews, quotes])
+    syncVisibility([attachments, mentions, quotes])
   }
 }
 private final class CompletionPanel: NativeSlot {

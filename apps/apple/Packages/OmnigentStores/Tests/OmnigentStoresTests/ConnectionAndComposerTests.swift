@@ -61,8 +61,7 @@ struct ConnectionStoreTests {
       services: HostServices(
         http: live.http, eventStreams: live.eventStreams, webSockets: live.webSockets,
         clock: live.clock, scheduler: live.scheduler, secureStore: InMemorySecureStore(),
-        entropy: SystemEntropySource(fill: { _ in errSecNotAvailable }), settings: live.settings,
-        managedPreferences: live.managedPreferences))
+        entropy: SystemEntropySource(fill: { _ in errSecNotAvailable })))
     let err = try req(broken.issues.last?.error)
     await broken.discover(serverURL: " \(baseURL) ")
     let setSrv = Server()

@@ -82,9 +82,12 @@ enum AppPlatform {
   /// Shared WebKit SPA host for secondary server pages (lazily started on first use).
   var webPages: EmbeddedWebPagesHost {
     if let existing = _webPages { return existing }
-    let created = EmbeddedWebPagesHost(session: self)
-    _webPages = created
-    return created
+    let resolved =
+      SupervisionConnections.shared.existingWebPages(for: connection)
+      ?? EmbeddedWebPagesHost(session: self)
+    SupervisionConnections.shared.registerWebPages(resolved, for: connection)
+    _webPages = resolved
+    return resolved
   }
   /// Runs on the core's offline demo server (``demo()``).
   public private(set) var isDemo = false

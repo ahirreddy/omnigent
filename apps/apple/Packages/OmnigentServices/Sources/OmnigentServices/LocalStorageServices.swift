@@ -108,90 +108,6 @@ public final class CredentialFileStore: SecureStore, Sendable {
     catch { throw .Other(message: "Could not \(verb) the \(key.namespace) credential \(prep) \(path.path): \(error)") }
   }
 }
-private func encodeJSONText(_ object: Any) throws -> String {
-  // swiftlint:disable:next optional_data_string_conversion
-  try String(decoding: JSONSerialization.data(withJSONObject: object, options: [.fragmentsAllowed, .withoutEscapingSlashes]), as: UTF8.self)
-}
-/// `SettingsStorage` host implementation over `UserDefaults`.
-public final class UserDefaultsSettingsStorage: SettingsStorage, Sendable {
-  private let store: UncheckedBox<UserDefaults>
-  /// Creates a storage over `defaults`.
-  public init(defaults: UserDefaults = .standard) { store = UncheckedBox(defaults) }
-  /// The stored value under `key`, as JSON text.
-  public func get(key: String) throws(SettingsStorageError) -> String? {
-    guard let object = store.value.object(forKey: key) else { return nil }
-    guard Self.isPropertyListJSONCompatible(object) else { throw .Failed(message: "Setting \(key) holds a \(type(of: object)) value, which has no JSON form") }
-    do { return try encodeJSONText(object) } catch { throw .Failed(message: "Setting \(key) could not be encoded as JSON: \(error)") }
-  }
-  /// Stores `value` under `key`, parsing it as JSON.
-  public func set(key: String, value: String?) throws(SettingsStorageError) {
-    let parsed: Any
-    do { parsed = try value.map { try JSONSerialization.jsonObject(with: Data($0.utf8), options: .fragmentsAllowed) } ?? NSNull() }
-    catch { throw .Failed(message: "Setting \(key) is not valid JSON: \(error.localizedDescription)") }
-    if parsed is NSNull { store.value.removeObject(forKey: key) }
-    else if Self.isPropertyListJSONCompatible(parsed) { store.value.set(parsed, forKey: key) }
-    else { throw .Failed(message: "Setting \(key) holds JSON null inside a container, which cannot be stored") }
-  }
-  static func isPropertyListJSONCompatible(_ value: Any) -> Bool {
-    switch value {
-    case is String: true
-    // swiftlint:disable:next legacy_objc_type
-    case let number as NSNumber: number.doubleValue.isFinite
-    case let array as [Any]: array.allSatisfy(isPropertyListJSONCompatible)
-    case let dict as [String: Any]: dict.values.allSatisfy(isPropertyListJSONCompatible)
-    default: false
-    }
-  }
-}
-/// Why a managed preference value could not be converted to JSON text.
-public enum ManagedPreferenceError: Error, Sendable, Equatable {
-  case unsupportedType(String)
-  case nonFiniteNumber
-}
-/// `ManagedPreferenceSource` host implementation over `CFPreferences`.
-public final class ManagedPreferencesSource: ManagedPreferenceSource, Sendable {
-  private let reader: @Sendable (_ key: String, _ domain: String) -> Any?
-  private let forced: @Sendable (_ key: String, _ domain: String) -> Bool
-  /// Creates a source that reads the system's preference domains.
-  public convenience init() {
-    self.init(reader: { CFPreferencesCopyAppValue($0 as CFString, $1 as CFString) }, forced: { CFPreferencesAppValueIsForced($0 as CFString, $1 as CFString) })
-  }
-  /// Creates a source over injected readers.
-  public init(reader: @escaping @Sendable (_ key: String, _ domain: String) -> Any?, forced: @escaping @Sendable (_ key: String, _ domain: String) -> Bool) {
-    (self.reader, self.forced) = (reader, forced)
-  }
-  /// The JSON text of `key` in `domain`.
-  public func value(key: String, domain: String) -> String? {
-    guard let raw = reader(key, domain) else { return nil }
-    do { return try Self.jsonText(for: raw) } catch {
-      servicesLogger.error("Managed preference \(key) in \(domain) is not convertible to JSON: \(String(describing: error))")
-      return nil
-    }
-  }
-  /// Whether an administrator forces `key` in `domain`.
-  public func isForced(key: String, domain: String) -> Bool { forced(key, domain) }
-  /// Converts a property-list value to JSON text.
-  public static func jsonText(for value: Any) throws(ManagedPreferenceError) -> String {
-    let obj = try jsonObject(for: value)
-    do { return try encodeJSONText(obj) } catch { throw .unsupportedType(String(describing: error)) }
-  }
-  // swiftlint:disable legacy_objc_type
-  private static func jsonObject(for value: Any) throws(ManagedPreferenceError) -> Any {
-    switch value {
-    case let string as String: return string
-    case let number as NSNumber:
-      if CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue }
-      guard number.doubleValue.isFinite else { throw .nonFiniteNumber }
-      return number
-    case let date as Date: return date.formatted(.iso8601)
-    case let data as Data: return data.base64EncodedString()
-    case let array as [Any]: return try array.map { elem throws(ManagedPreferenceError) -> Any in try jsonObject(for: elem) }
-    case let dict as [String: Any]: return try dict.mapValues { elem throws(ManagedPreferenceError) -> Any in try jsonObject(for: elem) }
-    default: throw .unsupportedType(String(describing: type(of: value)))
-    }
-  }
-  // swiftlint:enable legacy_objc_type
-}
 /// One instance of every non-UI host implementation, for the app to hand to the core.
 public struct HostServices: Sendable {
   /// The request/response transport.
@@ -208,22 +124,18 @@ public struct HostServices: Sendable {
   public let secureStore: any SecureStore
   /// The system random source.
   public let entropy: SystemEntropySource
-  /// UserDefaults-backed settings.
-  public let settings: UserDefaultsSettingsStorage
-  /// Organization-managed preferences.
-  public let managedPreferences: ManagedPreferencesSource
   /// Creates the bundle from explicit parts.
-  public init(http: URLSessionHttpTransport, eventStreams: URLSessionEventStreamTransport, webSockets: URLSessionWebSocketTransport, clock: SystemClock, scheduler: TaskScheduler, secureStore: any SecureStore, entropy: SystemEntropySource, settings: UserDefaultsSettingsStorage, managedPreferences: ManagedPreferencesSource) {
-    (self.http, self.eventStreams, self.webSockets, self.clock, self.scheduler, self.secureStore, self.entropy, self.settings, self.managedPreferences) = (
-      http, eventStreams, webSockets, clock, scheduler, secureStore, entropy, settings, managedPreferences)
+  public init(http: URLSessionHttpTransport, eventStreams: URLSessionEventStreamTransport, webSockets: URLSessionWebSocketTransport, clock: SystemClock, scheduler: TaskScheduler, secureStore: any SecureStore, entropy: SystemEntropySource) {
+    (self.http, self.eventStreams, self.webSockets, self.clock, self.scheduler, self.secureStore, self.entropy) = (
+      http, eventStreams, webSockets, clock, scheduler, secureStore, entropy)
   }
   /// The production bundle.
   public static func live(defaults: UserDefaults = .standard, keychainMode: KeychainStorageMode = .dataProtection, credentialDirectory: URL? = nil) -> Self {
     make(http: .init(routes: liveRelayRoutes), eventStreams: .init(routes: liveRelayRoutes), webSockets: .init(routes: liveRelayRoutes),
-      secureStore: credentialDirectory.map(CredentialFileStore.init(directory:)) ?? KeychainSecureStore(mode: keychainMode), defaults: defaults)
+      secureStore: credentialDirectory.map(CredentialFileStore.init(directory:)) ?? KeychainSecureStore(mode: keychainMode))
   }
-  private static func make(http: URLSessionHttpTransport, eventStreams: URLSessionEventStreamTransport, webSockets: URLSessionWebSocketTransport, secureStore: any SecureStore, defaults: UserDefaults = .standard) -> Self {
-    Self(http: http, eventStreams: eventStreams, webSockets: webSockets, clock: SystemClock(), scheduler: TaskScheduler(), secureStore: secureStore, entropy: SystemEntropySource(), settings: UserDefaultsSettingsStorage(defaults: defaults), managedPreferences: ManagedPreferencesSource())
+  private static func make(http: URLSessionHttpTransport, eventStreams: URLSessionEventStreamTransport, webSockets: URLSessionWebSocketTransport, secureStore: any SecureStore) -> Self {
+    Self(http: http, eventStreams: eventStreams, webSockets: webSockets, clock: SystemClock(), scheduler: TaskScheduler(), secureStore: secureStore, entropy: SystemEntropySource())
   }
 }
 #if os(iOS)

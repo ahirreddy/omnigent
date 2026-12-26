@@ -11,7 +11,6 @@ use omnigent_core::SessionError;
 use omnigent_core::auth::SecureStoreError as CoreStoreError;
 use omnigent_core::auth::databricks::DatabricksError;
 use omnigent_core::auth::errors::{HostedAuthError, OidcError};
-use omnigent_core::config::managed::ManagedConfigError;
 use omnigent_core::realtime::LinkError;
 
 use crate::connection::{DeepLinkRoute, conversation_url};
@@ -22,10 +21,9 @@ use crate::errors::{
 use crate::events::CoreListener;
 use crate::host::{
     CoreTask, EntropyError, EntropySource, ForeignEntropy, HttpResponse, HttpTransport,
-    SecureStoreError, SettingsStorageError, TransportError,
+    SecureStoreError, TransportError,
 };
 use crate::test_support::{FakeHttp, Recorder, hdr};
-use crate::workspace::workspace_decompress_lzo;
 
 #[test]
 fn core_errors_marshal_truncate_and_classify_sign_in() {
@@ -48,7 +46,6 @@ fn core_errors_marshal_truncate_and_classify_sign_in() {
     }
     checks! {
         TransportError::Offline { message: "x".into() }.into() => (false, CoreError::Transport { kind: TransportErrorKind::Offline, .. });
-        core_error(ManagedConfigError::TooManyServers { domain: Some("ai.omnigent.mac".into()), count: 9 }) => (false, CoreError::ManagedConfig { domain: Some(d), .. } if d == "ai.omnigent.mac");
         CoreStoreError::Unavailable { message: "locked".into() }.into() => (false, CoreError::SecureStore { unavailable: true, .. });
         SessionError::Unauthorized { reason: Some("expired".into()) }.into() => (true, CoreError::Session { kind: SessionErrorKind::Unauthorized, .. });
         core_error(HostedAuthError::CredentialExpired) => (true, CoreError::Auth { kind: AuthErrorKind::CredentialExpired, failure: AuthFailure::Expired, .. });
@@ -103,11 +100,6 @@ fn host_redaction_callback_errors_handles_and_boundary() {
     assert!(TransportError::from(boom()).to_string().contains("boom"));
     assert!(SecureStoreError::from(boom()).to_string().contains("boom"));
     assert!(EntropyError::from(boom()).to_string().contains("boom"));
-    assert!(
-        SettingsStorageError::from(boom())
-            .to_string()
-            .contains("boom")
-    );
     assert_eq!(
         core::auth::EntropySource::random_bytes(&ForeignEntropy(Arc::new(ShortEntropy)), 4),
         Err(core::auth::EntropyError::ShortRead {
@@ -127,8 +119,4 @@ fn host_redaction_callback_errors_handles_and_boundary() {
     )
     .unwrap();
     assert!(url.ends_with("/c/conv_1"));
-    assert_eq!(
-        workspace_decompress_lzo(vec![0x11, 0x00, 0x00], 0),
-        Some(Vec::new())
-    );
 }

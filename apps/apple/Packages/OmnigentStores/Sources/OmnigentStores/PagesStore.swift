@@ -170,7 +170,6 @@ private let automationTimezoneLogger = Logger(subsystem: "ai.omnigent", category
 /// Device-local presentation choices for features the connected server advertises.
 nonisolated public enum LocalUIFeature: String, CaseIterable, Identifiable, Sendable {
   case quickPick = "quick_pick_palette"
-  case stackDiff = "pull-request-stacks"
   case sidebarGrouping = "sidebar_grouping_ui"
   case grids = "grid_sessions_display_ui"
   case terminalSplit = "splittable_terminal_view_ui"
@@ -186,7 +185,6 @@ nonisolated public enum LocalUIFeature: String, CaseIterable, Identifiable, Send
   public var title: String {
     switch self {
     case .quickPick: "QuickPick command palette"
-    case .stackDiff: "Show only the current stacked pull request’s changes"
     case .sidebarGrouping: "Sidebar grouping"
     case .grids: "Session grids"
     case .terminalSplit: "Split terminal view"
@@ -200,7 +198,7 @@ nonisolated public enum LocalUIFeature: String, CaseIterable, Identifiable, Send
   }
   func apply(_ enabled: Bool, to pages: inout ServerPages) {
     switch self {
-    case .quickPick, .sidebarGrouping, .stackDiff: break
+    case .quickPick, .sidebarGrouping: break
     case .grids: pages.sessionGrids = enabled
     case .terminalSplit: pages.splittableTerminalView = enabled
     case .canvas: pages.canvas = enabled

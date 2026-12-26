@@ -124,10 +124,6 @@ core_error_enum! {
     Sync { message: String },
     ConfigurationRead { message: String },
     RowOps { message: String },
-    Settings { message: String },
-    ManagedConfig { message: String, ios_code: u16, domain: Option<String> },
-    DeepLink { message: String },
-    Notification { message: String },
     SecureStore { message: String, unavailable: bool },
     Entropy { message: String },
     Attachment { message: String },
@@ -267,14 +263,13 @@ impl_core_errors! {
                 match $val {
                     C::InvalidUrl { message } => Self::InvalidUrl { message },
                     C::HttpStatus { status, body } => Self::HttpStatus { status, body: body.chars().take(MAX_BODY_CHARS).collect() },
-                    C::ManagedConfig(e) => Self::ManagedConfig { message: e.to_string(), ios_code: e.ios_code(), domain: e.domain().map(str::to_owned) },
                     $( C::$F(e) => e.into(), )+
                     $( C::$M(e) => Self::$M { message: e.to_string() }, )+
                     e @ C::Decode { .. } => Self::Decode { message: e.to_string() },
                 }
             };
         }
-        map_core!(e, fwd: [Transport, Auth, Oidc, Link], msg: [Watch, Sync, ConfigurationRead, RowOps, Settings, DeepLink, Notification])
+        map_core!(e, fwd: [Transport, Auth, Oidc, Link], msg: [Watch, Sync, ConfigurationRead, RowOps])
     },
 }
 

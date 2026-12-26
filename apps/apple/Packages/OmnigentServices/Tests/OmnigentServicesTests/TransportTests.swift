@@ -138,41 +138,6 @@ private final class StubURLProtocol: URLProtocol {
     try Data().write(to: blk)
     bad(SecureStoreError.self) { try CredentialFileStore(directory: blk).set(key: oidc, value: dat("x")) }
   }
-  @Test func settingsStorageAndManagedPreferences() async throws {
-    try await withDefaults { defs in
-      let storage = UserDefaultsSettingsStorage(defaults: defs)
-      for (key, val) in [("omnigent.serverURL", "\"https://example.com\""), ("flags", "{\"a\":[1,true,\"x\"]}"), ("count", "42")] {
-        try storage.set(key: key, value: val)
-        #expect(try storage.get(key: key) == val)
-      }
-      #expect(defs.string(forKey: "omnigent.serverURL") == "https://example.com")
-      for rem in [nil, "null"] as [String?] {
-        _ = try (storage.set(key: "k", value: "\"v\""), storage.set(key: "k", value: rem))
-        #expect(try storage.get(key: "k") == nil)
-      }
-      for raw in ["{not json", "[1, null]"] { bad(SettingsStorageError.self) { try storage.set(key: "k", value: raw) } }
-      defs.set(Double.infinity, forKey: "omnigent.number")
-      defs.set(Date(timeIntervalSince1970: 0), forKey: "date")
-      for key in ["omnigent.number", "date"] { bad(SettingsStorageError.self) { try storage.get(key: key) } }
-    }
-    let dom = "ai.omnigent.mac"
-    let vals: [String: any Sendable] = [
-      "serverUrls": ["https://a.example", "https://b.example"], "enabled": true, "zero": false, "count": 1,
-      "when": Date(timeIntervalSince1970: 0), "blob": Data([1, 2, 3]), "url": try url("https://example.com"),
-    ]
-    let managed = ManagedPreferencesSource(
-      reader: { key, domain in
-        guard domain == dom else { return nil }
-        return vals[key]
-      }, forced: { $1 == dom && $0 == "serverUrls" })
-    chk(
-      [
-        ("serverUrls", dom, "[\"https://a.example\",\"https://b.example\"]" as String?), ("enabled", dom, "true"), ("zero", dom, "false"),
-        ("count", dom, "1"), ("when", dom, "\"1970-01-01T00:00:00Z\""), ("blob", dom, "\"AQID\""), ("url", dom, nil), ("enabled", "ai.omnigent.other", nil),
-      ].allSatisfy { managed.value(key: $0.0, domain: $0.1) == $0.2 },
-      managed.isForced(key: "serverUrls", domain: dom), !managed.isForced(key: "count", domain: dom))
-    bad(ManagedPreferenceError.nonFiniteNumber) { try ManagedPreferencesSource.jsonText(for: Double.nan) }
-  }
 }
 
 @Suite struct HostAndAuthServicesTests {

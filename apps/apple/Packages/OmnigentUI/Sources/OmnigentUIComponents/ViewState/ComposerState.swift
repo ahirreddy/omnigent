@@ -109,8 +109,6 @@ nonisolated public struct ComposerViewState: Hashable, Sendable {
   var modelPickerRequest = 0
   /// Tagged workspace path chips sent with the next message.
   public var mentions: [String] = []
-  /// Attached local review comment chips.
-  public var reviewComments: [ComposerReviewComment] = []
   /// Quoted transcript blocks attached to the draft.
   public var quotes: [ReplyQuote] = []
   /// Pending Browser design tool requests.
@@ -515,10 +513,6 @@ public struct ComposerExtraActions {
   /// Remove an attached mention chip.
   public var removeMention: (@MainActor (String) -> Void)?
   private(set) var removeMentionWithUndo: (@MainActor (String, UndoManager?) -> Void)?
-  /// Open an attached local review comment by id.
-  public var openReviewComment: (@MainActor (String) -> Void)?
-  /// Delete an attached local review comment by id.
-  public var deleteReviewComment: (@MainActor (String) -> Void)?
   /// Actions for draft quote blocks.
   public var quotes = ComposerQuoteActions()
   /// Retry or remove pending design requests.

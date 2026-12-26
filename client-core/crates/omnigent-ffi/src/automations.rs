@@ -2,19 +2,12 @@
 
 use omnigent_core::automations as core;
 pub use omnigent_core::branding::Branding as ServerBranding;
-use omnigent_core::session_journal as journal;
-pub use omnigent_core::workflows::graph::{StepEdge, StepNode, StepsLayout};
-pub use omnigent_core::workflows::runs::{PlanRunControl, RunState, RunStateKind};
-use omnigent_core::workflows::{self as wf_core, runs};
-pub use omnigent_core::workflows::{
-    RunProgress, RunSessionStatus, RunStarter, SavedWorkflow, WorkflowPage, WorkflowRun,
-    WorkflowRunPage,
-};
+use omnigent_core::workflows as wf_core;
+pub use omnigent_core::workflows::{SavedWorkflow, WorkflowPage};
 
 use crate::client::ClientCore;
 use crate::macros::{export_fns, ffi_records, map_struct, session_methods};
 use crate::sessions::SiblingSessionDestinations;
-use crate::transcript::{JournalEntry, PlanStep, StepState, TaskAction};
 
 ffi_records! {
     pub struct UiFeatureDefault { name: String, enabled: bool }
@@ -43,10 +36,6 @@ ffi_records! {
         ?session_create_workflow_id: bool, ?scheduled_task_workflow_id: bool, ?session_mute: bool,
         ?project_mute: bool, ?session_grids: bool, sidebar_saved_views: bool,
     }
-    pub struct RunStep {
-        id: String, number: u32, name: String, state: StepState, goal: Option<String>,
-        action: Option<TaskAction>, action_title: Option<String>,
-    }
     [Clone, Copy, PartialEq, Eq, Hash]
     pub struct WorkflowSkills { runs: bool, saves: bool }
 }
@@ -54,15 +43,6 @@ ffi_records! {
 export_fns! {
     fn sharing_disabled_reason(sharing_disabled: bool) -> Option<String>
         => core::sharing_disabled_reason(sharing_disabled).map(str::to_owned);
-    fn workflow_run_steps(run: WorkflowRun, session_working: bool, stopping: bool, owned: bool) -> Vec<RunStep>
-        => runs::run_step_actions(&run, session_working, stopping, owned).into_iter().zip(1_u32..).map(|((item, action), number)| RunStep {
-            id: item.step.id, number, name: item.step.name, state: item.state, goal: item.step.goal,
-            action, action_title: action.map(|a| a.title().to_owned()),
-        }).collect();
-    fn workflow_run_starter_shown(run: WorkflowRun, parent_session_id: Option<String>) -> Option<RunStarter>
-        => runs::run_starter_shown(&run, parent_session_id.as_deref());
-    fn journal_plan_steps(entries: Vec<JournalEntry>) -> Vec<PlanStep>
-        => journal::current_plan(&entries).map(|plan| plan.steps.clone()).unwrap_or_default();
     fn skill_invocation_prefix(harness: Option<String>) -> String
         => omnigent_core::slash::skill_invocation_prefix(harness.as_deref()).to_owned();
     fn workflow_skills(skill_names: Vec<String>) -> WorkflowSkills => WorkflowSkills {
@@ -77,9 +57,6 @@ session_methods! {
     fwd report_automation_timezone(timezone: String = r) -> ();
     fwd workflows(after: Option<String> = d) -> WorkflowPage;
     fwd shared_workflows(after: Option<String> = d) -> WorkflowPage;
-    fwd workflow_runs(id: String = r, before: Option<String> = d, session_id: Option<String> = d) -> WorkflowRunPage;
-    fwd workflow_run_descendants(workflow_id: String = r, run_id: String = r, session_id: String = r, after: Option<String> = d) -> WorkflowRunPage;
-    fwd send_workflow_run_message(session_id: String = r, workflow_run_id: String = r, text: String = r) -> () => unit;
     async fn server_pages() -> ServerPages => raw |this| {
         let (pages, branding) = this.sessions().server_pages_and_branding().await?;
         let ui_feature_defaults = pages.ui_feature_defaults.advertised()

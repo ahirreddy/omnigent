@@ -101,15 +101,6 @@ impl fmt::Display for WorkspacePath {
     }
 }
 
-methods! {
-    #[must_use] pub fn absolute_location(root: &str, path: &WorkspacePath) -> String => "Absolute location of `path` on the environment's filesystem." {
-        if path.is_host() { return path.to_string(); }
-        let root = root.trim_end_matches('/');
-        if path.is_root() { return choose! { root.is_empty() => "/".to_owned(); root.to_owned() }; }
-        fmt! { "{root}/{path}" }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,7 +128,6 @@ mod tests {
             src.join("lib.rs").unwrap().as_str() => "src/lib.rs"; src.join("../x") => Err(E::Traversal);
             (path.is_within(&src), sib.is_within(&src)) => (true, false);
             (path.strip_ancestor(&src), path.strip_ancestor(&path), sib.strip_ancestor(&src)) => (Some("util/mod.rs"), Some(""), None);
-            (absolute_location("/ws/", &path).as_str(), absolute_location("/", &WorkspacePath::root()).as_str()) => ("/ws/src/util/mod.rs", "/");
         }
     }
 }

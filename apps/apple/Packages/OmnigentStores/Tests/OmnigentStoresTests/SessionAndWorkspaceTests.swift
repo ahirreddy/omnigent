@@ -46,17 +46,19 @@ struct WorkspaceStoreTests {
     var owner = try req(conn.sess())
     owner.permissionLevel = 4
     conn.sessionList.put(owner)
-    let (page, bytes) = try await (wks.listDirectory("/outer"), wks.fileBytes("/outer/note.txt"))
+    let (page, bytes) = try await (
+      wks.listDirectory("/outer"), wks.downloadBytes("/outer/note.txt")
+    )
     srv.json(dir, #"{"error":{"message":"Outside"}}"#, 403)
     await #expect(throws: CoreError.self) { _ = try await wks.listDirectory("/outer") }
     let prev = try wks.core.workspaceBrowseLocation(
       sessionId: "conv_a", environmentId: "default", path: "/outer/note.txt", allowHost: true)
     try await wks.core.signOut()
-    await #expect(throws: CoreError.self) { _ = try await prev.bytes() }
+    await #expect(throws: CoreError.self) { _ = try await prev.download(offset: nil, length: nil) }
     chk(
       page.entries.map(\.path) == ["/outer/note.txt"],
       String(data: bytes, encoding: .utf8) == "hello",
-      (srv.reqs(dir) + srv.reqs(hFile)).allSatisfy { $0.url.contains("base=host") })
+      srv.reqs(dir).allSatisfy { $0.url.contains("base=host") })
   }
 }
 

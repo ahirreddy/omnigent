@@ -2,7 +2,7 @@ import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// Saved workflows for Chat's Run a workflow sheet, Tasks tab descendant runs, and deep links.
+/// Saved workflows for Chat's Run a workflow sheet and deep links.
 @Observable public final class WorkflowsStore: CoreBackedStore {
   /// The caller's workflows, drafts included, as far as paged.
   public private(set) var owned: CreationLoad<[SavedWorkflow]> = .idle
@@ -18,17 +18,7 @@ public import OmnigentCoreFFI
   public private(set) var isLoadingMoreShared = false
   /// A workflow a deep link asked the Workflows page to open.
   public var requestedWorkflowID: String?
-  /// Runs reading a further page of the runs below them.
-  public internal(set) var loadingDescendants: Set<String> = []
-  /// Runs whose Stop was taken, until their session is seen idle.
-  public internal(set) var stoppingRuns: Set<String> = []
-  /// Runs with a Stop or Continue in flight.
-  public internal(set) var runActions: Set<String> = []
-  /// Each session's current run of a workflow, by ``sessionRunKey(workflowID:sessionID:)``.
-  public internal(set) var sessionRuns: [String: WorkflowRun] = [:]
   let core: ClientCore
-  private var moreDescendants: [String: [WorkflowRun]] = [:]
-  private var descendantCursors: [String: String?] = [:]
   @ObservationIgnored private var owner: String?
   init(core: ClientCore) { self.core = core }
   func belong(to owner: String) {
@@ -38,7 +28,6 @@ public import OmnigentCoreFFI
   }
   func reset() {
     (owned, ownedCursor, shared, sharedCursor, requestedWorkflowID) = (.idle, nil, .idle, nil, nil)
-    (moreDescendants, descendantCursors, stoppingRuns, sessionRuns) = ([:], [:], [], [:])
   }
   /// The caller's workflow or one shared with them, from the lists.
   public func listed(_ id: String) -> SavedWorkflow? {
@@ -72,61 +61,6 @@ public import OmnigentCoreFFI
     await loadMore(sharedSlot, id: \.id, items: \.workflows, cursor: \.nextCursor) {
       try await $0.sharedWorkflows(after: $1)
     }
-  }
-  /// The ``sessionRuns`` key of `sessionID`'s run of `workflowID`.
-  public static func sessionRunKey(workflowID: String, sessionID: String) -> String {
-    "\(workflowID)\n\(sessionID)"
-  }
-  /// Reads `sessionID`'s current run of `workflowID`.
-  public func loadSessionRun(workflowID: String, sessionID: String) async {
-    guard let page = try? await core.workflowRuns(id: workflowID, before: nil, sessionId: sessionID)
-    else { return }
-    sessionRuns[Self.sessionRunKey(workflowID: workflowID, sessionID: sessionID)] = page.runs.first(
-      where: \.isCurrent)
-    for run in page.runs where stoppingRuns.contains(run.id) && !isWorkflowRunWorking(run: run) {
-      stoppingRuns.remove(run.id)
-    }
-  }
-  /// The runs below `run`: its first page and those read since, each once.
-  public func descendants(of run: WorkflowRun) -> [WorkflowRun] {
-    mergeDescendantRuns(run: run, more: moreDescendants[run.id] ?? [])
-  }
-  /// Whether more runs below `run` can be read.
-  public func hasMoreDescendants(of run: WorkflowRun) -> Bool {
-    descendantCursors[run.id].map { $0 != nil } ?? (run.descendantRunsCursor != nil)
-  }
-  /// Reads the next page of the runs below `run` of `workflowID`; a failure keeps those read.
-  public func loadMoreDescendants(of run: WorkflowRun, workflowID: String) async {
-    guard let cursor = descendantCursors[run.id] ?? run.descendantRunsCursor else { return }
-    await withBusy(\.loadingDescendants, run.id) { core in
-      let page = try await core.workflowRunDescendants(
-        workflowId: run.workflowId.isEmpty ? workflowID : run.workflowId, runId: run.id,
-        sessionId: run.sessionId, after: cursor)
-      moreDescendants[run.id, default: []].append(contentsOf: page.runs)
-      descendantCursors[run.id] = page.nextCursor == cursor ? .some(nil) : .some(page.nextCursor)
-    }
-  }
-  /// Asks a run's main agent to stop the plan and its workers.
-  @discardableResult public func stop(_ run: WorkflowRun, planName: String?, workflowID: String?)
-    async -> Bool
-  {
-    let sent = await message(run, stopPlanMessage(planName: planName))
-    if sent { stoppingRuns.insert(run.id) }
-    return sent
-  }
-  /// Asks a run's main agent to pick its plan back up.
-  @discardableResult public func continuePlan(
-    _ run: WorkflowRun, planName: String?, workflowID: String?
-  ) async -> Bool {
-    stoppingRuns.remove(run.id)
-    return await message(run, continuePlanMessage(planName: planName))
-  }
-  private func message(_ run: WorkflowRun, _ text: String) async -> Bool {
-    await withBusy(\.runActions, run.id) { core in
-      try await core.sendWorkflowRunMessage(
-        sessionId: run.sessionId, workflowRunId: run.id, text: text)
-      return true
-    } ?? false
   }
 }
 /// One server's settings for the Settings window.

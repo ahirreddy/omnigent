@@ -81,12 +81,12 @@ extension ComposerStore {
     }
   }
   @discardableResult private func enqueueDraft() -> Int? {
-    let message = withReviewComments(draftMessage)
+    let message = draftMessage
     guard let extras = extrasToSend(),
       let queued = tryQueue({ try queue.enqueue(message, extras: extras) })
     else { return nil }
     clearDraft()
-    (reviewComments, lastError) = ([], nil)
+    lastError = nil
     return queued.id
   }
   /// Replaces a queued message's text.
@@ -231,7 +231,7 @@ extension ComposerStore {
     await beginMessage(nativeTiming: nil)?.value
   }
   private func beginMessage(nativeTiming: NativeTiming?) -> Task<Void, Never>? {
-    let (message, attached) = (withReviewComments(draftMessage), Set(reviewComments.map(\.id)))
+    let message = draftMessage
     let draft = fieldDraft
     guard let extras = extrasToSend() else { return nil }
     let unsent = UnsentSend(draft: draft, extras: extras)
@@ -246,7 +246,6 @@ extension ComposerStore {
         transcript?.messageAccepted(pendingRow, sent, queued: nativeTiming == .queue)
       }
       guard let failure else {
-        reviewComments.removeAll { attached.contains($0.id) }
         if transcript?.isRunning == true || nativeTiming != nil { await refreshNativeQueue() }
         await sendFollowUps()
         return
@@ -261,14 +260,12 @@ extension ComposerStore {
             guard let self else { return }
             if restored && draftRevision == rev { clearDraft() }
             unsentOffers.removeAll { $0.id == unsent.id }
-            reviewComments.removeAll { attached.contains($0.id) }
           }
           settleConfirmedSend()
         }
         return
       }
       queue.hold(message, extras: extras)
-      reviewComments.removeAll { attached.contains($0.id) }
       lastError = nil
       holdForOfflineHost(failure)
       draftStored?(savedDraft)
