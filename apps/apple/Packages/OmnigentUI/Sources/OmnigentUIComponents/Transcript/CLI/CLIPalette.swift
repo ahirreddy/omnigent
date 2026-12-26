@@ -3,7 +3,6 @@ import Foundation
 import Markdown
 import OmnigentCoreFFI
 import OmnigentPlatform
-import OmnigentWorkspaceUI
 
 #if os(macOS)
   import AppKit

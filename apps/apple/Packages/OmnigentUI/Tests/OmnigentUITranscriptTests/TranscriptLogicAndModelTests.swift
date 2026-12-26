@@ -3,7 +3,6 @@ import Foundation
 import Observation
 import OmnigentCoreFFI
 import OmnigentPlatform
-import OmnigentWorkspaceUI
 import Testing
 
 @testable import OmnigentUIComponents
@@ -268,9 +267,15 @@ struct TranscriptLayoutAndDomainTests {
     let ovRead = SessionOverviewReading(usageSection())
     let ovRows = SessionOverviewRow.rows(
       usage: ovRead,
-      changes: .init(
-        files: [.init(path: "notes", status: .modified, linesAdded: 2, linesRemoved: 4)],
-        totals: .init(modified: 1, linesAdded: 2, linesRemoved: 4)),
+      changes: WorkspaceChanges(
+        files: [
+          WorkspaceChangedFile(
+            path: "notes", status: .modified, size: nil, modifiedAt: nil, linesAdded: 2,
+            linesRemoved: 4)
+        ],
+        totals: WorkspaceChangeTotals(
+          created: 0, modified: 1, deleted: 0, linesAdded: 2, linesRemoved: 4),
+        hasMore: false),
       children: [EventSection(id: "child-row", title: "Reviewer", summary: "", sessionId: "child")],
       tags: ["child": "~$0.02"], failure: "Offline")
     chk(

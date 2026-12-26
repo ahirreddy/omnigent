@@ -368,7 +368,6 @@ public import os
     }
     guard let core else { return nil }
     let store = WorkspaceStore(sessionID: sessionID, environmentID: environmentID, core: core)
-    store.viewerID = { [weak self] in self?.sessionList.viewerID }
     store.ownerMayBrowse = { [weak self] in
       guard let self else { return false }
       let (row, header) = (sessionList.session(sessionID), conversations[sessionID]?.header)
@@ -378,7 +377,6 @@ public import os
     store.sessionFolder = { [weak self] in
       environmentID == "default" ? self?.sessionList.session(sessionID)?.workspace : nil
     }
-    store.comparisonServer = state.serverURL
     workspaceStores[sessionID] = store
     return store
   }

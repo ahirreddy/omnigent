@@ -8,6 +8,20 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
+enum PullRequestStatusIcon {
+  private static let specs: [PullRequestSummary.Status: (symbol: String, color: ThemeColor)] = [
+    .merged: ("arrow.triangle.merge", .prPurple), .closed: ("xmark.circle", .prRed),
+    .conflicts: ("arrow.left.arrow.right.circle", .prRed), .failing: ("xmark.circle.fill", .prRed),
+    .ready: ("checkmark.circle.fill", .prGreen), .running: ("circle.dotted.circle", .prAmber),
+    .draft: ("circle.dashed", .secondary), .open: ("arrow.triangle.pull", .prGreen),
+  ]
+  static func symbol(_ status: PullRequestSummary.Status) -> String {
+    specs[status]?.symbol ?? "arrow.triangle.pull"
+  }
+  static func color(_ status: PullRequestSummary.Status) -> ThemeColor {
+    specs[status]?.color ?? .secondary
+  }
+}
 final class ComposerPullRequestChipView: NativeSlot {
   private var (label, status): (String, PullRequestSummary.Status?) = ("", nil)
   private var preview: [PullRequestSummary] = []
@@ -162,13 +176,13 @@ struct ComposerPullRequestPreview {
         title.content = nextCtx.text(
           "Pull requests", style: .caption1, weight: .medium, color: .secondaryText)
       }
-      let appear = LinkedPullRequestFace.Appearance(nextCtx)
+      let captionFont = nextCtx.font(.caption1)
       let weight: NativeFont.Weight = nextCtx.legibilityWeight == .bold ? .semibold : .medium
       let titleFont: NativeFont = .systemFont(
         ofSize: nextCtx.font(.callout).pointSize, weight: weight)
       let nextH = max(
         Theme.Control.target,
-        ceil(appear.captionFont.lineHeight) + Gap.tiny + ceil(titleFont.lineHeight) + Gap.small)
+        ceil(captionFont.lineHeight) + Gap.tiny + ceil(titleFont.lineHeight) + Gap.small)
       let resized = rowHeight != nextH
       if resized { (rowHeight, list.rowHeight) = (nextH, .fixed(nextH)) }
       let changed =
@@ -220,13 +234,13 @@ private final class ComposerPullRequestRowView: ComposerInteractiveRow {
       localized: "Shows this pull request in the Pull Requests tab", locale: ctx.locale)
     let spoken = "\(next.repo) \(next.numberLabel), \(next.status.title), \(next.title)"
     applyRowAccessibility(id: "composer-pr-\(next.id)", label: spoken, help: help, enabled: enabled)
-    let appear = LinkedPullRequestFace.Appearance(ctx)
+    let captionFont = ctx.font(.caption1)
     let weight: NativeFont.Weight = ctx.legibilityWeight == .bold ? .semibold : .medium
     let titleFont: NativeFont = .systemFont(ofSize: ctx.font(.callout).pointSize, weight: weight)
-    (repository.font, status.font, title.font) = (appear.captionFont, appear.captionFont, titleFont)
-    let tint = appear.tint(next.status)
-    title.textColor = appear.primary
-    (repository.textColor, status.textColor) = (appear.secondary, tint)
+    (repository.font, status.font, title.font) = (captionFont, captionFont, titleFont)
+    let tint = ctx.tint(PullRequestStatusIcon.color(next.status))
+    title.textColor = ctx.tint(.primary)
+    (repository.textColor, status.textColor) = (ctx.tint(Theme.secondary), tint)
     repository.value = "\(next.repo) \(next.numberLabel)"
     (status.value, title.value) = (next.status.title, next.title)
     for label in [repository, status, title] { label.alignRTL(ctx.isRightToLeft) }

@@ -1,7 +1,7 @@
 public import CoreGraphics
 public import Foundation
+import Observation
 public import OmnigentPlatform
-import OmnigentWorkspaceUI
 import QuartzCore
 import Synchronization
 
@@ -43,6 +43,60 @@ nonisolated public enum LayoutWidth: Hashable, Sendable {
   case compact
   /// Regular layout (iPad, unfolded dual-screen, standard Mac windows).
   case regular
+}
+/// Persisted code font size, family, and weight for code blocks.
+@Observable public final class CodeTypography {
+  /// UserDefaults key for code font size in points.
+  public static let sizeKey = "omnigent:code-font-size"
+  /// UserDefaults key for code font family name.
+  public static let familyKey = "omnigent:code-font-family"
+  /// UserDefaults key for code font weight (400 or 500).
+  public static let weightKey = "omnigent:code-font-weight"
+  /// Default code font size in points.
+  public static let defaultSize: Double = 13
+  /// Supported code font size range.
+  public static let sizes: ClosedRange<Double> = 10...24
+  /// Shared device preferences instance.
+  public static let shared = CodeTypography()
+  /// Code font size in points.
+  public var size: Double { didSet { if size != oldValue, !isReloading { defaults.set(size, forKey: Self.sizeKey) } } }
+  /// Custom font family name, or empty for the system monospaced font.
+  public var family: String {
+    didSet {
+      guard family != oldValue, !isReloading else { return }
+      if family.isEmpty { defaults.removeObject(forKey: Self.familyKey) } else { defaults.set(family, forKey: Self.familyKey) }
+    }
+  }
+  /// Uses medium instead of regular font weight when true.
+  public var isHeavier: Bool { didSet { if isHeavier != oldValue, !isReloading { defaults.set(isHeavier ? 500 : 400, forKey: Self.weightKey) } } }
+  /// Relative scale compared to `defaultSize`.
+  public var scale: Double { size / Self.defaultSize }
+  private let defaults: UserDefaults
+  @ObservationIgnored private var isReloading = false
+  /// Loads persisted code typography preferences from `defaults`.
+  public init(defaults: UserDefaults = .standard) {
+    self.defaults = defaults
+    let stored = defaults.double(forKey: Self.sizeKey)
+    (size, family, isHeavier) = (
+      Self.sizes.contains(stored) ? stored : Self.defaultSize,
+      defaults.string(forKey: Self.familyKey)?.trimmingCharacters(in: .whitespaces) ?? "",
+      defaults.integer(forKey: Self.weightKey) == 500)
+  }
+  /// Reloads preferences from UserDefaults.
+  public func reload() {
+    let stored = CodeTypography(defaults: defaults)
+    isReloading = true
+    defer { isReloading = false }
+    if size != stored.size { size = stored.size }
+    if family != stored.family { family = stored.family }
+    if isHeavier != stored.isHeavier { isHeavier = stored.isHeavier }
+  }
+  /// Returns a platform font matching these preferences at `base` size.
+  public func nativeFont(size base: CGFloat) -> NativeFont {
+    let points = (base * scale).rounded()
+    if !family.isEmpty, let custom = NativeFont(name: family, size: points) { return custom }
+    return .monospacedSystemFont(ofSize: points, weight: isHeavier ? .medium : .regular)
+  }
 }
 enum Theme {
   enum Spacing {

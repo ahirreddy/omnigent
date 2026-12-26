@@ -2,7 +2,6 @@ import CoreGraphics
 public import Foundation
 public import Observation
 public import OmnigentCoreFFI
-public import OmnigentWorkspaceUI
 
 /// One Browser design tool request (Annotate, Draw) the outbox holds until it is sent.
 nonisolated public struct DesignOutboxRequest: Identifiable, Hashable, Sendable {
@@ -463,8 +462,36 @@ struct DesignOutboxRecord: Codable, Hashable {
     }
   }
 }
-/// One session environment's files for the workspace views, backed by the core.
-@Observable public final class WorkspaceStore: WorkspaceDataSource {
+/// A chunk of a workspace video recording read by byte range.
+nonisolated public struct WorkspaceVideoChunk: Hashable, Sendable {
+  /// Raw video bytes starting at ``offset``.
+  public var data: Data
+  /// Byte offset of ``data`` within the video file.
+  public var offset: UInt64
+  /// Total video byte length when known.
+  public var totalLength: UInt64?
+  /// MIME content type accepted by AVFoundation.
+  public var videoType: String?
+  /// Creates a video chunk.
+  public init(data: Data, offset: UInt64, totalLength: UInt64? = nil, videoType: String? = nil) {
+    (self.data, self.offset, self.totalLength, self.videoType) = (
+      data, offset, totalLength, videoType
+    )
+  }
+}
+/// Matches from a workspace path search for composer `@` mentions.
+nonisolated public struct WorkspacePathSearchResult: Hashable, Sendable {
+  /// Matching workspace entries.
+  public var entries: [WorkspaceEntry]
+  /// Whether results were truncated before covering the entire tree.
+  public var truncated: Bool
+  /// Creates a path search result.
+  public init(entries: [WorkspaceEntry], truncated: Bool = false) {
+    (self.entries, self.truncated) = (entries, truncated)
+  }
+}
+/// One session environment's files for chat links, media previews, mentions, and overview stats.
+@Observable public final class WorkspaceStore {
   /// The session.
   public let sessionID: String
   /// The environment, for example `default`.
@@ -475,15 +502,12 @@ struct DesignOutboxRecord: Codable, Hashable {
   public internal(set) var environmentIsAbsent = false
   @ObservationIgnored private var environmentRead: Task<Void, Never>?
   @ObservationIgnored private var checkedConnection: Int?
-  /// Bumped when the server invalidated the changed files: views showing them should reload.
+  /// Bumped when the server invalidated the changed files.
   public private(set) var changesRevision = 0
   /// The changed files the core re-read on the last invalidation.
   public private(set) var lastChangedFiles: ChangedFilesUpdate?
-  /// The last failure outside a data-source call (environment read, absolute location).
+  /// The last failure outside a throwing call.
   public internal(set) var lastError: CoreError?
-  /// The signed-in user, who may edit and delete their own comments.
-  @ObservationIgnored public var viewerID: () -> String? = { nil }
-  var comparisonServer: String?
   @ObservationIgnored var ownerMayBrowse: () -> Bool = { false }
   @ObservationIgnored var sessionFolder: () -> String? = { nil }
   let core: ClientCore
@@ -494,7 +518,7 @@ struct DesignOutboxRecord: Codable, Hashable {
   public var canBrowseHost: Bool { ownerMayBrowse() }
   /// The session's working folder while its environment metadata loads.
   public var workingFolder: String? { environment?.root ?? sessionFolder() }
-  /// Resolves a missing working folder when the Files panel opens.
+  /// Resolves a missing working folder when resolving absolute or home-relative citations.
   public func prepareFolderNavigation() async {
     if workingFolder?.hasPrefix("/") != true { await loadEnvironment() }
   }
@@ -502,229 +526,43 @@ struct DesignOutboxRecord: Codable, Hashable {
     try core.workspaceBrowseLocation(
       sessionId: sessionID, environmentId: environmentID, path: path, allowHost: canBrowseHost)
   }
-  private func browseCall<Value>(
-    _ path: String, _ body: (WorkspaceBrowseLocation) async throws -> Value
-  ) async throws(WorkspaceFailure) -> Value { try await call { try await body(try browse(path)) } }
   func changedFilesInvalidated(environmentID: String, update: ChangedFilesUpdate) {
     guard environmentID == self.environmentID else { return }
     (lastChangedFiles, changesRevision) = (update, changesRevision + 1)
   }
   /// One page of the directory `path`, in tree order.
-  public func listDirectory(_ path: String, after cursor: String?) async throws(WorkspaceFailure)
-    -> OmnigentWorkspaceUI.DirectoryPage
-  { try await browseCall(path) { try await $0.list(after: cursor, limit: nil) } }
-  /// The file `path` and its preview.
-  public func readFile(_ path: String) async throws(WorkspaceFailure)
-    -> OmnigentWorkspaceUI.WorkspaceFile
-  { await WorkspaceMapping.file(try await browseCall(path) { try await $0.file() }) }
-  /// Where text selected in an HTML file's preview is in its source, as the core matches it.
-  public func htmlSourceRange(of selected: String, occurrence: Int, in html: String) -> Range<
-    UInt64
-  >? {
-    OmnigentCoreFFI.htmlSourceRange(
-      source: html, selected: selected, occurrence: UInt64(clamping: max(0, occurrence))
-    ).map { $0.startIndex..<max($0.startIndex, $0.endIndex) }
-  }
-  /// The file `path`'s bytes as the server returned them, binary files included.
-  public func fileContents(_ path: String) async throws(WorkspaceFailure)
-    -> OmnigentWorkspaceUI.WorkspaceFileContents
-  {
-    let file = try await browseCall(path) { try await $0.bytes() }
-    return .init(path: file.path, data: file.bytes, truncated: file.truncated)
-  }
+  public func listDirectory(_ path: String, after cursor: String? = nil) async throws
+    -> WorkspaceDirectoryPage
+  { try await browse(path).list(after: cursor, limit: nil) }
+  /// The file `path`'s bytes as the server returned them.
+  public func fileBytes(_ path: String) async throws -> Data { try await browse(path).bytes().bytes }
   /// The whole file `path`, downloaded without the read cap.
-  public func download(_ path: String) async throws(WorkspaceFailure)
-    -> OmnigentWorkspaceUI.WorkspaceFileContents
-  {
-    let file = try await browseCall(path) { try await $0.download(offset: nil, length: nil) }
-    return .init(path: file.path, data: file.bytes)
+  public func downloadBytes(_ path: String) async throws -> Data {
+    try await browse(path).download(offset: nil, length: nil).bytes
   }
   /// `length` bytes of the video `path` from `offset`, with the type the player accepts it as.
-  public func readVideo(_ path: String, offset: UInt64, length: UInt64)
-    async throws(WorkspaceFailure) -> WorkspaceVideoChunk
+  public func readVideo(_ path: String, offset: UInt64, length: UInt64) async throws
+    -> WorkspaceVideoChunk
   {
-    let part = try await browseCall(path) { try await $0.download(offset: offset, length: length) }
+    let part = try await browse(path).download(offset: offset, length: length)
     return WorkspaceVideoChunk(
       data: part.bytes, offset: part.offset, totalLength: part.totalLength,
       videoType: workspaceVideoType(contentType: part.contentType, path: path))
   }
-  /// The chapters of the recording `path`, from its `.chapters.vtt` file; none without one.
-  public func videoChapters(_ path: String) async -> VideoChapters {
-    let chaptersPath = videoChaptersPath(path: path)
-    guard let file = try? await browse(chaptersPath).file(), case .text(let text) = file.preview,
-      !text.clipped, !text.serverTruncated
-    else { return .none }
-    let chapters = parseVideoChapters(text: text.text).map {
-      OmnigentWorkspaceUI.VideoChapter(time: $0.time, end: $0.end, title: $0.title)
-    }
-    return VideoChapters(file: chapters.isEmpty ? nil : chaptersPath, chapters: chapters)
-  }
   /// Files whose name or path contains `query`, anywhere in the environment.
-  public func searchPaths(_ query: String, under folder: String, include: String, exclude: String)
-    async throws(WorkspaceFailure) -> OmnigentWorkspaceUI.PathSearchResult
-  {
-    let res = try await browseCall(folder) {
-      try await $0.search(
-        query: query, include: splitWorkspaceGlobs(raw: include),
-        exclude: splitWorkspaceGlobs(raw: exclude), limit: nil)
-    }
+  public func searchPaths(
+    _ query: String, under folder: String = "", include: String = "", exclude: String = ""
+  ) async throws -> WorkspacePathSearchResult {
+    let res = try await browse(folder).search(
+      query: query, include: splitWorkspaceGlobs(raw: include),
+      exclude: splitWorkspaceGlobs(raw: exclude), limit: nil)
     return .init(entries: res.entries, truncated: res.truncated || res.hasMore)
   }
-  /// Lines whose text matches `query`, grouped by file.
-  public func searchContent(_ query: OmnigentWorkspaceUI.ContentSearchQuery)
-    async throws(WorkspaceFailure) -> OmnigentWorkspaceUI.ContentSearchResult
-  {
-    try await envCall {
-      try await $0.searchWorkspaceContent(sessionId: $1, environmentId: $2, query: query)
-    }
-  }
   /// The session's changed files, sorted by path, with totals.
-  public func changes() async throws(WorkspaceFailure) -> OmnigentWorkspaceUI.ChangesList {
-    try await envCall { try await $0.workspaceChanges(sessionId: $1, environmentId: $2) }
+  public func changes() async throws -> WorkspaceChanges {
+    try await core.workspaceChanges(sessionId: sessionID, environmentId: environmentID)
   }
-  /// The diff of the changed file `path`.
-  public func diff(_ path: String) async throws(WorkspaceFailure) -> OmnigentWorkspaceUI.FileDiff {
-    try await envCall {
-      try await $0.workspaceFileDiff(sessionId: $1, environmentId: $2, path: path)
-    }
-  }
-  /// Saves an edit of `path`; with `base` the core first checks nobody else changed the file.
-  public func save(_ path: String, text: String, base: String?) async throws(WorkspaceFailure)
-    -> FileSaveResult
-  {
-    switch try await browseCall(path, { try await $0.save(content: text, base: base) }) {
-    case .saved: .saved
-    case .conflict(let latest): .conflict(latest: latest)
-    }
-  }
-  /// The review comments on `path`, open and sent, each with the line of `text` it starts on.
-  public func comments(on path: String, text: String) async throws(WorkspaceFailure)
-    -> [OmnigentWorkspaceUI.FileCommentLine]
-  {
-    let comments = try await call { try await core.sessionComments(sessionId: sessionID) }
-    let viewer = viewerID()
-    return fileCommentLines(comments: comments, path: path, text: text).map { line in
-      var comment = OmnigentWorkspaceUI.FileCommentLine(
-        id: line.comment.id, line: line.line, body: line.comment.body,
-        anchor: line.comment.anchor.map(anchorDisplayText), author: line.comment.author,
-        createdAt: Date(timeIntervalSince1970: TimeInterval(line.comment.createdAt)),
-        isOpen: line.comment.isOpen,
-        canModify: line.comment.author == nil || line.comment.author == viewer)
-      if let start = line.comment.startIndex, let end = line.comment.endIndex, start < end {
-        comment.sourceRange = start..<end
-      }
-      comment.pdfMark = line.comment.anchor.flatMap(decodePdfAnchor).map {
-        PdfMark(
-          page: Int($0.page),
-          rects: $0.rects.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) })
-      }
-      comment.htmlOccurrence = line.htmlOccurrence.map { Int(clamping: $0) }
-      return comment
-    }
-  }
-  // swiftlint:disable discouraged_optional_boolean
-  /// Edits, resolves (`open` false) or reopens a comment.
-  public func updateComment(_ id: String, body: String?, open: Bool?) async throws(WorkspaceFailure)
-  {
-    _ = try await call {
-      try await core.updateSessionComment(
-        sessionId: sessionID, commentId: id, body: body, open: open)
-    }
-  }
-  // swiftlint:enable discouraged_optional_boolean
-  /// Deletes a comment.
-  public func deleteComment(_ id: String) async throws(WorkspaceFailure) {
-    try await call { try await core.deleteSessionComment(sessionId: sessionID, commentId: id) }
-  }
-  /// Sends comments to the agent as one message; the core reopens them when it fails.
-  public func sendCommentsToAgent(_ ids: [String]) async throws(WorkspaceFailure) {
-    _ = try await call { try await core.sendCommentsToAgent(sessionId: sessionID, commentIds: ids) }
-  }
-  /// Leaves a review comment on `span`.
-  public func addComment(_ body: String, on span: FileTextSpan) async throws(WorkspaceFailure) {
-    let pdf = span.pdfMark.map { mark in
-      encodePdfAnchor(
-        anchor: PdfCommentAnchor(
-          page: UInt32(clamping: mark.page),
-          rects: mark.rects.map {
-            PdfCommentRect(x: $0.minX, y: $0.minY, w: $0.width, h: $0.height)
-          }, text: span.text))
-    }
-    _ = try await call {
-      try await core.addSessionComment(
-        sessionId: sessionID, path: span.path, body: body,
-        startIndex: pdf?.startIndex ?? span.start, endIndex: pdf?.endIndex ?? span.end,
-        anchor: pdf?.anchorContent ?? span.text)
-    }
-  }
-  /// The absolute location of `path` under the environment's root.
-  public func absoluteLocation(of path: String) -> String? {
-    do {
-      if path.hasPrefix("/") { return canBrowseHost ? try browse(path).displayPath() : nil }
-      guard let root = environment?.root else { return nil }
-      return try OmnigentCoreFFI.absoluteLocation(root: root, path: path)
-    } catch {
-      lastError = coreError(error)
-      return nil
-    }
-  }
-  private func envCall<Value>(_ body: (Core, String, String) async throws -> Value)
-    async throws(WorkspaceFailure) -> Value
-  { try await call { try await body(core, sessionID, environmentID) } }
-  func call<Value>(_ body: () async throws -> Value) async throws(WorkspaceFailure) -> Value {
-    do { return try await body() } catch { throw Self.failure(coreError(error)) }
-  }
-  /// The workspace view's failure for a core error, keeping its kind and the core's text.
-  public static func failure(_ error: CoreError) -> WorkspaceFailure {
-    if case .Workspace(let kind, let msg, _) = error { return WorkspaceFailure(kind, message: msg) }
-    return WorkspaceFailure(error.requiresSignIn ? .notConnected : .server, message: error.message)
-  }
-  /// Preferences belong to the server, account, session and environment.
-  public var comparisonPreferenceKey: String? {
-    guard let comparisonServer else { return nil }
-    let parts = [
-      comparisonServer, viewerID() ?? "", sessionID, environmentID, environment?.root ?? "",
-    ]
-    return "workspace.gitComparison." + parts.map { "\($0.utf8.count).\($0)" }.joined()
-  }
-  /// Methods granted to this viewer for the host workspace.
-  public func comparisonCapabilities() async throws(WorkspaceFailure) -> WorkspaceComparisonFeatures
-  {
-    guard environmentID == "default" else { return .init() }
-    let res = try await call {
-      try await core.workspaceComparisonCapabilities(sessionId: sessionID)
-    }
-    return .init(
-      branchPoint: res.branchPoint, revisions: res.revisions, refs: res.suggestions.refs,
-      commits: res.suggestions.commits)
-  }
-  /// List and read the committed objects named in this specific snapshot.
-  public func comparison(_ choice: WorkspaceComparisonChoice) async throws(WorkspaceFailure)
-    -> WorkspaceComparisonResult
-  {
-    let listing = try await call {
-      try await core.workspaceComparisonListing(
-        sessionId: sessionID, base: choice.base, head: choice.head)
-    }
-    return WorkspaceComparisonResult(
-      files: listing.changedFiles(), title: listing.comparisonTitle(),
-      workingCopy: listing.workingCopyHead()
-    ) { path throws(WorkspaceFailure) in
-      try await self.call {
-        try await self.core.workspaceComparisonDiff(
-          sessionId: self.sessionID, listing: listing, path: path)
-      }
-    }
-  }
-  /// Suggestions requested when the revision picker opens.
-  public func revisionSuggestions(commits: Bool) async throws(WorkspaceFailure)
-    -> [WorkspaceRevision]
-  {
-    try await call {
-      try await core.workspaceRevisionSuggestions(sessionId: sessionID, commits: commits)
-    }.map { WorkspaceRevision(revision: $0.revision, subject: $0.subject) }
-  }
-  /// Reads the environment, including its absolute root (for Reveal and Copy Path).
+  /// Reads the environment, including its absolute root.
   public func loadEnvironment() async {
     if let environmentRead {
       await environmentRead.value
@@ -748,88 +586,14 @@ struct DesignOutboxRecord: Codable, Hashable {
     environmentRead = read
     await read.value
   }
-  /// Checks the workspace when a panel opens or its connection recovers.
+  /// Checks the workspace once per connection generation.
   public func checkPanelEnvironment(reconnections: Int) async {
     guard checkedConnection != reconnections else { return }
     await loadEnvironment()
     if lastError == nil, !environmentIsAbsent { checkedConnection = reconnections }
   }
   /// Reads a chat image through the scope the session's server enforces.
-  public func readChatImage(_ path: String) async throws(WorkspaceFailure) -> Data {
-    try await envCall { try await $0.readChatImage(sessionId: $1, environmentId: $2, path: path) }
-  }
-  /// The table of a data file's unsaved text, as the core parses it.
-  public func dataTable(_ text: String, path: String) -> DataTablePreview? {
-    workspaceDataTable(text: text, path: path).map(WorkspaceMapping.dataTable)
-  }
-  /// Reads the push location for the session's primary workspace.
-  public func repositoryLink(for path: String) async -> RepositoryFileLink? {
-    guard environmentID == "default",
-      let link = try? await core.workspaceFileLink(sessionId: sessionID, path: path)
-    else { return nil }
-    return switch link {
-    case .available(let url): URL(string: url).map(RepositoryFileLink.available)
-    case .unavailable(let reason): .unavailable(reason)
-    }
-  }
-}
-/// Converts core file payloads that need off-main-actor parsing into view-layer previews.
-nonisolated public enum WorkspaceMapping {
-  @concurrent static func file(_ file: OmnigentCoreFFI.WorkspaceFile) async
-    -> OmnigentWorkspaceUI.WorkspaceFile
-  {
-    .init(
-      path: file.path, byteCount: file.byteCount, preview: preview(file.preview),
-      dataTable: file.dataTable.map(dataTable))
-  }
-  static func preview(_ preview: OmnigentCoreFFI.FilePreview) -> OmnigentWorkspaceUI.FilePreview {
-    switch preview {
-    case .text(let text): .text(text)
-    case .image(let format, let data): .image(format: format, data: data)
-    case .pdf(let data, let truncated): .pdf(data: data, truncated: truncated)
-    case .model(let format, let data, let truncated):
-      .model(format: format, data: data, truncated: truncated)
-    case .spreadsheet(let format, let data, let truncated):
-      {
-        let kind: OmnigentWorkspaceUI.SpreadsheetFormat = format == .xlsx ? .xlsx : .parquet
-        return .spreadsheet(
-          format: kind,
-          preview: SpreadsheetReader.read(
-            data, format: kind, truncated: truncated, decompressLZO: workspaceDecompressLzo
-          ) { spreadsheetTable($0) })
-      }()
-    case .video: .video
-    case .binary(let reason, _): .binary(reason: reason)
-    }
-  }
-  static func dataTable(_ table: WorkspaceDataTable) -> DataTablePreview {
-    let columns = table.columns.enumerated().map { idx, col in
-      let type: DataColumnType =
-        switch col.columnType {
-        case .number: .number
-        case .date: .date
-        case .text: .text
-        }
-      return DataTableColumn(id: idx, name: col.name, type: type, ranks: col.ranks)
-    }
-    return DataTablePreview(
-      columns: columns, rows: table.rows, totalRows: Int(clamping: table.totalRows),
-      totalColumns: Int(clamping: table.totalColumns), encoding: table.encoding,
-      textCut: table.textCut, truncated: table.truncated)
-  }
-  static func spreadsheetTable(_ records: SpreadsheetRecords) -> DataTablePreview? {
-    workspaceDataTableFromRecords(
-      records: records.records, totalRows: UInt64(clamping: records.totalRows),
-      totalColumns: UInt64(clamping: records.totalColumns), description: records.description,
-      textCut: records.textCut
-    ).map {
-      var preview = dataTable($0)
-      preview.format = $0.description
-      return preview
-    }
-  }
-  /// Identity shim preserved for callers migrating off mapped `FileDiff` conversions.
-  public static func fileDiff(_ diff: OmnigentCoreFFI.FileDiff) -> OmnigentWorkspaceUI.FileDiff {
-    diff
+  public func readChatImage(_ path: String) async throws -> Data {
+    try await core.readChatImage(sessionId: sessionID, environmentId: environmentID, path: path)
   }
 }

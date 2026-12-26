@@ -1,7 +1,7 @@
-public import Foundation
+import Foundation
 public import OmnigentCoreFFI
 
-/// One saved workflow row in the Workflows list, backed by ``SavedWorkflow``.
+/// One saved workflow row in the Run a workflow picker, backed by ``SavedWorkflow``.
 @dynamicMemberLookup
 nonisolated public struct WorkflowRowState: Hashable, Sendable, Identifiable, CoreRecordWrapping {
   var (workflow, isBusy): (SavedWorkflow, Bool)
@@ -17,109 +17,7 @@ nonisolated public struct WorkflowRowState: Hashable, Sendable, Identifiable, Co
   /// Creates a row from a core workflow record.
   public init(_ workflow: SavedWorkflow, isBusy: Bool = false) { (self.workflow, self.isBusy) = (workflow, isBusy) }
 }
-/// One step of a workflow or run, backed by ``PlanStep``, ``StepNode``, and ``RunStep``.
-nonisolated public struct WorkflowStepState: Hashable, Sendable, Identifiable {
-  var (step, node, runStep, goalPreview): (PlanStep, StepNode, RunStep?, String?)
-  /// Step id.
-  public var id: String { step.id }
-  var number: Int { Int(node.number) }
-  var name: String { step.name }
-  var goal: String? { step.goal }
-  var state: StepState? { runStep?.state }
-  var action: TaskMenuItem? {
-    get { runStep?.action.flatMap { kind in runStep?.actionTitle.map { .init(kind: kind, title: $0) } } }
-    set {
-      if runStep == nil, let newValue {
-        runStep = RunStep(id: step.id, number: node.number, name: step.name, state: .waiting, goal: step.goal, action: newValue.kind, actionTitle: newValue.title)
-      } else {
-        runStep?.action = newValue?.kind
-        runStep?.actionTitle = newValue?.title
-      }
-    }
-  }
-  var row: Int { Int(node.row) }
-  var halfColumn: Int { Int(node.halfColumn) }
-  init(step: PlanStep, node: StepNode, runStep: RunStep? = nil) {
-    (self.step, self.node, self.runStep, goalPreview) = (step, node, runStep, step.goal.map { markdownPreviewText(markdown: $0) })
-  }
-}
-/// Workflow step graph backed by ``StepsLayout``.
-nonisolated public struct WorkflowGraphState: Hashable, Sendable {
-  typealias Edge = StepEdge
-  /// Ordered workflow steps.
-  public var steps: [WorkflowStepState]
-  var layout: StepsLayout
-  var edges: [StepEdge] { layout.edges }
-  var rows: Int { Int(layout.rows) }
-  var columns: Int { Int(layout.columns) }
-  /// Lays out `planSteps` and attaches optional `runSteps`.
-  public init(steps planSteps: [PlanStep], runSteps: [RunStep] = []) {
-    let layout = layoutWorkflowSteps(steps: planSteps)
-    let (byID, running) = (planSteps.keyed(by: \.id), runSteps.keyed(by: \.id))
-    steps = layout.nodes.compactMap { node in byID[node.id].map { WorkflowStepState(step: $0, node: node, runStep: running[$0.id]) } }
-    self.layout = layout
-  }
-}
-nonisolated extension RunStarter {
-  var sessionID: String { sessionId }
-  init(sessionID: String, title: String) { self.init(sessionId: sessionID, title: title) }
-}
-/// One run row of a workflow.
-nonisolated public struct WorkflowRunRowState: Hashable, Sendable, Identifiable {
-  /// Run id.
-  public var id: String
-  var (sessionID, title, startedAt, glyph, stateLabel): (String, String, Date, StepState, String)
-  /// Whether the run waits for user attention.
-  public var isWaiting = false
-  /// Whether the run's session is archived.
-  public var isArchived = false
-  /// Parent session that launched this run, if any.
-  public var startedBy: RunStarter?
-  /// Stop, continue, or stopping control.
-  public var control: PlanRunControl?
-  /// Whether a Stop or Continue action is in flight.
-  public var isActing = false
-  /// Step states for this run.
-  public var steps: [WorkflowStepState] = []
-  /// Graph layout for this run.
-  public var graph: WorkflowGraphState?
-  /// Linked workflow id for descendant runs.
-  public var workflowLinkID: String?
-  /// Descendant workflow runs started below this run.
-  public var descendants: WorkflowDescendantsState?
-  /// Creates a workflow run row.
-  public init(id: String, sessionID: String, title: String, startedAt: Date, glyph: StepState, stateLabel: String) {
-    (self.id, self.sessionID, self.title, self.startedAt, self.glyph, self.stateLabel) = (id, sessionID, title, startedAt, glyph, stateLabel)
-  }
-}
-/// Descendant workflow runs listed under a parent run.
-nonisolated public struct WorkflowDescendantsState: Hashable, Sendable {
-  var (label, startsOpen, rows): (String, Bool, [WorkflowRunRowState])
-  /// Whether more descendant runs can be loaded.
-  public var hasMore = false
-  /// Whether another page is loading.
-  public var isLoadingMore = false
-  /// Creates descendant runs state.
-  public init(label: String, startsOpen: Bool, rows: [WorkflowRunRowState]) { (self.label, self.startsOpen, self.rows) = (label, startsOpen, rows) }
-}
-/// Actions for workflow run rows embedded in the Tasks tab.
-public struct WorkflowDetailActions {
-  /// Open a session by id.
-  public var openSession: (@MainActor (String) -> Void)?
-  /// Open a session's Tasks tab at a step.
-  public var openTask: (@MainActor (String, String) -> Void)?
-  /// Open another workflow's detail page.
-  public var openWorkflow: (@MainActor (String) -> Void)?
-  /// Stop or continue a run by id.
-  public var runControl: (@MainActor (String, PlanRunControl) -> Void)?
-  /// Perform a task action on a run step.
-  public var taskAction: (@MainActor (String, String, TaskAction) -> Void)?
-  /// Load more descendant runs under a run id.
-  public var loadMoreDescendants: (@MainActor (String) -> Void)?
-  /// Creates empty actions.
-  public init() {}
-}
-/// Payload sent when running a workflow from the composer or Tasks tab.
+/// Payload sent when running a workflow from the composer.
 nonisolated public struct RunWorkflowRequest: Hashable, Sendable {
   /// New workflow description or additional details for a saved workflow.
   public var description: String
@@ -141,7 +39,7 @@ nonisolated public struct RunWorkflowChoices: Hashable, Sendable {
   /// Creates empty workflow choices.
   public init() {}
 }
-/// Source powering Run a workflow from the composer or Tasks tab.
+/// Source powering Run a workflow from the composer.
 public struct WorkflowRunSource {
   var choices: @MainActor (String) -> RunWorkflowChoices
   var loadMore: (@MainActor () -> Void)?
@@ -156,7 +54,7 @@ public struct WorkflowRunSource {
     run: @escaping @MainActor (RunWorkflowRequest) -> Void, draft: @escaping @MainActor () -> String = { "" }
   ) { (self.choices, self.loadMore, self.refresh, self.blockedReason, self.run, self.draft) = (choices, loadMore, refresh, blockedReason, run, draft) }
 }
-/// Source powering Save as workflow from the Tasks tab.
+/// Source powering Save as workflow.
 public struct WorkflowSaveSource {
   var (initialName, disabledReason): (String, String?)
   var blockedReason: @MainActor () -> String?
@@ -263,105 +161,6 @@ public struct ProjectSettingsActions {
   /// Creates project settings actions.
   public init(save: @escaping @MainActor () -> Void, cancel: @escaping @MainActor () -> Void, browse: (@MainActor (String, String?) async -> Result<FolderListing, FolderBrowseError>)? = nil) {
     (self.browse, self.save, self.cancel) = (browse, save, cancel)
-  }
-}
-typealias TaskState = OmnigentCoreFFI.StepState
-typealias TaskMenuAction = OmnigentCoreFFI.TaskAction
-typealias TaskDetailLine = OmnigentCoreFFI.TaskDetail
-typealias TaskHistoryLine = OmnigentCoreFFI.TaskHistoryEntry
-typealias TaskCountLine = OmnigentCoreFFI.TaskCount
-typealias TaskRowState = OmnigentCoreFFI.TaskRow
-typealias TaskListState = OmnigentCoreFFI.TasksView
-nonisolated extension TaskAction {
-  static var resume: Self { .`continue` }
-  var rawValue: String { [.run: "run", .`continue`: "resume", .proceed: "proceed", .retry: "retry"][self] ?? "stop" }
-}
-nonisolated extension TaskDetail {
-  static func text(_ text: String) -> Self { .text(text: text) }
-  static func started(since: Date, text: String?) -> Self { .started(at: since.unixSeconds, text: text) }
-}
-nonisolated extension TaskHistoryEntry: @retroactive Identifiable {
-  var state: StepState { [.started: .running, .done: .done, .needsInput: .needsInput][status] ?? .failed }
-  var date: Date { createdAt.unixDate }
-}
-nonisolated extension TaskRow: @retroactive Identifiable {
-  var isNative: Bool { native }
-  var endedDate: Date? {
-    get { endedAt?.unixDate }
-    set { endedAt = newValue?.unixSeconds }
-  }
-  var runningSince: Date? {
-    get { countsUp ? startedAt?.unixDate : nil }
-    set { (startedAt, countsUp) = (newValue?.unixSeconds, newValue != nil) }
-  }
-  var menuItem: TaskMenuItem? { action.flatMap { kind in actionTitle.map { .init(kind: kind, title: $0) } } }
-  var markerRowID: String? { markerId }
-  var dependsOn: [String] { dependsOnNames }
-}
-nonisolated extension TasksView {
-  var updatedDate: Date? { updatedAt?.unixDate }
-  var isStopping: Bool {
-    get { stopping }
-    set { stopping = newValue }
-  }
-}
-nonisolated struct TaskMenuItem: Hashable, Sendable { var (kind, title): (TaskAction, String) }
-/// Load state for the Tasks tab.
-nonisolated public enum TasksPanelState: Hashable, Sendable {
-  case loading, empty
-  case failed(String)
-  case loaded(TasksView)
-}
-/// Content and callbacks for the Tasks tab.
-public struct TasksPanelContent {
-  /// Current panel load state.
-  public var state: TasksPanelState
-  var markerRows: [String: String]?
-  /// Task id to scroll to and flash; cleared via ``shown``.
-  public var taskToShow: String?
-  /// Execute a task menu action.
-  public var perform: @MainActor (TaskAction, TaskRow) -> Void
-  /// Stop the active plan.
-  public var stop: @MainActor () -> Void
-  /// Continue the paused plan.
-  public var continuePlan: @MainActor () -> Void
-  /// Scroll the chat transcript to a marker row id.
-  public var showInChat: @MainActor (String) -> Void
-  /// Retry loading the journal after failure.
-  public var retry: @MainActor () -> Void
-  /// Notify that ``taskToShow`` was scrolled into view.
-  public var shown: @MainActor () -> Void
-  /// Plan steps laid out as a workflow graph.
-  public var graph: WorkflowGraphState?
-  /// Source for Save as workflow; `nil` hides the control.
-  public var saveAsWorkflow: WorkflowSaveSource?
-  /// Source for Run a workflow on the empty tab; `nil` hides the control.
-  public var runWorkflow: WorkflowRunSource?
-  /// Current workflow run for descendant runs display.
-  public var workflowRun: WorkflowRunRowState?
-  /// Actions for descendant workflow runs.
-  public var workflowRunActions = WorkflowDetailActions()
-  /// Reload the session's workflow run while visible.
-  public var loadWorkflowRun: (@MainActor () async -> Void)?
-  func markerRowID(for row: TaskRow) -> String? { row.markerId.flatMap { marker in markerRows.map { $0[marker] } ?? marker } }
-  /// Creates Tasks panel content.
-  public init(
-    state: TasksPanelState, markerRows: [String: String]? = nil, taskToShow: String? = nil,
-    perform: @escaping @MainActor (TaskAction, TaskRow) -> Void = { _, _ in }, stop: @escaping @MainActor () -> Void = {},
-    continuePlan: @escaping @MainActor () -> Void = {}, showInChat: @escaping @MainActor (String) -> Void = { _ in },
-    retry: @escaping @MainActor () -> Void = {}, shown: @escaping @MainActor () -> Void = {}
-  ) {
-    (self.state, self.markerRows, self.taskToShow, self.perform, self.stop) = (state, markerRows, taskToShow, perform, stop)
-    (self.continuePlan, self.showInChat, self.retry, self.shown) = (continuePlan, showInChat, retry, shown)
-  }
-}
-/// Live Tasks tab slot evaluated when the right panel draws.
-public struct TasksSlot {
-  var isShown: @MainActor () -> Bool
-  var content: @MainActor () -> TasksPanelContent
-  /// Creates a Tasks tab slot.
-  public init(isShown: @escaping @MainActor () -> Bool = { true }, content: @escaping @MainActor () -> TasksPanelContent) {
-    (self.isShown, self.content) = (isShown, content)
   }
 }
 /// Set of tasks currently listed in the Tasks tab, for chat task markers.

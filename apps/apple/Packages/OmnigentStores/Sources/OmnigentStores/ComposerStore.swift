@@ -1,7 +1,6 @@
 public import Foundation
 public import Observation
 public import OmnigentCoreFFI
-import OmnigentWorkspaceUI
 
 /// The composer of one conversation.
 @Observable public final class ComposerStore: SessionCoreStore {
@@ -406,7 +405,11 @@ extension ComposerStore {
   }
   /// The query of the `@` mention being typed at the end of `draft`.
   public static func mentionQuery(in draft: String) -> String? {
-    WorkspacePaths.mentionStart(in: draft).map { String(draft[draft.index(after: $0)...]) }
+    guard draft.utf8.lastIndex(of: UInt8(ascii: "@")) != nil,
+      let sign = draft.lastIndex(where: { $0 == "@" || $0.isWhitespace }), draft[sign] == "@",
+      sign == draft.startIndex || draft[draft.index(before: sign)].isWhitespace
+    else { return nil }
+    return String(draft[draft.index(after: sign)...])
   }
   /// Tags `path` (a workspace file, or a folder ending in `/`) to go with the next message.
   public func addMention(_ path: String) { addUniqueMention(path) }

@@ -231,52 +231,12 @@ enum ProjectSettingsAdapter {
   }
 }
 enum AgentTreeAdapter {
-  static func state(_ tools: SessionToolsStore, costs: [String: String] = [:]) -> AgentTreeState {
-    AgentTreeState(
-      nodes: tools.agentTree?.nodes.map { AgentTreeNode($0, costLabel: costs[$0.sessionId]) } ?? [],
-      currentID: tools.sessionID, isLoading: tools.agentTree == nil && tools.agentTreeError == nil,
-      errorMessage: tools.agentTreeError?.message)
-  }
   static func costSource(_ chat: ChatStore) -> AgentCostSource {
     AgentCostSource {
       do throws(CoreError) { return .success(try await chat.agentCostTags()) } catch {
         return .failure(LogReadFailure(message: error.message))
       }
     }
-  }
-  static func childSignature(_ store: ChatStore) -> [String] {
-    store.sections.filter { $0.id.hasPrefix("child-") }.map {
-      "\($0.id):\($0.detail("state") ?? "")"
-    }
-  }
-}
-struct AgentTreePanelHost: PageAdapter {
-  let conversation: ChatStore
-  let open: IDAction
-  var refreshInterval: Duration = .seconds(15)
-  var local = NativeValue.local((tags: [String: String](), isSupported: true))
-  var identity: AnyHashable { ObjectIdentifier(conversation) }
-  func render(in page: PageAdapterContent<Self>) {
-    let costs = page.context.offersSessionOverview
-    page.show(
-      AgentTreePanel(
-        state: AgentTreeAdapter.state(conversation.tools, costs: costs ? local.value.tags : [:]),
-        actions: AgentTreeActions(open: open, refresh: asyncAction { await load(costs: costs) })))
-    page.load("tree", key: AgentTreeAdapter.childSignature(conversation) + [String(costs)]) {
-      await load(costs: costs)
-    }
-    page.poll("poll", key: costs, every: refreshInterval, immediately: false) {
-      await load(costs: costs)
-    }
-  }
-  private func load(costs: Bool) async {
-    await conversation.tools.loadAgentTree()
-    guard costs, local.value.isSupported, !Task.isCancelled else { return }
-    do {
-      let read = try await conversation.agentCostTags()
-      guard !Task.isCancelled else { return }
-      if let tags = read { local.value.tags = tags } else { local.value.isSupported = false }
-    } catch {}
   }
 }
 extension AnswerSessionDirectory {
@@ -547,54 +507,12 @@ enum TasksAdapter {
         stopping: tasks?.isPlanStopping(working: working, latest: conversation.latestRequest)
           ?? false))
   }
-  static func content(
-    tasks: SessionTasksStore?, conversation: ChatStore, summary: CoreSession?, routes: Routes
-  ) -> TasksPanelContent {
-    guard let view = view(tasks: tasks, conversation: conversation, summary: summary) else {
-      return TasksPanelContent(state: .empty)
-    }
-    let panelState: TasksPanelState =
-      if keepsJournal(tasks), let journal = tasks?.journal {
-        switch journal {
-        case .failed(let error): .failed("Couldn't load the session's tasks. \(error.message)")
-        case .idle, .loading: .loading
-        case .unsupported, .loaded: view.rows.isEmpty ? .empty : .loaded(view)
-        }
-      } else { view.rows.isEmpty ? .empty : .loaded(view) }
-    var out = TasksPanelContent(state: panelState, markerRows: markerRows(conversation.rows))
-    (out.taskToShow, out.showInChat) = (tasks?.taskToShow, routes.showRow)
-    (out.shown, out.retry) = ({ tasks?.taskToShow = nil }, asyncAction { await tasks?.retry() })
-    let send: IDAction = { message in
-      if let reason = blockedReason(conversation) { return routes.report(reason) }
-      Task { await conversation.composer.sendTaskMessage(message) }
-    }
-    let stop: VoidAction = {
-      if let reason = blockedReason(conversation) { return routes.report(reason) }
-      let started = tasks?.beginPlanStop(latest: conversation.latestRequest)
-      Task {
-        let taken = await conversation.composer.sendTaskMessage(stopPlanMessage(planName: nil))
-        if let started { tasks?.planStopDelivered(started, taken: taken) }
-      }
-    }
-    out.perform = { action, row in
-      if action == .stop {
-        stop()
-      } else if let message = taskActionMessage(action: action, taskName: row.name) {
-        send(message)
-      }
-    }
-    (out.stop, out.continuePlan) = (stop, { send(continuePlanMessage(planName: view.planName)) })
-    return out
-  }
   static func blockedReason(_ chat: ChatStore) -> String? {
     awaitsUser(chat)
       ? "Answer the agent's question first." : ComposerAdapter.availability(chat).reason
   }
   static func keepsJournal(_ tasks: SessionTasksStore?) -> Bool {
     tasks.map { $0.journal != .idle && $0.journal != .unsupported } ?? false
-  }
-  static func showsTab(tasks: SessionTasksStore?, conversation: ChatStore) -> Bool {
-    keepsJournal(tasks) || !nativeTasks(conversation.sections).isEmpty
   }
   static func listedTasks(tasks: SessionTasksStore?, conversation: ChatStore) -> ListedTasks {
     let (native, supported) = (nativeTasks(conversation.sections), keepsJournal(tasks))
@@ -642,60 +560,6 @@ enum TasksAdapter {
     } else {
       false
     }
-  }
-  static func addWorkflows(
-    to content: inout TasksPanelContent, tasks: SessionTasksStore?, conversation: ChatStore,
-    summary: CoreSession?, workflows: Workflows?
-  ) {
-    let (composer, readOnly) = (conversation.composer, ComposerAdapter.isReadOnly(conversation))
-    let blocked: @MainActor () -> String? = { blockedReason(conversation) }
-    guard case .loaded(let list) = content.state else {
-      if content.state == .empty, !readOnly, let workflows {
-        content.runWorkflow = WorkflowComposerAdapter.runSource(
-          composer: composer, store: workflows.store, sharing: workflows.sharing,
-          blockedReason: blocked)
-      }
-      return
-    }
-    guard list.fromPlan, let entries = tasks?.entries else { return }
-    let steps = journalPlanSteps(entries: entries)
-    if !steps.isEmpty {
-      content.graph = WorkflowGraphState(
-        steps: steps,
-        runSteps: list.rows.map {
-          RunStep(
-            id: $0.id, number: $0.number, name: $0.name, state: $0.state, goal: $0.goal,
-            action: nil, actionTitle: nil)
-        })
-    }
-    if !readOnly {
-      content.saveAsWorkflow = WorkflowComposerAdapter.saveSource(
-        composer: composer, offered: workflows != nil, planName: list.planName,
-        workflowID: list.workflowId, blockedReason: blocked)
-    }
-    guard let workflows, let workflowID = list.workflowId else { return }
-    let (store, sessionID) = (workflows.store, conversation.sessionID)
-    content.loadWorkflowRun = {
-      await store.loadSessionRun(workflowID: workflowID, sessionID: sessionID)
-    }
-    let key = WorkflowsStore.sessionRunKey(workflowID: workflowID, sessionID: sessionID)
-    guard let run = store.sessionRuns[key], !run.descendantRuns.isEmpty else { return }
-    content.workflowRun = WorkflowsMapping.run(
-      run, owned: run.workflowName != nil, store: store, stopping: store.stoppingRuns)
-    var acts = WorkflowDetailActions()
-    acts.openSession = workflows.openSession
-    acts.loadMoreDescendants = asyncAction { _ in
-      await store.loadMoreDescendants(of: run, workflowID: workflowID)
-    }
-    acts.runControl = asyncAction { runID, control in
-      guard let target = store.descendants(of: run).first(where: { $0.id == runID }) else { return }
-      if control == .stop {
-        await store.stop(target, planName: target.workflowName, workflowID: workflowID)
-      } else if control == .play {
-        await store.continuePlan(target, planName: target.workflowName, workflowID: workflowID)
-      }
-    }
-    content.workflowRunActions = acts
   }
 }
 final class TasksTabOnOpen {

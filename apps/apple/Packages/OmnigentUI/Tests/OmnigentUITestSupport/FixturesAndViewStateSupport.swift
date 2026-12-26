@@ -220,7 +220,7 @@ enum PreviewData {
     .init(name: "compact", description: "Summarize"),
   ]
   static func childSection(
-    _ id: String, title: String, state: AgentTreeActivity, agent: String? = nil,
+    _ id: String, title: String, state: AgentActivity, agent: String? = nil,
     startedAgo: Int = 120
   ) -> EventSection {
     let rows =
@@ -514,41 +514,6 @@ enum FamilyFixture {
     }
     static let (pinnedRow, betaRow, gammaRow) = (6, 10, 11)
   }
-  @MainActor final class PullRequestSpy {
-    private let log = ActionLog()
-    var calls: [String] {
-      get { log.entries }
-      set { log.entries = newValue }
-    }
-    var opened: [URL] = []
-    var (linkFinished, commentFinished):
-      ((@MainActor (Bool) -> Void)?, (@MainActor (Bool) -> Void)?) = (nil, nil)
-    var open: @MainActor (URL) -> Void { { [self] in opened.append($0) } }
-    func take() -> [String] { log.take() }
-    func got(_ want: [String], loc: Loc = #_sourceLocation) -> UIStep {
-      .exp(self.take() == want, loc)
-    }
-    var actions: PullRequestPanelActions {
-      var acts = PullRequestPanelActions()
-      (acts.select, acts.showList, acts.unlink, acts.refresh) = (
-        log.tap("select"), log.tap("show list"), log.tap("unlink"), log.tap("refresh")
-      )
-      (acts.loadLabels, acts.loadReviewers, acts.loadMergeMethods, acts.merge) = (
-        log.tap("load labels"), log.tap("load reviewers"), log.tap("load methods"), log.tap("merge")
-      )
-      acts.disableAutoMerge = log.tap("disable auto-merge")
-      acts.dismissError = log.tap("dismiss error")
-      acts.setLabel = { [log] in log.add("label \($0) \($1)") }
-      acts.setReviewer = { [log] in log.add("reviewer \($0) \($1)") }
-      acts.link = { [self] in (linkFinished, _) = ($1, log.add("link \($0)")) }
-      acts.comment = { [self] in (commentFinished, _) = ($1, log.add("comment \($0)")) }
-      return acts
-    }
-    var extras: PullRequestPanelExtras {
-      var ext = PullRequestPanelExtras()
-      return also({ ext.actions = actions }, ext)
-    }
-  }
   enum PullRequestFixture {
     typealias Sum = PullRequestSummary
     static let url = "https://example.test/acme/app/pull/7"
@@ -561,25 +526,6 @@ enum FamilyFixture {
       .init(
         id: id, number: number, title: "Add the sidebar", repo: "acme/app", url: url,
         status: status, detail: detail)
-    }
-    static var detail: PullRequestDetailViewState {
-      .init(
-        detail: PullRequestDetail(
-          number: 7, title: "Add the sidebar", url: url, status: .open, condition: .init(.ready),
-          author: nil, baseRef: nil, headRef: nil, headSha: nil, baseSha: nil, body: nil,
-          checks: .init(
-            passing: 0, failing: 0, pending: 0, cancelled: 0, skipped: 0, total: 0, partial: false,
-            runs: []), checksSupported: true, comments: [], commentsPartial: false,
-          timelineEvents: [], timelinePartial: false, reviewers: nil, labels: nil,
-          mergeStateStatus: nil, reportsMergeState: false, autoMergeMethod: nil,
-          headRepositoryUrl: nil),
-        capabilities: .init(
-          labelEditing: false, merging: false, commentPosting: false, reviewerEditing: false,
-          detailsEditing: false, attachmentUploads: false, reviewThreads: false,
-          reviewThreadReplies: false, reviewThreadCreation: false, commitHistory: false,
-          lineCounts: false, linkedPrDiff: false, accountSwitching: false,
-          baseRemoteSelection: false, mergeAsAccount: false), numberPrefix: "#",
-        context: "acme/app: sidebar to main", providerName: "GitHub")
     }
   }
   @MainActor enum SandboxFixture {
@@ -705,79 +651,6 @@ nonisolated extension SlashCommand {
   ) { self.init(name: name, prefix: prefix, description: description, isSkill: isSkill) }
 }
 nonisolated extension ReplyQuote { init(text: String) { self.init(before: "", text: text) } }
-nonisolated extension AgentTreeNode {
-  init(
-    id: String, parentID: String? = nil, depth: Int = 0, name: String,
-    role: AgentTreeRole = .generic, activity: AgentTreeActivity = .idle,
-    statusLabel: String = "Idle", statusDetail: String? = nil, isSettled: Bool = false,
-    preview: String? = nil, routedModel: String? = nil, childCount: Int = 0
-  ) {
-    self.init(
-      AgentNode(
-        sessionId: id, parentId: parentID, depth: UInt32(max(0, depth)), name: name, role: role,
-        activity: activity, statusLabel: statusLabel, statusDetail: statusDetail,
-        isSettled: isSettled, preview: preview, routedModel: routedModel,
-        childCount: UInt32(max(0, childCount)), isSideChat: false, harness: nil))
-  }
-}
-nonisolated extension TaskRow {
-  init(
-    id: String, number: Int, name: String, state: TaskState, stateLabel: String,
-    detail: TaskDetailLine? = nil, endedAt: Date? = nil, runningSince: Date? = nil,
-    action: TaskMenuItem? = nil, markerRowID: String? = nil, dependsOn: [String] = []
-  ) {
-    self.init(
-      id: id, number: UInt32(max(0, number)), name: name, state: state, stateLabel: stateLabel,
-      native: false, detail: detail, goal: nil,
-      endedAt: endedAt.map { Int64($0.timeIntervalSince1970) },
-      startedAt: runningSince.map { Int64($0.timeIntervalSince1970) },
-      countsUp: runningSince != nil, action: action?.kind, actionTitle: action?.title,
-      markerId: markerRowID, failedNames: [], dependsOnNames: dependsOn, pendingNames: [],
-      history: [])
-  }
-}
-nonisolated extension TasksView {
-  init(
-    planName: String? = nil, updatedAt: Date? = nil, summary: String, counts: [TaskCountLine] = [],
-    paused: String? = nil, canStop: Bool = false, canContinue: Bool = false, fromPlan: Bool = false,
-    rows: [TaskRowState]
-  ) {
-    self.init(
-      planName: planName, workflowId: nil, fromPlan: fromPlan, native: rows.allSatisfy(\.native),
-      updatedAt: updatedAt.map { Int64($0.timeIntervalSince1970) }, summary: summary,
-      finished: UInt32(rows.count { $0.state == .done }), preview: nil, counts: counts,
-      paused: paused, canStop: canStop, stopping: false, canContinue: canContinue, rows: rows)
-  }
-}
-nonisolated extension ReviewComment {
-  init(id: String, author: String, date: Date?, body: String, url: URL?, hidden: Bool) {
-    self.init(
-      publication: nil, id: id, author: author, body: body, createdAt: date?.formatted(.iso8601),
-      url: url?.absoluteString, minimized: hidden)
-  }
-}
-nonisolated extension PullRequestReviewThreadState {
-  init(id: String, lineLabel: String, comments: [PullRequestReviewCommentRow]) {
-    self.init(
-      thread: ReviewThread(
-        id: id, path: "", side: nil, line: nil, startLine: nil, startSide: nil, originalLine: nil,
-        originalStartLine: nil, onFile: true, resolved: false, outdated: false,
-        canChangeResolution: false, canReply: false, diffHunk: "",
-        comments: ReviewCommentPage(
-          comments: comments, hasMore: false, nextCursor: nil, warning: nil)))
-    self.lineLabelOverride = lineLabel
-  }
-}
-nonisolated extension PullRequestTimelineEvent {
-  init(
-    id: String, kind: TimelineEventKind, author: String, date: Date?, sha: String?,
-    message: String?, url: URL?
-  ) {
-    self.init(
-      id: id, kind: kind, author: author, createdAt: date?.formatted(.iso8601),
-      url: url?.absoluteString, sha: sha, message: message)
-  }
-}
 nonisolated extension DefaultPolicyRecord {
   init(
     id: String, name: String, detail: String = "", isEnabled: Bool = true, isReadOnly: Bool = false
@@ -824,26 +697,6 @@ nonisolated extension WorkflowRowState {
       SavedWorkflow(
         id: id, name: name, description: description, isDraft: false, sharedWithMe: false,
         ownerDisplayName: nil, shareable: false, createdAt: 0, updatedAt: 0))
-  }
-}
-nonisolated extension WorkflowStepState {
-  init(
-    id: String, number: Int, name: String, goal: String? = nil, row: Int = 0, halfColumn: Int = 0
-  ) {
-    self.init(
-      step: PlanStep(id: id, name: name, goal: goal, dependsOn: []),
-      node: StepNode(
-        id: id, number: UInt32(clamping: number), row: UInt32(clamping: row),
-        halfColumn: UInt32(clamping: halfColumn)))
-  }
-}
-nonisolated extension WorkflowGraphState {
-  init(steps: [WorkflowStepState], edges: [StepEdge], rows: Int, columns: Int) {
-    self.init(steps: [])
-    self.steps = steps
-    self.layout = StepsLayout(
-      nodes: steps.map(\.node), edges: edges, rows: UInt32(clamping: rows),
-      columns: UInt32(clamping: columns))
   }
 }
 nonisolated extension ForkHost {

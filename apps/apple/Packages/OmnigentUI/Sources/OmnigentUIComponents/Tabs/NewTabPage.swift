@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
 public import OmnigentPlatform
-import OmnigentWorkspaceUI
 
 #if os(macOS)
   public import AppKit

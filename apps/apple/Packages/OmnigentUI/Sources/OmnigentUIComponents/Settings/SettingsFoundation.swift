@@ -17,14 +17,8 @@ nonisolated public enum InterfacePreferences {
   public static let openSubagentsInPanelKey = "omnigent:open-subagents-in-panel"
   /// Hide unconfigured harnesses in the new-session picker.
   public static let hideUnconfiguredHarnessesKey = "omnigent:hide-unconfigured-harnesses"
-  /// Default open/collapsed state of the workspace right panel.
-  public static let workspacePanelKey = "omnigent:default-workspace-panel"
   /// Enable recursive tiling for workspace tabs.
   public static let tabTilingKey = "omnigent:tab-tiling"
-  /// Widen the Mac window when opening the workspace panel.
-  public static let widenWindowForInspectorKey = "widen_window_for_right_sidebar"
-  /// Initial tab selected in the workspace panel.
-  public static let defaultWorkspaceTabKey = "omnigent:default-workspace-tab"
   /// Harness icon rendering style in session rows and pickers.
   public static let harnessIconKey = "omnigent:harness-icon"
   /// Open projects in Kanban board view when available.
@@ -33,51 +27,10 @@ nonisolated public enum InterfacePreferences {
   public static let sessionRowQuickActionsKey = "omnigent:session-row-quick-actions"
   /// Smooth pixel-level terminal scrolling (shared with Settings › Terminal).
   public static let terminalSmoothScrollingKey = "omnigent.terminal.smoothScrolling"
-  /// Open workspace tools (Files, Diffs, Pull Requests, Tasks, Agents, Search) as split tabs.
-  public static let useTabbedWorkspaceKey = "omnigent:tabbed-workspace"
   /// Reads a Boolean preference, defaulting to `false` when unset.
   public static func read(_ key: String, defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: key) }
   /// Returns whether web links open in the in-app browser, defaulting to `true` when unset.
   public static func openLinksInApp(in defaults: UserDefaults = .standard) -> Bool { defaults.object(forKey: openLinksInAppKey) as? Bool ?? true }
-  /// Returns whether the right workspace panel opens as tabbed split views, defaulting to `true`.
-  public static func useTabbedWorkspace(in defaults: UserDefaults = .standard) -> Bool {
-    defaults.object(forKey: useTabbedWorkspaceKey) as? Bool ?? true
-  }
-}
-/// Whether chats open with the workspace panel shown (`open`) or hidden (`collapsed`).
-nonisolated public enum WorkspacePanelDefault: String, Hashable, Sendable, CaseIterable, Identifiable {
-  case open, collapsed
-  /// Stable identity.
-  public var id: Self { self }
-  /// Display title.
-  public var title: String { self == .open ? "Open" : "Collapsed" }
-  /// Stored preference value, defaulting to `.collapsed`.
-  public static func stored(in defaults: UserDefaults = .standard) -> Self {
-    defaults.string(forKey: InterfacePreferences.workspacePanelKey).flatMap(Self.init) ?? .collapsed
-  }
-  /// Returns true when the panel should open automatically in non-sheet layouts.
-  public func showsPanel(isSheet: Bool) -> Bool { self == .open && !isSheet }
-}
-/// First tab displayed in the workspace right panel.
-nonisolated public enum DefaultWorkspaceTab: String, Hashable, Sendable, CaseIterable, Identifiable {
-  case files, changes, github, subagents
-  /// Stable identity.
-  public var id: Self { self }
-  /// Display title.
-  public var title: String { inspectorTab.title }
-  /// Matching inspector tab.
-  public var inspectorTab: InspectorTab {
-    switch self {
-    case .files: .files
-    case .changes: .changes
-    case .github: .pullRequests
-    case .subagents: .agents
-    }
-  }
-  /// Stored preference value, defaulting to `.files`.
-  public static func stored(in defaults: UserDefaults = .standard) -> Self {
-    defaults.string(forKey: InterfacePreferences.defaultWorkspaceTabKey).flatMap(Self.init) ?? .files
-  }
 }
 /// Initial view opened for terminal-backed chats (`omnigent:default-transcript-view`).
 nonisolated public enum TranscriptViewDefault: String, Hashable, Sendable, CaseIterable, Identifiable {
@@ -389,10 +342,6 @@ public enum SettingsSearchIndex {
     Harness icons|harness-icon|sidebar,icon
     *Show Pin and Archive buttons on session rows|session-row-quick-actions|sidebar,pin,archive
     Appearance|Tabs|Use tiling manager|tab-tiling|split,panes,side by side,layout
-    #Appearance|Workspace
-    Workspace panel|workspace-panel|right panel,inspector
-    *Widen the window when opening the workspace panel|widen-workspace-window|right panel,inspector,resize
-    Default tab|workspace-tab|right panel,files
     #Appearance|Code typography
     Code font size|code-font-size|monospace,text size
     Code font family|code-font-family|monospace,typeface

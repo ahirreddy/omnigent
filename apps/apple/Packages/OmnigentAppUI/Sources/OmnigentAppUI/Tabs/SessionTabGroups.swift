@@ -502,7 +502,6 @@ extension SessionTabGroups {
       _ = group(id)
       setViewMode(grid.terminalSessions.contains(id) ? .terminal : .chat, for: id)
     }
-    chrome(grid.lastActive).panel.startsShown(grid.showsWorkspace)
   }
   func stepGridCell(_ step: Int) {
     guard let grid = currentGrid, let active = currentSessionID,
@@ -532,7 +531,7 @@ extension SessionTabGroups {
           layout: PaneLayout.pane(target).splitting(
             target, with: added, axis: edge.axis, before: edge.isBefore),
           terminalSessions: Set([target, added].filter { viewMode($0) == .terminal }),
-          showsWorkspace: chrome(target).panel.isShown, lastActive: added), to: account)
+          lastActive: added), to: account)
       show(.grid(id))
     }
   }
@@ -540,15 +539,8 @@ extension SessionTabGroups {
     guard let grid = currentGrid, let account = gridAccount, grid.sessions.contains(id) else {
       return
     }
-    let shows = inheritGridWorkspace(
-      to: id, shown: currentSessionID.map { chrome($0).panel.isShown } ?? grid.showsWorkspace)
-    gridLibrary.update(grid.id, in: account) { ($0.lastActive, $0.showsWorkspace) = (id, shows) }
-  }
-  private func inheritGridWorkspace(to id: String, shown: Bool) -> Bool {
     gridFocus = id
-    let destination = chrome(id).panel
-    destination.startsShown(shown)
-    return destination.isShown
+    gridLibrary.update(grid.id, in: account) { $0.lastActive = id }
   }
   func moveGridCell(_ source: String, beside target: String, edge: TabPaneEdge?) {
     guard let grid = currentGrid, source != target, grid.sessions.contains(target) else { return }
@@ -578,11 +570,9 @@ extension SessionTabGroups {
     }
     let closingFocus = shown ? currentSessionID.flatMap { ids.contains($0) ? $0 : nil } : nil
     let active = remaining.focus(retaining: closingFocus ?? grid.lastActive, from: grid.layout)
-    let showsWorkspace =
-      closingFocus.map { inheritGridWorkspace(to: active, shown: chrome($0).panel.isShown) }
-      ?? grid.showsWorkspace
+    if closingFocus != nil { gridFocus = active }
     gridLibrary.update(grid.id, in: account) {
-      ($0.layout, $0.lastActive, $0.showsWorkspace) = (remaining, active, showsWorkspace)
+      ($0.layout, $0.lastActive) = (remaining, active)
       $0.terminalSessions.subtract(ids)
     }
   }

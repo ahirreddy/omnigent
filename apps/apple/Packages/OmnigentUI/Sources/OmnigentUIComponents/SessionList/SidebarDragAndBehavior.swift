@@ -3,7 +3,6 @@ import Foundation
 import Observation
 import OmnigentCoreFFI
 import OmnigentPlatform
-import OmnigentWorkspaceUI
 
 nonisolated enum SidebarDragItem: Hashable {
   case session(String), project(String)

@@ -20,16 +20,12 @@ typealias LinkRoute = OmnigentDeepLinks.DeepLinkRoute
   var savedViews: [SidebarSavedView]
   var savedViewActions: SidebarSavedViewActions?
   var windowTabs: WindowTabs?
-  private let (presenter, reviews, sidebarToggle, featureWatch) = (
-    PalettePresentation(), ReviewMenuSources(), SidebarToggle(), Watch()
+  private let (presenter, sidebarToggle, featureWatch) = (
+    PalettePresentation(), SidebarToggle(), Watch()
   )
   private var context = ViewContext()
   private var selectedCommands: SessionCommandActions?
   private var featureSheet: NativeSheet?
-  private var selectedPullRequestMenu: PullRequestTabCommands? {
-    reviews.pullRequest(session.tabs.selected?.id)
-  }
-  private var selectedReview: ReviewMenuCommand? { reviews.review(session.tabs.selected?.id) }
   init(
     session: ServerSession, selection: NativeValue<NavTarget?>,
     sessionMatches: PaletteSessionMatches = PaletteSessionMatches(),
@@ -42,7 +38,6 @@ typealias LinkRoute = OmnigentDeepLinks.DeepLinkRoute
   }
   func update(_ context: inout ViewContext) {
     if !AppPlatform.isMac { context.sidebarToggle = sidebarToggle }
-    context.reviewMenuSources = reviews
     if let selectedCommands { context.sessionCommands = selectedCommands }
     let publish = context.workspaceCommands
     context.workspaceCommands = { [weak self] workspace in
@@ -93,10 +88,6 @@ typealias LinkRoute = OmnigentDeepLinks.DeepLinkRoute
       quickPick, !quickPick || connection.pages?.quickPickEnabled == true
     )
     out.showsPullRequests = windowTabs?.pullRequestLauncher() != nil
-    out.pullRequestCommands = selectedPullRequestMenu?.entries ?? []
-    (out.canFinishReview, out.canDiscardReview) = (
-      selectedReview?.canFinish == true, selectedReview?.canDiscard == true
-    )
     (out.showsAutomations, out.showsWorkflows, out.showsUsage) = (
       offered?.automations == true, offered?.workflows == true, offered?.usage == true
     )
@@ -201,8 +192,6 @@ typealias LinkRoute = OmnigentDeepLinks.DeepLinkRoute
           onDismiss: { [weak self] in self?.featureSheet = nil },
           content: { DeviceUIFeatureSheet(pages: pages).makeView(in: $0) })
       }
-    case .pullRequestCommand(let choice): selectedPullRequestMenu?.perform(choice)
-    case .finishReview, .discardReview: selectedReview?.perform(target)
     case .sidebarView(let command): savedViewActions?.perform(command)
     case .pullRequests: windowTabs?.pullRequestLauncher()?()
     case .server(let url):

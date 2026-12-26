@@ -1,7 +1,6 @@
 public import Foundation
 import ImageIO
 import OmnigentPlatform
-import OmnigentWorkspaceUI
 import UniformTypeIdentifiers
 
 #if os(macOS)
@@ -381,7 +380,7 @@ struct MarkdownVideoRow {
     return videos.compactMap { vid in
       var src = vid.source
       if case .workspace(let cited) = src {
-        guard let links, links.videoSource != nil, let target = links.target(for: cited, explicit: true),
+        guard let links, links.readVideo != nil, let target = links.target(for: cited, explicit: true),
           !target.isFolder, links.videoPath(cited) != nil
         else { return nil }
         src = .workspace(target.path)
@@ -401,12 +400,12 @@ private final class VideoStrip: NativeSlot {
       let players: [NativeView] = resolved.compactMap { vid in
         switch vid.source {
         case .remote(let url):
-          return RemoteVideoView(url: url, title: vid.title.nilIfEmpty ?? "Video recording").makeView(in: ctx)
+          return ChatVideoCard(kind: .remote(url: url, title: vid.title.nilIfEmpty ?? "Video recording")).makeView(in: ctx)
         case .workspace(let path):
-          guard let links, let src = links.videoSource else { return nil }
-          return WorkspaceVideoView(path: path, source: src, download: links.downloadVideo, compact: true, title: vid.title) {
+          guard let links, let read = links.readVideo else { return nil }
+          return ChatVideoCard(kind: .workspace(path: path, title: vid.title, read: read, download: links.downloadVideo) {
             links.open(WorkspaceFileTarget(path: path))
-          }.makeView(in: ctx)
+          }).makeView(in: ctx)
         }
       }
       guard !players.isEmpty else {

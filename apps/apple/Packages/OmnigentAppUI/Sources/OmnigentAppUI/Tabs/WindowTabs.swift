@@ -8,7 +8,6 @@ import OmnigentStores
 import OmnigentTerminalStores
 import OmnigentTerminalUI
 public import OmnigentUIComponents
-import OmnigentWorkspaceUI
 
 /// What a window gives its tabs: its id, where tabs are saved, and the browser.
 public struct TabWindowContext {
@@ -174,7 +173,7 @@ struct WindowTabs {
     var actions = NewTabPageActions()
     guard let current = groups.currentSessionID else { return actions }
     let conversation = session.connection.openConversation(current)
-    if session.usesTabbedWebWorkspace(in: preferences) {
+    if session.usesTabbedWebWorkspace {
       let openTab: (AppTabContent) -> VoidAction = { content in
         { self.openWorkspaceTab(content, in: current, replacing: id) }
       }
@@ -388,6 +387,12 @@ struct WindowTabs {
     routes.openBrowserHandoff = { openHandoffTab(in: $0, tabID: $1, remote: $2) }
     routes.openPullRequest = { openPullRequest(in: sessionID, url: $0) }
     routes.openPullRequestCommit = { openPullRequest(in: sessionID, url: $0, commit: $1) }
+    routes.openWorkspaceFile = { target in
+      groups.openWorkspaceBeside(
+        .workspaceFiles(
+          sessionID: sessionID, path: target.isFolder ? nil : target.path, line: target.line),
+        in: ownerID, supportsSplit: supportsSplit)
+    }
     (routes.openChild, routes.viewChoice) = (openChildTab, groups.viewChoice(sessionID))
     routes.awaitForkedSideChat = {
       awaitForkedSideChat(of: sessionID, in: ownerID).map { wait in
@@ -400,6 +405,8 @@ struct WindowTabs {
     }
     if SessionChromeState.isWindowHosted {
       routes.windowPanel = windowPanel(of: ownerID, isSessionChat: sessionID == ownerID)
+    } else {
+      routes.windowPanel = windowPanel(of: ownerID, isSessionChat: false)
     }
     if browser != nil {
       routes.openBrowser = {
@@ -419,20 +426,12 @@ struct WindowTabs {
     }
   }
   func windowPanel(of sessionID: String, isSessionChat: Bool) -> WindowPanelRoute {
-    let (chrome, session, groups, supportsSplit) = (
-      groups.chrome(sessionID), session, groups, supportsSplit
-    )
-    let showNative: @MainActor (InspectorTab) -> Void = { tab in
-      session.workspace(of: sessionID)?.hideDocument()
-      chrome.show(tab)
-    }
-    guard session.usesTabbedWebWorkspace(in: preferences) else {
-      return WindowPanelRoute(chrome: chrome, isSessionChat: isSessionChat, show: showNative)
-    }
+    let (groups, supportsSplit) = (groups, supportsSplit)
     return WindowPanelRoute(
-      chrome: chrome, isSessionChat: isSessionChat,
+      isSessionChat: isSessionChat,
+      isShown: { groups.isWorkspaceLauncherShown(in: sessionID) },
       show: { tab in
-        let content: AppTabContent? =
+        let content: AppTabContent =
           switch tab {
           case .files: .workspaceFiles(sessionID: sessionID)
           case .changes: .workspaceChanges(sessionID: sessionID)
@@ -440,13 +439,8 @@ struct WindowTabs {
           case .tasks: .workspaceTasks(sessionID: sessionID)
           case .agents: .workspaceAgents(sessionID: sessionID)
           case .search: .workspaceSearch(sessionID: sessionID)
-          case .info: nil
           }
-        if let content {
-          groups.openWorkspaceBeside(content, in: sessionID, supportsSplit: supportsSplit)
-        } else {
-          showNative(tab)
-        }
+        groups.openWorkspaceBeside(content, in: sessionID, supportsSplit: supportsSplit)
       },
       toggle: { groups.toggleWorkspacePane(in: sessionID, supportsSplit: supportsSplit) })
   }
@@ -539,17 +533,14 @@ struct WindowTabs {
   }
   func pullRequestLauncher(replacing id: String? = nil) -> VoidAction? {
     guard let current = groups.currentSessionID else { return nil }
-    guard
-      session.panel(of: current)?.usesHostPullRequests == true
-        || (session.usesTabbedWebWorkspace(in: preferences) && session.canBrowseFiles(in: current))
-    else { return nil }
+    guard session.usesTabbedWebWorkspace && session.canBrowseFiles(in: current) else { return nil }
     return { openPullRequest(in: current, url: nil, replacing: id) }
   }
   func openPullRequest(
     in sessionID: String, url: String?, commit: String? = nil, replacing id: String? = nil
   ) {
     let content = AppTabContent.pullRequest(sessionID: sessionID, url: url, commit: commit)
-    if id == nil, supportsSplit, InterfacePreferences.useTabbedWorkspace(in: preferences) {
+    if id == nil, supportsSplit {
       groups.openWorkspaceBeside(content, in: sessionID, supportsSplit: true)
     } else {
       show(content, in: sessionID, replacing: id)
@@ -592,6 +583,7 @@ struct ConversationTabRoutes {
   var awaitForkedSideChat: (@MainActor () -> ForkedSideChats.Withdraw?)?
   var newTerminal, openPullRequest: (@MainActor (String?) -> Void)?
   var openPullRequestCommit: (@MainActor (_ url: String, _ sha: String) -> Void)?
+  var openWorkspaceFile: (@MainActor (WorkspaceFileTarget) -> Void)?
   var openBrowser: VoidAction?
   var openBrowserHandoff:
     (@MainActor (_ sessionID: String, _ tabID: String, _ remote: Bool) -> Void)?
@@ -600,54 +592,12 @@ struct ConversationTabRoutes {
   var windowPanel: WindowPanelRoute?
 }
 struct WindowPanelRoute {
-  let chrome: SessionChromeState
   let isSessionChat: Bool
+  let isShown: @MainActor () -> Bool
   let show: @MainActor (InspectorTab) -> Void
-  var toggle: VoidAction?
+  let toggle: VoidAction
 }
-extension PullRequestsPanel: PageContent {}
 extension TabOverviewPresentation: PageContent {}
-struct PullRequestTabPage: PageAdapter {
-  let session: ServerSession
-  let sessionID: String
-  let url, commit: String?
-  let opener: ExternalURLOpener
-  let open: @MainActor (String?) -> Void
-  let openCommit: IDAction
-  var local = Local()
-  final class Local {
-    let panel = NativeValue<PanelStore?>.local(nil)
-    var openedCommit = false
-  }
-  var identity: AnyHashable {
-    [ObjectIdentifier(session), sessionID, url, commit] as [AnyHashable]
-  }
-  func render(in page: PageAdapterContent<Self>) {
-    page.identify("pull-request-tab")
-    page.load("panel", key: identity) {
-      let next = local.panel.value ?? session.connection.makePanelStore(sessionID)
-      if local.panel.value == nil { local.panel.value = next }
-      if let url, next?.openPullRequest != url { await next?.showPullRequest(url) }
-    }
-    guard let panel = local.panel.value else {
-      page.show(LoadingCaptionView(title: "Loading pull requests…"))
-      return
-    }
-    if !local.openedCommit, panel.commitsSupported, let commit {
-      local.openedCommit = true
-      panel.showPullRequestCommit(commit)
-    }
-    let canEdit = session.connection.conversation(sessionID)?.header?.readOnly == false
-    var extras = PullRequestPanelSlots.extras(
-      panel, canEdit: canEdit, openCommitInTab: openCommit, openStackMember: { open($0) },
-      in: page.context)
-    (extras.actions.select, extras.actions.showList) = ({ open($0) }, { open(nil) })
-    page.show(
-      PullRequestsPanel(
-        state: PullRequestAdapter.state(panel), extras: extras, open: asyncAction(opener.open),
-        refresh: asyncAction(panel.reloadPullRequests), autoSelectSingle: false))
-  }
-}
 final class WindowTabEffects: NSObject {
   let anchor: NativeStack
   private let (overview, picker, presenter, relay) = (
@@ -836,9 +786,6 @@ extension SessionTabGroups {
     chromes[sessionID] = chrome
     return chrome
   }
-  var shownPanel: NativeValue<Bool> {
-    currentSessionID.map { chrome($0).panelIsShown } ?? .constant(false)
-  }
   /// Opens or focuses `content` in the trailing split pane beside chat (or as a tab when unsplit).
   func openWorkspaceBeside(_ content: AppTabContent, in sessionID: String, supportsSplit: Bool) {
     let store = group(sessionID)
@@ -937,13 +884,6 @@ extension SessionTabGroups {
 }
 @Observable final class SessionChromeState {
   static let isWindowHosted = AppPlatform.isMac
-  let panel: ConversationPanelRoute
-  let views = WorkspacePanelViews()
-  let panelIsShown: NativeValue<Bool>
-  let panelWidth: NativeValue<CGFloat?>
-  let panelChoice: NativeValue<WorkspacePanelDefault?>
-  var linkedFileSessionID: String?
-  var inspectorTab = DefaultWorkspaceTab.stored().inspectorTab
   let forkFlow = ForkFlow()
   let failures = ConversationFailures()
   var export: TranscriptExport?
@@ -953,11 +893,6 @@ extension SessionTabGroups {
   private let revealChat: VoidAction
   init(viewChoice: SessionViewChoice, revealChat: @escaping VoidAction) {
     (self.viewChoice, self.revealChat) = (viewChoice, revealChat)
-    let panel = ConversationPanelRoute()
-    panel.startsShown(WorkspacePanelDefault.stored().showsPanel(isSheet: false))
-    self.panel = panel
-    (panelIsShown, panelWidth) = (.bind(panel, \.isShown), .bind(panel, \.preferredWidth))
-    panelChoice = .bind(panel, \.choice)
   }
   var mode: SessionViewMode {
     get { viewChoice.mode ?? .chat }
@@ -965,10 +900,6 @@ extension SessionTabGroups {
       if viewChoice.mode != newValue { viewChoice.mode = newValue }
       revealChat()
     }
-  }
-  func show(_ tab: InspectorTab) {
-    if inspectorTab != tab { inspectorTab = tab }
-    panel.isShown = true
   }
 }
 extension NativeViewContext {

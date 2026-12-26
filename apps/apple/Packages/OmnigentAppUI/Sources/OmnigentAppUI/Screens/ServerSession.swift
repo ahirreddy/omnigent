@@ -8,7 +8,6 @@ public import OmnigentServices
 public import OmnigentStores
 public import OmnigentTerminalStores
 public import OmnigentUIComponents
-public import OmnigentWorkspaceUI
 import os
 
 #if os(macOS)
@@ -50,8 +49,8 @@ enum AppPlatform {
   public let signIn: SignInController
   /// Terminal surfaces of open sessions.
   public private(set) var terminalStores: [String: TerminalStore] = [:]
-  /// Workspace browsers (Files, Changes, documents) of open sessions.
-  public private(set) var workspaces: [String: WorkspaceBrowserModel] = [:]
+  /// Workspace stores (directory listing, media, search, changes) of open sessions.
+  public private(set) var workspaces: [String: WorkspaceStore] = [:]
   /// The right panel's server data (panel features, pull requests) of open sessions.
   public private(set) var panels: [String: SessionPanelStore] = [:]
   /// The Tasks tab's journals of open sessions.
@@ -89,7 +88,6 @@ enum AppPlatform {
   }
   /// Runs on the core's offline demo server (``demo()``).
   public private(set) var isDemo = false
-  @ObservationIgnored private var pendingFiles: [String: (path: String, offset: UInt64?)] = [:]
   /// Wraps an existing store.
   public init(
     connection: ConnectionStore, opener: ExternalURLOpener = .system,
@@ -143,13 +141,10 @@ enum AppPlatform {
       return await stop()
     }
   }
-  func usesTabbedWebWorkspace(in defaults: UserDefaults = .standard) -> Bool {
-    InterfacePreferences.useTabbedWorkspace(in: defaults) && !isDemo && connection.isSignedIn
-      && !connection.isOffline
-  }
+  var usesTabbedWebWorkspace: Bool { !isDemo && connection.isSignedIn && !connection.isOffline }
   func canBrowseFiles(in sessionID: String) -> Bool {
     connection.openConversation(sessionID)?.header?.workspaceFilesAllowed != false
-      && (workspace(of: sessionID)?.source as? WorkspaceStore)?.environmentIsAbsent != true
+      && workspace(of: sessionID)?.environmentIsAbsent != true
   }
   /// A session over the live host services.
   public static func live(keychain: KeychainModeSelection.Choice) -> ServerSession {
@@ -177,15 +172,9 @@ enum AppPlatform {
         terminalStores[sessionID] = TerminalStore(terminals: terminals)
       }
       if workspaces[sessionID] == nil, let workspace = connection.workspace(sessionID) {
-        workspaces[sessionID] = WorkspaceBrowserModel(source: workspace)
-      }
-      if let pending = pendingFiles.removeValue(forKey: sessionID) {
-        openFile(pending.path, at: pending.offset, in: sessionID)
+        workspaces[sessionID] = workspace
       }
       if panels[sessionID] == nil, let panel = connection.makePanelStore(sessionID) {
-        let composer = connection.conversation(sessionID)?.composer
-        panel.attachReviewComment = { [weak composer] in composer?.attachReviewComment($0) }
-        panel.detachReviewComment = { [weak composer] in composer?.detachReviewComment($0) }
         panels[sessionID] = panel
       }
       if sessionTasks[sessionID] == nil {
@@ -195,28 +184,13 @@ enum AppPlatform {
     }
     Task { await loadDeclaredTerminalNames([sessionID]) }
   }
-  /// Shows a workspace file in `sessionID`'s right panel, now or once the session opens.
+  /// Shows a workspace file in `sessionID`'s split workspace tab.
   public func openFile(_ path: String, at offset: UInt64?, in sessionID: String) {
-    if usesTabbedWebWorkspace() {
-      tabs.openWorkspaceBeside(
-        .workspaceFiles(sessionID: sessionID, path: path), in: sessionID,
-        supportsSplit: AppPlatform.isMac)
-      return
-    }
-    guard let workspace = workspaces[sessionID] else {
-      pendingFiles[sessionID] = (path, offset)
-      return
-    }
-    Task {
-      await workspace.open(.file(path: path, line: nil))
-      guard let offset, case .loaded(let file) = workspace.file, file.path == path,
-        case .text(let preview) = file.preview,
-        let line = lineAtCharacter(text: preview.text, offset: offset)
-      else { return }
-      workspace.reveal(line: line)
-    }
+    tabs.openWorkspaceBeside(
+      .workspaceFiles(sessionID: sessionID, path: path), in: sessionID,
+      supportsSplit: AppPlatform.isMac)
   }
-  /// Closes `sessionID`: its stream, terminal attaches and workspace browser.
+  /// Closes `sessionID`: its stream, terminal attaches and workspace store.
   public func close(_ sessionID: String) {
     connection.closeConversation(sessionID)
     forkedSideChats.sessionClosed(sessionID)
@@ -225,26 +199,15 @@ enum AppPlatform {
       if let terminals = terminalStores.removeValue(forKey: sessionID) {
         for id in terminals.controllers.keys { terminals.close(id) }
       }
-      if let workspace = workspaces[sessionID], !workspace.unsavedPaths.isEmpty {
-        Task { [weak self] in
-          let unsaved = await workspace.saveAll()
-          guard let self, unsaved.isEmpty, !openSessionIDs.contains(sessionID),
-            workspaces[sessionID] === workspace
-          else { return }
-          changingStores(of: sessionID) { self.workspaces[sessionID] = nil }
-        }
-      } else {
-        workspaces[sessionID] = nil
-      }
-      (panels[sessionID], sessionTasks[sessionID]) = (nil, nil)
+      (workspaces[sessionID], panels[sessionID], sessionTasks[sessionID]) = (nil, nil, nil)
     }
   }
   /// A session's terminal surfaces.
   public func terminals(of sessionID: String) -> TerminalStore? {
     readStores(of: sessionID).terminals
   }
-  /// A session's workspace browser.
-  public func workspace(of sessionID: String) -> WorkspaceBrowserModel? {
+  /// A session's workspace store.
+  public func workspace(of sessionID: String) -> WorkspaceStore? {
     readStores(of: sessionID).workspace
   }
   /// A session's right panel data.
@@ -252,7 +215,7 @@ enum AppPlatform {
   /// A session's Tasks tab journal.
   public func tasks(of sessionID: String) -> SessionTasksStore? { readStores(of: sessionID).tasks }
   private typealias SessionStores = (
-    terminals: TerminalStore?, workspace: WorkspaceBrowserModel?, panel: PanelStore?,
+    terminals: TerminalStore?, workspace: WorkspaceStore?, panel: PanelStore?,
     tasks: SessionTasksStore?
   )
   private func readStores(of sessionID: String) -> SessionStores {
@@ -308,18 +271,6 @@ enum AppPlatform {
   }
   /// The connected server's canonical URL.
   public var connectedURL: URL? { connection.connectedServer.flatMap { URL(string: $0.baseUrl) } }
-  /// The files with unsaved edits in this window's workspaces, by path.
-  public var unsavedFilePaths: [String] { workspaces.values.flatMap(\.unsavedPaths).sorted() }
-  /// Saves every unsaved edit in this window's workspaces.
-  @discardableResult public func saveUnsavedFiles() async -> [String] {
-    var unsaved: [String] = []
-    for workspace in workspaces.values { unsaved += await workspace.saveAll() }
-    return unsaved.sorted()
-  }
-  /// Discards every unsaved edit in this window's workspaces.
-  public func discardUnsavedFiles() {
-    for workspace in workspaces.values { workspace.discardAll() }
-  }
 }
 /// The terminals a session's agent declares.
 public enum DeclaredTerminals: Hashable, Sendable {
@@ -611,3 +562,100 @@ struct DeviceUIFeatureSheet {
   }
 }
 extension ListStore { func title(of id: String) -> String? { sessionWithoutActivity(id)?.title } }
+
+/// Servers whose desktop onboarding just connected this Mac as a host.
+@MainActor @Observable public final class ImportReviewRequests {
+  /// The app's requests.
+  public static let shared = ImportReviewRequests()
+  private var servers: Set<String> = []
+  /// Asks `serverURL`'s window for the review.
+  public func request(_ serverURL: String) { servers.insert(ServerChoice.normalizedID(serverURL)) }
+  /// Whether `serverURL`'s window owes a review.
+  public func isRequested(_ serverURL: String) -> Bool {
+    servers.contains(ServerChoice.normalizedID(serverURL))
+  }
+  /// The review was shown.
+  public func done(_ serverURL: String) { servers.remove(ServerChoice.normalizedID(serverURL)) }
+}
+final class ImportReviewPresenter {
+  let connection: ConnectionStore
+  private let (requests, phase) = (Watch(), Watch())
+  private var (sheet, load, store): (NativeSheet?, Task<Void, Never>?, ImportReviewStore?) = (
+    nil, nil, nil
+  )
+  init(connection: ConnectionStore) { self.connection = connection }
+  isolated deinit { load?.cancel() }
+  func update(in context: ViewContext) {
+    requests.bind(
+      { [connection] () -> String? in
+        guard let server = connection.connectedServer?.baseUrl,
+          connection.pages?.offered?.importReview == true,
+          ImportReviewRequests.shared.isRequested(server)
+        else { return nil }
+        return server
+      },
+      update: { [weak self] server in
+        guard let self, let server, sheet == nil else { return }
+        guard let host = connection.sessionList.thisMachineHostID(),
+          UserDefaults.standard.object(forKey: "omnigent:imports-reviewed:\(host)") == nil
+        else {
+          ImportReviewRequests.shared.done(server)
+          return
+        }
+        guard let review = connection.importReview(hostID: host) else { return }
+        store = review
+        sheet = context.presentSheet(
+          "Your setup is ready", size: CGSize(width: 520, height: 520), showsDone: false,
+          onDismiss: { [weak self, weak review] in
+            guard let self, let review, store === review else { return }
+            sheet = nil
+            stopReview()
+            UserDefaults.standard.set(
+              Date.now.ISO8601Format(), forKey: "omnigent:imports-reviewed:\(host)")
+            ImportReviewRequests.shared.done(server)
+          },
+          content: { [phase] values in
+            let slot = Slot()
+            phase.bind { () -> ImportReviewPhase in
+              switch review.phase {
+              case .connecting: .connecting
+              case .checking: .checking
+              case .failed(let message): .failed(message)
+              case .loaded(let report):
+                .loaded(
+                  hostName: report.hostName,
+                  harnesses: report.harnesses.map {
+                    ImportReviewHarnessState(
+                      id: $0.harness, label: $0.label, credential: $0.credential,
+                      mcpServers: $0.mcpServers, skills: $0.skills, plugins: $0.plugins,
+                      notices: $0.notices)
+                  })
+              }
+            } update: { [weak slot] latest in
+              slot?.mount(
+                ImportReviewView(
+                  phase: latest,
+                  seeMore: context.openSettingsAt.map { open in
+                    {
+                      values.dismiss()
+                      open(.server(url: server, pane: .harnesses))
+                    }
+                  }, confirm: values.dismiss), in: values)
+            }
+            return slot
+          })
+        if sheet != nil { load = Task { await review.load() } } else { stopReview() }
+      })
+  }
+  private func stopReview() {
+    phase.cancel()
+    load?.cancel()
+    (load, store) = (nil, nil)
+  }
+  func stop() {
+    requests.cancel()
+    stopReview()
+    sheet?.dismiss()
+    sheet = nil
+  }
+}

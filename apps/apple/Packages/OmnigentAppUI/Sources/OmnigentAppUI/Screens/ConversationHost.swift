@@ -134,8 +134,8 @@ final class ConversationHost: NativeSlot {
     var values = context
     values.setWorkspaceComposerOwner(store)
     media.update(
-      &values, workspace: chat.workspace, viewer: chat.linkedWorkspace, conversation: store,
-      report: report)
+      &values, workspace: chat.workspace, conversation: store,
+      openFile: { chat.openWorkspaceFile($0) }, report: report)
     values.answerSessionDirectory = chat.answerSessions
     goal.update(
       SessionGoalPresenter(
@@ -147,10 +147,8 @@ final class ConversationHost: NativeSlot {
     panel.update(chat.windowLoadsPanel ? nil : chat)
     #if DEBUG
       hooks = PerfConversationHooks(
-        showPanel: PerfConversationHooks.showingPanel(
-          window: chat.tabRoutes?.windowPanel?.chrome, ownPanel: chat.showsInspector,
-          ownTab: chat.local.inspectorTab), openBrowser: chat.tabRoutes?.openBrowser,
-        openSideChat: chat.tabRoutes?.openNewSideChat)
+        showPanel: PerfConversationHooks.showingPanel(chat.tabRoutes?.windowPanel),
+        openBrowser: chat.tabRoutes?.openBrowser, openSideChat: chat.tabRoutes?.openNewSideChat)
     #endif
     display.start {
       let state = chat.state

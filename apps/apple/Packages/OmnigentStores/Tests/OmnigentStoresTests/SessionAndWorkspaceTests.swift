@@ -2,48 +2,30 @@ import Foundation
 import Observation
 import OmnigentCoreFFI
 import OmnigentTestSupport
-import OmnigentWorkspaceUI
 import Synchronization
 import Testing
 
 @testable import OmnigentStores
 
-@Suite("Workspace and pull request stores", .timeLimit(.minutes(1)))
-struct WorkspaceAndPullRequestTests {
+@Suite("Workspace store", .timeLimit(.minutes(1)))
+struct WorkspaceStoreTests {
   private let envBase = "\(convA)/resources/environments/default"
-  private func failure(_ call: () async throws -> Void) async -> WorkspaceFailure? {
-    do {
-      try await call()
-      return nil
-    } catch { return error as? WorkspaceFailure }
-  }
-  private func pay(_ body: String) -> HttpRes { .json("{\"payload\":\(body)}") }
-  private func cnt(_ srv: Server, _ name: String) -> Int {
-    srv.hits(TestJSON.wsPrefix + name, "POST")
-  }
-  @Test func workspaceEnvironmentSavesCommentsAndHostBrowsing() async throws {
+  @Test func workspaceEnvironmentAndHostBrowsing() async throws {
     let (srv, dir) = (Server(), "\(envBase)/filesystem/outer")
-    let (file, hFile) = ("\(envBase)/filesystem/notes.md", "\(dir)/note.txt")
+    let hFile = "\(dir)/note.txt"
     let avail = HttpRes.json(try recorded("workspace/recorded-environment-default.json"))
     let noRoot = HttpRes.json(
       #"{"id":"default","type":"environment","name":"workspace","metadata":{}}"#)
     let trans = HttpRes.json(#"{"error":{"code":"runner_unavailable"}}"#, status: 503)
     let box = Mutex([trans, avail, noRoot, .json("{}", status: 404), avail])
     srv.route(envBase, "GET") { _ in box.withLock { $0.count > 1 ? $0.removeFirst() : $0[0] } }
-    let cmt: (String, String?) -> String = { id, who in
-      #"{"id":"\#(id)","conversation_id":"conv_a","path":"a.rs","body":"look","status":"draft","start_index":0,"anchor_content":"let","created_at":100\#(who.map { #","created_by":"\#($0)""# } ?? "")}"#
-    }
     srv.routes([
-      file: .json(try recorded("workspace/recorded-file-text.json")),
-      "\(convA)/comments": .json("[\(cmt("c1", "ada")),\(cmt("c2", "bob")),\(cmt("c3", nil))]"),
       dir: .json(#"{"object":"list","data":[{"path":"note.txt","type":"file"}]}"#),
       hFile: .json(#"{"object":"file_content","encoding":"utf-8","content":"hello"}"#),
       "/v1/sessions": TestJSON.list([
         #"{"id":"conv_a","status":"idle","created_at":1,"permission_level":2,"workspace":"/work/repo"}"#
       ]),
     ])
-    srv.route(file, method: "PUT", .json(#"{"created":false}"#))
-    srv.route(hFile, method: "PUT", .json(#"{"created":false}"#))
     let conn = try await liveStore(srv)
     try await waitFor { conn.sess() != nil }
     let wks = try req(conn.workspace("conv_a"))
@@ -56,214 +38,25 @@ struct WorkspaceAndPullRequestTests {
       await wks.loadEnvironment()
       chk(wks.environmentIsAbsent == abs, !nilEnv || wks.environment == nil)
     }
-    let (saved, conf) = try await (
-      wks.save("notes.md", text: "new", base: nil),
-      wks.save("notes.md", text: "mine", base: "not what is there")
-    )
-    if case .conflict(let latest) = conf {
-      chk(saved == .saved, latest?.isEmpty == false, srv.hits(file, "PUT") == 1)
-    } else {
-      Issue.record("result: \(conf)")
-    }
-    wks.viewerID = { "ada" }
-    let (rows, moved) = try await (
-      wks.comments(on: "a.rs", text: "let x = 1"), wks.comments(on: "a.rs", text: "🍏\nlet x = 1")
-    )
     wks.changedFilesInvalidated(environmentID: "other", update: .unavailable(message: "m"))
-    chk(
-      rows.map(\.id) == ["c1", "c2", "c3"], rows.map(\.canModify) == [true, false, true],
-      rows.first?.sourceRange == 0..<3, moved.first?.sourceRange == 2..<5, wks.changesRevision == 0)
+    chk(wks.changesRevision == 0)
     wks.changedFilesInvalidated(environmentID: "default", update: .unavailable(message: "m"))
-    let err = await failure { _ = try await wks.listDirectory("/outer", after: nil) }
-    chk(
-      wks.changesRevision == 1, !wks.canBrowseHost, wks.workingFolder == "/work/repo",
-      err?.kind == .forbidden)
+    await #expect(throws: CoreError.self) { _ = try await wks.listDirectory("/outer") }
+    chk(wks.changesRevision == 1, !wks.canBrowseHost, wks.workingFolder == "/work/repo")
     var owner = try req(conn.sess())
     owner.permissionLevel = 4
     conn.sessionList.put(owner)
-    let (page, bytes, hConf) = try await (
-      wks.listDirectory("/outer", after: nil), wks.fileContents("/outer/note.txt"),
-      wks.save("/outer/note.txt", text: "new", base: "changed")
-    )
-    let okSave = try await wks.save("/outer/note.txt", text: "new", base: "hello")
+    let (page, bytes) = try await (wks.listDirectory("/outer"), wks.fileBytes("/outer/note.txt"))
     srv.json(dir, #"{"error":{"message":"Outside"}}"#, 403)
-    let forb = await failure { _ = try await wks.listDirectory("/outer", after: nil) }
+    await #expect(throws: CoreError.self) { _ = try await wks.listDirectory("/outer") }
     let prev = try wks.core.workspaceBrowseLocation(
       sessionId: "conv_a", environmentId: "default", path: "/outer/note.txt", allowHost: true)
     try await wks.core.signOut()
     await #expect(throws: CoreError.self) { _ = try await prev.bytes() }
     chk(
       page.entries.map(\.path) == ["/outer/note.txt"],
-      String(data: bytes.data, encoding: .utf8) == "hello",
-      hConf == .conflict(latest: "hello"), okSave == .saved, forb?.kind == .forbidden,
+      String(data: bytes, encoding: .utf8) == "hello",
       (srv.reqs(dir) + srv.reqs(hFile)).allSatisfy { $0.url.contains("base=host") })
-  }
-  @Test func uncertainHostWriteReviewRecoveryAndConcurrency() async throws {
-    let (srv, ghPath) = (Server(), TestJSON.ghPath)
-    let started = Mutex(false)
-    srv.routes([
-      "/v1/info": .json(
-        #"{"single_user":true,"accounts_enabled":false,"session_pull_requests":true,"features":{"workspace_sidebar_v2":true,"pull_requests_v2":true,"workspace_api_server_access":true}}"#
-      ),
-      "\(convA)/pull-requests": TestJSON.list(
-        [
-          #"{"url":"\#(TestJSON.prURL)","host":"github.com","repository":"o/r","number":7,"title":"Fix","relationship":"created","state":"OPEN"}"#
-        ], extra: #","synced":true"#),
-      TestJSON.wsPrefix + "GetCapabilities": .json(
-        #"{"capabilities":["GetPullRequest","ListPullRequestFiles","GetPullRequestDiff","ListPullRequestCommits","ListReviewThreads","ListReviewThreadComments","UpdateLabels","GetPendingReview","StartPendingReview","AddPendingReviewComment","SubmitPendingReview","DiscardPendingReview"]}"#
-      ), TestJSON.wsPrefix + "GetPullRequest": pay(TestJSON.prInfo),
-      TestJSON.wsPrefix + "ListPullRequestFiles": .json(#"{"payload":{"files":[]}}"#),
-      TestJSON.wsPrefix + "GetPullRequestDiff": pay(TestJSON.prPatch),
-      TestJSON.wsPrefix + "UpdateLabels": .json(#"{"code":"internal"}"#, status: 500),
-      ghPath: .json(TestJSON.prInfo),
-      "\(ghPath)/diff": .json(#"{"object":"session.github.pr_diff","patch":""}"#),
-    ])
-    srv.route(TestJSON.wsPrefix + "GetPendingReview") { _ in
-      let rev =
-        started.withLock { $0 }
-        ? #"{"id":"review-a","body":"","commit_oid":"abc","comment_count":0,"read_count":0}"#
-        : "null"
-      return .json(
-        #"{"payload":{"object":"session.github.pr_pending_review","head_sha":"abc","review":\#(rev),"threads":[],"unplaced":[],"complete":true}}"#
-      )
-    }
-    srv.route(TestJSON.wsPrefix + "StartPendingReview") { _ in
-      started.withLock { $0 = true }
-      return .json(
-        #"{"payload":{"pr_url":"\#(TestJSON.prURL)","review_id":"review-a","commit_oid":"abc"}}"#)
-    }
-    srv.json(TestJSON.wsPrefix + "AddPendingReviewComment", #"{"message":"Thread changed."}"#, 400)
-    let (initSt, defs) = (
-      try req((try await liveStore(srv)).makePanelStore("conv_a")), try scratchDefaults()
-    )
-    let open: (String) async -> SessionPanelStore = { usr in
-      let store = SessionPanelStore(
-        sessionID: "conv_a", core: initSt.core, preferences: defs,
-        writeHolds: PullRequestWriteHolds(defaults: defs))
-      store.viewedScope = { .init(server: "https://example.org", user: usr) }
-      await store.showPullRequest(TestJSON.prURL)
-      return store
-    }
-    let first = await open("reader")
-    chk(first.usesHostPullRequests, !first.servesPullRequestMethod("MergePullRequest"))
-    await first.setLabel("bug", added: true)
-    let next = await open("reader")
-    chk(
-      first.hasUnconfirmedPullRequestWrite, next.hasUnconfirmedPullRequestWrite,
-      await aok({ await next.setLabel("bug", added: true) }, cnt(srv, "UpdateLabels") == 1))
-    srv.json(TestJSON.wsPrefix + "GetPullRequest", "{}", 503)
-    await next.reloadDetail()
-    chk(
-      next.detail.value?.pullRequest?.title == "Fix", next.detailRefreshError?.isHostOffline == true
-    )
-    srv.route(
-      TestJSON.wsPrefix + "GetPullRequest",
-      pay(
-        TestJSON.prInfo.replacingOccurrences(
-          of: #""labels":[]"#, with: #""labels":[{"name":"bug"}]"#)))
-    await next.reloadDetail()
-    chk(!next.hasUnconfirmedPullRequestWrite, next.detailRefreshError == nil)
-    next.setReviewReply("Please explain.", for: "thread-a")
-    chk(
-      next.canAddPendingReviewDraft, !(await next.addPendingReviewDraft(thread: "thread-a")),
-      next.recoveredDraftReviewIsCurrent, !next.canPublishReviewComment,
-      !(await next.replyToReviewThread("thread-a")))
-    let (otherBody, rest) = await (open("other").recoveredDraftBody, open("reader"))
-    chk(
-      otherBody == nil, rest.restorePendingDraft(), rest.recoveredDraftBody == "Please explain.",
-      cnt(srv, "StartPendingReview") == 1)
-    srv.json(
-      TestJSON.wsPrefix + "AddPendingReviewComment",
-      #"{"payload":{"pr_url":"\#(TestJSON.prURL)","review_id":"review-a","thread_id":"thread-a","comment":{"id":"draft-a","body":"Please explain."}}}"#
-    )
-    chk(
-      await rest.addPendingReviewDraft(thread: "thread-a"), rest.recoveredDraftBody == nil,
-      cnt(srv, "AddPendingReviewComment") == 2)
-  }
-  @Test func draftReconciliationHostRecoveryAndConcurrency() async throws {
-    typealias Evid = PullRequestWriteEvidence
-    let draft = PendingReviewDraft(
-      id: "draft-a", body: "Revised", path: "notes.md", line: 3, canUpdate: true, canDelete: true)
-    var page = PendingReviewPage(
-      headSha: "head-a",
-      review: PendingReviewSummary(
-        id: "review-a", body: "", commitOid: "head-a", commentCount: 1, readCount: 1),
-      drafts: [draft], complete: true)
-    let edEv = Evid.editedDraft(
-      review: "review-a", comment: "draft-a", bodyDigest: Evid.digest("Revised"), account: "reader")
-    let delEv = Evid.deletedDraft(review: "review-a", comment: "draft-a", account: "reader")
-    chk(
-      edEv.confirmed(by: page, account: "reader"), !edEv.confirmed(by: page, account: "other"),
-      !delEv.confirmed(by: page, account: "reader"),
-      ok(
-        { (page.drafts, page.complete) = ([], false) },
-        !delEv.confirmed(by: page, account: "reader")),
-      ok({ page.complete = true }, delEv.confirmed(by: page, account: "reader")),
-      ok({ page.review = nil }, !delEv.confirmed(by: page, account: "reader")))
-    let (srv, ghPath) = (Server(), TestJSON.ghPath)
-    srv.routes([
-      "/v1/info": .json(
-        #"{"single_user":true,"accounts_enabled":false,"session_pull_requests":true,"features":{"workspace_sidebar_v2":true,"pull_requests_v2":true,"workspace_api_server_access":true}}"#
-      ),
-      "\(convA)/pull-requests": TestJSON.list([], extra: #","synced":true"#),
-      TestJSON.wsPrefix + "GetCapabilities": .json(#"{"capabilities":["GetPullRequest"]}"#),
-      TestJSON.wsPrefix + "GetPullRequest": .json("{}", status: 503),
-      ghPath: .json(TestJSON.prInfo),
-      "\(ghPath)/diff": .json(#"{"object":"session.github.pr_diff","patch":""}"#),
-    ])
-    let hSt = try req((try await liveStore(srv)).makePanelStore("conv_a"))
-    let setDet: (HttpRes) -> Void = { srv.route(TestJSON.wsPrefix + "GetPullRequest", $0) }
-    chk(await aok({ await hSt.showPullRequest(TestJSON.prURL) }, hSt.hostRecovery == .waiting))
-    for exp in [PullRequestHostRecovery.reconnecting, .unreachable(returned: false)] {
-      chk(await aok({ await hSt.reloadDetail() }, hSt.hostRecovery == exp))
-    }
-    chk(
-      !hSt.observeHostAvailability(.offline), hSt.observeHostAvailability(.online),
-      hSt.hostRecovery == .unreachable(returned: true))
-    let tmout =
-      #"{"object":"session.github.info","available":true,"auth":{"authenticated":false,"accounts":[{"login":"reader","state":"timeout"}]}}"#
-    setDet(pay(tmout))
-    chk(await aok({ await hSt.reloadDetail() }, hSt.hostRecovery == .repository))
-    setDet(pay(tmout.replacingOccurrences(of: "timeout", with: "error")))
-    chk(await aok({ await hSt.reloadDetail() }, hSt.hostRecovery == nil))
-    for (res, shows) in [
-      (pay(TestJSON.prInfo), false), (.json("{}", status: 503), false),
-      (.json("{}", status: 503), true), (pay(TestJSON.prInfo), false),
-    ] {
-      setDet(res)
-      chk(await aok({ await hSt.reloadDetail() }, hSt.showsLastLoadedHostDetail == shows))
-    }
-    srv.json(
-      "/v1/info", #"{"single_user":true,"accounts_enabled":false,"session_pull_requests":true}"#)
-    let store = try req((try await liveStore(srv)).makePanelStore("conv_a"))
-    await store.showPullRequest(TestJSON.prURL)
-    let gates = ["labels", "reviewers", "merge-options"].map {
-      srv.hold("\(ghPath)/\($0)", method: "GET")
-    }
-    async let lblRead: Void = store.loadRepositoryLabels()
-    async let revRead: Void = store.loadReviewCandidates()
-    async let optRead: Void = store.loadMergeOptions()
-    try await waitFor { gates.allSatisfy { $0.arrivals > 0 } }
-    store.showPullRequestList()
-    srv.routes([
-      "\(ghPath)/labels": TestJSON.list([#"{"name":"stale"}"#]),
-      "\(ghPath)/reviewers": TestJSON.list([#"{"login":"stale","kind":"user"}"#]),
-      "\(ghPath)/merge-options": .json(#"{"methods":["merge"],"default":"merge"}"#),
-    ])
-    for gate in gates { gate.release() }
-    _ = await (lblRead, revRead, optRead)
-    chk(
-      store.repositoryLabels.value == nil, store.reviewCandidates.value == nil,
-      store.mergeOptions.value == nil)
-    await store.showPullRequest(TestJSON.prURL)
-    try await held(
-      srv, "\(ghPath)/labels", "POST", { await store.setLabel("bug", added: true) },
-      {
-        chk(store.pendingEdit == .labels, !(await store.postComment("too soon")))
-        store.showPullRequestList()
-        srv.post("\(ghPath)/labels", .json(#"{"labels":[{"name":"bug"}]}"#))
-      })
-    chk(store.pendingEdit == nil, store.detail == .idle)
   }
 }
 

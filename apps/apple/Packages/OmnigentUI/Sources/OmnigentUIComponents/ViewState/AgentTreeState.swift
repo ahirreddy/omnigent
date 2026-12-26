@@ -2,8 +2,6 @@ import CoreGraphics
 public import Foundation
 public import OmnigentCoreFFI
 
-typealias AgentTreeActivity = OmnigentCoreFFI.AgentActivity
-typealias AgentTreeRole = OmnigentCoreFFI.AgentRole
 nonisolated extension AgentActivity: @retroactive CaseIterable {
   /// All activity cases in display order.
   public static let allCases: [Self] = [.launching, .working, .needsYou, .done, .failed, .disconnected, .idle, .other]
@@ -13,121 +11,6 @@ nonisolated extension AgentActivity: @retroactive CaseIterable {
   init?(rawValue: String) {
     guard let match = Self.allCases.first(where: { $0.rawValue == rawValue }) else { return nil }
     self = match
-  }
-}
-nonisolated extension AgentRole: @retroactive CaseIterable {
-  /// All agent role cases.
-  public static let allCases: [Self] = [.explore, .research, .plan, .review, .test, .docs, .code, .generic]
-  var systemImage: String { pick("magnifyingglass", "book", "safari", "doc.text.magnifyingglass", "flask", "doc.text", "chevron.left.forwardslash.chevron.right", "cpu") }
-}
-/// One agent node in the spawn tree, wrapping ``AgentNode`` with an optional cost tag.
-@dynamicMemberLookup
-nonisolated public struct AgentTreeNode: Hashable, Sendable, Identifiable, CoreRecordWrapping {
-  var (core, costLabel): (AgentNode, String?)
-  /// Core key path for dynamic member lookup.
-  public static var coreKeyPath: WritableKeyPath<Self, AgentNode> { \.core }
-  /// Session id.
-  public var id: String { core.sessionId }
-  var parentID: String? { core.parentId }
-  var depth: Int { Int(core.depth) }
-  var childCount: Int { Int(core.childCount) }
-  /// Creates a node from ``AgentNode``.
-  public init(_ core: AgentNode, costLabel: String? = nil) { (self.core, self.costLabel) = (core, costLabel) }
-  var knownHarness: HarnessAppearance? { core.harness.map(HarnessAppearance.init(harness:)).flatMap { $0.identifier == "fallback" ? nil : $0 } }
-  var accessibilityLabel: String { [core.name, knownHarness.flatMap { $0.label == core.name ? nil : $0.label }, core.statusLabel].joinedNonNil(", ") }
-  var statusHelp: String { "\(core.statusLabel)\(core.statusDetail.map { ": \($0)" } ?? "")" }
-}
-/// Agents tab spawn tree state.
-nonisolated public struct AgentTreeState: Hashable, Sendable {
-  var (nodes, currentID, isLoading, errorMessage): ([AgentTreeNode], String, Bool, String?)
-  /// Creates agent tree state.
-  public init(nodes: [AgentTreeNode], currentID: String, isLoading: Bool = false, errorMessage: String? = nil) {
-    (self.nodes, self.currentID, self.isLoading, self.errorMessage) = (nodes, currentID, isLoading, errorMessage)
-  }
-  func visible(collapsed: Set<String>) -> [AgentTreeNode] {
-    var hidden = Set<String>()
-    return nodes.filter { node in
-      let hide = node.parentID.map { hidden.contains($0) || collapsed.contains($0) } == true
-      if hide { hidden.insert(node.id) }
-      return !hide
-    }
-  }
-}
-/// Actions for the Agents tab.
-public struct AgentTreeActions {
-  var open: (@MainActor (String) -> Void)?
-  var refresh: (@MainActor () -> Void)?
-  /// Creates agent tree actions.
-  public init(open: (@MainActor (String) -> Void)? = nil, refresh: (@MainActor () -> Void)? = nil) { (self.open, self.refresh) = (open, refresh) }
-}
-nonisolated enum AgentTreeLayout {
-  static let nodeSize = CGSize(width: 180, height: 64)
-  static func layout(_ nodes: [AgentTreeNode]) -> (centers: [String: CGPoint], size: CGSize) {
-    guard let root = nodes.first else { return ([:], .zero) }
-    let (gapX, gapY): (CGFloat, CGFloat) = (32, 36)
-    var (childrenOf, seen): ([String: [String]], Set<String>) = ([:], [root.id])
-    for node in nodes.dropFirst() where node.parentID.map({ seen.contains($0) }) == true && seen.insert(node.id).inserted {
-      if let parent = node.parentID { childrenOf[parent, default: []].append(node.id) }
-    }
-    func span(_ items: [String], _ measure: (String) -> CGFloat) -> CGFloat {
-      items.reduce(0) { $0 + measure($1) } + CGFloat(max(items.count - 1, 0)) * gapX
-    }
-    var widths: [String: CGFloat] = [:]
-    func width(_ id: String) -> CGFloat {
-      widths[id] = max(nodeSize.width, span(childrenOf[id] ?? [], width))
-      return widths[id] ?? nodeSize.width
-    }
-    let totalWidth = width(root.id)
-    var (centers, bottom): ([String: CGPoint], CGFloat) = ([:], 0)
-    func place(_ id: String, center centerX: CGFloat, top: CGFloat) {
-      (centers[id], bottom) = (CGPoint(x: centerX, y: top + nodeSize.height / 2), max(bottom, top + nodeSize.height))
-      let children = childrenOf[id] ?? []
-      var left = centerX - span(children) { widths[$0] ?? 0 } / 2
-      for child in children {
-        let childWidth = widths[child] ?? nodeSize.width
-        place(child, center: left + childWidth / 2, top: top + nodeSize.height + gapY)
-        left += childWidth + gapX
-      }
-    }
-    place(root.id, center: totalWidth / 2, top: 0)
-    return (centers, CGSize(width: totalWidth, height: bottom))
-  }
-}
-nonisolated struct AgentGraphGeometry {
-  struct Edge { let (nodeIndex, path, bounds): (Int, CGPath, CGRect) }
-  let (size, frames, edges): (CGSize, [String: CGRect], [Edge])
-  init(_ nodes: [AgentTreeNode]) {
-    let (layout, box, pad) = (AgentTreeLayout.layout(nodes), AgentTreeLayout.nodeSize, CGFloat(24))
-    size = CGSize(width: layout.size.width + 2 * pad, height: layout.size.height + 2 * pad)
-    let rects = layout.centers.mapValues { CGRect(origin: CGPoint(x: $0.x + pad - box.width / 2, y: $0.y + pad - box.height / 2), size: box) }
-    frames = rects
-    edges = nodes.enumerated().compactMap { index, node in
-      guard let parent = node.parentID, let from = rects[parent], let to = rects[node.id] else { return nil }
-      let (start, end, path) = (CGPoint(x: from.midX, y: from.maxY), CGPoint(x: to.midX, y: to.minY), CGMutablePath())
-      let midY = (start.y + end.y) / 2
-      path.move(to: start)
-      path.addCurve(to: end, control1: CGPoint(x: start.x, y: midY), control2: CGPoint(x: end.x, y: midY))
-      return Edge(nodeIndex: index, path: path, bounds: path.boundingBoxOfPath.insetBy(dx: -1, dy: -1))
-    }
-  }
-  static func sameTopology(_ first: [AgentTreeNode], _ second: [AgentTreeNode]) -> Bool {
-    first.elementsEqual(second) { $0.id == $1.id && $0.parentID == $1.parentID }
-  }
-  func drawEdges(in context: CGContext, dirtyRect: CGRect, nodes: [AgentTreeNode], color: CGColor) {
-    context.saveGState()
-    context.setStrokeColor(color)
-    context.setLineWidth(1.5)
-    for edge in edges where nodes.indices.contains(edge.nodeIndex) && dirtyRect.intersects(edge.bounds) {
-      context.setAlpha(nodes[edge.nodeIndex].activity == .working ? 0.6 : 0.3)
-      context.addPath(edge.path)
-      context.strokePath()
-    }
-    context.restoreGState()
-  }
-  enum Zoom {
-    static let (minimum, maximum): (CGFloat, CGFloat) = (0.4, 2)
-    static func larger(_ scale: CGFloat) -> CGFloat { min(scale * 1.25, maximum) }
-    static func smaller(_ scale: CGFloat) -> CGFloat { max(scale / 1.25, minimum) }
   }
 }
 /// One sub-agent derived from a parent's `child-<id>` section.

@@ -738,13 +738,6 @@ typealias Val<Value> = EditedValue<Value>
       NativeScrollPane(content: NativeStack(insets: .init(20), views: [pane.makeView(in: env)])))
     return root
   }
-  extension WorkspaceSlots {
-    static var filled: WorkspaceSlots {
-      .init(
-        files: lbl("files slot"), changes: lbl("changes slot"), search: lbl("search slot"),
-        agents: lbl("agents slot"))
-    }
-  }
   struct UIStep {
     let apply: StepAct
     private static func each<T>(_ seq: [T], _ act: @escaping @MainActor (Win, T) throws -> Void)

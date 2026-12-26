@@ -7,7 +7,6 @@ public import OmnigentPlatform
 import OmnigentRemoteBrowser
 public import OmnigentStores
 public import OmnigentUIComponents
-import OmnigentWorkspaceUI
 
 #if os(macOS)
   public import AppKit
@@ -339,7 +338,7 @@ extension ServerSession {
     tabs.show(.session(placement.ownerID))
     return .session(placement.ownerID)
   }
-  /// Opens the linked conversation and its own workspace document, even in a parent's tab strip.
+  /// Opens the linked conversation and its workspace document in a split tab.
   public func showLinkedFile(_ path: String, commentID: String?, in sessionID: String) async
     -> SidebarDestination?
   {
@@ -347,20 +346,10 @@ extension ServerSession {
     let placement = await childPlacement(of: sessionID)
     guard connection.connectedServer?.accountId == account else { return nil }
     let destination = show(sessionID, placement: placement)
-    if case .session(let ownerID) = destination, usesTabbedWebWorkspace() {
+    if case .session(let ownerID) = destination {
       tabs.openWorkspaceBeside(
         .workspaceFiles(sessionID: sessionID, path: path, line: nil, comment: commentID),
         in: ownerID, supportsSplit: AppPlatform.isMac)
-      return destination
-    }
-    if case .session(let ownerID) = destination, SessionChromeState.isWindowHosted {
-      let chrome = tabs.chrome(ownerID)
-      chrome.linkedFileSessionID = ownerID == sessionID ? nil : sessionID
-      chrome.panel.choice = .open
-    }
-    if workspaces[sessionID] == nil { open(sessionID) }
-    if let workspace = workspaces[sessionID] {
-      Task { await workspace.open(.file(path: path, line: nil), commentID: commentID) }
     }
     return destination
   }

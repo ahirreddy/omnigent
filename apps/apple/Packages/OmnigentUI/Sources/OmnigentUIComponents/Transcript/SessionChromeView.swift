@@ -1,4 +1,4 @@
-public import Foundation
+import Foundation
 import OmnigentCoreFFI
 public import OmnigentPlatform
 
@@ -28,28 +28,20 @@ public struct SessionChrome {
   let actions: ConversationActions
   let mode: NativeValue<SessionViewMode>
   let showsInspector: NativeValue<Bool>
-  let inspectorWidth: NativeValue<CGFloat?>?
-  let inspectorTab: NativeValue<InspectorTab>
   let fork: NativeValue<ForkViewState?>
-  /// Whether this chrome hosts the legacy docked inspector drawer (disabled when workspace opens as split tabs).
-  public var hostsInspectorDrawer = true
   var harnessMenus: SessionHarnessMenus?
   /// Creates session chrome configuration.
   public init(
     state: ConversationViewState, extras: ConversationExtras, actions: ConversationActions,
     mode: NativeValue<SessionViewMode>, showsInspector: NativeValue<Bool>,
-    inspectorWidth: NativeValue<CGFloat?>? = nil, inspectorTab: NativeValue<InspectorTab>,
     fork: NativeValue<ForkViewState?>
   ) {
-    (self.state, self.extras, self.actions, self.mode, self.showsInspector) = (state, extras, actions, mode, showsInspector)
-    (self.inspectorWidth, self.inspectorTab, self.fork) = (inspectorWidth, inspectorTab, fork)
+    (self.state, self.extras, self.actions, self.mode, self.showsInspector, self.fork) = (state, extras, actions, mode, showsInspector, fork)
   }
   func showPanel(_ tab: InspectorTab) {
     if let show = extras.showPanelTab {
       show(tab)
     } else {
-      inspectorTab.wrappedValue = tab
-      extras.slots.visibleDocuments?.showPanel()
       showsInspector.wrappedValue = true
     }
   }
@@ -96,15 +88,15 @@ public final class SessionChromeView: NativeSlot {
   private let ownsSession: Bool
   private let overviewKey = "omnigent:session-overview-docked"
   private let (column, row) = (vCol(0), hRow(0, alignment: .fill))
-  private let (toolbar, overview, inspector) = (NativeSlot(), NativeSlot(), NativeSlot())
-  private let (observation, overviewOpen, noPanel, noTab) = (NativeObservation(), NativeValue.local(true), NativeValue.local(false), NativeValue.local(InspectorTab.files))
+  private let (toolbar, overview) = (NativeSlot(), NativeSlot())
+  private let (observation, overviewOpen, noPanel) = (NativeObservation(), NativeValue.local(true), NativeValue.local(false))
   private var (cachedDefaults, chrome, context, sheetContext) = (nil as UserDefaults?, nil as SessionChrome?, TabCtx(), nil as TabCtx?)
   private var (panelShown, sheet) = (nil as NativeValue<Bool>?, nil as NativeSheet?)
   private weak var sheetContent: NativeView?
   private var (sheetSession, forkID, sharing, viewingLogs) = (nil as String?, nil as String?, false, false)
-  /// The context for nested panes whose toolbar and inspector are hosted here.
+  /// The context for nested panes whose toolbar is hosted here.
   public private(set) var childContext = NativeViewContext()
-  /// Wraps a conversation or tab group with its toolbar and inspector.
+  /// Wraps a conversation or tab group with its toolbar and overview pane.
   public init(content main: NativeView, ownsSession: Bool = false) {
     self.ownsSession = ownsSession
     super.init(frame: .zero)
@@ -112,7 +104,7 @@ public final class SessionChromeView: NativeSlot {
     row.append(overview, fixed: 256)
     overview.isHidden = true
     column.append(toolbar)
-    column.append(inspector, share: 1)
+    column.append(row, share: 1)
     content = column
     attachmentDidChange = { [weak self] in if $0 { self?.watch() } else { self?.observation.cancel() } }
   }
@@ -170,14 +162,6 @@ public final class SessionChromeView: NativeSlot {
     } else {
       toolbar.content = nil
     }
-    let drawerShown = chrome?.hostsInspectorDrawer == false ? noPanel : shown
-    let config = WorkspaceInspectorPresentation(
-      state: chrome?.state ?? ConvState(header: .init(id: "", title: "")),
-      actions: chrome?.actions ?? ConversationActions(),
-      slots: chrome?.extras.slots ?? WorkspaceSlots(), isPresented: drawerShown,
-      tab: chrome?.inspectorTab ?? noTab, hasSession: chrome != nil, holdsTabSize: ownsSession,
-      preferredWidth: chrome?.inspectorWidth)
-    inspector.apply(update: { config.update($0, in: context) }, make: { config.makeView(content: row, in: context) })
     if let dock = dockedOverview, display.overview, let chrome {
       overview.show(SessionOverviewView(state: chrome.state, costs: chrome.extras.agentCosts, changes: chrome.extras.overviewChanges, docked: true) { dock.value = false }, in: context)
       overview.isHidden = false
@@ -295,9 +279,9 @@ public final class SessionChromeView: NativeSlot {
     #endif
     chrome.appendSessionActions(to: &menu, in: context) { [weak self] in self?.logs() }
     if compact {
-      let labels = InspectorTabLabels(state: state, slots: chrome.extras.slots)
-      let entries: [TabMenuEntry] = labels.tabs.map { tab in
-        .item(labels.label(for: tab), symbol: tab.systemImage, id: "header-panel-\(tab.rawValue)") { chrome.showPanel(tab) }
+      let tabs: [InspectorTab] = chrome.extras.showsWorkspaceFiles ? InspectorTab.allCases : [.tasks, .agents]
+      let entries: [TabMenuEntry] = tabs.map { tab in
+        .item(tab.title, symbol: tab.systemImage, id: "header-panel-\(tab.rawValue)") { chrome.showPanel(tab) }
       }
       menu += [.divider, .submenu("Right Panel", entries, symbol: "sidebar.trailing")]
     }

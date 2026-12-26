@@ -5,51 +5,6 @@ import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 
-enum WorkflowsMapping {
-  static func run(
-    _ run: WorkflowRun, owned: Bool, store: WorkflowsStore, stopping: Set<String>,
-    parentSessionID: String? = nil
-  ) -> WorkflowRunRowState {
-    let (working, isStopping) = (isWorkflowRunWorking(run: run), stopping.contains(run.id))
-    let described = describeWorkflowRun(run: run, sessionWorking: working)
-    var row = WorkflowRunRowState(
-      id: run.id, sessionID: run.sessionId,
-      title: run.title.isEmpty ? "Untitled session" : run.title, startedAt: run.startedAt.unixDate,
-      glyph: workflowRunGlyphState(kind: described.kind), stateLabel: described.label)
-    (row.isWaiting, row.isArchived) = (described.kind == .waiting, run.archived)
-    row.isActing = store.runActions.contains(run.id)
-    if var starter = workflowRunStarterShown(run: run, parentSessionId: parentSessionID) {
-      if starter.title.isEmpty { starter.title = "Untitled session" }
-      row.startedBy = starter
-    }
-    row.control = workflowRunControl(
-      run: run, sessionWorking: working, stopping: isStopping, owned: owned)
-    let graph = WorkflowGraphState(
-      steps: run.steps,
-      runSteps: workflowRunSteps(
-        run: run, sessionWorking: working, stopping: isStopping, owned: owned))
-    (row.steps, row.graph) = (graph.steps, graph)
-    if parentSessionID != nil, owned, !run.workflowId.isEmpty {
-      row.workflowLinkID = run.workflowId
-    }
-    if parentSessionID == nil, !run.descendantRuns.isEmpty {
-      let all = store.descendants(of: run)
-      var descendants = WorkflowDescendantsState(
-        label: ranWorkflowsLabel(
-          count: run.descendantRunCount > 0 ? run.descendantRunCount : UInt32(all.count)),
-        startsOpen: descendantRunsActive(run: run, descendants: all),
-        rows: all.map {
-          Self.run(
-            $0, owned: $0.workflowName != nil, store: store, stopping: stopping,
-            parentSessionID: run.sessionId)
-        })
-      descendants.hasMore = store.hasMoreDescendants(of: run)
-      descendants.isLoadingMore = store.loadingDescendants.contains(run.id)
-      row.descendants = descendants
-    }
-    return row
-  }
-}
 enum WorkflowComposerAdapter {
   static func runSource(
     composer: ComposerStore, store: WorkflowsStore?, sharing: Bool,

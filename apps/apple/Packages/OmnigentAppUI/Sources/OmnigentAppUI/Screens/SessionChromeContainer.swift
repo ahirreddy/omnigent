@@ -6,7 +6,6 @@ public import OmnigentDeepLinks
 import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import OmnigentWorkspaceUI
 
 @MainActor final class SessionChromeWiring {
   var chat: @MainActor (String) -> ConversationContainer? = { _ in nil }
@@ -62,18 +61,7 @@ final class SessionChromeContainer: NativeSlot {
       guard let self, let sessionID = tabs.currentSessionID, var chat = wiring.chat(sessionID)
       else { return (nil, false) }
       let kept = tabs.chrome(sessionID)
-      if let account = TabRestorationBinding.scope(for: session) {
-        kept.panel.remember(
-          sessionID: sessionID, account: account, defaults: context.settingsDefaults)
-      }
-      (chat.context, chat.workspaceViews) = (context, kept.views)
-      var linked: ConversationContainer?
-      if let child = kept.linkedFileSessionID, tabs.selected?.content.discoverableChildID == child,
-        var target = wiring.chat(child), target.workspace?.document != nil
-      {
-        (target.context, target.workspaceViews) = (context, tabs.chrome(child).views)
-        linked = target
-      }
+      chat.context = context
       let state = chat.adorned(
         ConversationAdapter.chromeState(chat.conversation, summary: chat.summary))
       let report: IDAction = { [failures = kept.failures] in failures.messages.append($0) }
@@ -86,31 +74,23 @@ final class SessionChromeContainer: NativeSlot {
           Task { await flow.begin(forkCtx, requests: requests, route: route, makeStore: makeStore) }
         }
       }
-      var slots = chat.workspaceSlots(
-        routes: chat.makeToolRoutes(
-          open: open, showPullRequestsPanel: { [kept] in kept.show(.pullRequests) }, showGoal: {},
-          report: report))
-      if let linked {
-        slots.documents = nil
-        slots.linkedDocuments = linked.workspaceSlots(routes: linked.toolRoutes).documents
-      }
       let extras = chat.makeBaseExtras(
-        sessionActions: sessionActions, slots: slots, shareStore: kept.shareStore,
+        sessionActions: sessionActions, shareStore: kept.shareStore,
         forkActions: { [flow = kept.forkFlow] in flow.actions(open: open, report: report) },
         exportTranscript: { [conversation = chat.conversation] in
           TranscriptExport.read(conversation, into: { kept.export = $0 }, report: report)
         }, isRegularWidth: true, report: report)
-      let useTabbedWorkspace = session.usesTabbedWebWorkspace(in: context.settingsDefaults)
       let supportsSplit = context.layoutWidth != .compact
-      var model = SessionChrome(
+      let panelBinding = NativeValue(
+        get: { tabs.isWorkspaceLauncherShown(in: sessionID) },
+        set: { _ in tabs.toggleWorkspacePane(in: sessionID, supportsSplit: supportsSplit) })
+      let model = SessionChrome(
         state: state, extras: extras,
         actions: ConversationActions(
           openSession: open, openURL: chat.openURLAction(report: report),
           dismissError: { [conversation = chat.conversation] in conversation.dismissErrors() }),
-        mode: NativeValue.bind(kept, \.mode), showsInspector: kept.panelIsShown,
-        inspectorWidth: kept.panelWidth, inspectorTab: NativeValue.bind(kept, \.inspectorTab),
+        mode: NativeValue.bind(kept, \.mode), showsInspector: panelBinding,
         fork: NativeValue.bind(kept.forkFlow, \.sheet))
-      model.hostsInspectorDrawer = !useTabbedWorkspace
       let toggleViewMode: VoidAction? =
         state.terminalAvailable
         ? { @MainActor in kept.mode = kept.mode == .chat ? .terminal : .chat } : nil
@@ -120,11 +100,7 @@ final class SessionChromeContainer: NativeSlot {
         } else { nil }
       var commands = SessionCommandActions(
         toggleInspector: {
-          if useTabbedWorkspace {
-            tabs.toggleWorkspacePane(in: sessionID, supportsSplit: supportsSplit)
-          } else {
-            kept.panel.isShown.toggle()
-          }
+          tabs.toggleWorkspacePane(in: sessionID, supportsSplit: supportsSplit)
         },
         previousSession: chat.navigation.previousSession, nextSession: chat.navigation.nextSession,
         toggleViewMode: toggleViewMode, openChanges: openChanges)
@@ -141,16 +117,13 @@ final class SessionChromeContainer: NativeSlot {
         values.sessionCommands = published
         context.workspaceCommands?(values)
       }
-      let panelBinding: NativeValue<Bool> =
-        if session.usesTabbedWebWorkspace(in: values.settingsDefaults) {
-          NativeValue(
-            get: { tabs.currentSessionID.map(tabs.isWorkspaceLauncherShown(in:)) ?? false },
-            set: { _ in
-              if let id = tabs.currentSessionID {
-                tabs.toggleWorkspacePane(in: id, supportsSplit: values.layoutWidth != .compact)
-              }
-            })
-        } else { tabs.shownPanel }
+      let panelBinding = NativeValue(
+        get: { tabs.currentSessionID.map(tabs.isWorkspaceLauncherShown(in:)) ?? false },
+        set: { _ in
+          if let id = tabs.currentSessionID {
+            tabs.toggleWorkspacePane(in: id, supportsSplit: values.layoutWidth != .compact)
+          }
+        })
       chrome.update(built?.model, panelShown: panelBinding, in: values)
       if let built {
         dialogs.update(built.chat, kept: built.kept, in: context)

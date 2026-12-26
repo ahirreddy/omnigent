@@ -9,7 +9,6 @@ import OmnigentPlatform
 import OmnigentStores
 import OmnigentTerminalUI
 import OmnigentUIComponents
-import OmnigentWorkspaceUI
 
 struct CoreDebugToggle { let toggle: () -> Void }
 struct HostManagerAction {
@@ -101,9 +100,6 @@ struct DesktopMenuCommands {
     OmnigentDesktopCommands(
       actions: actions,
       find: {
-        if let tbl = DataTableFindActions.active(in: NSApp.keyWindow) {
-          return ServerWindowRoot.find(tbl)
-        }
         guard let srch = chatFind else { return nil }
         return ServerWindowActions.Find(
           show: { srch.show(selection: ServerWindowActions.Find.selectedText) },

@@ -7,7 +7,6 @@ import OmnigentBrowser
 import OmnigentDesktop
 import OmnigentPlatform
 import OmnigentUIComponents
-import OmnigentWorkspaceUI
 
 #if OMNIGENT_CHROMIUM
   import OmnigentDesktopUpdate
@@ -169,15 +168,10 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
     }
     if !Self.isTestHost { super.applicationWillFinishLaunching(notification) }
   }
-  private func finishTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    services.willTerminate()
-    return super.applicationShouldTerminate(sender)
-  }
   override func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply
   {
-    askAboutUnsavedEdits(
-      sender, quit: Self.isTestHost ? nil : UnsavedEditsQuit(), paths: UnsavedFileEdits.paths
-    ) { self.finishTerminate(sender) }
+    services.willTerminate()
+    return super.applicationShouldTerminate(sender)
   }
   override func applicationDidFinishLaunching(_ notification: Notification) {
     finishLaunching(notification, isTestHost: Self.isTestHost) {
@@ -260,7 +254,6 @@ final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelega
     "serverURL", "sidebarHidden", "transcriptStyle"
   )
   private let (binding, workspace): (WindowBinding, ServerWindowWorkspace)
-  private let edits: UnsavedEditsWindowGuard
   private var lifetime: Task<Void, Never>?
   var didClose: (() -> Void)?
   var workspaceCommandValues: NativeViewContext? {
@@ -276,9 +269,7 @@ final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelega
     var content = root(NativeValue.constant(binding).id)
     content.owner = .appKit
     let space = content.workspace
-    (self.binding, workspace, edits) = (
-      binding, space, UnsavedEditsWindowGuard { [weak space] in space?.session }
-    )
+    (self.binding, workspace) = (binding, space)
     registry.setSettingsPage(for: id.instance, ServerWindowRoot.windowPage(space.settings))
     let (host, view) = (NSViewController(), content.makeView())
     (host.view, win.contentViewController) = (view, host)
@@ -294,7 +285,6 @@ final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelega
   @available(*, unavailable) required init?(coder: NSCoder) {
     fatalError("init(coder:) is not supported")
   }
-  func windowShouldClose(_ sender: NSWindow) -> Bool { edits.windowShouldClose(sender) }
   func windowWillClose(_ notification: Notification) {
     lifetime?.cancel()
     lifetime = nil

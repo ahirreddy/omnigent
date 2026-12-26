@@ -6,7 +6,6 @@ let localPackages: [Package] = [
   .package(path: "Packages/OmnigentAppUI"),
   .package(path: "Packages/OmnigentUI"),
   .package(path: "Packages/OmnigentAuthUI"),
-  .package(path: "Packages/OmnigentWorkspaceUI"),
   // libghostty terminals; GhosttyKit.xcframework comes from scripts/fetch-ghostty.sh.
   .package(path: "Packages/OmnigentGhosttyKit"),
   .package(path: "Packages/OmnigentTerminalUI"),
@@ -33,7 +32,6 @@ let appDependencies: [TargetDependency] = [
   .package(product: "OmnigentUI"),
   .package(product: "OmnigentUIComponents"),
   .package(product: "OmnigentAuthUI"),
-  .package(product: "OmnigentWorkspaceUI"),
   .package(product: "OmnigentTerminalUI"),
   .package(product: "OmnigentTerminalStores"),
   .package(product: "OmnigentStores"),

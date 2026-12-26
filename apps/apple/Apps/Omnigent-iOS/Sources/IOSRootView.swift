@@ -431,13 +431,6 @@ extension UIColor {
     guard next == .background else { return }
     Self.tabPersistence?.flush()
     ComposerDraftArchive.shared?.flush()
-    guard let session, !session.unsavedFilePaths.isEmpty else { return }
-    let app = UIApplication.shared
-    let task = app.beginBackgroundTask(withName: "Save unsaved files")
-    Task {
-      await session.saveUnsavedFiles()
-      if task != .invalid { app.endBackgroundTask(task) }
-    }
   }
   func disconnect() {
     tabRestoration.stop()

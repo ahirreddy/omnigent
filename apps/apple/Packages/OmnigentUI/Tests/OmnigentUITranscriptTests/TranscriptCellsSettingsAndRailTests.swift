@@ -3,7 +3,6 @@ import Foundation
 import Observation
 import OmnigentCoreFFI
 import OmnigentPlatform
-import OmnigentWorkspaceUI
 import Testing
 
 @testable import OmnigentUIComponents
@@ -414,7 +413,7 @@ struct NativeToolGroupCrossPlatformTests {
         ext.menuContext.isShared = shared
         return SessionChrome(
           state: cur, extras: ext, actions: .init(), mode: .constant(.chat),
-          showsInspector: .constant(false), inspectorTab: .constant(.files), fork: .constant(nil))
+          showsInspector: .constant(false), fork: .constant(nil))
       }
       try req(chrome(state).addNestedAgentCommand)()
       chk(

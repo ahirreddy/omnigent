@@ -146,12 +146,8 @@ import UniformTypeIdentifiers
     tabs.setViewMode(.terminal, for: "a")
     tabs.gridSplit("b", beside: "a", edge: .right)
     let id = try req(tabs.currentGrid?.id)
-    tabs.shownPanel.value = true
     tabs.focusGridCell("a")
-    let panelA = tabs.shownPanel.value
-    tabs.shownPanel.value = false
     tabs.focusGridCell("b")
-    let panelB = tabs.shownPanel.value
     tabs.renameGrid(id, to: "  Investigation  ")
     let rest = mkGroups("v2")
     let v2Empty = rest.savedGrids.isEmpty
@@ -161,7 +157,7 @@ import UniformTypeIdentifiers
     rest.stepGridCell(1)
     tabs.focusGridCell("a")
     chk(
-      tabs.currentGrid?.sessions == ["a", "b"], panelA, panelB, !tabs.shownPanel.value, v2Empty,
+      tabs.currentGrid?.sessions == ["a", "b"], v2Empty,
       restName == "Investigation", rest.viewMode("a") == .terminal, rest.currentSessionID == "b")
     tabs.useGrids(account: "v3")
     tabs.show(.session("a"))

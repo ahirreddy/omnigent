@@ -1,7 +1,6 @@
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
-import OmnigentWorkspaceUI
 import Synchronization
 
 #if os(macOS)

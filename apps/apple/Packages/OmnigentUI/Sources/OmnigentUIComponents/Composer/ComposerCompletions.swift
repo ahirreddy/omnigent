@@ -2,14 +2,13 @@ import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
-import OmnigentWorkspaceUI
 
 #if os(macOS)
   import AppKit
 #else
   import UIKit
 #endif
-private typealias Paths = OmnigentWorkspaceUI.WorkspacePaths
+private typealias Paths = WorkspacePaths
 struct ComposerCompletions {
   struct Item: Identifiable, Hashable {
     let id, title, detail, replacement, systemImage: String

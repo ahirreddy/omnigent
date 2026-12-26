@@ -1,7 +1,6 @@
 public import Foundation
 public import Observation
 public import OmnigentPlatform
-public import OmnigentWorkspaceUI
 
 #if os(macOS)
   import AppKit
@@ -47,10 +46,12 @@ nonisolated public struct WorkspaceFolderListing: Hashable, Sendable {
   @ObservationIgnored private var listingGeneration = 0
   var scope: Scope { Scope(root: root(), home: home(), host: canBrowseHost()) }
   @ObservationIgnored private let listFolder: @MainActor (String) async throws -> WorkspaceFolderListing
+  /// Streams a byte range from a workspace video file.
+  public typealias VideoReader = @MainActor @Sendable (String, UInt64, UInt64) async throws -> ChatVideoChunk
   @ObservationIgnored private let readImage: (@MainActor (String) async throws -> Data)?
   @ObservationIgnored private let readFamilyImage: (@MainActor (String) async throws -> Data)?
-  @ObservationIgnored let videoSource: (any WorkspaceDataSource)?
-  @ObservationIgnored let downloadVideo: ((String) -> Void)?
+  @ObservationIgnored let readVideo: VideoReader?
+  @ObservationIgnored let downloadVideo: (@MainActor (String) -> Void)?
   @ObservationIgnored private let openFile: @MainActor (Target) -> Void
   @ObservationIgnored private var images = BoundedCache<String, Data>(limit: 32)
   private var listings: [String: FolderState] = [:]
@@ -65,11 +66,11 @@ nonisolated public struct WorkspaceFolderListing: Hashable, Sendable {
     listFolder: @escaping @MainActor (String) async throws -> WorkspaceFolderListing,
     readImage: (@MainActor (String) async throws -> Data)? = nil,
     readFamilyImage: (@MainActor (String) async throws -> Data)? = nil,
-    videoSource: (any WorkspaceDataSource)? = nil, downloadVideo: ((String) -> Void)? = nil,
+    readVideo: VideoReader? = nil, downloadVideo: (@MainActor (String) -> Void)? = nil,
     open: @escaping @MainActor (WorkspaceFileTarget) -> Void
   ) {
     (self.root, self.home, self.loadLocations, self.canBrowseHost, self.report, self.listFolder) = (root, home, loadLocations, canBrowseHost, report, listFolder)
-    (self.readImage, self.readFamilyImage, self.videoSource, self.downloadVideo, openFile) = (readImage, readFamilyImage, videoSource, downloadVideo, open)
+    (self.readImage, self.readFamilyImage, self.readVideo, self.downloadVideo, openFile) = (readImage, readFamilyImage, readVideo, downloadVideo, open)
   }
   func videoPath(_ cited: String) -> String? { Paths.resolve(cited, root: root(), home: home()) }
   func target(for cited: String, explicit: Bool) -> WorkspaceFileTarget? {
@@ -252,6 +253,15 @@ nonisolated public struct WorkspaceFileTarget: Hashable, Sendable {
   }
 }
 nonisolated enum WorkspacePaths {
+  /// Start of a workspace `@path` mention at the end of `draft`.
+  static func mentionStart(in draft: String) -> String.Index? {
+    guard draft.utf8.lastIndex(of: UInt8(ascii: "@")) != nil,
+      let sign = draft.lastIndex(where: { $0 == "@" || $0.isWhitespace }), draft[sign] == "@",
+      sign == draft.startIndex || draft[draft.index(before: sign)].isWhitespace else { return nil }
+    return sign
+  }
+  /// Last path component of `path`.
+  static func name(of path: String) -> String { path.split(separator: "/").last.map(String.init) ?? "" }
   struct Citation: Hashable {
     var path: String
     var line, column: Int?
@@ -358,45 +368,5 @@ nonisolated extension MarkdownBlock {
       default: break
       }
     }
-  }
-}
-/// Parses and caches large workspace Markdown previews off the main actor.
-public actor WorkspaceMarkdownPreviews {
-  private static let shared = WorkspaceMarkdownPreviews()
-  private let parse: @Sendable (String) -> [MDBlock]
-  private var cache: ByteBudgetLRU<Data, WorkspaceMarkdownPreview>
-  init(entryLimit: Int = 4, byteLimit: Int = 4 * 1024 * 1024, parse: @escaping @Sendable (String) -> [MDBlock] = MarkdownParser.parse) {
-    (self.parse, cache) = (parse, .init(entryLimit: entryLimit, byteLimit: byteLimit))
-  }
-  /// Returns cached preview groups for `source`, or `nil` when cancelled.
-  nonisolated public static func cachedPreview(_ source: String) async -> WorkspaceMarkdownPreview? { await shared.prepare(source) }
-  func prepare(_ source: String) -> WorkspaceMarkdownPreview? {
-    guard !Task.isCancelled else { return nil }
-    let bytes = Data(source.utf8)
-    if let hit = cache.touch(bytes) { return hit }
-    let blocks = parse(source)
-    guard !Task.isCancelled else { return nil }
-    let groups = Self.groups(blocks)
-    let preview = WorkspaceMarkdownPreview(groups: groups.map(\.heading)) { grp, ctx in
-      let item = groups[grp.id]
-      return MarkdownBlocksView(blocks: item.blocks, precedingBlock: item.previous).makeView(in: ctx)
-    }
-    cache.store(preview, bytes: bytes.count, for: bytes)
-    return preview
-  }
-  nonisolated static func groups(_ blocks: [MDBlock]) -> [(heading: WorkspaceMarkdownPreview.Group, blocks: [MDBlock], previous: MDBlock?)] {
-    var (res, start) = ([] as [(heading: WorkspaceMarkdownPreview.Group, blocks: [MDBlock], previous: MDBlock?)], blocks.startIndex)
-    while start < blocks.endIndex {
-      var end = start + 1
-      while end < blocks.endIndex, end - start < 32 {
-        if case .heading = blocks[end] { break }
-        end += 1
-      }
-      let heading: WorkspaceMarkdownPreview.Group =
-        if case .heading(let lvl, let txt) = blocks[start] { .init(id: res.count, title: String(txt.characters), level: lvl) } else { .init(id: res.count) }
-      res.append((heading, Array(blocks[start..<end]), start > 0 ? blocks[start - 1] : nil))
-      start = end
-    }
-    return res
   }
 }

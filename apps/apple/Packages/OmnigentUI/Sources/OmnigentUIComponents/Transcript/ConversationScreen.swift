@@ -1,6 +1,5 @@
 import OmnigentCoreFFI
 public import OmnigentPlatform
-public import OmnigentWorkspaceUI
 
 #if os(macOS)
   public import AppKit
@@ -27,25 +26,24 @@ public struct ConversationScreen {
   fileprivate let liveRows: LiveTranscriptRows?
   fileprivate let terminal: @MainActor (NativeViewContext) -> NativeView
   fileprivate let updateTerminal: @MainActor (NativeView, NativeViewContext) -> Void
-  let externalInspectorTab: NativeValue<InspectorTab>?
   /// Creates the conversation screen.
   public init(
     state: ConversationViewState, composer: ComposerViewState, draft: ComposerDraft,
-    showsInspector: NativeValue<Bool>, inspectorTab: NativeValue<InspectorTab>? = nil,
+    showsInspector: NativeValue<Bool>,
     mode: NativeValue<SessionViewMode>, fork: NativeValue<ForkViewState?> = .constant(nil),
     actions: ConversationActions, composerActions: ComposerActions,
     extras: ConversationExtras = ConversationExtras(), liveRows: LiveTranscriptRows? = nil,
     updateTerminal: @escaping @MainActor (NativeView, NativeViewContext) -> Void = { _, _ in },
     terminal: @escaping @MainActor (NativeViewContext) -> NativeView
   ) {
-    (self.state, self.composer, self.draft, _showsInspector, externalInspectorTab) = (state, composer, draft, showsInspector, inspectorTab)
+    (self.state, self.composer, self.draft, _showsInspector) = (state, composer, draft, showsInspector)
     (_mode, _fork, self.actions, self.composerActions, self.extras) = (mode, fork, actions, composerActions, extras)
     (self.liveRows, self.terminal, self.updateTerminal) = (liveRows, terminal, updateTerminal)
   }
   /// Creates the conversation screen backed by a draft value binding.
   public init(
     state: ConversationViewState, composer: ComposerViewState, draft: NativeValue<String>,
-    showsInspector: NativeValue<Bool>, inspectorTab: NativeValue<InspectorTab>? = nil,
+    showsInspector: NativeValue<Bool>,
     mode: NativeValue<SessionViewMode>, fork: NativeValue<ForkViewState?> = .constant(nil),
     actions: ConversationActions, composerActions: ComposerActions,
     extras: ConversationExtras = ConversationExtras(), liveRows: LiveTranscriptRows? = nil,
@@ -54,7 +52,7 @@ public struct ConversationScreen {
   ) {
     self.init(
       state: state, composer: composer, draft: ComposerDraft(draft), showsInspector: showsInspector,
-      inspectorTab: inspectorTab, mode: mode, fork: fork, actions: actions, composerActions: composerActions,
+      mode: mode, fork: fork, actions: actions, composerActions: composerActions,
       extras: extras, liveRows: liveRows, updateTerminal: updateTerminal, terminal: terminal)
   }
   /// Creates the screen without a terminal mode.
@@ -98,7 +96,7 @@ private final class ConversationBody: NativeSlot {
   }
   private final class Memory {
     let (drafts, surfaces, find, commandRelay) = (DecisionDrafts(), DecisionSurfaces(), TranscriptFind(), FocusedActionsRelay<SessionCommandActions>())
-    let (hasDraftText, localTab, renaming, renameText) = (NativeValue.local(false), NativeValue.local(InspectorTab.files), NativeValue.local(nil as SessionSummary?), NativeValue.local(""))
+    let (hasDraftText, renaming, renameText) = (NativeValue.local(false), NativeValue.local(nil as SessionSummary?), NativeValue.local(""))
     let (scrollReq, focusReq, pickerReq, approveCandidate) = (NativeValue.local(0), NativeValue.local(0), NativeValue.local(0), NativeValue.local(nil as DecisionShortcutTarget?))
   }
   private let (observation, column, viewport) = (NativeObservation(), vCol(0), WidthSlot(frame: .zero))
@@ -163,7 +161,7 @@ private final class ConversationBody: NativeSlot {
   private var sessionChrome: SessionChrome {
     var chr = SessionChrome(
       state: screen.state, extras: screen.extras, actions: screen.actions, mode: screen.$mode,
-      showsInspector: screen.$showsInspector, inspectorTab: screen.externalInspectorTab ?? memory.localTab, fork: screen.$fork)
+      showsInspector: screen.$showsInspector, fork: screen.$fork)
     #if os(iOS)
       if context.hasDeviceHinge { chr.harnessMenus = SessionHarnessMenus(state: screen.composer, actions: screen.composerActions) }
     #endif
@@ -328,7 +326,7 @@ private final class ConversationBody: NativeSlot {
   private func makeCommands() -> SessionCommandActions {
     let (chat, comp, compActs, ext, chr) = (!showsTerminal, screen.composer, screen.composerActions, screen.extras, sessionChrome)
     let toggleMode: (@MainActor () -> Void)? = offersTerminal ? { @MainActor [val = screen.$mode] in val.wrappedValue = val.wrappedValue == .chat ? .terminal : .chat } : nil
-    let openChanges: (@MainActor () -> Void)? = ext.slots.showsWorkspaceFiles ? { @MainActor in chr.showPanel(.changes) } : nil
+    let openChanges: (@MainActor () -> Void)? = ext.showsWorkspaceFiles ? { @MainActor in chr.showPanel(.changes) } : nil
     var cmds = SessionCommandActions(
       send: screen.sendCommand, interrupt: comp.isRunning ? compActs.interrupt : nil,
       jumpToLatest: chat ? { @MainActor [memory] in memory.scrollReq.value += 1 } : nil,
@@ -370,9 +368,9 @@ public struct ConversationExtras {
   /// Agent cost tags for session overview sub-agents.
   public var agentCosts: AgentCostSource?
   /// Session uncommitted changes for overview metrics.
-  public var overviewChanges: ChangesModel?
-  /// Files and Changes content for the right panel.
-  public var slots: WorkspaceSlots
+  public var overviewChanges: SessionChangesSummarySource?
+  /// Whether this session's workspace files and changes tabs are available.
+  public var showsWorkspaceFiles = true
   /// Share sheet state and actions; `nil` hides Share.
   public var share: (state: ShareViewState, actions: ShareActions)?
   /// Resolves fork actions for the current fork dialog.
@@ -403,13 +401,13 @@ public struct ConversationExtras {
   public var terminalSplit: TerminalSplitControls?
   /// Creates conversation extras.
   public init(
-    sessionActions: SessionListActions = SessionListActions(), slots: WorkspaceSlots = WorkspaceSlots(),
+    sessionActions: SessionListActions = SessionListActions(),
     sandbox: SandboxStatusActions = SandboxStatusActions(), share: (state: ShareViewState, actions: ShareActions)? = nil,
     forkActions: (@MainActor () -> ForkActions)? = nil, navigation: SessionCommandActions = SessionCommandActions(),
     menuContext: SessionMenuContext = SessionMenuContext(), exportTranscript: (@MainActor () -> Void)? = nil,
     shareOpened: (@MainActor () -> Void)? = nil
   ) {
-    (self.sessionActions, self.slots, self.share, self.sandbox) = (sessionActions, slots, share, sandbox)
+    (self.sessionActions, self.share, self.sandbox) = (sessionActions, share, sandbox)
     (self.forkActions, self.navigation, self.menuContext, self.exportTranscript, self.shareOpened) = (forkActions, navigation, menuContext, exportTranscript, shareOpened)
   }
 }

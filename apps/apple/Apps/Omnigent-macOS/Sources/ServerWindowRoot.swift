@@ -12,7 +12,6 @@ import OmnigentPlatform
 import OmnigentServices
 import OmnigentStores
 import OmnigentUIComponents
-import OmnigentWorkspaceUI
 
 #if OMNIGENT_CHROMIUM
   import OmnigentDesktopUpdate
@@ -211,10 +210,6 @@ import OmnigentWorkspaceUI
           reset: { tab.resetZoom() }, zoomIn: { tab.zoomIn() }, zoomOut: { tab.zoomOut() })
       })
   }
-  static func find(_ tbl: DataTableFindActions) -> ServerWindowActions.Find {
-    ServerWindowActions.Find(
-      show: { tbl.show() }, next: { tbl.next() }, previous: { tbl.previous() })
-  }
   func apply(
     _ route: OmnigentDesktop.DeepLinkRoute, in session: ServerSession,
     openSettingsAt: OpenSettingsDestinationAction
@@ -304,7 +299,7 @@ import OmnigentWorkspaceUI
   let session: ServerSession
   private let (root, reporter): (ServerWindowRoot, ServerWindowContent)
   private let settings: SettingsPageHost
-  private let (composer, edits): (MacWorkspaceComposerHost, UnsavedEditsWindowGuard)
+  private let composer: MacWorkspaceComposerHost
   private let (state, floating, debug) = (
     NativeObservation(), NativeObservation(), NativeObservation()
   )
@@ -327,10 +322,7 @@ import OmnigentWorkspaceUI
     settings = SettingsPageHost(
       navigator: root.settings, page: { page.makeView(in: $0) }, update: { page.update($0, in: $1) }
     )
-    (edits, composer) = (
-      UnsavedEditsWindowGuard { [weak ses] in ses },
-      MacWorkspaceComposerHost(root.workspace.composerFocus)
-    )
+    composer = MacWorkspaceComposerHost(root.workspace.composerFocus)
     super.init(frame: .zero)
     addSubview(reporter)
     reporter.addSubview(settings)
@@ -371,7 +363,6 @@ import OmnigentWorkspaceUI
     ] { NotificationCenter.default.addObserver(self, selector: sel, name: name, object: win) }
     let (srv, inst) = (root.services, root.id.instance)
     if root.owner == .scene {
-      edits.install(on: win)
       srv.desktop.registry.setSettingsPage(for: inst, ServerWindowRoot.windowPage(root.settings))
       lifetime = Task { [root, session] in await root.run(session) }
     }
@@ -413,7 +404,6 @@ import OmnigentWorkspaceUI
     composer.attached(false)
     NotificationCenter.default.removeObserver(self, name: nil, object: win)
     lifetime?.cancel()
-    edits.uninstall()
     for obs in [state, debug, floating] { obs.cancel() }
     inspector?.dismiss()
     attention?.stop()

@@ -1,8 +1,7 @@
 import Foundation
 import Observation
-import OmnigentCoreFFI
+public import OmnigentCoreFFI
 public import OmnigentPlatform
-import OmnigentWorkspaceUI
 
 #if os(macOS)
   import AppKit
@@ -22,6 +21,17 @@ extension NativeViewContext {
   }
 }
 // swiftlint:disable discouraged_optional_collection
+/// Reads uncommitted file changes for the session overview metrics.
+public struct SessionChangesSummarySource {
+  /// Stable identity of the backing session workspace.
+  public var id: String
+  /// Loads the latest uncommitted changes snapshot.
+  public var read: @MainActor () async -> WorkspaceChanges?
+  /// Creates a session changes summary source.
+  public init(id: String, read: @escaping @MainActor () async -> WorkspaceChanges?) {
+    (self.id, self.read) = (id, read)
+  }
+}
 /// Reads the cost tags of a session and its agents by session id.
 public struct AgentCostSource {
   /// Reads the tags.
@@ -54,7 +64,7 @@ struct SessionOverviewReading: Equatable {
 struct SessionCostChip {
   let state: ConvState
   let costs: AgentCostSource?
-  var changes: ChangesModel?
+  var changes: SessionChangesSummarySource?
   var docked: NativeValue<Bool>?
   func makeView(in ctx: TabCtx) -> NativeView {
     let (cost, pop) = (SessionOverviewReading.cost(in: state.section("usage")), PullRequestPopover())
@@ -81,7 +91,7 @@ struct SessionCostChip {
 struct SessionOverviewView: SlotContent {
   let state: ConvState
   let costs: AgentCostSource?
-  var changes: ChangesModel?
+  var changes: SessionChangesSummarySource?
   var docked = false
   let close: () -> Void
   func makeView(in ctx: TabCtx) -> NativeView { OverviewBox(self, in: ctx) }
@@ -93,6 +103,7 @@ private final class OverviewBox: NativeSlot {
   private let (table, observation) = (NativeSlot(), NativeObservation())
   private var (input, ctx): (SessionOverviewView, TabCtx)
   private var (task, changesRead, tags, failure) = (nil as Task<Void, Never>?, nil as Task<Void, Never>?, [:] as [String: String], nil as String?)
+  private var loadedChanges: WorkspaceChanges?
   init(_ input: SessionOverviewView, in ctx: TabCtx) {
     (self.input, self.ctx) = (input, ctx)
     super.init(frame: .zero)
@@ -106,7 +117,7 @@ private final class OverviewBox: NativeSlot {
   func apply(_ input: SessionOverviewView, in ctx: TabCtx) {
     let changed = self.input.state.header.id != input.state.header.id
       || SessionOverviewReading.cost(in: self.input.state.section("usage")) != SessionOverviewReading.cost(in: input.state.section("usage"))
-      || (self.input.costs == nil) != (input.costs == nil) || self.input.changes !== input.changes
+      || (self.input.costs == nil) != (input.costs == nil) || self.input.changes?.id != input.changes?.id
     (self.input, self.ctx) = (input, ctx)
     if changed && contentIsAttached { reload() } else { refresh() }
   }
@@ -115,7 +126,7 @@ private final class OverviewBox: NativeSlot {
       guard let self else { return }
       let state = input.state
       let rows = SessionOverviewRow.rows(
-        usage: .init(state.section("usage")), changes: input.changes?.state.value,
+        usage: .init(state.section("usage")), changes: loadedChanges,
         children: state.sections.filter { $0.id.hasPrefix("child-") }, tags: tags, failure: failure)
       table.mount(MobileSessionOverviewTable(rows: rows), in: ctx)
       if let popover, popover.isShown { popover.resize(popoverSize) }
@@ -128,9 +139,16 @@ private final class OverviewBox: NativeSlot {
   }
   private func reload() {
     stop()
-    (tags, failure) = ([:], nil)
+    (tags, failure, loadedChanges) = ([:], nil, nil)
     refresh()
-    if let changes = input.changes, case .idle = changes.state { changesRead = Task { await changes.reload() } }
+    if let changes = input.changes {
+      changesRead = Task { [weak self] in
+        let loaded = await changes.read()
+        guard let self, !Task.isCancelled else { return }
+        loadedChanges = loaded
+        refresh()
+      }
+    }
     guard let costs = input.costs else { return }
     task = Task { [weak self] in
       let read = await costs.read()
@@ -327,7 +345,7 @@ struct SessionOverviewRow: Equatable, Identifiable {
     if let rem = self.removed { text.add("  " + rem, font: font, color: removed) }
     return text
   }
-  static func rows(usage: SessionOverviewReading, changes: ChangesList?, children: [EventSection], tags: [String: String], failure: String?) -> [Self] {
+  static func rows(usage: SessionOverviewReading, changes: WorkspaceChanges?, children: [EventSection], tags: [String: String], failure: String?) -> [Self] {
     var rows = [Self(id: .cost, title: sloc("Session cost"), value: usage.cost ?? sloc("Unavailable"))]
       + usage.models.map { Self(id: .model($0.model), title: $0.model, value: $0.cost) }
     if let tok = usage.tokens { rows.append(Self(id: .tokens, title: sloc("Tokens"), value: SessionOverviewReading.tokens(tok))) }

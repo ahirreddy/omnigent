@@ -269,26 +269,10 @@ private func isolatedDefaults() throws -> UserDefaults {
     let errorDescription: String? = "the feed refused"
   }
   private static let delegate = OmnigentMacAppDelegate()
-  private final class WorkspaceDelegate: NSObject, NSWindowDelegate {
-    var (resizes, allowClose) = (0, true)
-    func windowDidResize(_ notification: Notification) { resizes += 1 }
-    func windowShouldClose(_ sender: NSWindow) -> Bool { allowClose }
-  }
-  private struct QuitCase {
-    let ans: UnsavedEditsAlert.Choice?
-    let paths: [String]
-    let left: [String]
-    let reply: NSApplication.TerminateReply
-    let proc: Int
-    let disc: Int
-    let save: Int
-    let replies: [Bool]
-    let fails: [[String]]
-  }
   @Test func appDelegateGuardsLaunchAndHostIsolation() async throws {
     let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "", category: "app")
     let launched = Notification(name: NSApplication.didFinishLaunchingNotification)
-    var (starts, proceeds) = (0, 0)
+    var starts = 0
     Self.delegate.finishLaunching(launched, isTestHost: false) {
       starts += 1
       throw UpdatesRefused()
@@ -296,18 +280,7 @@ private func isolatedDefaults() throws -> UserDefaults {
     Self.delegate.finishLaunching(launched, isTestHost: true) {
       Issue.record("test host started updater")
     }
-    let proceed: () -> NSApplication.TerminateReply = {
-      proceeds += 1
-      return .terminateNow
-    }
-    var (asked, workNames) = ([] as [[String]], [] as [String])
-    let noQuit = Self.delegate.askAboutUnsavedEdits(NSApp, quit: nil, paths: ["/a"], then: proceed)
-    let canceled = Self.delegate.askAboutUnsavedEdits(
-      NSApp,
-      quit: UnsavedEditsQuit(ask: {
-        asked.append($0)
-        return .cancel
-      }), paths: ["/a"], then: proceed)
+    var workNames = [] as [String]
     let work = TestHost.LaunchWork(
       startLocalServer: { workNames.append("server") }, startChaos: { workNames.append("chaos") },
       startUpdater: { workNames.append("updater") })
@@ -369,8 +342,7 @@ private func isolatedDefaults() throws -> UserDefaults {
       OmnigentMacAppDelegate.install(OmnigentMacAppDelegate.appKitGuards, logger: logger).isEmpty,
       !NSWindow.allowsAutomaticWindowTabbing, starts == 1,
       !Self.delegate.desktop.localServer.capability.isAvailable,
-      Self.delegate.desktop.localServer.server.endpoint == nil, noQuit == .terminateNow,
-      canceled == .terminateCancel, asked == [["/a"]], proceeds == 1, launchOK,
+      Self.delegate.desktop.localServer.server.endpoint == nil, launchOK,
       ["XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier"].allSatisfy {
         TestHost.isHosting(environment: [$0: "/tmp/x"], hasXCTest: true)
       }, !TestHost.isHosting(environment: [:], hasXCTest: false),
@@ -392,81 +364,6 @@ private func isolatedDefaults() throws -> UserDefaults {
       hosted.desktop.localServer.server == beforeSrv, hosted.desktop.localServer.cli == .notChecked,
       hosted.applicationShouldTerminate(NSApplication.shared) == .terminateNow,
       hosted.services.isTerminating, updOK)
-  }
-  @Test func unsavedEditsQuitAndWindowGuard() async throws {
-    let cases = [
-      QuitCase(
-        ans: nil, paths: [], left: [], reply: .terminateNow, proc: 1, disc: 0, save: 0, replies: [],
-        fails: []),
-      QuitCase(
-        ans: .cancel, paths: ["/a"], left: [], reply: .terminateCancel, proc: 0, disc: 0, save: 0,
-        replies: [], fails: []),
-      QuitCase(
-        ans: .discard, paths: ["/a"], left: [], reply: .terminateNow, proc: 1, disc: 1, save: 0,
-        replies: [], fails: []),
-      QuitCase(
-        ans: .save, paths: ["/a"], left: [], reply: .terminateLater, proc: 0, disc: 0, save: 1,
-        replies: [true], fails: []),
-      QuitCase(
-        ans: .save, paths: ["/a"], left: ["/a"], reply: .terminateLater, proc: 0, disc: 0, save: 1,
-        replies: [false], fails: [["/a"]]),
-    ]
-    for item in cases {
-      var (discards, saves, proceeds) = (0, 0, 0)
-      var (failures, replies) = ([] as [[String]], [] as [Bool])
-      let quit = UnsavedEditsQuit(
-        ask: { _ in
-          guard let ans = item.ans else {
-            Issue.record("asked with no edits")
-            return .cancel
-          }
-          return ans
-        },
-        saveAll: {
-          await Task.yield()
-          saves += 1
-          return item.left
-        }, discardAll: { discards += 1 }, showFailure: { failures.append($0) })
-      let reply = quit.run(
-        paths: item.paths, reply: { replies.append($0) },
-        proceed: {
-          proceeds += 1
-          return .terminateNow
-        })
-      if reply == .terminateLater {
-        _ = try await waitUntil({ !replies.isEmpty || saves > 0 }, seconds: 1, stepMs: 5)
-        try await Task.sleep(for: .milliseconds(20))
-      }
-      chk(
-        reply == item.reply, proceeds == item.proc, discards == item.disc, saves == item.save,
-        replies == item.replies, failures == item.fails)
-    }
-    let style: NSWindow.StyleMask = [.titled, .resizable, .closable]
-    let rect = CGRect(x: 0, y: 0, width: 400, height: 300)
-    let win = makeTestWindow(rect: rect, style: style)
-    var orig: WorkspaceDelegate? = WorkspaceDelegate()
-    weak let tracked = orig
-    win.delegate = orig
-    var earlier: UnsavedEditsWindowGuard? = .init(unsaved: { [] }, save: { [] }, discard: {})
-    earlier?.install(on: win)
-    let current = UnsavedEditsWindowGuard(unsaved: { [] }, save: { [] }, discard: {})
-    current.install(on: win)
-    (earlier, orig) = (nil, nil)
-    win.setFrame(CGRect(x: 0, y: 0, width: 520, height: 340), display: false)
-    let (vetoWin, veto) = (makeTestWindow(rect: rect, style: style), WorkspaceDelegate())
-    (veto.allowClose, vetoWin.delegate) = (false, veto)
-    var askedVeto = 0
-    let vetoGuard = UnsavedEditsWindowGuard(
-      unsaved: {
-        askedVeto += 1
-        return ["/a"]
-      }, save: { [] }, discard: {})
-    vetoGuard.install(on: vetoWin)
-    let blocked = !vetoGuard.windowShouldClose(vetoWin)
-    vetoGuard.uninstall()
-    chk(
-      win.delegate === current, tracked?.resizes == 1, blocked, askedVeto == 0,
-      vetoWin.attachedSheet == nil, vetoWin.delegate === veto)
   }
 }
 

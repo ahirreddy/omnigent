@@ -33,9 +33,7 @@ protocol PageContent {
   func makeView(in context: ViewContext) -> NativeView
   func update(_ view: NativeView, in context: ViewContext)
 }
-extension AgentTreePanel: PageContent {}
 extension ExtensionPageView: PageContent {}
-extension PullRequestChangesView: PageContent {}
 extension HarnessCredentialForm: PageContent {}
 extension PaneArrangerButton: PageContent {}
 extension SessionGridPaneBar: PageContent {}
@@ -47,9 +45,6 @@ extension SideChatTabView: PageContent {}
 extension ConnectedServerView: PageContent {}
 extension GoalSheet: PageContent {}
 extension RewindPickerSheet: PageContent {}
-extension PullRequestFileActionsView: PageContent {}
-extension PullRequestUnavailableCommentsView: PageContent {}
-extension PullRequestReviewThreadsView: PageContent {}
 func cancelAll(_ items: Watch...) { for item in items { item.cancel() } }
 final class HeaderBodySlot: NativeSlot {
   let (header, body) = (Slot(), Slot())
@@ -226,11 +221,6 @@ extension ConnectionStore {
   var accountStorageScope: String {
     "\(connectedServer?.baseUrl ?? "").\(connectedServer?.userId ?? "")"
   }
-}
-extension SessionPanelStore {
-  var isPullRequestBusy: Bool { pendingEdit != nil || hasUnconfirmedPullRequestWrite }
-  var openPR: PullRequestDetail? { detail.value?.pullRequest }
-  func serves(_ method: String) -> Bool { servesPullRequestMethod(method) }
 }
 extension CreationLoad {
   var error: CoreError? { if case .failed(let error) = self { error } else { nil } }

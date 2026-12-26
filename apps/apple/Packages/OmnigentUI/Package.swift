@@ -23,7 +23,6 @@ let componentTestDependencies: [Target.Dependency] = [
   .product(name: "OmnigentAuthUI", package: "OmnigentAuthUI"),
   .product(name: "OmnigentCoreFFI", package: "OmnigentCoreFFI"),
   .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
-  .product(name: "OmnigentWorkspaceUI", package: "OmnigentWorkspaceUI"),
 ]
 
 let package = Package(
@@ -41,8 +40,6 @@ let package = Package(
     .package(path: "../OmnigentPlatform"),
     .package(path: "../OmnigentCoreFFI"),
     .package(path: "../OmnigentAuthUI"),
-    // The shared syntax highlighter for markdown code blocks.
-    .package(path: "../OmnigentWorkspaceUI"),
     // Markdown parsing (CommonMark + GFM tables) for the transcript renderer. Pinned exactly.
     .package(url: "https://github.com/swiftlang/swift-markdown.git", exact: "0.9.0"),
   ],
@@ -63,7 +60,6 @@ let package = Package(
         .product(name: "OmnigentCoreFFI", package: "OmnigentCoreFFI"),
         .product(name: "OmnigentPlatform", package: "OmnigentPlatform"),
         .product(name: "OmnigentAuthUI", package: "OmnigentAuthUI"),
-        .product(name: "OmnigentWorkspaceUI", package: "OmnigentWorkspaceUI"),
         .product(name: "Markdown", package: "swift-markdown"),
       ],
       // KaTeX and Mermaid for typeset math and diagrams (scripts/vendor-rich-render.sh).
@@ -105,10 +101,6 @@ let package = Package(
       swiftSettings: mainActorSwiftSettings),
     .testTarget(
       name: "OmnigentUISettingsTests", dependencies: componentTestDependencies,
-      swiftSettings: mainActorSwiftSettings),
-    // Inspector, workspace panel and sandbox status.
-    .testTarget(
-      name: "OmnigentUIInspectorTests", dependencies: componentTestDependencies,
       swiftSettings: mainActorSwiftSettings),
     // Decisions, new session, inbox, palette, commands, automations and usage.
     .testTarget(

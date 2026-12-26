@@ -2,7 +2,6 @@ public import Foundation
 import OmnigentCoreFFI
 public import OmnigentPlatform
 import OmnigentUIComponents
-import OmnigentWorkspaceUI
 
 #if os(macOS)
   public import AppKit

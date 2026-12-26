@@ -3,7 +3,6 @@ import Foundation
 import Observation
 import OmnigentCoreFFI
 public import OmnigentPlatform
-import OmnigentWorkspaceUI
 import UniformTypeIdentifiers
 
 #if os(macOS)
@@ -153,10 +152,6 @@ public struct InterfaceAppearanceSections: SettingsContent {
       let sessionRows =
         [pick("Harness icons", "The mark at the start of each session and on a new session's agent. Color while active shows a session's brand colors while it runs or its sandbox is up.", "harness-icon", InterfacePreferences.harnessIconKey, default: HarnessIconStyle.default, titleOf: \.title)]
         + (isMac ? [flag("Show Pin and Archive buttons on session rows", "Turn this off to keep Pin and Archive in the session row’s More menu and right-click menu only, so they are harder to click by mistake.", "session-row-quick-actions", InterfacePreferences.sessionRowQuickActionsKey, true)] : [])
-      let workspaceRows =
-        [pick("Workspace panel", nil, "workspace-panel", InterfacePreferences.workspacePanelKey, default: WorkspacePanelDefault.collapsed, titleOf: \.title)]
-        + (isMac ? [flag("Widen the window when opening the workspace panel", "", "widen-workspace-window", InterfacePreferences.widenWindowForInspectorKey)] : [])
-        + [pick("Default tab", nil, "workspace-tab", InterfacePreferences.defaultWorkspaceTabKey, default: DefaultWorkspaceTab.files, titleOf: \.title)]
       let code = NativeValue.constant(CodeTypography.shared)
       let family = ContentField("System monospaced", text: code.family, in: context)
       family.field.configureAccessibility(id: "settings.code-font-family", label: "Code font family")
@@ -168,7 +163,6 @@ public struct InterfaceAppearanceSections: SettingsContent {
       return [
         chat, context.group("Session list", sessionRows),
         context.group("Tabs", [flag("Use tiling manager", "Arrange tabs in rows and columns. Turn off to use two side-by-side groups of tabs.", "tab-tiling", InterfacePreferences.tabTilingKey)]),
-        context.group("Workspace", footer: "Whether chats open with the right panel shown, and its first tab. Showing or hiding the panel updates this.", workspaceRows),
         context.group("Code typography", [
           col.pointSize("Code font size", identifier: "settings.code-font-size", value: code.size, range: CodeTypography.sizes),
           ContentPair(context.caption("Code font family"), SizedContent(family, width: 220)),

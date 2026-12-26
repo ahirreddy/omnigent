@@ -3,7 +3,6 @@ import OmnigentCoreFFI
 public import OmnigentPlatform
 public import OmnigentStores
 public import OmnigentUIComponents
-import OmnigentWorkspaceUI
 
 #if os(macOS)
   import AppKit
@@ -431,53 +430,11 @@ public enum PickerVisibilityAdapter {
     }
   }
 }
-enum WorkspaceActionsAdapter {
-  static let markdownRenderer = WorkspaceMarkdownRenderer(
-    id: "transcript", preparePreview: WorkspaceMarkdownPreviews.cachedPreview,
-    renderMatches: { MarkdownView($0, highlighting: $1).makeView(in: $2) },
-    render: { MarkdownView($0).makeView(in: $1) })
-  static func openExternally(
-    _ path: String,
-    open: (URL) -> Bool = { OmnigentPlatform.ExternalURLOpener.openImmediately($0) },
-    report: IDAction
-  ) { if !open(URL(fileURLWithPath: path)) { report("Could not open \(path).") } }
-  static func actions(
-    _ workspace: WorkspaceBrowserModel, mention: ((String) -> Void)?, report: @escaping IDAction
-  ) -> WorkspaceActions {
-    var actions = WorkspaceActions(mention: mention)
-    let source = workspace.source
-    #if os(macOS)
-      actions.download = asyncAction {
-        await WorkspaceFileSaver.save($0, from: source, report: report)
-      }
-      if let root = source.absoluteLocation(of: ""), isLocalFolder(root) {
-        actions.reveal = {
-          NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: $0)])
-        }
-        actions.openExternally = { openExternally($0, report: report) }
-      }
-    #else
-      actions.share = asyncAction {
-        await WorkspaceFilePresenter.present($0, from: source, as: .share, report: report)
-      }
-      actions.quickLook = asyncAction {
-        await WorkspaceFilePresenter.present($0, from: source, as: .quickLook, report: report)
-      }
-    #endif
-    return actions
-  }
-  static func isLocalFolder(_ path: String) -> Bool {
-    (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-  }
-}
 struct WorkspaceFileExport {
   enum Failure: Error, Equatable, CustomStringConvertible {
-    case truncated(name: String)
     case write(name: String, reason: String)
     var description: String {
       switch self {
-      case .truncated(let name):
-        "\(name) is larger than the server returns in one read, so it cannot be exported whole."
       case .write(let name, let reason): "\(name) could not be saved for sharing: \(reason)"
       }
     }
@@ -486,8 +443,8 @@ struct WorkspaceFileExport {
   static let temporary = Self(
     directory: FileManager.default.temporaryDirectory.appending(
       path: "WorkspaceFiles", directoryHint: .isDirectory))
-  func write(_ contents: WorkspaceFileContents) throws(Failure) -> URL {
-    let name = try Self.completeName(for: contents)
+  func write(_ data: Data, path: String) throws(Failure) -> URL {
+    let name = Self.fileName(of: path)
     let folder = directory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
     let file = folder.appending(path: name, directoryHint: .notDirectory)
     do {
@@ -496,25 +453,18 @@ struct WorkspaceFileExport {
         try manager.removeItem(at: directory)
       }
       try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-      try contents.data.write(to: file, options: .atomic)
+      try data.write(to: file, options: .atomic)
     } catch { throw .write(name: name, reason: error.localizedDescription) }
     return file
   }
-  static func completeName(for contents: WorkspaceFileContents) throws(Failure) -> String {
-    let name = fileName(of: contents.path)
-    guard !contents.truncated else { throw .truncated(name: name) }
-    return name
-  }
   static func fileName(of path: String) -> String {
-    let name = WorkspacePaths.name(of: path)
+    let name = path.split(separator: "/").last.map(String.init) ?? ""
     return name.isEmpty || name == "." || name == ".." ? "file" : name
   }
 }
 #if os(macOS)
   @MainActor enum WorkspaceFileSaver {
-    static func save(
-      _ path: String, from source: any WorkspaceDataSource, report: @escaping IDAction
-    ) async {
+    static func save(_ path: String, from store: WorkspaceStore, report: @escaping IDAction) async {
       let panel = NSSavePanel()
       panel.nameFieldStringValue = WorkspaceFileExport.fileName(of: path)
       (panel.canCreateDirectories, panel.allowsOtherFileTypes) = (true, true)
@@ -526,20 +476,19 @@ struct WorkspaceFileExport {
         }
       }
       if response == .OK, let destination = panel.url {
-        await download(path, from: source, to: destination, report: report)
+        await download(path, from: store, to: destination, report: report)
       }
     }
     static func download(
-      _ path: String, from source: any WorkspaceDataSource, to destination: URL,
-      report: @escaping IDAction
+      _ path: String, from store: WorkspaceStore, to destination: URL, report: @escaping IDAction
     ) async {
       let name = WorkspaceFileExport.fileName(of: path)
-      let contents: WorkspaceFileContents
-      do { contents = try await source.download(path) } catch {
-        report("\(name) could not be downloaded: \(error.message)")
+      let data: Data
+      do { data = try await store.downloadBytes(path) } catch {
+        report("\(name) could not be downloaded: \(error.localizedDescription)")
         return
       }
-      do { try contents.data.write(to: destination, options: .atomic) } catch {
+      do { try data.write(to: destination, options: .atomic) } catch {
         report("\(name) could not be saved: \(error.localizedDescription)")
       }
     }
@@ -549,15 +498,13 @@ struct WorkspaceFileExport {
     enum Presentation { case share, quickLook }
     private static var previewSource: PreviewSource?
     static func present(
-      _ path: String, from source: any WorkspaceDataSource, as presentation: Presentation,
+      _ path: String, from store: WorkspaceStore, as presentation: Presentation,
       report: @escaping IDAction
     ) async {
       let file: URL
       do {
-        file = try WorkspaceFileExport.temporary.write(try await source.download(path))
-      } catch let failure as WorkspaceFailure {
-        report(failure.message)
-        return
+        file = try WorkspaceFileExport.temporary.write(
+          try await store.downloadBytes(path), path: path)
       } catch {
         report(String(describing: error))
         return
@@ -571,7 +518,7 @@ struct WorkspaceFileExport {
         top = presented
       }
       guard let presenter = top else {
-        report("No window is showing to share \(WorkspacePaths.name(of: path)) from.")
+        report("No window is showing to share \(WorkspaceFileExport.fileName(of: path)) from.")
         return
       }
       let controller: UIViewController

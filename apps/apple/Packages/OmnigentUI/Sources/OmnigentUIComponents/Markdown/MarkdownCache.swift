@@ -1,7 +1,6 @@
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
-import OmnigentWorkspaceUI
 import Synchronization
 
 #if os(macOS)
@@ -135,7 +134,23 @@ nonisolated enum MarkdownAutolink {
   }
 }
 extension MarkdownBlock {
-  @MainActor func highlighting(_ query: String) -> Self { mapInlineText(includingTables: false) { WorkspaceMarkdownFind.highlighting($0, query: query) } }
+  @MainActor func highlighting(_ query: String) -> Self {
+    guard !query.isEmpty else { return self }
+    let tint = NativeColor.systemYellow.withAlphaComponent(0.38)
+    return mapInlineText(includingTables: false) { text in
+      let plain = String(text.characters)
+      var (marked, cursor) = (text, plain.startIndex)
+      while let hit = plain.range(of: query, options: .caseInsensitive, range: cursor..<plain.endIndex) {
+        if let low = AttributedString.Index(hit.lowerBound, within: marked),
+          let high = AttributedString.Index(hit.upperBound, within: marked)
+        {
+          marked[low..<high].backgroundColor = tint
+        }
+        cursor = hit.upperBound
+      }
+      return marked
+    }
+  }
 }
 nonisolated extension TypeRamp {
   func spacing(above block: MDBlock, after previous: MDBlock?) -> CGFloat {

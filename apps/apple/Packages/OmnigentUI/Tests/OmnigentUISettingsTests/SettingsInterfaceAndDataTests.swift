@@ -10,7 +10,6 @@ import Testing
   import AppKit
   import OmnigentViewTesting
   import OmnigentViewTextReading
-  import OmnigentWorkspaceUI
 #endif
 @MainActor @Suite("Settings logic: search, portability, picker visibility, archive and MCP")
 struct SettingsCrossPlatformLogicTests {
@@ -261,7 +260,6 @@ struct SettingsCrossPlatformLogicTests {
           .act { try $0.click($0.first(SettingsSwitchView.self)) },
           form(LinksAndSessionsSettingsSection()), .swi(0, 1), form(InterfaceAppearanceSections()),
           .swi(0), .pop(TranscriptViewDefault.terminal.title, TranscriptViewDefault.chat.title),
-          .pop(WorkspacePanelDefault.open.title, WorkspacePanelDefault.collapsed.title),
           .act { try $0.replaceText(in: req($0.textFields.last), with: "Menlo") }, .swiLast,
           form(GitSettingsPane(archiveWorktreeCleanup: true)), .swi(0), .fld("main"),
           .pick("Delete the worktree"),

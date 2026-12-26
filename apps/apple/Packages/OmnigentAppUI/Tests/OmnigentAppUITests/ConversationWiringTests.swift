@@ -7,15 +7,12 @@ import OmnigentTestSupport
 import OmnigentUIComponents
 import OmnigentViewTesting
 import OmnigentViewTextReading
-import OmnigentWorkspaceUI
 import Synchronization
 import Testing
 
 @testable import OmnigentAppUI
 @testable import OmnigentStores
 @testable import OmnigentTerminalStores
-
-@Observable private final class RevisionSource { var revision = 0 }
 
 @Suite("Conversation wiring", .serialized, .timeLimit(.minutes(1))) struct ConversationWiringTests {
   private let base = "/v1/sessions/conv_a"
@@ -32,7 +29,7 @@ import Testing
   private func wired(
     _ srv: ScriptedServer = threeSessionServer(), conn: ConnectionStore? = nil,
     cfg: SessionSettings? = nil, routes: ConversationTabRoutes? = nil, terms: TerminalStore? = nil,
-    files: WorkspaceBrowserModel? = nil, rev: @escaping @MainActor () -> Int = { 0 },
+    files: WorkspaceStore? = nil, rev: @escaping @MainActor () -> Int = { 0 },
     split: Bool = false, splits: TerminalSplitRegistry? = nil
   ) async throws -> Wired {
     let storeConn = if let conn { conn } else { try await signedInStore(srv, listLoaded: true) }
@@ -142,14 +139,10 @@ import Testing
     let routes = ConversationTabRoutes(
       openHarness: {}, openTerminal: { _ in }, openSideChat: { id, _ in sideChats.append(id) },
       openNewSideChat: nil, openSession: { sessions.append($0) })
-    let data = SampleWorkspaceDataSource()
-    let (workspace, rev, streams) = (
-      WorkspaceBrowserModel(source: data), RevisionSource(), FakeEventStreamTransport()
-    )
+    let streams = FakeEventStreamTransport()
     let conn = try await signedInStore(srv, streams: streams, listLoaded: true)
     let item = try await wired(
-      srv, conn: conn, cfg: Fix.settings(harness: "codex-native"), routes: routes, files: workspace,
-      rev: { rev.revision })
+      srv, conn: conn, cfg: Fix.settings(harness: "codex-native"), routes: routes)
     let cont = item.container
     cont.forkActions.forkWith(
       ForkChoices(agentID: "ag_claude", directory: "/w", start: false, hostID: "mac"))
@@ -158,13 +151,6 @@ import Testing
     routed.openSideChat?(errorRow())
     routed.openChild?("conv_child")
     cont.toolRoutes.report("A problem")
-    let search = ConversationContainer.mentionSearch(workspace)
-    let screen = openWin(cont.makeView(), 1000, 600)
-    defer { screen.close() }
-    await screen.pause()
-    let before = data.requests.count { $0.hasPrefix("changes") }
-    rev.revision += 1
-    await screen.wait { data.requests.count { $0.hasPrefix("changes") } > before }
     let mcpCont = mod(cont) { $0.signInOpener = item.opened.opener }
     let mcp = mcpCont.composerExtras.mcp
     let panel = { ComposerAdapter.mcpPanel(item.store, server: mcpCont.server) }
@@ -196,12 +182,11 @@ import Testing
     try req(chatView.forkable(ConversationActions()).forkToRecover)(true)
     await wait { chatView.forkFlow.context != nil }
     chk(
-      sideChats == ["e"], sessions == ["conv_child"], !(try await search("")).isEmpty,
+      sideChats == ["e"], sessions == ["conv_child"],
       cont.failures == ["A problem"], item.opened.urls.first?.path == "/settings/mcp",
       connected?.account == "Connected", panel()?.rows.isEmpty == true,
       chatView.forkFlow.context?.source.id == "conv_side",
       chatView.forkFlow.context?.kind == .anotherDirectory)
-    await #expect(throws: CoreError.self) { try await search("nowhere/at/all") }
   }
   @Test func terminalSplitAndComposerAdapterWiring() async throws {
     let (srv, termPath) = (threeSessionServer(), "\(base)/resources/terminals")
@@ -294,18 +279,8 @@ struct ConversationRoutesAndGoalsTests {
     return store
   }
   @Test func modePanelRoutesTranscriptPagingAndGoals() async throws {
-    let (groups, route, defs) = (Groups(), ConversationModeRoute(), try scratchDefaults())
+    let (groups, route) = (Groups(), ConversationModeRoute())
     (route.remembered, route.mode) = (groups.viewChoice("s"), .terminal)
-    let panel: (String, String, String) -> ConversationPanelRoute = { id, viewer, srv in
-      run(ConversationPanelRoute()) {
-        $0.remember(
-          sessionID: id, account: .init(server: srv, viewerID: viewer, confirmedSingleUser: false),
-          defaults: defs)
-      }
-    }
-    let first = panel("first", "viewer", "https://example.com")
-    (first.isShown, first.preferredWidth) = (true, 730.5)
-    let reopened = panel("first", "viewer", "https://example.com/")
     let streamStore = try await Fix.store(rows: (0..<20).map { Fix.row("r\($0)", "row \($0)") })
     var converted = 0
     let reader = ConversationAdapter.liveRows(
@@ -359,8 +334,7 @@ struct ConversationRoutesAndGoalsTests {
       withExtendedLifetime(src) { #expect(lifeStore.rowChangeReaders.allObjects.count == 1) }
     }
     chk(
-      groups.viewMode("s") == .terminal, reopened.isShown, reopened.preferredWidth == 730.5,
-      !panel("first", "other", "https://example.com").isShown,
+      groups.viewMode("s") == .terminal,
       updated == streamStore.displayRows.map(UIRow.init), converted == 22, !screenHit,
       loading.hasMoreHistory, histHit, !done.hasMoreHistory,
       done.historyReads == loading.historyReads + 1, lifeStore.rowChangeReaders.allObjects.isEmpty)

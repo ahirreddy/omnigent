@@ -313,7 +313,7 @@ public struct ConnectedServerView {
   {
     guard let conversation = connection.openConversation(id) else { return nil }
     let summary = connection.sessionList.sessionWithoutActivity(id)
-    let (hostsPanel, offered) = (SessionChromeState.isWindowHosted, connection.pages?.offered)
+    let offered = connection.pages?.offered
     let workflows: TasksAdapter.Workflows? =
       if offered?.workflows == true, let store = connection.workflows {
         TasksAdapter.Workflows(
@@ -344,7 +344,6 @@ public struct ConnectedServerView {
       shareUnavailableReason: ShareAdapter.unavailableReason(offered),
       openAutomationSharing: openAutomationSharing,
       offersTerminalSplit: offered?.splittableTerminalView == true,
-      linkedWorkspace: ownerID.flatMap { hostsPanel ? session.workspace(of: $0) : nil },
       designOutbox: session.designOutbox)
   }
   var windowTabs: WindowTabs {
@@ -388,7 +387,6 @@ public struct ConnectedServerView {
       func show(_ view: NativeView, in local: ViewContext) {
         var values = local
         values.transcriptReadingPlace = tabs.readingPlace(for: tab)
-        if case .pullRequest = tab.content { values.reviewTabID = tab.id }
         (view as? WindowPage)?.apply(
           in: values,
           notice: {
@@ -463,17 +461,9 @@ public struct ConnectedServerView {
                 host: tabContext.browser, sessionID: sessionID,
                 showChat: { session.tabs.showChat(sessionID) })
             case .pullRequest(let sessionID, let url, let commit):
-              if session.usesTabbedWebWorkspace(in: values.settingsDefaults) {
-                workspaceWebPage(
-                  tab: tab, sessionID: sessionID, title: "Pull Requests",
-                  kind: url == nil ? "pulls" : "pull", query: [("url", url), ("commit", commit)])
-              } else {
-                PullRequestTabPage(
-                  session: session, sessionID: sessionID, url: url, commit: commit,
-                  opener: linkOpener(from: .tab(tab.id), in: sessionID),
-                  open: { routes.openPullRequest(in: sessionID, url: $0) },
-                  openCommit: { routes.openPullRequest(in: sessionID, url: url, commit: $0) })
-              }
+              workspaceWebPage(
+                tab: tab, sessionID: sessionID, title: "Pull Requests",
+                kind: url == nil ? "pulls" : "pull", query: [("url", url), ("commit", commit)])
             case .workspaceFiles(let sessionID, let path, let line, let comment):
               workspaceWebPage(
                 tab: tab, sessionID: sessionID,
@@ -593,8 +583,7 @@ public struct ConnectedServerView {
       window: self, grid: grid,
       cells: grid.sessions.map { SidebarGrid(id: $0, title: sessionTitle($0) ?? $0) },
       focused: tabs.currentSessionID ?? grid.lastActive,
-      terminal: Set(grid.sessions.filter { tabs.viewMode($0) == .terminal }),
-      panel: tabs.shownPanel.value)
+      terminal: Set(grid.sessions.filter { tabs.viewMode($0) == .terminal }))
   }
   // swiftlint:disable cyclomatic_complexity
   func serverLinkOpener(_ fallback: ExternalURLOpener, openSettings: OpenSettingsDestinationAction?)
@@ -860,7 +849,6 @@ private struct SessionGridPage: PageContent {
   let cells: [SidebarGrid]
   let focused: String
   let terminal: Set<String>
-  let panel: Bool
   var tabs: SessionTabGroups { window.session.tabs }
   var title: String { grid.title(window.sessionTitle) }
   func makeView(in context: ViewContext) -> NativeView {
@@ -896,25 +884,23 @@ private struct SessionGridPage: PageContent {
   }
 }
 private final class SessionGridSurface: NativeSlot {
-  private let (title, arranger, panel, panes) = (Slot(), Slot(), Slot(), Slot())
+  private let (title, arranger, panes) = (Slot(), Slot(), Slot())
   private var (page, keyboardFocusRequests): (SessionGridPage?, [String: Int]) = (nil, [:])
   override init(frame: CGRect) {
     super.init(frame: frame)
     let bar = NativeStack(
       .horizontal, spacing: 8, insets: .init(horizontal: 16, vertical: 6), views: [title])
     bar.appendSpace()
-    for view in [arranger, panel] { bar.append(view) }
+    bar.append(arranger)
     content = NativeStack.filling(head: [bar, contentDivider()], fill: panes)
   }
   func show(_ page: SessionGridPage, in context: ViewContext) {
     if self.page?.grid.id != page.grid.id { keyboardFocusRequests.removeAll() }
     self.page = page
     let tabs = page.tabs
-    if let account = tabs.gridAccount,
-      page.grid.terminalSessions != page.terminal || page.grid.showsWorkspace != page.panel
-    {
+    if let account = tabs.gridAccount, page.grid.terminalSessions != page.terminal {
       tabs.gridLibrary.update(page.grid.id, in: account) {
-        ($0.terminalSessions, $0.showsWorkspace) = (page.terminal, page.panel)
+        $0.terminalSessions = page.terminal
       }
     }
     context.sessionTitle?(page.title, "")
@@ -935,11 +921,6 @@ private final class SessionGridSurface: NativeSlot {
         title: { page.window.sessionTitle($0) ?? $0 }, select: tabs.focusGridCell,
         apply: { tabs.arrangeGrid(page.grid.id, layout: $0, focus: $1) },
         closeTitle: "Remove from Grid", closeTab: tabs.removeGridCell), in: context)
-    let toggle = ContentAction("Workspace", symbol: "sidebar.right", iconOnly: true, in: context) {
-      tabs.shownPanel.value.toggle()
-    }
-    toggle.explain("Toggle Workspace")
-    panel.content = toggle
     var actions = TabActions(select: tabs.focusGridCell)
     actions.resizePane = { path, ratio in
       if let account = tabs.gridAccount {

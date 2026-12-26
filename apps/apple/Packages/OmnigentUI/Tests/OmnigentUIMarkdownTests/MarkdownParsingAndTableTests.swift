@@ -2,7 +2,6 @@ import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
-import OmnigentWorkspaceUI
 import Synchronization
 import Testing
 
@@ -64,11 +63,6 @@ struct MarkdownParsingAndModelTests {
     let tagged = parsed.runs.compactMap { run in
       run[WorkspacePathAttribute.self].map { ($0, run[WorkspacePathIsExplicitAttribute.self]) }
     }
-    let parses = Mutex(0)
-    let previews = WorkspaceMarkdownPreviews(entryLimit: 2, byteLimit: 6) {
-      also({ parses.withLock { $0 += 1 } }, parseMD($0))
-    }
-    for src in ["a", "bb", "a", "ccc", "a"] { _ = await previews.prepare(src) }
     var (content, codeSpan, label) = (attr("🌿\n"), attr("span"), attr("🐚"))
     (codeSpan.inlinePresentationIntent, label[WorkspacePathAttribute.self]) = (.code, "one.md")
     _ = (content.append(codeSpan), content.append(label))
@@ -100,7 +94,6 @@ struct MarkdownParsingAndModelTests {
       Paths.linkedPath("file://other.example/etc/hosts") == nil,
       target.url.flatMap(WorkspaceFileTarget.init(url:)) == target,
       tagged.map(\.0) == ["src/a.ts:3", "docs/x.md"], tagged.map(\.1) == [nil, true],
-      parses.withLock { $0 } == 4,
       LinkGeometry.spans(in: linkedStr) == [
         .init(paragraph: 0, range: 8..<11), .init(paragraph: 1, range: 0..<3),
       ],
@@ -130,7 +123,7 @@ struct MarkdownParsingAndModelTests {
           let names = ["src": Set(["a.ts", "b.ts"]), "": Set(["README.md", "demo.webm"])][dir]
         else { return folder([], [], full: dir != "/partial") }
         return folder(names, dir.isEmpty ? ["src", "folder.mov"] : [])
-      }, videoSource: SampleWorkspaceDataSource(), open: { opened.append($0) })
+      }, readVideo: { _, offset, _ in ChatVideoChunk(data: Data(), offset: offset) }, open: { opened.append($0) })
     let cited = [
       ("src/a.ts:3", false), ("src/missing.ts", false), ("README.md", true), ("src/", true),
       ("demo.webm", true), ("/outside/lost.txt", true), ("/partial/unknown.txt", true),

@@ -4,7 +4,6 @@ import OmnigentCoreFFI
 import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-import OmnigentWorkspaceUI
 
 enum ConversationAdapter {
   static let (offlineStatus, offlineEmptyStatus) = (
@@ -200,18 +199,17 @@ nonisolated extension FormProblem {
   }
 }
 final class MessageMediaEnvironment {
-  private var sources: [ObjectIdentifier?] = []
-  private var (fileLinks, imageLinks): (WorkspaceFileLinks?, WorkspaceFileLinks?) = (nil, nil)
+  private var sourceID: ObjectIdentifier?
+  private var links: WorkspaceFileLinks?
   private var previews: (owner: ObjectIdentifier, reader: AttachmentPreviews)?
   func update(
-    _ context: inout ViewContext, workspace: WorkspaceBrowserModel?, viewer: WorkspaceBrowserModel?,
-    conversation: ChatStore, report: @escaping IDAction
+    _ context: inout ViewContext, workspace: WorkspaceStore?, conversation: ChatStore,
+    openFile: @escaping @MainActor (WorkspaceFileTarget) -> Void, report: @escaping IDAction
   ) {
-    let identity = [workspace, viewer].map { $0.map(ObjectIdentifier.init) }
-    if identity != sources {
-      (sources, imageLinks) = (identity, workspace.map { Self.links($0, report: report) })
-      fileLinks =
-        viewer.flatMap { $0 === workspace ? nil : Self.links($0, report: report) } ?? imageLinks
+    let identity = workspace.map(ObjectIdentifier.init)
+    if identity != sourceID {
+      sourceID = identity
+      links = workspace.map { Self.links($0, openFile: openFile, report: report) }
     }
     if previews?.owner != ObjectIdentifier(conversation) {
       previews?.reader.invalidate()
@@ -222,29 +220,36 @@ final class MessageMediaEnvironment {
         }
       )
     }
-    (context.attachmentPreviews, context.workspaceFileLinks) = (previews?.reader, fileLinks)
-    context.workspaceImageLinks = imageLinks
+    (context.attachmentPreviews, context.workspaceFileLinks, context.workspaceImageLinks) = (
+      previews?.reader, links, links
+    )
   }
   func stop() {
     previews?.reader.invalidate()
     previews = nil
   }
-  private static func links(_ workspace: WorkspaceBrowserModel, report: @escaping IDAction)
-    -> WorkspaceFileLinks
-  {
-    let (source, store) = (workspace.source, workspace.source as? WorkspaceStore)
-    let readFamilyImage: (@MainActor (String) async throws -> Data)? =
-      if let store { { try await store.readChatImage($0) } } else { nil }
+  private static func links(
+    _ store: WorkspaceStore, openFile: @escaping @MainActor (WorkspaceFileTarget) -> Void,
+    report: @escaping IDAction
+  ) -> WorkspaceFileLinks {
+    let download: (@MainActor (String) -> Void)?
+    #if os(macOS)
+      download = asyncAction { await WorkspaceFileSaver.save($0, from: store, report: report) }
+    #else
+      download = asyncAction {
+        await WorkspaceFilePresenter.present($0, from: store, as: .share, report: report)
+      }
+    #endif
     return WorkspaceFileLinks(
-      root: { source.workingFolder }, home: { store?.environment?.home },
-      loadLocations: { await store?.loadEnvironment() }, canBrowseHost: { source.canBrowseHost },
+      root: { store.workingFolder }, home: { store.environment?.home },
+      loadLocations: { await store.loadEnvironment() }, canBrowseHost: { store.canBrowseHost },
       report: report,
       listFolder: { folder in
         var listing = WorkspaceFolderListing(files: [])
         var cursor: String?
         var pages = 0
         repeat {
-          let page = try await source.listDirectory(folder, after: cursor)
+          let page = try await store.listDirectory(folder, after: cursor)
           for entry in page.entries {
             if entry.kind == .directory {
               listing.folders.insert(entry.name)
@@ -257,27 +262,70 @@ final class MessageMediaEnvironment {
         listing.isComplete = cursor == nil
         return listing
       },
-      readImage: { path in
-        if let store { return try await store.readChatImage(path) }
-        guard case .image(_, let data) = try await source.readFile(path).preview else {
-          throw WorkspaceImageError.notAnImage
+      readImage: { try await store.readChatImage($0) },
+      readFamilyImage: { try await store.readChatImage($0) },
+      readVideo: { path, offset, length in
+        let part = try await store.readVideo(path, offset: offset, length: length)
+        return ChatVideoChunk(
+          data: part.data, offset: part.offset, totalLength: part.totalLength,
+          videoType: part.videoType)
+      },
+      downloadVideo: download,
+      open: openFile)
+  }
+}
+enum PullRequestAdapter {
+  private static let freshness: TimeInterval = 5 * 60
+  static func summaries(_ panel: PanelStore, now: Date = .now) -> [PullRequestSummary] {
+    guard panel.offersPullRequests, case .loaded(let list) = panel.pullRequests else { return [] }
+    return list.pullRequests.map { item in
+      let stored: PullRequestSummary.Status =
+        switch item.status {
+        case .open: .open
+        case .draft: .draft
+        case .merged: .merged
+        case .closed: .closed
+        case .unknown: .unknown
         }
-        return data
-      }, readFamilyImage: readFamilyImage, videoSource: source,
-      downloadVideo: WorkspaceActionsAdapter.actions(workspace, mention: nil, report: report)
-        .download,
-      open: { [weak workspace] target in
-        guard let workspace else { return }
-        Task {
-          if target.isFolder {
-            workspace.hideDocument()
-            if workspace.tab != .files { workspace.tab = .files }
-            await workspace.tree.reveal(target.path, expandingFolder: true)
-          } else {
-            await workspace.open(.file(path: target.path, line: target.line.map { UInt64($0) }))
+      let settled = stored == .merged || stored == .closed
+      let liveStatus: PullRequestSummary.Status? =
+        panel.liveConditions[item.url].map {
+          switch $0 {
+          case .merged: .merged
+          case .closed: .closed
+          case .conflict: .conflicts
+          case .checksFailing: .failing
+          case .checksRunning: .running
+          case .ready: .ready
+          case .draft: .draft
+          case .open: .open
+          case .unknown: .unknown
           }
         }
-      })
+      let status = settled ? stored : (liveStatus ?? stored)
+      let relation: String? =
+        switch item.relationship {
+        case "created": "Created in this session"
+        case "worked_on": "Worked on in this session"
+        case "attached": "Linked to this session"
+        case "inferred": "From the session's branch"
+        default: nil
+        }
+      let checked: String? = (item.stateCheckedAt?.unixDate).flatMap { date in
+        guard now.timeIntervalSince(date) >= freshness else { return nil }
+        let relative = RelativeDateTimeFormatter()
+        relative.unitsStyle = .short
+        return "Checked \(relative.localizedString(for: date, relativeTo: now))"
+      }
+      let detail = [relation, checked].compactMap(\.self).joined(separator: " \u{00B7} ")
+      let number = "\(item.numberPrefix)\(item.number)"
+      var summary = PullRequestSummary(
+        id: item.url, number: Int(clamping: item.number),
+        title: item.title ?? "Pull request \(number)", repo: item.repository, url: item.url,
+        status: status, detail: detail.isEmpty ? nil : detail)
+      summary.numberPrefix = item.numberPrefix
+      return summary
+    }
   }
 }
 enum AdvisorMapping {
@@ -487,11 +535,11 @@ enum SessionToolsAdapter {
   }
   static func setPullRequests(_ panel: PanelStore?, label: String?, on tray: inout ComposerTray) {
     let preview: [PullRequestSummary] =
-      if let panel, case .loaded(let rows, _) = PullRequestAdapter.state(panel) {
-        rows.enumerated().sorted {
+      panel.map {
+        PullRequestAdapter.summaries($0).enumerated().sorted {
           ($0.element.status.priority, $0.offset) < ($1.element.status.priority, $1.offset)
         }.map(\.element)
-      } else { [] }
+      } ?? []
     (tray.pullRequest, tray.pullRequestPreview, tray.pullRequestStatus) = (
       label, preview, preview.first?.status
     )
