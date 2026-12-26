@@ -12,9 +12,8 @@ use url::Url;
 
 use crate::errors::CoreError;
 use crate::events::SignInMethod;
-use crate::host::Clock;
+use crate::host::{Clock, ForeignHttp};
 use crate::macros::{export_fns, ffi_enums, ffi_records, fns, impl_fns};
-use crate::runtime::CoreTransport;
 
 ffi_enums! {
     [Clone, Copy, PartialEq, Eq]
@@ -89,14 +88,14 @@ fns! {
         base_url: server_url::display(&server_url::databricks_api_root(url)),
         server_name: None, server_version: None, min_client_version: None, auth_mode: None, native_redirect_uris: Vec::new(),
     };
-    pub(crate) async fn discover(transport: &CoreTransport, raw: &str, policy: UrlPolicy) -> Result<(Url, core::ServerDiscovery), CoreError> => {
+    pub(crate) async fn discover(transport: &ForeignHttp, raw: &str, policy: UrlPolicy) -> Result<(Url, core::ServerDiscovery), CoreError> => {
         let url = normalize(raw, policy)?;
         if server_url::is_databricks_workspace(&url) { return Ok((url.clone(), databricks_discovery(&url))); }
         let resp = transport.send(core::manifest_request(&url)).await?;
         Ok((url.clone(), core::discovery_from_response(&url, &resp)?))
     };
     pub(crate) async fn resolve(
-        transport: &CoreTransport, raw: &str, policy: UrlPolicy, recent: Option<RecentManifest>, clock: &dyn Clock,
+        transport: &ForeignHttp, raw: &str, policy: UrlPolicy, recent: Option<RecentManifest>, clock: &dyn Clock,
     ) -> Result<Resolved, CoreError> => {
         let (url, now) = (normalize(raw, policy)?, clock.monotonic_ms());
         let known = recent.filter(|r| r.url == url && now.saturating_sub(r.read_at_ms) < RECENT_READ_MS).map(|r| r.discovery);

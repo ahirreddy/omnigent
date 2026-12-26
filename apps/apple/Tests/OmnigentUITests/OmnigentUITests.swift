@@ -19,17 +19,10 @@ import XCTest
   }
   static func launch(
     _ test: XCTestCase, server custom: String? = nil, opening sid: String? = nil,
-    demo: Bool = false, extra: [String] = []
+    extra: [String] = []
   ) -> TouchAppSession {
-    let target =
-      demo ? "http://127.0.0.1:6767" : (custom ?? env["OMNIGENT_SERVER"] ?? "http://127.0.0.1:6767")
-    var args =
-      demo
-      ? [
-        "-OmnigentDemo", "-OmnigentTabsDirectory",
-        FileManager.default.temporaryDirectory.appendingPathComponent("ios-demo-tabs-\(UUID())")
-          .path,
-      ] : ["-omnigent.lastServer", target]
+    let target = custom ?? env["OMNIGENT_SERVER"] ?? "http://127.0.0.1:6767"
+    var args = ["-omnigent.lastServer", target]
     if let sid, let link = sessionLink(server: target, sessionID: sid) {
       args += ["-OmnigentOpenURL", link.absoluteString]
     }
@@ -61,31 +54,6 @@ import XCTest
       _ = waitUntil(5, focused)
     }
     field.typeText(text)
-  }
-  func showSidebar(until target: XCUIElement) {
-    for _ in 0..<3 where !target.shown(8) {
-      let toggle = app.buttons["phone-sidebar-toggle"].firstMatch
-      if toggle.exists, toggle.label == "Open sidebar" {
-        toggle.tap()
-        return
-      }
-      guard
-        let back = [
-          app.navigationBars.buttons["BackButton"], app.buttons["browser.sessions"],
-          app.navigationBars.buttons.firstMatch,
-        ].first(where: \.exists)
-      else { return }
-      back.tap()
-    }
-  }
-  func openPhoneTabOverview() {
-    let direct = app.buttons["tab-switcher"].firstMatch
-    if direct.isHittable {
-      direct.tap()
-    } else {
-      app.buttons["header-session-menu"].tap()
-      btnMatch("label BEGINSWITH 'Show All Tabs'").firstMatch.tap()
-    }
   }
   func waitUntil(_ timeout: TimeInterval = 10, _ cond: () -> Bool) -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
@@ -171,62 +139,6 @@ final class OmnigentUITests: XCTestCase {
     app.launchArguments = ["-omnigent.lastServer", "", "-ApplePersistenceIgnoreState", "YES"]
     app.launch()
     XCTAssertTrue(app.buttons["auth.connect"].shown() && app.textFields["auth.server-url"].exists)
-  }
-  @MainActor func testOfflineDemoSessionsComposerProjectBoardAndTabs() throws {
-    let ios = TouchAppSession.launch(
-      self, demo: true, extra: ["-omnigent.lastServer", "http://127.0.0.1:6767"])
-    let newSession = ios.elem("sidebar-new-session")
-    let input = ios.app.textViews["composer-input"].firstMatch
-    let (stop, browser) = (ios.app.buttons["composer-stop"], ios.elem("browser.tab"))
-    let cards = ios.btnMatch("identifier BEGINSWITH 'tab-overview-row-'")
-    let closes = ios.btnMatch("identifier BEGINSWITH 'tab-overview-close-'")
-    func otherTabs() -> Int {
-      guard ios.isPhone else { return ios.match("identifier BEGINSWITH 'tab-browser-'").count }
-      ios.openPhoneTabOverview()
-      let rows = ios.match("identifier BEGINSWITH 'tab-overview-row-'")
-      XCTAssertTrue(rows.firstMatch.shown(5))
-      ios.tap(ios.app.buttons["tab-overview-done"], "Done")
-      return rows.count - 1
-    }
-    let openOverview: TouchStep = .act { app in
-      if app.isPhone {
-        app.openPhoneTabOverview()
-      } else {
-        app.tap(app.app.buttons["tab-overview"], "overview menu")
-        app.tap(app.app.buttons["Show All Tabs"], "Show All Tabs")
-      }
-      XCTAssertTrue(app.elem("tab-overview-sheet").shown(5))
-    }
-    func openSession(_ sid: String) {
-      let row = ios.elem("session-row-\(sid)")
-      _ = (ios.showSidebar(until: row), XCTAssertTrue(row.exists, "no row for \(sid)"))
-      row.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.15)).tap()
-    }
-    try ios.run(
-      .act { $0.showSidebar(until: newSession) },
-      .exp(newSession.exists && !ios.app.buttons["auth.connect"].exists),
-      .clk(newSession, "New Session", 15), .exp(input.shown()),
-      .act { $0.type("Summarize the open questions", into: input) }, .btn("composer-send"),
-      .act { app in
-        if stop.shown() {
-          app.type("Also list the risks", into: input)
-          if stop.exists { XCTAssertTrue(app.app.buttons["composer-send"].exists) }
-          XCTAssertTrue(stop.gone(60))
-        }
-        openSession("demo-design")
-      }, .exp(input.shown(8)), .shot("composer-pending"),
-      .browser, .exp(browser.shown() && otherTabs() == 1))
-    for (sid, expectBrowser, wantTabs) in [("demo-question", false, 0), ("demo-design", true, 1)] {
-      openSession(sid)
-      XCTAssertTrue(
-        (expectBrowser ? browser.shown() : !browser.shown(2)) && otherTabs() == wantTabs)
-    }
-    try ios.run(
-      openOverview, .exp(cards.firstMatch.shown(5) && cards.count == 2 && closes.count == 1),
-      .act { _ in closes.firstMatch.tap() },
-      .exp(ios.waitUntil(5) { cards.count == 1 } && !closes.firstMatch.exists),
-      .btn("tab-overview-new"), .tap("newtab-browser"), openOverview,
-      .act { _ in cards.firstMatch.tap() }, .off("tab-overview-sheet", 5))
   }
 }
 

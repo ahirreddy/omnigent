@@ -17,7 +17,6 @@ pub mod creation;
 pub mod custom_agents;
 pub mod decisions;
 pub mod deeplink;
-pub mod demo;
 mod discovery;
 mod error;
 pub mod extensions;
@@ -59,7 +58,6 @@ pub mod terminal;
 pub(crate) mod testing;
 pub mod workflows;
 pub mod workspace;
-pub mod workspace_store;
 
 pub use client::{
     ClientCore, ClientEvent, ClientListener, CoreConfig, SLICE_KEY_HEADER, SLICE_KEY_QUERY,

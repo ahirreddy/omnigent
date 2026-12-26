@@ -172,7 +172,11 @@ private final class StubBrowserHost: BrowserTabHosting {
     let lim = SessionTabGroups()
     lim.liveLimit = 2
     for sid in ["a", "b", "c"] { lim.show(.session(sid)) }
-    let (session, pageID, host) = (try ServerSession.demo(), UUID(), StubBrowserHost())
+    let (session, pageID, host) = (
+      ServerSession(
+        connection: ConnectionStore(core: try makeClientCore(http: ScriptedServer().http))),
+      UUID(), StubBrowserHost()
+    )
     session.tabs.show(.session("one"))
     let busyStore = try req(session.tabs.current)
     let primary = try req(busyStore.selectedID)
@@ -317,11 +321,13 @@ private final class StubBrowserHost: BrowserTabHosting {
   #if os(iOS)
     @Test func phoneActivityEarlyLinksAndLaunchWait() async throws {
       let reqItem = PhoneWindowRequest(serverURL: team.absoluteString, sessionID: "conv_a")
-      let (copy, saved, demo) = try (
+      let (copy, saved, session) = try (
         req(PhoneWindowRequest(activity: reqItem.activity())),
-        req(PhoneWindowRequest(activity: reqItem.activity(restoring: true))), ServerSession.demo()
+        req(PhoneWindowRequest(activity: reqItem.activity(restoring: true))),
+        ServerSession(
+          connection: ConnectionStore(core: try makeClientCore(http: ScriptedServer().http)))
       )
-      defer { demo.connection.disconnect() }
+      defer { session.connection.disconnect() }
       var switches: [URL] = []
       let early = PhoneDeepLinks(selection: .local(nil)) { switches.append($0) }
       chk(
@@ -329,7 +335,7 @@ private final class StubBrowserHost: BrowserTabHosting {
         !reqItem.activity().isEligibleForHandoff,
         early.receive(try reqURL("omnigent://team.example.com/c/conv_a")))
       for _ in 0..<2 {
-        early.update(session: demo, restoringServer: local, knownServers: [team], in: .init())
+        early.update(session: session, restoringServer: local, knownServers: [team], in: .init())
       }
       let pageSel = NativeValue<Dest?>.local(nil)
       let links = PhoneDeepLinks(selection: pageSel) { _ in Issue.record("unexpected switch") }
@@ -337,8 +343,8 @@ private final class StubBrowserHost: BrowserTabHosting {
         switches == [team],
         !early.receive(reqURL(PairingCode(serverURL: team.absoluteString).text)),
         links.receive(reqURL("omnigent://127.0.0.1:6767/usage")), pageSel.value == nil)
-      await demo.signIn.connectNow(ServerSession.demoServerURL)
-      links.update(session: demo, knownServers: [], in: .init())
+      await session.signIn.connectNow(localBase)
+      links.update(session: session, knownServers: [], in: .init())
       #expect(pageSel.value == .usage)
     }
   #endif

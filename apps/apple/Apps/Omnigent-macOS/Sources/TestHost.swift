@@ -84,12 +84,12 @@ enum TestHost {
       desktop: DesktopController, flushDrafts: @escaping () -> Void = {},
       notificationPermission: any NotificationAuthorizing = DeniedNotifications(),
       launchArguments: [String] = [],
-      makeDemoSession: @escaping @MainActor () throws -> ServerSession = ServerSession.demo
+      makeSession: (@MainActor () throws -> ServerSession)? = nil
     ) -> AppServices {
       AppServices(
         desktop: desktop, defaults: defaults, browserDirectory: browserDirectory,
         flushDrafts: flushDrafts, notificationPermission: notificationPermission,
-        launchArguments: launchArguments, makeDemoSession: makeDemoSession)
+        launchArguments: launchArguments, makeSession: makeSession)
     }
   }
   final class DeniedNotifications: NotificationAuthorizing {
@@ -103,9 +103,9 @@ enum TestHost {
     let startLocalServer: () -> Void
     let startChaos: () -> Void
     let startUpdater: () -> Void
-    func run(isTestHost: Bool, isDemo: Bool) {
+    func run(isTestHost: Bool) {
       guard !isTestHost else { return }
-      if !isDemo { startLocalServer() }
+      startLocalServer()
       startChaos()
       startUpdater()
     }

@@ -1,4 +1,4 @@
-//! Sign-in, accounts, composer, attachments, demo upload, and paired-workspace FFI tests.
+//! Sign-in, accounts, composer, attachments, and paired-workspace FFI tests.
 
 #![allow(
     clippy::too_many_lines,
@@ -112,7 +112,7 @@ fn oidc_sign_in_renewal_sign_out_and_drop() {
     h.events.take();
     call! { h, c => c.sign_out().await }.unwrap();
     let weak = Arc::downgrade(&h.core.inner);
-    h.core = ClientCore::new_demo(h.clock.clone(), h.scheduler.clone()).unwrap();
+    h.core = Harness::new(UrlPolicy::Development).core;
     h.pump();
     eqs! {
         (h.http.count("/oauth/revoke"), lock(&h.store.items).len(), connection_errors(&h.events.all()).len()) => (1, 0, 1);
@@ -171,7 +171,7 @@ impl AttachmentTransport for ReportingUpload {
 }
 
 #[test]
-fn composer_uncertain_send_attachments_previews_and_demo_upload() {
+fn composer_uncertain_send_attachments_and_previews() {
     let mut h = connected();
     h.writable_session(SESSION);
     let core = Arc::clone(&h.core);
@@ -239,21 +239,6 @@ fn composer_uncertain_send_attachments_previews_and_demo_upload() {
         call! { h, c => c.attachment_preview(SESSION.into(), "message-image/../1".into()).await }
             .is_err()
     );
-
-    let mut demo = Harness::demo();
-    demo.connect_to("").unwrap();
-    demo.core.open_session("demo-design".into());
-    demo.pump();
-    let item = demo
-        .core
-        .add_attachment(
-            "demo-design".into(),
-            "s.png".into(),
-            Some("image/png".into()),
-            vec![0; 5 * 1024 * 1024 + 1],
-        )
-        .unwrap();
-    assert!(call! { demo, c => c.upload_attachment("demo-design".into(), item).await }.is_ok());
 }
 
 #[test]

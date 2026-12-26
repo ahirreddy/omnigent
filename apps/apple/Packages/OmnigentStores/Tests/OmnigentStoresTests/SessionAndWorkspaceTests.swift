@@ -117,11 +117,15 @@ struct ConversationStoreEventTests {
     store.sessionList.reset([rowSum("conv_a", 1, status: .running)])
     chk(
       await aok({ await conv.interrupt() }, store.sess()?.status == .running), !conv.errors.isEmpty)
-    let demo = try await demoSession()
-    defer { demo.store.closeConversation(demo.id) }
-    let exp = demo.conv.rows
-    demo.conv.applyRows(demo.conv.revision + 1, [.remove(id: "not a row")])
-    try await waitFor { demo.conv.rows == exp }
+    let rec = try await Live(items: [
+      #"{"id":"item_1","type":"message","role":"user","status":"completed","content":[{"type":"input_text","text":"Hello"}],"created_at":1}"#
+    ])
+    defer { rec.store.closeConversation("conv_a") }
+    try await waitFor { !rec.conv.rows.isEmpty }
+    let exp = rec.conv.rows
+    let before = rec.store.eventsApplied
+    rec.conv.applyRows(rec.conv.revision + 1, [.remove(id: "not a row")])
+    try await waitFor { rec.store.eventsApplied > before && rec.conv.rows == exp }
     let (orig, hidden, active) = (
       tRow("ans", text: "hi"), tRow("a", act: true, intr: true),
       tRow("u", role: .user, text: "work")

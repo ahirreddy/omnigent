@@ -297,7 +297,7 @@ extension AgentInfo {
     return NativeScrollPane(content: SizedContent(col, width: 300))
   }
 }
-/// Sample session console for the demo workspace.
+/// Fallback placeholder shown when no live terminal surface is attached.
 public struct TerminalPlaceholderView {
   private let harness: String?
   /// Creates the placeholder for `harness`.

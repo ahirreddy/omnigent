@@ -61,7 +61,7 @@ pub(crate) struct SessionDriver {
     pub(crate) instance: DriverInstance,
     pub(crate) session_id: String,
     pub(crate) sync: ConversationSync,
-    machine: Option<SessionStream<SplitMix64>>,
+    machine: SessionStream<SplitMix64>,
     pub(crate) handles: HashMap<AttemptId, Arc<dyn StreamHandle>>,
     pub(crate) timers: HashMap<u64, AbortHandle>,
     live_attempt: Option<AttemptId>,
@@ -106,7 +106,7 @@ impl_fns! {
     Engine {
         pub(crate) fn open_session(&mut self, session_id: &str) => {
             if !self.drivers.contains_key(session_id) {
-                let machine = (!self.is_demo()).then(|| SessionStream::new(StreamConfig::default(), Self::seeded(&mut self.jitter)));
+                let machine = SessionStream::new(StreamConfig::default(), Self::seeded(&mut self.jitter));
                 let instance = DriverInstance(self.next_driver);
                 self.next_driver += 1;
                 self.sessions.clear_stream_log(session_id);
@@ -125,13 +125,7 @@ impl_fns! {
             self.emit_transcript_reset(session_id);
             self.emit_paging(session_id);
             self.report_session_offline(session_id);
-            if !self.is_connected() { return; }
-            if self.is_demo() {
-                if let Some(request) = self.drivers.get_mut(session_id).map(|d| d.sync.open_stream()) {
-                    self.spawn_hydration(session_id, None, request);
-                    self.emit_session_link(session_id, ConnectionState::Live);
-                }
-            } else { self.stream_input(session_id, StreamInput::Start); }
+            if self.is_connected() { self.stream_input(session_id, StreamInput::Start); }
         };
         pub(crate) fn emit_session_link(&self, session_id: &str, state: ConnectionState) =>
             self.emit(CoreEvent::SessionLinkChanged { session_id: session_id.to_owned(), state: state.into() });
@@ -174,8 +168,8 @@ impl_fns! {
                 StreamInput::TimerFired { token } => { driver.timers.remove(&token.id); }
                 _ => {}
             }
-            let Some(machine) = driver.machine.as_mut() else { return; };
-            for output in machine.handle(now, input) { self.stream_output(session_id, output); }
+            let outputs = driver.machine.handle(now, input);
+            for output in outputs { self.stream_output(session_id, output); }
         };
         fn stream_output(&mut self, session_id: &str, output: StreamOutput) => match output {
             StreamOutput::Open { attempt } => self.open_stream(session_id, attempt),
@@ -203,11 +197,12 @@ impl_fns! {
         };
         pub(crate) fn stream_routed(&mut self, session_id: &str, instance: DriverInstance, attempt: AttemptId) => {
             let current = self.drivers.get(session_id).filter(|d| d.instance == instance)
-                .and_then(|d| d.machine.as_ref()).and_then(SessionStream::current_attempt);
+                .and_then(|d| d.machine.current_attempt());
             if current == Some(attempt) { self.open_routed_stream(session_id, attempt); }
         };
         fn open_routed_stream(&mut self, session_id: &str, attempt: AttemptId) => {
-            let (Some(link), Some(streams)) = (self.link.clone(), self.transports.streams.clone()) else { return; };
+            let Some(link) = self.link.clone() else { return; };
+            let streams = Arc::clone(&self.transports.streams);
             let path = format!("/v1/sessions/{session_id}/stream");
             let slice_key = self.sessions.slice_key(&path);
             let Some(driver) = self.drivers.get_mut(session_id) else { return; };

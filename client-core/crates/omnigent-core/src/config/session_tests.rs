@@ -5,7 +5,6 @@ use super::*;
 use crate::client::sessions::SessionSummary;
 use crate::client::sessions::test_support::summary_of;
 use crate::client::test_support::fixture_json;
-use crate::demo::{demo_catalog, demo_configuration};
 use crate::sandbox_state::LaunchStage;
 use crate::testing::{asserts, chk, eqs};
 use serde_json::{Value, json};
@@ -29,6 +28,67 @@ fn fx_fields(name: &str, key: &str) -> Value {
         }
     }
     value
+}
+fn test_configuration() -> SessionConfiguration {
+    let model = |id: &str, name: &str, is_default: Option<bool>, efforts: &[&str]| ModelChoice {
+        id: id.into(),
+        display_name: Some(name.into()),
+        is_default,
+        supported_reasoning_efforts: Some(
+            efforts
+                .iter()
+                .map(|e| ReasoningChoice {
+                    reasoning_effort: (*e).into(),
+                    description: None,
+                })
+                .collect(),
+        ),
+        title: name.into(),
+        value: id.into(),
+        ..ModelChoice::default()
+    };
+    SessionConfiguration {
+        agent_id: Some("sample-codex".into()),
+        harness: Some("codex-native".into()),
+        wrapper: Some("codex-native-ui".into()),
+        model_override: Some("sample-balanced".into()),
+        base_model: Some("sample-balanced".into()),
+        model_reported: Some(true),
+        effort_reported: Some(true),
+        host_id: Some("test-host".into()),
+        host_online: Some(true),
+        runner_online: Some(true),
+        models: vec![
+            model(
+                "sample-balanced",
+                "Sample Balanced",
+                Some(true),
+                &["low", "high"],
+            ),
+            model("sample-fast", "Sample Fast", None, &["low"]),
+        ],
+        ..SessionConfiguration::default()
+    }
+}
+fn test_catalog() -> ConfigurationCatalog {
+    ConfigurationCatalog {
+        host: Some(ConfigurationHost {
+            host_id: "test-host".into(),
+            name: "Host".into(),
+            status: "online".into(),
+            configured_harnesses: Some(vec![
+                HarnessStatus {
+                    harness: "codex-native".into(),
+                    readiness: HarnessReadiness::Ready,
+                },
+                HarnessStatus {
+                    harness: "claude-native".into(),
+                    readiness: HarnessReadiness::Ready,
+                },
+            ]),
+        }),
+        ..ConfigurationCatalog::default()
+    }
 }
 
 #[test]
@@ -77,13 +137,13 @@ fn model_report_labels_and_sandbox_launch_lifecycle() {
 
 #[test]
 fn configuration_edit_and_harness_switch_safety() {
-    let mut cur = demo_configuration();
+    let mut cur = test_configuration();
     cur.effort = Some("high".into());
     let mut edit = ConfigurationEdit::new(cur.clone());
     edit.select_model(Some("sample-fast".into()));
     let (e_none, e_ok) = (edit.effort.is_none(), edit.validate(&cur).is_ok());
     edit.effort = Some("high".into());
-    let mut hidden = demo_configuration();
+    let mut hidden = test_configuration();
     hidden
         .models
         .push(ModelChoice::from_value(&val(r#"{"id":"hidden","hidden":true}"#)).unwrap());
@@ -91,7 +151,7 @@ fn configuration_edit_and_harness_switch_safety() {
     att.model = Some("hidden".into());
     let att_err = att.validate(&hidden).is_err();
     hidden.model_override = Some("hidden".into());
-    let orig = demo_configuration();
+    let orig = test_configuration();
     let mut pending = ConfigurationEdit::new(orig.clone());
     pending.model = Some("sample-fast".into());
     let mut shrunk = orig.clone();
@@ -106,7 +166,7 @@ fn configuration_edit_and_harness_switch_safety() {
         ..HarnessChoice::default()
     };
     let target = choice("target", "claude-native", true);
-    let cat = demo_catalog();
+    let cat = test_catalog();
     let map = vec![
         HarnessStatus {
             harness: "claude-native".into(),
@@ -120,7 +180,7 @@ fn configuration_edit_and_harness_switch_safety() {
     let auth = ConfigurationCatalog {
         agents: vec![target.clone()],
         host: Some(ConfigurationHost {
-            host_id: "demo-host".into(),
+            host_id: "test-host".into(),
             name: "Host".into(),
             status: "online".into(),
             configured_harnesses: Some(map),
@@ -177,7 +237,7 @@ fn sparse_projection_readiness_matrix_and_older_saved_configs() {
         );
     }
     let leg = fx("SessionConfiguration--ConfigurationFlagsDecodeFromOlderSavedConfiguration");
-    let mut saved = demo_configuration().to_value();
+    let mut saved = test_configuration().to_value();
     for key in leg["remove_keys"].as_array().unwrap() {
         saved.as_object_mut().unwrap().remove(key.as_str().unwrap());
     }

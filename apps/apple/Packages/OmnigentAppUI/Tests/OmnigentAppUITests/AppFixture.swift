@@ -46,14 +46,6 @@ final class Opened {
   var binding: NativeValue<Dest?> { .init(get: { self.page }, set: { self.page = $0 }) }
 }
 
-func connectedDemo() async throws -> ServerSession {
-  SystemSideEffects.install()
-  let sess = try ServerSession.demo()
-  await sess.connection.connect(serverURL: ServerSession.demoServerURL)
-  #expect(sess.isSignedIn, "phase: \(sess.connection.phase)")
-  await wait("demo") { sess.connection.sessionList.isLoaded }
-  return sess
-}
 nonisolated func threeSessionServer() -> ScriptedServer {
   let (srv, ids) = (newSessionServer(), ["conv_a", "conv_b", "conv_c"])
   let rows = ids.enumerated().map {
@@ -63,9 +55,11 @@ nonisolated func threeSessionServer() -> ScriptedServer {
   for (idx, id) in ids.enumerated() { srv.json("/v1/sessions/\(id)", rows[idx]) }
   return srv
 }
-func signedInSession(_ srv: ScriptedServer) async throws -> ServerSession {
+func signedInSession(
+  _ srv: ScriptedServer, streams: any EventStreamTransport = FakeEventStreamTransport()
+) async throws -> ServerSession {
   ServerSession(
-    connection: try await signedInStore(srv, listLoaded: true),
+    connection: try await signedInStore(srv, streams: streams, listLoaded: true),
     opener: OmnigentAppUI.ExternalURLOpener { _ in true })
 }
 func connectedView(_ sess: ServerSession, _ sel: WindowSelection) -> ConnectedServerView {
@@ -75,7 +69,7 @@ func connectedView(_ sess: ServerSession, _ sel: WindowSelection) -> ConnectedSe
     serverSwitching: nil)
 }
 func makeClientCore(
-  http: any HttpTransport, streams: FakeEventStreamTransport = FakeEventStreamTransport(),
+  http: any HttpTransport, streams: any EventStreamTransport = FakeEventStreamTransport(),
   scheduler: any Scheduler = TaskScheduler(),
   secureStore: InMemorySecureStore = InMemorySecureStore(),
   config: HostConfig = HostConfig(urlPolicy: .development, oidcRedirect: .none)
@@ -86,7 +80,7 @@ func makeClientCore(
 }
 func signedInStore(
   _ srv: ScriptedServer, url: String = localBase,
-  streams: FakeEventStreamTransport = FakeEventStreamTransport(), listLoaded: Bool = false
+  streams: any EventStreamTransport = FakeEventStreamTransport(), listLoaded: Bool = false
 ) async throws -> ConnectionStore {
   SystemSideEffects.install()
   let store = ConnectionStore(core: try makeClientCore(http: srv.http, streams: streams))

@@ -143,9 +143,7 @@ impl_fns! {
         };
         pub(crate) fn projects_loaded(&mut self, read: u64, periodic: bool, result: Result<(Vec<ProjectSummary>, CoreSortMode), SessionError>) => {
             if read != self.list.folders.projects_read || !self.is_connected() { return; }
-            if !self.is_demo() {
-                self.list.folders.poll = Some(self.host.post_after(PROJECT_POLL_INTERVAL_MS, &self.tx, Msg::List(ListMsg::PollProjects(read))));
-            }
+            self.list.folders.poll = Some(self.host.post_after(PROJECT_POLL_INTERVAL_MS, &self.tx, Msg::List(ListMsg::PollProjects(read))));
             self.list.folders.projects_answered = true;
             match result {
                 Ok((projects, mode)) => {

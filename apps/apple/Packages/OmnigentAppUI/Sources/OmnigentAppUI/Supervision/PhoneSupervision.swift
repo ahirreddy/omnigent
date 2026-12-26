@@ -47,9 +47,9 @@ public import OmnigentStores
     return webHosts[ObjectIdentifier(connection)]?.host
   }
   /// Returns the shared `EmbeddedWebPagesHost` for `connection`, creating one lazily if needed.
-  func webPages(for connection: ConnectionStore, isDemo: Bool = false) -> EmbeddedWebPagesHost {
+  func webPages(for connection: ConnectionStore) -> EmbeddedWebPagesHost {
     if let existing = existingWebPages(for: connection) { return existing }
-    let created = EmbeddedWebPagesHost(connection: connection, isDemo: isDemo)
+    let created = EmbeddedWebPagesHost(connection: connection)
     webHosts[ObjectIdentifier(connection)] = WebHostEntry(connection: connection, host: created)
     return created
   }

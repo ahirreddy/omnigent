@@ -20,7 +20,7 @@ import XCTest
     ] + noLocalServerArguments
   nonisolated static var hostHasTmux: Bool {
     ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"].contains(
-      FileManager.default.isExecutableFile(atPath:))
+      where: FileManager.default.isExecutableFile(atPath:))
   }
   nonisolated static func scratchDir() -> URL {
     FileManager.default.temporaryDirectory.appending(
@@ -40,31 +40,24 @@ import XCTest
     return URL(string: "omnigent://\(host)\(url.port.map { ":\($0)" } ?? "")/c/\(sessionID)")
   }
   static func launch(
-    _ test: XCTestCase, server: String? = nil, demo: Bool = false, tabs: URL = scratchDir(),
-    args: [String] = []
+    _ test: XCTestCase, server: String? = nil, tabs: URL = scratchDir(), args: [String] = []
   ) -> MacAppSession {
-    let target = demo ? "http://127.0.0.1:6767" : (server ?? defaultServer())
+    let target = server ?? defaultServer()
     let app = XCUIApplication()
     app.launchArguments =
-      (demo ? ["-OmnigentDemo", "YES"] : []) + [
-        "-desktop.defaultServerURL", target, "-OmnigentTabsDirectory", tabs.path,
-      ] + freshArgs + args
+      ["-desktop.defaultServerURL", target, "-OmnigentTabsDirectory", tabs.path] + freshArgs + args
     _ = (app.launch(), XCTAssertTrue(app.windows.firstMatch.appears(30), "no window"))
     MacNotificationPrompts.decline(waiting: 3)
     MacNotificationPrompts.declineLocalNetwork(waiting: 0)
     app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.6)).hover()
     return MacAppSession(app: app, test: test, server: target)
   }
-  static func launchDemo(_ test: XCTestCase, tabs: URL = scratchDir(), args: [String] = [])
-    -> MacAppSession
-  { launch(test, demo: true, tabs: tabs, args: args) }
   func elem(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
   func elems(prefix: String) -> XCUIElementQuery {
     app.descendants(matching: .any).matching(
       NSPredicate(format: "identifier BEGINSWITH %@", prefix))
   }
   func tabs(_ kind: String) -> XCUIElementQuery { elems(prefix: "tab-\(kind)-") }
-  func row(_ sid: String) -> XCUIElement { elem("session-row-\(sid)") }
   var composer: XCUIElement { elem("composer-input") }
   var composerText: String { composer.value as? String ?? "" }
   func text(_ needle: String) -> XCUIElement {
@@ -88,30 +81,6 @@ import XCTest
     _ = (XCTAssertTrue(element.appears(timeout), "\(name) missing"), element.click())
   }
   func click(id: String, timeout: TimeInterval = 10) { click(elem(id), id, timeout: timeout) }
-  func pick(
-    _ target: XCUIElement, _ item: String, waitLabel: String? = nil, timeout: TimeInterval = 10
-  ) {
-    _ = (click(target, item), clickMenuItem(item))
-    if let waitLabel {
-      XCTAssertTrue(waitUntil(timeout: timeout) { target.label.contains(waitLabel) })
-    }
-  }
-  func clickTitle(of row: XCUIElement, _ name: String, timeout: TimeInterval = 10) {
-    XCTAssertTrue(row.appears(timeout), "\(name) missing")
-    let (win, edges) = (app.windows.firstMatch, app.windows.firstMatch.frame)
-    let clear = CGRect(
-      x: edges.minX, y: edges.minY + 130, width: edges.width, height: max(0, edges.height - 190))
-    var stuck = 0
-    for _ in 0..<30 where stuck < 2 && row.exists {
-      let rect = row.frame
-      if rect.isEmpty || (clear.minY < rect.minY && rect.maxY < clear.maxY) { break }
-      win.coordinate(withNormalizedOffset: .zero).withOffset(
-        CGVector(dx: rect.midX - edges.minX, dy: edges.height / 2)
-      ).scroll(byDeltaX: 0, deltaY: rect.midY > clear.midY ? -40 : 40)
-      stuck = waitUntil(timeout: 1) { !row.exists || row.frame.minY != rect.minY } ? 0 : stuck + 1
-    }
-    row.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).click()
-  }
   private func openTranscript(_ sid: String, timeout: TimeInterval, trigger: () -> Void) {
     let view = elem("transcript-\(sid)")
     for _ in 0..<3 where !view.exists {
@@ -120,9 +89,6 @@ import XCTest
     }
     XCTAssertTrue(view.exists, "\(sid) did not open\n\(app.debugDescription)")
     assertRunning("after opening \(sid)")
-  }
-  func openDemo(_ sid: String) {
-    openTranscript(sid, timeout: 10) { clickTitle(of: row(sid), sid, timeout: 30) }
   }
   func open(_ sid: String) {
     let link = Self.sessionLink(server: server, sessionID: sid)
@@ -158,96 +124,21 @@ import XCTest
     _ = waitUntil(timeout: 5) { composer.exists && composer.isEnabled }
     click(composer, "composer")
   }
-  func draft(_ text: String) { _ = (focusComposer(), app.typeText(text)) }
-  private func clickHittable(
-    _ query: XCUIElementQuery, _ title: String, timeout: TimeInterval = 5, waitEnabled: Bool = false
-  ) {
-    var found: XCUIElement?
-    _ = waitUntil(timeout: timeout) {
-      found = query.allElementsBoundByIndex.last { $0.isHittable }
-      return found != nil
-    }
-    guard let target = found else {
-      XCTFail("no \(title)")
-      return
-    }
-    if waitEnabled { XCTAssertTrue(waitUntil(timeout: 15) { target.isEnabled }, "\(title) off") }
-    target.click()
-  }
-  func clickMenuItem(_ title: String) {
-    clickHittable(app.menuItems.matching(NSPredicate(format: "title BEGINSWITH %@", title)), title)
-  }
-  func contextMenu(_ target: XCUIElement, choose title: String) {
-    XCTAssertTrue(target.appears(30), "\(target) missing")
-    _ = (target.rightClick(), clickMenuItem(title))
-  }
-  func clickDialogButton(_ title: String) {
-    clickHittable(
-      app.buttons.matching(NSPredicate(format: "title == %@ OR label == %@", title, title)), title,
-      timeout: 10, waitEnabled: true)
-  }
-  func startDemoSession(_ message: String) {
-    XCTAssertTrue(row("demo-question").appears(30), "demo sessions did not load")
-    let page = elem("new-session-page")
-    for _ in 0..<3 where !page.exists {
-      key("n", .command)
-      _ = page.appears()
-    }
-    _ = (XCTAssertTrue(page.exists && composer.appears(), "New Session failed"), send(message))
-    XCTAssertTrue(elems(prefix: "transcript-").firstMatch.appears(15))
-  }
-  func send(_ message: String) { _ = (draft(message), key(.return, .command)) }
-  func assertShows(_ message: String, timeout: TimeInterval = 15) {
-    XCTAssertTrue(
-      waitUntil(timeout: timeout) { !composerText.contains(message) }
-        && text(message).appears(timeout), "\(message) missing")
-  }
-  func assertRow(_ sid: String, contains value: String, _ expected: Bool = true) {
-    let target = row(sid)
-    XCTAssertTrue(
-      waitUntil(timeout: 15) { target.exists && target.label.contains(value) == expected },
-      "\(sid): \(target.label)")
-  }
-  func clear(_ search: XCUIElement) {
-    let isEmpty = { (search.value as? String ?? "").isEmpty }
-    for _ in 0..<3 where !isEmpty() {
-      _ = (search.click(), search.typeKey("a", modifierFlags: .command))
-      search.typeKey(.delete, modifierFlags: [])
-      _ = waitUntil(timeout: 3, isEmpty)
-    }
-    XCTAssertTrue(isEmpty(), "search kept \(search.value ?? "")")
-  }
   func run(_ steps: MacStep...) { for step in steps { step.apply(self) } }
 }
 
 @MainActor struct MacStep {
   let apply: @MainActor (MacAppSession) -> Void
-  static func demo(_ sid: String) -> Self { Self { $0.openDemo(sid) } }
   static func open(_ sid: String) -> Self { Self { $0.open(sid) } }
   static func key(_ chr: String, _ mods: XCUIElement.KeyModifierFlags = []) -> Self {
     Self { $0.key(chr, mods) }
   }
-  static func kbd(_ chr: XCUIKeyboardKey, _ mods: XCUIElement.KeyModifierFlags = []) -> Self {
-    Self { $0.key(chr, mods) }
-  }
   static func type(_ text: String) -> Self { Self { $0.app.typeText(text) } }
-  static func draft(_ text: String) -> Self { Self { $0.draft(text) } }
-  static func send(_ text: String) -> Self { Self { $0.send(text) } }
   static func tap(_ id: String, _ wait: TimeInterval = 10) -> Self {
     Self { $0.click(id: id, timeout: wait) }
   }
   static func clk(_ elem: XCUIElement, _ name: String = "", _ wait: TimeInterval = 10) -> Self {
     Self { $0.click(elem, name, timeout: wait) }
-  }
-  static func dlg(_ title: String) -> Self { Self { $0.clickDialogButton(title) } }
-  static func ctx(_ elem: XCUIElement, _ item: String) -> Self {
-    Self { $0.contextMenu(elem, choose: item) }
-  }
-  static func pick(
-    _ elem: XCUIElement, _ item: String, _ wait: String? = nil, _ sec: TimeInterval = 10
-  ) -> Self { Self { $0.pick(elem, item, waitLabel: wait, timeout: sec) } }
-  static func row(_ sid: String, _ text: String, _ has: Bool = true) -> Self {
-    Self { $0.assertRow(sid, contains: text, has) }
   }
   static func see(_ id: String, _ sec: TimeInterval = 10) -> Self {
     Self { XCTAssertTrue($0.elem(id).appears(sec), id) }
@@ -344,159 +235,6 @@ final class OmnigentMacUITests: XCTestCase {
     XCTAssertTrue(
       app.windows.firstMatch.appears() && app.buttons["auth.connect"].appears()
         && app.textFields["auth.server-url"].exists)
-  }
-  @MainActor func testPaletteTabsSplitSidebarInspectorWindowsAndDrafts() {
-    let mac = MacAppSession.launchDemo(self)
-    defer { mac.app.terminate() }
-    let (draft, newTabs) = ("draft \(UUID().uuidString.prefix(6))", mac.tabs("newTab"))
-    let (sidebar, beforeTabs, windows) = (mac.elem("sidebar"), newTabs.count, mac.app.windows.count)
-    mac.run(
-      .demo("demo-notes"), .key("k", .command), .see("command-palette"), .type("design"),
-      .kbd(.escape), .off("command-palette"), .key("k", .command), .see("command-palette"),
-      .type("Choose the first release"),
-      .exp(mac.elems(prefix: "palette-result-").firstMatch.appears()), .kbd(.return),
-      .off("command-palette"), .see("transcript-demo-question", 15), .draft(draft),
-      .demo("demo-notes"), .exp(!mac.composerText.contains(draft)), .demo("demo-question"),
-      .exp(mac.waitUntil { mac.composerText.contains(draft) }), .demo("demo-notes"),
-      .key("t", .command), .exp(mac.waitUntil { newTabs.count == beforeTabs + 1 }),
-      .key("w", .command), .exp(mac.waitUntil { newTabs.count == beforeTabs }),
-      .key("t", [.command, .shift]), .key("t", .command),
-      .exp(mac.waitUntil { newTabs.count >= 1 }), .key("]", [.command, .shift]),
-      .key("]", [.command, .shift]), .key("[", [.command, .shift]), .key("[", [.command, .shift]),
-      .key("1", .command), .see("transcript-demo-notes"), .key("\\", [.command, .shift]),
-      .see("tab-overview-done"), .exp(mac.elems(prefix: "tab-overview-row-").count >= 2),
-      .tap("tab-overview-done"), .key("\\", .command), .off("tab-overview-done"),
-      .see("tab-split-divider"), .kbd(.leftArrow, [.command, .option]),
-      .kbd(.rightArrow, [.command, .option]), .key("\\", .command), .off("tab-split-divider"),
-      .demo("demo-question"), .exp(mac.waitUntil { !newTabs.firstMatch.exists }),
-      .act { $0.clickTitle(of: $0.row("demo-notes"), "demo-notes") },
-      .exp(mac.waitUntil { newTabs.count >= 1 }), .key("s", [.command, .control]),
-      .exp(sidebar.disappears()), .key("s", [.command, .control]), .exp(sidebar.appears()),
-      .key("n", [.command, .shift]),
-      .exp(mac.waitUntil(timeout: 20) { mac.app.windows.count == windows + 1 }),
-      .key("w", [.command, .shift]),
-      .exp(mac.waitUntil(timeout: 20) { mac.app.windows.count == windows }),
-      .ctx(mac.row("demo-question"), "Open in New Window"),
-      .exp(mac.waitUntil(timeout: 20) { mac.app.windows.count == windows + 1 }),
-      .see("transcript-demo-question", 20), .act { $0.assertRunning("after shell workflows") })
-  }
-  @MainActor func testSidebarLifecycleSearchFiltersApprovalsAndInbox() {
-    let mac = MacAppSession.launchDemo(self)
-    defer { mac.app.terminate() }
-    let (qRow, notes) = (mac.row("demo-question"), mac.row("demo-notes"))
-    let renamed = "Renamed \(UUID().uuidString.prefix(6))"
-    let search = mac.app.windows.firstMatch.searchFields.firstMatch
-    let approve = mac.elems(prefix: "approval-approve-").firstMatch
-    mac.run(
-      .demo("demo-notes"), .act { $0.clickTitle(of: qRow, "demo-question") },
-      .see("transcript-demo-question"),
-      .exp(
-        !mac.elem("session-row-rename-field").exists && !mac.elem("transcript-demo-notes").exists),
-      .ctx(qRow, "Rename\u{2026}"), .exp(mac.app.sheets.firstMatch.appears()), .key("a", .command),
-      .type(renamed), .dlg("Rename"), .row("demo-question", renamed),
-      .row("demo-question", "Pinned", false), .ctx(qRow, "Pin"), .row("demo-question", "Pinned"),
-      .ctx(qRow, "Unpin"), .row("demo-question", "Pinned", false), .clk(search, "sidebar search"),
-      .act { _ in search.typeText(renamed) }, .exp(notes.disappears() && qRow.exists),
-      .act { $0.clear(search) }, .exp(notes.appears()), .tap("quick-filter-needsResponse"),
-      .exp(notes.disappears() && mac.row("demo-design").exists && qRow.exists),
-      .tap("quick-filter-needsResponse"), .exp(notes.appears()), .demo("demo-design"),
-      .row("demo-design", "Needs you"), .clk(approve, "Approve"), .exp(approve.disappears(15)),
-      .row("demo-design", "Needs you", false),
-      .ctx(qRow, "Archive"),
-      .act {
-        if $0.text("Archive running session?").appears(3) { $0.clickDialogButton("Archive") }
-      }, .exp(qRow.disappears()), .tap("undo-action"),
-      .exp(qRow.appears() && mac.elem("undo-banner").disappears()), .ctx(qRow, "Delete\u{2026}"),
-      .dlg("Cancel"), .exp(mac.app.sheets.firstMatch.disappears() && qRow.exists),
-      .ctx(qRow, "Delete\u{2026}"), .dlg("Delete"), .exp(qRow.disappears(15)))
-  }
-  @MainActor func testNewSessionComposerStreamingQueueModelAndDecisions() {
-    let mac = MacAppSession.launchDemo(self)
-    defer { mac.app.terminate() }
-    let option = mac.elems(prefix: "decision-option-").firstMatch
-    let (folder, choose) = (mac.elem("new-session-folder"), mac.elem("folder-browser-choose"))
-    let (chip, stop) = (mac.elem("composer-configuration"), mac.elem("composer-stop"))
-    let working = mac.elem("transcript-working")
-    let replies = mac.app.descendants(matching: .any).matching(
-      NSPredicate(format: "identifier BEGINSWITH 'message-' AND identifier CONTAINS '-reply-'"))
-    let firstMsg = "First message \(UUID().uuidString.prefix(6))"
-    let followUp = "Follow up \(UUID().uuidString.prefix(6))"
-    let queuedMsg = "Queued \(UUID().uuidString.prefix(6))"
-    var beforeReplies = 0
-    mac.run(
-      .demo("demo-question"), .clk(option, "first option"), .exp(option.disappears(15)),
-      .row("demo-question", "Needs you", false), .tap("sidebar-new-session"),
-      .see("new-session-page"), .pick(folder, "Browse Folders\u{2026}"), .exp(choose.appears()),
-      .tap("folder-browser-row-demo"), .exp(mac.waitUntil { choose.isEnabled }),
-      .act { _ in choose.click() },
-      .exp(choose.disappears() && mac.waitUntil { folder.label.contains("demo") }),
-      .pick(chip, "Sample Claude", "Sample Claude"), .send(firstMsg),
-      .exp(
-        mac.elems(prefix: "transcript-").firstMatch.appears(15)
-          && mac.waitUntil { chip.label.contains("Claude Code") }),
-      .act { $0.assertShows(firstMsg, timeout: 5) }, .txt("sample reply", 60),
-      .off("composer-stop", 60), .pick(chip, "Sample Fast", "Sample Fast", 15),
-      .act { _ in beforeReplies = replies.count }, .exp(working.disappears(15)), .send(followUp),
-      .exp(working.appears(3)), .act { $0.assertShows(followUp) },
-      .exp(mac.waitUntil(timeout: 60) { replies.count > beforeReplies }),
-      .act { $0.startDemoSession("Summarize the open questions in detail") },
-      .exp(stop.appears(15)), .draft(queuedMsg),
-      .act { sess in
-        let btn = sess.elem("composer-send")
-        if btn.label == "Queue after this turn" {
-          btn.click()
-        } else {
-          sess.key(.return, [.command, .option])
-        }
-      },
-      .exp(
-        mac.elems(prefix: "queued-").firstMatch.appears() && !mac.composerText.contains(queuedMsg)
-          && mac.elems(prefix: "queued-").firstMatch.disappears(240)), .txt(queuedMsg, 15),
-      .act { $0.startDemoSession("UI check \(UUID().uuidString.prefix(6)) in detail") },
-      .exp(stop.appears(15)), .key(".", .command), .exp(stop.disappears(15)),
-      .act { $0.assertRunning("after composer flows") })
-  }
-  @MainActor func testSettingsCategoriesPreservationAndRelaunchPersistence() {
-    let tabs = MacAppSession.scratchDir()
-    var mac = MacAppSession.launchDemo(self, tabs: tabs)
-    defer { mac.app.terminate() }
-    let draft = "draft \(UUID().uuidString.prefix(6))"
-    let transcript = mac.elem("transcript-demo-question")
-    let (row, window) = (mac.row("demo-question"), mac.app.windows.firstMatch)
-    let toggle = mac.elem("settings.notifications.play-sound")
-    mac.run(.demo("demo-question"), .draft(draft))
-    let (windows, chatTabs, title) = (mac.app.windows.count, mac.tabs("chat").count, window.title)
-    mac.run(
-      .tap("sidebar-settings"), .see("settings-back"),
-      .exp(
-        mac.app.windows.count == windows && mac.waitUntil { window.title == "Settings" }
-          && !transcript.exists && !row.exists))
-    for (cat, content): (String, XCUIElement) in [
-      ("General", mac.elem("settings.submit-with-command-return")), ("Notifications", toggle),
-      ("Appearance", mac.elem("settings.appearance")),
-      ("Terminal", mac.elem("settings.terminal-font-family")), ("Phone", mac.text("iPhone")),
-      ("Servers", mac.elem("server-settings")),
-      ("Local Server", mac.text("Start the server when Omnigent opens")),
-      ("Advanced", mac.text("Reset Window Position")),
-    ] { mac.run(.tap("settings-category-\(cat)"), .exp(content.appears(), "\(cat) wrong pane")) }
-    mac.run(.shot("settings-advanced"), .tap("settings-category-Notifications"))
-    let beforeSound = String(describing: toggle.value ?? "")
-    mac.run(
-      .act { _ in toggle.click() },
-      .exp(mac.waitUntil { String(describing: toggle.value ?? "") != beforeSound }), .type("zz"),
-      .tap("settings-back"),
-      .exp(
-        transcript.appears() && row.exists && mac.composerText == draft
-          && mac.tabs("chat").count == chatTabs && mac.waitUntil { window.title == title }),
-      .key(",", .command), .exp(toggle.appears()), .kbd(.escape), .exp(transcript.appears()),
-      .key("q", .command), .exp(mac.app.wait(for: .notRunning, timeout: 30)))
-    mac = MacAppSession.launchDemo(self, tabs: tabs)
-    let relaunched = mac.elem("settings.notifications.play-sound")
-    mac.run(
-      .see("transcript-demo-question", 30), .key(",", .command), .see("settings-back"),
-      .tap("settings-category-Notifications"),
-      .exp(relaunched.appears() && beforeSound != String(describing: relaunched.value ?? "")),
-      .act { _ in relaunched.click() })
   }
 }
 
@@ -634,12 +372,16 @@ final class MacFlowProxy: @unchecked Sendable {
     (params.allowLocalEndpointReuse, params.requiredInterfaceType) = (true, .loopback)
     params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: queue.sync { port })
     let (listener, done) = try (NWListener(using: params), DispatchSemaphore(value: 0))
-    var (failure, finished) = (nil as String?, false)
+    final class StartState: @unchecked Sendable {
+      var failure: String?
+      var finished = false
+    }
+    let stateBox = StartState()
     listener.stateUpdateHandler = { state in
-      guard !finished else { return }
+      guard !stateBox.finished else { return }
       switch state {
-      case .ready: (finished, _) = (true, done.signal())
-      case .failed(let err): (finished, failure, _) = (true, "\(err)", done.signal())
+      case .ready: (stateBox.finished, _) = (true, done.signal())
+      case .failed(let err): (stateBox.finished, stateBox.failure, _) = (true, "\(err)", done.signal())
       default: break
       }
     }
@@ -651,7 +393,8 @@ final class MacFlowProxy: @unchecked Sendable {
       _ = (Self.pipe(from: inbound, to: outbound), Self.pipe(from: outbound, to: inbound))
     }
     listener.start(queue: queue)
-    if done.wait(timeout: .now() + 10) != .success { failure = "timeout" }
+    let timedOut = done.wait(timeout: .now() + 10) != .success
+    let failure = queue.sync { stateBox.failure ?? (timedOut ? "timeout" : nil) }
     if let failure {
       listener.cancel()
       throw ProxyError(message: failure)

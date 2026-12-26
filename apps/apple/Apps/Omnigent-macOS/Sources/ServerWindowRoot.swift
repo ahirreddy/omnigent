@@ -131,7 +131,7 @@ import OmnigentUIComponents
     let local = desktop.localServer
     if local.capability.isAvailable,
       Self.resumesLocalServer(
-        boundTo: id.serverURL, isDemo: services.isDemo,
+        boundTo: id.serverURL,
         localServerIsRunning: local.server.endpoint != nil,
         isServed: {
           do throws(LocalServerError) { return try local.isListening(at: $0) } catch {
@@ -260,9 +260,8 @@ import OmnigentUIComponents
   }
   static func sameServer(_ lhs: URL?, _ rhs: URL?) -> Bool { ServerSession.sameServer(lhs, rhs) }
   static func resumesLocalServer(
-    boundTo serverURL: URL?, isDemo: Bool, localServerIsRunning: Bool, isServed: (URL) -> Bool
+    boundTo serverURL: URL?, localServerIsRunning: Bool, isServed: (URL) -> Bool
   ) -> Bool {
-    guard !isDemo else { return false }
     guard let serverURL else { return true }
     return LocalInstall.isLocalInstall(serverURL.absoluteString) && !localServerIsRunning
       && !isServed(serverURL)

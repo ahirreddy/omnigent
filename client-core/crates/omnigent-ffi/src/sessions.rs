@@ -363,7 +363,7 @@ session_methods! {
         let files = files.into_iter()
             .map(|f| UploadFile::under(&f.filename, f.media_type.as_deref(), f.data, &policy))
             .collect::<Result<Vec<_>, _>>()?;
-        let boundary = this.inner.upload_boundary(0)?;
+        let boundary = this.inner.multipart_boundary()?;
         this.sessions().send_external_message(&session_id, &text, &files, &boundary).await.map(|_| ()).map_err(CoreError::from)
     };
     fn hold_attachments(session_id: String) -> Result<Option<HeldAttachments>> => raw |this| Ok(

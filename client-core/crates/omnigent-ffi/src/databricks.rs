@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex};
 
 use futures::channel::oneshot;
 use omnigent_core::auth::SecureStore as _;
-use omnigent_core::auth::SecureStoreError;
 use omnigent_core::auth::databricks::login::{BrowserOutcome, LoginId};
 use omnigent_core::auth::databricks::token_manager::{
     LoadTicket, LookupMode, LookupStep, RefreshStep, RefreshTicket, StoreWrite, WaiterCompletion,
@@ -60,7 +59,6 @@ enum Next {
 }
 fns! {
     fn not_databricks() -> CoreError => CoreError::invalid_state("Connect to a Databricks workspace server before signing in.");
-    fn store_unavailable(error: CoreError) -> SecureStoreError => SecureStoreError::Other { message: error.to_string() };
 }
 impl_fns! {
     DatabricksState {
@@ -109,12 +107,9 @@ impl_fns! {
         fn databricks_scope(&self, resolved: &Resolved) -> Result<CredentialScope, CoreError> =>
             Ok(CredentialScope::new(resolved.databricks_workspace.as_ref().ok_or_else(not_databricks)?, self.databricks_auth()?.configuration()?)?);
         async fn persist(&self, auth: &DatabricksAuth, write: &StoreWrite) -> Result<(), DatabricksError> => {
-            let res = match self.store().map_err(store_unavailable) {
-                Ok(store) => match &write.value {
-                    Some(bytes) => store.set(write.key.clone(), bytes.clone()).await,
-                    None => store.delete(write.key.clone()).await,
-                },
-                Err(e) => Err(e),
+            let res = match &write.value {
+                Some(bytes) => self.store.set(write.key.clone(), bytes.clone()).await,
+                None => self.store.delete(write.key.clone()).await,
             };
             let mut state = lock(&auth.state);
             let outcome = state.tokens.write_finished(write.id, res);
@@ -133,10 +128,7 @@ impl_fns! {
                 let answer = match next {
                     Next::Write(write) => { self.persist(auth, &write).await?; next = lookup(auth); continue; }
                     Next::Load(ticket) => {
-                        let loaded = match self.store().map_err(store_unavailable) {
-                            Ok(store) => store.get(ticket.key()).await,
-                            Err(e) => Err(e),
-                        };
+                        let loaded = self.store.get(ticket.key()).await;
                         let mut s = lock(&auth.state);
                         let step = s.tokens.loaded(ticket, loaded, self.host.unix_ms())?;
                         next = s.settle(step);
@@ -223,12 +215,11 @@ session_methods! {
                 "This build signs in to Databricks through the sign-in sheet, not a loopback port."
             })),
         };
-        let entropy = inner.entropy()?;
         let (attempt_id, start) = {
             let mut state = lock(&auth.state);
             state.cancel_login();
             let DatabricksState { login, tokens, attempts, next_attempt, .. } = &mut *state;
-            let start = login.start(tokens, &workspace, &cfg, entropy)?;
+            let start = login.start(tokens, &workspace, &cfg, &inner.entropy)?;
             *next_attempt = next_attempt.wrapping_add(1);
             attempts.insert(*next_attempt, start.id);
             (*next_attempt, start)

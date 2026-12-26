@@ -58,7 +58,6 @@ struct EmbeddedWebRoutes {
   private(set) var availability: Availability = .idle
 
   @ObservationIgnored private weak var connection: ConnectionStore?
-  @ObservationIgnored private let isDemo: Bool
   @ObservationIgnored private var bridge: LocalWebAppBridge?
   @ObservationIgnored private var startTask: Task<Void, Never>?
   @ObservationIgnored private var boundAccount: String?
@@ -70,12 +69,11 @@ struct EmbeddedWebRoutes {
   private static let maxWarmSlots = 6
 
   convenience init(session: ServerSession) {
-    self.init(connection: session.connection, isDemo: session.isDemo)
+    self.init(connection: session.connection)
   }
 
-  init(connection: ConnectionStore, isDemo: Bool = false) {
+  init(connection: ConnectionStore) {
     self.connection = connection
-    self.isDemo = isDemo
     observers.append(
       NotificationCenter.default.addObserver(
         forName: UserDefaults.didChangeNotification,
@@ -105,14 +103,14 @@ struct EmbeddedWebRoutes {
   /// Whether the host has an active online server connection to retry loading the SPA.
   var canRetry: Bool {
     guard let conn = connection else { return false }
-    return !isDemo && conn.isSignedIn && !conn.isOffline
+    return conn.isSignedIn && !conn.isOffline && conn.webTransports != nil
   }
 
   /// Ensures the loopback bridge is started for the currently signed-in server.
   func ensureStarted() {
     guard let conn = connection else { return }
-    guard !isDemo, conn.isSignedIn, !conn.isOffline, let core = conn.core,
-      let server = conn.connectedServer
+    guard conn.isSignedIn, !conn.isOffline, let core = conn.core,
+      let server = conn.connectedServer, let transports = conn.webTransports
     else {
       reset()
       availability = .unavailable
@@ -127,7 +125,6 @@ struct EmbeddedWebRoutes {
     guard availability == .idle else { return }
     availability = .starting
 
-    let transports = conn.webTransports ?? LocalWebAppBridge.Transports()
     let bundled = LocalWebAppBridge.defaultBundledWebRoot()
     let rawMount = URL(string: server.baseUrl)?.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
     let serverMount = rawMount.isEmpty ? "" : "/\(rawMount)"

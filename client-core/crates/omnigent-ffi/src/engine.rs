@@ -12,7 +12,6 @@ use futures::future::AbortHandle;
 use omnigent_core as core;
 use omnigent_core::auth::SecretString;
 use omnigent_core::auth::endpoint::ServerEndpoint;
-use omnigent_core::demo::DemoTransport;
 use omnigent_core::items::ConversationPage;
 use omnigent_core::notifications::attention::{AttentionTracker, ViewContext, unread_badge_ids};
 use omnigent_core::realtime::{
@@ -38,7 +37,6 @@ use crate::sessions::SessionListChange;
 use crate::stream_driver::{DriverInstance, HistoryMsg, SessionDriver};
 
 const INVENTORY_REFRESH_DELAY_MS: u64 = 3_000;
-pub(crate) const DEMO_TICK_MS: u64 = 120;
 const MAX_WATCHED: usize = core::realtime::MAX_WATCHED_SESSIONS;
 pub(crate) const WATCH_COALESCE_MS: u64 = 200;
 
@@ -107,9 +105,7 @@ pub(crate) enum Msg {
     View(View),
     NotificationsAllowed(bool),
     AttentionDue,
-    DemoTick,
     WatchDue,
-    DemoKick,
     Foreground,
     Emit(CoreEvent),
     RefreshTerminals(String),
@@ -125,9 +121,8 @@ pub(crate) enum Msg {
 }
 #[derive(Clone)]
 pub(crate) struct Transports {
-    pub(crate) streams: Option<Arc<dyn EventStreamTransport>>,
-    pub(crate) sockets: Option<Arc<dyn WebSocketTransport>>,
-    pub(crate) demo: Option<Arc<DemoTransport>>,
+    pub(crate) streams: Arc<dyn EventStreamTransport>,
+    pub(crate) sockets: Arc<dyn WebSocketTransport>,
 }
 pub(crate) struct Bridge(pub(crate) UnboundedSender<Msg>);
 impl core::ClientListener for Bridge {
@@ -165,7 +160,6 @@ pub(crate) struct Engine {
     pub(crate) unread: BTreeSet<String>,
     pub(crate) muted_unseen: BTreeSet<String>,
     pub(crate) list: crate::list_driver::ListWindow,
-    pub(crate) demo_ticker: Option<AbortHandle>,
     pub(crate) watch_timer: Option<AbortHandle>,
     pub(crate) cache: Option<Arc<crate::message_cache::MessageCache>>,
     pub(crate) saved: crate::cache_driver::SavedState,
@@ -198,7 +192,7 @@ impl_fns! {
                 jitter, updates, socket: None, updates_timers: HashMap::new(), drivers: HashMap::new(), next_driver: 0,
                 attention: Attention::default(), read: core::read_state::ReadState::new(), read_epoch: 0,
                 unread: BTreeSet::new(), muted_unseen: BTreeSet::new(), list: crate::list_driver::ListWindow::default(),
-                demo_ticker: None, watch_timer: None, cache: None, saved: crate::cache_driver::SavedState::default(),
+                watch_timer: None, cache: None, saved: crate::cache_driver::SavedState::default(),
             }, rx)
         };
         pub(crate) fn seeded(jitter: &mut SplitMix64) -> SplitMix64 =>
@@ -237,7 +231,6 @@ impl_fns! {
         fn view_context(&self) -> ViewContext => ViewContext {
             active_session_id: self.attention.view.active_session_id.clone(), window_focused: self.attention.view.focused,
         };
-        pub(crate) const fn is_demo(&self) -> bool => self.transports.demo.is_some();
         pub(crate) const fn is_connected(&self) -> bool => matches!(self.phase, ConnectionPhase::Connected { .. });
         fn handle(&mut self, message: Msg) -> bool => {
             match message {
@@ -261,9 +254,7 @@ impl_fns! {
                 Msg::View(view) => self.set_view(view),
                 Msg::NotificationsAllowed(allowed) => self.attention.can_notify = allowed,
                 Msg::AttentionDue => self.attention_due(),
-                Msg::DemoTick => self.demo_tick(),
                 Msg::WatchDue => self.send_watch(),
-                Msg::DemoKick => self.demo_kick(),
                 Msg::Foreground => self.foreground(),
                 Msg::Emit(event) => self.emit(event),
                 Msg::RefreshTerminals(id) => self.refresh_terminals(&id),
@@ -316,14 +307,8 @@ impl_fns! {
             self.set_phase(phase);
         };
         fn begin_realtime(&mut self, resume: bool) => {
-            if self.is_demo() {
-                for id in self.open_ids() { self.request_hydration(&id); self.emit_session_link(&id, ConnectionState::Live); }
-                return;
-            }
-            if self.transports.sockets.is_some() {
-                self.updates_input(if resume { UpdatesInput::Resume } else { UpdatesInput::Start });
-                self.send_watch();
-            }
+            self.updates_input(if resume { UpdatesInput::Resume } else { UpdatesInput::Start });
+            self.send_watch();
             for id in self.open_ids() { self.stream_input(&id, if resume { StreamInput::Resume } else { StreamInput::Start }); }
         };
         fn stop_realtime(&mut self) => {
@@ -335,10 +320,8 @@ impl_fns! {
             abort_opt(&mut self.watch_timer);
             self.updates_input(UpdatesInput::Stop);
             abort_map(&mut self.updates_timers);
-            let demo_was_live = self.is_demo() && self.is_connected();
             for id in self.open_ids() {
                 self.stream_input(&id, StreamInput::Stop);
-                if demo_was_live { self.emit_session_link(&id, ConnectionState::Stopped); }
                 if let Some(driver) = self.drivers.get_mut(&id) { driver.sync.close_stream(); }
             }
             self.sessions.clear_live_sessions();
@@ -384,13 +367,13 @@ impl_fns! {
             }
         };
         pub(crate) fn update_watch(&mut self) => {
-            if !self.is_demo() && self.is_connected() && self.watch_timer.is_none() {
+            if self.is_connected() && self.watch_timer.is_none() {
                 self.watch_timer = Some(self.host.post_after(WATCH_COALESCE_MS, &self.tx, Msg::WatchDue));
             }
         };
         pub(crate) fn send_watch(&mut self) => {
             abort_opt(&mut self.watch_timer);
-            if self.is_demo() || !self.is_connected() { return; }
+            if !self.is_connected() { return; }
             let mut summaries = self.sessions.cached_summaries();
             summaries.sort_by(|l, r| r.updated_at.cmp(&l.updated_at).then_with(|| l.id.cmp(&r.id)));
             let (mut ids, mut seen) = (Vec::new(), BTreeSet::new());
@@ -443,7 +426,8 @@ impl_fns! {
             UpdatesOutput::DiscoveryNotWatched { error, .. } => { self.error(ErrorScope::SessionList, core_error(error)); self.refresh_list(); }
         };
         fn connect_socket(&mut self, attempt: AttemptId) => {
-            let (Some(link), Some(sockets)) = (self.link.clone(), self.transports.sockets.clone()) else { return; };
+            let Some(link) = self.link.clone() else { return; };
+            let sockets = Arc::clone(&self.transports.sockets);
             let path = "/v1/sessions/updates";
             let slice_key = self.sessions.modal_slice_key();
             let query: Vec<_> = slice_key.as_deref().into_iter().map(|k| (omnigent_core::SLICE_KEY_QUERY, k)).collect();
@@ -483,18 +467,6 @@ impl_fns! {
             UpdatesFrame::ProjectsChanged => { self.emit(CoreEvent::ProjectsChanged); self.read_projects(); }
             UpdatesFrame::Heartbeat => {}
             UpdatesFrame::Unknown { frame_type, .. } => self.emit(CoreEvent::UnknownUpdate { frame_type }),
-        };
-        fn demo_kick(&mut self) => {
-            if self.demo_ticker.is_none() { self.demo_ticker = Some(self.host.post_after(DEMO_TICK_MS, &self.tx, Msg::DemoTick)); }
-        };
-        fn demo_tick(&mut self) => {
-            self.demo_ticker = None;
-            let Some(demo) = self.transports.demo.clone() else { return; };
-            demo.set_now(i64::try_from(self.host.unix_ms() / 1_000).unwrap_or(i64::MAX));
-            let changed = demo.advance_replies();
-            for id in &changed { self.request_hydration(id); }
-            if !changed.is_empty() { self.refresh_list(); }
-            if demo.is_replying() { self.demo_kick(); }
         };
         fn audible_rows(&self) -> Vec<SessionListItem> => self.attention.rows.values().filter(|row| {
             let labels = row.labels.value();

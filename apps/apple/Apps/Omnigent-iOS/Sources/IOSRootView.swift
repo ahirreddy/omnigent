@@ -21,8 +21,7 @@ import UIKit
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
     Self.supervision.lastServerURL = {
-      IOSWorkspace.isDemoLaunch
-        ? nil : UserDefaults.standard.string(forKey: IOSWorkspace.lastServerKey)
+      UserDefaults.standard.string(forKey: IOSWorkspace.lastServerKey)
     }
     NotificationCenter.default.addObserver(
       self, selector: #selector(restoreWindow(_:)), name: UIScene.willConnectNotification,
@@ -201,14 +200,7 @@ final class IOSRootView: OmnigentCommandController {
     links.update(
       session: ses, restoringServer: workspace.restoringServer,
       knownServers: workspace.knownServers, in: ctx)
-    if let issue = workspace.demoLoadError {
-      let body = NativeStack(spacing: 12, insets: .init(24), alignment: .center)
-      body.appendSpace()
-      body.append(contentLabel("Offline demo unavailable", font: ctx.font(.headline)))
-      body.append(contentLabel(issue, font: ctx.font(.body), color: .secondaryText))
-      body.appendSpace()
-      show(body)
-    } else if let reconnect {
+    if let reconnect {
       show(reconnect)
     } else if let pair = workspace.pairing, workspace.confirmedPairing?.id != pair.id {
       show(LoadingCaptionView(title: "Opening Mac workspace…"))
@@ -226,7 +218,7 @@ final class IOSRootView: OmnigentCommandController {
       let root = ServerRootView(
         session: ses, selection: workspace.selectionBinding, isWindowFocused: active,
         openInNewWindow: workspace.openInNewWindow(ses), tabContext: workspace.tabContext,
-        serverSwitching: ses.isDemo ? nil : workspace.serverSwitching(ses))
+        serverSwitching: workspace.serverSwitching(ses))
       extendsEdges = ses.showsSessions
       if let mountedServer, mountedServer === host.content {
         root.update(mountedServer, in: ctx)
@@ -353,14 +345,12 @@ extension UIColor {
 @Observable final class IOSWorkspace {
   static let lastServerKey = "omnigent.lastServer"
   static let recentServers = RecentServers()
-  static let isDemoLaunch = ProcessInfo.processInfo.arguments.contains("-OmnigentDemo")
   static let tabPersistence: TabPersistence? = TabPersistence.openDefault(
-    bundleID: Bundle.main.bundleIdentifier ?? "ai.omnigent.ios", isDemo: isDemoLaunch,
+    bundleID: Bundle.main.bundleIdentifier ?? "ai.omnigent.ios",
     logger: Logger(subsystem: "ai.omnigent.ios", category: "app"))
   let request: PhoneWindowRequest?
   private let windowID: UUID
   private var directSession: ServerSession?
-  private(set) var demoLoadError: String?
   private(set) var pairedSession: ServerSession?
   private(set) var pairing: ConfirmedPhonePairing?
   private var pairingTask: Task<Void, Never>?
@@ -429,31 +419,19 @@ extension UIColor {
       update: { [weak self] cur in
         if let self, pairing?.id != cur { selectPairing(confirmedPairing) }
       })
-    if Self.isDemoLaunch {
-      do {
-        let demo = try ServerSession.demo()
-        directSession = demo
-        tabRestoration.start(session: demo, context: tabContext)
-        await demo.signIn.connectNow(ServerSession.demoServerURL)
-      } catch {
-        demoLoadError = error.localizedDescription
-        return
-      }
-    } else {
-      let live = ServerSession.live(keychain: KeychainModeSelection.current())
-      bindRecents(live)
-      directSession = live
-      tabRestoration.start(session: live, context: tabContext)
-      let saved = UserDefaults.standard.string(forKey: Self.lastServerKey)
-      let srv = request?.serverURL ?? (saved?.isEmpty == false ? saved : nil)
-      if let srv, let url = URL(string: srv) {
-        if let confirmed = PhoneRelayPairingController.shared.pairing(for: url) {
-          selectPairing(confirmed, opening: selection)
-        } else if !PhoneRelayRoutes.shared.isPaired(serverURL: url) {
-          restoringServer = url
-          await live.signIn.connectNow(srv)
-          restoringServer = nil
-        }
+    let live = ServerSession.live(keychain: KeychainModeSelection.current())
+    bindRecents(live)
+    directSession = live
+    tabRestoration.start(session: live, context: tabContext)
+    let saved = UserDefaults.standard.string(forKey: Self.lastServerKey)
+    let srv = request?.serverURL ?? (saved?.isEmpty == false ? saved : nil)
+    if let srv, let url = URL(string: srv) {
+      if let confirmed = PhoneRelayPairingController.shared.pairing(for: url) {
+        selectPairing(confirmed, opening: selection)
+      } else if !PhoneRelayRoutes.shared.isPaired(serverURL: url) {
+        restoringServer = url
+        await live.signIn.connectNow(srv)
+        restoringServer = nil
       }
     }
     #if DEBUG
@@ -465,9 +443,7 @@ extension UIColor {
     #endif
   }
   func pair(_ link: PhoneRelayLink) {
-    if !Self.isDemoLaunch {
-      selectPairing(PhoneRelayPairingController.shared.pairing(for: link.serverURL))
-    }
+    selectPairing(PhoneRelayPairingController.shared.pairing(for: link.serverURL))
   }
   private func selectPairing(
     _ next: ConfirmedPhonePairing?, opening dest: SidebarDestination? = nil
@@ -534,7 +510,7 @@ extension UIColor {
     return directSession
   }
   func switchServer(to url: URL) {
-    guard let session, !session.isDemo else { return }
+    guard let session else { return }
     if session.isSignedIn, ServerSession.sameServer(session.connectedURL, url) { return }
     if let confirmed = PhoneRelayPairingController.shared.pairing(for: url) {
       selectPairing(confirmed)
@@ -543,7 +519,7 @@ extension UIColor {
     leaveDirect()?.signIn.connect(url.absoluteString)
   }
   func changeServer() {
-    guard !Self.isDemoLaunch, leaveDirect() != nil else { return }
+    guard leaveDirect() != nil else { return }
     UserDefaults.standard.removeObject(forKey: Self.lastServerKey)
   }
   func serverCommands(_ session: ServerSession) -> ServerCommandActions {

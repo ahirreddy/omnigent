@@ -344,25 +344,21 @@ impl_fns! {
     }
     Harness {
         pub(crate) fn new(policy: UrlPolicy) -> Self => Self::with_databricks(policy, None);
-        pub(crate) fn with_databricks(policy: UrlPolicy, databricks: Option<DatabricksOAuthSettings>) -> Self => Self::build(Some(HostConfig {
+        pub(crate) fn with_databricks(policy: UrlPolicy, databricks: Option<DatabricksOAuthSettings>) -> Self => Self::build(HostConfig {
             url_policy: policy, oidc_redirect: OidcRedirect::Loopback { path: "/oauth/callback".into() },
             databricks, cache_directory: None, timezone: None,
-        }));
-        pub(crate) fn with_cache(dir: &Path) -> Self => Self::build(Some(HostConfig {
+        });
+        pub(crate) fn with_cache(dir: &Path) -> Self => Self::build(HostConfig {
             url_policy: UrlPolicy::Development, oidc_redirect: OidcRedirect::None,
             databricks: None, cache_directory: Some(dir.to_string_lossy().into_owned()), timezone: None,
-        }));
-        pub(crate) fn demo() -> Self => Self::build(None);
-        fn build(config: Option<HostConfig>) -> Self => {
+        });
+        fn build(config: HostConfig) -> Self => {
             let (http, streams, sockets, clock, store, entropy) = (
                 Arc::new(FakeHttp::default()), Arc::new(FakeStreams::default()), Arc::new(FakeSockets::default()),
                 Arc::new(ManualClock::default()), Arc::new(MemoryStore::default()), Arc::new(FixedEntropy::default()),
             );
             let scheduler = Arc::new(TestScheduler::new(Arc::clone(&clock)));
-            let core = config.map_or_else(
-                || ClientCore::new_demo(clock.clone(), scheduler.clone()),
-                |cfg| ClientCore::new(http.clone(), streams.clone(), sockets.clone(), clock.clone(), scheduler.clone(), store.clone(), entropy.clone(), cfg),
-            ).unwrap();
+            let core = ClientCore::new(http.clone(), streams.clone(), sockets.clone(), clock.clone(), scheduler.clone(), store.clone(), entropy.clone(), config).unwrap();
             let events = Arc::new(Recorder::default());
             core.subscribe(events.clone());
             let mut h = Self { core, http, streams, sockets, clock, scheduler, events, store, entropy, pool: LocalPool::new() };

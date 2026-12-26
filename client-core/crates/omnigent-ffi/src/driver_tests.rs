@@ -17,7 +17,6 @@ use crate::events::{
     NotificationKind,
 };
 use crate::host::{ConnectionFailure, SocketEnd, SocketMessage};
-use crate::sessions::SessionListChange;
 use crate::test_support::{
     HEARTBEAT, Harness, LOCAL_SERVER, RECORDED_SESSION as SESSION, Recorder, TempFolder, asserts,
     call, chk, connected, eqs, event_stream_head, events_of, fixture, has_event, json,
@@ -178,7 +177,7 @@ fn updates_socket_elicitation_badge_and_foreground() {
 }
 
 #[test]
-fn older_history_side_effects_and_demo() {
+fn older_history_and_side_effects() {
     let mut h = connected();
     h.route_recorded_session(SESSION, EMPTY_ITEMS);
     let items = format!("/v1/sessions/{SESSION}/items");
@@ -229,13 +228,6 @@ fn older_history_side_effects_and_demo() {
         has_event! { ev, CoreEvent::SessionJournalAppended { entry: Some(entry), .. } if entry.id == "p1" };
     }
     eqs! { ev.iter().filter(|e| matches!(e, CoreEvent::BrowserActionRequested { .. })).count() => 1; }
-
-    let mut demo = Harness::demo();
-    demo.connect_to("").unwrap();
-    let first_id = events_of! { demo.events.all(), CoreEvent::SessionListChanged { change: SessionListChange::Reset { sessions } } => sessions[0].id.clone() }.remove(0);
-    demo.core.open_session(first_id.clone());
-    demo.pump();
-    assert_ne!(rows_from(&demo.events.all(), &first_id).len(), 0);
 }
 
 struct Reentrant {

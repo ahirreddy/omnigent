@@ -88,7 +88,7 @@ struct AttachLoop {
     machine: core::TerminalAttach<SplitMix64>,
     sessions: Arc<Sessions>,
     io: SocketIo,
-    transport: Option<Arc<dyn WebSocketTransport>>,
+    transport: Arc<dyn WebSocketTransport>,
     listener: Arc<dyn TerminalAttachListener>,
     session_id: String,
     terminal_id: String,
@@ -132,14 +132,11 @@ impl_fns! {
             let failed = |message: String| core::AttachInput::ConnectFailed {
                 attempt, error: omnigent_core::http::TransportError::Other { message },
             };
-            let Some(transport) = self.transport.clone() else {
-                self.handle(failed("terminals are not available in the offline demo".into()));
-                return;
-            };
             let req = match self.sessions.terminal_attach_request(&self.session_id, &self.terminal_id, options) {
                 Ok(req) => req,
                 Err(e) => { self.handle(failed(e.to_string())); return; }
             };
+            let transport = Arc::clone(&self.transport);
             let (on_ev, on_err) = socket_callbacks!(AttachMsg::Input, core::AttachInput, attempt);
             if let Err(error) = self.io.open(attempt, &self.tx, on_ev, |s| transport.open_socket(req, s), on_err) {
                 self.handle(core::AttachInput::ConnectFailed { attempt, error });
@@ -175,7 +172,7 @@ impl_fns! {
             }
         };
         pub(crate) fn refresh_terminals(&self, session_id: &str) => {
-            if !self.is_connected() || self.is_demo() { return; }
+            if !self.is_connected() { return; }
             let id = session_id.to_owned();
             self.spawn_msg(move |sessions| async move { Msg::TerminalsListed(id.clone(), sessions.list_terminals(&id).await) });
         };
@@ -213,7 +210,7 @@ session_methods! {
         Ok(terminals)
     };
     async fn create_terminal(session_id: String, terminal_name: String) -> TerminalResource => raw |this| {
-        let create = core::CreateTerminal::new_shell(terminal_name, this.inner.entropy()?.seed()?);
+        let create = core::CreateTerminal::new_shell(terminal_name, this.inner.entropy.seed()?);
         let res = this.sessions().create_terminal(&session_id, &create).await.map_err(terminal_error)?;
         this.post(Msg::TerminalUpserted(session_id, res.clone()));
         Ok(res)

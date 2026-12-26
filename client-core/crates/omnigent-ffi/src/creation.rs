@@ -28,7 +28,6 @@ use crate::client::{ClientCore, MessageSent};
 use crate::configuration::{
     ApprovalModeMenu, ModelChoice, SessionConfiguration, launch_approval_menu,
 };
-use crate::engine::Msg;
 use crate::errors::CoreError;
 use crate::macros::{enum_from, export_fns, ffi_enums, ffi_records, session_methods, struct_from};
 use crate::sessions::SessionSummary;
@@ -190,6 +189,7 @@ session_methods! {
     fwd creation_models(agent_id: String = r, host_id: String = r) -> Vec<ModelChoice>;
     fwd sandbox_creation_models(agent_id: String = r, provider: String = r) -> Vec<ModelChoice>;
     fwd create_session(selection: CreationSelection = r, title: String = r) -> CreationReceipt => into;
+    fwd create_session_and_send(selection: CreationSelection = r, title: String = r, text: String = r) -> CreatedSession => into;
     fwd create_session_for_message(selection: CreationSelection = r, title: String = r, text: String = r) -> CreationReceipt => into;
     fwd send_first_message(session_id: String = r, text: String = r) -> MessageSent;
     fwd nested_source(session_id: String = r) -> SessionSummary => into;
@@ -208,13 +208,6 @@ session_methods! {
     async fn create_sandbox_session(selection: CreationSelection, target: SandboxTarget, title: String) -> CreationReceipt => raw |this| {
         let target = target.into_core(this.random_host_id()?);
         Ok(this.sessions().create_sandbox_session(&selection, &target, &title).await?.into())
-    };
-    async fn create_session_and_send(selection: CreationSelection, title: String, text: String) -> CreatedSession => raw |this| {
-        let created = this.sessions().create_session_and_send(&selection, &title, &text).await?;
-        if this.is_demo() && matches!(created.first_message, core_create::FirstMessage::Sent(_)) {
-            this.post(Msg::DemoKick);
-        }
-        Ok(created.into())
     };
     async fn create_nested_sandbox_session(
         selection: CreationSelection, target: SandboxTarget, request: NestedRequest, title: String,

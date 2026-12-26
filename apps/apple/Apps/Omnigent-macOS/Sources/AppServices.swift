@@ -40,14 +40,13 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
   @ObservationIgnored let floatingNewAgent: FloatingNewAgentHost
   @ObservationIgnored private(set) var isTerminating = false
   var updaterIssue: String?
-  @ObservationIgnored let isDemo: Bool
   @ObservationIgnored private var windowWorkspaces: [UUID: ServerWindowWorkspace] = [:]
   private var windowTabCommands: [UUID: @MainActor () -> TabCommandActions?] = [:]
   @ObservationIgnored private var notificationAuthorizationRequested = false
   @ObservationIgnored private let asksForNotifications: Bool
   @ObservationIgnored private let flushDrafts: () -> Void
   @ObservationIgnored private let notificationPermission: any NotificationAuthorizing
-  @ObservationIgnored private let makeDemoSession: @MainActor () throws -> ServerSession
+  @ObservationIgnored private let makeSession: (@MainActor () throws -> ServerSession)?
   var keyWindowTabCommands: TabCommandActions? {
     desktop.registry.keyWindow.flatMap { windowTabCommands[$0]?() }
   }
@@ -70,15 +69,12 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
     // coverage:on
     notificationPermission: (any NotificationAuthorizing)? = nil,
     launchArguments: [String] = ProcessInfo.processInfo.arguments,
-    makeDemoSession: @escaping @MainActor () throws -> ServerSession = ServerSession.demo
+    makeSession: (@MainActor () throws -> ServerSession)? = nil
   ) {
-    let (demo, bundleID) = (
-      launchArguments.contains("-OmnigentDemo"),
-      Bundle.main.bundleIdentifier ?? "ai.omnigent.mac"
-    )
+    let bundleID = Bundle.main.bundleIdentifier ?? "ai.omnigent.mac"
     let log = Logger(subsystem: bundleID, category: "app")
-    (isDemo, asksForNotifications, self.makeDemoSession, logger) = (
-      demo, !launchArguments.contains(Self.noNotificationPromptArgument), makeDemoSession, log
+    (asksForNotifications, self.makeSession, logger) = (
+      !launchArguments.contains(Self.noNotificationPromptArgument), makeSession, log
     )
     (self.desktop, self.flushDrafts, self.defaults) = (desktop, flushDrafts, defaults)
     self.notificationPermission = notificationPermission ?? desktop.notifications
@@ -94,7 +90,7 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
     browserTabs = BrowserTabHost(
       environment: browser, agent: agentBrowser?.agentController, logger: log)
     tabPersistence = TabPersistence.openDefault(
-      defaults: defaults, bundleID: bundleID, isDemo: demo, logger: log)
+      defaults: defaults, bundleID: bundleID, logger: log)
     desktop.registry.windowDidAttach = { [weak self] id in
       guard let self else { return }
       workspace(for: id).attached = true
@@ -104,7 +100,7 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
   }
   func willTerminate() {
     isTerminating = true
-    if !isDemo { recentServers.rememberLastWindow(in: desktop.registry) }
+    recentServers.rememberLastWindow(in: desktop.registry)
     tabPersistence?.flush()
     flushDrafts()
   }
@@ -185,9 +181,9 @@ extension DesktopNotificationCenter: NotificationAuthorizing {}
       recentServers: recentServers.rawURLs)
   }
   func makeServerSession() -> ServerSession {
-    if isDemo {
-      do { return try makeDemoSession() } catch {
-        logger.error("The demo server did not load: \(String(describing: error), privacy: .public)")
+    if let makeSession {
+      do { return try makeSession() } catch {
+        logger.error("The session factory failed: \(String(describing: error), privacy: .public)")
       }
     }
     let ses = ServerSession.live(keychain: keychain)

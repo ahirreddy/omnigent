@@ -89,8 +89,6 @@ enum AppPlatform {
     _webPages = resolved
     return resolved
   }
-  /// Runs on the core's offline demo server (``demo()``).
-  public private(set) var isDemo = false
   /// Wraps an existing store.
   public init(
     connection: ConnectionStore, opener: ExternalURLOpener = .system,
@@ -144,7 +142,7 @@ enum AppPlatform {
       return await stop()
     }
   }
-  var usesTabbedWebWorkspace: Bool { !isDemo && connection.isSignedIn && !connection.isOffline }
+  var usesTabbedWebWorkspace: Bool { connection.isSignedIn && !connection.isOffline }
   func canBrowseFiles(in sessionID: String) -> Bool {
     connection.openConversation(sessionID)?.header?.workspaceFilesAllowed != false
       && workspace(of: sessionID)?.environmentIsAbsent != true
@@ -158,14 +156,6 @@ enum AppPlatform {
     connection.draftArchive = ComposerDraftArchive.shared
     return ServerSession(connection: connection, designOutboxStorage: .shared)
   }
-  /// A session over the core's offline demo server.
-  public static func demo() throws -> ServerSession {
-    let session = ServerSession(connection: try PreviewData.demoStore())
-    session.isDemo = true
-    return session
-  }
-  /// The demo server's address, which a demo window connects to when nothing else is bound.
-  public static let demoServerURL = PreviewData.demoServerURL
   /// Opens `sessionID`: its conversation (stream and history), terminal list and workspace.
   public func open(_ sessionID: String) {
     guard connection.conversation(sessionID) != nil else { return }

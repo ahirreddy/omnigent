@@ -60,19 +60,6 @@ func liveStore(_ srv: Server, streams: FakeEventStreamTransport = .init()) async
   gate.release()
   return await task.value
 }
-struct DemoSession {
-  let store: ConnectionStore
-  let id: String
-  let conv: ConversationStore
-}
-func demoSession() async throws -> DemoSession {
-  let store = try await PreviewData.connectedDemoStore()
-  try await waitFor { !store.sessionList.sessionsByID.isEmpty }
-  let id = try req(store.sessionList.sessionsByID.keys.min())
-  let conv = try store.conv(id)
-  try await waitFor { conv.isHydrated && !conv.rows.isEmpty }
-  return DemoSession(store: store, id: id, conv: conv)
-}
 nonisolated private let fixtureRoot = repoRoot.appending(path: "client-core/fixtures")
 nonisolated func recorded(_ path: String) throws -> String {
   let obj = try req(
@@ -164,12 +151,13 @@ struct Live {
   let conv: ConversationStore
   let stream: ByteSink
   var comp: ComposerStore { conv.composer }
-  init(srv: Server = Server(), fields: String = "", streams: FakeEventStreamTransport = .init())
-    async throws
-  {
+  init(
+    srv: Server = Server(), fields: String = "", items: [String] = [],
+    streams: FakeEventStreamTransport = .init()
+  ) async throws {
     self.srv = srv
     srv.get(convA, snap(fields))
-    srv.list("\(convA)/items", [])
+    srv.list("\(convA)/items", items)
     store = try await liveStore(srv, streams: streams)
     conv = try store.conv()
     stream = (await streams.waitForOpenedStream()).sink
@@ -330,9 +318,9 @@ struct ComposerConfigAndDraftsTests {
     chk(bare.comp.modeSel == "full-access")
   }
   @Test func slashCommandsMentionsQuotesAndDraftArchive() async throws {
-    let demo = try await demoSession()
-    let (store, comp) = (demo.store, demo.conv.composer)
-    defer { store.closeConversation(demo.id) }
+    let live = try await Live(fields: codexFields())
+    let (store, comp) = (live.store, live.comp)
+    defer { store.closeConversation("conv_a") }
     await comp.loadConfiguration()
     chk(
       Set(["help", "new"]).isSubset(of: comp.slashCommands.map(\.name)),
@@ -566,13 +554,31 @@ private final class FakeDecisionSource: SupervisionDecisionSource {
     prefs.set(.question, enabled: false)
     let filt = try await fetch("child", src)
     prefs.set(.question, enabled: true)
-    let store = try await PreviewData.connectedDemoStore()
-    let demoApp = try req(try await fetch("demo-design", store).first)
-    try await Router.perform(.approve, text: nil, payload: demoApp.payload, source: store)
-    await #expect(throws: SupervisionError.requestGone) {
-      try await Router.perform(.approve, text: nil, payload: demoApp.payload, source: store)
+    let srv = Server()
+    let approveCard =
+      #"{"elicitation_id":"dec-1","method":"elicitation/create","params":{"mode":"form","message":"Apply change?","requestedSchema":{}}}"#
+    let choiceCard =
+      #"{"elicitation_id":"dec-q","method":"elicitation/create","params":{"mode":"form","message":"What next?","requestedSchema":{"type":"object","properties":{"choice":{"type":"string","enum":["Sessions and chat","Approvals first"]}},"required":["choice"]}}}"#
+    srv.get(
+      "/v1/sessions/s-approve",
+      .json(TestJSON.session("s-approve", #""pending_elicitations":[\#(approveCard)]"#)))
+    srv.route("/v1/sessions/s-approve/elicitations/dec-1/resolve", "POST") { _ in
+      srv.get(
+        "/v1/sessions/s-approve",
+        .json(TestJSON.session("s-approve", #""pending_elicitations":[]"#)))
+      return .json("{}")
     }
-    let ques = try req(try await fetch("demo-question", store).first)
+    srv.get(
+      "/v1/sessions/s-question",
+      .json(TestJSON.session("s-question", #""pending_elicitations":[\#(choiceCard)]"#)))
+    srv.post("/v1/sessions/s-question/elicitations/dec-q/resolve", .json("{}"))
+    let store = try await liveStore(srv)
+    let appItem = try req(try await fetch("s-approve", store).first)
+    try await Router.perform(.approve, text: nil, payload: appItem.payload, source: store)
+    await #expect(throws: SupervisionError.requestGone) {
+      try await Router.perform(.approve, text: nil, payload: appItem.payload, source: store)
+    }
+    let ques = try req(try await fetch("s-question", store).first)
     chk(
       items.map(\.payload.decisionID) == ["d1", "q1"], first.count == 2, second.isEmpty,
       ledger.admit(items[0]), filt.map(\.payload.decisionID) == ["d1"],

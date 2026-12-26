@@ -36,7 +36,7 @@ import UserNotifications
     notificationPermission: any NotificationAuthorizing = TestHost.DeniedNotifications(),
     flushDrafts: @escaping () -> Void = {},
     localServerCapability: LocalServerCapability = .unavailable(.disabled("Hosted test.")),
-    makeDemoSession: @escaping @MainActor () throws -> ServerSession = ServerSession.demo
+    makeSession: (@MainActor () throws -> ServerSession)? = nil
   ) throws {
     suite = "ai.omnigent.tests.\(UUID().uuidString)"
     let root = FileManager.default.temporaryDirectory.appending(
@@ -47,7 +47,7 @@ import UserNotifications
     )
     services = isolation.makeServices(
       desktop: desktop, flushDrafts: flushDrafts, notificationPermission: notificationPermission,
-      launchArguments: launchArguments, makeDemoSession: makeDemoSession)
+      launchArguments: launchArguments, makeSession: makeSession)
   }
   func remove() {
     defaults.removePersistentDomain(forName: suite)
@@ -130,15 +130,14 @@ enum HostedOffscreen {
     reg.attach(win, to: winID.instance)
     let reopenOpen = reg.workspaceToReopen(in: []) === win
     _ = (win.close(), reg.update(winID, isReady: false, viewedSessionID: nil, unreadCount: 0))
-    let (demo, linked) = (URL(string: local), URL(string: "https://linked.example.com"))
+    let linked = URL(string: "https://linked.example.com")
     let pref = URL(string: "https://preferred.example.com")
-    let choose = OmnigentMacApp.newWindowServerURL(demo:linked:preferred:)
+    let choose = OmnigentMacApp.newWindowServerURL(linked:preferred:)
     let resumeCases = [
-      (nil as String?, false, false, false, true), (nil, false, true, false, true),
-      (local, false, false, false, true), ("http://localhost:6767", false, false, false, true),
-      (local, false, true, false, false), (remote, false, false, false, false),
-      (remote, false, true, false, false), (local, false, false, true, false),
-      (local, true, false, false, false), (nil, true, false, false, false),
+      (nil as String?, false, false, true), (nil, true, false, true),
+      (local, false, false, true), ("http://localhost:6767", false, false, true),
+      (local, true, false, false), (remote, false, false, false),
+      (remote, true, false, false), (local, false, true, false),
     ]
     chk(
       !coreVersion().isEmpty, store.isConnected, disc.serverName == "Local Omnigent",
@@ -148,20 +147,19 @@ enum HostedOffscreen {
         opens(Notification(name: name, userInfo: [key: $0]), $1) == $2
       }, !opens(Notification(name: name), false), reopenOpen,
       reg.workspaceToReopen(in: [makeTestWindow()]) == nil,
-      [
-        (demo, linked, pref, demo), (nil, linked, pref, linked), (nil, nil, pref, pref),
-        (nil, nil, nil, nil),
-      ].allSatisfy { choose($0, $1, $2) == $3 },
-      resumeCases.allSatisfy { raw, isDemo, running, served, want in
+      [(linked, pref, linked), (nil, pref, pref), (nil, nil, nil)].allSatisfy {
+        choose($0, $1) == $2
+      },
+      resumeCases.allSatisfy { raw, running, served, want in
         var asked: [String] = []
         let ok = ServerWindowRoot.resumesLocalServer(
-          boundTo: raw.flatMap(URL.init(string:)), isDemo: isDemo, localServerIsRunning: running,
+          boundTo: raw.flatMap(URL.init(string:)), localServerIsRunning: running,
           isServed: {
             asked.append($0.absoluteString)
             return served
           })
         return ok == want
-          && asked == (!isDemo && !running && raw?.hasSuffix(":6767") == true ? [raw ?? ""] : [])
+          && asked == (!running && raw?.hasSuffix(":6767") == true ? [raw ?? ""] : [])
       })
   }
   @Test func recentServersAndInitialWorkspaceRestoration() throws {
@@ -200,29 +198,29 @@ enum HostedOffscreen {
     let saved = try saveWorkspace(one)
     let svcs = one.isolation.makeServices(desktop: one.desktop)
     func initial(cold: Bool = true) -> ServerWindowID {
-      OmnigentMacApp.initialWorkspace(demo: nil, services: svcs, coldLaunch: cold)
+      OmnigentMacApp.initialWorkspace(services: svcs, coldLaunch: cold)
     }
     let unrem = initial().serverURL
-    one.defaults.set([pref.absoluteString: "other"], forKey: RememberedAccounts.defaultsKey)
+    one.defaults.set([pref.absoluteString: "other"], forKey: "omnigent.accountsUsers")
     let wrong = initial().serverURL
-    one.defaults.set([pref.absoluteString: "owner"], forKey: RememberedAccounts.defaultsKey)
+    one.defaults.set([pref.absoluteString: "owner"], forKey: "omnigent.accountsUsers")
     let (matched, warm) = (initial(), initial(cold: false).serverURL)
+    let emptyURL = OmnigentMacApp.newWindowServerURL(for: one.desktop)
     one.desktop.preferences.defaultServerURL = linked
     chk(
       keptTwo, RecentServers(defaults: defs).urls == [second],
       capped.urls.count == RecentServers.limit,
       capped.urls.first?.port == 7000 + RecentServers.limit + 2, known == [second, first],
       unrem == nil, wrong == nil, matched == saved, warm == nil,
-      OmnigentMacApp.newWindowServerURL(demo: nil, desktop: one.desktop) == nil,
-      OmnigentMacApp.initialWorkspace(demo: first, services: svcs, coldLaunch: true).serverURL
-        == first, initial().serverURL == linked,
+      emptyURL == nil, OmnigentMacApp.newWindowServerURL(for: one.desktop) == linked,
+      initial().serverURL == linked,
       svcs.tabPersistence?.claim(
         window: saved.instance, server: pref.absoluteString, viewerID: "owner") == .inbox)
     for chooserKey in [false, true] {
       let scratch = try TestScratch()
       defer { scratch.remove() }
       let prev = try saveWorkspace(scratch, count: chooserKey ? 1 : 2)
-      scratch.defaults.set([pref.absoluteString: "owner"], forKey: RememberedAccounts.defaultsKey)
+      scratch.defaults.set([pref.absoluteString: "owner"], forKey: "omnigent.accountsUsers")
       if chooserKey {
         let (reg, chooser) = (scratch.desktop.registry, ServerWindowID.newWindow(serverURL: nil))
         reg.update(prev, isReady: true, viewedSessionID: nil, unreadCount: 0)
@@ -231,7 +229,7 @@ enum HostedOffscreen {
       }
       #expect(
         OmnigentMacApp.initialWorkspace(
-          demo: nil, services: scratch.isolation.makeServices(desktop: scratch.desktop),
+          services: scratch.isolation.makeServices(desktop: scratch.desktop),
           coldLaunch: true
         ).serverURL == nil)
     }
@@ -259,10 +257,10 @@ enum HostedOffscreen {
       startLocalServer: { workNames.append("server") }, startChaos: { workNames.append("chaos") },
       startUpdater: { workNames.append("updater") })
     let launchOK = [
-      (false, false, ["server", "chaos", "updater"]), (false, true, ["chaos", "updater"]),
-      (true, false, []),
-    ].allSatisfy { host, demo, want in
-      _ = (workNames.removeAll(), work.run(isTestHost: host, isDemo: demo))
+      (false, ["server", "chaos", "updater"]),
+      (true, []),
+    ].allSatisfy { host, want in
+      _ = (workNames.removeAll(), work.run(isTestHost: host))
       return workNames == want
     }
     let root = FileManager.default.temporaryDirectory.appending(
@@ -381,9 +379,6 @@ enum HostedOffscreen {
     scratch.defaults.set(["https://org.example.com"], forKey: ManagedPreferences.serverURLsKey)
     scratch.defaults.synchronize()
     let dir = svcs.serverDirectory()
-    let demoScratch = try TestScratch(launchArguments: ["-OmnigentDemo"])
-    defer { demoScratch.remove() }
-    let demoIsDemo = demoScratch.services.makeServerSession().isDemo
     let liveSession = svcs.makeServerSession()
     var openedWins: [ServerWindowID] = []
     scratch.desktop.router.requestWindow = {}
@@ -416,7 +411,7 @@ enum HostedOffscreen {
       svcs.recentServers.urls == [url], perm.requests == 1, remExtra,
       svcs.organizationServers().map(\.host) == ["org.example.com"],
       dir.managed.map(\.url).first?.contains("org.example.com") == true, !dir.serversAreForced,
-      demoIsDemo, !liveSession.isDemo, !liveSession.isSignedIn,
+      !liveSession.isSignedIn,
       liveSession.connection.browserActions?.performer === svcs.agentBrowser,
       openedWins.map(\.serverURL) == [url], svcs.browserTabs.status(of: closedPage) == nil,
       svcs.isTerminating, flushes == 1, svcs.browserTabs.status(of: savedPage) != nil,

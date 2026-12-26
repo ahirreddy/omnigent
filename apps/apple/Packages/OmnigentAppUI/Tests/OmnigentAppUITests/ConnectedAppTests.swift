@@ -12,6 +12,14 @@ import UniformTypeIdentifiers
 @testable import OmnigentStores
 @testable import OmnigentUIComponents
 
+nonisolated private final class AutoHydratingStreams: EventStreamTransport, Sendable {
+  func openStream(request: HttpRequest, sink: ByteSink) throws(TransportError) -> any StreamHandle {
+    sink.response(status: 200, headers: [.init(name: "Content-Type", value: "text/event-stream")])
+    sink.chunk(bytes: TestJSON.sse("session.heartbeat", #"{"type":"session.heartbeat"}"#))
+    return FakeStreamHandle()
+  }
+}
+
 @Suite("Connected window", .serialized, .timeLimit(.minutes(1))) struct ConnectedAppTests {
   private func openWindow(
     _ sess: ServerSession, _ sel: WindowSelection, ctx: TabWindowContext = .init()
@@ -22,27 +30,76 @@ import UniformTypeIdentifiers
         serverSwitching: nil
       ).makeView(), 1200, 800)
   }
+  private func connectedAppServer() -> ScriptedServer {
+    let srv = newSessionServer()
+    let approval =
+      #"{"elicitation_id":"dec_design","method":"elicitation/create","params":{"mode":"form","message":"Apply the sample design?\n\nUse the simpler session list.","requestedSchema":{}}}"#
+    let designOpen = TestJSON.session(
+      "conv_design",
+      #""title":"Native mobile design","updated_at":30,"host_id":"mac","workspace":"/work/design","pending_elicitations_count":1,"pending_elicitations":[\#(approval)]"#
+    )
+    let designResolved = TestJSON.session(
+      "conv_design",
+      #""title":"Native mobile design","updated_at":30,"host_id":"mac","workspace":"/work/design","pending_elicitations_count":0,"pending_elicitations":[]"#
+    )
+    let question = TestJSON.session(
+      "conv_question",
+      #""title":"Choose the first release","updated_at":20,"host_id":"mac","workspace":"/work/question""#
+    )
+    let notes =
+      #"{"id":"conv_notes","title":"Project notes","status":"idle","created_at":1,"updated_at":10,"host_id":"mac","workspace":"/work/notes","permission_level":1}"#
+    srv.list("/v1/sessions", [designOpen, question, notes])
+    srv.json("/v1/sessions/conv_design", designOpen)
+    srv.json("/v1/sessions/conv_question", question)
+    srv.json("/v1/sessions/conv_notes", notes)
+    srv.list("/v1/sessions/conv_design/items", [])
+    srv.list("/v1/sessions/conv_question/items", [])
+    srv.list(
+      "/v1/sessions/conv_notes/items",
+      [
+        #"{"id":"notes_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"This shared session is read-only."}],"created_at":10}"#
+      ])
+    srv.fail(
+      "/v1/sessions/conv_design/events", method: "POST", status: 409,
+      detail: "Respond to the pending request before sending a message.")
+    srv.route("/v1/sessions/conv_design/elicitations/dec_design/resolve", "POST") { _ in
+      srv.json("/v1/sessions/conv_design", designResolved)
+      srv.route("/v1/sessions/conv_design/events", "POST") { _ in
+        srv.list(
+          "/v1/sessions/conv_design/items",
+          [
+            #"{"id":"msg_ship","type":"message","role":"user","status":"completed","content":[{"type":"input_text","text":"ship it"}],"created_at":31}"#
+          ])
+        return .json(#"{"queued":true,"item_id":"msg_ship"}"#)
+      }
+      return .json("{}")
+    }
+    return srv
+  }
   @Test func navigationPagesBannersPendingRequestSplitAndApproval() async throws {
-    let (sess, sel) = (try await connectedDemo(), WindowSelection())
+    let (sess, sel) = (
+      try await signedInSession(connectedAppServer(), streams: AutoHydratingStreams()),
+      WindowSelection()
+    )
     let (screen, tabs) = (openWindow(sess, sel), sess.tabs)
     defer { screen.close() }
-    try await screen.expectShows("Native mobile design", "Project notes", "Offline demo")
+    try await screen.expectShows("Native mobile design", "Project notes", "Local Omnigent")
     let rows = screen.allViews.filter { String(describing: type(of: $0)) == "ListTableRowView" }
     try screen.click(try req(rows.last))
     await screen.wait {
-      sel.page == .session("demo-notes") && sess.connection.conversations["demo-notes"] != nil
+      sel.page == .session("conv_notes") && sess.connection.conversations["conv_notes"] != nil
     }
     try await screen.expectShows("This shared session is read-only.")
     tabs.open(.newTab)
     await screen.wait { tabs.current?.tabs.count == 2 }
     let chosen = tabs.current?.selectedID
-    for page in [Dest.session("demo-question"), .session("demo-notes")] {
+    for page in [Dest.session("conv_question"), .session("conv_notes")] {
       sel.page = page
       await screen.wait { tabs.page == page }
     }
     chk(
       tabs.current?.tabs.count == 2, tabs.current?.selectedID == chosen,
-      sess.openSessionIDs.contains("demo-notes"))
+      sess.openSessionIDs.contains("conv_notes"))
     sel.page = .newSession
     try await screen.expectShows("What should we build?")
     sess.connection.issues.append(
@@ -59,9 +116,9 @@ import UniformTypeIdentifiers
       try await screen.expectShows(heading)
       chk(tabs.page == page, tabs.current == nil)
     }
-    sel.page = .session("demo-design")
+    sel.page = .session("conv_design")
     try await screen.expectShows("Apply the sample design?", "1 request needs you")
-    let conv = try req(sess.connection.conversations["demo-design"])
+    let conv = try req(sess.connection.conversations["conv_design"])
     await screen.wait { (screen.window.firstResponder as? NSTextView)?.isEditable == true }
     try screen.type("ship it")
     await screen.wait { conv.composer.text == "ship it" }
@@ -84,33 +141,36 @@ import UniformTypeIdentifiers
     try screen.press(keyCode: 36, characters: "\r")
     await screen.wait { conv.composer.text.isEmpty }
     try await screen.expectShows("ship it")
-    tabs.removeSessions(["demo-design"])
-    await screen.wait { sel.page != .session("demo-design") }
-    try chk(screen.shows("No Session Selected"), tabs.groups["demo-design"] == nil)
+    tabs.removeSessions(["conv_design"])
+    await screen.wait { sel.page != .session("conv_design") }
+    try chk(screen.shows("No Session Selected"), tabs.groups["conv_design"] == nil)
   }
   @Test func windowRestorationRenderTallyAndSessionGrids() async throws {
     try await withTempDir("connected-restore") { folder in
-      let (winID, demo) = (UUID(), "demo-design")
+      let (winID, sid) = (UUID(), "conv_a")
       let mkCtx = {
         TabWindowContext(
           window: winID, persistence: TabPersistence(directory: folder, debounce: .milliseconds(1)))
       }
       do {
-        let (sess, sel) = (try await connectedDemo(), WindowSelection(.session(demo)))
+        let (sess, sel) = (
+          try await signedInSession(threeSessionServer()), WindowSelection(.session(sid))
+        )
         let screen = openWindow(sess, sel, ctx: mkCtx())
         defer { screen.close() }
         await screen.wait { sess.tabs.current != nil }
         sess.tabs.open(.newTab)
-        let srvURL = try req(sess.connection.connectedServer?.baseUrl)
+        let srv = try req(sess.connection.connectedServer)
         await screen.wait {
-          TabPersistence(directory: folder).claim(window: winID, server: srvURL) == .session(demo)
+          TabPersistence(directory: folder).claim(
+            window: winID, server: srv.baseUrl, viewerID: srv.userId) == .session(sid)
         }
       }
-      let (sess, sel) = (try await connectedDemo(), WindowSelection())
+      let (sess, sel) = (try await signedInSession(threeSessionServer()), WindowSelection())
       let screen = openWindow(sess, sel, ctx: mkCtx())
       defer { screen.close() }
-      await screen.wait { sel.page == .session(demo) }
-      #expect(sess.tabs.current?.tabs.map(\.content) == [chat(demo), .newTab])
+      await screen.wait { sel.page == .session(sid) }
+      #expect(sess.tabs.current?.tabs.map(\.content) == [chat(sid), .newTab])
     }
     #if DEBUG
       let sess = try await signedInSession(threeSessionServer())

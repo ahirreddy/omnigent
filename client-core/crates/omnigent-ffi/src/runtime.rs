@@ -1,7 +1,6 @@
 //! Host clock/scheduler adapter, WebSocket driver I/O, and shared attach-driver runtime.
 
 use std::collections::HashMap;
-use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -9,7 +8,6 @@ use futures::StreamExt;
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures::future::{AbortHandle, Abortable};
 use omnigent_core as core;
-use omnigent_core::demo::DemoTransport;
 use omnigent_core::realtime::{AttemptId, SocketMessage};
 
 use crate::host::{
@@ -157,35 +155,5 @@ fns! {
     pub(crate) fn post[T](sender: &UnboundedSender<T>, message: T) => if let Err(e) = sender.unbounded_send(message) { drop(e.into_inner()); };
 }
 
-#[derive(Clone)]
-pub(crate) enum CoreTransport {
-    Foreign(ForeignHttp),
-    Demo(Arc<DemoTransport>),
-}
-
-impl fmt::Debug for CoreTransport {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Foreign(_) => "CoreTransport::Foreign",
-            Self::Demo(_) => "CoreTransport::Demo",
-        })
-    }
-}
-
-impl core::http::HttpTransport for CoreTransport {
-    fn send(
-        &self,
-        request: core::http::HttpRequest,
-    ) -> impl Future<Output = Result<core::http::HttpResponse, core::http::TransportError>> {
-        let transport = self.clone();
-        async move {
-            match transport {
-                Self::Foreign(http) => core::http::HttpTransport::send(&http, request).await,
-                Self::Demo(demo) => core::http::HttpTransport::send(&*demo, request).await,
-            }
-        }
-    }
-}
-
-pub(crate) type Sessions = core::ClientCore<CoreTransport>;
+pub(crate) type Sessions = core::ClientCore<ForeignHttp>;
 pub(crate) use {attach_driver, socket_callbacks};

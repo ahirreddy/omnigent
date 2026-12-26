@@ -40,7 +40,7 @@ pub(crate) struct Loop {
     machine: core::RemoteBrowserAttach<SplitMix64>,
     sessions: Arc<Sessions>,
     io: SocketIo,
-    transport: Option<Arc<dyn WebSocketTransport>>,
+    transport: Arc<dyn WebSocketTransport>,
     listener: Arc<dyn RemoteBrowserListener>,
     pub(crate) target: Target,
     pub(crate) tx: UnboundedSender<BrowserMsg>,
@@ -114,10 +114,6 @@ impl_fns! {
                 };
                 self.io.open(attempt, &self.tx, on_ev, |s| sandbox.open_sandbox_chrome(session.clone(), server.scope.account_id(), s), on_err)
             } else {
-                let Some(transport) = &self.transport else {
-                    self.handle(failed("remote browsers are not available in the offline demo".into()));
-                    return;
-                };
                 let req = match match &self.target.tab_id {
                     Some(tab) => self.sessions.remote_browser_attach_request(session, tab, options),
                     None => self.sessions.chrome_browser_attach_request(session, options),
@@ -125,6 +121,7 @@ impl_fns! {
                     Ok(r) => r,
                     Err(e) => { self.handle(failed(e.to_string())); return; }
                 };
+                let transport = Arc::clone(&self.transport);
                 self.io.open(attempt, &self.tx, on_ev, |s| transport.open_socket(req, s), on_err)
             };
             if let Err(error) = opened { self.handle(core::AttachInput::ConnectFailed { attempt, error }); }
@@ -222,7 +219,7 @@ fns! {
         RemoteBrowserNotice { message, user_facing }
     };
     pub(super) fn spawn(
-        host: Host, sessions: Arc<Sessions>, transport: Option<Arc<dyn WebSocketTransport>>,
+        host: Host, sessions: Arc<Sessions>, transport: Arc<dyn WebSocketTransport>,
         target: Target, listener: Arc<dyn RemoteBrowserListener>, seed: u64,
     ) -> Arc<RemoteBrowserDriver> => {
         let config = core::AttachConfig { client_name: format!("omnigent-native/{}", env!("CARGO_PKG_VERSION")), ..core::AttachConfig::default() };

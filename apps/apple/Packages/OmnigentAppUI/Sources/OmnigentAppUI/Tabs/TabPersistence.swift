@@ -307,30 +307,27 @@ public struct TabGroupState {
   public static func openDefault(
     defaults: UserDefaults = .standard,
     bundleID: String,
-    isDemo: Bool = false,
     logger: Logger
   ) -> TabPersistence? {
     if let directory = defaults.string(forKey: Self.directoryDefaultsKey) {
       return TabPersistence(directory: URL(filePath: directory))
     }
     do {
-      return try Self.applicationSupport(bundleID: bundleID, isDemo: isDemo)
+      return try Self.applicationSupport(bundleID: bundleID)
     } catch {
       logger.error("Tabs will not be saved: \(error.localizedDescription, privacy: .public)")
       return nil
     }
   }
   /// The store under `Application Support/<bundle id>`.
-  public static func applicationSupport(bundleID: String, isDemo: Bool = false) throws
-    -> TabPersistence
-  {
+  public static func applicationSupport(bundleID: String) throws -> TabPersistence {
     let base = try FileManager.default.url(
       for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-    return TabPersistence(directory: directory(in: base, bundleID: bundleID, isDemo: isDemo))
+    return TabPersistence(directory: directory(in: base, bundleID: bundleID))
   }
-  static func directory(in base: URL, bundleID: String, isDemo: Bool) -> URL {
+  static func directory(in base: URL, bundleID: String) -> URL {
     base.appending(path: bundleID, directoryHint: .isDirectory).appending(
-      path: isDemo ? "Demo Tabs" : "Tabs", directoryHint: .isDirectory)
+      path: "Tabs", directoryHint: .isDirectory)
   }
   #if os(macOS)
     /// The only window left by the remembered account, without claiming its page before sign-in.

@@ -18,7 +18,6 @@ use omnigent_core::auth::mode::AuthenticationMode as CoreMode;
 use omnigent_core::auth::oidc::{self, OidcCredentials, OidcServer, OidcSignInAttempt};
 use omnigent_core::auth::pkce::PkcePair;
 use omnigent_core::auth::ticket::{self, BrowserLogin, PollStatus};
-use omnigent_core::demo::DemoTransport;
 use omnigent_core::http::HttpTransport as _;
 
 use crate::cache_driver::SavedMsg;
@@ -41,7 +40,7 @@ use crate::macros::{
     debug_name, export_impl, ffi_enums, ffi_records, impl_fns, session_methods, u64_of,
 };
 use crate::message_cache::{CacheFailureScope, MessageCache};
-use crate::runtime::{CoreTransport, Host, Sessions, abort_opt, post};
+use crate::runtime::{Host, Sessions, abort_opt, post};
 use crate::sessions::ProjectSummary;
 use crate::stream_driver::HistoryMsg;
 
@@ -133,16 +132,15 @@ pub(crate) struct AuthState {
 pub(crate) struct Inner {
     pub(crate) host: Host,
     config: HostConfig,
-    pub(crate) transport: CoreTransport,
-    store: Option<ForeignStore>,
-    entropy: Option<ForeignEntropy>,
+    pub(crate) transport: ForeignHttp,
+    pub(crate) store: ForeignStore,
+    pub(crate) entropy: ForeignEntropy,
     pub(crate) sessions: Arc<Sessions>,
     listeners: Arc<Listeners>,
     tx: UnboundedSender<Msg>,
-    oidc: Option<OidcCredentials<CoreTransport, ForeignStore>>,
+    oidc: OidcCredentials<ForeignHttp, ForeignStore>,
     pub(crate) databricks: Option<Arc<DatabricksAuth>>,
-    pub(crate) sockets: Option<Arc<dyn WebSocketTransport>>,
-    demo: Option<Arc<DemoTransport>>,
+    pub(crate) sockets: Arc<dyn WebSocketTransport>,
     pub(crate) auth: Mutex<AuthState>,
     cache: Option<Arc<MessageCache>>,
 }
@@ -156,22 +154,14 @@ impl Drop for ClientCore {
         self.inner.shutdown();
     }
 }
-fn demo_only_error() -> CoreError {
-    CoreError::invalid_state("Sign-in is not available in the offline demo.")
-}
 
 impl_fns! {
     Inner {
         pub(crate) fn post(&self, message: Msg) => post(&self.tx, message);
-        pub(crate) fn store(&self) -> Result<&ForeignStore, CoreError> => self.store.as_ref().ok_or_else(demo_only_error);
-        pub(crate) fn entropy(&self) -> Result<&ForeignEntropy, CoreError> => self.entropy.as_ref().ok_or_else(demo_only_error);
-        fn oidc(&self) -> Result<&OidcCredentials<CoreTransport, ForeignStore>, CoreError> => self.oidc.as_ref().ok_or_else(demo_only_error);
         pub(crate) fn random_bytes(&self, len: usize) -> Result<Vec<u8>, CoreError> =>
-            core::auth::EntropySource::random_bytes(self.entropy()?, len).map_err(CoreError::from);
+            core::auth::EntropySource::random_bytes(&self.entropy, len).map_err(CoreError::from);
         pub(crate) fn multipart_boundary(&self) -> Result<String, CoreError> =>
             Ok(format!("omnigent-{}", core::auth::pkce::base64url(&self.random_bytes(16)?)));
-        pub(crate) fn upload_boundary(&self, item_id: u64) -> Result<String, CoreError> =>
-            if self.entropy.is_none() { Ok(format!("omnigent-demo-{item_id}")) } else { self.multipart_boundary() };
         pub(crate) fn emit_connection_error(&self, error: impl Into<CoreError>) =>
             self.post(Msg::Emit(CoreEvent::Error { scope: ErrorScope::Connection, error: error.into() }));
         fn drop_connection(&self) => { self.post(Msg::Disconnected(ConnectionPhase::Disconnected)); self.sessions.disconnect(); };
@@ -263,7 +253,6 @@ impl_fns! {
             self.post(Msg::Disconnected(ConnectionPhase::Discovering { server_url: server_url.to_owned() }));
             self.post(Msg::Saved(SavedMsg::Connecting(server_url.to_owned(), expected_user_id.clone())));
             self.sessions.disconnect();
-            if self.demo.is_some() { return self.connect_demo(generation).await; }
             let recent = lock(&self.auth).recent_manifest.take();
             let saved_base = self.saved_endpoint(server_url);
             let mut resolved = match connection::resolve(&self.transport, server_url, self.config.url_policy, recent, self.host.clock.as_ref()).await {
@@ -289,7 +278,7 @@ impl_fns! {
         async fn connect_accounts(&self, generation: u64, resolved: &Resolved, expected_user_id: Option<String>) -> Result<ConnectionPhase, CoreError> => {
             let Some(user_id) = expected_user_id else { return Ok(self.sign_in_required(resolved, None)); };
             let scope = resolved.endpoint.identity_scope(&user_id);
-            let loaded = accounts::load_credential(self.store()?, &scope, self.host.unix_ms()).await;
+            let loaded = accounts::load_credential(&self.store, &scope, self.host.unix_ms()).await;
             self.check_generation(generation)?;
             match loaded {
                 Ok(Some(c)) => self.establish(generation, resolved, Some(c.token), Some(user_id)).await.map(|server| ConnectionPhase::Connected { server }),
@@ -299,14 +288,14 @@ impl_fns! {
         };
         async fn connect_oidc(self: &Arc<Self>, generation: u64, resolved: &Resolved, expected_user_id: Option<String>) -> Result<ConnectionPhase, CoreError> => {
             let server = OidcServer::new(resolved.endpoint.base_url())?;
-            let stored = self.oidc()?.has_stored_grant(&server).await;
+            let stored = self.oidc.has_stored_grant(&server).await;
             self.check_generation(generation)?;
             match stored {
                 Ok(true) => {}
                 Ok(false) => return Ok(self.sign_in_required(resolved, None)),
                 Err(e) => return Ok(self.sign_in_required(resolved, Some(e.into()))),
             }
-            let refreshed = self.oidc()?.refresh(&server, self.host.unix_ms()).await;
+            let refreshed = self.oidc.refresh(&server, self.host.unix_ms()).await;
             self.check_generation(generation)?;
             match refreshed {
                 Ok(session) => {
@@ -317,18 +306,6 @@ impl_fns! {
                 Err(e) if e.is_network_failure() => Err(self.fail(resolved.endpoint.base_url(), e.into())),
                 Err(e) => Ok(self.sign_in_required(resolved, Some(e.into()))),
             }
-        };
-        async fn connect_demo(&self, generation: u64) -> Result<ConnectionPhase, CoreError> => {
-            let endpoint = core::demo::demo_endpoint()?;
-            let resolved = Resolved {
-                discovery: ServerDiscovery {
-                    base_url: endpoint.base_url().to_owned(), server_name: Some("Offline demo".to_owned()),
-                    server_version: None, min_client_version: None, auth_mode: Some(AuthMode::None), native_redirect_uris: Vec::new(),
-                },
-                endpoint, mode: CoreMode::LocalSingleUser, manifest_auth: None, databricks_workspace: None, needs_setup: false, info: None,
-            };
-            lock(&self.auth).resolved = Some(resolved.clone());
-            self.establish(generation, &resolved, None, None).await.map(|server| ConnectionPhase::Connected { server })
         };
         pub(crate) fn schedule_renewal_task [F: Future<Output = ()> + Send + 'static] (self: &Arc<Self>, generation: u64, delay_ms: u64, work: impl FnOnce(Arc<Self>) -> F + Send + 'static) => {
             let inner = Arc::clone(self);
@@ -363,8 +340,7 @@ impl_fns! {
         };
         async fn renew(self: Arc<Self>, generation: u64, resolved: Resolved, server: OidcServer) => {
             if self.check_generation(generation).is_err() { return; }
-            let Ok(oidc) = self.oidc() else { return };
-            let outcome = oidc.refresh(&server, self.host.unix_ms()).await
+            let outcome = self.oidc.refresh(&server, self.host.unix_ms()).await
                 .map(|s| { let delay = s.renewal_delay_ms(self.host.unix_ms()); (s.token, s.expires_at_ms, delay) })
                 .map_err(CoreError::from);
             self.finish_renewal(generation, &resolved, outcome, |d| self.schedule_renewal(generation, &resolved, &server, d)).await;
@@ -386,7 +362,7 @@ impl_fns! {
             auth.generation == generation && auth.browser_ticket == ticket_id
         };
         async fn save_credential(&self, resolved: &Resolved, credential: &accounts::AccountCredential) -> Result<(), CoreError> =>
-            accounts::save_credential(self.store()?, &resolved.endpoint, credential, self.host.unix_ms()).await.map(|_| ()).map_err(CoreError::from);
+            accounts::save_credential(&self.store, &resolved.endpoint, credential, self.host.unix_ms()).await.map(|_| ()).map_err(CoreError::from);
         async fn poll_browser_login(self: Arc<Self>, generation: u64, ticket_id: u64, resolved: Resolved, login: BrowserLogin) => {
             loop {
                 self.host.scheduler.sleep(ticket::POLL_INTERVAL_MS).await;
@@ -419,9 +395,9 @@ impl_fns! {
                 .find(|id| id.get() == item_id).ok_or_else(|| SessionError::Draft(core::attachments::DraftError::UnknownItem).into());
         fn begin_paired_generation(&self, account_id: &str) -> Result<u64, CoreError> => {
             let mut auth = lock(&self.auth);
-            if matches!(self.transport, CoreTransport::Demo(_))
-                || auth.paired_account.as_deref().map_or(auth.generation != 0, |a| a != account_id)
-            { return Err(CoreError::invalid_state("Open a dedicated connection for this paired workspace.")); }
+            if auth.paired_account.as_deref().map_or(auth.generation != 0, |a| a != account_id) {
+                return Err(CoreError::invalid_state("Open a dedicated connection for this paired workspace."));
+            }
             auth.paired_account = Some(account_id.to_owned());
             Ok(self.advance_generation(auth))
         };
@@ -458,28 +434,14 @@ export_impl! { ClientCore {
         scheduler: Arc<dyn Scheduler>, secure_store: Arc<dyn SecureStore>,
         entropy: Arc<dyn EntropySource>, config: HostConfig,
     ) -> Result<Arc<Self>, CoreError> => {
-        let (entropy, transport, store) = (ForeignEntropy(entropy), CoreTransport::Foreign(ForeignHttp(http)), ForeignStore(secure_store));
+        let (entropy, transport, store) = (ForeignEntropy(entropy), ForeignHttp(http), ForeignStore(secure_store));
         let seed = entropy.seed()?;
         let oidc = OidcCredentials::new(transport.clone(), store.clone());
         let databricks = config.databricks.as_ref().map(|s| Arc::new(DatabricksAuth::new(s)));
         Ok(Self::build(
             Host { clock, scheduler }, config, transport,
-            Transports { streams: Some(streams), sockets: Some(sockets), demo: None },
-            Some(store), Some(entropy), Some(oidc), databricks, seed,
-        ))
-    };
-    new fn new_demo(clock: Arc<dyn Clock>, scheduler: Arc<dyn Scheduler>) -> Result<Arc<Self>, CoreError> => {
-        let demo = Arc::new(DemoTransport::sample().map_err(|e| CoreError::Decode { message: format!("offline sample: {e}") })?);
-        demo.set_now(i64::try_from(clock.unix_time_ms() / 1_000).unwrap_or(i64::MAX));
-        Ok(Self::build(
-            Host { clock, scheduler },
-            HostConfig {
-                url_policy: connection::UrlPolicy::Development, oidc_redirect: connection::OidcRedirect::None,
-                databricks: None, cache_directory: None, timezone: None,
-            },
-            CoreTransport::Demo(Arc::clone(&demo)),
-            Transports { streams: None, sockets: None, demo: Some(demo) },
-            None, None, None, None, 0x5eed,
+            Transports { streams, sockets },
+            store, entropy, oidc, databricks, seed,
         ))
     };
 } }
@@ -494,7 +456,7 @@ session_methods! {
         if !resolved.manifest_auth.as_ref().is_some_and(|a| a.accepts_native_redirect(&redirect_uri)) {
             return Err(core::auth::errors::OidcError::RedirectNotAccepted { host: server.host().to_owned() }.into());
         }
-        let attempt = oidc::begin_sign_in(&server, &redirect_uri, inner.entropy()?)?;
+        let attempt = oidc::begin_sign_in(&server, &redirect_uri, &inner.entropy)?;
         let mut ch = OidcChallenge {
             attempt_id: 0, authorize_url: attempt.authorize_url().to_owned(),
             callback_scheme: attempt.redirect().scheme().to_owned(), redirect_uri: attempt.redirect().as_str().to_owned(),
@@ -516,7 +478,7 @@ session_methods! {
             (auth.generation, attempt)
         };
         let resolved = inner.resolved()?;
-        let res = inner.oidc()?.complete_sign_in(&attempt, &callback_url, inner.host.unix_ms()).await;
+        let res = inner.oidc.complete_sign_in(&attempt, &callback_url, inner.host.unix_ms()).await;
         inner.check_generation(generation)?;
         let signed_in = res.map_err(|e| inner.require_sign_in_err(&resolved, e))?;
         if let Some(error) = signed_in.stale_grant_error { inner.emit_connection_error(error); }
@@ -534,7 +496,7 @@ session_methods! {
     async fn begin_browser_login() -> BrowserLoginInfo => raw |this| {
         let inner = &this.inner;
         let (generation, resolved) = (lock(&inner.auth).generation, inner.resolved()?);
-        let pkce = PkcePair::generate(inner.entropy()?)?;
+        let pkce = PkcePair::generate(&inner.entropy)?;
         let resp = inner.transport.send(ticket::ticket_request(&resolved.endpoint, &pkce.challenge)?).await?;
         inner.check_generation(generation)?;
         let login = ticket::browser_login_from_response(&resolved.endpoint, &resp, pkce.verifier, inner.host.unix_ms())?;
@@ -559,7 +521,7 @@ session_methods! {
         inner.drop_connection();
         let res = match &resolved.mode {
             CoreMode::Oidc => {
-                let report = inner.oidc()?.sign_out(&OidcServer::new(resolved.endpoint.base_url())?).await;
+                let report = inner.oidc.sign_out(&OidcServer::new(resolved.endpoint.base_url())?).await;
                 if let Some(core::auth::errors::RevokeOutcome::Failed(cause)) = &report.revocation {
                     inner.emit_connection_error(CoreError::Oidc {
                         kind: OidcErrorKind::Network, failure: AuthFailure::Transport,
@@ -570,7 +532,7 @@ session_methods! {
                 report.delete_error.map_or(Ok(()), |e| Err(e.into()))
             }
             CoreMode::Accounts => match user {
-                Some(u) => accounts::remove_credential(inner.store()?, &resolved.endpoint.identity_scope(&u)).await.map_err(CoreError::from),
+                Some(u) => accounts::remove_credential(&inner.store, &resolved.endpoint.identity_scope(&u)).await.map_err(CoreError::from),
                 None => Ok(()),
             },
             CoreMode::Proxy if resolved.databricks_workspace.is_some() => inner.forget_databricks_grant(&resolved).await,
@@ -588,18 +550,9 @@ session_methods! {
         let item = this.inner.draft_item(&session_id, item_id)?;
         Ok(this.sessions().remove_attachment(&session_id, item)?)
     };
-    fn paired_workspace_generation(account_id: String) -> Result<u64> => raw |this| {
-        this.require_non_demo()?;
-        Ok(this.sessions().paired_workspace_generation(&account_id)?)
-    };
-    fn prepare_paired_workspace_request(account_id: String, generation: u64, kind: PairedRequestKind, request: HttpRequest) -> Result<HttpRequest> => raw |this| {
-        this.require_non_demo()?;
-        Ok(this.sessions().prepare_paired_workspace_request(&account_id, generation, kind, request)?)
-    };
-    fn prepare_embedded_web_request(kind: PairedRequestKind, method: String, path_and_query: String, headers: Vec<HttpHeader>, body: Option<Vec<u8>>) -> Result<HttpRequest> => raw |this| {
-        this.require_non_demo()?;
-        Ok(this.sessions().prepare_embedded_web_request(kind, &method, &path_and_query, headers, body)?)
-    };
+    fn paired_workspace_generation(account_id: String) -> Result<u64> => |s| s.paired_workspace_generation(&account_id);
+    fn prepare_paired_workspace_request(account_id: String, generation: u64, kind: PairedRequestKind, request: HttpRequest) -> Result<HttpRequest> => |s| s.prepare_paired_workspace_request(&account_id, generation, kind, request);
+    fn prepare_embedded_web_request(kind: PairedRequestKind, method: String, path_and_query: String, headers: Vec<HttpHeader>, body: Option<Vec<u8>>) -> Result<HttpRequest> => |s| s.prepare_embedded_web_request(kind, &method, &path_and_query, headers, body);
     fn shutdown() -> () => raw |this| this.inner.shutdown();
     async fn discover_server(server_url: String) -> ServerDiscovery => raw |this| {
         drop(this.inner.direct_auth()?);
@@ -692,11 +645,8 @@ impl_fns! {
         pub(crate) fn sessions(&self) -> &Sessions => &self.inner.sessions;
         pub(crate) fn unix_ms(&self) -> u64 => self.inner.host.unix_ms();
         pub(crate) fn post(&self, message: Msg) => self.inner.post(message);
-        pub(crate) fn is_demo(&self) -> bool => self.inner.demo.is_some();
-        fn require_non_demo(&self) -> Result<(), CoreError> =>
-            if self.is_demo() { Err(CoreError::invalid_state("Sharing needs a connected server.")) } else { Ok(()) };
         fn prepare_upload(&self, session_id: &str, item_id: u64) -> Result<(core::attachments::DraftItemId, String), CoreError> =>
-            Ok((self.inner.draft_item(session_id, item_id)?, self.inner.upload_boundary(item_id)?));
+            Ok((self.inner.draft_item(session_id, item_id)?, self.inner.multipart_boundary()?));
         async fn upload_staged(&self, session_id: &str, item_id: u64, first_message: bool) -> Result<(), CoreError> => {
             let (item, boundary) = self.prepare_upload(session_id, item_id)?;
             let res = if first_message { self.sessions().upload_first_attachment(session_id, item, &boundary).await }
@@ -705,31 +655,29 @@ impl_fns! {
         };
         pub(crate) async fn finish_send(&self, result: Result<MessageSent, SessionError>) -> Result<MessageSent, CoreError> => {
             self.events_published().await;
-            let sent = result?;
-            if self.is_demo() { self.post(Msg::DemoKick); }
-            Ok(sent)
+            Ok(result?)
         };
         #[allow(clippy::too_many_arguments, reason = "internal assembly of every part")]
         fn build(
-            host: Host, config: HostConfig, transport: CoreTransport, transports: Transports,
-            store: Option<ForeignStore>, entropy: Option<ForeignEntropy>,
-            oidc: Option<OidcCredentials<CoreTransport, ForeignStore>>, databricks: Option<Arc<DatabricksAuth>>, seed: u64,
+            host: Host, config: HostConfig, transport: ForeignHttp, transports: Transports,
+            store: ForeignStore, entropy: ForeignEntropy,
+            oidc: OidcCredentials<ForeignHttp, ForeignStore>, databricks: Option<Arc<DatabricksAuth>>, seed: u64,
         ) -> Arc<Self> => {
             let sessions = Arc::new(Sessions::new(transport.clone(), core::CoreConfig {
                 allows_insecure_http: config.url_policy == connection::UrlPolicy::Development,
             }).with_submission_seed(seed));
             sessions.set_timezone(config.timezone.as_deref());
             let listeners = Arc::new(Listeners::default());
-            let (demo, sockets) = (transports.demo.clone(), transports.sockets.clone());
+            let sockets = Arc::clone(&transports.sockets);
             let (mut engine, rx) = Engine::new(host.clone(), transports, Arc::clone(&sessions), Arc::clone(&listeners), seed);
             let tx = engine.sender();
-            let cache = config.cache_directory.as_ref().filter(|_| demo.is_none()).map(|dir| Arc::new(MessageCache::new(dir, tx.clone())));
+            let cache = config.cache_directory.as_ref().map(|dir| Arc::new(MessageCache::new(dir, tx.clone())));
             engine.cache.clone_from(&cache);
             sessions.subscribe(Arc::new(Bridge(tx.clone())));
             host.spawn(engine.run(rx));
             Arc::new(Self { inner: Arc::new(Inner {
                 host, config, transport, store, entropy, sessions, listeners, tx,
-                oidc, databricks, sockets, demo, auth: Mutex::new(AuthState::default()), cache,
+                oidc, databricks, sockets, auth: Mutex::new(AuthState::default()), cache,
             }) })
         };
         #[cfg(test)] pub(crate) fn unsubscribe(&self, id: u64) -> bool => self.inner.listeners.remove(id);

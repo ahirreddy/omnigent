@@ -150,9 +150,7 @@ impl_fns! {
         };
         fn schedule_list_reconcile(&mut self) => {
             abort_opt(&mut self.list.reconcile);
-            if !self.is_demo() {
-                self.list.reconcile = Some(self.host.post_after(LIST_RECONCILE_INTERVAL_MS, &self.tx, Msg::List(ListMsg::Refresh)));
-            }
+            self.list.reconcile = Some(self.host.post_after(LIST_RECONCILE_INTERVAL_MS, &self.tx, Msg::List(ListMsg::Refresh)));
         };
         pub(crate) fn first_sidebar_read(&mut self) => {
             self.list.retry_initial_page = true;
@@ -191,7 +189,6 @@ impl_fns! {
             (self.list.loading_more, self.list.page_shown, self.list.early_pins, self.list.pins_answered, self.list.held) = (false, false, None, false, None);
             self.list.reload_pages = ReloadPages::new(self.list.rows);
             self.read_reload_page(None, self.list.reload_limit());
-            if self.is_demo() { return; }
             let generation = self.list.generation;
             self.spawn_msg(move |sessions| async move { Msg::List(ListMsg::PinsLoaded(generation, sessions.pinned_session_page().await)) });
             self.refresh_folders();
@@ -233,7 +230,7 @@ impl_fns! {
             }
         };
         pub(crate) fn release_held_page(&mut self, force: bool) => {
-            let answered = (self.list.pins_answered || self.is_demo()) && self.list.folders.first_reads_answered();
+            let answered = self.list.pins_answered && self.list.folders.first_reads_answered();
             if !force && !answered { return; }
             let Some(page) = self.list.held.take() else { return; };
             abort_opt(&mut self.list.hold_timer);

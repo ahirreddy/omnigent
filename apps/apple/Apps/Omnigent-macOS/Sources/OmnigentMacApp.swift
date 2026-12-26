@@ -20,24 +20,22 @@ import OmnigentUIComponents
     app.setActivationPolicy(OmnigentMacAppDelegate.isTestHost ? .prohibited : .regular)
     withExtendedLifetime(del) { app.run() }
   }
-  static func newWindowServerURL(demo: URL?, linked: URL?, preferred: URL?) -> URL? {
-    demo ?? linked ?? preferred
+  static func newWindowServerURL(linked: URL?, preferred: URL?) -> URL? {
+    linked ?? preferred
   }
-  static func newWindowServerURL(demo: URL?, desktop: DesktopController) -> URL? {
+  static func newWindowServerURL(for desktop: DesktopController) -> URL? {
     newWindowServerURL(
-      demo: demo, linked: desktop.router.requestedServerURL,
+      linked: desktop.router.requestedServerURL,
       preferred: desktop.preferences.defaultServerURL)
   }
   static func newWindowServerURL(desktop: DesktopController) -> () -> URL? {
-    { newWindowServerURL(demo: OmnigentMacAppDelegate.demoServerURL, desktop: desktop) }
+    { newWindowServerURL(for: desktop) }
   }
   static func showSettings(desktop: DesktopController, toggling: Bool) -> () -> Void {
     { desktop.router.showSettings(toggling: toggling) }
   }
-  static func initialWorkspace(demo: URL?, services: AppServices, coldLaunch: Bool)
-    -> ServerWindowID
-  {
-    let srv = newWindowServerURL(demo: demo, desktop: services.desktop)
+  static func initialWorkspace(services: AppServices, coldLaunch: Bool) -> ServerWindowID {
+    let srv = newWindowServerURL(for: services.desktop)
     if srv == nil, coldLaunch,
       let saved = services.recentServers.savedWorkspace(in: services.tabPersistence)
     {
@@ -48,8 +46,6 @@ import OmnigentUIComponents
 }
 
 final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
-  static let isDemo = ProcessInfo.processInfo.arguments.contains("-OmnigentDemo")
-  static let demoServerURL = isDemo ? URL(string: ServerSession.demoServerURL) : nil
   static let isTestHost = TestHost.isHosting(
     environment: ProcessInfo.processInfo.environment,
     hasXCTest: NSClassFromString("XCTestCase") != nil)
@@ -127,8 +123,8 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
     #endif
   }
   override func applicationWillFinishLaunching(_ notification: Notification) {
-    if Self.isTestHost { NSApp.setActivationPolicy(.prohibited) }
-    if Self.isTestHost || Self.isDemo {
+    if Self.isTestHost {
+      NSApp.setActivationPolicy(.prohibited)
       UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])
     }
     NSWindow.allowsAutomaticWindowTabbing = false
@@ -212,8 +208,7 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
       return true
     }
     openPrimaryWindow(
-      OmnigentMacApp.initialWorkspace(
-        demo: Self.demoServerURL, services: services, coldLaunch: req == .launch))
+      OmnigentMacApp.initialWorkspace(services: services, coldLaunch: req == .launch))
     return true
   }
   func finishLaunching(
@@ -229,7 +224,7 @@ final class OmnigentMacAppDelegate: OmnigentDesktopAppDelegate {
           services.logger.notice("Automatic updates are off for this run.")
         }
       }
-    ).run(isTestHost: isTestHost, isDemo: Self.isDemo)
+    ).run(isTestHost: isTestHost)
   }
   #if OMNIGENT_CHROMIUM
     func reportUpdater(_ issue: SparkleUpdaterIssue) {

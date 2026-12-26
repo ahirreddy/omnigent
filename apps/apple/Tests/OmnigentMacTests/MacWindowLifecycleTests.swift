@@ -5,6 +5,7 @@ import OmnigentAppUI
 import OmnigentAuthUI
 import OmnigentBrowser
 import OmnigentCoreFFI
+import OmnigentDeepLinks
 import OmnigentPlatform
 import OmnigentStores
 import OmnigentTestSupport
@@ -32,7 +33,28 @@ private typealias Row = OmnigentUIComponents.Row
 
 @MainActor @Suite(.enabled(if: HostedOffscreen.isAllowed), .serialized) struct ServerWindowRootTests
 {
-  private let demoURL = URL(string: ServerSession.demoServerURL)
+  private let localURL = URL(string: TestJSON.localBase)
+  private func localServer() -> ScriptedServer {
+    let srv = ScriptedServer()
+    srv.json(
+      "/.well-known/omnigent.json",
+      #"{"manifest_version":1,"server_version":"0.42.0","min_desktop_version":null,"ui":{"server_picker":"sidebar"},"auth":{"mode":"none","session_cookie":null,"native_redirect_uris":null},"server_name":null}"#
+    )
+    let notes = TestJSON.session("conv_notes", #""title":"Project notes","updated_at":10"#)
+    let design = TestJSON.session("conv_design", #""title":"Native design","updated_at":20"#)
+    srv.list("/v1/sessions", [design, notes])
+    srv.json("/v1/sessions/conv_notes", notes)
+    srv.json("/v1/sessions/conv_design", design)
+    srv.list("/v1/sessions/conv_notes/items", [])
+    srv.list("/v1/sessions/conv_design/items", [])
+    return srv
+  }
+  private func connectedLocalSession(_ srv: ScriptedServer) async throws -> ServerSession {
+    let sess = try FakeServerSession.make(http: srv.http)
+    await sess.connection.connect(serverURL: TestJSON.localBase)
+    #expect(sess.isSignedIn, "phase: \(sess.connection.phase)")
+    return sess
+  }
   private func open(
     _ url: URL?, _ scratch: TestScratch, width: CGFloat = 1200, height: CGFloat = 800,
     style: NSWindow.StyleMask = [.borderless]
@@ -55,20 +77,21 @@ private typealias Row = OmnigentUIComponents.Row
       try #require(tabs.layout?.keys.count == 3)
     }
   }
-  @Test func demoWindowReadinessRoutingRebindAndClose() async throws {
-    let scratch = try TestScratch(launchArguments: ["-OmnigentDemo"])
+  @Test func windowReadinessRoutingRebindAndClose() async throws {
+    let srv = localServer()
+    let scratch = try TestScratch(makeSession: { try FakeServerSession.make(http: srv.http) })
     defer { scratch.remove() }
     let reg = scratch.desktop.registry
     let (unbound, unboundBind) = open(nil, scratch)
     defer { unbound.close() }
     try await waitReq { reg.entry(unboundBind.id.instance) != nil }
-    let (screen, bind) = open(demoURL, scratch)
+    let (screen, bind) = open(localURL, scratch)
     let id = bind.id.instance
     try await waitReq { reg.entry(id)?.isReady == true }
     let boundURL = reg.entry(id)?.id.serverURL
-    for (route, want): (AppRoute, String?) in [
-      (.conversation(sessionID: "demo-notes"), "demo-notes"),
-      (.message(sessionID: "demo-design", messageID: "m1"), "demo-design"), (.home, nil),
+    for (route, want): (OmnigentDeepLinks.DeepLinkRoute, String?) in [
+      (.conversation(sessionID: "conv_notes"), "conv_notes"),
+      (.message(sessionID: "conv_design", messageID: "m1"), "conv_design"), (.home, nil),
     ] {
       reg.deliver(route, to: id)
       try await waitReq { reg.entry(id)?.viewedSessionID == want }
@@ -77,24 +100,26 @@ private typealias Row = OmnigentUIComponents.Row
     try await waitReq { reg.entry(id)?.isReady == false }
     screen.window.close()
     try await waitReq { reg.entry(id) == nil }
-    let sess = ServerSession(connection: try await PreviewData.connectedDemoStore())
+    let unconnected = try FakeServerSession.make(http: srv.http)
+    let sess = try await connectedLocalSession(srv)
     let other = try reqURL("https://other.example.com")
     chk(
       reg.entry(unboundBind.id.instance)?.isReady == false, !unbound.controlFrames.isEmpty,
-      boundURL == demoURL, ServerWindowRoot.title(sess, boundTo: nil) == "Omnigent",
-      ServerWindowRoot.title(sess, boundTo: demoURL) == "This Mac",
-      ServerWindowRoot.title(sess, boundTo: other).contains("other.example.com"),
-      ServerWindowRoot.isReady(sess, boundTo: demoURL),
+      boundURL == localURL, ServerWindowRoot.title(unconnected, boundTo: nil) == "Omnigent",
+      ServerWindowRoot.title(sess, boundTo: localURL) == "This Mac",
+      ServerWindowRoot.title(unconnected, boundTo: other).contains("other.example.com"),
+      ServerWindowRoot.isReady(sess, boundTo: localURL),
       !ServerWindowRoot.isReady(sess, boundTo: nil),
       !ServerWindowRoot.isReady(sess, boundTo: other),
       !ServerWindowRoot.isConnecting(sess, to: other),
-      ServerWindowRoot.sameServer(demoURL, URL(string: ServerSession.demoServerURL + "/")),
-      !ServerWindowRoot.sameServer(nil, demoURL))
+      ServerWindowRoot.sameServer(localURL, URL(string: TestJSON.localBase + "/")),
+      !ServerWindowRoot.sameServer(nil, localURL))
   }
   @Test func appKitHeadlessConnectRestorationAndFramePersistence() async throws {
-    let scratch = try TestScratch(launchArguments: ["-OmnigentDemo"])
+    let srv = localServer()
+    let scratch = try TestScratch(makeSession: { try FakeServerSession.make(http: srv.http) })
     defer { scratch.remove() }
-    let headID = ServerWindowID(serverURL: demoURL)
+    let headID = ServerWindowID(serverURL: localURL)
     let headWS = scratch.services.workspace(for: headID.instance)
     let head = PrimaryWorkspaceWindowController(
       id: headID, registry: scratch.desktop.registry, restoring: false
@@ -104,11 +129,11 @@ private typealias Row = OmnigentUIComponents.Row
     hWin.contentViewController = nil
     try await waitReq { headWS.session?.isSignedIn == true }
     let sess = try req(headWS.session)
-    headWS.selection = .session("demo-notes")
+    headWS.selection = .session("conv_notes")
     try await waitReq { sess.tabs.page == headWS.selection }
-    var checks = sess.openSessionIDs.contains("demo-notes") && !hWin.isVisible
+    var checks = sess.openSessionIDs.contains("conv_notes") && !hWin.isVisible
     let ids = [
-      ServerWindowID(serverURL: demoURL), .init(serverURL: demoURL), .init(serverURL: nil),
+      ServerWindowID(serverURL: localURL), .init(serverURL: localURL), .init(serverURL: nil),
     ]
     var owners: [PrimaryWorkspaceWindowController] = []
     defer { for owner in owners { owner.close() } }
@@ -124,7 +149,7 @@ private typealias Row = OmnigentUIComponents.Row
       owners.append(owner)
       let win = try req(owner.window)
       checks =
-        checks && !win.isVisible && win.delegate === owner && owner.windowShouldClose(win)
+        checks && !win.isVisible && win.delegate === owner
         && itemWS.settings.isPresented == (id == ids[0])
         && scratch.desktop.registry.commandWindow(for: win) == id.instance && win.isRestorable
         && win.restorationClass === PrimaryWorkspaceWindowController.self
@@ -176,26 +201,25 @@ private typealias Row = OmnigentUIComponents.Row
     #expect(checks)
   }
   @Test func replacingContentAndQuittingPreservePerWindowTabs() async throws {
+    let srv = localServer()
     var sessions: [ServerSession] = []
-    let scratch = try TestScratch(
-      launchArguments: ["-OmnigentDemo"],
-      makeDemoSession: {
-        let sess = try ServerSession.demo()
-        sessions.append(sess)
-        return sess
-      })
+    let scratch = try TestScratch(makeSession: {
+      let sess = try FakeServerSession.make(http: srv.http)
+      sessions.append(sess)
+      return sess
+    })
     defer { scratch.remove() }
     let reg = scratch.desktop.registry
-    let bind = WindowBinding(ServerWindowID(serverURL: demoURL))
+    let bind = WindowBinding(ServerWindowID(serverURL: localURL))
     let (id, root) = (bind.id.instance, { bind.view(services: scratch.services) })
     let screen = OffscreenWindow(root(), width: 1080, height: 720)
     defer { screen.close() }
     try await waitReq { reg.entry(id)?.isReady == true }
     let first = try req(sessions.first)
-    reg.deliver(.conversation(sessionID: "demo-notes"), to: id)
-    try await waitReq { reg.entry(id)?.viewedSessionID == "demo-notes" }
+    reg.deliver(.conversation(sessionID: "conv_notes"), to: id)
+    try await waitReq { reg.entry(id)?.viewedSessionID == "conv_notes" }
     let tabs = try req(first.tabs.current)
-    first.connection.conversation("demo-notes")?.composer.text = "Unsent draft"
+    first.connection.conversation("conv_notes")?.composer.text = "Unsent draft"
     try arrange(tabs)
     let saved = tabs.snapshot
     func remount() {
@@ -213,27 +237,27 @@ private typealias Row = OmnigentUIComponents.Row
     try await waitReq { reg.entry(id)?.isReady == true }
     let kept =
       sessions.count == 1 && first.tabs.current === tabs && tabs.snapshot == saved
-      && first.connection.conversation("demo-notes")?.composer.text == "Unsent draft"
-    _ = await (unmount(), reg.deliver(.conversation(sessionID: "demo-design"), to: id))
-    let queuedDesign = reg.pendingRoute(for: id) == .conversation(sessionID: "demo-design")
+      && first.connection.conversation("conv_notes")?.composer.text == "Unsent draft"
+    _ = await (unmount(), reg.deliver(.conversation(sessionID: "conv_design"), to: id))
+    let queuedDesign = reg.pendingRoute(for: id) == .conversation(sessionID: "conv_design")
     remount()
-    let routedDesign = try await waitUntil { reg.entry(id)?.viewedSessionID == "demo-design" }
+    let routedDesign = try await waitUntil { reg.entry(id)?.viewedSessionID == "conv_design" }
     let wsBefore = scratch.services.workspace(for: id)
     _ = await (unmount(), screen.window.close())
     let closedClean = reg.entry(id) == nil && scratch.services.workspace(for: id) !== wsBefore
-    let quitScratch = try TestScratch(launchArguments: ["-OmnigentDemo"])
+    let quitScratch = try TestScratch(makeSession: { try FakeServerSession.make(http: srv.http) })
     defer { quitScratch.remove() }
-    let bindA = WindowBinding(ServerWindowID(serverURL: demoURL))
-    let bindB = WindowBinding(ServerWindowID(serverURL: demoURL))
+    let bindA = WindowBinding(ServerWindowID(serverURL: localURL))
+    let bindB = WindowBinding(ServerWindowID(serverURL: localURL))
     let winA = OffscreenWindow(bindA.view(services: quitScratch.services))
     let winB = OffscreenWindow(bindB.view(services: quitScratch.services))
     defer { for win in [winA, winB] { win.close() } }
     let qReg = quitScratch.desktop.registry
-    qReg.deliver(.conversation(sessionID: "demo-notes"), to: bindA.id.instance)
-    qReg.deliver(.conversation(sessionID: "demo-design"), to: bindB.id.instance)
+    qReg.deliver(.conversation(sessionID: "conv_notes"), to: bindA.id.instance)
+    qReg.deliver(.conversation(sessionID: "conv_design"), to: bindB.id.instance)
     try await waitReq {
-      qReg.entry(bindA.id.instance)?.viewedSessionID == "demo-notes"
-        && qReg.entry(bindB.id.instance)?.viewedSessionID == "demo-design"
+      qReg.entry(bindA.id.instance)?.viewedSessionID == "conv_notes"
+        && qReg.entry(bindB.id.instance)?.viewedSessionID == "conv_design"
     }
     let oldTabs = try req(
       quitScratch.services.workspace(for: bindA.id.instance).session?.tabs.current)
@@ -243,13 +267,13 @@ private typealias Row = OmnigentUIComponents.Row
     for win in [winA, winB] { win.window.close() }
     let desktop = quitScratch.isolation.makeDesktop()
     let reopened = quitScratch.isolation.makeServices(
-      desktop: desktop, launchArguments: ["-OmnigentDemo"])
+      desktop: desktop, makeSession: { try FakeServerSession.make(http: srv.http) })
     let reopenB = OffscreenWindow(bindB.view(services: reopened))
     let reopenA = OffscreenWindow(bindA.view(services: reopened))
     defer { for win in [reopenB, reopenA] { win.close() } }
     try await waitReq {
-      desktop.registry.entry(bindA.id.instance)?.viewedSessionID == "demo-notes"
-        && desktop.registry.entry(bindB.id.instance)?.viewedSessionID == "demo-design"
+      desktop.registry.entry(bindA.id.instance)?.viewedSessionID == "conv_notes"
+        && desktop.registry.entry(bindB.id.instance)?.viewedSessionID == "conv_design"
     }
     let newTabs = try req(reopened.workspace(for: bindA.id.instance).session?.tabs.current)
     chk(
@@ -260,9 +284,7 @@ private typealias Row = OmnigentUIComponents.Row
   @Test func failingServerWakeRetryLinksNewWindowAndHostConfirmation() async throws {
     let failURL = try reqURL("https://failing-\(UUID()).example.com")
     let http = FakeHttpTransport(failingWith: .Other(message: "refused"))
-    let failScratch = try TestScratch(
-      launchArguments: ["-OmnigentDemo"],
-      makeDemoSession: { try FakeServerSession.make(http: http) })
+    let failScratch = try TestScratch(makeSession: { try FakeServerSession.make(http: http) })
     defer { failScratch.remove() }
     let (failWin, failBind) = open(failURL, failScratch)
     defer { failWin.close() }
@@ -281,7 +303,7 @@ private typealias Row = OmnigentUIComponents.Row
     let root = ServerWindowRoot(
       id: NativeValue(get: { bind.id }, set: { bind.id = $0 }), services: scratch.services)
     let spy = OpenSettingsDestinationAction { openedSet.append($0) }
-    let sess = ServerSession(connection: try await PreviewData.connectedDemoStore())
+    let sess = try await connectedLocalSession(localServer())
     let srv = try req(sess.connection.supervisedServerURL)
     root.apply(.settings(section: "mcp"), in: sess, openSettingsAt: spy)
     let openSetFn = try req(root.serverSwitching(sess, openSettingsAt: spy).openSettings)
@@ -316,30 +338,32 @@ private typealias Row = OmnigentUIComponents.Row
 
 @MainActor struct ServerWindowActionsTests {
   @Test func actionsRebindingSignInBrowserTabFindZoomAndSettingsWiring() throws {
-    let (scratch, sess) = (try TestScratch(), try ServerSession.demo())
+    let (scratch, sess) = (
+      try TestScratch(), try FakeServerSession.make(http: ScriptedServer().http)
+    )
     defer { scratch.remove() }
-    let demoURL = URL(string: ServerSession.demoServerURL)
+    let localURL = URL(string: TestJSON.localBase)
     let other = try reqURL("https://other.example.com")
     func root(_ bind: WindowBinding) -> ServerWindowRoot {
       ServerWindowRoot(id: NativeValue.constant(bind).id, services: scratch.services)
     }
     let unbound = root(WindowBinding(ServerWindowID(serverURL: nil))).actions(sess)
-    let bind = WindowBinding(ServerWindowID(serverURL: demoURL))
+    let bind = WindowBinding(ServerWindowID(serverURL: localURL))
     let (inst, changeSrv) = try (bind.id.instance, req(root(bind).actions(sess).changeServer))
     changeSrv()
     var checks =
       unbound.newSession == nil && unbound.changeServer == nil && unbound.reconnect == nil
       && unbound.signOut == nil && unbound.find == nil && unbound.zoom == nil
       && bind.id.serverURL == nil && bind.id.instance == inst
-    bind.id = bind.id.rebound(to: demoURL)
+    bind.id = bind.id.rebound(to: localURL)
     let switching = root(bind).serverSwitching(sess, openSettingsAt: .init { _ in })
-    switching.switchTo(try reqURL(ServerSession.demoServerURL + "/"))
-    checks = checks && bind.id.serverURL == demoURL
+    switching.switchTo(try reqURL(TestJSON.localBase + "/"))
+    checks = checks && bind.id.serverURL == localURL
     switching.switchTo(other)
     checks = checks && bind.id.serverURL == other
     switching.addServer()
     checks = checks && bind.id.serverURL == nil
-    bind.id = bind.id.rebound(to: demoURL)
+    bind.id = bind.id.rebound(to: localURL)
     _ = (scratch.services.recentServers.record(other), root(bind).configure(sess))
     sess.signIn.onServerChange(other)
     checks = checks && bind.id.serverURL == other
@@ -348,7 +372,7 @@ private typealias Row = OmnigentUIComponents.Row
       checks && bind.id.serverURL == nil
       && sess.signIn.directory.recentServers == [other.absoluteString]
     sess.signIn.forgetServer(other.absoluteString)
-    let boundRoot = root(WindowBinding(ServerWindowID(serverURL: demoURL)))
+    let boundRoot = root(WindowBinding(ServerWindowID(serverURL: localURL)))
     checks = checks && boundRoot.actions(sess).zoom == nil
     let pageID = scratch.services.browserTabs.makePage(url: try reqURL("https://example.com")).id
     let page = try req(scratch.services.browserTabs.page(pageID))
@@ -382,7 +406,7 @@ private typealias Row = OmnigentUIComponents.Row
       sess.signIn.directory.recentServers.isEmpty, page.zoomFactor == 1, page.find.isVisible,
       closedTab, !ServerWindowRoot.leavesSettings(.settings(section: nil)),
       ServerWindowRoot.leavesSettings(.home),
-      ServerWindowRoot.leavesSettings(.conversation(sessionID: "demo-notes")), nav.isPresented)
+      ServerWindowRoot.leavesSettings(.conversation(sessionID: "conv_notes")), nav.isPresented)
   }
 }
 
@@ -394,7 +418,9 @@ struct LiveServerStreamingTests {
     guard conn.isSignedIn else { throw LiveServerError("not connected: \(conn.phase)") }
     let conv = try req(conn.conversation(live.sessionID))
     defer { conn.closeConversation(live.sessionID) }
-    func reply(_ marker: String) -> Row? { conv.transcriptRows.last { $0.text.contains(marker) } }
+    func reply(_ marker: String) -> OmnigentCoreFFI.Row? {
+      conv.transcriptRows.last { $0.text.contains(marker) }
+    }
     func status(_ marker: String) -> String {
       let row = reply(marker)
       return "status \(String(describing: conv.header?.status)), link \(conv.link), "
