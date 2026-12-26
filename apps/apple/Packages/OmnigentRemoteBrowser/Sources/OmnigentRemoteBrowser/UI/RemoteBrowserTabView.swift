@@ -86,7 +86,8 @@ final class RemoteBrowserStatusOverlay: NativeLayoutView {
   }
   private static func presentation(_ store: RemoteBrowserStore, canReopen: Bool) -> State {
     switch store.snapshot.connection {
-    case .idle, .connecting: .connecting
+    case .idle: .connecting
+    case .connecting: store.wasAttached ? .reconnecting(true) : .connecting
     case .reconnecting: .reconnecting(store.wasAttached)
     case .attached where store.isChrome && store.snapshot.viewport == nil: .connecting
     case .attached, .stopped: .live
@@ -298,7 +299,14 @@ extension RemoteViewportMode {
   var fixedTitle: String { if case .fixed(let size) = self { "Set Remote Size (\(size.label))" } else { "Set Remote Size" } }
 }
 extension RemoteBrowserStore {
-  var controlStatus: RemoteControlStatus { RemoteControlStatus(connection: snapshot.connection, control: snapshot.control) }
+  var controlStatus: RemoteControlStatus {
+    if wasAttached, !reconnectVisible, isTransientReconnect(snapshot.connection),
+      let cached = lastAttachedControl
+    {
+      return cached
+    }
+    return RemoteControlStatus(connection: snapshot.connection, control: snapshot.control)
+  }
   func toggleControl() {
     let status = controlStatus
     if status.kind == .inControl { releaseControl() } else if status.canTakeOver { takeControl() }
@@ -554,13 +562,13 @@ final class RemoteCustomSizeSheet: NativeLayoutView {
       input.identify("remote-browser.address", label: "Search or enter address")
       addSubviews([icon, input])
       onAppearanceChange { [weak self] in self?.updateBorder() }
-      observation.bind { State(url: store.navigation.url, ended: store.navigationDisabled) } update: { [weak self] state in
+      observation.bind { State(url: store.navigation.url, ended: store.isEnded) } update: { [weak self] state in
         guard let self else { return }
         let secure = state.url.hasPrefix("https:")
         icon.show(symbol: secure ? "lock.fill" : "globe")
         icon.configureAccessibility(label: secure ? "Secure" : "Page")
-        input.isEnabled = !state.ended
-        revert()
+        if input.isEnabled == state.ended { input.isEnabled = !state.ended }
+        if input.currentEditor() == nil { revert() }
       }
     }
     private func revert() { input.stringValue = store.navigation.url == "about:blank" ? "" : store.navigation.url }

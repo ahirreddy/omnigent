@@ -771,7 +771,10 @@ private func mid(_ box: CGRect) -> CGPoint { pos(box.midX, box.midY) }
       let host = offscreen(NSView(frame: .zero), 420, 240, settle: nil)
       defer { host.close() }
       let waiting = TerminalStatusOverlay(frame: host.host.bounds)
-      _ = (host.host.addSubview(waiting), waiting.show(recon, wasAttached: true) {})
+      _ = (
+        host.host.addSubview(waiting),
+        waiting.show(recon, wasAttached: true, gracePeriod: .milliseconds(100)) {}
+      )
       let (emptyAtStart, showed) = (waiting.subviews.isEmpty, await eventually(timeout: .milliseconds(2_800), step: .milliseconds(20)) { !waiting.subviews.isEmpty })
       chk(TerminalStatusCard.shellIsGone("attach failed: runner attach factory failed"), !TerminalStatusCard.shellIsGone("attach failed: busy"), showsGone, showsSign, showsRec, retries == 1, visBtns.isEmpty, emptyAtStart, showed)
     }

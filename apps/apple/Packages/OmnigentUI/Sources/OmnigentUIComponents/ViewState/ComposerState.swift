@@ -79,7 +79,7 @@ nonisolated public struct ComposerViewState: Hashable, Sendable {
   /// Whether starting a harness queue item awaits confirmation.
   public var startingHarnessQueue = false
   var purpose: ComposerPurpose
-  var isEditable: Bool { purpose == .start || availability.reason == nil }
+  var isEditable: Bool { purpose == .start || !isReadOnly }
   /// Whether Return inserts a newline and Command-Return sends.
   public var submitWithCommandReturn: Bool
   /// Whether sending is permitted with an empty draft.

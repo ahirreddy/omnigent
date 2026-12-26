@@ -727,7 +727,8 @@ extension ConnectionStore {
         case .failed(let err):
           guard isSignedIn else { return }
           failures += 1
-          if pages.offered == nil || failures > 2 {
+          let suppressTransient = err.isConnectivityProblem && pages.offered != nil
+          if !suppressTransient && (pages.offered == nil || failures > 2) {
             if let id = offeredPagesIssueID,
               let idx = issues.firstIndex(where: { $0.id == id })
             {
@@ -780,6 +781,12 @@ extension CoreError {
     case .Link(let kind, _, let requiresSignIn): !requiresSignIn && kind != .notFound
     case .Session(let kind, _, _, let requiresSignIn, let uncertain):
       !requiresSignIn && !uncertain && [SessionErrorKind.transport, .offline].contains(kind)
+    case .Terminal(let kind, _, let requiresSignIn):
+      !requiresSignIn && (kind == .transport || kind == .notConnected)
+    case .Workspace(let kind, _, let requiresSignIn):
+      !requiresSignIn && kind == .notConnected
+    case .RemoteBrowser(let kind, _, let requiresSignIn):
+      !requiresSignIn && (kind == .transport || kind == .notConnected)
     case .Auth(_, let fail, _, _), .Oidc(_, let fail, _): fail == .transport
     default: false
     }

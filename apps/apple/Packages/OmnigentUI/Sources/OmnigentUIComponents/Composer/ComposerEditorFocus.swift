@@ -154,6 +154,7 @@ final class ComposerEditorFocus {
       owesFocus = false
       if keyboardIsFree { binding.value = true }
     } else if !editable && binding.value {
+      owesFocus = true
       binding.value = false
     }
     guard appeared, !explicit else { return }

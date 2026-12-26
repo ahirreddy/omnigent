@@ -790,6 +790,9 @@ private struct ConnectedTabs: PageContent {
 private final class ConnectedDetail: NativeSlot {
   private let (issues, failure, detail) = (Slot(), Slot(), WindowPage(frame: .zero))
   private var chrome: (wiring: SessionChromeWiring, container: SessionChromeContainer)?
+  private weak var boundSession: ServerSession?
+  private let failureWatch = NativeObservation()
+  private var lastFailure: String?
   init(_ window: ConnectedServerView, in context: ViewContext) {
     super.init(frame: .zero)
     let body: NativeView
@@ -806,13 +809,20 @@ private final class ConnectedDetail: NativeSlot {
   }
   func apply(_ window: ConnectedServerView, in context: ViewContext) {
     let session = window.session
-    issues.content = ConnectionIssuesBanner(connection: session.connection) { session.reconnect() }
-      .makeView(in: context)
-    failure.content = ObservedContent {
-      window.tabFailure
-    } render: {
-      $0.map { TabFailureBanner(message: $0) { window.tabFailure = nil }.makeView(in: context) }
+    if boundSession !== session {
+      boundSession = session
+      issues.content = ConnectionIssuesBanner(connection: session.connection) { session.reconnect() }
+        .makeView(in: context)
     }
+    failureWatch.bind(
+      { window.tabFailure },
+      update: { [weak self] message in
+        guard let self, message != lastFailure else { return }
+        lastFailure = message
+        failure.content = message.map {
+          TabFailureBanner(message: $0) { window.tabFailure = nil }.makeView(in: context)
+        }
+      })
     let render: @MainActor (ViewContext) -> Void = { [weak detail] values in
       var view = window
       view.context = values

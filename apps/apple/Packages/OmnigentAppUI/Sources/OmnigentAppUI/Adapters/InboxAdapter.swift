@@ -260,9 +260,10 @@ enum SidebarAdapter {
     }
   }
   static func savedListNotice(_ connection: ConnectionStore) -> SidebarSavedListNotice? {
-    connection.isOffline
-      ? .offline(offlineText)
-      : (connection.isShowingSavedList ? .refreshing(refreshingText) : nil)
+    if connection.isOffline, connection.health.visibleDisruption == .offline {
+      return .offline(offlineText)
+    }
+    return connection.isShowingSavedList ? .refreshing(refreshingText) : nil
   }
   static func applyOfferedPages(_ connection: ConnectionStore, to state: inout SidebarViewState) {
     let offered = connection.pages?.offered
@@ -279,7 +280,11 @@ enum SidebarAdapter {
     state.showsSharedScope = offered?.sharing ?? true
   }
   static func pagesFailure(_ connection: ConnectionStore) -> String? {
-    connection.isSignedIn ? connection.pages?.offeredReadFailure?.message : nil
+    guard connection.isSignedIn, let failure = connection.pages?.offeredReadFailure else {
+      return nil
+    }
+    if failure.isConnectivityProblem, connection.health.visibleDisruption == nil { return nil }
+    return failure.message
   }
   static func webURL(server: ConnectedServer?, sessionID: String) -> URL? {
     server.flatMap {

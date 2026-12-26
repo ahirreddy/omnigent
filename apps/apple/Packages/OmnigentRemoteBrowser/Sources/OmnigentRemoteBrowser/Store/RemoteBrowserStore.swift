@@ -18,6 +18,10 @@ typealias PendingChromeFrame = (received: ContinuousClock.Instant, frame: Chrome
   /// The latest snapshot.
   public private(set) var snapshot: RemoteBrowserSnapshot
   @ObservationIgnored private(set) var wasAttached = false
+  /// Whether a reconnect on an already-attached stream has lasted past the grace window.
+  private(set) var reconnectVisible = false
+  @ObservationIgnored private var reconnectGrace: Task<Void, Never>?
+  @ObservationIgnored private(set) var lastAttachedControl: RemoteControlStatus?
   /// The latest JPEG still or thumbnail.
   public private(set) var still: StillImage?
   /// The latest notice the user can act on, shown for a few seconds.
@@ -153,6 +157,8 @@ typealias PendingChromeFrame = (received: ContinuousClock.Instant, frame: Chrome
   /// Stops streaming for good.
   public func detach() {
     clearStreamChange()
+    reconnectGrace?.cancel()
+    (reconnectGrace, reconnectVisible, lastAttachedControl) = (nil, false, nil)
     driver?.stop()
     events?.cancel()
     decoding?.cancel()
@@ -252,12 +258,33 @@ typealias PendingChromeFrame = (received: ContinuousClock.Instant, frame: Chrome
     }
   }
   private func applyState(_ next: RemoteBrowserSnapshot) {
-    if case .attached = next.connection { wasAttached = true }
+    if case .attached = next.connection {
+      wasAttached = true
+      reconnectGrace?.cancel()
+      (reconnectGrace, reconnectVisible) = (nil, false)
+      lastAttachedControl = RemoteControlStatus(connection: next.connection, control: next.control)
+    } else if wasAttached, isTransientReconnect(next.connection) {
+      if !reconnectVisible, reconnectGrace == nil {
+        reconnectGrace = after(HostReconnectNotice.gracePeriod) {
+          $0.reconnectVisible = true
+          $0.reconnectGrace = nil
+        }
+      }
+    } else {
+      reconnectGrace?.cancel()
+      (reconnectGrace, reconnectVisible, lastAttachedControl) = (nil, false, nil)
+    }
     if isChrome && snapshot.chrome?.selected != next.chrome?.selected { composition = nil }
     snapshot = next
     if !canSendInput { composition = nil }
     if let change = pendingStreamChange, !canSendInput || change.matches(next.settings) { clearStreamChange() }
     if let url = next.nav?.url, !url.isEmpty { lastURL = url }
+  }
+  func isTransientReconnect(_ connection: RemoteBrowserConnection) -> Bool {
+    switch connection {
+    case .reconnecting, .connecting: true
+    default: false
+    }
   }
   private func rendererChanged(from old: RemoteVideoRenderer?) {
     guard let renderer, renderer !== old else { return }

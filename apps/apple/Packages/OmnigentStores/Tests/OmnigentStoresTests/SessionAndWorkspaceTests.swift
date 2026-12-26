@@ -88,6 +88,16 @@ struct ConversationStoreEventTests {
     )
     conv.dismissErrors()
     conv.hydrated()
+    let defaultStreamDelay = conv.streamWarningDelay
+    conv.linkChanged(.reconnecting(reason: drop, failures: 1, delayMs: 100))
+    let briefSilent = !conv.isHydrated && conv.visibleLinkDisruption == nil
+    conv.offlineChanged(true)
+    let briefOfflineSilent = conv.isOffline && !conv.visibleOffline
+    conv.offlineChanged(false)
+    conv.hydrated()
+    chk(
+      defaultStreamDelay == .seconds(10), briefSilent, briefOfflineSilent, !conv.visibleOffline,
+      conv.visibleLinkDisruption == nil)
     for (link, pre, hydr, errs) in [
       (
         LinkState.reconnecting(reason: drop, failures: 1, delayMs: 100), false, false,

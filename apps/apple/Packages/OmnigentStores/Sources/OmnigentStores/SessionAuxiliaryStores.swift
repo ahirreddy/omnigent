@@ -391,7 +391,8 @@ struct HostOfflineWatch: Equatable {
       }
       missed = caught
     } catch {
-      if cur == generation { journal = .failed(coreError(error)) }
+      let err = coreError(error)
+      if cur == generation && !err.isConnectivityProblem { journal = .failed(err) }
       return
     }
     if cur == generation, case .loaded(let known) = journal, !missed.isEmpty {

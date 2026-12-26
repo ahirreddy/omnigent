@@ -103,13 +103,15 @@ struct EmbeddedWebRoutes {
   /// Whether the host has an active online server connection to retry loading the SPA.
   var canRetry: Bool {
     guard let conn = connection else { return false }
-    return conn.isSignedIn && !conn.isOffline && conn.webTransports != nil
+    let visiblyOffline = conn.isOffline && conn.health.visibleDisruption == .offline
+    return conn.isSignedIn && !visiblyOffline && conn.webTransports != nil
   }
 
   /// Ensures the loopback bridge is started for the currently signed-in server.
   func ensureStarted() {
     guard let conn = connection else { return }
-    guard conn.isSignedIn, !conn.isOffline, let core = conn.core,
+    let visiblyOffline = conn.isOffline && conn.health.visibleDisruption == .offline
+    guard conn.isSignedIn, !visiblyOffline, let core = conn.core,
       let server = conn.connectedServer, let transports = conn.webTransports
     else {
       reset()

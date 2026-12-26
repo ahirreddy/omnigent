@@ -35,7 +35,11 @@ extension ComposerStore {
           unconfirmedQueueStart = nil
         }
       }
-    } catch { if !Task.isCancelled, rev == queueReadRevision { nativeQueueIsStale = true } }
+    } catch {
+      if !Task.isCancelled, rev == queueReadRevision, !coreError(error).isConnectivityProblem {
+        nativeQueueIsStale = true
+      }
+    }
   }
   /// Asks the harness to start the input identified by its current action token.
   public func startNativeQueue(_ action: String) async {
@@ -556,7 +560,12 @@ extension ComposerStore {
       try await submissionModes
       if rev == configurationRevision { configurationError = nil }
     } catch {
-      if !Task.isCancelled, rev == configurationRevision { configurationError = coreError(error) }
+      let err = coreError(error)
+      if !Task.isCancelled, rev == configurationRevision,
+        !(err.isConnectivityProblem && configuration != nil)
+      {
+        configurationError = err
+      }
     }
   }
   func loadNativeSubmissionModes() async throws {

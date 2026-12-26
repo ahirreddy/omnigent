@@ -57,6 +57,9 @@ private final class ConnectionLine: NativeSlot {
     content = line
     line.append(icon)
     line.append(NativeStack(spacing: 1, views: [label, detail]), share: 1)
+    #if os(macOS)
+      retry.refusesFirstResponder = true
+    #endif
     line.append(retry.named("connection.retry"))
     attachmentDidChange = { [weak self] attached in if attached { self?.announce() } }
   }

@@ -40,6 +40,8 @@ public import OmnigentCoreFFI
   public private(set) var revision: UInt64 = 0
   /// The stream's state.
   public private(set) var link: LinkState = .idle
+  /// The stream disruption once it has lasted past the brief-flake grace window.
+  public private(set) var visibleLinkDisruption: LinkState?
   /// History has loaded; sends are possible.
   public private(set) var isHydrated = false
   /// The latest readable turn failure.
@@ -58,6 +60,8 @@ public import OmnigentCoreFFI
   public private(set) var supersededBy: String?
   /// The rows are what this device saved, because the server cannot be reached.
   public internal(set) var isOffline = false
+  /// Offline state gated by the grace window when transitioning off a live session.
+  public private(set) var visibleOffline = false
   /// When the running turn started and how long finished turns worked.
   public private(set) var turnTimer = TurnTimer()
   /// What the status line needs from the rows.
@@ -81,6 +85,9 @@ public import OmnigentCoreFFI
   @ObservationIgnored private var sendingListStatus: [String: ListStatusExpectation.Pending] = [:]
   @ObservationIgnored let rowChangeReaders = NSHashTable<ConversationRowChanges>.weakObjects()
   @ObservationIgnored private var rowWatches: [String: RowWatch] = [:]
+  @ObservationIgnored var streamWarningDelay: Duration = .seconds(10)
+  @ObservationIgnored private var linkGraceTask: Task<Void, Never>?
+  @ObservationIgnored private var offlineGraceTask: Task<Void, Never>?
   init(
     sessionID: String, core: ClientCore, pendingComposer: ComposerStore? = nil,
     listStatus: ListStatusExpectation = ListStatusExpectation()
@@ -91,6 +98,10 @@ public import OmnigentCoreFFI
     tools = SessionToolsStore(sessionID: sessionID, core: core)
     composer.conversationFacts = { [weak self] in self?.composerFacts }
     composer.transcript = self
+  }
+  isolated deinit {
+    linkGraceTask?.cancel()
+    offlineGraceTask?.cancel()
   }
   private var composerFacts: ConversationFacts {
     let usage = sections.first { $0.id == "usage" }
@@ -150,7 +161,7 @@ public import OmnigentCoreFFI
   /// Reads the Agent info of this session's agent `agentID`. A failure is kept in ``errors``.
   public func loadAgentInfo(agentID: String) async {
     do { set(\.agentInfo, try await core.agentInfo(sessionId: sessionID, agentId: agentID)) } catch
-    { record(coreError(error)) }
+    { recordStreamFailure(coreError(error)) }
   }
   /// Reads the page of history above ``rows``; it arrives as rows inserted at the top.
   public func loadOlderHistory() {
@@ -227,6 +238,7 @@ public import OmnigentCoreFFI
   func linkChanged(_ state: LinkState) {
     set(\.link, state)
     if state != .live, isHydrated { isHydrated = false }
+    updateVisibleLinkDisruption(for: state)
     switch state {
     case .live: connectionRecovered()
     case .reconnecting(let reason, _, _) where reason.isSessionNotFound: recordStreamFailure(reason)
@@ -236,7 +248,45 @@ public import OmnigentCoreFFI
     default: break
     }
   }
+  private func updateVisibleLinkDisruption(for state: LinkState) {
+    switch state {
+    case .live, .idle, .connecting:
+      linkGraceTask?.cancel()
+      linkGraceTask = nil
+      set(\.visibleLinkDisruption, nil)
+    case .closed, .stopped:
+      linkGraceTask?.cancel()
+      linkGraceTask = nil
+      set(\.visibleLinkDisruption, state)
+    case .failed(let error) where !error.isConnectivityProblem:
+      linkGraceTask?.cancel()
+      linkGraceTask = nil
+      set(\.visibleLinkDisruption, state)
+    case .reconnecting, .failed:
+      if visibleLinkDisruption != nil || streamWarningDelay == .zero {
+        linkGraceTask?.cancel()
+        linkGraceTask = nil
+        set(\.visibleLinkDisruption, state)
+      } else if linkGraceTask == nil {
+        let delay = streamWarningDelay
+        linkGraceTask = Task { [weak self] in
+          guard await sleepIfNotCancelled(for: delay), let self else { return }
+          self.linkGraceTask = nil
+          if case .reconnecting = self.link {
+            self.set(\.visibleLinkDisruption, self.link)
+          } else if case .failed = self.link {
+            self.set(\.visibleLinkDisruption, self.link)
+          }
+        }
+      }
+    }
+  }
   func hydrated() {
+    linkGraceTask?.cancel()
+    offlineGraceTask?.cancel()
+    (linkGraceTask, offlineGraceTask) = (nil, nil)
+    set(\.visibleLinkDisruption, nil)
+    set(\.visibleOffline, false)
     set(\.isHydrated, true)
     set(\.answeredNotFoundBeforeLoading, false)
     hasLoaded = true
@@ -278,7 +328,25 @@ public import OmnigentCoreFFI
   public var latestRequest: LatestRequest? {
     LatestRequest.of(rows: rows, pending: pendingMessages.rows)
   }
-  func offlineChanged(_ offline: Bool) { set(\.isOffline, offline) }
+  func offlineChanged(_ offline: Bool) {
+    set(\.isOffline, offline)
+    if !offline {
+      offlineGraceTask?.cancel()
+      offlineGraceTask = nil
+      set(\.visibleOffline, false)
+    } else if !hasLoaded || streamWarningDelay == .zero || visibleOffline {
+      offlineGraceTask?.cancel()
+      offlineGraceTask = nil
+      set(\.visibleOffline, true)
+    } else if offlineGraceTask == nil {
+      let delay = streamWarningDelay
+      offlineGraceTask = Task { [weak self] in
+        guard await sleepIfNotCancelled(for: delay), let self else { return }
+        self.offlineGraceTask = nil
+        if self.isOffline { self.set(\.visibleOffline, true) }
+      }
+    }
+  }
   func connectionRecovered() {
     if errors.contains(where: \.isConnectivityProblem) {
       errors.removeAll(where: \.isConnectivityProblem)

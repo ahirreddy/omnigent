@@ -48,7 +48,7 @@ enum ComposerAdapter {
     (out.mentions, out.quotes) = (composer.mentions, composer.quotes)
     out.approvalPickerRequest = composer.approvalPickerRequests
     (out.editLoads, out.asksToReplaceDraft) = (composer.editLoads, composer.pendingEdit != nil)
-    out.connection = windowShowsOutage && !store.isOffline ? nil : connection(store)
+    out.connection = windowShowsOutage && !store.visibleOffline ? nil : connection(store)
     out.statusPlaceholder = statusPlaceholder(store, connection: out.connection)
     out.liveness = LivenessAdapter.notice(store, serverURL: server?.baseUrl)
     if let tokens = contextTokens(store.sections) {
@@ -154,13 +154,15 @@ enum ComposerAdapter {
         "You can read this session but not send."
       } else if store.header?.archived == true {
         "This session is archived."
-      } else if store.isOffline {
+      } else if store.visibleOffline {
         "Offline \u{2014} you can send once the server is back."
       } else if !store.isHydrated {
-        if case .reconnecting(_, let attempt, _) = store.link, attempt > 0 {
+        if store.visibleLinkDisruption != nil {
           "Reconnecting\u{2026}"
-        } else {
+        } else if !store.hasLoaded {
           "Waiting for the session to load\u{2026}"
+        } else {
+          nil
         }
       } else { nil }
     return reason.map(ComposerAvailability.unavailable(reason:)) ?? .available
@@ -440,8 +442,8 @@ enum ComposerAdapter {
     guard !store.isClosed, store.supersededBy == nil,
       let message = ConversationAdapter.connectionStatus(store)
     else { return nil }
-    if store.isOffline { return ComposerConnectionNotice(message: message, isOffline: true) }
-    switch store.link {
+    if store.visibleOffline { return ComposerConnectionNotice(message: message, isOffline: true) }
+    switch store.visibleLinkDisruption ?? store.link {
     case .closed, .stopped, .failed:
       return ComposerConnectionNotice(message: message, isFailure: true)
     default: return ComposerConnectionNotice(message: message)

@@ -396,9 +396,10 @@ struct ConnectionRecovery: Equatable {
   public private(set) var reconnections = 0
   /// The disruption that lasted long enough to show in the window.
   public private(set) var visibleDisruption: ConnectionReachability?
-  @ObservationIgnored var warningDelay: Duration = .seconds(4)
+  @ObservationIgnored var warningDelay: Duration = .seconds(10)
   @ObservationIgnored private var warningTask: Task<Void, Never>?
   @ObservationIgnored private var recovery = ConnectionRecovery()
+  @ObservationIgnored private var hadOnlineConnection = false
   @ObservationIgnored var noticeDuration: Duration = .seconds(2)
   @ObservationIgnored private var noticeTask: Task<Void, Never>?
   /// Creates a health with nothing observed.
@@ -411,12 +412,16 @@ struct ConnectionRecovery: Equatable {
     let (before, recovered) = (recovery, recovery.observe(server: server, signal: signal))
     setIfChanged(self, \.reachability, recovery.reachability)
     let wasVisible = visibleDisruption != nil
+    if before.server != recovery.server { hadOnlineConnection = false }
+    if signal == .reachable { hadOnlineConnection = true }
     if before.server != recovery.server || !reachability.isDisrupted {
       warningTask?.cancel()
       (warningTask, visibleDisruption) = (nil, nil)
     }
     if reachability.isDisrupted {
-      if visibleDisruption != nil || warningDelay == .zero || reachability == .offline {
+      // Cold-start offline shows immediately; mid-session flakes wait the full grace period.
+      let immediateOffline = reachability == .offline && !hadOnlineConnection
+      if visibleDisruption != nil || warningDelay == .zero || immediateOffline {
         visibleDisruption = reachability
       } else if warningTask == nil {
         warningTask = after(warningDelay) {

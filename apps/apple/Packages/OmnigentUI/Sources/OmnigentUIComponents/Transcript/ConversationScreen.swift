@@ -227,10 +227,10 @@ private final class ConversationBody: NativeSlot {
   }
   private func showTranscript(chat: Bool, in vals: TabCtx) {
     drop.isHidden = !chat
-    let avail = chat && screen.composer.availability == .available
-    drop.configure(isEnabled: avail && screen.composer.acceptsAttachments, in: vals, add: screen.composerActions.addAttachments)
+    let canEdit = chat && !screen.composer.isReadOnly
+    drop.configure(isEnabled: canEdit && screen.composer.acceptsAttachments, in: vals, add: screen.composerActions.addAttachments)
     var acts = screen.actions
-    if avail {
+    if canEdit {
       acts.typeIntoComposer = { [draft = screen.draft, memory] chars in
         draft.set(draft.get() + chars)
         memory.focusReq.value += 1

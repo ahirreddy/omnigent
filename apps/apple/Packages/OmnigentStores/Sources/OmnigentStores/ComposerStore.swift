@@ -172,10 +172,13 @@ public import OmnigentCoreFFI
       let catalog = try await core.sessionSkills(sessionId: sessionID)
       set(\.skills, catalog.skills)
       set(\.skillsProblem, String.skillsWarning(catalog.warnings))
-    } catch { skillsProblem = String.skillsUnavailable(error) }
+    } catch {
+      if !coreError(error).isConnectivityProblem { skillsProblem = String.skillsUnavailable(error) }
+    }
     do { set(\.slashOptions, try await core.slashOptions()) } catch {
-      if skillsProblem == nil {
-        skillsProblem = "Some commands are unavailable: \(coreError(error).message)"
+      let err = coreError(error)
+      if skillsProblem == nil && !err.isConnectivityProblem {
+        skillsProblem = "Some commands are unavailable: \(err.message)"
       }
     }
   }

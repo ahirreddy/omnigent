@@ -7,7 +7,7 @@ public import Foundation
 /// Shared timing for native reconnect notices and terminal status rows.
 public enum HostReconnectNotice {
   /// Grace period before showing reconnect chrome for brief disconnects.
-  public static let gracePeriod = Duration.seconds(3)
+  public static let gracePeriod = Duration.seconds(10)
 }
 /// Visual size variant for ``NativeSpinner``.
 public nonisolated enum NativeSpinnerSize: Equatable, Sendable { case mini, small, regular }
@@ -109,9 +109,15 @@ public final class HostReconnectView: NativeLayoutView {
   private var delay: Task<Void, Never>?
   private let capsule: NativeBlurSurface
   /// Shows retry immediately on initial connect and after a grace period on reconnect.
-  public init(wasAttached: Bool, retry: @escaping @MainActor () -> Void) {
+  public init(
+    wasAttached: Bool, gracePeriod: Duration = HostReconnectNotice.gracePeriod,
+    retry: @escaping @MainActor () -> Void
+  ) {
     self.retry = retry
     let button = NativeButton("Retry")
+    #if os(macOS)
+      button.refusesFirstResponder = true
+    #endif
     let content = NativeStack(.horizontal, spacing: 8, insets: .init(top: 8, leading: 12, bottom: 8, trailing: 10), alignment: .center)
     content.append(NativeSpinner(size: .small))
     content.append(NativeLabel("Reconnecting to the host…", font: .preferredFont(forTextStyle: .callout)), share: 1)
@@ -123,7 +129,7 @@ public final class HostReconnectView: NativeLayoutView {
     addSubview(capsule)
     guard wasAttached else { return }
     capsule.isHidden = true
-    delay = Task { [weak self] in if (try? await Task.sleep(for: HostReconnectNotice.gracePeriod)) != nil { self?.capsule.isHidden = false } }
+    delay = Task { [weak self] in if (try? await Task.sleep(for: gracePeriod)) != nil { self?.capsule.isHidden = false } }
   }
   deinit { delay?.cancel() }
   public override func arrange(in rect: CGRect) {

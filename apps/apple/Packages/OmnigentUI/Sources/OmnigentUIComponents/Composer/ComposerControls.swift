@@ -483,7 +483,13 @@ extension DeliveryState {
     notice.isOffline || notice.isFailure
     ? contentIcon("wifi.slash", size: 14, color: color) : inspectorSpinner(compact: true)
   let label = ctx.text(notice.message, style: .callout, color: color, lines: 2)
-  let retry = reconnect.map { ctx.button("Reconnect", id: "composer-reconnect", action: $0) }
+  let retry = reconnect.map { action -> ContentAction in
+    let button = ctx.button("Reconnect", id: "composer-reconnect", action: action)
+    #if os(macOS)
+      button.refusesFirstResponder = true
+    #endif
+    return button
+  }
   return NativeStack.iconRow(
     icon, label, trailing: [retry], spacing: Gap.small, insets: .edges(Gap.medium, 0),
     alignment: .center

@@ -77,7 +77,8 @@ enum ConversationAdapter {
       completedReads: store.olderHistoryReads)
   }
   static func isHydrating(_ store: ChatStore) -> Bool {
-    !store.isHydrated && !store.isClosed && !store.isOffline && store.transcriptDigest.isEmpty
+    !store.hasLoaded && !store.isHydrated && !store.isClosed && !store.isOffline
+      && store.transcriptDigest.isEmpty
   }
   static func liveRows(_ store: ChatStore, projection: ConversationRowsProjection = .init())
     -> LiveTranscriptRows
@@ -102,19 +103,22 @@ enum ConversationAdapter {
   static func connectionStatus(_ store: ChatStore) -> String? {
     if store.isClosed { return "This session is no longer available." }
     if let target = store.supersededBy { return "This conversation continues in \(target)." }
-    if store.isOffline {
+    if store.visibleOffline {
       return store.transcriptDigest.isEmpty ? offlineEmptyStatus : offlineStatus
     }
-    return switch store.link {
-    case .live: nil
-    case .idle, .connecting: store.hasLoaded ? nil : "Connecting\u{2026}"
-    case .reconnecting(let reason, let attempt, _):
-      attempt >= 2
-        ? "Reconnecting\u{2026} attempt \(attempt) \u{00B7} \(ConnectionReason.text(reason))"
-        : nil
-    case .closed: "The stream closed."
-    case .stopped: "Disconnected."
-    case .failed(let error): "The stream failed: \(error.message)"
+    switch store.link {
+    case .live: return nil
+    case .idle, .connecting: return store.hasLoaded ? nil : "Connecting\u{2026}"
+    case .reconnecting, .closed, .stopped, .failed:
+      guard let disruption = store.visibleLinkDisruption else { return nil }
+      return switch disruption {
+      case .reconnecting(let reason, let attempt, _):
+        "Reconnecting\u{2026} attempt \(attempt) \u{00B7} \(ConnectionReason.text(reason))"
+      case .closed: "The stream closed."
+      case .stopped: "Disconnected."
+      case .failed(let error): "The stream failed: \(error.message)"
+      case .live, .idle, .connecting: nil
+      }
     }
   }
 }
@@ -612,7 +616,7 @@ struct SessionGoalPresenter {
     guard control == .managed,
       !conversation.tools.acceptsGoal(currentSummary?.currentGoalObservation),
       !conversation.tools.acceptsGoal(conversation.header?.goalObservation),
-      !context.isTabContentHidden, health?.reachability.isDisrupted != true
+      !context.isTabContentHidden, health?.visibleDisruption == nil
     else { return nil }
     return FallbackRead(
       owner: ObjectIdentifier(conversation), active: context.appearsActive,

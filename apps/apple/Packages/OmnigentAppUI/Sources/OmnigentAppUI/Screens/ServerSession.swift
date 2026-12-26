@@ -142,7 +142,10 @@ enum AppPlatform {
       return await stop()
     }
   }
-  var usesTabbedWebWorkspace: Bool { connection.isSignedIn && !connection.isOffline }
+  var usesTabbedWebWorkspace: Bool {
+    connection.isSignedIn
+      && !(connection.isOffline && connection.health.visibleDisruption == .offline)
+  }
   func canBrowseFiles(in sessionID: String) -> Bool {
     connection.openConversation(sessionID)?.header?.workspaceFilesAllowed != false
       && workspace(of: sessionID)?.environmentIsAbsent != true
@@ -514,11 +517,15 @@ struct TabFailureBanner {
     in context: ViewContext, identifier: String = "tab-failure",
     buttonID: String = "tab-failure.dismiss"
   ) -> NativeView {
+    let dismissButton = ContentAction("Dismiss", in: context, action: dismiss)
+    #if os(macOS)
+      dismissButton.refusesFirstResponder = true
+    #endif
     let line = NativeStack.filling(
       .horizontal, spacing: 10, insets: .init(horizontal: 12, vertical: 6),
       fill: contentCaption(
         message, symbol: "exclamationmark.triangle", in: context, color: .errorRed, selectable: true
-      ), tail: [ContentAction("Dismiss", in: context, action: dismiss).named(buttonID)])
+      ), tail: [dismissButton.named(buttonID)])
     line.backdrop = ThemeBackdrop(.bar, in: context)
     return line.named(identifier)
   }

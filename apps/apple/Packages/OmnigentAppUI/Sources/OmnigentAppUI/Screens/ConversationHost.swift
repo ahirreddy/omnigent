@@ -146,7 +146,7 @@ final class ConversationHost: NativeSlot {
           guard !local.isTabContentHidden,
             !(available && local.offersTerminalView && chat.modeRoute.mode == .terminal),
             chat.conversation.composer.tracksNativeQueue,
-            chat.connectionHealth?.reachability.isDisrupted != true
+            chat.connectionHealth?.visibleDisruption == nil
           else { return nil }
           return QueueRead(
             owner: ObjectIdentifier(chat.conversation), running: chat.conversation.isRunning,

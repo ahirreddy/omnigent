@@ -34,12 +34,13 @@ struct ComposerRulesAndConfigurationTests {
   }
   @Test func sendRulesModesConfigAndNames() {
     let refusal = "Shell commands can't include @mentions; remove them or drop the leading `!`."
-    var (start, sess, shell, quick) = (
+    var (start, sess, readOnly, shell, quick) = (
       CState(purpose: .start), CState(purpose: .session), CState(purpose: .session),
-      CState(purpose: .session)
+      CState(purpose: .session), CState(purpose: .session)
     )
     start.availability = .unavailable(reason: "Configure this harness on the host.")
     sess.availability = .unavailable(reason: "x")
+    readOnly.isReadOnly = true
     shell.shellHint = ComposerShellHint(refusal: refusal)
     quick.quickAnswer = ComposerQuickAnswer(question: "w", answer: "b")
     quick.slashCommands = [cmd("mcp")]
@@ -71,7 +72,8 @@ struct ComposerRulesAndConfigurationTests {
     }
     chk(
       start.isEditable, blk(start, "hi", false) == "Configure this harness on the host.",
-      !sess.isEditable, blk(shell, "!ls") == refusal,
+      sess.isEditable, blk(sess, "hi", false) == "x", !readOnly.isEditable,
+      blk(shell, "!ls") == refusal,
       blk(quick, "hi", false) == "Close the quick answer to send.", hadMCP,
       Comps.offered(draft: "/mcp", dismissed: nil, state: quick).items.isEmpty,
       McpServersPanelState.isRequested(by: " /mcp "),

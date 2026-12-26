@@ -212,12 +212,17 @@ struct ConnectionStoreTests {
       chk(steps.map { rec.observe(server: $0.0, signal: $0.1) } == exp, rec.reachability == .online)
     }
     let hlt = ConnectionHealth()
+    let defaultDelay = hlt.warningDelay
     (hlt.warningDelay, hlt.noticeDuration) = (.milliseconds(20), .milliseconds(50))
+    _ = hlt.observe(server: baseURL, signal: .reachable)
+    _ = hlt.observe(server: baseURL, signal: .disrupted(.offline))
+    let quietOffline = hlt.visibleDisruption == nil
+    let quietRecover = hlt.observe(server: baseURL, signal: .reachable) && !hlt.showsReconnected
     _ = hlt.observe(server: baseURL, signal: outage)
-    chk(hlt.visibleDisruption == nil)
+    chk(defaultDelay == .seconds(10), quietOffline, quietRecover, hlt.visibleDisruption == nil)
     try await waitFor { hlt.visibleDisruption != nil }
     chk(
-      hlt.observe(server: baseURL, signal: .reachable), hlt.showsReconnected, hlt.reconnections == 1
+      hlt.observe(server: baseURL, signal: .reachable), hlt.showsReconnected, hlt.reconnections == 2
     )
     try await waitFor { !hlt.showsReconnected }
     let sockets = FakeWebSocketTransport()

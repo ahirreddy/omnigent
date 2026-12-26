@@ -129,9 +129,17 @@ final class AttachedTerminalView: NativeLayoutView {
   private func showStatus(_ controller: TerminalSurfaceController, enabled: Bool) {
     switch controller.state {
     case .idle, .attached:
+      #if os(macOS)
+        let restoreFocus = status.map { overlay in
+          (unsafe window?.firstResponder as? NSView)?.isDescendant(of: overlay) == true
+        } ?? false
+      #endif
       status?.show(.idle, wasAttached: false, retry: {})
       status?.removeFromSuperview()
       status = nil
+      #if os(macOS)
+        if restoreFocus { unsafe window?.makeFirstResponder(controller.view) }
+      #endif
     default:
       let view = status ?? TerminalStatusOverlay(frame: bounds)
       if status == nil {
@@ -223,13 +231,14 @@ final class TerminalStatusOverlay: NativeLayoutView {
     init(_ state: TerminalConnectionState, wasAttached: Bool) {
       self = switch state {
       case .idle, .attached: .quiet
-      case .connecting: .connecting
+      case .connecting: wasAttached ? .reconnecting(wasAttached: true) : .connecting
       case .reconnecting: .reconnecting(wasAttached: wasAttached)
       case .closed, .failed: TerminalStatusCard(state).map(Self.card) ?? .quiet
       }
     }
   }
   private var presentation = Presentation.quiet, grace: Task<Void, Never>?, panel: NativeBlurSurface?, retryAction: (() -> Void)?
+  private var gracePeriod: Duration = HostReconnectNotice.gracePeriod
   private var (atBottom, isCard) = (false, false)
   private weak var retryButton: NativeButton?
   var isRetryEnabled = true { didSet { if isRetryEnabled != oldValue { retryButton?.isEnabled = isRetryEnabled } } }
@@ -238,8 +247,11 @@ final class TerminalStatusOverlay: NativeLayoutView {
     attachmentDidChange = { [weak self] attached in if attached, case .reconnecting(wasAttached: true) = self?.presentation { self?.updatePresentation() } }
   }
   deinit { grace?.cancel() }
-  func show(_ state: TerminalConnectionState, wasAttached: Bool, retry: @escaping () -> Void) {
-    retryAction = retry
+  func show(
+    _ state: TerminalConnectionState, wasAttached: Bool,
+    gracePeriod: Duration = HostReconnectNotice.gracePeriod, retry: @escaping () -> Void
+  ) {
+    (retryAction, self.gracePeriod) = (retry, gracePeriod)
     let next = Presentation(state, wasAttached: wasAttached)
     guard next != presentation else { return }
     presentation = next
@@ -272,7 +284,8 @@ final class TerminalStatusOverlay: NativeLayoutView {
     case .reconnecting(wasAttached: false): showReconnect()
     case .reconnecting(wasAttached: true):
       guard isAttachedToWindow else { return }
-      grace = Task { [weak self] in if (try? await Task.sleep(for: HostReconnectNotice.gracePeriod)) != nil { self?.showReconnect() } }
+      let delay = gracePeriod
+      grace = Task { [weak self] in if (try? await Task.sleep(for: delay)) != nil { self?.showReconnect() } }
     case .card(let card): showCard(card)
     }
   }
@@ -304,6 +317,9 @@ final class TerminalStatusOverlay: NativeLayoutView {
   }
   private func makeRetryButton(_ title: String, id: String? = nil, prominent: Bool) -> NativeButton {
     let button = makeTerminalActionButton(title, id: id, prominent: prominent)
+    #if os(macOS)
+      button.refusesFirstResponder = true
+    #endif
     button.isEnabled = isRetryEnabled
     button.onPress = { [weak self, weak button] in if let self, self.isRetryEnabled, button === self.retryButton { self.retryAction?() } }
     retryButton = button
