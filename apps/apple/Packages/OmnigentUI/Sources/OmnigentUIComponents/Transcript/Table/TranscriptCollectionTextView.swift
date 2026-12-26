@@ -21,7 +21,7 @@ extension TrRow {
       nil as TranscriptCollectionLiveProse?, nil as TranscriptCollectionFigures?, nil as TranscriptCollectionTextFrames?
     )
     var (messageStatus, actionFooter, fileCards, promptButton, mentionChips, avatarView, workedLabel) = (
-      nil as TranscriptCollectionMessageStatus?, nil as TranscriptCollectionAnswerFooter?,
+      nil as TranscriptStatusLabel?, nil as TranscriptCollectionAnswerFooter?,
       nil as TranscriptFileCards?, nil as UIButton?, nil as TranscriptMentionChips?,
       nil as TranscriptAvatarView?, nil as NativeLabel?
     )
@@ -301,7 +301,7 @@ extension TrRow {
         detach(&messageStatus)
         return 0
       }
-      let status = messageStatus ?? TranscriptCollectionMessageStatus()
+      let status = messageStatus ?? TranscriptStatusLabel()
       if status.superview !== parent {
         (messageStatus, accessibilityElements) = (status, nil)
         parent.addSubview(status)
@@ -500,46 +500,10 @@ extension TrRow {
       return result
     }
   }
-  final class TranscriptCollectionMessageStatus: UIView {
-    private let (image, label) = (NativeIcon(), NativeLabel("", secondary: true))
-    init() {
-      super.init(frame: .zero)
-      configureAccessibility(role: .staticText, isElement: true)
-      addSubviews([image, label])
-    }
-    required init?(coder: NSCoder) { nil }
-    func show(_ acc: TranscriptTableAccessory, message msg: TrMsg, style: TranscriptCollectionTextStyle, column: CGRect) {
-      guard let info = TranscriptStatusPresentation(acc, rowID: msg.row.id, locale: style.locale) else { return }
-      label.value = info.title
-      a11y(id: info.identifier, label: info.title)
-      let ctx = style.environment.values ?? TabCtx()
-      let base = info.isInterrupted ? RoutingText.font(style) : style.captionFont
-      let font: UIFont = ctx.legibilityWeight == .bold
-        ? .systemFont(ofSize: base.pointSize, weight: .semibold)
-        : (info.isEmphasized ? .systemFont(ofSize: base.pointSize, weight: .medium) : base)
-      let tint = info.tint?.resolve(in: ctx) ?? .secondaryLabel
-      (label.font, label.textColor, image.tintColor) = (font, tint, tint)
-      image.image = UIImage(systemName: info.symbol, withConfiguration: UIImage.SymbolConfiguration(font: font))
-      layout(in: column, prompt: msg.role == .user, interrupted: info.isInterrupted, rtl: style.layoutDirection == .rightToLeft)
-    }
-    private func layout(in column: CGRect, prompt: Bool, interrupted: Bool, rtl: Bool) {
-      let glyph = image.image?.size ?? .zero
-      let indent = TranscriptTurnStatusColumn(originX: 0, width: column.width, glyphWidth: glyph.width, rightToLeft: rtl)
-      let reserved = interrupted ? column.width - indent.captionWidth : min(column.width, ceil(glyph.width) + Gap.small)
-      let avail = column.width - reserved
-      let measured = label.sizeThatFits(cgSize(max(1, avail), .greatestFiniteMagnitude))
-      let (textW, hgt) = (min(avail, ceil(measured.width)), ceil(max(glyph.height, measured.height)))
-      let wid = reserved + textW
-      frame = cgRect((prompt ? rtl : !rtl) ? column.minX : column.maxX - wid, column.maxY + (prompt ? Gap.extraSmall : Gap.small), wid, hgt)
-      image.frame = CGRect.rtl(leading: 0, top: 0, width: interrupted ? indent.glyphWidth : min(glyph.width, wid), height: hgt, in: wid, rtl: rtl)
-      label.align(alignRTL(rtl))
-      label.frame = CGRect.rtl(leading: reserved, top: 0, width: textW, height: hgt, in: wid, rtl: rtl)
-    }
-  }
   final class TranscriptCollectionAnswerFooter: UIView {
     private let (style, caption, timestamp, changes): (TranscriptCollectionTextStyle, NativeLabel, NativeLabel, NativeObservation)
     private var (buttons, row, decoration, columnWidth, submitButton) = (
-      [:] as [MessageActionItem.Kind: AnswerActionButton], nil as Row?, MessageDecoration(), CGFloat(0), nil as TouchPrimaryActionButton?
+      [:] as [MessageActionItem.Kind: TranscriptMessageActionButton], nil as Row?, MessageDecoration(), CGFloat(0), nil as TouchPrimaryActionButton?
     )
     var sizeChanged: (() -> Void)?
     init(style: TranscriptCollectionTextStyle) {
@@ -581,18 +545,7 @@ extension TrRow {
       guard let ctx = state.values else { return 0 }
       let showsActions = decoration.showsActions || row.awaitingAgentSince != nil
       let items = showsActions ? MessageActionItem.items(for: row, actions: ctx.conversationActions, copy: ctx.copyWithConfirmation) : []
-      for kind in buttons.keys where !items.contains(where: { $0.kind == kind }) {
-        buttons.removeValue(forKey: kind)?.removeFromSuperview()
-      }
-      var controls: [UIView] = items.map { item in
-        let btn = buttons[item.kind] ?? AnswerActionButton(type: .system)
-        if btn.superview == nil {
-          buttons[item.kind] = btn
-          addSubview(btn)
-        }
-        btn.show(item, font: style.captionFont, enabled: ctx.isEnabled)
-        return btn
-      }
+      var controls: [UIView] = syncMessageActionButtons(items, in: self, buttons: &buttons, font: style.captionFont, enabled: ctx.isEnabled)
       let stamp = (decoration.timestamp ?? row.awaitingAgentSince).map { MessageTimestamp.format($0, now: Date()) }
       (timestamp.font, timestamp.text) = (style.captionFont, showsActions ? stamp : nil)
       timestamp.isHidden = timestamp.text == nil
@@ -700,38 +653,6 @@ extension TrRow {
         start = end
       }
       return top + lineH
-    }
-  }
-  private final class AnswerActionButton: UIButton {
-    private var item: MessageActionItem?
-    private let copyReset = TranscriptCopyReset()
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      (tintColor, isPointerInteractionEnabled) = (.secondaryLabel, true)
-      setPrimaryAction { [weak self] in self?.press() }
-    }
-    required init?(coder: NSCoder) { nil }
-    func show(_ next: MessageActionItem, font: UIFont, enabled: Bool) {
-      let changed = item?.identifier != next.identifier
-      if changed { copyReset.cancel() }
-      item = next
-      a11y(id: next.identifier, help: next.unavailableReason)
-      isEnabled = enabled && next.unavailableReason == nil
-      setToolTip(next.unavailableReason ?? next.title)
-      setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(font: font), forImageIn: .normal)
-      if changed { setCopied(false) }
-    }
-    private func press() {
-      guard isEnabled, let item else { return }
-      item.perform()
-      guard item.kind == .copy else { return }
-      setCopied(true)
-      copyReset.schedule { [weak self] in self?.setCopied(false) }
-    }
-    private func setCopied(_ copied: Bool) {
-      guard let item else { return }
-      setImage(UIImage(systemName: copied ? "checkmark" : item.systemImage), for: .normal)
-      a11y(label: copied ? sloc("Copied") : item.title)
     }
   }
 #endif

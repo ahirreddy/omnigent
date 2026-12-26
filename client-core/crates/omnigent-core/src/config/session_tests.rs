@@ -104,6 +104,7 @@ fn configuration_edit_and_harness_switch_safety() {
         name: "Claude".into(),
         harness: Some(harness.into()),
         builtin: Some(builtin),
+        ..HarnessChoice::default()
     };
     let target = choice("target", "claude-native", true);
     let cat = demo_catalog();

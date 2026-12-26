@@ -24,9 +24,6 @@ final class ConversationHost: NativeSlot {
   )
   private var (activeQueue, settings): (QueueRead?, Task<Void, Never>?) = (nil, nil)
   private var (attached, active) = (false, false)
-  #if DEBUG
-    private var hooks: PerfConversationHooks?
-  #endif
   private struct QueueRead: Equatable {
     let owner: ObjectIdentifier
     let running, waiting: Bool
@@ -37,17 +34,7 @@ final class ConversationHost: NativeSlot {
     preferences = ComposerPreferencesReader(
       preferences: input.local.composerPreferences, defaults: context.settingsDefaults)
     super.init(frame: .zero)
-    #if DEBUG
-      let root = NativeStack()
-      root.append(
-        PerformanceHooks(PerfConversationHooks.names) { [weak self] name in
-          self?.hooks?.perform(name)
-        }, fixed: 0)
-      root.append(body, share: 1)
-      content = root
-    #else
-      content = body
-    #endif
+    content = body
     attachmentDidChange = { [weak self] visible in
       guard let self, attached != visible else { return }
       attached = visible
@@ -145,11 +132,6 @@ final class ConversationHost: NativeSlot {
       composer: composer, open: chat.toolRoutes.openSession, report: report, in: context)
     dialogs.update(chat, in: context)
     panel.update(chat.windowLoadsPanel ? nil : chat)
-    #if DEBUG
-      hooks = PerfConversationHooks(
-        showPanel: PerfConversationHooks.showingPanel(chat.tabRoutes?.windowPanel),
-        openBrowser: chat.tabRoutes?.openBrowser, openSideChat: chat.tabRoutes?.openNewSideChat)
-    #endif
     display.start {
       let state = chat.state
       var local = values
@@ -204,9 +186,6 @@ final class ConversationHost: NativeSlot {
     rewind.stop()
     panel.stop()
     dialogs.stop()
-    #if DEBUG
-      hooks = nil
-    #endif
   }
 }
 struct ConversationHarnessTerminal: PageContent {

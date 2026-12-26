@@ -141,7 +141,7 @@ fn rest_calls_and_activity_badge_lifecycle() {
             CoreEvent::TerminalsChanged { terminals, .. } => Some(
                 terminals
                     .iter()
-                    .map(|t| (t.terminal.id.clone(), t.status))
+                    .map(|t| (t.resource.id.clone(), t.status))
                     .collect(),
             ),
             _ => None,

@@ -11,7 +11,6 @@
     private(set) lazy var scrollView = makeScrollView()
     lazy var textStyle = TranscriptTableTextStyle(environment: environment)
     lazy var cli = TranscriptTableCLIState(environment: environment, textStyle: textStyle)
-    lazy var folds = TranscriptTableFolds(disclosures: disclosures)
     let (tableView, clipView, column, environment, envObs, flashObs, position, scrollFeed, tableViewport, disclosures) = (
       TranscriptTableNSView(), TranscriptTableClipView(), NSTableColumn(identifier: .init("transcript")),
       TrEnv(), TranscriptObservation(), TranscriptObservation(), TranscriptReadingPosition(),

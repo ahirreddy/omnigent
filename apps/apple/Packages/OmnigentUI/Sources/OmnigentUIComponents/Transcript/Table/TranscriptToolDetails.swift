@@ -5,14 +5,9 @@ import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
-  typealias MacToolDetails = TranscriptToolDetails
-  typealias MacToolDetailStyle = TranscriptToolDetailStyle
-  typealias MacToolRawSections = TranscriptToolRawSections
-  typealias MacWorkedReasoning = TranscriptReasoningFold
   typealias ToolCodePanel = MacCodeBlock.Panel
 #else
   import UIKit
-  typealias MobileToolDetailSection = TranscriptToolDetailSection
   typealias ToolCodePanel = MobileBoundedCodeBlock.Panel
 #endif
 
@@ -542,9 +537,6 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
   private var (detailSource, detailWidth) = (nil as String?, nil as CGFloat?)
   private(set) var height: CGFloat = 0
   var changed: (() -> Void)?
-  #if os(macOS)
-    private var prose: MacWorkedProse?
-  #endif
   init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures) {
     (self.style, liveProse, state) = (
       style, TranscriptSecondaryProse(style: style), TranscriptReasoningState(disclosures: disclosures))
@@ -583,19 +575,13 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
   private func renderDetail(
     open: Bool, source: String?, streaming: Bool, origin: CGPoint, width: CGFloat
   ) -> CGFloat {
-    var usedProse = false
-    defer {
-      #if os(macOS)
-        if !usedProse { detachView(&prose) }
-      #endif
-    }
     guard open else {
       liveProse.close()
       closeHostedDetail()
       return 0
     }
     #if os(macOS)
-      let liveText = streaming && width >= MessageTextContentView.minimumWidth ? source : nil
+      let liveText = width >= MessageTextContentView.minimumWidth ? source : nil
     #else
       let liveText = source
     #endif
@@ -604,23 +590,6 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
       return span
     }
     #if os(macOS)
-      if !streaming, let source, let palette = style.palette, style.isEnabled,
-        style.environment.values?.markdownOutputRendering == .rich,
-        width >= MessageTextContentView.minimumWidth
-      {
-        if prose?.source != source || prose?.style != palette.style {
-          detachView(&prose)
-          prose = MacWorkedProse(source, palette: palette, environment: style.environment)
-          if let prose { addSubview(prose) }
-        }
-        if let prose {
-          usedProse = true
-          closeHostedDetail()
-          let span = prose.place(width: width, top: origin.y)
-          prose.frame.origin = origin
-          return span
-        }
-      }
       let hostedSrc = source ?? ""
     #else
       guard let hostedSrc = source else {

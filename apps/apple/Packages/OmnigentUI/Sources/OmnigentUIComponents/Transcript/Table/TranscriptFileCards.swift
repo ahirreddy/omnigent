@@ -5,10 +5,8 @@ import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
-  private typealias AttachmentImageCard = TranscriptAttachmentImage
 #else
   import UIKit
-  private typealias AttachmentImageCard = TranscriptCollectionAttachmentImage
 #endif
 
 private typealias TextStyle = TranscriptNativeTextStyle
@@ -91,13 +89,13 @@ final class TranscriptFileCards: TranscriptFlippedView {
       let showsImg = values.attachmentPreviews != nil && file.previewableImage != nil
       let kept = sameRow ? remaining[file.id]?.popLast() : nil
       let view: any TranscriptAttachmentCard
-      if let kept, (kept is AttachmentImageCard) == showsImg {
+      if let kept, (kept is TranscriptAttachmentImageCard) == showsImg {
         view = kept
       } else {
         kept?.retire()
         kept?.removeFromSuperview()
         if showsImg {
-          let img = AttachmentImageCard()
+          let img = TranscriptAttachmentImageCard()
           img.sizeChanged = { [weak self] in self?.cardDidResize() }
           view = img
         } else { view = FileBtn(frame: .zero) }
@@ -126,7 +124,7 @@ final class TranscriptFileCards: TranscriptFlippedView {
       for file in files {
         let size =
           if let previews, let ref = file.previewableImage {
-            TranscriptAttachmentImage.size(previews.geometry.cached(ref), width: width)
+            MacChatImageView.size(previews.geometry.cached(ref), width: width)
           } else { FileBtn.size(file, width: width) }
         _ = cursor.place(size)
       }
@@ -291,99 +289,151 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
     detail.frame = cgRect(labelX, name.stackFrame(labelX, Gap.small, span, nameH), span, detailH)
   }
 }
-#if os(macOS)
-  final class TranscriptAttachmentImage: MacChatImageView, TranscriptAttachmentCard {
-    private(set) var file: Attachment?
-    var sizeChanged: (() -> Void)?
-    private weak var style: TranscriptTableTextStyle?
-    private weak var reader: AttachmentPreviews?
-    private let loader = MacPhotoLoader()
-    private var (failure, fallback, lastMetrics) = (nil as String?, nil as FileBtn?, CardMetrics(TabCtx()))
-    init() {
-      super.init(frame: .zero)
-      addSubview(loader.progress)
+final class TranscriptAttachmentImageCard: NativeLayoutView, TranscriptAttachmentCard {
+  private(set) var file: Attachment?
+  var sizeChanged: (() -> Void)?
+  private weak var style: TextStyle?
+  private weak var reader: AttachmentPreviews?
+  private let loader = TranscriptPhotoLoader()
+  private var fallback: FileBtn?
+  #if os(macOS)
+    private let preview = MacChatImageView(frame: .zero)
+    private var lastMetrics = CardMetrics(TabCtx())
+  #else
+    private var preview: MobileMarkdownImagePreview.Row?
+  #endif
+  init() {
+    super.init(frame: .zero)
+    #if os(macOS)
+      addSubviews([loader.progress, preview])
+    #endif
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if attached {
+        render()
+      } else {
+        #if os(macOS)
+          preview.closePreview()
+        #else
+          preview?.closePreview()
+        #endif
+        loader.cancel()
+      }
     }
-    required init?(coder: NSCoder) { nil }
-    func cardSize(width: CGFloat, metrics: TranscriptFileCardMetrics) -> CGSize {
-      if let fallback { return fallback.cardSize(width: width, metrics: metrics) }
-      return Self.size(photo.map(Geometry.init) ?? file?.reference.flatMap { reader?.geometry.cached($0) }, width: width)
-    }
-    func show(_ next: Attachment, metrics: TranscriptFileCardMetrics, style: TranscriptTableTextStyle, environment: TabCtx) {
+  }
+  func show(_ next: Attachment, metrics: TranscriptFileCardMetrics, style: TranscriptNativeTextStyle, environment: TabCtx) {
+    #if os(macOS)
       lastMetrics = metrics
-      let reader = environment.attachmentPreviews
-      if self.reader !== reader || file?.reference != next.reference { resetPreview() }
-      else if file?.title != next.title, var photo {
-        photo.document = ChatImageExport(data: photo.original, suggestedName: next.title)
-        show(photo, title: next.title, enabled: style.controlsEnabled)
+      if reader !== environment.attachmentPreviews || file?.reference != next.reference {
+        resetPreview()
+      } else if file?.title != next.title {
+        loader.updateDocument(suggestedName: next.title)
       }
-      (file, self.reader, self.style) = (next, reader, style)
-      updateControls()
-      loadIfVisible()
-    }
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      if isAttachedToWindow { loadIfVisible() } else { loader.cancel() }
-    }
-    private func loadIfVisible() {
-      guard isAttachedToWindow, let reader, let ref = file?.previewableImage, photo == nil,
-        failure == nil, !loader.isActive
-      else { return }
-      loader.start(
-        delay: .milliseconds(120), suggestedName: file?.title, read: { try await reader.data(for: ref) },
-        onFinish: { [weak self] result in
-          guard let self, let file else { return }
-          switch result {
-          case .success(let loaded):
-            show(loaded, title: file.title, enabled: style?.controlsEnabled ?? false)
-            reader.geometry.store(.init(loaded), for: ref)
-          case .failure(let error): failure = error.localizedDescription
-          }
-          updateControls()
-          sizeChanged?()
-        })
-    }
-    private func updateControls() {
-      guard let style, let file else { return }
-      let loading = photo == nil && failure == nil
-      loader.progress.isHidden = !loading
-      if !loading { loader.stopSpinner() }
-      loader.progress.configureAccessibility(label: "Loading image \(file.title)")
-      show(photo, title: file.title, enabled: style.controlsEnabled)
-      if let failure, let ctx = style.environment.values {
-        showFallbackCard(&fallback, file: file, metrics: lastMetrics, style: style, ctx: ctx, reason: failure)
-      }
-      setAccessibleElements(([loader.progress, preview, save, fallback] as [NativeView?]).compactMap(\.self).filter { !$0.isHidden })
-      setNeedsRedraw()
-      requestLayout()
-    }
+    #else
+      if file != next || reader !== environment.attachmentPreviews { resetPreview() }
+    #endif
+    (self.style, reader, file) = (style, environment.attachmentPreviews, next)
+    render()
+  }
+  func cardSize(width: CGFloat, metrics: TranscriptFileCardMetrics) -> CGSize {
+    #if os(macOS)
+      if let fallback { return fallback.cardSize(width: width, metrics: metrics) }
+      return MacChatImageView.size(
+        loader.photo.map(MacChatImageView.Geometry.init) ?? file?.reference.flatMap { reader?.geometry.cached($0) },
+        width: width)
+    #else
+      .zero
+    #endif
+  }
+  override func arrange(in rect: CGRect) {
+    #if os(macOS)
+      preview.frame = rect
+      fallback?.frame = rect
+      loader.center(in: rect)
+    #else
+      preview?.frame = rect
+      fallback?.frame = rect
+    #endif
+  }
+  #if os(macOS)
     override func draw(_ dirtyRect: NSRect) {
       if !loader.progress.isHidden {
         bounds.fillRounded(radius: Theme.Radius.small, color: style?.palette?.hover ?? .controlBackgroundColor)
       }
     }
-    override func layout() {
-      super.layout()
-      fallback?.frame = bounds
-      loader.center(in: bounds)
-    }
-    private func resetPreview() {
-      loader.cancel()
-      failure = nil
-      show(nil, title: "", enabled: false)
-      clearFallbackCard(&fallback)
-    }
-    func retire() {
-      sizeChanged = nil
-      resetPreview()
-      (reader, file) = (nil, nil)
-    }
+  #endif
+  private func render() {
+    guard let style, let file else { return }
+    #if os(macOS)
+      loader.progress.isHidden = !loader.isLoading
+      if !loader.isLoading { loader.stopSpinner() }
+      loader.progress.configureAccessibility(label: "Loading image \(file.title)")
+      preview.rightToLeft = style.layoutDirection == .rightToLeft
+      preview.isHidden = loader.photo == nil
+      preview.show(loader.photo, title: file.title, enabled: style.controlsEnabled)
+      if let reason = loader.reason, let ctx = style.environment.values {
+        showFallbackCard(&fallback, file: file, metrics: lastMetrics, style: style, ctx: ctx, reason: reason)
+      }
+      setAccessibleElements(([loader.progress, preview, fallback] as [NativeView?]).compactMap(\.self).filter { !$0.isHidden })
+      setNeedsRedraw()
+      requestLayout()
+      guard isAttachedToWindow, let reader, let ref = file.previewableImage, loader.needsRead else { return }
+      loader.start(
+        delay: .milliseconds(120), suggestedName: file.title, read: { try await reader.data(for: ref) },
+        current: { [weak self] in self?.file?.reference == ref && self?.reader === reader },
+        changed: { [weak self] in
+          guard let self else { return }
+          if let loaded = loader.photo { reader.geometry.store(.init(loaded), for: ref) }
+          render()
+          sizeChanged?()
+        })
+    #else
+      guard isAttachedToWindow, let reader, let ref = file.previewableImage,
+        let ctx = style.environment.unobservedValues, ctx.attachmentPreviews === reader
+      else { return }
+      if let reason = loader.reason {
+        preview?.closePreview()
+        detachView(&preview)
+        showFallbackCard(&fallback, file: file, metrics: .init(ctx), style: style, ctx: ctx, reason: reason)
+        return
+      }
+      let view = mount(&preview) { MobileMarkdownImagePreview.Row(frame: bounds) }
+      loader.display(in: view, title: file.title, values: ctx)
+      loader.start(
+        suggestedName: file.title, scale: ctx.displayScale, read: { try await reader.data(for: ref) },
+        current: { [weak self] in
+          self?.file == file && self?.style?.environment.unobservedValues?.attachmentPreviews === reader
+        },
+        changed: { [weak self] in
+          guard let self, let style = self.style else { return }
+          let hadGeom = preview?.geometry != nil
+          render()
+          guard !hadGeom || loader.reason != nil else { return }
+          style.images.recordAttachment(preview?.geometry, for: ref)
+          sizeChanged?()
+        })
+    #endif
   }
-#else
+  private func resetPreview() {
+    loader.reset()
+    #if os(macOS)
+      preview.show(nil, title: "", enabled: false)
+    #else
+      preview?.show(nil, image: nil, title: "", enabled: false)
+    #endif
+    clearFallbackCard(&fallback)
+  }
+  func retire() {
+    resetPreview()
+    (sizeChanged, file, reader, style) = (nil, nil, nil, nil)
+  }
+}
+#if os(iOS)
   extension TranscriptCollectionStripLayout {
     func below(_ col: CGRect, mirrored: Bool) -> CGRect {
       CGRect(origin: cgPoint(mirrored ? col.maxX - size.width : col.minX, col.maxY + Gap.small), size: size)
     }
-    init(files: [Attachment], width: CGFloat, metrics: TranscriptFileCardMetrics, images: TranscriptCollectionImageSizes) {
+    init(files: [Attachment], width: CGFloat, metrics: TranscriptFileCardMetrics, images: TranscriptImageSizes) {
       var cursor = FlowLayout.Cursor(width: width, spacing: Gap.small)
       frames = files.map { file in
         let size = images.size(of: file, width: width) ?? metrics.size(of: file, width: width)
@@ -392,7 +442,7 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       size = cursor.size
     }
   }
-  extension TranscriptCollectionImageSizes {
+  extension TranscriptImageSizes {
     func size(of file: Attachment, width: CGFloat) -> CGSize? {
       guard previews != nil, let ref = file.previewableImage else { return nil }
       let prop = ControlSizeLimit(width: width, height: nil)
@@ -454,71 +504,6 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
     private func clearFileCards() {
       fileCards?.retire()
       detach(&fileCards)
-    }
-  }
-  final class TranscriptCollectionAttachmentImage: NativeLayoutView, TranscriptAttachmentCard {
-    private(set) var file: Attachment?
-    var sizeChanged: (() -> Void)?
-    private weak var style: TranscriptCollectionTextStyle?
-    private weak var reader: AttachmentPreviews?
-    private let photo = TranscriptCollectionPhoto()
-    private var (preview, fallback) = (nil as MobileMarkdownImagePreview.Row?, nil as FileBtn?)
-    override init(frame: CGRect) {
-      super.init(frame: frame)
-      attachmentDidChange = { [weak self] attached in
-        guard let self else { return }
-        if attached {
-          display()
-        } else {
-          preview?.closePreview()
-          photo.cancel()
-        }
-      }
-    }
-    func show(_ next: Attachment, metrics _: TranscriptFileCardMetrics, style: TranscriptCollectionTextStyle, environment: TabCtx) {
-      if file != next || reader !== environment.attachmentPreviews { reset() }
-      (self.style, reader, file) = (style, environment.attachmentPreviews, next)
-      display()
-    }
-    func cardSize(width _: CGFloat, metrics _: TranscriptFileCardMetrics) -> CGSize { .zero }
-    override func arrange(in rect: CGRect) {
-      preview?.frame = rect
-      fallback?.frame = rect
-    }
-    private func display() {
-      guard isAttachedToWindow, let style, let reader, let file, let ref = file.previewableImage,
-        let ctx = style.environment.unobservedValues, ctx.attachmentPreviews === reader
-      else { return }
-      if let reason = photo.reason {
-        preview?.closePreview()
-        detachView(&preview)
-        showFallbackCard(&fallback, file: file, metrics: .init(ctx), style: style, ctx: ctx, reason: reason)
-        return
-      }
-      let view = mount(&preview) { MobileMarkdownImagePreview.Row(frame: bounds) }
-      photo.display(in: view, title: file.title, values: ctx)
-      photo.start(
-        name: file.title, scale: ctx.displayScale, read: { try await reader.data(for: ref) },
-        current: { [weak self] in
-          self?.file == file && self?.style?.environment.unobservedValues?.attachmentPreviews === reader
-        }, changed: { [weak self] in self?.changed(ref) })
-    }
-    private func changed(_ ref: String) {
-      guard let style else { return }
-      let hadGeom = preview?.geometry != nil
-      display()
-      guard !hadGeom || photo.reason != nil else { return }
-      style.images.recordAttachment(preview?.geometry, for: ref)
-      sizeChanged?()
-    }
-    private func reset() {
-      photo.reset()
-      preview?.show(nil, image: nil, title: "", enabled: false)
-      clearFallbackCard(&fallback)
-    }
-    func retire() {
-      reset()
-      (sizeChanged, file, reader, style) = (nil, nil, nil, nil)
     }
   }
 #endif

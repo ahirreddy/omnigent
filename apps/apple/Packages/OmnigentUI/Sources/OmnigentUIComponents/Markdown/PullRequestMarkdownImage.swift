@@ -7,82 +7,10 @@ public import OmnigentPlatform
 #else
   import UIKit
 #endif
-private typealias Reader = PullRequestImageReader
 private typealias Attachment = PullRequestMarkdownAttachment
 private typealias Refs = ChatPullRequestReferences
 
-final class PullRequestImagePage {
-  private var (reader, page) = (nil as Reader?, nil as ScopedImageCache.Page?)
-  private let cache: ScopedImageCache
-  init(reader: PullRequestImageReader?, cache: ScopedImageCache = .shared) {
-    self.cache = cache
-    update(reader: reader)
-  }
-  isolated deinit { if let page { cache.release(page) } }
-  func update(reader: PullRequestImageReader?) {
-    self.reader = reader
-    guard page?.scope != reader?.scope else { return }
-    if let page { cache.release(page) }
-    page = reader.map { cache.retain($0.scope) }
-  }
-  func context(_ parent: TabCtx) -> TabCtx { parent.setting(\.pullRequestImageReader, scopedReader) }
-  private var scopedReader: Reader? {
-    guard var result = reader else { return nil }
-    guard let page, page.scope == result.scope else {
-      result.read = { _ in throw CancellationError() }
-      return result
-    }
-    let (orig, cache) = (result, self.cache)
-    func check() throws { if !orig.isCurrent() { throw CancellationError() } }
-    (result.generation, result.forget) = (page.generation, { cache.forget($0, on: page) })
-    result.read = { addr in
-      try check()
-      let data = try await cache.image(addr, on: page) {
-        try check()
-        let data = try await orig.read(addr)
-        try check()
-        return data
-      }
-      try check()
-      return data
-    }
-    return result
-  }
-}
-/// Authorized reader for images in one open pull request.
-public struct PullRequestImageReader {
-  let scope: [String]
-  let readsThroughHost: Bool
-  let isCurrent: @MainActor () -> Bool
-  var generation: UUID?
-  var forget: (@MainActor (String) -> Void)?
-  var read: @MainActor (String) async throws -> Data
-  /// Creates a reader scoped to the account, session, and displayed pull request.
-  public init(
-    server: String, user: String, session: String, pullRequest: String,
-    readsThroughHost: Bool = true, isCurrent: @escaping @MainActor () -> Bool = { true },
-    read: @escaping @MainActor (String) async throws -> Data
-  ) {
-    scope = [server, user, session, Self.pageURL(pullRequest), readsThroughHost ? "host" : "public"]
-    (self.readsThroughHost, self.isCurrent, self.read) = (readsThroughHost, isCurrent, read)
-  }
-  private static func pageURL(_ address: String) -> String {
-    guard let page = URLComponents(string: address), page.scheme?.lowercased() == "https",
-      let host = page.host?.lowercased(), page.user == nil, page.password == nil,
-      page.port == nil || page.port == 443
-    else { return address }
-    let path = page.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
-    guard path.count >= 5, path[0].isEmpty, !path[1].isEmpty, !path[2].isEmpty, path[3] == "pull",
-      !path[4].isEmpty, path[4].utf8.allSatisfy({ (48...57).contains($0) })
-    else { return address }
-    return "https://\(host)/\(path[1])/\(path[2])/pull/\(path[4])"
-  }
-}
 extension NativeViewContext {
-  var pullRequestImageReader: PullRequestImageReader? {
-    get { self[TypeKey<Reader>.self] }
-    set { self[TypeKey<Reader>.self] = newValue }
-  }
   /// Session pull-request reference scope for side-question answers.
   public var chatPullRequestScope: ChatPullRequestReferences {
     get { self[TypeKey<Refs>.self] ?? Refs() }
@@ -129,28 +57,7 @@ struct PullRequestMarkdownImage {
   let attachment: PullRequestMarkdownAttachment
   let alt: String
   func makeView(in ctx: TabCtx) -> NativeView {
-    let (reader, slot) = (ctx.pullRequestImageReader, NativeSlot(frame: .zero))
-    func render() -> NativeView {
-      func link() -> NativeView { ContentAction(alt.nilIfEmpty ?? "View attachment", in: ctx) { ctx.openURL(attachment.url) } }
-      guard let reader, reader.isCurrent() else { return link() }
-      let addr = attachment.url.absoluteString
-      let id = "\(addr)|\(reader.scope.joined(separator: "\0"))|\(reader.generation?.uuidString ?? "")"
-      return LoadedImageView(
-        id: id, alt: alt, isCurrent: reader.isCurrent, load: { try await reader.read(addr) },
-        unavailable: { [weak slot] reason in
-          let btn = link()
-          btn.a11y(help: reason)
-          btn.setToolTip(reason)
-          guard reader.readsThroughHost, reader.isCurrent() else { return btn }
-          return NativeStack.spread(btn, [ContentAction("Try Again", in: ctx) { [weak slot] in
-            reader.forget?(addr)
-            slot?.content = render()
-          }], spacing: 8)
-        }
-      ).makeView(in: ctx)
-    }
-    slot.content = render()
-    return slot
+    ContentAction(alt.nilIfEmpty ?? "View attachment", in: ctx) { ctx.openURL(attachment.url) }
   }
 }
 #if os(macOS)
@@ -159,7 +66,7 @@ struct PullRequestMarkdownImage {
     let alt: String
     var title: String { alt.nilIfEmpty ?? sloc("View attachment") }
     static func unscoped(_ block: MDBlock, style: TTStyle) -> Self? {
-      guard case .image(let src, let alt) = block, style.environment.values?.pullRequestImageReader == nil, let att = Attachment(src) else { return nil }
+      guard case .image(let src, let alt) = block, let att = Attachment(src) else { return nil }
       return Self(attachment: att, alt: alt)
     }
     static func linkHeight(_ block: MDBlock, width: CGFloat, style: TTStyle) -> CGFloat? {

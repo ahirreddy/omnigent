@@ -5,6 +5,8 @@ import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
+#else
+  import UIKit
 #endif
 
 enum TranscriptTableAccessory: Hashable {
@@ -22,7 +24,95 @@ enum TranscriptTableAccessory: Hashable {
     if case .origin = self { true } else if case .collapsedOrigin = self { true } else { false }
   }
 }
+final class TranscriptStatusLabel: TranscriptFlippedView {
+  private let glyph = NativeIcon(tintColor: .secondaryLabel)
+  let label = NativeLabel("", secondary: true)
+  #if os(macOS)
+    private(set) var (accessory, idealSize) = (nil as TranscriptTableAccessory?, CGSize.zero)
+    var (onToggle, sizeChanged): ((@MainActor () -> Void)?, (() -> Void)?) = (nil, nil)
+    private let env: TrEnv
+    private var (symbol, symbolWeight) = (nil as TranscriptTableCaptionLabel?, nil as NSFont.Weight?)
+    init(environment: TrEnv) {
+      env = environment
+      super.init(frame: .zero)
+      (label.isSelectable, glyph.imageAlignment) = (false, .alignLeft)
+      configure()
+    }
+  #else
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      configure()
+    }
+  #endif
+  required init?(coder: NSCoder) { nil }
+  private func configure() {
+    label.configureAccessibility(isElement: false)
+    addSubviews([glyph, label])
+    configureAccessibility(role: .staticText, isElement: true)
+  }
+  private func apply(
+    _ info: TranscriptStatusPresentation, baseFont: NativeFont, in ctx: TabCtx
+  ) -> (font: NativeFont, weight: NativeFontWeight) {
+    let weight: NativeFontWeight = ctx.legibilityWeight == .bold ? .semibold : (info.isEmphasized ? .medium : .regular)
+    let font = info.isEmphasized || ctx.legibilityWeight == .bold
+      ? NativeFont.systemFont(ofSize: baseFont.pointSize, weight: weight) : baseFont
+    let tint = info.tint?.resolve(in: ctx) ?? .secondaryLabel
+    (label.textColor, label.value) = (tint, info.title)
+    label.align(alignRTL(ctx.isRightToLeft))
+    glyph.setIconTint(tint)
+    a11y(id: info.identifier, label: info.title)
+    return (font, weight)
+  }
+  #if os(macOS)
+    func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
+      let ctx = env.values ?? TabCtx()
+      guard let info = TranscriptStatusPresentation(accessory, rowID: rowID, locale: ctx.locale) else { return }
+      let applied = apply(info, baseFont: ctx.font(info.isInterrupted ? .callout : .caption1), in: ctx)
+      if self.accessory != accessory || label.font != applied.font || symbolWeight != applied.weight {
+        (label.font, symbolWeight) = (applied.font, applied.weight)
+        symbol = TranscriptTableCaptionLabel(symbol: info.symbol, font: applied.font, weight: applied.weight)
+        glyph.image = symbol?.image
+      }
+      self.accessory = accessory
+      guard let symbol else { return }
+      let (rtl, interrupted, limit) = (ctx.isRightToLeft, accessory == .interrupted, max(0, width))
+      let imageW = symbol.imageFrame.width
+      let leading = min(max(0, limit - 1), (interrupted ? TranscriptTurnStatusColumn.columnWidth : imageW) + Gap.small)
+      let imageSpan = min(leading, imageW)
+      let text = label.attributedStringValue.accessorySize(width: limit - leading)
+      let hgt: CGFloat = interrupted
+        ? max(text.height, symbol.imageFrame.height)
+        : ceil(max(symbol.height, ceil(applied.font.ascender) + ceil(applied.font.leading - applied.font.descender)) + text.height - applied.font.lineHeight)
+      idealSize = cgSize(leading + text.width, hgt)
+      label.frame = label.frame(
+        forAlignmentRect: cgRect(rtl ? 0 : leading, interrupted ? (hgt - text.height) / 2 : symbol.textTop, text.width, text.height))
+      glyph.frame = cgRect(
+        rtl ? idealSize.width - imageSpan : 0, interrupted ? 0 : symbol.imageFrame.minY,
+        imageSpan, interrupted ? hgt : symbol.imageFrame.height)
+    }
+  #else
+    func show(_ acc: TranscriptTableAccessory, message msg: TrMsg, style: TranscriptCollectionTextStyle, column: CGRect) {
+      guard let info = TranscriptStatusPresentation(acc, rowID: msg.row.id, locale: style.locale) else { return }
+      let ctx = style.environment.values ?? TabCtx()
+      let applied = apply(info, baseFont: info.isInterrupted ? RoutingText.font(style) : style.captionFont, in: ctx)
+      label.font = applied.font
+      glyph.image = UIImage(systemName: info.symbol, withConfiguration: UIImage.SymbolConfiguration(font: applied.font))
+      let (prompt, interrupted, rtl) = (msg.role == .user, info.isInterrupted, style.layoutDirection == .rightToLeft)
+      let size = glyph.image?.size ?? .zero
+      let indent = TranscriptTurnStatusColumn(originX: 0, width: column.width, glyphWidth: size.width, rightToLeft: rtl)
+      let reserved = interrupted ? column.width - indent.captionWidth : min(column.width, ceil(size.width) + Gap.small)
+      let avail = column.width - reserved
+      let measured = label.sizeThatFits(cgSize(max(1, avail), .greatestFiniteMagnitude))
+      let (textW, hgt) = (min(avail, ceil(measured.width)), ceil(max(size.height, measured.height)))
+      let wid = reserved + textW
+      frame = cgRect((prompt ? rtl : !rtl) ? column.minX : column.maxX - wid, column.maxY + (prompt ? Gap.extraSmall : Gap.small), wid, hgt)
+      glyph.frame = CGRect.rtl(leading: 0, top: 0, width: interrupted ? indent.glyphWidth : min(size.width, wid), height: hgt, in: wid, rtl: rtl)
+      label.frame = CGRect.rtl(leading: reserved, top: 0, width: textW, height: hgt, in: wid, rtl: rtl)
+    }
+  #endif
+}
 #if os(macOS)
+  extension TranscriptStatusLabel: TranscriptTableAccessorySurface {}
   @MainActor protocol TranscriptTableAccessorySurface: NSView {
     var accessory: TranscriptTableAccessory? { get }
     var idealSize: CGSize { get }
@@ -43,89 +133,58 @@ enum TranscriptTableAccessory: Hashable {
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
       guard accessory != self.accessory || rowID != self.rowID || width != shownWidth else { return }
       (self.accessory, self.rowID, shownWidth) = (accessory, rowID, width)
-      let toggle = onToggle
+      let toggle: @MainActor () -> Void = { [weak self] in self?.onToggle?() }
       present(
         TranscriptClosureContent(width: width, env: env) { ctx, _ in
           switch accessory {
           case .attachments(let items): AttachmentStrip(attachments: items).makeView(in: ctx)
           case .mentions(let items): AttachedPathChips(mentions: items).makeView(in: ctx)
-          case .promptToggle(let title, let col): UserPromptToggle(title: title, collapses: col) { toggle?() }.makeView(in: ctx)
+          case .promptToggle(let title, let col): UserPromptToggle(title: title, collapses: col, toggle: toggle).makeView(in: ctx)
           case .designSubject(let req): DesignRequestSubject(request: req).makeView(in: ctx)
           case .interrupted: InterruptedLabel(rowID: rowID).makeView(in: ctx)
           case .preparing, .responding: RespondingLabel(preparing: accessory == .preparing).makeView(in: ctx)
           case .startupDelivery(let out): StartupDeliveryLabel(outcome: out, rowID: rowID).makeView(in: ctx)
           case .promptState(let state): PromptRunStateLabel(state: state, rowID: rowID).makeView(in: ctx)
           case .unsupported(let act): UnsupportedContentView(activity: act, rowID: rowID).makeView(in: ctx)
-          case .origin(let sid): SessionOriginHeader(sessionID: sid) { toggle?() }.makeView(in: ctx)
-          case .collapsedOrigin(let sid, let prev): CollapsedSessionMessage(sessionID: sid, preview: prev) { toggle?() }.makeView(in: ctx)
+          case .origin(let sid): SessionOriginHeader(sessionID: sid, collapse: toggle).makeView(in: ctx)
+          case .collapsedOrigin(let sid, let prev): CollapsedSessionMessage(sessionID: sid, preview: prev, expand: toggle).makeView(in: ctx)
           }
         })
     }
   }
   enum TranscriptTableAccessoryRenderer: Hashable {
-    case hosted, promptToggle, status, responding, fileAttachments, mentions, sessionOrigin, annotation
-    init(_ accessory: TranscriptTableAccessory, style: TranscriptTableTextStyle, width _: CGFloat) {
+    case hosted, promptToggle, status, responding, fileAttachments, mentions
+    init(_ accessory: TranscriptTableAccessory, style: TranscriptTableTextStyle) {
       let fixed = style.usesNativeTableGrid && style.environment.values?.legibilityWeight != .bold
       self =
         switch accessory {
         case .promptToggle: .promptToggle
         case .interrupted, .startupDelivery, .promptState: .status
         case .responding, .preparing: .responding
-        case .designSubject, .unsupported: .annotation
-        case .origin, .collapsedOrigin: fixed ? .sessionOrigin : .hosted
-        case .attachments: fixed ? .fileAttachments : .hosted
-        case .mentions: fixed ? .mentions : .hosted
+        case .attachments where fixed: .fileAttachments
+        case .mentions where fixed: .mentions
+        default: .hosted
         }
     }
     func accepts(_ view: any TranscriptTableAccessorySurface) -> Bool {
       switch self {
-      case .annotation: view is MacMessageAnnotation
-      case .sessionOrigin: view is TranscriptTableSessionOrigin
       case .mentions: view is TranscriptMentionChips
       case .fileAttachments: view is TranscriptFileCards
       case .hosted: view is TranscriptTableAccessoryView
       case .promptToggle: view is TranscriptTablePromptToggle
-      case .status: view is TranscriptTableStatusLabel
+      case .status: view is TranscriptStatusLabel
       case .responding: view is TranscriptRespondingView
       }
     }
     func make(style: TranscriptTableTextStyle) -> any TranscriptTableAccessorySurface {
       switch self {
-      case .annotation: MacMessageAnnotation(style: style)
-      case .sessionOrigin: TranscriptTableSessionOrigin(style: style)
       case .mentions: TranscriptMentionChips(style: style)
       case .fileAttachments: TranscriptFileCards(style: style)
       case .hosted: TranscriptTableAccessoryView(environment: style.environment)
       case .promptToggle: TranscriptTablePromptToggle(environment: style.environment)
-      case .status: TranscriptTableStatusLabel(environment: style.environment)
+      case .status: TranscriptStatusLabel(environment: style.environment)
       case .responding: TranscriptRespondingView(style: style)
       }
-    }
-  }
-  final class MacMessageAccessory: NativeLayoutView {
-    private let (surface, accessory, rowID, rtl): (any TranscriptTableAccessorySurface, TranscriptTableAccessory, String, Bool)
-    private var offeredWidth: CGFloat?
-    init?(_ accessory: TranscriptTableAccessory, rowID: String = "", in ctx: TabCtx, onToggle: (@MainActor () -> Void)? = nil) {
-      let style = TrEnv.styled(ctx, disclosures: .init())
-      let renderer = TranscriptTableAccessoryRenderer(accessory, style: style, width: 0)
-      guard renderer != .hosted else { return nil }
-      (surface, self.accessory, self.rowID, rtl) = (renderer.make(style: style), accessory, rowID, ctx.isRightToLeft)
-      super.init(frame: .zero)
-      (surface.onToggle, surface.sizeChanged) = (onToggle, { [weak self] in self?.invalidateMeasurement() })
-      addSubview(surface)
-    }
-    required init?(coder: NSCoder) { nil }
-    override func preferredSize(in limit: ControlSizeLimit) -> CGSize { measure(width: limit.width ?? Theme.transcriptWidth) }
-    override func arrange(in rect: CGRect) {
-      let size = measure(width: rect.width)
-      surface.place(x: rtl ? rect.maxX - size.width : rect.minX, y: rect.minY, width: size.width, height: size.height)
-    }
-    private func measure(width: CGFloat) -> CGSize {
-      if offeredWidth != width {
-        offeredWidth = width
-        surface.show(accessory, rowID: rowID, width: width)
-      }
-      return surface.idealSize
     }
   }
   extension AttrStr {
@@ -162,211 +221,5 @@ enum TranscriptTableAccessory: Hashable {
       idealSize = attributedTitle.accessorySize(width: width)
     }
     @objc private func toggle() { onToggle?() }
-  }
-  final class TranscriptTableStatusLabel: TranscriptFlippedView, TranscriptTableAccessorySurface {
-    private(set) var (accessory, idealSize) = (nil as TranscriptTableAccessory?, CGSize.zero)
-    var (onToggle, sizeChanged): ((@MainActor () -> Void)?, (() -> Void)?) = (nil, nil)
-    private let (env, glyph): (TrEnv, NativeIcon)
-    let label = NativeLabel("", secondary: true)
-    private var (symbol, symbolWeight) = (nil as TranscriptTableCaptionLabel?, nil as NSFont.Weight?)
-    init(environment: TrEnv) {
-      (env, glyph) = (environment, NativeIcon(tintColor: .secondaryLabel))
-      super.init(frame: .zero)
-      (label.isSelectable, glyph.imageAlignment) = (false, .alignLeft)
-      label.configureAccessibility(isElement: false)
-      addSubviews([glyph, label])
-      configureAccessibility(role: .staticText, isElement: true)
-    }
-    required init?(coder: NSCoder) { nil }
-    func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
-      let ctx = env.values ?? TabCtx()
-      guard let info = TranscriptStatusPresentation(accessory, rowID: rowID, locale: ctx.locale) else { return }
-      let weight: NSFont.Weight = ctx.legibilityWeight == .bold ? .semibold : (info.isEmphasized ? .medium : .regular)
-      let baseFont = ctx.font(info.isInterrupted ? .callout : .caption1)
-      let font = info.isEmphasized ? NSFont.systemFont(ofSize: baseFont.pointSize, weight: weight) : baseFont
-      if self.accessory != accessory || label.font != font || symbolWeight != weight {
-        (label.font, symbolWeight) = (font, weight)
-        symbol = TranscriptTableCaptionLabel(symbol: info.symbol, font: font, weight: weight)
-        glyph.image = symbol?.image
-      }
-      let tint = info.tint?.resolve(in: ctx) ?? .secondaryLabelColor
-      (glyph.contentTintColor, label.textColor, self.accessory, label.value) = (tint, tint, accessory, info.title)
-      a11y(id: info.identifier, label: info.title)
-      guard let symbol else { return }
-      let (rtl, interrupted, limit) = (ctx.isRightToLeft, accessory == .interrupted, max(0, width))
-      let imageW = symbol.imageFrame.width
-      let leading = min(max(0, limit - 1), (interrupted ? TranscriptTurnStatusColumn.columnWidth : imageW) + Gap.small)
-      let imageSpan = min(leading, imageW)
-      label.align(alignRTL(rtl))
-      let text = label.attributedStringValue.accessorySize(width: limit - leading)
-      let hgt: CGFloat = interrupted
-        ? max(text.height, symbol.imageFrame.height)
-        : ceil(max(symbol.height, ceil(font.ascender) + ceil(font.leading - font.descender)) + text.height - font.lineHeight)
-      idealSize = cgSize(leading + text.width, hgt)
-      label.frame = label.frame(
-        forAlignmentRect: cgRect(rtl ? 0 : leading, interrupted ? (hgt - text.height) / 2 : symbol.textTop, text.width, text.height))
-      glyph.frame = cgRect(
-        rtl ? idealSize.width - imageSpan : 0, interrupted ? 0 : symbol.imageFrame.minY,
-        imageSpan, interrupted ? hgt : symbol.imageFrame.height)
-    }
-  }
-  final class TranscriptTableSessionOrigin: TranscriptFlippedView, TranscriptTableAccessorySurface {
-    private static let font = TranscriptTableCaptionLabel.font
-    private static let rightImage = TranscriptTableFoldButton.chevronImage?.withSymbolConfiguration(.init(paletteColors: [.secondaryLabelColor]))
-    private static let originImage = NativeImage.symbol(
-      "arrow.turn.down.right", pointSize: NSFont.preferredFont(forTextStyle: .caption2).pointSize, tint: .secondaryLabel)
-    private static let upImage = NativeImage.symbol("chevron.up", pointSize: font.pointSize, weight: .semibold, tint: .secondaryLabel)
-    private static let captionAttributes: AttrMap = {
-      let para = NSMutableParagraphStyle()
-      para.lineBreakMode = .byTruncatingTail
-      return [.font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: para]
-    }()
-    private(set) var (accessory, idealSize) = (nil as TranscriptTableAccessory?, CGSize.zero)
-    var (onToggle, sizeChanged): ((@MainActor () -> Void)?, (() -> Void)?) = (nil, nil)
-    let (sender, disclosure): (MacPressButton, MacPressButton) = (TranscriptLinkButton(), TranscriptLinkButton())
-    private let (style, observer): (TranscriptTableTextStyle, TranscriptObservation)
-    private var (geometry, rowID, displayed, watchingID) = (nil as Geometry?, nil as String?, nil as Content?, nil as String?)
-    private var (offeredWidth, displayedWidth, displayedStyle) = (CGFloat(0), CGFloat(-1), -1)
-    init(style: TranscriptTableTextStyle) {
-      (self.style, observer) = (style, TranscriptObservation())
-      super.init(frame: .zero)
-      for btn in [sender, disclosure] {
-        (btn.isBordered, btn.title) = (false, "")
-        btn.configureAccessibility(isElement: true)
-        btn.cell?.setAccessibilityElement(false)
-        addSubview(btn)
-      }
-      sender.alignment = .left
-      sender.cell?.lineBreakMode = .byTruncatingTail
-      sender.setPrimaryAction(target: self, action: #selector(open))
-      disclosure.setPrimaryAction(target: self, action: #selector(toggle))
-      a11y(role: .group)
-    }
-    required init?(coder: NSCoder) { nil }
-    private struct Content: Equatable {
-      let (id, detail, name, title): (String, String?, String?, String)
-      let (canOpen, enabled, locale): (Bool, Bool, Locale)
-      init?(_ accessory: TranscriptTableAccessory?, env: TrEnv) {
-        switch accessory {
-        case .origin(let sid): (id, detail) = (sid, nil)
-        case .collapsedOrigin(let sid, let prev): (id, detail) = (sid, prev)
-        default: return nil
-        }
-        let (ctx, actions) = (env.values, env.values?.conversationActions)
-        (name, locale) = (SessionOrigin.name(actions?.sessionTitle?(id)), ctx?.locale ?? .current)
-        title = name.map { "@\($0)" } ?? locale.loc("another session")
-        (enabled, canOpen) = (ctx?.isEnabled ?? true, name != nil && actions?.openSession != nil)
-      }
-    }
-    private struct Geometry {
-      let (icon, from, sender, preview, arrow, disclosure): (CGRect, CGRect, CGRect, CGRect, CGRect, CGRect)
-      let size: CGSize
-      init(_ content: Content, width: CGFloat) {
-        let font = TranscriptTableSessionOrigin.font
-        func textW(_ txt: String) -> CGFloat { ceil(AttrStr.styled(txt, font: font).size().width) }
-        let (middle, img) = (content.detail == nil ? Gap.medium : Gap.small, content.detail == nil ? upImage : TranscriptTableFoldButton.chevronImage)
-        let (hgt, limit) = (TranscriptTableCaptionLabel.textHeight, max(0, width))
-        let (iconW, arrowW) = (originImage?.size.width ?? 0, img?.size.width ?? 0)
-        let (nameW, detailW) = (textW(content.title), textW(content.detail ?? ""))
-        let (prevGap, prefixW) = (content.detail != nil ? Gap.tiny : 0, iconW + 2 * Gap.tiny + textW("From"))
-        let avail = max(0, width - prefixW - middle - prevGap - arrowW)
-        let stacked = width < prefixW + middle + arrowW + prevGap + min(nameW, 3 * font.pointSize) + min(detailW, 4 * font.pointSize)
-        let name = stacked ? min(nameW, max(0, width - prefixW)) : min(nameW, max(avail / 2, avail - detailW))
-        let start = stacked ? 0 : prefixW + name + middle
-        let detail = min(detailW, max(0, width - start - prevGap - arrowW))
-        func rect(_ lead: CGFloat, _ len: CGFloat, top: CGFloat = 0) -> CGRect {
-          cgRect(min(lead, limit), top, max(0, min(len, limit - lead)), hgt)
-        }
-        (icon, from, sender) = (rect(0, iconW), rect(iconW + Gap.tiny, prefixW - iconW - 2 * Gap.tiny), rect(prefixW, name))
-        let top = stacked ? hgt + Gap.tiny : 0
-        (preview, arrow, disclosure) = (
-          rect(start, detail, top: top), rect(start + detail + prevGap, arrowW, top: top),
-          rect(start, detail + prevGap + arrowW, top: top)
-        )
-        size = cgSize(max(sender.maxX, arrow.maxX), top + hgt)
-      }
-    }
-    static func measure(_ accessory: TranscriptTableAccessory, width: CGFloat, environment: TrEnv) -> CGSize {
-      Content(accessory, env: environment).map { Geometry($0, width: width).size } ?? .zero
-    }
-    func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
-      if self.rowID != rowID || self.accessory != accessory {
-        sender.cancelPress()
-        disclosure.cancelPress()
-      }
-      (self.rowID, self.accessory, offeredWidth) = (rowID, accessory, width)
-      refresh()
-    }
-    override func attachmentChanged() {
-      watchingID = nil
-      observer.reset()
-      if isAttachedToWindow { refresh() }
-    }
-    private func refresh() {
-      let id: String
-      switch accessory {
-      case .origin(let sid), .collapsedOrigin(let sid, _): id = sid
-      default: return
-      }
-      if isAttachedToWindow, watchingID != id {
-        watchingID = id
-        observer.reset()
-      }
-      let content = observer.track(
-        when: isAttachedToWindow, { Content(accessory, env: style.environment) },
-        onChange: { [weak self] in
-          guard let self else { return }
-          watchingID = nil
-          let prev = idealSize
-          refresh()
-          if prev != idealSize { sizeChanged?() }
-        })
-      guard let content, displayed != content || displayedWidth != offeredWidth || displayedStyle != style.serial else { return }
-      (displayed, displayedWidth, displayedStyle) = (content, offeredWidth, style.serial)
-      let ctx = style.environment.values ?? TabCtx()
-      (sender.attributedTitle, sender.isEnabled) = (
-        .styled(content.title, font: Self.font, color: content.canOpen ? Theme.link.resolve(in: ctx) : .secondaryLabelColor),
-        content.enabled && content.canOpen
-      )
-      sender.a11y(id: content.canOpen ? "message-origin-open-\(content.id)" : nil, label: "From \(content.title)", role: content.canOpen ? .button : .staticText)
-      sender.setToolTip(content.canOpen ? content.name.map { "Open \($0)" } : nil)
-      let col = content.detail != nil
-      disclosure.isEnabled = content.enabled
-      disclosure.a11y(id: col ? "expand-session-message" : "collapse-session-message", label: content.locale.loc(col ? "Show message" : "Collapse message"))
-      disclosure.setAccessibilityValueOptional(content.detail)
-      identify(col ? "collapsed-session-message" : "message-origin")
-      let geom = Geometry(content, width: offeredWidth)
-      (geometry, sender.frame, disclosure.frame, idealSize) = (geom, geom.sender, geom.disclosure, geom.size)
-      setNeedsRedraw()
-    }
-    override func draw(_ dirtyRect: NSRect) {
-      guard let geometry, let displayed else { return }
-      func drawSymbol(_ img: NSImage?, in frame: CGRect) {
-        guard let img, frame.width > 0 else { return }
-        img.draw(
-          in: cgRect(frame.minX, frame.midY - img.size.height / 2, frame.width, img.size.height),
-          from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-      }
-      drawSymbol(Self.originImage, in: geometry.icon)
-      "From".draw(in: geometry.from, withAttributes: Self.captionAttributes)
-      displayed.detail?.draw(in: geometry.preview, withAttributes: Self.captionAttributes)
-      drawSymbol(displayed.detail == nil ? Self.upImage : Self.rightImage, in: geometry.arrow)
-    }
-    @objc private func open() {
-      guard let id = displayed?.id, let ctx = style.environment.values, ctx.isEnabled, ctx.conversationActions.sessionTitle?(id) != nil else { return }
-      ctx.conversationActions.openSession?(id)
-    }
-    @objc private func toggle() { if style.environment.values?.isEnabled != false { onToggle?() } }
-  }
-  final class TranscriptLinkButton: MacPressButton {
-    private func activates(_ event: NSEvent) -> Bool {
-      guard event.keyCode == 49, event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]),
-        unsafe window?.firstResponder === self, isEnabled
-      else { return false }
-      if !event.isARepeat { _ = accessibilityPerformPress() }
-      return true
-    }
-    override func keyDown(with event: NSEvent) { if !activates(event) { super.keyDown(with: event) } }
-    override func performKeyEquivalent(with event: NSEvent) -> Bool { activates(event) || super.performKeyEquivalent(with: event) }
   }
 #endif

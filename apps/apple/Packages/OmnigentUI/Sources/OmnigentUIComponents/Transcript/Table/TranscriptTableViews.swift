@@ -546,7 +546,7 @@ enum TranscriptTableCellKind: Hashable {
   case hosted(TranscriptTableRowKind), text(TranscriptTableRowKind), cliText(TranscriptTableRowKind)
   case native(TranscriptTableRowKind), toolSummary, smartRouting, sentMessage
   #if os(macOS)
-    case systemNotice, retry, activityMarker, disclosure(MacActivityDisclosureKind)
+    case systemNotice, disclosure(MacActivityDisclosureKind)
   #endif
   var isHosted: Bool { if case .hosted = self { true } else { false } }
 }

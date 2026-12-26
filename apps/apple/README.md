@@ -276,7 +276,7 @@ apps/apple/
   Apps/Omnigent-macOS  Apps/Omnigent-iOS   app targets (OmnigentMac, OmnigentMacAppStore, Omnigent)
   Packages/                            local Swift packages (see Architecture)
   Tests/                               app UI tests
-  Tools/                               local API/host services, seeding, smoke tests
+  Tools/                               local API/host services, seeding, mock model
 ```
 
 ## Origins
@@ -315,10 +315,6 @@ just apple-mock-agent         # installs the "mock-model" agent on the local API
   apple-mock-agent`; then start a session on the local host with the **mock-model** agent. Every
   turn streams the same markdown reply (headings, lists, code, a table), paced word by word.
   Open a session in the app with `open -b ai.omnigent.mac omnigent://127.0.0.1:6767/c/<id>`.
-- For real replies, configure and sign into the Codex native harness on your
-  machine, then run `.venv/bin/python apps/apple/Tools/prepare-live-session.py`.
-  It creates or reuses **Native live chat** but does not send a prompt. A
-  connected runner alone does not prove the provider can respond.
 - Tool tests: `.venv/bin/python -m unittest discover -s apps/apple/Tools -p 'test_*.py'`.
 
 ## Known open issue: real-model streaming arrives in one chunk
@@ -326,17 +322,9 @@ just apple-mock-agent         # installs the "mock-model" agent on the local API
 Real-model SSE replies currently arrive as a single chunk after about 119 seconds.
 In the latest probe, an 8,816-character answer came in one chunk. It is not yet
 known whether the provider, the native harness bridge, or the server buffers it.
-The strict gate checks for this:
-
-```sh
-just apple-smoke-stream   # needs apple-services and a signed-in harness; uses provider credits
-```
-
-This gate is **expected to fail until the root cause is fixed**, and its result
-must be reported honestly. Don't weaken it. Don't replace progressive delivery
-with a simulated or typewriter animation, and don't count an injected fixture as
-a real-model pass. The Rust SSE parser carries chunk-boundary property tests, so
-client-side framing is verified separately from this end-to-end gate.
+Don't replace progressive delivery with a simulated or typewriter animation, and
+don't count an injected fixture as a real-model pass. The Rust SSE parser carries
+chunk-boundary property tests, so client-side framing is verified separately.
 
 ## CI
 

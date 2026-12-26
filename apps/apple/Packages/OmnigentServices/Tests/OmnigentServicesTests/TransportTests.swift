@@ -235,9 +235,7 @@ private final class StubURLProtocol: URLProtocol {
     defer { srv.stop() }
     let upload = Data(repeating: 65, count: 256 * 1024), fracs = Mutex<[Double]>([])
     let upResp = try await URLSessionHttpTransport().upload(req(srv.url(for: "/files"), "POST", body: upload)) { val in fracs.withLock { $0.append(val) } }
-    let sent = fracs.withLock { $0 }, imgHost = "https://private-user-images.githubusercontent.com", signed = try url("\(imgHost)/fixture/original")
-    StubURLProtocol.set(200, ["Content-Type": "image/png"], dat("bad"))
-    await abad(PublicPullRequestImage.Unavailable.self) { try await PublicPullRequestImage.read(UUID(), configuration: cfg) }
+    let sent = fracs.withLock { $0 }
     let mapErr: (any Error) -> TransportError = TransportErrorMapping.map
     guard case .Offline = mapErr(URLError(.cannotConnectToHost)), case .Other = mapErr(URLError(.networkConnectionLost)),
       case .Timeout = mapErr(URLError(.timedOut)), case .Cancelled = mapErr(CancellationError()), case .Tls = mapErr(URLError(.serverCertificateUntrusted)),
@@ -250,15 +248,14 @@ private final class StubURLProtocol: URLProtocol {
     refused.setValue("host_a", forHTTPHeaderField: "X-Databricks-Omnigent-Slice-Key")
     refused.setValue("Bearer token-value", forHTTPHeaderField: "Authorization")
     let line = try #require(RefusedRequestLine.make(refused, status: 400, body: dat(#"{"error":"bad"}"#)))
-    let defCfg = URLSessionHttpTransport.makeDefaultSession().configuration, dest = PublicPullRequestImage.signedDestination
+    let defCfg = URLSessionHttpTransport.makeDefaultSession().configuration
     chk(
       okResp.status == 200, okResp.body == json, miss.status == 404, String(bytes: miss.body, encoding: .utf8) == "missing",
       [("POST", "/v1/sessions/conv_a/events", true), ("POST", "/api/2.0/omnigent/v1/sessions/conv_a/events", true), ("GET", "/v1/sessions/conv_a/events", false), ("POST", "/v1/sessions", false)]
         .allSatisfy { URLSessionHttpTransport.isHeldForTheUser(req("http://127.0.0.1:6767\($0.1)", $0.0)) == $0.2 },
       URLSessionHttpTransport.makeHeldSession().configuration.timeoutIntervalForRequest == 86_400, defCfg.httpCookieStorage == nil, !defCfg.httpShouldSetCookies,
       defCfg.urlCache == nil, !defCfg.waitsForConnectivity, defCfg.timeoutIntervalForRequest == 30, sent.last == 1, sent == sent.sorted(), upResp.status == 307,
-      srv.requests.map(\.path) == ["/files"], srv.requests.first?.body == upload, dest("chart?name=a", signed)?.absoluteString == "\(imgHost)/fixture/chart?name=a",
-      ["https://example.org/image", "http://private-user-images.githubusercontent.com/chart", "../chart"].allSatisfy { dest($0, signed) == nil },
+      srv.requests.map(\.path) == ["/files"], srv.requests.first?.body == upload,
       line.contains("HTTP 400 GET https://example.test/v1/skills key=host_a"), line.contains("query=session_id,path"),
       ["conv_1", "secret", "token-value"].allSatisfy { !line.contains($0) }, RefusedRequestLine.make(refused, status: 200, body: dat("ok")) == nil)
   }

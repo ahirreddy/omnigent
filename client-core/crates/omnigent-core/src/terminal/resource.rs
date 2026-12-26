@@ -1,6 +1,6 @@
 //! The terminal resource object and its list page.
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::attachments::policy::is_identifier;
 use crate::macros::{build, choose, fmt, lut, methods, pub_consts, pub_structs, table};
@@ -14,7 +14,11 @@ pub const AGENT_TERMINAL_IDS: [&str; 13] = table! {
 };
 pub_consts! { pub const DIRECT_ATTACH_PREFIX: &str = "ws://127.0.0.1:" => "Prefix every server-advertised loopback attach URL must have."; }
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalResource { pub id: String, pub session_id: Option<String>, pub terminal_name: String, pub session_key: String, pub running: Option<bool>, pub environment: Option<String>, pub direct_attach_url: Option<String>, pub raw: Map<String, Value> }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TerminalResource {
+        pub id: String, pub session_id: Option<String>, pub terminal_name: String, pub session_key: String,
+        pub running: Option<bool>, pub environment: Option<String>, pub direct_attach_url: Option<String>,
+        pub is_agent_terminal: bool, pub display_label: String,
+    }
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalPage { pub terminals: Vec<TerminalResource>, pub last_id: Option<String>, pub has_more: bool }
 }
 
@@ -33,7 +37,9 @@ impl TerminalResource {
             let running = lut! { metadata.and_then(|m| m.get("running")); None | Some(Value::Null) => None; Some(Value::Bool(b)) => Some(*b); Some(o) => return Err(fmt! { "resource {id} running is not a bool: {o}" }); };
             let direct_attach_url = meta_str("direct_attach_url").filter(|u| u.starts_with(DIRECT_ATTACH_PREFIX));
             let str_field = |k| raw.get(k).and_then(Value::as_str).map(str::to_owned);
-            Ok(build! { Self { session_id: str_field("session_id"), environment: str_field("environment"), id, terminal_name, session_key, running, direct_attach_url, raw } })
+            let is_agent_terminal = AGENT_TERMINAL_IDS.contains(&id.as_str());
+            let display_label = choose! { session_key.is_empty() => terminal_name.clone(); fmt! { "{terminal_name} · {session_key}" } };
+            Ok(build! { Self { session_id: str_field("session_id"), environment: str_field("environment"), id, terminal_name, session_key, running, direct_attach_url, is_agent_terminal, display_label } })
         }
         #[must_use] pub fn is_agent_terminal(&self) -> bool => "Whether this is the agent's own terminal rather than a user shell." { AGENT_TERMINAL_IDS.contains(&self.id.as_str()) }
         #[must_use] pub fn display_label(&self) -> String => "The display label, `bash · s1`, or just the name without a session key." {
@@ -75,7 +81,7 @@ mod tests {
         let ok = "ws://127.0.0.1:5000/v1/x?token=a";
         let page_dec = TerminalPage::decode;
         let p = page_dec(json!({"object": "list", "data": [{"id": "t1"}], "first_id": "t1", "last_id": "t1", "has_more": false})).unwrap();
-        asserts! { !r.is_agent_terminal(); r.raw["metadata"]["future"] == 1; ag.is_agent_terminal(); !page_dec(json!({"data": [], "has_more": null})).unwrap().has_more; }
+        asserts! { !r.is_agent_terminal(); !r.is_agent_terminal; ag.is_agent_terminal(); ag.is_agent_terminal; !page_dec(json!({"data": [], "has_more": null})).unwrap().has_more; }
         eqs! {
             (r.id.as_str(), r.terminal_name.as_str(), r.session_key.as_str(), r.running, r.environment.as_deref()) => ("terminal_bash_s1", "bash", "s1", Some(true), Some("default"));
             (r.display_label().as_str(), ag.terminal_name.as_str(), ag.session_key.as_str(), ag.running) => ("bash · s1", "claude", "main", None);

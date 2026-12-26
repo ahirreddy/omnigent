@@ -8,11 +8,9 @@ import QuartzCore
 #if os(macOS)
   import AppKit
   typealias TranscriptListController = TranscriptTableController
-  private typealias NavButtons = MacTranscriptNavigation.Buttons
 #else
   import UIKit
   typealias TranscriptListController = TranscriptCollectionController
-  private typealias NavButtons = MobileTranscriptNavigation.Buttons
 #endif
 private typealias Obs = NativeObservation
 nonisolated func nowTime() -> CFTimeInterval { CACurrentMediaTime() }
@@ -23,7 +21,7 @@ final class TableTranscriptView: NativeLayoutView {
   )
   private lazy var updates = TranscriptTableUpdates(controller: ctrl)
   private let (pill, keys, tracker, nav, plan) = (
-    TranscriptTablePill(), TranscriptTableKeys(), ScrollTopTracker(), NavButtons(frame: .zero), NativeSlot(frame: .zero)
+    TranscriptTablePill(), TranscriptTableKeys(), ScrollTopTracker(), TranscriptNavigationButtons(frame: .zero), NativeSlot(frame: .zero)
   )
   private let (navWatch, histWatch, focusWatch) = (Obs(), Obs(), Obs())
   private var (focusReq, prev, lastReq, inputs, wrapObs, ctx, wraps) = (
@@ -73,10 +71,10 @@ final class TableTranscriptView: NativeLayoutView {
         return true
       })
     ])
+    (ctrl.scrollFeed.offsetChanged, ctrl.scrollFeed.scrollPhaseChanged) = (tracker.scrolled, tracker.phaseChanged)
     #if os(macOS)
       addSubview(sel)
     #else
-      (ctrl.scrollFeed.offsetChanged, ctrl.scrollFeed.scrollPhaseChanged) = (tracker.scrolled, tracker.phaseChanged)
       addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
     #endif
     attachmentDidChange = { [weak self] attached in
@@ -225,18 +223,10 @@ final class TableTranscriptView: NativeLayoutView {
       loadOlder: { [weak ctrl] in ctrl?.requestOlder() })
     let first: @MainActor () -> Void = { [weak ctrl] in ctrl?.jumpToTop() }
     let latest: @MainActor () -> Void = { [weak self] in self?.jumpToLatest() }
-    #if os(macOS)
-      MacTranscriptNavigation(
-        rail: railView, model: pill, feed: ctrl.scrollFeed, keys: keys, step: { [weak ctrl] in ctrl?.step($0) },
-        hasMoreHistory: more, isLoading: state.isLoadingHistory, first: first, latest: latest, tracker: tracker
-      ).apply(nav, in: ctx)
-    #else
-      MobileTranscriptNavigation(
-        rail: railView, tracker: tracker, hasMoreHistory: more, isLoading: state.isLoadingHistory,
-        first: first, pill: pill, keys: keys, previous: { [weak ctrl] in ctrl?.step(.previous) },
-        next: { [weak ctrl] in ctrl?.step(.next) }, latest: latest
-      ).apply(nav, in: ctx)
-    #endif
+    nav.apply(
+      rail: railView, tracker: tracker, hasMoreHistory: more, isLoading: state.isLoadingHistory,
+      pill: pill, keys: keys, step: { [weak ctrl] in ctrl?.step($0) },
+      first: first, latest: latest, in: ctx)
   }
 }
 @MainActor @Observable final class TranscriptTablePill { var pill = TrFollow.Pill() }

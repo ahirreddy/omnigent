@@ -13,12 +13,6 @@ typealias Server = ScriptedServer
 nonisolated let baseURL = TestJSON.localBase
 nonisolated let convA = "/v1/sessions/conv_a"
 nonisolated let evPath = "\(convA)/events"
-nonisolated func req<Val>(_ val: Val?, _ loc: Loc = #_sourceLocation) throws -> Val {
-  try #require(val, sourceLocation: loc)
-}
-func chk(_ checks: Bool..., loc: Loc = #_sourceLocation) {
-  for hit in checks { #expect(hit, sourceLocation: loc) }
-}
 func ok<Out>(_ act: () throws -> Out, _ res: @autoclosure () throws -> Bool) rethrows -> Bool {
   _ = try act()
   return try res()

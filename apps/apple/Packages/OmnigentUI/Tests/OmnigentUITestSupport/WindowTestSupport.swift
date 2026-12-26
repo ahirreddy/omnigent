@@ -45,7 +45,6 @@ typealias Val<Value> = EditedValue<Value>
   typealias Win = OffscreenWindow<NSView>
   typealias Side = SystemSideEffects
   typealias Mod = NSEvent.ModifierFlags
-  typealias ModalResp = NSApplication.ModalResponse
   typealias StepAct = @MainActor (Win) async throws -> Void
   @MainActor func lbl(_ text: String) -> NSTextField { NSTextField(labelWithString: text) }
   @MainActor func settled(_ cond: () throws -> Bool, timeout: TimeInterval = 10) rethrows -> Bool {
@@ -388,14 +387,13 @@ typealias Val<Value> = EditedValue<Value>
       let appKit = menus.filter { mnu in !freshControls.contains { $0.intersects(mnu) } }
       return (freshControls + appKit).filter { $0.minY > bottom + 6 }.sorted { $0.minX < $1.minX }
     }
-    var buttonFrames: [CGRect] { buttonFrames(including: { _ in false }) }
-    func buttonFrames(including matches: (NSView) -> Bool) -> [CGRect] {
+    var buttonFrames: [CGRect] {
       let root = activeWindow.contentView
       let excluded =
         (switches + textFields + secureFields + searchFields + popUps + segmentedControls
         + allViews.filter { $0 is NSStepper || $0 is NSDatePicker }
         + views(NSButton.self).filter { !$0.isEnabled }).map { $0.frameIn(root) }
-      return controlFrames(including: matches).filter { frm in
+      return controlFrames.filter { frm in
         !excluded.contains { $0.contains(frm.center) }
       }
     }
@@ -749,7 +747,6 @@ typealias Val<Value> = EditedValue<Value>
     static func show(_ view: NSView) -> Self { Self { $0.show(view) } }
     static func showA(_ view: NSView) -> Self { Self { await $0.showAsync(view) } }
     static func clk(_ view: NSView) -> Self { Self { try $0.click(view) } }
-    static func clkPt(_ pnt: CGPoint) -> Self { Self { try $0.click(pnt) } }
     static func resz(_ wid: CGFloat, _ hgt: CGFloat) -> Self { Self { $0.resize(wid, hgt) } }
     static func chs(_ ttl: String, _ mnu: NSMenu) -> Self { Self { try $0.choose(ttl, in: mnu) } }
     static func run(_ act: @escaping @MainActor () throws -> Void) -> Self {
@@ -795,9 +792,6 @@ typealias Val<Value> = EditedValue<Value>
     static func pick(_ val: String) -> Self {
       Self { try $0.choose(val, inPopUp: $0.firstPopUp()) }
     }
-    static func popLast(_ val: String) -> Self {
-      Self { try $0.choose(val, inPopUp: req($0.popUps.last)) }
-    }
     static func mnu(_ idx: Int, _ val: String) -> Self {
       Self { try $0.choose(val, in: $0.menu(at: idx)) }
     }
@@ -809,9 +803,6 @@ typealias Val<Value> = EditedValue<Value>
     }
     static func sec(_ txt: String) -> Self {
       Self { try $0.replaceText(in: $0.firstSecure(), with: txt) }
-    }
-    static func srch(_ txt: String) -> Self {
-      Self { try $0.replaceText(in: $0.firstSearch(), with: txt) }
     }
     static func sht(_ open: Bool = true, loc: Loc = #_sourceLocation) -> Self {
       Self { chk($0.waitSheet(open), loc: loc) }
@@ -827,15 +818,13 @@ typealias Val<Value> = EditedValue<Value>
       -> Self
     { Self { win in chk(try await win.eventually { try cond(win) }, loc: loc) } }
     static let (
-      ret, cmdRet, esc, down, wait, tasks, drain, tick, lastBtn, lastCtl, allBtns, allTaps, swiLast,
+      ret, cmdRet, esc, down, wait, tasks, drain, tick, lastCtl, allTaps, swiLast,
       endScroll, alr1, alr2, blur, endSht
     ) = (
       Self { try $0.pressReturn() }, Self { try $0.pressReturn(.command) },
       Self { try $0.pressEscape() }, Self { try $0.pressDown() }, Self { await $0.settleTasks() },
       Self { try await $0.letTasksRun() }, Self { await $0.drainTasks() }, Self { $0.settle() },
-      Self { try $0.click(req($0.buttonFrames.last).center) },
       Self { try $0.click(req($0.controlFrames.last).center) },
-      Self { for btn in $0.buttonFrames { try $0.click(btn.center) } },
       Self { for frm in $0.buttons { try $0.click($0.clickPoint(frm)) } },
       Self { try $0.click(req($0.switches.last)) }, Self { $0.scrollToEnd() },
       Self { _ in Side.answer(alert: .alertFirstButtonReturn) },

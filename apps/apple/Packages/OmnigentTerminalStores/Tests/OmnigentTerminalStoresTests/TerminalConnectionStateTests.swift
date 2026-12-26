@@ -11,9 +11,6 @@ import Testing
 
 private typealias Conn = CoreTerminalConnection
 private typealias TState = TerminalConnectionState
-private func chk(_ flags: Bool..., sourceLocation: SourceLocation = #_sourceLocation) {
-  for flag in flags { #expect(flag, sourceLocation: sourceLocation) }
-}
 @MainActor private func connectedStore(sockets: FakeWebSocketTransport) async throws
   -> ConnectionStore
 {

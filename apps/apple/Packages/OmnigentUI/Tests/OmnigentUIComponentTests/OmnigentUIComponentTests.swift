@@ -54,12 +54,7 @@ struct ComponentCrossPlatformTests {
         OTheme.builtIn.map(\.id).contains("omni"), !OTheme.graphite.dark.canvasGlow,
         OTheme.named("missing") == .omni, AppearancePreference.dark.colorScheme == .dark,
         ThemeSettingsView.hex(OTheme.omni.light.accent) == "#df3c85",
-        StatusPresentation.session(status: .idle, isReadOnly: false, failure: "x", pending: 1).label
-          == "Needs you",
-        StatusPresentation.session(status: .running, isReadOnly: false, failure: nil, pending: 0)
-          .label == "Running",
-        StatusPresentation.session(status: .idle, isReadOnly: true, failure: nil, pending: 0).label
-          == "Read only", swapped.light.accent == OTheme.systemAccent,
+        swapped.light.accent == OTheme.systemAccent,
         translucent.theme().light.sidebarTint == nil, unknownBase.theme().id == "custom", savedOK,
         badCount == 3, prefs.readErrors.isEmpty,
         try TPrefs.decodePalette(#""nord""#).get() == "nord",
@@ -157,14 +152,7 @@ struct ComponentCrossPlatformTests {
         NativeStack(views: [
           ContentAction("Copy", in: env) {
             env.copyWithConfirmation("the text", confirmation: "Link copied")
-          },
-          contentMenu("More", iconOnly: false, in: env) {
-            [
-              ConfirmedCopyButton(
-                title: "Copy path", systemImage: "doc", text: "/tmp/a", confirmation: "Path copied"
-              ).entry(in: env)
-            ]
-          },
+          }
         ])
       }
       _ = (Side.reset(), Side.showAlertSheets())
@@ -187,10 +175,7 @@ struct ComponentCrossPlatformTests {
             NSView().transientBanner(withAction.binding, in: Ctx()) { log.add("run \($0.message)") }
           ), .has("Reply sent", "Open"), .ctl(0), log.got(["run Reply sent"]),
           .exp(withAction.value == nil), .show(Ctx().copyConfirmations(copyHost)), .ctl(0),
-          .has("Link copied"), .exp(copiedText() == "the text"),
-          .act {
-            try $0.choose("Copy path", in: $0.openMenu(try req($0.controlFrames.last).center))
-          }, .has("Path copied"), .exp(copiedText() == "/tmp/a"))
+          .has("Link copied"), .exp(copiedText() == "the text"))
         for (height, want): (CGFloat, CGFloat) in [(30, 30), (500, 100)] {
           screen.show(
             NativeStack(views: [

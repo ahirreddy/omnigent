@@ -60,25 +60,6 @@ struct HarnessGlyph {
     HarnessIcon(harness: harness, style: isMonochrome ? .monochrome : .color, size: size).makeView(in: context, monogram: true)
   }
 }
-struct StatusPresentation: Hashable {
-  let label, systemImage: String
-  let tint: ThemeColor
-  static func session(status: SessionListStatus, isReadOnly: Bool, failure: String?, pending: Int = 0) -> Self {
-    if pending > 0 || status == .needsResponse { return Self(label: "Needs you", systemImage: "hand.raised.fill", tint: Theme.attention) }
-    if status == .running { return Self(label: "Running", systemImage: "circle.dotted.circle", tint: Theme.running) }
-    if failure != nil { return Self(label: "Needs attention", systemImage: "exclamationmark.triangle.fill", tint: Theme.failure) }
-    return isReadOnly ? Self(label: "Read only", systemImage: "eye", tint: Theme.secondary) : Self(label: "Idle", systemImage: "checkmark.circle", tint: Theme.secondary)
-  }
-  static func turn(_ header: SessionHeader, pending: Int) -> Self {
-    let status: SessionListStatus =
-      switch header.status {
-      case .idle: .idle
-      case .running: .running
-      case .needsResponse: .needsResponse
-      }
-    return session(status: status, isReadOnly: header.readOnly, failure: header.failureMessage, pending: pending)
-  }
-}
 /// How a session row shows the harness that runs it.
 nonisolated public enum HarnessIconStyle: String, Hashable, Sendable, CaseIterable, Codable {
   /// Brand colors while the session or its sandbox is alive, the text color otherwise.

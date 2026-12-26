@@ -80,10 +80,10 @@ mod reply_kind_tests {
     #[test]
     fn a_reply_for_an_operation_of_another_kind_is_malformed() {
         assert!(matches!(
-            unexpected(&WorkspaceResponse::Changes(ChangesList {
-                entries: Vec::new(),
-                has_more: false,
-            })),
+            unexpected(&WorkspaceResponse::Changes(ChangesList::new(
+                Vec::new(),
+                false,
+            ))),
             WorkspaceError::MalformedResponse { .. }
         ));
     }

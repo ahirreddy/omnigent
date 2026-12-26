@@ -6,19 +6,6 @@ import Synchronization
 public enum TestJSON {
   /// Default local test server base URL.
   public static let localBase = "http://127.0.0.1:6767"
-  /// Sample PR URL used by PR panel and store tests.
-  public static let prURL = "https://github.com/o/r/pull/7"
-  /// Sample GitHub resource path for `conv_a`.
-  public static let ghPath = "/v1/sessions/conv_a/resources/github"
-  /// Sample WorkspaceService RPC prefix for `conv_a`.
-  public static let wsPrefix =
-    "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/"
-  /// Sample GitHub PR info JSON.
-  public static let prInfo =
-    #"{"object":"session.github.info","available":true,"branch":"fix","repo":{"name_with_owner":"o/r"},"auth":{"authenticated":true},"capabilities":{"label_editing":true,"merging":true},"selected_pr_url":"https://github.com/o/r/pull/7","tracking_available":true,"prs":[{"url":"https://github.com/o/r/pull/7","host":"github.com","repository":"o/r","number":7,"relationship":"created","state":"OPEN"}],"pr":{"number":7,"title":"Fix","state":"OPEN","url":"https://github.com/o/r/pull/7","body":"![Chart](https://github.com/user-attachments/assets/12345678-aaaa-bbbb-cccc-123456789abc)","head_sha":"abc","checks":{"failing":1,"total":1},"labels":[],"reviewers":[],"comments":[],"merge_state_status":"CLEAN"}}"#
-  /// Sample GitHub PR diff JSON.
-  public static let prPatch =
-    #"{"object":"session.github.pr_diff","patch":"diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ a/a.txt\n@@ -1 +1 @@\n-old\n+new\n"}"#
   /// Encodes a list response JSON envelope.
   public static func list(_ items: [String], extra: String = "") -> HttpResponse {
     .json(#"{"object":"list","data":[\#(items.joined(separator: ","))],"has_more":false\#(extra)}"#)

@@ -108,9 +108,10 @@ fns! {
         let goal = Obj::of(value, "goal response")?.get("goal").ok_or("`goal` is missing")?;
         if goal.is_null() { return Ok(None); }
         let goal = Obj::of(goal, "goal")?;
-        decode_obj! { goal => SessionGoal {
-            objective: req_str, status: req_str, token_budget: opt_u64, tokens_used: u64, time_used_seconds: u64,
-        }}.map(Some)
+        Ok(Some(SessionGoal::new(
+            goal.req_str("objective")?, goal.req_str("status")?, goal.opt_u64("token_budget")?,
+            goal.u64("tokens_used")?, goal.u64("time_used_seconds")?,
+        )))
     };
     const fn status_word(active: bool) -> &'static str => if active { "active" } else { "paused" };
 }

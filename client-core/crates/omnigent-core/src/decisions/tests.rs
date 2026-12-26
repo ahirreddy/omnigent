@@ -17,7 +17,7 @@ use omnigent_protocol::{
     ElicitationAction, ElicitationRequest, ElicitationValue, FromWire, ServerStreamEvent,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 pub(super) fn req(value: Value) -> ElicitationRequest {
     ElicitationRequest::from_value(value).unwrap()
 }
@@ -39,8 +39,16 @@ pub(super) fn values(value: Value) -> BTreeMap<String, ElicitationValue> {
 pub(super) fn vals(raw: &str) -> BTreeMap<String, ElicitationValue> {
     serde_json::from_str(raw).unwrap()
 }
+pub(super) fn form_values(value: Value) -> HashMap<String, ElicitationValue> {
+    serde_json::from_value(value).unwrap()
+}
+pub(super) fn form_vals(raw: &str) -> HashMap<String, ElicitationValue> {
+    serde_json::from_str(raw).unwrap()
+}
 pub(super) fn form_resp(answer: &Value) -> Resp {
-    Resp::Form(values(answer["content"].clone()))
+    Resp::Form {
+        values: form_values(answer["content"].clone()),
+    }
 }
 pub(super) fn ok_post(d: &Decision, r: &Resp, want: &Value) {
     assert_eq!(
@@ -177,7 +185,12 @@ fn external_handoff_permissions_and_feedback() {
         "decisions/DecisionForm--ExternalRequestOnlyExposesSafeExplicitHandoff.jsonl",
     );
     let safe = card(&lines[0], "session");
-    no_opt(&safe, &Resp::Answer("done".into()));
+    no_opt(
+        &safe,
+        &Resp::Answer {
+            value: "done".into(),
+        },
+    );
     for url in ["https://user:pass@example.invalid/", "file:///etc/passwd"] {
         assert_eq!(
             params(&json!({"mode": "url", "url": url})).external_url(),
@@ -188,16 +201,23 @@ fn external_handoff_permissions_and_feedback() {
     let plans =
         fixture_lines("decisions/DecisionForm--PlanAndRememberCapabilitiesAreExplicit.jsonl");
     let sc = pstr(r#"{"allow_auto_mode":true,"permission_directories":["/workspace"]}"#);
-    let fb = Resp::DeclineWithFeedback("  Run tests  ".into());
+    let fb = Resp::DeclineWithFeedback {
+        feedback: "  Run tests  ".into(),
+    };
     let cl = pstr(r#"{"phase":"pre_tool_use","policy_name":"claude_native_permission"}"#);
     for_cases! { (d, r, want) in {
-        (&cmd, Resp::ApproveCommandPolicy(vec!["swift".into(), "test".into()]), r#"{"action":"accept","content":{"execpolicy_amendment":["swift","test"]}}"#);
-        (&pstr(r#"{"_meta":{"codex_approval_kind":"mcp_tool_call","persist":["session","always"]}}"#), Resp::ApprovePersist(PersistMode::Always), r#"{"action":"accept","_meta":{"persist":"always"}}"#);
+        (&cmd, Resp::ApproveCommandPolicy { policy: vec!["swift".into(), "test".into()] }, r#"{"action":"accept","content":{"execpolicy_amendment":["swift","test"]}}"#);
+        (&pstr(r#"{"_meta":{"codex_approval_kind":"mcp_tool_call","persist":["session","always"]}}"#), Resp::ApprovePersist { mode: PersistMode::Always }, r#"{"action":"accept","_meta":{"persist":"always"}}"#);
         (&sc, Resp::ApproveAutoMode, r#"{"action":"accept","content":{"allow_auto_mode":true}}"#);
         (&sc, Resp::ApproveDirectories, r#"{"action":"accept","content":{"allow_directories":true}}"#);
         (&cl, fb.clone(), r#"{"action":"decline","content":{"feedback":"Run tests"}}"#);
     } { ok_post(d, &r, &json_str(want)); }}
-    no_opt(&cl, &Resp::DeclineWithFeedback(" ".into()));
+    no_opt(
+        &cl,
+        &Resp::DeclineWithFeedback {
+            feedback: " ".into(),
+        },
+    );
     no_opt(
         &pstr(
             r#"{"phase":"pre_tool_use","policy_name":"claude_native_permission","accepts_feedback":false}"#,
@@ -242,7 +262,13 @@ fn ledger_reconciliation_aging_routes_and_status_mapping() {
     par.apply_event(&ev(child[0].clone()));
     let ep = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
     let http1 = par
-        .prepare_resolve("ask1", &Resp::Answer("Yes".into()), false)
+        .prepare_resolve(
+            "ask1",
+            &Resp::Answer {
+                value: "Yes".into(),
+            },
+            false,
+        )
         .unwrap()
         .http_request(&ep, None, ResolveRoute::Dedicated)
         .unwrap();
@@ -324,23 +350,25 @@ fn server_client_wire_parity_for_forms_questions_and_permissions() {
     };
     posts(
         "LocalServerSessionClient--StructuredFormPostsTypedContentWithoutCoercion.jsonl",
-        &Resp::Form(vals(
-            r#"{"name":"Exact answer","count":2,"enabled":false,"scope":["A","B"]}"#,
-        )),
+        &Resp::Form {
+            values: form_vals(
+                r#"{"name":"Exact answer","count":2,"enabled":false,"scope":["A","B"]}"#,
+            ),
+        },
     );
     let pfx = "LocalServerSessionClient--ExplicitPermissionResponsesMatchMainAppWire";
     for_cases! { (label, resp) in {
         ("allow-all-edits", Resp::ApproveAllEdits);
         ("remember-scope", Resp::ApproveRemembering);
-        ("exit-plan-mode", Resp::DeclineWithFeedback("Use a smaller change".into()));
-        ("command-policy", Resp::ApproveCommandPolicy(vec!["swift".into(), "test".into()]));
+        ("exit-plan-mode", Resp::DeclineWithFeedback { feedback: "Use a smaller change".into() });
+        ("command-policy", Resp::ApproveCommandPolicy { policy: vec!["swift".into(), "test".into()] });
     } { posts(&format!("{pfx}--{label}.jsonl"), &resp); }}
     let key_fix = "LocalServerSessionClient--QuestionResolutionUsesRequestedAnswerKey.jsonl";
-    posts(key_fix, &Resp::Answer("B".into()));
+    posts(key_fix, &Resp::Answer { value: "B".into() });
     let unadv = "LocalServerSessionClient--UnadvertisedPermissionOptionsNeverPost.jsonl";
     let typed = "LocalServerSessionClient--TypedQuestionNeverPostsBinaryApproval.jsonl";
     for_cases! { (name, resp) in {
-        (key_fix, Resp::Answer("C".into())); (typed, Resp::Approve);
-        (unadv, Resp::ApproveAllEdits); (unadv, Resp::ApprovePersist(PersistMode::Always));
+        (key_fix, Resp::Answer { value: "C".into() }); (typed, Resp::Approve);
+        (unadv, Resp::ApproveAllEdits); (unadv, Resp::ApprovePersist { mode: PersistMode::Always });
     } { assert_eq!(run_fix(name, &resp).0, Err(DecisionError::NotOffered), "{name}"); }}
 }

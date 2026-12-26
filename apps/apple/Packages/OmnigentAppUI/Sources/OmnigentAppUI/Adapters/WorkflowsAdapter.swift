@@ -46,21 +46,6 @@ enum WorkflowComposerAdapter {
         await composer.sendWorkflowMessage(msg)
       }, draft: { composer.text })
   }
-  static func saveSource(
-    composer: ComposerStore, offered: Bool, planName: String?, workflowID: String?,
-    blockedReason: @escaping @MainActor () -> String?
-  ) -> WorkflowSaveSource? {
-    guard offered, workflowSkills(skillNames: composer.skills.map(\.name)).saves else { return nil }
-    let prefix = skillInvocationPrefix(harness: composer.configuration?.harness)
-    return WorkflowSaveSource(
-      initialName: planName ?? "",
-      disabledReason: workflowID == nil
-        ? nil : "Already saved as a workflow. Open the workflow to edit it.",
-      blockedReason: blockedReason,
-      save: asyncAction {
-        await composer.sendWorkflowMessage(saveWorkflowMessage(skillPrefix: prefix, name: $0))
-      })
-  }
 }
 enum HarnessFixAdapter {
   static func sheet(

@@ -116,7 +116,7 @@ struct WindowTabs {
     }
     if supportsSplit {
       (commands.supportsSplit, commands.hasNumberedLayout) = (true, store.layout != nil)
-      commands.isSplit = store.split != nil || store.layout != nil
+      commands.isSplit = store.isMultiPane
       if store.tilingEnabled, let selected {
         commands.splitPane = { store.splitPane(selected.id, axis: $0) }
       }
@@ -333,15 +333,7 @@ struct WindowTabs {
     let tab = store.open(
       .browser(browserID: page.id), placement: .endOfStrip, select: !supportsSplit,
       browserState: page.state, browserLinkSessionID: nestedSessionID)
-    if supportsSplit {
-      if store.tilingEnabled, let sourceID,
-        store.layout?.keys.contains(sourceID) == true || store.splitState?.trailingID == sourceID
-      {
-        store.movePane(tab.id, beside: sourceID, edge: .right)
-      } else {
-        store.show(tab.id, in: .trailing)
-      }
-    }
+    if supportsSplit { store.placeBesideAnchor(tab.id, anchor: sourceID) }
     groups.show(.session(sessionID))
   }
   private static func webPageKey(_ url: URL) -> String? {
@@ -403,11 +395,8 @@ struct WindowTabs {
     routes.newTerminal = asyncAction {
       await newTerminal(in: sessionID, named: $0, replacing: nil, shownIn: ownerID)
     }
-    if SessionChromeState.isWindowHosted {
-      routes.windowPanel = windowPanel(of: ownerID, isSessionChat: sessionID == ownerID)
-    } else {
-      routes.windowPanel = windowPanel(of: ownerID, isSessionChat: false)
-    }
+    routes.windowPanel = windowPanel(
+      of: ownerID, isSessionChat: SessionChromeState.isWindowHosted && sessionID == ownerID)
     if browser != nil {
       routes.openBrowser = {
         openBrowser(in: ownerID, nestedSessionID: sessionID == ownerID ? nil : sessionID)
@@ -539,18 +528,37 @@ struct WindowTabs {
   func openPullRequest(
     in sessionID: String, url: String?, commit: String? = nil, replacing id: String? = nil
   ) {
-    let content = AppTabContent.pullRequest(sessionID: sessionID, url: url, commit: commit)
-    if id == nil, supportsSplit {
-      groups.openWorkspaceBeside(content, in: sessionID, supportsSplit: true)
-    } else {
-      show(content, in: sessionID, replacing: id)
-    }
+    openWorkspaceTab(
+      .pullRequest(sessionID: sessionID, url: url, commit: commit), in: sessionID, replacing: id,
+      beside: supportsSplit)
   }
 }
 extension AppTabContent {
   var browserID: UUID? { if case .browser(let id) = self { id } else { nil } }
 }
 extension TabStore {
+  var isMultiPane: Bool { split != nil || layout != nil }
+  var trailingPaneTabID: String? {
+    layout?.keys.last ?? (split != nil ? activeID(.trailing) : nil)
+  }
+  func placeBesideAnchor(_ id: String, anchor: String?) {
+    if tilingEnabled, let anchor,
+      layout?.keys.contains(anchor) == true || splitState?.trailingID == anchor
+    {
+      movePane(id, beside: anchor, edge: .right)
+    } else {
+      show(id, in: .trailing)
+    }
+  }
+  func placeInTrailingPane(_ id: String, replaceTrailing: Bool = false) {
+    if tilingEnabled, replaceTrailing, let trailing = layout?.keys.last {
+      showTab(id, inPane: trailing)
+    } else if tilingEnabled, !isMultiPane, let anchor = selectedID, anchor != id {
+      movePane(id, beside: anchor, edge: .right)
+    } else {
+      show(id, in: .trailing)
+    }
+  }
   func beginRemoteBrowserLaunch(_ launch: UUID, for id: String?) -> Bool {
     guard let id else { return true }
     guard openingRemoteBrowsers[id] == nil else { return false }
@@ -789,69 +797,40 @@ extension SessionTabGroups {
   /// Opens or focuses `content` in the trailing split pane beside chat (or as a tab when unsplit).
   func openWorkspaceBeside(_ content: AppTabContent, in sessionID: String, supportsSplit: Bool) {
     let store = group(sessionID)
+    defer { show(.session(sessionID)) }
     if let existing = store.tabs.first(where: { $0.content == content }) {
-      if supportsSplit, store.split == nil, store.layout == nil, !existing.content.isPrimaryChat {
-        if store.tilingEnabled, let anchor = store.selectedID, anchor != existing.id {
-          store.movePane(existing.id, beside: anchor, edge: .right)
-        } else {
-          store.show(existing.id, in: .trailing)
-        }
+      if supportsSplit, !store.isMultiPane, !existing.content.isPrimaryChat {
+        store.placeInTrailingPane(existing.id)
       } else {
         store.select(existing.id)
       }
-      show(.session(sessionID))
       return
     }
     let tab = store.open(content, placement: .endOfStrip, select: !supportsSplit)
-    if supportsSplit {
-      if store.tilingEnabled, let anchor = store.layout?.keys.last {
-        store.showTab(tab.id, inPane: anchor)
-      } else if store.tilingEnabled, store.split == nil, let anchor = store.selectedID {
-        store.movePane(tab.id, beside: anchor, edge: .right)
-      } else {
-        store.show(tab.id, in: .trailing)
-      }
-    }
-    show(.session(sessionID))
+    if supportsSplit { store.placeInTrailingPane(tab.id, replaceTrailing: true) }
   }
   /// Whether the trailing split pane is currently showing an open New Tab launcher.
   func isWorkspaceLauncherShown(in sessionID: String) -> Bool {
-    guard let store = groups[sessionID] else { return false }
-    if let layout = store.layout { return layout.keys.last.flatMap(store.tab)?.content == .newTab }
-    guard store.split != nil else { return false }
-    return store.activeID(.trailing).flatMap(store.tab)?.content == .newTab
+    groups[sessionID].flatMap { $0.trailingPaneTabID.flatMap($0.tab)?.content == .newTab } ?? false
   }
   /// Opens a new tab with the launcher of all options in the trailing split pane,
   /// or dismisses it when the trailing split pane is already showing an empty launcher.
   func toggleWorkspacePane(in sessionID: String, supportsSplit: Bool) {
     let store = group(sessionID)
+    defer { show(.session(sessionID)) }
     guard supportsSplit else {
-      if let selected = store.selected, selected.content == .newTab {
-        store.close(selected.id)
-      } else {
-        store.open(.newTab)
-      }
-      show(.session(sessionID))
+      if let selected = store.selected, selected.content == .newTab { store.close(selected.id) }
+      else { store.open(.newTab) }
       return
     }
-    if let trailingID = store.layout?.keys.last {
+    if let trailingID = store.trailingPaneTabID {
       if store.tab(trailingID)?.content == .newTab {
         store.close(trailingID)
       } else {
         let tab = store.open(.newTab, placement: .endOfStrip, select: false)
-        store.showTab(tab.id, inPane: trailingID)
+        if store.layout != nil { store.showTab(tab.id, inPane: trailingID) }
+        else { store.select(tab.id) }
       }
-      show(.session(sessionID))
-      return
-    }
-    if store.split != nil {
-      if let trailingID = store.activeID(.trailing), store.tab(trailingID)?.content == .newTab {
-        store.close(trailingID)
-      } else {
-        let tab = store.open(.newTab, placement: .endOfStrip, select: false)
-        store.select(tab.id)
-      }
-      show(.session(sessionID))
       return
     }
     if store.tilingEnabled, let anchor = store.selectedID {
@@ -863,13 +842,12 @@ extension SessionTabGroups {
       } else {
         store.splitPane(anchor, axis: .columns)
       }
-    } else if let selected = store.selected, selected.content == .newTab {
-      store.show(selected.id, in: .trailing)
     } else {
-      let tab = store.open(.newTab, placement: .endOfStrip, select: false)
-      store.show(tab.id, in: .trailing)
+      let target =
+        store.selected.flatMap { $0.content == .newTab ? $0.id : nil }
+        ?? store.open(.newTab, placement: .endOfStrip, select: false).id
+      store.show(target, in: .trailing)
     }
-    show(.session(sessionID))
   }
   func revealChat(_ sessionID: String) {
     if currentGrid?.sessions.contains(sessionID) == true {

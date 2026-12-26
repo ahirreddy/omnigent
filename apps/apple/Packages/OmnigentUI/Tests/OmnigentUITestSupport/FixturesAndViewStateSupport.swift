@@ -514,20 +514,6 @@ enum FamilyFixture {
     }
     static let (pinnedRow, betaRow, gammaRow) = (6, 10, 11)
   }
-  enum PullRequestFixture {
-    typealias Sum = PullRequestSummary
-    static let url = "https://example.test/acme/app/pull/7"
-    static let otherURL = "https://example.test/acme/app/pull/8"
-    static var two: [Sum] { [summary(), summary(id: "8", number: 8, url: otherURL)] }
-    static func summary(
-      id: String = "7", number: Int = 7, status: PullRequestSummary.Status = .open,
-      url: String = Self.url, detail: String? = nil
-    ) -> PullRequestSummary {
-      .init(
-        id: id, number: number, title: "Add the sidebar", repo: "acme/app", url: url,
-        status: status, detail: detail)
-    }
-  }
   @MainActor enum SandboxFixture {
     private static let ops = [
       SandboxStatusState.Operation(id: "wake", title: "Wake", help: "Brings the sandbox back."),

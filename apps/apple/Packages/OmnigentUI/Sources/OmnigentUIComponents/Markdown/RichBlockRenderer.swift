@@ -242,30 +242,9 @@ private final class DiagramContent: NativeSlot {
       self?.show(block, in: ctx, diagram: diagram, failure: failure, code: !code)
     }
     if let diagram, !code {
-      #if os(macOS)
-        content = MacMermaidCard.Card(frame: .zero).tabWith {
-          $0.show(MacMermaidCard(diagram: diagram, source: block.source, showCode: toggle), in: ctx)
-        }
-      #else
-        let img = diagram.nativeImage
-        let enlarge: @MainActor () -> Void = { [weak self] in
-          let viewer = MobileChatImageViewer(image: img, natural: diagram.size, title: "Diagram", document: nil)
-          self?.containingController?.present(UINavigationController(rootViewController: viewer), animated: true)
-        }
-        let copy = NativeToolCopyButton(frame: .zero).tabWith { $0.show(label: "Copy code", sourceChanged: true) { block.source } }
-        let header = NativeStack.spread(ctx.muted("Diagram", style: .caption1), [
-          ContentAction("Show Code", symbol: "chevron.left.forwardslash.chevron.right", iconOnly: true, in: ctx, action: toggle),
-          ContentAction("View Full Size", symbol: "arrow.up.left.and.arrow.down.right", iconOnly: true, in: ctx, action: enlarge),
-        ], spacing: 4)
-        header.append(copy, fixed: 40)
-        let pic = DiagramButton(frame: .zero)
-        pic.natural = diagram.size
-        pic.a11y(label: "Mermaid diagram", value: block.source, help: "Opens the diagram larger")
-        pic.setImage(img.withRenderingMode(.alwaysOriginal), for: .normal)
-        pic.imageView?.contentMode = .scaleAspectFit
-        pic.addAction(.init { _ in enlarge() }, for: .primaryActionTriggered)
-        content = vCol(4, insets: ContentInsets(8), [header, pic]).card(.card(tint: .codeSurface, stroke: .border), radius: Theme.Radius.large, in: ctx)
-      #endif
+      let card = (content as? MermaidCardView) ?? MermaidCardView(frame: .zero)
+      card.show(diagram: diagram, source: block.source, showCode: toggle, in: ctx)
+      content = card
       return
     }
     let stack = vCol(Gap.small)
@@ -281,6 +260,84 @@ private final class DiagramContent: NativeSlot {
       stack.append(row)
     }
     content = stack
+  }
+}
+class MermaidCardView: NativeSlot {
+  fileprivate static let (headerH, pad) = (platformValue(mac: Theme.Control.target + 2 * Gap.extraSmall, ios: CGFloat(40)), platformValue(mac: Gap.large, ios: CGFloat(8)))
+  fileprivate var (diagram, scale) = (nil as RichImg?, CGFloat(1))
+  private var shown: (source: String, enabled: Bool, appearance: TabThemeAppearance)?
+  private var showCode: () -> Void = {}
+  #if os(macOS)
+    private var sheet: MacChatImagePanel?
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+      super.viewWillMove(toWindow: newWindow)
+      if newWindow == nil { closePreview() }
+    }
+    func closePreview() { MarkdownSheetPanel.dismiss(&sheet) }
+  #endif
+  func show(diagram next: RichImg, source: String, showCode: @escaping () -> Void, in env: TabCtx) {
+    let key = (source: source, enabled: env.isEnabled, appearance: TabThemeAppearance(env))
+    (self.showCode, scale) = (showCode, max(1, env.displayScale))
+    guard diagram?.image !== next.image || shown.map({ $0 != key }) ?? true else { return }
+    #if os(macOS)
+      if diagram?.image !== next.image { closePreview() }
+    #endif
+    (diagram, shown) = (next, key)
+    let enlarge: @MainActor () -> Void = { [weak self] in self?.presentPreview() }
+    let copy = NativeToolCopyButton(showsLabel: platformValue(mac: true, ios: false)).tabWith {
+      $0.show(label: sloc("Copy code"), enabled: env.isEnabled, sourceChanged: true) { source }
+    }
+    let code = ContentAction(sloc("Show Code"), symbol: "chevron.left.forwardslash.chevron.right", iconOnly: true, in: env) { [weak self] in self?.showCode() }
+    let full = ContentAction(sloc("View Full Size"), symbol: "arrow.up.left.and.arrow.down.right", iconOnly: true, in: env, action: enlarge)
+    code.setToolTip(sloc("Show the diagram’s source"))
+    full.setToolTip(sloc("View full size"))
+    let lbl = contentLabel(sloc("Diagram"), font: env.font(.caption1, weight: .medium), color: .secondaryText, lines: 1)
+    let hdr = NativeStack.spread(
+      lbl, [code, full], spacing: platformValue(mac: Gap.small, ios: CGFloat(4)),
+      insets: platformValue(mac: ContentInsets(horizontal: Gap.medium, vertical: Gap.extraSmall), ios: .zero))
+    hdr.append(copy, fixed: platformValue(mac: nil as CGFloat?, ios: 40))
+    let pic = ContentAction(sloc("Mermaid diagram"), in: env, action: enlarge)
+    pic.a11y(label: sloc("Mermaid diagram"), value: source, help: sloc("Opens the diagram larger"))
+    let box = vCol(platformValue(mac: CGFloat(0), ios: 4), insets: platformValue(mac: ContentInsets.zero, ios: ContentInsets(8)))
+    box.append(hdr, fixed: Self.headerH)
+    #if os(macOS)
+      for btn in [code, full] { btn.setTintColor(.secondaryLabelColor) }
+      (hdr.userInterfaceLayoutDirection, copy.font) = (env.layoutDirection, lbl.font)
+      hdr.setSurface(background: env.tint(.hover))
+      (pic.title, pic.imagePosition, pic.imageScaling, pic.contentTintColor, pic.image) = ("", .imageOnly, .scaleProportionallyDown, nil, next.nativeImage)
+      pic.setToolTip(sloc("Click to enlarge"))
+      let body = NativeStack(insets: ContentInsets(Self.pad))
+      body.append(pic, share: 1)
+      box.append(NativeRule(), fixed: 1 / scale)
+      box.append(body, share: 1)
+      box.setSurface(background: env.tint(.codeSurface), border: env.tint(.border), borderWidth: 1, cornerRadius: Theme.Radius.large, continuous: false)
+      box.backingLayer?.masksToBounds = true
+      content = box
+    #else
+      pic.configuration = nil
+      pic.setImage(next.nativeImage.withRenderingMode(.alwaysOriginal), for: .normal)
+      pic.imageView?.contentMode = .scaleAspectFit
+      box.append(pic, share: 1)
+      content = box.card(.card(tint: .codeSurface, stroke: .border), radius: Theme.Radius.large, in: env)
+    #endif
+  }
+  static func size(for natural: CGSize, width: CGFloat, scale: CGFloat, proposedHeight: CGFloat? = nil) -> CGSize {
+    let extra = platformValue(mac: 1 / max(1, scale) + 2 * pad, ios: 4 + 2 * pad)
+    let (chrome, cap) = (headerH + extra, min(640, natural.height))
+    let ideal = ChatImageZoom.fitted(natural, in: cgSize(max(0, width - 2 * pad), cap))
+    return cgSize(width, chrome + (proposedHeight.map { min(cap, max(0, $0 - chrome)) } ?? ideal.height))
+  }
+  override func preferredSize(in limit: CtrlLimit) -> CGSize {
+    diagram.map { Self.size(for: $0.size, width: limit.width ?? $0.size.width + 2 * Self.pad, scale: scale, proposedHeight: limit.height) } ?? .zero
+  }
+  private func presentPreview() {
+    guard let diagram else { return }
+    let img = diagram.nativeImage
+    #if os(macOS)
+      sheet = MacChatImagePanel.present(image: img, natural: img.size, title: sloc("Diagram"), document: nil, from: self)
+    #else
+      containingController?.present(UINavigationController(rootViewController: MobileChatImageViewer(image: img, natural: diagram.size, title: "Diagram", document: nil)), animated: true)
+    #endif
   }
 }
 #if os(macOS)
@@ -299,85 +356,12 @@ private final class DiagramContent: NativeSlot {
       return Card.size(for: diagram.size, width: width, scale: env.displayScale).height.rounded(.up)
     }
     static func sourceKey(rowID: String, piece: Int) -> String { "mermaid-\(rowID)-\(piece)" }
-    final class Card: NativeLayoutView, TranscriptTableBlockSurface {
+    final class Card: MermaidCardView, TranscriptTableBlockSurface {
       var (piece, offeredWidth) = (-1, CGFloat(0))
       var markdownTable: MDTable? { nil }
       var sizeChanged: (() -> Void)?
-      var idealHeight: CGFloat { card.map { Self.size(for: $0.diagram.size, width: offeredWidth, scale: scale).height.rounded(.up) } ?? 0 }
-      private let (header, divider) = (NativeView(frame: .zero), NativeRule())
-      private let label = NativeLabel(sloc("Diagram"), secondary: true, lines: 1)
-      private let (code, enlarge, preview) = (MacPressButton(), MacPressButton(), MacPressButton())
-      private let (copy, picture) = (NativeToolCopyButton(showsLabel: true), NSImageView())
-      private var (card, sheet, scale, rightToLeft) = (nil as MacMermaidCard?, nil as MacChatImagePanel?, CGFloat(1), false)
-      private static let headerHeight = Theme.Control.target + 2 * Gap.extraSmall
-      override init(frame: CGRect) {
-        super.init(frame: frame)
-        backingLayer?.masksToBounds = true
-        label.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
-        (label.lineBreakMode, copy.font) = (.byTruncatingTail, label.font)
-        func icon(_ btn: NSButton, _ sym: String?, _ lbl: String, _ tip: String, _ act: Selector) {
-          btn.configureIcon(sym, label: lbl, tip: tip, accessibleCell: true, target: self, action: act)
-        }
-        icon(code, "chevron.left.forwardslash.chevron.right", sloc("Show Code"), sloc("Show the diagram’s source"), #selector(showSource))
-        icon(enlarge, "arrow.up.left.and.arrow.down.right", sloc("View Full Size"), sloc("View full size"), #selector(showPreview))
-        icon(preview, nil, sloc("Mermaid diagram"), sloc("Click to enlarge"), #selector(showPreview))
-        preview.a11y(help: sloc("Opens the diagram larger"))
-        picture.imageScaling = .scaleProportionallyDown
-        picture.setAccessibilityElement(false)
-        addSubviews([header, divider, label, code, enlarge, copy, picture, preview])
-      }
-      func show(_ val: MacMermaidCard, in env: TabCtx) {
-        if card?.diagram.image !== val.diagram.image {
-          closePreview()
-          picture.image = val.diagram.nativeImage
-        }
-        let (enabled, rtl) = (env.isEnabled, env.isRightToLeft)
-        (card, scale, rightToLeft) = (val, max(1, env.displayScale), rtl)
-        label.alignRTL(rtl)
-        (code.isEnabled, enlarge.isEnabled, preview.isEnabled) = (enabled, enabled, enabled)
-        preview.a11y(value: val.source)
-        copy.show(label: sloc("Copy code"), enabled: enabled) { val.source }
-        setSurface(background: env.tint(.codeSurface), border: env.tint(.border), borderWidth: 1, cornerRadius: Theme.Radius.large, continuous: false)
-        header.setSurface(background: env.tint(.hover))
-        requestLayout()
-      }
-      override func preferredSize(in limit: CtrlLimit) -> CGSize {
-        guard let card else { return .zero }
-        return Self.size(for: card.diagram.size, width: limit.width ?? card.diagram.size.width + 2 * Gap.large, scale: scale, proposedHeight: limit.height)
-      }
-      static func size(for natural: CGSize, width: CGFloat, scale: CGFloat, proposedHeight: CGFloat? = nil) -> CGSize {
-        let (chrome, cap) = (headerHeight + 1 / max(1, scale) + 2 * Gap.large, min(640, natural.height))
-        let ideal = ChatImageZoom.fitted(natural, in: cgSize(max(0, width - 2 * Gap.large), cap))
-        return cgSize(width, chrome + (proposedHeight.map { min(cap, max(0, $0 - chrome)) } ?? ideal.height))
-      }
-      override func arrange(in rect: CGRect) {
-        let (fullW, hgt, border, target) = (rect.width, Self.headerHeight, 1 / scale, Theme.Control.target)
-        header.place(x: 0, y: 0, width: fullW, height: hgt)
-        divider.place(x: 0, y: hgt, width: fullW, height: border)
-        let copyW = copy.fitHeaderCopyWidth(in: fullW, label: label)
-        let labelH = label.intrinsicContentSize.height
-        placeHeaderBar(width: fullW, top: Gap.extraSmall, trailing: [(copy, copyW), (enlarge, target), (code, target)], label: label, labelY: (hgt - labelH) / 2, labelHeight: labelH, rtl: rightToLeft)
-        preview.place(x: 0, y: hgt + border, width: fullW, height: max(0, rect.height - hgt - border))
-        picture.place(in: preview.frame.insetBy(dx: Gap.large, dy: Gap.large))
-      }
-      @objc private func showSource() { card?.showCode() }
-      @objc private func showPreview() {
-        guard let img = picture.image else { return }
-        sheet = MacChatImagePanel.present(image: img, natural: img.size, title: sloc("Diagram"), document: nil, from: self)
-      }
-      override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil { closePreview() }
-      }
-      func closePreview() { MarkdownSheetPanel.dismiss(&sheet) }
-    }
-  }
-#else
-  private final class DiagramButton: TouchPrimaryActionButton, NativeMeasuring {
-    var natural = CGSize.zero
-    func preferredSize(in limit: CtrlLimit) -> CGSize {
-      let wid = min(natural.width, limit.width ?? natural.width)
-      return cgSize(wid, min(640, natural.height * wid / max(1, natural.width)))
+      var idealHeight: CGFloat { diagram.map { Self.size(for: $0.size, width: offeredWidth, scale: scale).height.rounded(.up) } ?? 0 }
+      func show(_ val: MacMermaidCard, in env: TabCtx) { show(diagram: val.diagram, source: val.source, showCode: val.showCode, in: env) }
     }
   }
 #endif

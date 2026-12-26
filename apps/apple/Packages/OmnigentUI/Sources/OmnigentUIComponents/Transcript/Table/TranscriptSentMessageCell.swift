@@ -23,9 +23,6 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
   var kind: TranscriptTableCellKind? { .sentMessage }
   var memberSizeChanged: (() -> Void)?
   var flashFrame: CGRect { card.frame }
-  #if os(macOS)
-    private var bodyView: MacSentMessageBody?
-  #endif
   init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures, grouped: Bool = false) {
     (self.style, self.disclosures, self.grouped) = (style, disclosures, grouped)
     super.init(frame: .zero)
@@ -87,15 +84,11 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
     }
   }
   private func closeBody() {
-    #if os(macOS)
-      bodyView?.close()
-      bodyView = nil
-    #endif
     richSlot?.sizeChanged = nil
     (richSlot, bodySlot.content, bodySlot.isHidden) = (nil, nil, true)
   }
   private func render() {
-    guard let shown, let entry, let msg = message else { return }
+    guard let shown, entry != nil, let msg = message else { return }
     updateHeader()
     updateDuration()
     let sent = msg.status == .sent
@@ -105,34 +98,15 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
     if memberExpanded {
       let colW = style.toolCardMetrics(width: shown.width, grouped: grouped).columnWidth
       let width = max(0, colW - 2 * (sent ? Gap.medium : 0))
-      let showRich = { [weak self] in
-        guard let self else { return }
-        let slot = richSlot ?? TranscriptPieceSlot(frame: .zero)
-        slot.sizeChanged = { [weak self] in self?.resized() }
-        slot.show(
-          TranscriptClosureContent(width: width, env: style.environment) { ctx, _ in
-            let err = msg.error.map { contentLabel($0, font: ctx.font(.caption1), color: .secondaryText) }
-            return NativeStack(spacing: Gap.small, views: [err, MarkdownView(msg.body).makeView(in: ctx)].compactMap(\.self))
-          })
-        _ = slot.size(at: width)
-        (richSlot, bodySlot.content, bodySlot.isHidden) = (slot, slot, false)
-      }
-      #if os(macOS)
-        if let split = MacSentMessageBody.split(for: msg.body, style: style) {
-          richSlot?.sizeChanged = nil
-          richSlot = nil
-          let body = bodyView ?? MacSentMessageBody(frame: .zero)
-          body.sizeChanged = { [weak self] in self?.resized() }
-          body.show(msg.body, error: msg.error, rowID: entry.id, pieces: split.pieces, style: style, width: width)
-          (bodyView, bodySlot.content, bodySlot.isHidden) = (body, body, false)
-        } else {
-          bodyView?.close()
-          bodyView = nil
-          showRich()
-        }
-      #else
-        showRich()
-      #endif
+      let slot = richSlot ?? TranscriptPieceSlot(frame: .zero)
+      slot.sizeChanged = { [weak self] in self?.resized() }
+      slot.show(
+        TranscriptClosureContent(width: width, env: style.environment) { ctx, _ in
+          let err = msg.error.map { contentLabel($0, font: ctx.font(.caption1), color: .secondaryText) }
+          return NativeStack(spacing: Gap.small, views: [err, MarkdownView(msg.body).makeView(in: ctx)].compactMap(\.self))
+        })
+      _ = slot.size(at: width)
+      (richSlot, bodySlot.content, bodySlot.isHidden) = (slot, slot, false)
     } else { closeBody() }
     place()
   }
@@ -276,95 +250,6 @@ final class TranscriptSentHeader: NativeLayoutView {
       show(width: width, preparing: accessory == .preparing)
     }
   }
-  final class MacSentMessageBody: TranscriptFlippedView, NativeMeasuring {
-    private var (warning, runs, gaps, pendingResize) = (
-      nil as NSTextField?, [] as [TranscriptTableTextRun], [] as [CGFloat], false)
-    var sizeChanged: (() -> Void)?
-    func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-      let wid = limit.width ?? bounds.width
-      return cgSize(wid, fit(width: wid))
-    }
-    static func split(for source: String, style: TranscriptTableTextStyle) -> MessageTextSplit? {
-      guard style.isEnabled, style.usesNativeTableGrid, let ctx = style.environment.values,
-        ctx.markdownOutputRendering == .rich
-      else { return nil }
-      let split = MessageTextSplits.shared.split(source, ramp: style.ramp)
-      guard ctx.workspaceFileLinks == nil || split.cited.isEmpty else { return nil }
-      for piece in split.pieces {
-        guard piece.inlineMath.isEmpty else { return nil }
-        if case .block(let block) = piece.content {
-          guard case .table(let tbl) = block, MacMarkdownTable.supports(tbl) else { return nil }
-        }
-      }
-      return split
-    }
-    func show(
-      _ source: String, error: String? = nil, rowID: String? = nil, pieces: [MessageTextPiece],
-      style: TranscriptTableTextStyle, width: CGFloat
-    ) {
-      guard let ctx = style.environment.values, let textStyle = style.style else { return }
-      if let error {
-        let lbl = mount(&warning) { NativeLabel("", secondary: true) }
-        (lbl.stringValue, lbl.font) = (error, ctx.font(.caption1))
-      } else { detachView(&warning) }
-      var next: [TranscriptTableTextRun] = []
-      for (idx, piece) in pieces.enumerated() {
-        let old = idx < runs.count ? runs[idx] : nil
-        let run: TranscriptTableTextRun
-        switch piece.content {
-        case .text(let blocks):
-          let doc = MessageTextBlocksView.document(
-            source: .init(text: source, piece: piece.id), blocks: blocks, linked: [],
-            style: textStyle, links: nil)
-          run = old.flatMap { $0.document === doc ? $0 : nil } ?? .live(MessageTextViews.shared.checkOut(doc))
-          run.setOpenURL { [weak env = style.environment] in env?.openLink($0) }
-          run.setCopyFileCitation(ctx.copyFileCitation)
-        case .block(let block):
-          let grid = old?.view as? TranscriptTableGridView ?? TranscriptTableGridView(style: style)
-          grid.sizeChanged = { [weak self] in self?.invalidateIntrinsicContentSize() }
-          grid.show(block, rowID: rowID, piece: piece.id, width: width)
-          run = .block(grid)
-        }
-        if old?.view !== run.view {
-          old?.release()
-          addSubview(run.view)
-        }
-        next.append(run)
-      }
-      for run in runs.dropFirst(pieces.count) { run.release() }
-      (runs, gaps) = (next, pieces.map(\.gapAbove))
-    }
-    func fit(width: CGFloat) -> CGFloat {
-      var top: CGFloat = 0
-      if let warning {
-        top = warning.stackFrame(0, 0, width, RoutingText.height(warning, width: width))
-          + (runs.isEmpty ? 0 : Gap.small)
-      }
-      for (run, gap) in zip(runs, gaps) {
-        let rect = CGRect(origin: cgPoint(0, top + gap), size: run.size(for: width, fillsWidth: true))
-        run.view.place(in: rect)
-        top = rect.maxY
-      }
-      return ceil(top)
-    }
-    override func invalidateIntrinsicContentSize() {
-      guard sizeChanged != nil, !pendingResize else { return }
-      pendingResize = true
-      MainRunLoop.onMain { [weak self] in
-        self?.pendingResize = false
-        self?.sizeChanged?()
-      }
-    }
-    func close() {
-      sizeChanged = nil
-      for run in runs {
-        run.setCopyFileCitation(nil)
-        run.setOpenURL(nil)
-        run.release()
-      }
-      (runs, gaps) = ([], [])
-    }
-  }
 #endif
 struct TranscriptTurnStatusColumn {
   static let columnWidth: CGFloat = 26
@@ -472,7 +357,7 @@ final class TranscriptWorkedContent: TranscriptFlippedView {
   enum Step {
     case thought(Row), summary(TranscriptTableRow), tool(TranscriptToolMember)
     #if os(macOS)
-      case disclosure(MacActivityDisclosureKind, Row), retry(TranscriptTableRow), marker(TranscriptTableRow)
+      case disclosure(MacActivityDisclosureKind, Row)
     #endif
     init?(_ item: TranscriptItem) {
       if case .activity(let row) = item, row.activity?.kind == .reasoning {
@@ -481,18 +366,11 @@ final class TranscriptWorkedContent: TranscriptFlippedView {
       }
       let row = TranscriptTableRow(.segment(.init(segment: .item(item), decorations: [:], duration: nil)))
       #if os(macOS)
-        if let act = row.activityRow, let kind = MacActivityDisclosureKind(act),
-          kind == .error || kind == .sideQuestion
+        if let act = row.activityRow,
+          [.error, .sidechat, .retry, .subagentMarker, .taskMarker].contains(act.activity?.kind),
+          let kind = MacActivityDisclosureKind(act)
         {
           self = .disclosure(kind, act)
-          return
-        }
-        if row.retryActivity != nil {
-          self = .retry(row)
-          return
-        }
-        if item.isActivityMarker {
-          self = .marker(row)
           return
         }
       #endif
@@ -554,15 +432,6 @@ final class TranscriptWorkedContent: TranscriptFlippedView {
         view.changed = { [weak self] in self?.childResized() }
         view.show(row, width: width)
         return (view, view.height)
-      case .marker(let row):
-        let view = prior as? MacActivityMarkerCell ?? .init(style: style, grouped: true)
-        view.idealSizeChanged = { [weak self] _ in self?.childResized() }
-        view.show(row, version: version, width: width)
-        return (view, view.idealHeight)
-      case .retry(let row):
-        let view = prior as? MacRetryCell ?? .init(style: style, grouped: true)
-        view.show(row, version: version, width: width)
-        return (view, view.idealHeight)
     #endif
     case .thought(let row):
       let view = prior as? TranscriptReasoningFold ?? .init(style: style, disclosures: disclosures)

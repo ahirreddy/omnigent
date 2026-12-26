@@ -4,18 +4,22 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::wire_enum::{eq_structs, pub_structs, wire_enum, wire_structs};
+use crate::wire_enum::{closed_wire_enum, eq_structs, pub_structs, wire_enum, wire_structs};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_PASTE_BYTES: usize = 512 * 1024;
 
 wire_enum! {
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteBrowserMode"))]
     pub enum AttachMode { View = "view", Control = "control" }
     #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "ControlOwner"))]
     pub enum Owner { Agent = "agent", User = "user" }
     pub enum Holder { This = "this", Other = "other" }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "StreamQuality"))]
     pub enum Quality { Low = "low", Medium = "medium", High = "high" }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "StreamCodec"))]
     pub enum CodecPreference { Auto = "auto", H264 = "h264", Jpeg = "jpeg" }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "TextInputKind"))]
     pub enum TextInputMode {
         None = "none", Text = "text", Tel = "tel", Url = "url", Email = "email",
         Numeric = "numeric", Decimal = "decimal", Search = "search",
@@ -31,23 +35,38 @@ wire_enum! {
         Take = "take", Release = "release", Handoff = "handoff", HolderLeft = "holder_left",
         GraceExpired = "grace_expired", Agent = "agent", AgentActivity = "agent_activity",
     }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteBrowserAgentActivity"))]
     pub enum AgentActivity { Active = "active", Idle = "idle" }
-    pub enum KeyframeReason { DecoderError = "decoder_error", Flush = "flush", Gap = "gap", User = "user" }
-    pub enum StillKind { Still = "still", Thumbnail = "thumbnail" }
-    pub enum MouseKind { Move = "move", Down = "down", Up = "up", Wheel = "wheel", Leave = "leave" }
-    pub enum MouseButton { Left = "left", Middle = "middle", Right = "right" }
-    pub enum KeyKind { RawKeyDown = "rawkeydown", KeyUp = "keyup", Char = "char" }
-    pub enum ImeOp { SetComposition = "set_composition", Commit = "commit", Finish = "finish", Cancel = "cancel" }
-    pub enum NavOp { Navigate = "navigate", Back = "back", Forward = "forward", Reload = "reload", Stop = "stop" }
     pub enum ControlOp { Take = "take", Release = "release" }
     #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "TabCreator"))]
     pub enum CreatedBy { Agent = "agent", User = "user" }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteViewportScope"))]
     pub enum ViewportScope { Tab = "tab", Control = "control" }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteMobileEmulation"))]
     pub enum MobileEmulation { Off = "off", Layout = "layout", Site = "site" }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteEditOp"))]
     pub enum EditOp {
         Copy = "copy", Cut = "cut", Paste = "paste", SelectAll = "select_all",
         Undo = "undo", Redo = "redo", Delete = "delete",
     }
+}
+
+closed_wire_enum! {
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum KeyframeReason { DecoderError = "decoder_error", Flush = "flush", Gap = "gap", User = "user" }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum StillKind { Still = "still", Thumbnail = "thumbnail" }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum MouseKind { Move = "move", Down = "down", Up = "up", Wheel = "wheel", Leave = "leave" }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum MouseButton { Left = "left", Middle = "middle", Right = "right" }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum KeyKind { RawKeyDown = "rawkeydown", KeyUp = "keyup", Char = "char" }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum ImeOp { SetComposition = "set_composition", Commit = "commit", Finish = "finish", Cancel = "cancel" }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum NavOp { Navigate = "navigate", Back = "back", Forward = "forward", Reload = "reload", Stop = "stop" }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
     pub enum TouchKind { Start = "start", Move = "move", End = "end", Cancel = "cancel" }
 }
 
@@ -123,6 +142,12 @@ uniffi_wire_structs! {
         in_flight_frames: u32, in_flight_bytes: u64, host_cpu: f64,
     }
     [Copy, PartialEq, Eq, Hash] "ImeRange" pub struct TextRange { start: u32, end: u32 }
+    [PartialEq] "RemoteBrowserTextInput" pub struct TextInputUpdate {
+        mode: TextInputMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "uniffi", uniffi(name = "caret"))]
+        caret_rect: Option<Rect>,
+    }
 }
 
 eq_structs! {
@@ -144,6 +169,7 @@ eq_structs! {
         req { kind: KeyKind, code: String, key: String },
         opt text: String, req { modifiers: u32, repeat: bool },
     }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ImeInput"))]
     pub struct ImeEvent {
         req op: ImeOp, opt { text: String, selection: TextRange, replacement: TextRange },
     }
@@ -160,11 +186,13 @@ wire_structs! {
         #[serde(flatten)] viewport: Viewport,
         opt { scope: ViewportScope, mobile: MobileEmulation },
     }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "TouchInput"))]
     pub struct TouchEvent {
         req { kind: TouchKind, id: u32, x: f64, y: f64 },
         opt { radius: f64, pressure: f64 },
         req modifiers: u32,
     }
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserSettings"))]
     pub struct Settings { req { max_fps: u32, quality: Quality, scale: f64, codec: CodecPreference } }
     pub struct HostHello {
         req { protocol: u32, tab_id: String, profile: String, host_version: String, mode: AttachMode },
@@ -174,7 +202,6 @@ wire_structs! {
     }
     pub struct CustomCursor { req { png_base64: String, hotspot_x: f64, hotspot_y: f64, scale: f64 } }
     pub struct CursorUpdate { req cursor: String, opt custom: CustomCursor }
-    pub struct TextInputUpdate { req mode: TextInputMode, opt caret_rect: Rect }
     pub struct MouseEvent {
         req { kind: MouseKind, x: f64, y: f64 },
         opt { button: MouseButton, clicks: u8 },
@@ -182,6 +209,7 @@ wire_structs! {
         opt { dx: f64, dy: f64 },
     }
     #[derive(Default)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserSettingsUpdate"))]
     pub struct SettingsUpdate { opt { max_fps: u32, quality: Quality, scale: f64, codec: CodecPreference, stats: bool } }
 }
 

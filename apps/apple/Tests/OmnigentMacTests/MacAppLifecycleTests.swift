@@ -25,20 +25,6 @@ import UserNotifications
   @testable import OmnigentMacAppStore
 #endif
 
-func chk(_ flags: Bool..., sourceLocation: SourceLocation = #_sourceLocation) {
-  for flag in flags { #expect(flag, sourceLocation: sourceLocation) }
-}
-func req<Val>(_ val: Val?, sourceLocation: SourceLocation = #_sourceLocation) throws -> Val {
-  try #require(val, sourceLocation: sourceLocation)
-}
-func reqURL(_ text: String) throws -> URL { try req(URL(string: text)) }
-@MainActor func waitUntil(_ condition: () throws -> Bool, seconds: Double = 10, stepMs: Int = 20)
-  async throws -> Bool
-{
-  let deadline = Date(timeIntervalSinceNow: seconds)
-  while try !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(stepMs)) }
-  return try condition()
-}
 @MainActor final class TestScratch {
   let isolation: TestHost.Isolation
   let suite: String

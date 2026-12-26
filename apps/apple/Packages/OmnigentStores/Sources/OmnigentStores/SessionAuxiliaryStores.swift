@@ -212,14 +212,9 @@ struct HostOfflineWatch: Equatable {
   public private(set) var isBusy = false
   /// The latest failure.
   public private(set) var lastError: CoreError?
-  /// The spawn tree from its top-level session, once read.
-  public private(set) var agentTree: AgentTree?
-  /// Why the latest spawn tree read failed; the last good tree stays shown.
-  public private(set) var agentTreeError: CoreError?
   /// Most recent timestamped terminal observation, including a confirmed clear.
   public private(set) var lastGoalObservation: SessionGoalObservation?
   let core: ClientCore
-  private var isReadingAgentTree = false
   @ObservationIgnored var goalChanged: ((SessionListStore.OpenGoal?) -> Void)?
   private var goalScope = SessionGoalScope.unknown
   private var goalRevision: UInt64 = 0
@@ -299,15 +294,6 @@ struct HostOfflineWatch: Equatable {
         sessionId: $1, harness: harness, text: text, modelOverride: model, reasoningEffort: effort)
     }
   }
-  /// Reads the spawn tree. A read already in flight is not repeated.
-  public func loadAgentTree() async {
-    guard !isReadingAgentTree else { return }
-    isReadingAgentTree = true
-    defer { isReadingAgentTree = false }
-    await run(error: \.agentTreeError) {
-      set(\.agentTree, try await $0.agentTree(sessionId: sessionID))
-    }
-  }
   /// Clears ``lastError`` after the user has seen it.
   public func dismissError() { set(\.lastError, nil) }
   @discardableResult private func changeGoal(_ writeBody: (ClientCore) async throws -> SessionGoal?)
@@ -348,11 +334,9 @@ struct HostOfflineWatch: Equatable {
   /// A task the tab should scroll to and flash, from its chat marker; the tab clears it.
   public var taskToShow: String?
   let core: ClientCore
-  private var planStop: PlanStop?
   @ObservationIgnored weak var panel: SessionPanelStore?
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var catchingUp = false
-  @ObservationIgnored private var stopCount = 0
   @ObservationIgnored private var settlement = PlanStopSettlement()
   init(sessionID: String, core: ClientCore) { (self.sessionID, self.core) = (sessionID, core) }
   /// The entries read, oldest first; none until the journal is read.
@@ -418,21 +402,9 @@ struct HostOfflineWatch: Equatable {
       journal = .loaded(mergeJournalEntries(entries: known, added: missed))
     }
   }
-  /// Starts a Stop, before its message goes out.
-  public func beginPlanStop(latest: LatestRequest?) -> PlanStop {
-    stopCount += 1
-    let stop = PlanStop(id: stopCount, baselineRequestID: latest?.id)
-    planStop = stop
-    return stop
-  }
-  /// The stop message went out (`taken`), or didn't, which brings Stop back.
-  public func planStopDelivered(_ stop: PlanStop, taken: Bool) {
-    guard planStop?.id == stop.id else { return }
-    if taken { planStop?.sent = true } else { planStop = nil }
-  }
   /// Whether the run is stopping.
   public func isPlanStopping(working: Bool, latest: LatestRequest?) -> Bool {
-    settlement.stopping(planStop, working: working, latest: latest)
+    settlement.stopping(working: working, latest: latest)
   }
 }
 extension ConnectionStore {

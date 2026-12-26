@@ -5,30 +5,22 @@ use std::sync::{Arc, Weak};
 use omnigent_core::workspace as core;
 pub use omnigent_core::workspace::{
     ChangeStatus as WorkspaceChangeStatus, ChangeTotals as WorkspaceChangeTotals,
-    ChangedFileEntry as WorkspaceChangedFile, DirectoryPage as WorkspaceDirectoryPage,
-    EntryKind as WorkspaceEntryKind, FileDownload as WorkspaceFileDownload,
-    PathSearchResult as WorkspacePathSearchResult, SyntaxLanguage, WorkspaceEntry,
+    ChangedFileEntry as WorkspaceChangedFile, ChangesList as WorkspaceChanges,
+    DirectoryPage as WorkspaceDirectoryPage, EntryKind as WorkspaceEntryKind,
+    FileDownload as WorkspaceFileDownload, PathSearchResult as WorkspacePathSearchResult,
+    SyntaxLanguage, WorkspaceEntry, WorkspaceEnvironment,
 };
 
 use crate::client::{ClientCore, Inner};
 use crate::engine::lock;
 use crate::errors::CoreError;
-use crate::macros::{
-    export_fns, export_impl, ffi_enums, ffi_records, fns, impl_fns, session_methods, struct_from,
-};
+use crate::macros::{export_fns, export_impl, ffi_enums, fns, impl_fns, session_methods};
 use crate::runtime::Sessions;
 
 ffi_enums! {
     [Clone, Copy, PartialEq, Eq, Hash] pub enum WorkspaceErrorKind {
         NotConnected, InvalidInput, NotFound, NotChanged, Unavailable, Forbidden,
         RunnerOffline, SearchDisabled, SearchFailed, Server,
-    }
-}
-ffi_records! {
-    pub struct WorkspaceChanges { files: Vec<WorkspaceChangedFile>, totals: WorkspaceChangeTotals, has_more: bool }
-    pub struct WorkspaceEnvironment {
-        id: String, name: Option<String>, role: Option<String>, environment_type: Option<String>,
-        root: Option<String>, home: Option<String>, unconfined: Option<bool>, is_primary: bool,
     }
 }
 fns! {
@@ -49,16 +41,6 @@ fns! {
         CoreError::Workspace { kind, requires_sign_in: matches!(&error, E::Session(s) if s.requires_sign_in()), message: error.to_string() }
     };
     fn path_error(error: core::PathError) -> CoreError => workspace_error(core::WorkspaceError::InvalidPath(error));
-    fn changes(list: &core::ChangesList) -> WorkspaceChanges =>
-        WorkspaceChanges { files: list.sorted_by_path(), totals: list.totals(), has_more: list.has_more };
-}
-struct_from! {
-    core::WorkspaceEnvironment => WorkspaceEnvironment { same: [id, name, role, environment_type, root, home, unconfined], pre(env): { is_primary: env.is_primary() } };
-}
-impl From<core::ChangesList> for WorkspaceChanges {
-    fn from(list: core::ChangesList) -> Self {
-        changes(&list)
-    }
 }
 export_fns! {
     fn workspace_video_type(content_type: Option<String>, path: String) -> Option<String> =>
@@ -108,9 +90,9 @@ export_impl! { WorkspaceBrowseLocation {
     };
 } }
 session_methods! {
-    fwd workspace_environment(session_id: String = r, environment_id: String = r) -> WorkspaceEnvironment => err(workspace_error) into;
+    fwd workspace_environment(session_id: String = r, environment_id: String = r) -> WorkspaceEnvironment => err(workspace_error);
     fwd read_chat_image(session_id: String = r, environment_id: String = r, path: String = r) -> Vec<u8> => err(workspace_error);
-    fwd workspace_changes(session_id: String = r, environment_id: String = r) -> WorkspaceChanges => err(workspace_error) into;
+    fwd workspace_changes(session_id: String = r, environment_id: String = r) -> WorkspaceChanges => err(workspace_error);
     fn workspace_browse_location(session_id: String, environment_id: String, path: String, allow_host: bool) -> Result<Arc<WorkspaceBrowseLocation>> => raw |this| {
         let selected = if path.starts_with('/') {
             if !allow_host {

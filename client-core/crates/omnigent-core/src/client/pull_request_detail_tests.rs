@@ -1,26 +1,26 @@
-//! A pull request's live detail, availability mapping, and disconnect handling.
+//! A pull request's live detail, availability mapping, polling helpers, and disconnect handling.
 
 use super::pull_request_detail::{
-    CheckBucket, HOST_OFFLINE, PullRequestAvailability as Av, PullRequestCondition as C,
-    PullRequestDetail, PullRequestInfo, ReviewState as RS, ReviewerKind as RK,
+    HOST_OFFLINE, PULL_REQUEST_LIST_POLL_MS, PullRequestAvailability as Av,
+    PullRequestCondition as C, PullRequestDetail, PullRequestInfo, host_offline_retry_delay_ms,
+    linked_poll_ms,
 };
-use super::pull_requests::PullRequestStatus;
+use super::pull_requests::PullRequestStatus as S;
 use super::test_support::prelude::*;
 use SessionError as E;
 
 const INFO: &str = "/v1/sessions/conv_a/resources/github";
 const PR: &str = "https://github.com/o/r/pull/7";
-const READY: &str = r##"{"available":true,"branch":"fix","repo":{"name_with_owner":"o/r"},"selected_pr_url":"https://github.com/o/r/pull/7","provider":"github","provider_display":{"display_name":"GitHub","number_prefix":"#"},"auth":{"authenticated":true},"capabilities":{"label_editing":true,"merging":true,"comment_posting":false},"tracking_available":true,"warnings":["slow"],"discovery_warnings":["gitlab down"],"prs":[{"url":"https://github.com/o/r/pull/7","host":"github.com","repository":"o/r","number":7,"title":"Fix","relationship":"created","state":"OPEN"}],"pr":{"number":7,"title":"Fix","state":"OPEN","url":"https://github.com/o/r/pull/7","is_draft":false,"head_sha":"abc","checks":{"passing":2,"failing":0,"pending":0,"total":2,"runs":[{"name":"lint","bucket":"passing"},{"name":"x","bucket":"odd"}]},"comments":[{"author":"bob","body":"LGTM"}],"reviewers":[{"login":"core","kind":"team","state":"PENDING"},{"login":"bob","kind":"user","state":"APPROVED"}],"labels":[{"name":"bug","color":"d73a4a"}],"merge_state_status":"CLEAN","auto_merge":null}}"##;
+const READY: &str = r##"{"available":true,"branch":"fix","repo":{"name_with_owner":"o/r"},"selected_pr_url":"https://github.com/o/r/pull/7","provider":"github","provider_display":{"display_name":"GitHub","number_prefix":"#"},"auth":{"authenticated":true},"warnings":["slow"],"prs":[{"url":"https://github.com/o/r/pull/7","host":"github.com","repository":"o/r","number":7,"title":"Fix","relationship":"created","state":"OPEN"}],"pr":{"number":7,"title":"Fix","state":"OPEN","url":"https://github.com/o/r/pull/7","is_draft":false,"checks":{"passing":2,"failing":0,"pending":0,"total":2},"merge_state_status":"CLEAN"}}"##;
 
 fn info(body: &str) -> PullRequestInfo {
     PullRequestInfo::from_value(&json_str(body)).unwrap()
 }
 
 #[test]
-fn info_conditions_and_availability_mapping() {
+fn info_conditions_availability_and_polling_helpers() {
     let detail = info(READY);
     let pr = detail.pull_request.unwrap();
-    let revs = pr.reviewers.unwrap();
     let mut payload = json_str(READY);
     (
         payload["workspace_repo"],
@@ -45,19 +45,22 @@ fn info_conditions_and_availability_mapping() {
         let raw = format!(r#"{{"number":1,"title":"t","url":"u","state":"{st}","is_draft":{draft},"checks":{c},"merge_state_status":{mg}}}"#);
         assert_eq!(PullRequestDetail::from_value(&json_str(&raw)).unwrap().condition, want);
     }}
+    let retry = host_offline_retry_delay_ms;
     asserts! {
-        detail.tracking_available; detail.capabilities.merging; !detail.capabilities.comment_posting;
         detail.linked[0].hash_references; detail.workspace_host.is_none(); !mapped.linked[0].hash_references;
         C::Conflict.priority() < C::Ready.priority(); C::Ready.priority() < C::Closed.priority();
+        linked_poll_ms(&[S::Merged]).is_none();
+        linked_poll_ms(&[S::Closed, S::Draft]) == Some(PULL_REQUEST_LIST_POLL_MS);
     }
     chk! {
         info(r#"{"available":true,"auth":{"authenticated":false,"cli":{"name":"gh","available":false}}}"#).availability => Av::NoCli { cli } if cli == "gh";
         info(r#"{"available":true,"auth":{"authenticated":false,"hint":"Run gh auth login"}}"#).availability => Av::RepositoryUnresolved { hint } if hint.as_deref() == Some("Run gh auth login");
     }
     eqs! {
-        (detail.availability, detail.warnings, pr.condition, pr.checks.runs.len(), pr.checks.runs[0].bucket) => (Av::Ready, vec!["slow".into(), "gitlab down".into()], C::Ready, 1, CheckBucket::Passing);
-        (revs[0].kind, revs[1].state, mapped.workspace_host.as_deref(), C::of_stored(PullRequestStatus::Draft)) => (RK::Team, RS::Approved, Some("example.com"), C::Draft);
+        (detail.availability, pr.condition, pr.number, pr.title.as_str(), pr.url.as_str()) => (Av::Ready, C::Ready, 7, "Fix", PR);
+        (mapped.workspace_host.as_deref(), C::of_stored(S::Draft)) => (Some("example.com"), C::Draft);
         (info(r#"{"available":false,"reason":"not_a_git_repo"}"#).availability, info(r#"{"available":true,"repo":{"name_with_owner":"o/r"},"branch":"b"}"#).availability) => (Av::NotAGitRepository, Av::NoPullRequest);
+        ((0..6).map(retry).collect::<Vec<_>>(), retry(12), retry(13)) => (vec![Some(1_000), Some(2_000), Some(4_000), Some(8_000), Some(15_000), Some(15_000)], Some(15_000), None);
     }
 }
 

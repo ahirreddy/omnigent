@@ -902,32 +902,6 @@ nonisolated struct StoredComposerPreferences: Equatable {
     refresh()
   }
 }
-#if DEBUG
-  struct PerfConversationHooks {
-    let showPanel: @MainActor (InspectorTab?) -> Void
-    let openBrowser: VoidAction?
-    var openSideChat: (@MainActor (String, Bool) -> Void)?
-    static var names: [String] {
-      ["panel.close", "browser", "sidechat.open", "sidechat.ask"]
-        + InspectorTab.allCases.map { "panel.\($0.rawValue)" }
-    }
-    static func showingPanel(_ route: WindowPanelRoute?) -> @MainActor (InspectorTab?) -> Void {
-      { tab in
-        if let tab { route?.show(tab) } else { route?.toggle() }
-      }
-    }
-    func perform(_ hook: String) {
-      switch hook {
-      case "panel.close": showPanel(nil)
-      case "browser": openBrowser?()
-      case "sidechat.open": openSideChat?("", false)
-      case "sidechat.ask": openSideChat?("What does a side chat see?", true)
-      default:
-        if let tab = hook.strippingPrefix("panel.").flatMap(InspectorTab.init) { showPanel(tab) }
-      }
-    }
-  }
-#endif
 extension PullRequestAdapter {
   static func chatReferences(_ panel: PanelStore?) -> ChatPullRequestReferences {
     let linked = panel?.pullRequests.value?.pullRequests ?? panel?.referenceInfo?.linked ?? []

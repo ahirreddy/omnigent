@@ -17,7 +17,10 @@ pub_enums! {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalRow { pub resource: TerminalResource, pub status: TerminalStatus }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TerminalRow {
+        #[cfg_attr(feature = "uniffi", uniffi(name = "terminal"))] pub resource: TerminalResource,
+        pub status: TerminalStatus,
+    }
     /// The terminals of one session.
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalInventory { session_id: String, terminals: Vec<TerminalResource>, activity: BTreeMap<String, u64> }
 }

@@ -4,8 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use futures::channel::oneshot;
-use omnigent_core::agent_tree as tree_core;
-pub use omnigent_core::agent_tree::{AgentActivity, AgentRole};
+pub use omnigent_core::agent_tree::{AgentActivity, AgentNode, AgentRole, AgentTree};
 use omnigent_core::attachments::{HoldId, UploadFile};
 use omnigent_core::creation as core_creation;
 use omnigent_core::events::SendPayload;
@@ -39,7 +38,9 @@ use omnigent_core::session_search::SearchScope;
 pub use omnigent_core::sessions::{RowPullRequest, SummaryStatus as SessionListStatus};
 use omnigent_core::sessions::{SessionChange as CoreChange, SessionSummary as CoreSummary};
 use omnigent_core::share as share_core;
-pub use omnigent_core::share::{ManagingAutomation, WorkspaceSharing};
+pub use omnigent_core::share::{
+    ManagingAutomation, SessionGrant, SessionPermissions, WorkspaceSharing,
+};
 use omnigent_core::slash as slash_core;
 pub use omnigent_core::slash::{Skill, SkillCatalog, SlashAction, SlashCommand, SlashOptions};
 
@@ -76,16 +77,6 @@ ffi_records! {
     pub struct SessionEditFailure { session_id: String, error: CoreError }
     pub struct SessionSearchPage { sessions: Vec<SessionSummary>, next_cursor: Option<String> }
     pub struct HostEnvironment { host_id: String, environment: SessionEnvironment }
-    pub struct SessionGrant { user_id: String, level: u8, is_owner: bool }
-    pub struct SessionPermissions { grants: Vec<SessionGrant>, managed_by: Option<ManagingAutomation> }
-    pub struct AgentNode {
-        session_id: String, parent_id: Option<String>, depth: u32, name: String,
-        role: AgentRole, activity: AgentActivity, status_label: String,
-        status_detail: Option<String>, is_settled: bool, preview: Option<String>,
-        routed_model: Option<String>, child_count: u32, ?is_side_chat: bool,
-        #[uniffi(default = None)] harness: Option<String>,
-    }
-    pub struct AgentTree { root_id: String, nodes: Vec<AgentNode> }
     pub struct AgentCostTag { id: String, label: String }
     [Clone, PartialEq]
     pub struct HeldAttachments { id: u64, items: Vec<DraftAttachment> }
@@ -134,14 +125,13 @@ export_impl! { SessionIndex {
 struct_from! {
     CoreSummary => SessionSummary {
         same: [
-            id, title, preview, status, pending_requests, background_work_running, blocked_on,
-            is_read_only, updated_at, workspace, agent_name, is_pinned, pin_stamp, is_muted,
-            is_archived, permission_level, failure_message, terminal_first, created_at, owner,
-            project_id, project_label, comments_count, created_by_session_id,
-            client_create_token, automation_source_id, family, pull_request,
-            pull_requests_synced, is_automation_run,
+            goal_observation, id, title, preview, status, pending_requests, background_work_running,
+            blocked_on, is_read_only, updated_at, workspace, agent_name, is_pinned, pin_stamp,
+            is_muted, is_archived, permission_level, failure_message, configuration, terminal_first,
+            created_at, owner, project_id, project_label, comments_count, created_by_session_id,
+            client_create_token, automation_source_id, family, pull_request, pull_requests_synced,
+            is_automation_run,
         ],
-        opt_into: [goal_observation, configuration],
         pre(s): {
             reported_unseen: omnigent_core::read_state::reported_unseen(s),
             can_rename: s.can_rename(), is_nested_member: s.is_nested_member(),
@@ -161,26 +151,16 @@ struct_from! {
             pull_requests_synced, is_automation_run,
         ],
         clone: [
-            blocked_on, workspace, agent_name, pin_stamp, failure_message, owner, project_id,
-            project_label, created_by_session_id, client_create_token, automation_source_id,
-            family, pull_request,
+            goal_observation, blocked_on, workspace, agent_name, pin_stamp, failure_message,
+            configuration, owner, project_id, project_label, created_by_session_id,
+            client_create_token, automation_source_id, family, pull_request,
         ],
         set(s): {
-            goal_observation: s.goal_observation.as_ref().map(Into::into),
             pending_mirrors: s.pending_mirrors.iter().map(|o| (o.session_id.clone(), o.count)).collect(),
-            configuration: s.configuration.clone().map(Into::into),
         },
         rest: Self::new(s.id.clone(), s.title.clone(), s.preview.clone()),
     };
     omnigent_core::session_search::SessionSearchPage => SessionSearchPage { same: [next_cursor], vec_into: [sessions] };
-    share_core::SessionGrant => SessionGrant { same: [user_id, level], pre(g): { is_owner: g.is_owner() } };
-    share_core::SessionPermissions => SessionPermissions { same: [managed_by], vec_into: [grants] };
-    tree_core::AgentNode => AgentNode {
-        same: [session_id, parent_id, depth, name, role, preview, routed_model, child_count, is_side_chat, harness],
-        pre(n): { is_settled: n.status.activity.is_settled() },
-        set(n): { activity: n.status.activity, status_label: n.status.label, status_detail: n.status.detail },
-    };
-    tree_core::AgentTree => AgentTree { same: [root_id], vec_into: [nodes] };
 }
 
 fn core_summaries(sessions: &[SessionSummary]) -> Vec<CoreSummary> {
@@ -232,20 +212,18 @@ export_fns! {
             .map(|i| ShellInput { refusal: i.refusal.map(str::to_owned) })
     };
     fn offers_smart_routing(configuration: SessionConfiguration, options: SlashOptions) -> bool
-        => slash_core::offers_smart_routing(&configuration.into(), &options);
+        => slash_core::offers_smart_routing(&configuration, &options);
     fn slash_commands(configuration: SessionConfiguration, skills: Vec<Skill>, options: SlashOptions) -> Vec<SlashCommand>
-        => slash_core::slash_commands(&configuration.into(), &skills, &options);
+        => slash_core::slash_commands(&configuration, &skills, &options);
     fn skill_commands(harness: Option<String>, skills: Vec<Skill>) -> Vec<SlashCommand>
         => slash_core::skill_commands(harness.as_deref(), &skills);
     fn slash_action(
         text: String, has_attachments: bool, configuration: SessionConfiguration,
         skills: Vec<Skill>, options: SlashOptions,
     ) -> Option<SlashAction>
-        => slash_core::slash_action(&text, has_attachments, &configuration.into(), &skills, &options);
-    fn context_report(configuration: Option<SessionConfiguration>, tokens_used: Option<u64>, context_window: Option<u64>, items: u64) -> String => {
-        let cfg = configuration.map(Into::into);
-        slash_core::context_report(cfg.as_ref(), slash_core::ContextUsage { tokens_used, context_window, items })
-    };
+        => slash_core::slash_action(&text, has_attachments, &configuration, &skills, &options);
+    fn context_report(configuration: Option<SessionConfiguration>, tokens_used: Option<u64>, context_window: Option<u64>, items: u64) -> String
+        => slash_core::context_report(configuration.as_ref(), slash_core::ContextUsage { tokens_used, context_window, items });
     fn mention_preamble(harness: Option<String>, paths: Vec<String>) -> String
         => omnigent_core::mentions::mention_preamble(harness.as_deref(), &paths);
 }
@@ -311,8 +289,8 @@ session_methods! {
     fwd create_folder_project(request: FolderProjectRequest = r) -> ProjectSummary => publish;
     fwd workspace_sharing(session_id: String = r) -> WorkspaceSharing;
     fwd set_workspace_sharing(session_id: String = r, enabled: bool) -> WorkspaceSharing;
-    fwd session_permissions(session_id: String = r) -> SessionPermissions => into;
-    fwd grant_session_access(session_id: String = r, user_id: String = r, level: u8) -> SessionGrant => into;
+    fwd session_permissions(session_id: String = r) -> SessionPermissions;
+    fwd grant_session_access(session_id: String = r, user_id: String = r, level: u8) -> SessionGrant;
     fwd revoke_session_access(session_id: String = r, user_id: String = r) -> ();
     fwd switch_session_host(session_id: String = r, host_id: String = r, workspace: String = r) -> RunnerLaunch => into;
     async fn resume_session_on_host(session_id: String, host_id: String, workspace: String, git: Option<CreationGit>) -> String => |s| async move {
@@ -320,7 +298,7 @@ session_methods! {
         s.resume_session_on_host(&session_id, &host_id, &workspace, git.as_ref()).await
     };
     fwd session_sign_in_link(session_id: String = r) -> SessionSignInLink;
-    fwd agent_tree(session_id: String = r) -> AgentTree => into;
+    fwd agent_tree(session_id: String = r) -> AgentTree;
     fn restore_held_attachments(session_id: String, hold: u64) -> Result<()> => |s| s.restore_held_attachments(&session_id, HoldId::new(hold));
     fn discard_held_attachments(session_id: String, hold: u64) -> Result<()> => |s| s.discard_held_attachments(&session_id, HoldId::new(hold));
     fn confirm_received_send(session_id: String) -> bool => |s| s.confirm_received_send(&session_id);

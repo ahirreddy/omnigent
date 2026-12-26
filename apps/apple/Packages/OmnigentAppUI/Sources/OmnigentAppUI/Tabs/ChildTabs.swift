@@ -38,11 +38,6 @@ struct KnownChildren {
         (parents[child.id], names[child.id]) = (conversation.sessionID, child.name)
         if child.isSideChat { sideChats.insert(child.id) }
       }
-      for node in conversation.tools.agentTree?.nodes ?? [] {
-        if let parentID = node.parentId { parents[node.sessionId] = parentID }
-        names[node.sessionId] = node.name
-        if node.isSideChat { sideChats.insert(node.sessionId) }
-      }
     }
   }
   static func nameRequesters(

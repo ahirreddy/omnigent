@@ -6,7 +6,6 @@ import QuartzCore
 
 #if os(macOS)
   import AppKit
-  typealias TranscriptTableFoldCell = TranscriptFoldCell
 #else
   import UIKit
 #endif
@@ -18,9 +17,6 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
     static let dividerHeight: CGFloat = 1
     let button = TranscriptTableFoldButton()
     var itemsView: NSView? { toolItems ?? mixed as NSView? ?? hostedDetails.view }
-    convenience init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds) {
-      self.init(style: style, disclosures: folds.disclosures)
-    }
   #else
     let button = UIButton(configuration: .plain())
   #endif
@@ -223,23 +219,19 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
 final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRowProtocol {
   private let (style, disclosures): (TranscriptNativeTextStyle, TranscriptDisclosures)
   private let loadOlder: () -> Void
-  private var (plan, button) = (nil as NativePlanCardView?, nil as NativeButton?)
+  private var (plan, button, loading) = (nil as NativePlanCardView?, nil as NativeButton?, nil as LoadingCaptionView?)
   private var (styleSerial, history) = (-1, TranscriptTableHeader.History.none)
   var kind: TranscriptTableCellKind? { .native(.header) }
   #if os(macOS)
     private let cli: TranscriptTableCLIStyle
-    private var loading: LoadingCaptionView?
     init(
-      style: TranscriptTableTextStyle, cli: TranscriptTableCLIStyle, folds: TranscriptTableFolds,
+      style: TranscriptTableTextStyle, cli: TranscriptTableCLIStyle, disclosures: TranscriptDisclosures,
       loadOlder: @escaping () -> Void
     ) {
-      (self.style, self.cli, disclosures, self.loadOlder) = (style, cli, folds.disclosures, loadOlder)
+      (self.style, self.cli, self.disclosures, self.loadOlder) = (style, cli, disclosures, loadOlder)
       super.init(frame: .zero)
     }
   #else
-    private var hydration: TranscriptCollectionLoadingCaption?
-    private var (progress, spinner, caption) = (
-      nil as UIStackView?, nil as UIActivityIndicatorView?, nil as NativeLabel?)
     init(style: TranscriptCollectionTextStyle, loadOlder: @escaping () -> Void) {
       (self.style, disclosures, self.loadOlder) = (style, style.disclosures, loadOlder)
       super.init(frame: .zero)
@@ -263,9 +255,6 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
     if let section = hdr.plan, let open = choice {
       showPlan(section, expanded: open, at: idealHeight, width: width, gap: gap)
     } else { detachView(&plan) }
-    #if os(iOS)
-      updateAnimation()
-    #endif
   }
   private func showPlan(_ section: EventSection, expanded: Bool, at top: CGFloat, width: CGFloat, gap: CGFloat) {
     let card = mount(&plan) { NativePlanCardView(frame: .zero) }
@@ -300,50 +289,15 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
     let showsLoading = initialRead || history == .loading
     let showsLoad = !showsLoading && history == .offersOlder
     if !showsLoad { button?.removeFromSuperview() }
-    #if os(macOS)
-      if showsLoading {
-        let pad = initialRead ? EmptyTranscriptView.loadingPadding : 0
-        let view = mount(&loading) { LoadingCaptionView(title: "") }
-        view.title = initialRead ? EmptyTranscriptView.loadingTitle : TranscriptTableHeader.History.loadingTitle
-        view.identify(initialRead ? EmptyTranscriptView.loadingIdentifier : TranscriptTableHeader.History.loadingIdentifier)
-        return view.stackFrame(floor((width - available) / 2), top + pad, available, view.contentSizeThatFits(width: available).height) + pad + gap
-      }
-      loading?.removeFromSuperview()
-    #else
-      if initialRead {
-        progress?.removeFromSuperview()
-        spinner?.stopAnimating()
-        let cat = currentTraits.preferredContentSizeCategory
-        let view = mount(&hydration) { TranscriptCollectionLoadingCaption(category: cat) }
-        view.category = cat
-        let pad = EmptyTranscriptView.loadingPadding
-        return view.stackFrame(floor((width - available) / 2), top + pad, available, view.contentSizeThatFits(width: available).height)
-          + pad + TranscriptTableHeaderView.rowGap(isCLI: false)
-      }
-      hydration?.removeFromSuperview()
-      if history == .loading {
-        let stack = mount(&progress) {
-          let ind = UIActivityIndicatorView(style: .medium)
-          ind.hidesWhenStopped = false
-          let lbl = NativeLabel(TranscriptTableHeader.History.loadingTitle, secondary: true)
-          lbl.align(.center)
-          (spinner, caption) = (ind, lbl)
-          let stack = UIStackView(arrangedSubviews: [ind, lbl])
-          (stack.axis, stack.alignment, stack.spacing) = (.vertical, .center, Gap.small)
-          stack.configureAccessibility(
-            id: TranscriptTableHeader.History.loadingIdentifier, label: TranscriptTableHeader.History.loadingTitle,
-            role: .staticText, isElement: true)
-          return stack
-        }
-        caption?.font = .preferredFont(forTextStyle: .body, compatibleWith: currentTraits)
-        let size = stack.systemLayoutSizeFitting(
-          cgSize(available, UIView.layoutFittingCompressedSize.height),
-          withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
-        return stack.stackFrame(floor((width - size.width) / 2), top, size.width, ceil(size.height)) + gap
-      }
-      spinner?.stopAnimating()
-      progress?.removeFromSuperview()
-    #endif
+    if showsLoading {
+      let pad = initialRead ? EmptyTranscriptView.loadingPadding : 0
+      let view = mount(&loading) { LoadingCaptionView(title: "") }
+      view.title = initialRead ? EmptyTranscriptView.loadingTitle : TranscriptTableHeader.History.loadingTitle
+      view.identify(initialRead ? EmptyTranscriptView.loadingIdentifier : TranscriptTableHeader.History.loadingIdentifier)
+      let rowGap = initialRead ? TranscriptTableHeaderView.rowGap(isCLI: false) : gap
+      return view.stackFrame(floor((width - available) / 2), top + pad, available, view.contentSizeThatFits(width: available).height) + pad + rowGap
+    }
+    loading?.removeFromSuperview()
     guard showsLoad else { return top }
     let control = mount(&button) {
       NativeButton(
@@ -356,11 +310,6 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
     return control.stackFrame(floor((width - size.width) / 2), top, size.width, size.height) + gap
   }
   #if os(iOS)
-    override func attachmentChanged() { updateAnimation() }
-    private func updateAnimation() {
-      guard history == .loading else { return }
-      if isAttachedToWindow { spinner?.startAnimating() } else { spinner?.stopAnimating() }
-    }
     private var currentTraits: UITraitCollection {
       UITraitCollection(
         preferredContentSizeCategory:
@@ -378,12 +327,6 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
       case .block: false
       }
     }
-  }
-  @MainActor final class TranscriptTableFolds {
-    let disclosures: TranscriptDisclosures
-    init(disclosures: TranscriptDisclosures = TranscriptDisclosures()) { self.disclosures = disclosures }
-    func isExpanded(_ key: String, isLive: Bool) -> Bool { disclosures.isOpen(key, default: isLive) }
-    func setExpanded(_ isExpanded: Bool, for key: String) { disclosures.setOpen(isExpanded, for: key) }
   }
   final class TranscriptTableFoldButton: NSView {
     static let labelInset: CGFloat = 2

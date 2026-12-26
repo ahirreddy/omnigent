@@ -37,6 +37,44 @@ macro_rules! wire_enum {
     };
 }
 
+macro_rules! closed_wire_enum {
+    ($( $(#[$meta:meta])* pub enum $name:ident { $( $(#[$vm:meta])* $v:ident = $w:literal ),+ $(,)? } )+) => {
+        $(
+            $(#[$meta])*
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+            pub enum $name { $($(#[$vm])* $v,)+ }
+            impl $name {
+                #[must_use]
+                pub fn parse(value: &str) -> Option<Self> {
+                    match value { $($w => Some(Self::$v),)+ _ => None }
+                }
+                #[must_use]
+                pub const fn as_str(self) -> &'static str {
+                    match self { $(Self::$v => $w,)+ }
+                }
+            }
+            impl ::std::fmt::Display for $name {
+                fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                    f.write_str(self.as_str())
+                }
+            }
+            impl ::serde::Serialize for $name {
+                fn serialize<S: ::serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                    s.serialize_str(self.as_str())
+                }
+            }
+            impl<'de> ::serde::Deserialize<'de> for $name {
+                fn deserialize<D: ::serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                    let raw = <String as ::serde::Deserialize>::deserialize(d)?;
+                    Self::parse(&raw).ok_or_else(|| {
+                        ::serde::de::Error::custom(format!("unknown {}: {raw:?}", stringify!($name)))
+                    })
+                }
+            }
+        )+
+    };
+}
+
 macro_rules! wire_struct {
     (@f $(#[$m:meta])* pub struct $n:ident { $($a:tt)* }) => { $(#[$m])* pub struct $n { $($a)* } };
     (@f $(#[$m:meta])* pub struct $n:ident { $($a:tt)* } opt { $($f:ident : $t:ty),+ $(,)? } $(, $($r:tt)*)?) => {
@@ -125,5 +163,6 @@ macro_rules! impl_fns {
 }
 
 pub(crate) use {
-    de_from_wire, eq_structs, impl_fns, pub_structs, table, wire_enum, wire_struct, wire_structs,
+    closed_wire_enum, de_from_wire, eq_structs, impl_fns, pub_structs, table, wire_enum,
+    wire_struct, wire_structs,
 };

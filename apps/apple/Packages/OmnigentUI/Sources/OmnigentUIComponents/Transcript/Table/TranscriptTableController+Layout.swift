@@ -15,7 +15,7 @@
     func txtMsg(_ idx: Int) -> TrMsg? {
       guard textStyle.isEnabled else { return nil }
       let (row, ver) = (model.rows[idx], rowVer(idx))
-      let (exp, org) = (folds.isExpanded(row.id, isLive: false), folds.isExpanded(SessionOrigin.disclosureKey(row.id), isLive: false))
+      let (exp, org) = (disclosures.isOpen(row.id), disclosures.isOpen(SessionOrigin.disclosureKey(row.id)))
       if let hit = textMsgs[row.id], hit.version == ver,
         hit.message?.promptFold.map({ ($0 == .expanded) == exp }) ?? true,
         hit.message?.originFold.map({ ($0 == .expanded) == org }) ?? true
@@ -41,10 +41,7 @@
       switch row.kind {
       case .activity:
         if let kind = row.disclosureKind(style: textStyle) { return .disclosure(kind) }
-        if row.systemNotice != nil { return .systemNotice }
-        if row.retryActivity != nil { return .retry }
-        if row.activityMarker != nil { return .activityMarker }
-        return textStyle.usesNativeTableGrid && row.answeredDecision != nil ? .native(.activity) : .hosted(.activity)
+        return row.systemNotice != nil ? .systemNotice : .hosted(.activity)
       case .tools:
         return environment.values != nil && !textStyle.usesNativeTableGrid ? .hosted(.tools) : (row.nativeToolKind ?? .hosted(.tools))
       default: return row.usesNativeCell ? .native(row.kind) : .hosted(row.kind)
@@ -60,18 +57,15 @@
     func makeCell(_ kind: TrCellKind) -> any TrRowView {
       switch kind {
       case .hosted: TranscriptTableFittedCell(environment: environment)
-      case .text: TxtCell(style: textStyle, folds: folds)
+      case .text: TxtCell(style: textStyle, disclosures: disclosures)
       case .cliText(let row):
         row == .footer ? TranscriptCLIWorkingCell(style: cli.style) : CLICell(style: cli.style, expansions: cli.expansions)
       case .smartRouting, .sentMessage, .toolSummary, .native(.tools): makeToolHost(kind)
-      case .systemNotice: MacSystemNoticeCell(style: textStyle, folds: folds)
-      case .retry: MacRetryCell(style: textStyle)
-      case .disclosure(let kind): MacActivityDisclosureCell(kind, style: textStyle, folds: folds)
-      case .activityMarker: MacActivityMarkerCell(style: textStyle)
-      case .native(.header): TranscriptHistoryCell(style: textStyle, cli: cli.style, folds: folds) { [weak self] in self?.requestOlder() }
+      case .systemNotice: TranscriptSystemNoticeCell(style: textStyle, disclosures: disclosures)
+      case .disclosure(let kind): MacActivityDisclosureCell(kind, style: textStyle, disclosures: disclosures)
+      case .native(.header): TranscriptHistoryCell(style: textStyle, cli: cli.style, disclosures: disclosures) { [weak self] in self?.requestOlder() }
       case .native(.footer): TranscriptWorkingFooterView(style: textStyle)
-      case .native(.activity): MacAnsweredDecisionCell(style: textStyle, folds: folds)
-      case .native(.worked): TranscriptTableFoldCell(style: textStyle, folds: folds)
+      case .native(.worked): TranscriptFoldCell(style: textStyle, disclosures: disclosures)
       case .native: TranscriptTableSpacerCell()
       }
     }
@@ -135,7 +129,7 @@
             guard case .block(let blk) = piece.content else { return false }
             if case .table = blk { return true }
             return MacMermaidCard.request(for: blk, style: textStyle) != nil
-              && folds.isExpanded(MacMermaidCard.sourceKey(rowID: msg.row.id, piece: piece.id), isLive: false)
+              && disclosures.isOpen(MacMermaidCard.sourceKey(rowID: msg.row.id, piece: piece.id))
           }
           if live { return measureKeeping(idx) }
           if let hgt = TxtCell.measuredHeight(
@@ -147,7 +141,7 @@
               return view.idealHeight
             },
             accessorySize: { acc, id, wdt in
-              let ren = TranscriptTableAccessoryRenderer(acc, style: self.textStyle, width: wdt)
+              let ren = TranscriptTableAccessoryRenderer(acc, style: self.textStyle)
               let view = self.measAcc[ren] ?? ren.make(style: self.textStyle)
               self.measAcc[ren] = view
               view.show(acc, rowID: id, width: wdt)
@@ -194,10 +188,9 @@
       eachCell(valid: true) { row, cell in
         if cell.kind != cellKind(at: row) {
           reloaded.insert(row)
-        } else if cell is TxtCell || cell is TranscriptTableFoldCell || cell is CLICell
-          || cell is TranscriptCLIWorkingCell || cell is TranscriptTableShellCell
-          || cell is MacAnsweredDecisionCell || cell is MacSystemNoticeCell
-          || cell is MacRetryCell || cell is MacActivityMarkerCell,
+        } else if cell is TxtCell || cell is TranscriptFoldCell || cell is CLICell
+          || cell is TranscriptCLIWorkingCell || cell is TranscriptShellCell
+          || cell is TranscriptSystemNoticeCell || cell is MacActivityDisclosureCell,
           measure(row, with: cell)
         { noted.insert(row) }
       }

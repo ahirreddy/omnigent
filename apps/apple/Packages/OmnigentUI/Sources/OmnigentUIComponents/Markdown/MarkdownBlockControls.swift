@@ -48,10 +48,9 @@ final class TableCardView: NativeLayoutView {
     #if os(macOS)
       return MacMarkdownTable(table: table, measurement: block.measurement).applyOrMake(reusing: prev, in: ctx)
     #else
-      if let compact = MobileMarkdownTable(table, environment: ctx) { return compact.applyOrMake(reusing: prev, in: ctx) }
-      if let rich = prev as? MobileRichTable {
-        rich.update(table: table, context: ctx)
-        return rich
+      if let grid = prev as? MobileRichTable {
+        grid.update(table: table, context: ctx)
+        return grid
       }
       return MobileRichTable(table: table, context: ctx, expanded: false)
     #endif
@@ -100,17 +99,6 @@ enum MarkdownTableAction: String {
 struct TextExport {
   let text, name: String
   let type: UTType
-}
-struct TextExportDocument {
-  let text: String
-  init(text: String) { self.text = text }
-  init(file: FileWrapper) throws {
-    guard file.isRegularFile, let data = file.regularFileContents, let text = String(bytes: data, encoding: .utf8) else {
-      throw CocoaError(.fileReadCorruptFile)
-    }
-    self.text = text
-  }
-  func fileWrapper() -> FileWrapper { FileWrapper(regularFileWithContents: Data(text.utf8)) }
 }
 enum MarkdownTableControl: String, CaseIterable {
   case copy, download, expand

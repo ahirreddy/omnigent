@@ -197,6 +197,11 @@ final class OmnigentUITests: XCTestCase {
       }
       XCTAssertTrue(app.elem("tab-overview-sheet").shown(5))
     }
+    func openSession(_ sid: String) {
+      let row = ios.elem("session-row-\(sid)")
+      _ = (ios.showSidebar(until: row), XCTAssertTrue(row.exists, "no row for \(sid)"))
+      row.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.15)).tap()
+    }
     try ios.run(
       .act { $0.showSidebar(until: newSession) },
       .exp(newSession.exists && !ios.app.buttons["auth.connect"].exists),
@@ -208,20 +213,11 @@ final class OmnigentUITests: XCTestCase {
           if stop.exists { XCTAssertTrue(app.app.buttons["composer-send"].exists) }
           XCTAssertTrue(stop.gone(60))
         }
-        let dir = app.elem("phone-sidebar-projects")
-        let proj = app.elem("sidebar-project-demo-mobile")
-        if !dir.shown(3), !proj.exists { app.showSidebar(until: proj) }
-        if dir.exists { dir.tap() }
-        XCTAssertTrue(proj.shown())
-        proj.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).tap()
-        let lane = app.elem("project-board-lane-tab-needsAttention")
-        if lane.shown(2) { lane.tap() }
-      }, .tap("project-board-card-demo-design"), .exp(input.shown(8)), .shot("composer-pending"),
+        openSession("demo-design")
+      }, .exp(input.shown(8)), .shot("composer-pending"),
       .browser, .exp(browser.shown() && otherTabs() == 1))
     for (sid, expectBrowser, wantTabs) in [("demo-question", false, 0), ("demo-design", true, 1)] {
-      let row = ios.elem("session-row-\(sid)")
-      _ = (ios.showSidebar(until: row), XCTAssertTrue(row.exists, "no row for \(sid)"))
-      row.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.15)).tap()
+      openSession(sid)
       XCTAssertTrue(
         (expectBrowser ? browser.shown() : !browser.shown(2)) && otherTabs() == wantTabs)
     }
@@ -380,7 +376,6 @@ final class TouchLiveServerUITests: XCTestCase {
     let sid = try TouchAppSession.fixtureSession()
     let ios = TouchAppSession.launch(self, opening: sid)
     let header = ios.elem("composer-completion-folder")
-    let save = ios.app.buttons["workspace.editor.save"]
     try ios.run(
       .see("transcript-\(sid)", 30), .fill(ios.app.textViews["composer-input"], "@", "composer"),
       .exp(header.shown()), .tap("composer-completion-@src/"),
@@ -391,30 +386,15 @@ final class TouchLiveServerUITests: XCTestCase {
       let title = ios.app.navigationBars.firstMatch.descendants(matching: .any).matching(
         NSPredicate(format: "label == 'UI test fixture'")
       ).firstMatch
-      let filesItem = ios.btnMatch("label BEGINSWITH 'Files'").firstMatch
-      try ios.run(.clk(title, "title", 20), .exp(filesItem.shown(5)))
-      if ios.app.buttons["Terminal"].exists {
+      try ios.run(.clk(title, "title", 20))
+      if ios.app.buttons["Terminal"].shown(5) {
         try ios.run(
           .act { $0.app.buttons["Terminal"].tap() },
           .exp(
             ios.match("identifier IN {'session-terminal', 'terminal-offline', 'terminal-starting'}")
               .firstMatch.shown()), .clk(title, "title", 20), .btn("Chat"),
-          .see("transcript-\(sid)", 30), .clk(title, "title", 20))
+          .see("transcript-\(sid)", 30))
       }
-      try ios.run(.clk(filesItem, "Files"), .see("README.md", 15), .shot("title-menu-files"))
-    } else {
-      ios.tap(ios.app.buttons["toggle-inspector"], "toggle-inspector")
     }
-    try ios.run(
-      .tap("src", 15), .tap("main.swift"),
-      .clk(ios.elem("workspace.viewer.mode").buttons["Edit"], "Edit"),
-      .fill(ios.elem("workspace.editor"), "// edited by the UI test\n", "editor"),
-      .exp(ios.waitUntil { save.isEnabled }), .act { _ in save.tap() },
-      .exp(ios.app.staticTexts["Saved"].shown() || !save.isEnabled),
-      .exp(
-        try TouchAppSession.env["OMNIGENT_UITEST_WORKSPACE"].map {
-          try String(contentsOfFile: "\($0)/src/main.swift", encoding: .utf8).contains(
-            "edited by the UI test")
-        } ?? true), .shot("file-edit-saved"))
   }
 }

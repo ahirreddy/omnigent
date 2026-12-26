@@ -94,26 +94,3 @@ private final class RunWorkflowContent: NativeSlot {
     close()
   }
 }
-struct SaveWorkflowSheet {
-  private static let nameLimit = 80
-  let source: WorkflowSaveSource
-  let close: @MainActor () -> Void
-  func makeView(in ctx: NativeViewContext = .init()) -> NativeView {
-    let name = NativeValue.local(String(source.initialName.prefix(Self.nameLimit)))
-    let panel = PageSheet("Save as workflow", action: "Save workflow", identifier: "save-workflow-save", in: ctx, cancel: close) {
-      guard !name.value.trimmed.isEmpty, source.blockedReason() == nil else { return }
-      source.save(name.value.trimmed)
-      close()
-    }
-    panel.fields.set([
-      ctx.muted("The agent saves this plan as a workflow you can run again from Run a workflow. It leaves out the details that change from run to run.", style: .body),
-      ctx.textField("Triage flaky tests", text: name.prefixing(Self.nameLimit), id: "save-workflow-name", focus: true),
-      ObservedContent { source.blockedReason().map { ctx.formDetail($0) } },
-    ])
-    panel.validate {
-      let blocked = source.blockedReason()
-      return .init(enabled: !name.value.trimmed.isEmpty && blocked == nil, reason: blocked)
-    }
-    return panel.named("save-workflow-sheet")
-  }
-}

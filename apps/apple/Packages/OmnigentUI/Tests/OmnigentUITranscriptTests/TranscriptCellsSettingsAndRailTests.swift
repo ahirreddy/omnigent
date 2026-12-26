@@ -143,9 +143,9 @@ struct NativeToolGroupCrossPlatformTests {
     func idx(_ id: String) throws -> Int { try req(model.index(of: id)) }
     func rowH(_ row: Int) -> CGFloat { model.height(at: row) }
     func rowRect(_ row: Int) -> CGRect { tableView.rect(ofRow: row) }
-    func workedFold() throws -> (Int, TranscriptTableFoldCell) {
+    func workedFold() throws -> (Int, TranscriptFoldCell) {
       let row = try req(model.rows.firstIndex { $0.kind == .worked })
-      return (row, try req(realizedCell(at: row) as? TranscriptTableFoldCell))
+      return (row, try req(realizedCell(at: row) as? TranscriptFoldCell))
     }
     func isReading(_ anchor: ReadingAnchor) -> Bool {
       readingAnchor().map { $0.id == anchor.id && abs($0.offset - anchor.offset) < 1 } ?? false

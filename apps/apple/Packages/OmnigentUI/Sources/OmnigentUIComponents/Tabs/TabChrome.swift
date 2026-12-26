@@ -7,7 +7,6 @@ import QuartzCore
 #if os(macOS)
   import AppKit
   typealias MacTabModeButtons = TabModeSwitchView
-  typealias MacTabOverflowFade = TabOverflowFadeMask
   typealias TabStripRail = MacTabScrollViewport
   typealias TabStripControlsRail = MacTabStripControlsView
 #else
@@ -176,7 +175,7 @@ final class TabFaceIcon: NativeLayoutView {
     }
     if newIcon || lastKind != tab.kind { (symbol.image, lastKind) = (favicon ?? .sym(tab.kind.systemImage, 12, .medium), tab.kind) }
     let tint: NativeColor = sel ? .primaryLabel : .secondaryLabel
-    symbol.tabTint(platformValue(mac: favicon == nil ? tint : nil, ios: tint))
+    symbol.setIconTint(platformValue(mac: favicon == nil ? tint : nil, ios: tint))
     let dot = tab.isPinned ? tab.status.pinnedDotColor : nil
     if marks == nil, dot != nil || tab.profileColor != nil || tab.agentControl != nil {
       let (pin, prof, agt) = (NativeView(), NativeView(), NativeIcon())
@@ -194,7 +193,7 @@ final class TabFaceIcon: NativeLayoutView {
     prof.setSurface(background: tab.profileColor?.resolved(in: env), border: surf, borderWidth: 1, cornerRadius: 3, continuous: false)
     if let ctrl = tab.agentControl {
       if ctrl != lastCtrl { agt.image = .sym(ctrl.badgeSymbol, 7, .bold) }
-      agt.tabTint(ctrl == .active ? .white : .secondaryLabel)
+      agt.setIconTint(ctrl == .active ? .white : .secondaryLabel)
       agt.setSurface(background: ctrl == .active ? NativeColor.systemAccent.resolved(in: env) : surf, border: .separator, borderWidth: 0.5, cornerRadius: 5.5, continuous: false)
     }
     lastCtrl = tab.agentControl
@@ -237,7 +236,7 @@ final class TabStatusMarkView: NativeLayoutView {
     glyph.isHidden = spec == nil
     if let (sym, size, col) = spec {
       if lastStatus != status { glyph.image = .sym(sym, size) }
-      glyph.tabTint(col)
+      glyph.setIconTint(col)
     }
     lastStatus = status
     requestLayout()
@@ -365,7 +364,7 @@ final class TabModeSwitchView: NativeLayoutView {
         btn.setButtonImage(.sym(side.systemImage, 12, active ? .semibold : .regular))
         btn.configureAccessibility(value: active ? "Shown" : "", role: .button, selected: active)
       }
-      btn.tabTint(active ? onCol : offCol)
+      btn.setButtonTint(active ? onCol : offCol)
     }
     if tintChg { (pill.backgroundColor, pill.borderColor) = (tint.withAlphaComponent(fillA).cgColor, tint.withAlphaComponent(brdA).cgColor) }
     if selChg { positionPill(animated: anim) }
@@ -501,9 +500,7 @@ enum TabPlatform {
     func tabNavOrder(_ els: [NativeView]) { setAccessibilityChildrenInNavigationOrder(els) }
     func tabSplitHinge() -> (compact: Bool, hinge: CGRect?) { (false, nil) }
   }
-  extension NativeIcon { func tabTint(_ color: NativeColor?) { contentTintColor = color } }
   extension ContentButton {
-    func tabTint(_ color: NativeColor?) { contentTintColor = color }
     func setAttributedLabel(_ text: NSAttributedString) { attributedTitle = text }
   }
   extension TabContextMenu {
@@ -548,9 +545,7 @@ enum TabPlatform {
     func tabMin(_ val: CGFloat) -> NSLayoutConstraint { constraint(greaterThanOrEqualToConstant: val) }
     func tabEq(_ val: CGFloat) -> NSLayoutConstraint { constraint(equalToConstant: val) }
   }
-  extension NativeIcon { func tabTint(_ color: NativeColor?) { tintColor = color } }
   extension ContentButton {
-    func tabTint(_ color: NativeColor?) { tintColor = color }
     func setAttributedLabel(_ text: NSAttributedString) { setAttributedTitle(text, for: .normal) }
   }
   @MainActor enum MobileTabMenu {

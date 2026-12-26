@@ -71,10 +71,8 @@ rule on the desktop shell.
 
 ## Tools
 
-- `Tools/` (local services, seeding, smoke tests) touches only the gitignored
-  `.native-lab-server/`. `just apple-smoke-stream` is a strict real-model gate
-  that is currently expected to fail. Report its result honestly. Never fake
-  progressive streaming or relax `--require-incremental`.
+- `Tools/` (local services, seeding, mock model) touches only the gitignored
+  `.native-lab-server/`.
 
 ## Checks before handing off
 
@@ -112,21 +110,13 @@ tests take the real mouse and keyboard and need automation mode
 (`sudo automationmodetool enable-automationmode-without-authentication` once per machine).
 
 ```sh
-just apple-uitest-ios "iPad Air 13-inch (M4)"                    # every iOS UI test
-just apple-uitest-ios "iPhone 17 Pro" TranscriptActionsUITests   # one class
-just apple-uitest-ios <UDID> WorkspaceUITests/testFileOpensInEditAndSaves
+just apple-test-ios                                              # iOS unit + UI tests
 just apple-uitest-mac WindowChromeUITests                        # Mac (OmnigentMac)
 just apple-test-ui                                               # both Mac editions, every test
 ```
 
-The iOS recipe needs the local server on 127.0.0.1:6767 with the mock-model agent
-(`just apple-services start`, `just apple-mock-agent`; `just apple-seed-large` for the palette
-paging test). It first runs `Tools/seed-ui-test-fixtures.py`, which writes the "UI test fixture"
-session (an exchange with a tool call and a link, bound to a small workspace) into the server's
-database and has the online host launch its runner, which the file panel needs; set `OMNIGENT_LAB_RUNTIME` to the server's `.native-lab-server` when it runs from
-another checkout. The session id and workspace reach the tests as `TEST_RUNNER_OMNIGENT_UITEST_*`.
-Tests that need it share `Tests/OmnigentUITests/LiveServerUITestSupport.swift` (launch on a
-session link, identifiers, waits); write new ones against it and accessibility identifiers.
+Live-server UI tests read session and workspace IDs from `TEST_RUNNER_OMNIGENT_UITEST_*`
+against the local server on 127.0.0.1:6767 (`just apple-services start`, `just apple-mock-agent`).
 iOS menu items do not carry SwiftUI identifiers, so tests find them by label. Launch arguments
 shadow `UserDefaults` writes for the whole run, so do not set a default the test then changes.
 

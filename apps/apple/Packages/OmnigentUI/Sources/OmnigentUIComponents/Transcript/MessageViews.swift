@@ -172,15 +172,13 @@ struct InterruptedLabel {
   static let (title, symbol): (LocalizedStringResource, String) = ("Interrupted", "stop.circle")
   var identifier: String { "message-interrupted-\(rowID)" }
   func makeView(in ctx: TabCtx) -> NativeView {
-    macAccessory(.interrupted, rowID: rowID, in: ctx)
-      ?? TurnStatusRow.make(glyph: contentIcon(Self.symbol), label: ctx.muted(String(localized: Self.title))).named(identifier)
+    TurnStatusRow.make(glyph: contentIcon(Self.symbol), label: ctx.muted(String(localized: Self.title))).named(identifier)
   }
 }
 struct UnsupportedContentView {
   let activity: Activity
   let rowID: String
   func makeView(in ctx: TabCtx) -> NativeView {
-    if let view = macAccessory(.unsupported(activity), rowID: rowID, in: ctx) { return view }
     let (key, disc, secs) = ("unsupported-\(rowID)-\(activity.title)", RowDisclosure(ctx), activity.details)
     let has = !secs.isEmpty
     return ObservedContent {
@@ -312,14 +310,12 @@ struct UserPromptToggle {
   let collapses: Bool
   let toggle: @MainActor () -> Void
   func makeView(in ctx: TabCtx) -> NativeView {
-    macAccessory(.promptToggle(title: title, collapses: collapses), in: ctx, onToggle: toggle)
-      ?? ContentAction(title, in: ctx, action: toggle).tabWith { if !collapses { $0.identify("user-prompt-show-more") } }
+    ContentAction(title, in: ctx, action: toggle).tabWith { if !collapses { $0.identify("user-prompt-show-more") } }
   }
 }
 struct AttachedPathChips {
   let mentions: [UserPrompt.Mention]
   func makeView(in ctx: TabCtx) -> NativeView {
-    if let view = macAccessory(.mentions(mentions), in: ctx) { return view }
     let chips: [NativeView] = mentions.map { mention in
       let lbl = ctx.text(mention.path, style: .caption1, lines: 1).tabWith { $0.lineBreakMode = .byTruncatingMiddle }
       return hRow(Gap.tiny, insets: .edges(Gap.small, Gap.tiny), [contentIcon(mention.symbol, size: 14), lbl])
@@ -363,7 +359,7 @@ nonisolated enum PromptCommandAttribute: AttributedStringKey {
     #endif
   }
   #if os(macOS)
-    var geometry = BoundedCache<String, TranscriptAttachmentImage.Geometry>(limit: 256)
+    var geometry = BoundedCache<String, MacChatImageView.Geometry>(limit: 256)
   #endif
   func data(for reference: String) async throws -> Data { try await cache.image(reference, on: page) { [read] in try await read(reference) } }
 }
@@ -377,7 +373,6 @@ nonisolated extension Attachment {
 struct AttachmentStrip {
   let attachments: [Attachment]
   func makeView(in ctx: TabCtx) -> NativeView {
-    if let view = macAccessory(.attachments(attachments), in: ctx) { return view }
     let open = ctx.conversationActions.openAttachment
     return FlowLayout(spacing: Gap.small, views: attachments.map { file in
       @MainActor func chip() -> NativeView {
@@ -412,13 +407,6 @@ struct ReasoningRowView {
     return duration.map { "Thought for \($0.formatted(.number.precision(.fractionLength(1)))) seconds" } ?? "Thought for a few seconds"
   }
   func makeView(in ctx: TabCtx) -> NativeView { TranscriptInlineStep(.thought(row), in: ctx) }
-}
-@MainActor func macAccessory(_ accessory: TranscriptTableAccessory, rowID: String = "", in ctx: TabCtx, onToggle: (@MainActor () -> Void)? = nil) -> NativeView? {
-  #if os(macOS)
-    MacMessageAccessory(accessory, rowID: rowID, in: ctx, onToggle: onToggle)
-  #else
-    nil
-  #endif
 }
 nonisolated struct DesignRequest: Hashable, Sendable {
   enum Kind: Hashable, Sendable { case element, drawing }

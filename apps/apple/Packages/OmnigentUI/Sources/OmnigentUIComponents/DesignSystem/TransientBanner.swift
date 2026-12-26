@@ -245,12 +245,6 @@ public final class CopyConfirmationHost: NativeLayoutView {
   public var content: NativeView? { get { overlay.content } set { overlay.content = newValue } }
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize { overlay.preferredSize(in: limit) }
 }
-struct ConfirmedCopyButton {
-  let title, systemImage, text, confirmation: String
-  func entry(in context: NativeViewContext) -> TabMenuEntry {
-    .action(.init(title: title, symbol: systemImage) { [copy = context.copyWithConfirmation] in copy(text, confirmation: confirmation) })
-  }
-}
 /// Single-line or multi-line text field bound to a `NativeValue<String>`.
 @MainActor public final class ContentField: NativeLayoutView {
   /// Navigation and editing keys that a form can intercept before the editor handles them.

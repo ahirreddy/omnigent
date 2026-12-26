@@ -4,4 +4,4 @@ The macOS Developer ID build (`OmnigentMac`) uses Chromium Embedded Framework (C
 
 ## Prebuilt engine pipeline
 
-`apps/apple/scripts/fetch-cef.sh` fetches and verifies the pinned CEF distribution in `apps/apple/scripts/engine/omnigent-cef.lock`, builds `libcef_dll_wrapper`, and stages the result under `apps/apple/Vendor/cef/out`.
+`apps/apple/scripts/fetch-cef.sh` fetches and verifies the pinned CEF distribution, builds `libcef_dll_wrapper`, and stages the result under `apps/apple/Vendor/cef/out`.

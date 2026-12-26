@@ -18,9 +18,15 @@ pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspaceDirectoryPage"))] pub struct DirectoryPage { pub directory: WorkspacePath, pub entries: Vec<WorkspaceEntry>, pub next_cursor: Option<String> }
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspacePathSearchResult"))] pub struct PathSearchResult { pub directory: WorkspacePath, pub entries: Vec<WorkspaceEntry>, pub has_more: bool, pub truncated: bool }
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspaceChangedFile"))] pub struct ChangedFileEntry { pub path: WorkspacePath, pub status: ChangeStatus, pub size: Option<u64>, pub modified_at: Option<i64>, pub lines_added: Option<u64>, pub lines_removed: Option<u64> }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ChangesList { pub entries: Vec<ChangedFileEntry>, pub has_more: bool }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspaceChanges"))] pub struct ChangesList {
+        #[cfg_attr(feature = "uniffi", uniffi(name = "files"))] pub entries: Vec<ChangedFileEntry>,
+        pub totals: ChangeTotals, pub has_more: bool,
+    }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspaceChangeTotals"))] pub struct ChangeTotals { pub created: u64, pub modified: u64, pub deleted: u64, pub lines_added: u64, pub lines_removed: u64 }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct WorkspaceEnvironment { pub id: String, pub name: Option<String>, pub role: Option<String>, pub environment_type: Option<String>, pub root: Option<String>, pub home: Option<String>, pub unconfined: Option<bool> }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct WorkspaceEnvironment {
+        pub id: String, pub name: Option<String>, pub role: Option<String>, pub environment_type: Option<String>,
+        pub root: Option<String>, pub home: Option<String>, pub unconfined: Option<bool>, pub is_primary: bool,
+    }
 }
 
 impl EntryKind {
@@ -37,20 +43,28 @@ impl ChangeStatus {
 }
 impl ChangesList {
     methods! {
-        #[must_use] pub fn totals(&self) -> ChangeTotals => "Totals across entries; unknown counts are skipped." {
-            let mut totals = ChangeTotals::default();
-            for e in &self.entries {
-                match e.status { ChangeStatus::Created => totals.created += 1, ChangeStatus::Modified | ChangeStatus::Unknown { .. } => totals.modified += 1, ChangeStatus::Deleted => totals.deleted += 1 }
-                totals.lines_added = totals.lines_added.saturating_add(e.lines_added.unwrap_or(0));
-                totals.lines_removed = totals.lines_removed.saturating_add(e.lines_removed.unwrap_or(0));
-            }
-            totals
+        #[must_use] pub fn new(mut entries: Vec<ChangedFileEntry>, has_more: bool) -> Self => "Builds a path-sorted change list with precomputed totals." {
+            entries.sort_by(|l, r| l.path.cmp(&r.path));
+            let totals = compute_totals(&entries);
+            Self { entries, totals, has_more }
         }
+        #[must_use] pub fn totals(&self) -> ChangeTotals => "Totals across entries; unknown counts are skipped." { compute_totals(&self.entries) }
         #[must_use] pub fn sorted_by_path(&self) -> Vec<ChangedFileEntry> => "Entries sorted by path." {
             let mut entries = self.entries.clone();
             entries.sort_by(|l, r| l.path.cmp(&r.path));
             entries
         }
+    }
+}
+methods! {
+    fn compute_totals(entries: &[ChangedFileEntry]) -> ChangeTotals {
+        let mut totals = ChangeTotals::default();
+        for e in entries {
+            match e.status { ChangeStatus::Created => totals.created += 1, ChangeStatus::Modified | ChangeStatus::Unknown { .. } => totals.modified += 1, ChangeStatus::Deleted => totals.deleted += 1 }
+            totals.lines_added = totals.lines_added.saturating_add(e.lines_added.unwrap_or(0));
+            totals.lines_removed = totals.lines_removed.saturating_add(e.lines_removed.unwrap_or(0));
+        }
+        totals
     }
 }
 impl WorkspaceEnvironment {
@@ -122,7 +136,7 @@ methods! {
                 Value::Object(o) => (opt_array(o, "data")?.or(opt_array(o, "entries")?).ok_or("`data` is missing")?, opt_bool(o, "has_more")?.unwrap_or(false)),
                 _ => return Err("changes is not an object".to_owned()),
             };
-            Ok(ChangesList { entries: entries.iter().map(changed_entry).collect::<Result<Vec<_>, _>>()?, has_more })
+            Ok(ChangesList::new(entries.iter().map(changed_entry).collect::<Result<Vec<_>, _>>()?, has_more))
         })
     }
     fn environment(value: &Value) -> Result<WorkspaceEnvironment, String> {
@@ -130,10 +144,13 @@ methods! {
         let empty = Map::new();
         let meta = opt_object(o, "metadata")?.unwrap_or(&empty);
         let reachable = opt_object(meta, "reachable")?;
+        let id = req_str(o, "id")?;
+        let role = opt_str(meta, "role")?;
+        let is_primary = role.as_deref() == Some("primary") || id == "default";
         Ok(build! { WorkspaceEnvironment {
-            id: req_str(o, "id")?, name: opt_str(o, "name")?, role: opt_str(meta, "role")?,
+            id, name: opt_str(o, "name")?, role,
             environment_type: opt_str(meta, "environment_type")?, root: opt_str(meta, "root")?, home: opt_str(meta, "home")?,
-            unconfined: reachable.map(|r| opt_bool(r, "unconfined")).transpose()?.flatten(),
+            unconfined: reachable.map(|r| opt_bool(r, "unconfined")).transpose()?.flatten(), is_primary,
         } })
     }
     pub(super) fn single_environment(value: &Value) -> Result<WorkspaceEnvironment, WorkspaceError> { decode("environment", || environment(value)) }
@@ -150,7 +167,7 @@ mod tests {
         #[test] fn tree_sort_totals_rooting_and_decoders() {
             let mut entries = vec![mk("b.rs", EntryKind::File), mk("Zeta", EntryKind::Directory), mk("A.md", EntryKind::File), mk("alpha", EntryKind::Directory), mk("a.md", EntryKind::File)];
             sort_for_tree(&mut entries);
-            let tot = ChangesList { entries: vec![ch(Some(u64::MAX), Some(u64::MAX)), ch(Some(1), Some(1)), ch(None, None)], has_more: false }.totals();
+            let tot = ChangesList::new(vec![ch(Some(u64::MAX), Some(u64::MAX)), ch(Some(1), Some(1)), ch(None, None)], false).totals();
             let (src, root) = (WorkspacePath::parse("src").unwrap(), WorkspacePath::root());
             let (echoed, bare) = (json!({"path": "src/lib.rs", "type": "file"}), json!({"path": "lib.rs", "type": "file"}));
             for_cases! { (v, r, want) in {

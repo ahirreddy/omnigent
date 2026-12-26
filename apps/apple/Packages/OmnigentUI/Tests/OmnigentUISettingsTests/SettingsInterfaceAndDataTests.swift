@@ -181,12 +181,6 @@ struct SettingsCrossPlatformLogicTests {
         code.reload()
       }
       code.size = CodeTypography.defaultSize
-      chk(
-        try TextExportDocument(file: TextExportDocument(text: "héllo").fileWrapper()).text
-          == "héllo")
-      #expect(throws: CocoaError.self) {
-        try TextExportDocument(file: FileWrapper(regularFileWithContents: Data([0xFF, 0xFE])))
-      }
       let entries = [
         PickerVisibilityEntry(name: "codex", title: "Codex", group: .harnesses),
         .init(name: "polly", title: "Polly", group: .agents),
@@ -235,12 +229,18 @@ struct SettingsCrossPlatformLogicTests {
             Side.answer(panel: .OK, panelURL: tempURL("\(UUID())/no-write.txt"))
             _ = (MessageTextExport.save("text", name: "sample.txt", from: $0.host), $0.settle(0.2))
           }, .exp(Side.record.alertMessages == ["Could Not Save"]),
-          form(
-            PickerVisibilitySetting(
-              source: PickerVisibilitySource(server: "one") {
-                attempts.value += 1
-                return attempts.value == 1 ? .failed("Offline") : .loaded(entries)
-              })), .tasks, .has("Offline"), .btn(0), .tasks, .has("Showing all 2."), .btn(0),
+          .show(
+            {
+              let slot = NativeSlot()
+              var env = Ctx(view: slot)
+              env.settingsDefaults = store
+              slot.content = PickerVisibilityControls(
+                source: PickerVisibilitySource(server: "one") {
+                  attempts.value += 1
+                  return attempts.value == 1 ? .failed("Offline") : .loaded(entries)
+                }, in: env)
+              return slot
+            }()), .tasks, .has("Offline"), .btn(0), .tasks, .has("Showing all 2."), .btn(0),
           .sht(),
           .act { scr in
             let polly = try scr.button("settings.picker-visibility-toggle-polly")

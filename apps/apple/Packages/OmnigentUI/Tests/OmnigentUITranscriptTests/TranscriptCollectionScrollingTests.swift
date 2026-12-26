@@ -185,7 +185,7 @@
       )
       try await withCollection(shellLive) { scr, ctrl in
         let idx = try req(ctrl.model.index(of: "tool:last"))
-        let shell = try req(ctrl.realizedHost(at: idx) as? TranscriptCollectionShellView)
+        let shell = try req(ctrl.realizedHost(at: idx) as? TranscriptShellCell)
         let closed = ctrl.model.height(at: idx)
         _ = (shell.header.toggle.tap(), await scr.settle())
         var done = tRes("last-result", "last")

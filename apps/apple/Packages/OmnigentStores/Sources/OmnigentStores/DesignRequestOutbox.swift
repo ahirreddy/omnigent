@@ -518,10 +518,6 @@ nonisolated public struct WorkspacePathSearchResult: Hashable, Sendable {
   public var canBrowseHost: Bool { ownerMayBrowse() }
   /// The session's working folder while its environment metadata loads.
   public var workingFolder: String? { environment?.root ?? sessionFolder() }
-  /// Resolves a missing working folder when resolving absolute or home-relative citations.
-  public func prepareFolderNavigation() async {
-    if workingFolder?.hasPrefix("/") != true { await loadEnvironment() }
-  }
   private func browse(_ path: String) throws -> WorkspaceBrowseLocation {
     try core.workspaceBrowseLocation(
       sessionId: sessionID, environmentId: environmentID, path: path, allowHost: canBrowseHost)

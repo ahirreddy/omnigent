@@ -54,6 +54,7 @@ pub_enums! {
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PersistMode { Session, Always }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum NativeDeliveryState { Ready, Sending, Unconfirmed }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum DeliveredVerdict { Accept, Decline, Cancel }
 }
 
 enum_table! {
@@ -68,7 +69,7 @@ pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct RememberScope { pub tool: String, pub host: Option<String> }
     #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CommandApproval { pub command: String, pub cwd: Option<String>, pub reason: Option<String> }
     #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AntigravityPermission { pub action_description: Option<String>, pub always_allow_pattern: Option<String> }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct NativeDelivery { pub state: NativeDeliveryState, pub attempt: String, pub action: Option<ElicitationAction> }
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct NativeDelivery { pub state: NativeDeliveryState, pub attempt: String, pub verdict: Option<DeliveredVerdict> }
     #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct PermissionOptions {
         pub allow_all_edits: bool, pub allow_auto_mode: bool, pub permission_directories: Vec<String>,
         pub remember: Option<RememberScope>, pub plan: Option<String>, pub command: Option<CommandApproval>,
@@ -94,14 +95,22 @@ impl RememberScope {
     methods! { #[must_use] pub fn label(&self) -> &str => "The host when present, else the tool." { self.host.as_deref().unwrap_or(&self.tool) } }
 }
 
+impl DeliveredVerdict {
+    methods! {
+        pub(super) const fn matches_action(self, action: &ElicitationAction) -> bool {
+            matches!((self, action), (Self::Accept, ElicitationAction::Accept) | (Self::Decline, ElicitationAction::Decline) | (Self::Cancel, ElicitationAction::Cancel))
+        }
+    }
+}
+
 impl NativeDelivery {
     methods! {
         fn parse(value: Option<&Value>) -> Option<Self> {
             let obj = value?.as_object()?;
             let attempt = obj.get("attempt")?.as_str().filter(|a| !a.is_empty())?;
             let state = str_table!(obj.get("state")?.as_str()?; "ready" => NativeDeliveryState::Ready, "sending" => NativeDeliveryState::Sending, "unconfirmed" => NativeDeliveryState::Unconfirmed,)?;
-            let action = obj.get("action").and_then(Value::as_str).and_then(|s| str_table!(s; "accept" => ElicitationAction::Accept, "decline" => ElicitationAction::Decline, "cancel" => ElicitationAction::Cancel,));
-            (state == NativeDeliveryState::Ready || action.is_some()).then(|| Self { state, attempt: attempt.to_owned(), action })
+            let verdict = obj.get("action").and_then(Value::as_str).and_then(|s| str_table!(s; "accept" => DeliveredVerdict::Accept, "decline" => DeliveredVerdict::Decline, "cancel" => DeliveredVerdict::Cancel,));
+            (state == NativeDeliveryState::Ready || verdict.is_some()).then(|| Self { state, attempt: attempt.to_owned(), verdict })
         }
     }
 }

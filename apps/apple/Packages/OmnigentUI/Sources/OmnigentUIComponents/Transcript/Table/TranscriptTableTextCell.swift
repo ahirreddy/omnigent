@@ -1,17 +1,24 @@
+import CoreGraphics
+import Foundation
+import OmnigentCoreFFI
+import OmnigentPlatform
+import QuartzCore
+
 #if os(macOS)
   import AppKit
-  import OmnigentCoreFFI
-  import OmnigentPlatform
-  import QuartzCore
+#else
+  import UIKit
+#endif
 
+#if os(macOS)
   final class TranscriptTableTextCell: TranscriptNativeCellView, TranscriptTableCell {
     static let drawsNowBelow = 1_200
     static var assistive = TranscriptTableAssistive()
     static let workedLabelHeight: CGFloat = NativeLabel(
       "Worked for 1s", font: .preferredFont(forTextStyle: .caption1), lines: 1
     ).intrinsicContentSize.height.rounded(.up)
-    let (style, folds, bubbleView, linkWatcher):
-      (TranscriptTableTextStyle, TranscriptTableFolds, TranscriptTableBubbleView, TranscriptLinkWatcher)
+    let (style, disclosures, bubbleView, linkWatcher):
+      (TranscriptTableTextStyle, TranscriptDisclosures, TranscriptTableBubbleView, TranscriptLinkWatcher)
     private(set) var (kind, message, accessoryViews) = (
       nil as TrCellKind?, nil as TrMsg?, [] as [any TranscriptTableAccessorySurface]
     )
@@ -26,8 +33,8 @@
       nil as Task<Void, Never>?
     )
     var texts: [MessageTextContentView] { runs.compactMap { if case .live(let view) = $0 { view } else { nil } } }
-    init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds = TranscriptTableFolds()) {
-      (self.style, self.folds, bubbleView, linkWatcher) = (style, folds, TranscriptTableBubbleView(), TranscriptLinkWatcher())
+    init(style: TranscriptTableTextStyle, disclosures: TranscriptDisclosures = TranscriptDisclosures()) {
+      (self.style, self.disclosures, bubbleView, linkWatcher) = (style, disclosures, TranscriptTableBubbleView(), TranscriptLinkWatcher())
       super.init(frame: .zero)
       bubbleView.isHidden = true
       addSubview(bubbleView)
@@ -44,8 +51,8 @@
       guard
         let msg = style.streaming.message(for: row, style: style)
           ?? TrMsg.make(
-            row, ramp: style.ramp, expandsPrompt: folds.isExpanded(row.id, isLive: false),
-            expandsOrigin: folds.isExpanded(SessionOrigin.disclosureKey(row.id), isLive: false),
+            row, ramp: style.ramp, expandsPrompt: disclosures.isOpen(row.id),
+            expandsOrigin: disclosures.isOpen(SessionOrigin.disclosureKey(row.id)),
             commands: style.promptCommands, attachmentOnlyAnswers: style.usesNativeTableGrid,
             awaitingPrompts: style.usesNativeTableGrid),
         let textStyle = style.style
@@ -135,7 +142,7 @@
       var adopted: [any TranscriptTableAccessorySurface] = []
       for (idx, acc) in accessories.enumerated() {
         let kept = accessoryViews.indices.contains(idx) ? accessoryViews[idx] : nil
-        let renderer = TranscriptTableAccessoryRenderer(acc, style: style, width: width)
+        let renderer = TranscriptTableAccessoryRenderer(acc, style: style)
         let view: any TranscriptTableAccessorySurface
         if let kept, renderer.accepts(kept) {
           view = kept
@@ -171,7 +178,7 @@
     }
     private func toggleFold(_ fold: TrMsg.PromptFold?, key: String) {
       guard let fold else { return }
-      folds.setExpanded(fold == .collapsed, for: key)
+      disclosures.setOpen(fold == .collapsed, for: key)
       MainRunLoop.onMain { [weak self] in self?.showAgain() }
     }
     func showAgain() {
@@ -416,12 +423,12 @@
     ) -> (any TranscriptTableBlockSurface)? {
       guard let req = MacMermaidCard.request(for: blk, style: style) else { return nil }
       let key = MacMermaidCard.sourceKey(rowID: shown.id, piece: piece)
-      let showsCode = folds.isExpanded(key, isLive: false)
+      let showsCode = disclosures.isOpen(key)
       let matches: @MainActor (TranscriptTableTextCell) -> Bool = { $0.shown?.id == shown.id && $0.shown?.version == shown.version }
       let refresh = { [weak self] in MainRunLoop.onMain { [weak self] in if let self, matches(self) { showAgain() } } }
       let choose = { [weak self] (code: Bool) in
         guard let self, matches(self) else { return }
-        folds.setExpanded(code, for: key)
+        disclosures.setOpen(code, for: key)
         refresh()
       }
       if !showsCode, let img = RichBlockRenderer.shared.cached(req), let ctx = style.environment.values {
@@ -631,15 +638,12 @@
   final class TranscriptMessageActionsView: TranscriptFlippedView {
     private(set) var (buttons, isShown) = ([] as [TranscriptMessageActionButton], false)
     var (focusChanged, submitPending): ((() -> Void)?, (() -> Void)?) = (nil, nil)
-    private let (timestamp, copyReset) = (NativeLabel("", secondary: true, lines: 1), TranscriptCopyReset())
-    private var (performs, submitButton, awaitingLabel, shownAwaiting) = (
-      [] as [@MainActor () -> Void], nil as NSButton?, nil as NSTextField?, nil as TranscriptAwaitingPrompt?
+    private let timestamp = NativeLabel("", secondary: true, lines: 1)
+    private var buttonMap: [MessageActionItem.Kind: TranscriptMessageActionButton] = [:]
+    private var (submitButton, awaitingLabel, shownAwaiting) = (
+      nil as NSButton?, nil as NSTextField?, nil as TranscriptAwaitingPrompt?
     )
-    private var (copyIndex, shownItems, shownTimestamp) = (nil as Int?, [] as [ShownItem], nil as String?)
-    private struct ShownItem: Equatable {
-      var systemImage, title, identifier: String
-      var unavailableReason: String?
-    }
+    private var (shownIDs, shownTimestamp) = ([] as [String], nil as String?)
     init() {
       super.init(frame: .zero)
       timestamp.font = .preferredFont(forTextStyle: .caption1)
@@ -669,34 +673,16 @@
       }
     }
     func show(_ items: [MessageActionItem], timestamp date: Date?, hover: NSColor? = nil, awaiting: TranscriptAwaitingPrompt? = nil) {
-      performs = items.map(\.perform)
-      for btn in buttons { btn.hoverColor = hover }
-      copyIndex = items.firstIndex { $0.kind == .copy }
-      let looks = items.map { ShownItem(systemImage: $0.systemImage, title: $0.title, identifier: $0.identifier, unavailableReason: $0.unavailableReason) }
       let stamp = date.map { MessageTimestamp.format($0, now: Date()) }
-      let captionChanged = shownAwaiting != awaiting
-      shownAwaiting = awaiting
-      guard looks != shownItems || stamp != shownTimestamp else {
-        if captionChanged { layOutControls() }
-        return
-      }
-      (shownItems, shownTimestamp) = (looks, stamp)
-      copyReset.cancel()
-      for btn in buttons { btn.removeFromSuperview() }
-      buttons = items.enumerated().map { idx, item in
-        let btn = TranscriptMessageActionButton(
-          image: Self.symbol(item.systemImage, title: item.title), target: self, action: #selector(press(_:)))
+      let ids = items.map(\.identifier)
+      let layoutDirty = ids != shownIDs || stamp != shownTimestamp || shownAwaiting != awaiting
+      (shownIDs, shownTimestamp, shownAwaiting) = (ids, stamp, awaiting)
+      buttons = syncMessageActionButtons(items, in: self, buttons: &buttonMap) { [weak self] btn in
+        btn.hoverColor = hover
         btn.focusChanged = { [weak self] in self?.focusChanged?() }
-        (btn.hoverColor, btn.isBordered, btn.contentTintColor, btn.tag, btn.isEnabled) = (
-          hover, false, .secondaryLabel, idx, item.unavailableReason == nil
-        )
-        btn.setToolTip(item.unavailableReason ?? item.title)
-        btn.a11y(id: item.identifier, label: item.title)
-        addSubview(btn)
-        return btn
       }
       (timestamp.value, timestamp.isHidden) = (stamp ?? "", stamp == nil)
-      layOutControls()
+      if layoutDirty { layOutControls() }
     }
     private func layOutControls() {
       let target = Theme.Control.target
@@ -747,25 +733,7 @@
         submitButton?.isHidden = true
       }
     }
-    private static var symbols: [String: NSImage] = [:]
-    private static func symbol(_ name: String, title: String) -> NSImage {
-      if let kept = symbols[name] { return kept }
-      let img = NSImage(systemSymbolName: name, accessibilityDescription: title) ?? NSImage()
-      symbols[name] = img
-      return img
-    }
     @objc private func submitNow() { submitPending?() }
-    @objc private func press(_ sender: NSButton) {
-      guard performs.indices.contains(sender.tag) else { return }
-      performs[sender.tag]()
-      guard sender.tag == copyIndex else { return }
-      sender.image = NativeImage.symbol("checkmark")
-      sender.a11y(label: "Copied")
-      copyReset.schedule { [weak sender] in
-        sender?.image = NativeImage.symbol("doc.on.doc")
-        sender?.a11y(label: "Copy")
-      }
-    }
   }
   @MainActor struct TranscriptTableAssistive {
     var keyboardNavigates: @MainActor () -> Bool = { NSApplication.shared.isFullKeyboardAccessEnabled }
@@ -783,11 +751,89 @@
       }
     }
   }
-  final class TranscriptMessageActionButton: NSButton {
-    static let hoverFade: CFTimeInterval = 0.16
+#endif
+@MainActor func syncMessageActionButtons(
+  _ items: [MessageActionItem], in parent: NativeView,
+  buttons: inout [MessageActionItem.Kind: TranscriptMessageActionButton],
+  font: NativeFont? = nil, enabled: Bool = true,
+  configure: (TranscriptMessageActionButton) -> Void = { _ in }
+) -> [TranscriptMessageActionButton] {
+  for kind in buttons.keys where !items.contains(where: { $0.kind == kind }) {
+    buttons.removeValue(forKey: kind)?.removeFromSuperview()
+  }
+  return items.map { item in
+    let btn = buttons[item.kind] ?? {
+      let created = TranscriptMessageActionButton.makeActionButton()
+      buttons[item.kind] = created
+      parent.addSubview(created)
+      return created
+    }()
+    configure(btn)
+    btn.show(item, font: font, enabled: enabled)
+    return btn
+  }
+}
+final class TranscriptMessageActionButton: NativeButtonBase {
+  static let hoverFade: CFTimeInterval = 0.16
+  private var item: MessageActionItem?
+  private let copyReset = TranscriptCopyReset()
+  static func makeActionButton() -> TranscriptMessageActionButton {
+    #if os(macOS)
+      TranscriptMessageActionButton(frame: .zero)
+    #else
+      TranscriptMessageActionButton(type: .system)
+    #endif
+  }
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    #if os(macOS)
+      (title, isBordered, imagePosition, contentTintColor) = ("", false, .imageOnly, .secondaryLabel)
+    #else
+      (tintColor, isPointerInteractionEnabled) = (.secondaryLabel, true)
+    #endif
+    setPrimaryAction(target: self, action: #selector(pressAction))
+  }
+  required init?(coder: NSCoder) { nil }
+  func show(_ next: MessageActionItem, font: NativeFont? = nil, enabled: Bool = true) {
+    let changed = item?.identifier != next.identifier || item?.systemImage != next.systemImage
+    if changed { copyReset.cancel() }
+    item = next
+    a11y(id: next.identifier, help: next.unavailableReason)
+    isEnabled = enabled && next.unavailableReason == nil
+    setToolTip(next.unavailableReason ?? next.title)
+    #if os(iOS)
+      if let font { setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(font: font), forImageIn: .normal) }
+    #endif
+    if changed { setCopied(false) }
+  }
+  @objc private func pressAction() {
+    guard isEnabled, let item else { return }
+    item.perform()
+    guard item.kind == .copy else { return }
+    setCopied(true)
+    copyReset.schedule { [weak self] in self?.setCopied(false) }
+  }
+  private func setCopied(_ copied: Bool) {
+    guard let item else { return }
+    let (sym, label) = (copied ? "checkmark" : item.systemImage, copied ? sloc("Copied") : item.title)
+    #if os(macOS)
+      image = Self.cachedSymbol(sym, title: label)
+    #else
+      setImage(UIImage(systemName: sym), for: .normal)
+    #endif
+    a11y(label: label)
+  }
+  #if os(macOS)
+    private static var symbols: [String: NSImage] = [:]
     var (focusChanged, hoverColor): ((() -> Void)?, NSColor?) = (nil, nil)
     private var hoverArea: NSTrackingArea?
     private(set) var isHovered = false
+    private static func cachedSymbol(_ name: String, title: String) -> NSImage {
+      if let kept = symbols[name] { return kept }
+      let img = NSImage(systemSymbolName: name, accessibilityDescription: title) ?? NSImage()
+      symbols[name] = img
+      return img
+    }
     override func accessibilityPerformPress() -> Bool { isEnabled && sendAction(action, to: target) }
     override func becomeFirstResponder() -> Bool {
       let became = super.becomeFirstResponder()
@@ -822,5 +868,5 @@
       layer.backgroundColor = ((hovered && isEnabled ? hoverColor : nil) ?? .clear).cgColor
       CATransaction.commit()
     }
-  }
-#endif
+  #endif
+}

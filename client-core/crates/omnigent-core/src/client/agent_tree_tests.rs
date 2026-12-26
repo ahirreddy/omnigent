@@ -96,7 +96,7 @@ fn status_names_roles_and_tree_walk() {
         cut.chars().count() == PREVIEW_CHARS + 1 && cut.ends_with('\u{2026}');
         tree.root_id == "conv_root" && tree.subagent_count() == 3;
         tree.nodes[0].name == "Claude Code" && tree.nodes[0].preview.as_deref() == Some("Done");
-        tree.nodes[2].status.activity == NeedsYou && tree.nodes[3].routed_model.as_deref() == Some("claude-sonnet");
+        tree.nodes[2].activity == NeedsYou && tree.nodes[3].routed_model.as_deref() == Some("claude-sonnet");
     }
     chk! { bad => Err(SessionError::MalformedResponse { .. }); }
     eqs! {
@@ -150,7 +150,7 @@ fn legacy_parent_cycles_and_native_harnesses() {
         .map(|n| format!("{}:{}", n.harness.as_deref().unwrap_or("-"), n.is_side_chat))
         .collect::<Vec<_>>()
         .join(" ");
-    asserts! { t_leg.root_id == "conv_p" && t_leg.nodes[0].status.activity == Disconnected; t_cyc.nodes[0].preview.is_none() && reads == 1; }
+    asserts! { t_leg.root_id == "conv_p" && t_leg.nodes[0].activity == Disconnected; t_cyc.nodes[0].preview.is_none() && reads == 1; }
     eqs! {
         (shape(&t_cyc).as_str(), got.as_str()) => ("conv_r/-/0/2 conv_a/conv_r/1/1 conv_leaf/conv_a/2/0 conv_b/conv_r/1/0", "-:false claude-native:false codex-native:false pi-native:false codex-native:true");
     }

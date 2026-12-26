@@ -4,6 +4,7 @@ import CoreVideo
 import Foundation
 import OmnigentCoreFFI
 import OmnigentInput
+import OmnigentTestSupport
 import Synchronization
 import Testing
 import VideoToolbox

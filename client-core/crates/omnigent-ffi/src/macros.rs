@@ -15,9 +15,6 @@ pub(crate) fn u32_of(value: usize) -> u32 {
 pub(crate) fn u64_of(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
-pub(crate) fn usize_of(value: u64) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
-}
 pub(crate) fn to_entries<K, V, E>(map: BTreeMap<K, V>, f: impl Fn(K, V) -> E) -> Vec<E> {
     map.into_iter().map(|(k, v)| f(k, v)).collect()
 }
@@ -191,40 +188,6 @@ macro_rules! enum_from {
     };
 }
 
-macro_rules! mirror_enum {
-    (@def $(#[$m:meta])* $N:ident { $($V:ident),+ }) => {
-        $(#[$m])* #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)] pub enum $N { $($V,)+ }
-    };
-    (@to $N:ident => $W:path { $($V:ident),+ }) => {
-        impl From<$N> for $W { fn from(value: $N) -> Self { match value { $($N::$V => Self::$V,)+ } } }
-    };
-    (@from $N:ident <= $W:path { $($V:ident),+; $Fb:ident }) => {
-        impl From<$W> for $N {
-            fn from(value: $W) -> Self {
-                use $W as Src;
-                match value { $(Src::$V => Self::$V,)+ Src::Unknown { .. } => Self::$Fb }
-            }
-        }
-    };
-    () => {};
-    ($(#[$m:meta])* pub enum $N:ident => $W:path { $($V:ident),+ $(,)? } $($rest:tt)*) => {
-        $crate::macros::mirror_enum!(@def $(#[$m])* $N { $($V),+ });
-        $crate::macros::mirror_enum!(@to $N => $W { $($V),+ });
-        $crate::macros::mirror_enum! { $($rest)* }
-    };
-    ($(#[$m:meta])* pub enum $N:ident <= $W:path { $($V:ident),+ $(,)?; fallback: $Fb:ident } $($rest:tt)*) => {
-        $crate::macros::mirror_enum!(@def $(#[$m])* $N { $($V),+ });
-        $crate::macros::mirror_enum!(@from $N <= $W { $($V),+; $Fb });
-        $crate::macros::mirror_enum! { $($rest)* }
-    };
-    ($(#[$m:meta])* pub enum $N:ident <=> $W:path { $($V:ident),+ $(,)?; fallback: $Fb:ident } $($rest:tt)*) => {
-        $crate::macros::mirror_enum!(@def $(#[$m])* $N { $($V),+ });
-        $crate::macros::mirror_enum!(@to $N => $W { $($V),+ });
-        $crate::macros::mirror_enum!(@from $N <= $W { $($V),+; $Fb });
-        $crate::macros::mirror_enum! { $($rest)* }
-    };
-}
-
 macro_rules! export_fns {
     () => {};
     ($(#[$m:meta])* const fn $n:ident($($a:ident : $t:ty),* $(,)?) -> $r:ty => $b:expr; $($rest:tt)*) => {
@@ -362,5 +325,5 @@ macro_rules! fns {
 
 pub(crate) use {
     bidi_struct_from, debug_name, entry_pairs, enum_from, export_fns, export_impl, ffi_enums,
-    ffi_records, fns, impl_fns, map_struct, mirror_enum, session_methods, struct_from,
+    ffi_records, fns, impl_fns, map_struct, session_methods, struct_from,
 };

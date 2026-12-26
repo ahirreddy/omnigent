@@ -204,7 +204,7 @@
       tab.tabA11y(on: select, sel: selected, shown: shown, live: live, role: .button)
       if !tab.isPinned && offersModes, let mode = tab.viewMode {
         let ctrls = contentView.ensure(&modes) {
-          MobileTabModeSwitch { [weak self] side in if let id = self?.display?.tab.id { self?.perform?(id, .mode(side)) } }
+          TabModeSwitchView { [weak self] side in if let id = self?.display?.tab.id { self?.perform?(id, .mode(side)) } }
         }
         ctrls.isHidden = false
         ctrls.show(mode, in: env)

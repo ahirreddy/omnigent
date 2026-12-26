@@ -641,7 +641,7 @@ session_methods! {
     post set_view(active_session_id: Option<String>, window_focused: bool) => Msg::View(View { active_session_id, focused: window_focused });
     post set_notifications_allowed(allowed: bool) => Msg::NotificationsAllowed(allowed);
     fwd interrupt(session_id: String = r) -> ();
-    async fn resolve_decision(session_id: String, decision_id: String, response: DecisionResponse) -> () => |s| async move { s.resolve_decision(&session_id, &decision_id, &response.into()).await };
+    async fn resolve_decision(session_id: String, decision_id: String, response: DecisionResponse) -> () => |s| async move { s.resolve_decision(&session_id, &decision_id, &response).await };
     fn composer_text(session_id: String) -> Result<String> => |s| s.composer_text(&session_id);
     fn update_composer(session_id: String, text: String) -> Result<()> => |s| s.update_composer(&session_id, &text);
     fn attachment_draft(session_id: String) -> Result<AttachmentDraft> => |s| s.attachment_draft(&session_id).map(Into::into);

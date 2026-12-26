@@ -39,7 +39,7 @@ pub_structs! {
         pub retry: RetryConfig, pub max_reconnects: u32, pub ping_interval_ms: u64, pub silence_timeout_ms: u64, pub input_interval_ms: u64, pub client_name: String,
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct TimerToken { pub kind: TimerKind, pub id: u64 }
-    #[derive(Debug, Clone, PartialEq)] pub struct ViewportRequest { pub viewport: Viewport, pub mobile: MobileEmulation }
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteViewportRequest"))] pub struct ViewportRequest { pub viewport: Viewport, pub mobile: MobileEmulation }
 }
 
 impl Default for AttachConfig {

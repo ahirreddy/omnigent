@@ -43,7 +43,6 @@ impl_fns! {
         pub(crate) fn obj(self, key: &str) -> Result<Option<Self>, String> => opt_field!(self, key, "an object", Value::Object(v) => Self(v));
         pub(crate) fn nested(self, outer: &str, inner: &str) -> Result<Option<String>, String> =>
             Ok(self.obj(outer)?.map(|child| child.str(inner)).transpose()?.flatten());
-        pub(crate) fn has(self, key: &str) -> bool => self.0.contains_key(key);
         pub(crate) fn get(self, key: &str) -> Option<&'a Value> => self.0.get(key);
         pub(crate) fn next_last_id(self) -> Result<Option<String>, String> =>
             if self.opt_bool("has_more")? == Some(true) { self.non_empty("last_id") } else { Ok(None) };

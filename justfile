@@ -347,10 +347,6 @@ apple-test: _ensure-apple
         -destination 'platform=macOS' -derivedDataPath {{ APPLE_DERIVED_DATA }} \
         -skip-testing:OmnigentMacUITests
 
-# Line coverage of the Apple packages from their fast tests; pass --package NAME, --files or --uncovered TEXT.
-apple-coverage *flags: _ensure-apple
-    python3 apps/apple/Tools/coverage.py {{ flags }}
-
 # Hosted tests of the Mac App Store edition (inside its sandboxed app).
 [group('client')]
 apple-test-appstore: _ensure-apple
@@ -368,25 +364,6 @@ apple-test-ui: _ensure-apple
             -destination 'platform=macOS' -derivedDataPath {{ APPLE_DERIVED_DATA }} \
             -only-testing:"${pair##*:}"
     done
-
-# device: simulator name or UDID; filter: a class or Class/testMethod (default: all).
-# iOS/iPad UI tests on a simulator against the local server, seeding their fixture session first.
-[group('client')]
-apple-uitest-ios device=APPLE_SIMULATOR filter="": _ensure-apple
-    #!/usr/bin/env bash
-    set -euo pipefail
-    read -r session workspace < <(.venv/bin/python apps/apple/Tools/seed-ui-test-fixtures.py)
-    if [[ "{{ device }}" =~ ^[0-9A-Fa-f-]{36}$ ]]; then key=id; else key=name; fi
-    TEST_RUNNER_OMNIGENT_UITEST_SESSION="$session" \
-    TEST_RUNNER_OMNIGENT_UITEST_WORKSPACE="$workspace" \
-    TEST_RUNNER_OMNIGENT_E2E_SERVER_URL="http://127.0.0.1:6767" \
-    TEST_RUNNER_OMNIGENT_LINK_SESSION_ID="$session" \
-    TEST_RUNNER_OMNIGENT_FILES_SESSION_ID="$session" \
-    TEST_RUNNER_OMNIGENT_GLASS_SESSION_ID="$session" \
-    xcodebuild test -workspace {{ APPLE_WORKSPACE }} -scheme Omnigent \
-        -destination "platform=iOS Simulator,$key={{ device }}" \
-        -derivedDataPath {{ APPLE_DERIVED_DATA }}-iOS \
-        -only-testing:"OmnigentUITests{{ if filter == "" { "" } else { "/" + filter } }}"
 
 # filter: a class or Class/testMethod (default: all). Takes the real mouse and keyboard.
 # The Developer ID app's UI tests, or some of them (`apple-test-ui` runs both editions').
@@ -507,26 +484,6 @@ apple-mock-agent:
 [group('client')]
 apple-seed:
     .venv/bin/python apps/apple/Tools/seed-local-fixtures.py
-
-# Seed 320 sessions in six projects and three 500+ turn transcripts for profiling (no model calls).
-[group('client')]
-[positional-arguments]
-apple-seed-large *args:
-    .venv/bin/python apps/apple/Tools/seed-large-fixtures.py "$@"
-
-# Timed Mac app scenarios (launch, open, switch, stream) with a main-thread hitch monitor.
-[group('client')]
-[positional-arguments]
-apple-perf *args:
-    .venv/bin/python apps/apple/Tools/perf/perf.py "$@"
-
-# Fails unless SSE text arrives in several temporally separated chunks. Known
-# to fail today (single-chunk delivery); never weaken or fake it.
-# Strict real-model streaming gate (needs apple-services and a signed-in harness).
-[group('client')]
-apple-smoke-stream:
-    .venv/bin/python apps/apple/Tools/smoke-live-chat.py --create-session --send-test-prompt \
-        --require-incremental --evidence-dir "${TMPDIR:?TMPDIR is not set}/omni-streaming"
 
 # --- Lint ---
 

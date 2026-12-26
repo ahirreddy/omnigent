@@ -12,24 +12,29 @@ pub use omnigent_core::remote_browser::{
     ChromeState as ChromeBrowserState, ChromeTabAction as ChromeBrowserAction,
     ClosedReason as RemoteBrowserClosedReason, CursorImage as RemoteCursorImage,
     ParameterSets as H264ParameterSets, Placement as RemotePlacement, VideoFrame,
-    fit_to_window as remote_viewport_fit, place as remote_viewport_placement,
+    ViewportRequest as RemoteViewportRequest, fit_to_window as remote_viewport_fit,
+    place as remote_viewport_placement,
 };
 use omnigent_protocol::remote_browser as wire;
 pub use omnigent_protocol::remote_browser::{
-    CreatedBy as TabCreator, DialogKind as RemoteDialogKind, DialogOpened as RemoteBrowserDialog,
-    Handoff as RemoteBrowserHandoff, NavState as RemoteBrowserNav, Owner as ControlOwner,
-    Rect as RemoteRect, ScrollMetrics as RemoteScrollMetrics, SelectionState as RemoteSelection,
-    Stats as RemoteBrowserStats, TabClosedReason as RemoteTabClosedReason, TextRange as ImeRange,
-    Viewport as RemoteViewport,
+    AgentActivity as RemoteBrowserAgentActivity, AttachMode as RemoteBrowserMode,
+    CodecPreference as StreamCodec, CreatedBy as TabCreator, DialogKind as RemoteDialogKind,
+    DialogOpened as RemoteBrowserDialog, EditOp as RemoteEditOp, Handoff as RemoteBrowserHandoff,
+    ImeEvent as ImeInput, ImeOp, KeyKind, KeyframeReason, MobileEmulation as RemoteMobileEmulation,
+    MouseButton, MouseKind, NavOp, NavState as RemoteBrowserNav, Owner as ControlOwner,
+    Quality as StreamQuality, Rect as RemoteRect, ScrollMetrics as RemoteScrollMetrics,
+    SelectionState as RemoteSelection, Settings as RemoteBrowserSettings,
+    SettingsUpdate as RemoteBrowserSettingsUpdate, Stats as RemoteBrowserStats, StillKind,
+    TabClosedReason as RemoteTabClosedReason, TextInputMode as TextInputKind,
+    TextInputUpdate as RemoteBrowserTextInput, TextRange as ImeRange, TouchEvent as TouchInput,
+    TouchKind, Viewport as RemoteViewport, ViewportScope as RemoteViewportScope,
 };
 use serde_json::Value;
 
 use crate::client::ClientCore;
 use crate::errors::{CoreError, error_kind_map};
 use crate::host::{HttpRequest, MessageSink, TransportError, WebSocketHandle};
-use crate::macros::{
-    enum_from, export_fns, ffi_enums, ffi_records, mirror_enum, session_methods, struct_from,
-};
+use crate::macros::{enum_from, export_fns, ffi_enums, ffi_records, session_methods, struct_from};
 
 #[path = "remote_browser_driver.rs"]
 pub(crate) mod driver;
@@ -60,24 +65,7 @@ fn invalid_input(error: &core::InputError) -> CoreError {
     }
 }
 
-mirror_enum! {
-    pub enum RemoteBrowserMode => wire::AttachMode { View, Control }
-    pub enum TextInputKind <= wire::TextInputMode { None, Text, Tel, Url, Email, Numeric, Decimal, Search; fallback: Text }
-    pub enum RemoteMobileEmulation <=> wire::MobileEmulation { Off, Layout, Site; fallback: Off }
-    pub enum RemoteEditOp => wire::EditOp { Copy, Cut, Paste, SelectAll, Undo, Redo, Delete }
-    pub enum TouchKind => wire::TouchKind { Start, Move, End, Cancel }
-    pub enum StreamQuality <=> wire::Quality { Low, Medium, High; fallback: Medium }
-    pub enum StreamCodec <=> wire::CodecPreference { Auto, H264, Jpeg; fallback: Auto }
-    pub enum StillKind => wire::StillKind { Still, Thumbnail }
-    pub enum KeyframeReason => wire::KeyframeReason { DecoderError, Flush, Gap, User }
-    pub enum MouseKind => wire::MouseKind { Move, Down, Up, Wheel, Leave }
-    pub enum MouseButton => wire::MouseButton { Left, Middle, Right }
-    pub enum KeyKind => wire::KeyKind { RawKeyDown, KeyUp, Char }
-    pub enum ImeOp => wire::ImeOp { SetComposition, Commit, Finish, Cancel }
-    pub enum NavOp => wire::NavOp { Navigate, Back, Forward, Reload, Stop }
-}
-
-fn mode_of(mode: &wire::AttachMode) -> RemoteBrowserMode {
+fn known_mode(mode: &wire::AttachMode) -> RemoteBrowserMode {
     if *mode == wire::AttachMode::Control {
         RemoteBrowserMode::Control
     } else {
@@ -88,10 +76,6 @@ fn mode_of(mode: &wire::AttachMode) -> RemoteBrowserMode {
 ffi_enums! {
     [Clone, Copy, PartialEq, Eq, Hash]
     pub enum ControlHolder { Nobody, This, Other }
-    [Clone, Copy, PartialEq, Eq, Hash]
-    pub enum RemoteBrowserAgentActivity { Active, Idle }
-    [Clone, Copy, PartialEq, Eq, Hash]
-    pub enum RemoteViewportScope { Tab, Control }
     pub enum RemoteBrowserFailure {
         AuthenticationRequired { detail: String },
         AccessDenied { detail: String, mode: RemoteBrowserMode },
@@ -119,28 +103,10 @@ ffi_records! {
     }
     [Clone, PartialEq]
     pub struct RemoteBrowserCursor { keyword: String, custom: Option<RemoteCursorImage> }
-    [Clone, Copy, PartialEq]
-    pub struct RemoteBrowserTextInput { mode: TextInputKind, caret: Option<RemoteRect> }
-    [Clone, Copy, PartialEq]
-    pub struct RemoteViewportRequest { viewport: RemoteViewport, mobile: RemoteMobileEmulation }
     [Clone, Copy, PartialEq, Eq, Hash]
     pub struct RemoteBrowserCapabilities {
         viewport_scope: bool, mobile_emulation: bool, edit: bool,
         selection: bool, scroll_metrics: bool, touch: bool,
-    }
-    [Clone, Copy, PartialEq]
-    pub struct TouchInput {
-        kind: TouchKind, id: u32, x: f64, y: f64,
-        radius: Option<f64>, pressure: Option<f64>, modifiers: u32,
-    }
-    [Clone, Copy, PartialEq]
-    pub struct RemoteBrowserSettings {
-        max_fps: u32, quality: StreamQuality, scale: f64, codec: StreamCodec,
-    }
-    [Clone, Copy, PartialEq]
-    pub struct RemoteBrowserSettingsUpdate {
-        max_fps: Option<u32>, quality: Option<StreamQuality>, scale: Option<f64>,
-        codec: Option<StreamCodec>, stats: Option<bool>,
     }
     [Clone, PartialEq, Eq]
     pub struct ChromeBrowserFrame { width: u32, height: u32, jpeg: Vec<u8> }
@@ -168,10 +134,6 @@ ffi_records! {
     pub struct KeyInput {
         kind: KeyKind, mac_key_code: Option<u16>, hid_usage: Option<u32>, code: Option<String>,
         key: String, text: Option<String>, modifiers: u32, repeat: bool,
-    }
-    [Clone, PartialEq, Eq]
-    pub struct ImeInput {
-        op: ImeOp, text: Option<String>, selection: Option<ImeRange>, replacement: Option<ImeRange>,
     }
     pub struct RemoteBrowserNotice { message: String, user_facing: bool }
     pub struct BrowserActionRequest {
@@ -209,16 +171,9 @@ struct_from! {
                 Some(wire::Holder::This) => ControlHolder::This,
                 Some(wire::Holder::Other | wire::Holder::Unknown { .. }) => ControlHolder::Other,
             },
-            agent: c.agent.and_then(|a| match a {
-                wire::AgentActivity::Active => Some(RemoteBrowserAgentActivity::Active),
-                wire::AgentActivity::Idle => Some(RemoteBrowserAgentActivity::Idle),
-                wire::AgentActivity::Unknown { .. } => None,
-            }),
+            agent: c.agent.filter(|a| !a.is_unknown()),
         },
     };
-    wire::TextInputUpdate => RemoteBrowserTextInput { into: [mode], set(i): { caret: i.caret_rect } };
-    wire::Settings => RemoteBrowserSettings { same: [max_fps, scale], into: [quality, codec] };
-    RemoteBrowserSettingsUpdate => wire::SettingsUpdate { same: [max_fps, scale, stats], opt_into: [quality, codec] };
     omnigent_core::reducer::BrowserActionRequest => BrowserActionRequest {
         same: [session_id, action_id, action],
         set(r): { args_json: Value::Object(r.args).to_string() },
@@ -229,7 +184,7 @@ enum_from! {
     core::AttachFailure => RemoteBrowserFailure {
         unit: [WrongReplica],
         S::AuthenticationRequired { detail } => Self::AuthenticationRequired { detail },
-        S::AccessDenied { detail, mode } => Self::AccessDenied { detail, mode: mode_of(&mode) },
+        S::AccessDenied { detail, mode } => Self::AccessDenied { detail, mode: known_mode(&mode) },
         S::ServerError { reason } => Self::ServerError { reason },
         S::ProtocolUnsupported { detail } => Self::ProtocolUnsupported { detail },
         S::ProtocolViolation { code, reason } => Self::ProtocolViolation { code, reason },
@@ -238,7 +193,7 @@ enum_from! {
     };
     core::ConnectionState => RemoteBrowserConnection {
         unit: [Idle, Connecting, Stopped],
-        S::Attached { mode } => Self::Attached { mode: mode_of(&mode) },
+        S::Attached { mode } => Self::Attached { mode: known_mode(&mode) },
         S::Reconnecting { reason, failures, delay_ms } => Self::Reconnecting { reason: reason.into(), failures, delay_ms },
         S::Closed { reason } => Self::Closed { reason },
         S::Failed { error } => Self::Failed {
@@ -313,7 +268,7 @@ impl ClientCore {
                 tab_id,
                 sandbox,
                 options: core::AttachOptions {
-                    mode: mode.into(),
+                    mode,
                     slice_key: host_id,
                 },
             },

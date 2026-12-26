@@ -6,8 +6,6 @@ import OmnigentPlatform
 #if os(macOS)
   import AppKit
   typealias RoutingParagraph = NSTextField
-  typealias MacSystemNoticeCell = TranscriptSystemNoticeCell
-  typealias MacSideQuestionActivity = TranscriptSideQuestionCard
 #else
   import UIKit
   typealias RoutingParagraph = UITextView
@@ -219,16 +217,15 @@ final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlas
   #if os(macOS)
     var kind: TranscriptTableCellKind? { .systemNotice }
     private var noticeValues: TabCtx? { style.environment.values }
-    convenience init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds) {
-      self.init(style: style, isExpanded: { folds.isExpanded($0, isLive: false) }, setExpanded: { folds.setExpanded($1, for: $0) })
-    }
   #else
     var kind: TranscriptTableCellKind? { .native(.activity) }
     private var noticeValues: TabCtx? { style.environment.unobservedValues }
-    convenience init(style: TranscriptCollectionTextStyle, disclosures: TranscriptDisclosures) {
-      self.init(style: style, isExpanded: { disclosures.isOpen($0) }, setExpanded: { disclosures.setOpen($1, for: $0, notify: true) })
-    }
   #endif
+  convenience init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures) {
+    self.init(
+      style: style, isExpanded: { disclosures.isOpen($0) },
+      setExpanded: { disclosures.setOpen($1, for: $0, notify: platformValue(mac: false, ios: true)) })
+  }
   init(style: TranscriptNativeTextStyle, isExpanded: @escaping (String) -> Bool, setExpanded: @escaping (String, Bool) -> Void) {
     (self.style, isExpandedState, setExpandedState) = (style, isExpanded, setExpanded)
     super.init(frame: .zero)
@@ -391,12 +388,11 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
     nil as Row?, CGFloat(0), -1, nil as String?, nil as TranscriptPieceSlot?)
   private(set) var height: CGFloat = 0
   var changed: (() -> Void)?
+  private let prose: TranscriptSecondaryProse
   #if os(macOS)
-    private var answer: MacSentMessageBody?
     private var sideQuestionValues: TabCtx? { style.environment.values }
   #else
     private let environment: TranscriptCollectionRowEnvironment
-    private let prose: TranscriptSecondaryProse
     private var sideQuestionValues: TabCtx? { style.environment.unobservedValues }
   #endif
   init(style: TranscriptNativeTextStyle) {
@@ -413,11 +409,16 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       btn.isPointerInteractionEnabled = true
       openTab = btn
       environment = TranscriptCollectionRowEnvironment(style.environment)
-      prose = TranscriptSecondaryProse(environment: style.environment, usesSecondaryColor: false) {
-        let rich = style.environment.unobservedValues?.markdownOutputRendering == .rich
-        return style.isEnabled && rich ? style.palette : nil
-      }
     #endif
+    prose = TranscriptSecondaryProse(environment: style.environment, usesSecondaryColor: false) { [weak style] in
+      guard let style else { return nil }
+      #if os(macOS)
+        let values = style.environment.values
+      #else
+        let values = style.environment.unobservedValues
+      #endif
+      return style.isEnabled && values?.markdownOutputRendering == .rich ? style.palette : nil
+    }
     openTabBox = SizedContent(openTab, width: Theme.Control.target, height: Theme.Control.target)
     super.init(frame: .zero)
     configureSemanticGroup()
@@ -462,22 +463,7 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       let noSummary = source != nil || act.summary.isEmpty
       (summary.isHidden, summary.value) = (noSummary, source != nil ? "" : act.summary)
     }
-    #if os(macOS)
-      if let source {
-        if inner >= MessageTextContentView.minimumWidth, let split = MacSentMessageBody.split(for: source, style: style) {
-          closeRichAnswer()
-          let body = answer ?? MacSentMessageBody(frame: .zero)
-          body.sizeChanged = { [weak self] in self?.resized() }
-          body.show(source, pieces: split.pieces, style: style, width: inner)
-          (answer, answerSlot.content, answerSlot.isHidden) = (body, body, false)
-        } else {
-          if answer != nil { clearAnswer() }
-          showRichAnswer(source, width: inner)
-        }
-      } else { clearAnswer() }
-    #else
-      if source == nil { clearAnswer() }
-    #endif
+    if source == nil { clearAnswer() }
     place()
   }
   private func configureAppearance(_ row: Row, ctx: TabCtx, canOpen: Bool) {
@@ -539,12 +525,7 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
     (richSlot, richSource) = (nil, nil)
   }
   private func clearAnswer() {
-    #if os(macOS)
-      answer?.close()
-      answer = nil
-    #else
-      prose.close()
-    #endif
+    prose.close()
     closeRichAnswer()
     (answerSlot.content, answerSlot.isHidden) = (nil, true)
   }
@@ -555,29 +536,29 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
   }
   private func place() {
     let pad = inset
-    #if os(macOS)
-      contentStack.insets = .init(pad)
-      height = ceil(cardRow.preferredSize(in: .init(width: cardWidth)).height)
-    #else
-      let source = row?.activity?.detail("answer")
-      contentStack.insets = .init(top: pad, leading: pad, bottom: source == nil ? pad : 0, trailing: pad)
-      if let source {
-        let rtl = style.layoutDirection == .rightToLeft
-        (answerSlot.content, answerSlot.isHidden) = (nil, true)
-        let topH = ceil(cardRow.preferredSize(in: .init(width: cardWidth)).height)
-        let origin = cgPoint(rtl ? pad : pad + 3, topH + Gap.small)
-        if let span = prose.show(source, streaming: false, in: self, at: origin, width: inner) {
-          closeRichAnswer()
-          height = ceil(origin.y + span + pad)
-        } else {
-          contentStack.insets = .init(pad)
-          showRichAnswer(source, width: inner)
-          height = ceil(cardRow.preferredSize(in: .init(width: cardWidth)).height)
-        }
+    let source = row?.activity?.detail("answer")
+    contentStack.insets = .init(top: pad, leading: pad, bottom: source == nil ? pad : 0, trailing: pad)
+    if let source {
+      let rtl = style.layoutDirection == .rightToLeft
+      (answerSlot.content, answerSlot.isHidden) = (nil, true)
+      let topH = ceil(cardRow.preferredSize(in: .init(width: cardWidth)).height)
+      let origin = cgPoint(rtl ? pad : pad + 3, topH + Gap.small)
+      #if os(macOS)
+        let proseSource = inner >= MessageTextContentView.minimumWidth ? source : nil
+      #else
+        let proseSource: String? = source
+      #endif
+      if let span = prose.show(proseSource, streaming: false, in: self, at: origin, width: inner) {
+        closeRichAnswer()
+        height = ceil(origin.y + span + pad)
       } else {
+        contentStack.insets = .init(pad)
+        showRichAnswer(source, width: inner)
         height = ceil(cardRow.preferredSize(in: .init(width: cardWidth)).height)
       }
-    #endif
+    } else {
+      height = ceil(cardRow.preferredSize(in: .init(width: cardWidth)).height)
+    }
     cardRow.frame = cgRect(0, 0, cardWidth, height)
     cardRow.layoutNow()
   }

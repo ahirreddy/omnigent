@@ -1,13 +1,13 @@
 //! Omnigent policy, MCP, workflow, and mirrored subagent decision tests.
 
-use super::tests::{card, chk, form_resp, ok_fix, ok_fix_form, ok_post, req, vals};
+use super::tests::{card, chk, form_resp, form_vals, ok_fix, ok_fix_form, ok_post, req};
 use super::*;
 use crate::{auth::endpoint::ServerEndpoint, client::test_support::fixture_json, testing::eqs};
 use DecisionKind as Kind;
 use DecisionResponse as Resp;
 use omnigent_protocol::{FromWire, ServerStreamEvent};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 #[test]
 fn policy_ask_mcp_forms_url_and_workflow_questions() {
@@ -37,7 +37,9 @@ fn policy_ask_mcp_forms_url_and_workflow_questions() {
         .map(|f| format!("{}:{}", f.key, f.required))
         .collect();
     chk(
-        &opt.result_for(&Resp::Form(vals(r#"{"version":"2.4.0","attempts":0}"#))),
+        &opt.result_for(&Resp::Form {
+            values: form_vals(r#"{"version":"2.4.0","attempts":0}"#),
+        }),
         "BelowMinimum",
     );
     eqs! {
@@ -65,7 +67,9 @@ fn mirrored_subagent_requests_route_to_child_and_retire_on_parent() {
             "codex-request-user-input" | "pi-editor" => form_resp(&entry["answer"]),
             "omni-policy-ask" => Resp::Decline,
             "mcp-url" | "kiro-unconfirmed" => Resp::Approve,
-            "agy-permission" => Resp::ApprovePersist(PersistMode::Always),
+            "agy-permission" => Resp::ApprovePersist {
+                mode: PersistMode::Always,
+            },
             other => panic!("no response for {other}"),
         };
         let http = d
@@ -92,7 +96,13 @@ fn mirrored_subagent_requests_route_to_child_and_retire_on_parent() {
     }
     assert!(!parent.needs_response());
     chk(
-        &parent.prepare_resolve(&ids[0], &Resp::Form(BTreeMap::new()), false),
+        &parent.prepare_resolve(
+            &ids[0],
+            &Resp::Form {
+                values: HashMap::new(),
+            },
+            false,
+        ),
         "AlreadyResolved",
     );
 }

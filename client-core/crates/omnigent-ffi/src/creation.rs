@@ -9,7 +9,7 @@ pub use omnigent_core::creation::{
     HostEntry, HostWorktree,
 };
 use omnigent_core::fork as fork_core;
-pub use omnigent_core::fork::{ForkHost, ForkStart};
+pub use omnigent_core::fork::{ForkHost, ForkModelCatalog, ForkStart};
 use omnigent_core::nested_creation as nested_core;
 pub use omnigent_core::nested_creation::{NestedHostChoices, NestedRequest};
 use omnigent_core::sandbox as sandbox_core;
@@ -91,11 +91,6 @@ ffi_records! {
         host_id: Option<String>, start_unavailable_reason: Option<String>,
         ?hosts: Vec<ForkHost>, ?offers_sandbox: bool, ?is_coding: bool,
         ?source_sandbox_provider: Option<String>,
-    }
-    [Clone, PartialEq, Eq]
-    pub struct ForkModelCatalog {
-        models: Vec<ModelChoice>, selected_model: Option<String>, selected_effort: Option<String>,
-        default_efforts: Vec<String>, notice: Option<String>, blocked_reason: Option<String>,
     }
 }
 
@@ -192,9 +187,6 @@ struct_from! {
         same: [agent_id, directory, host_id, start_unavailable_reason, hosts, offers_sandbox, is_coding, source_sandbox_provider],
         vec_into: [agents],
     };
-    fork_core::ForkModelCatalog => ForkModelCatalog {
-        same: [selected_model, selected_effort, default_efforts, notice, blocked_reason], vec_into: [models],
-    };
     omnigent_core::events::MessageSent => MessageSent {
         same: [draft],
         set(s): { queued: s.submission.queued, item_id: s.submission.item_id, pending_id: s.submission.pending_id },
@@ -265,10 +257,8 @@ export_fns! {
         => core::CreationCatalog::from(catalog).readiness_warning(&agent_id, &host_id);
     fn harness_picker_notice(readiness: HarnessReadiness, harness: String) -> Option<HarnessPickerNotice>
         => readiness.picker_notice(&harness).map(|(label, blocks_selection)| HarnessPickerNotice { label: label.to_owned(), blocks_selection });
-    fn creation_validation_error(catalog: CreationCatalog, selection: CreationSelection, models: Vec<ModelChoice>) -> Option<String> => {
-        let models: Vec<_> = map_vec(models);
-        core::CreationCatalog::from(catalog).validate(&selection, &models).err().map(|e| e.to_string())
-    };
+    fn creation_validation_error(catalog: CreationCatalog, selection: CreationSelection, models: Vec<ModelChoice>) -> Option<String>
+        => core::CreationCatalog::from(catalog).validate(&selection, &models).err().map(|e| e.to_string());
     fn creation_approval_mode_menu(agent: CreationAgent) -> Option<ApprovalModeMenu>
         => launch_approval_menu(core::CreationAgent::from(agent).wrapper().as_deref());
     fn creation_starts_in_plan_mode(catalog: CreationCatalog, agent_id: String) -> bool
@@ -276,7 +266,7 @@ export_fns! {
     fn creation_offers_smart_routing(catalog: CreationCatalog, agent_id: String) -> bool
         => core::CreationCatalog::from(catalog).offers_smart_routing(&agent_id);
     fn nested_inherited_approval_mode(parent: SessionConfiguration, child: CreationAgent, same_host: bool) -> Option<String>
-        => nested_core::inherited_approval_mode(&parent.into(), &child.into(), same_host);
+        => nested_core::inherited_approval_mode(&parent, &child.into(), same_host);
     fn nested_host_choices(catalog: CreationCatalog, source_host_id: Option<String>) -> NestedHostChoices
         => NestedHostChoices::new(&core::CreationCatalog::from(catalog), source_host_id.as_deref());
     fn nested_unavailable_reason(
@@ -285,10 +275,8 @@ export_fns! {
         => core::CreationCatalog::from(catalog).nested_unavailable_reason(&agent_id, &host_id, source_host_id.as_deref());
     fn nested_creation_validation_error(
         catalog: CreationCatalog, selection: CreationSelection, models: Vec<ModelChoice>, source_host_id: Option<String>,
-    ) -> Option<String> => {
-        let models: Vec<_> = map_vec(models);
-        core::CreationCatalog::from(catalog).validate_nested(&selection, &models, source_host_id.as_deref()).err().map(|e| e.to_string())
-    };
+    ) -> Option<String>
+        => core::CreationCatalog::from(catalog).validate_nested(&selection, &models, source_host_id.as_deref()).err().map(|e| e.to_string());
     fn sandbox_provider_options(catalog: CreationCatalog) -> Vec<SandboxProviderOption> => {
         let c = core::CreationCatalog::from(catalog);
         c.capabilities.sandbox_provider_options().into_iter().map(|provider| SandboxProviderOption {
@@ -320,8 +308,8 @@ session_methods! {
     fwd probe_host_directory(host_id: String = r, path: Option<String> = d) -> Option<String>;
     fwd host_entries(host_id: String = r, path: String = r) -> Vec<HostEntry>;
     fwd host_worktrees(host_id: String = r, path: String = r) -> Vec<HostWorktree>;
-    fwd creation_models(agent_id: String = r, host_id: String = r) -> Vec<ModelChoice> => vec;
-    fwd sandbox_creation_models(agent_id: String = r, provider: String = r) -> Vec<ModelChoice> => vec;
+    fwd creation_models(agent_id: String = r, host_id: String = r) -> Vec<ModelChoice>;
+    fwd sandbox_creation_models(agent_id: String = r, provider: String = r) -> Vec<ModelChoice>;
     fwd create_session(selection: CreationSelection = r, title: String = r) -> CreationReceipt => into;
     fwd create_session_for_message(selection: CreationSelection = r, title: String = r, text: String = r) -> CreationReceipt => into;
     fwd send_first_message(session_id: String = r, text: String = r) -> MessageSent => into;
@@ -334,8 +322,8 @@ session_methods! {
     fwd fork_sandbox_defaults(source_id: String = r) -> ForkSandboxDefaults => into;
     fwd sandbox_runtime_host(session_id: String = r, account_id: String = r, expected_host_id: String = r, provider: String = r) -> Option<String>;
     fwd sandbox_operation(session_id: String = r, operation: SandboxOperation) -> SandboxOperationOutcome;
-    async fn fork_models(agent: CreationAgent, source: Option<SessionConfiguration>, host_id: Option<String>, provider: Option<String>) -> ForkModelCatalog => into |s| async move {
-        let (agent, source) = (agent.into(), source.map(Into::into).unwrap_or_default());
+    async fn fork_models(agent: CreationAgent, source: Option<SessionConfiguration>, host_id: Option<String>, provider: Option<String>) -> ForkModelCatalog => |s| async move {
+        let (agent, source) = (agent.into(), source.unwrap_or_default());
         s.fork_models(&agent, &source, host_id.as_deref(), provider.as_deref()).await
     };
     async fn create_sandbox_session(selection: CreationSelection, target: SandboxTarget, title: String) -> CreationReceipt => raw |this| {

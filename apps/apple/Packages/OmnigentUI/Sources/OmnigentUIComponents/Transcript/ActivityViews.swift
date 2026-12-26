@@ -93,7 +93,6 @@ struct DetailSectionsView {
 struct ActivityRowView: Equatable {
   let row: Row
   func makeView(in ctx: TabCtx) -> NativeView {
-    if row.activity != nil, let step = TranscriptWorkedContent.Step(.activity(row)) { return TranscriptInlineStep(step, in: ctx) }
     let act = row.activity ?? Activity(kind: .unknown, title: "Activity", summary: row.text)
     switch act.kind {
     case .reasoning: return ReasoningRowView(row: row, activity: act).makeView(in: ctx)
@@ -217,6 +216,37 @@ nonisolated extension FailureRecovery {
   var title: String { self == .continue ? "Retry" : "Resume" }
   var help: String { self == .continue ? "Continue the turn from where it stopped" : "Restart the agent and continue" }
 }
+private final class PersistentDisclosureView: NativeSlot {
+  private let (obs, detailSlot, button, makeDetail): (
+    NativeObservation, NativeSlot, ContentAction, @MainActor () -> NativeView
+  )
+  private let rtl: Bool
+  private var isOpen: Bool?
+  init(_ title: String, id: String, expanded: NativeValue<Bool>, in ctx: TabCtx, detail: @escaping @MainActor () -> NativeView) {
+    (obs, detailSlot, makeDetail, rtl) = (NativeObservation(), NativeSlot(), detail, ctx.isRightToLeft)
+    button = ContentAction(title, symbol: TranscriptChevron.symbol(expanded: expanded.value, rtl: ctx.isRightToLeft), in: ctx) {}
+    button.alignLeading()
+    button.identify(id)
+    super.init(frame: .zero)
+    button.invoke = { [weak self] in
+      expanded.value.toggle()
+      self?.sync(expanded.value)
+    }
+    content = vCol(Gap.small, [button, detailSlot])
+    obs.bind({ expanded.value }) { [weak self] open in self?.sync(open) }
+  }
+  required init?(coder: NSCoder) { nil }
+  private func sync(_ open: Bool) {
+    guard isOpen != open else { return }
+    isOpen = open
+    button.setPresentation(symbol: TranscriptChevron.symbol(expanded: open, rtl: rtl))
+    button.configureAccessibility(value: open ? "Expanded" : "Collapsed")
+    button.setAccessibilityExpandedState(open)
+    detailSlot.isHidden = !open
+    detailSlot.content = open ? makeDetail() : nil
+    invalidateMeasurement()
+  }
+}
 struct AnsweredDecisionRow {
   let row: Row
   let activity: Activity
@@ -224,7 +254,8 @@ struct AnsweredDecisionRow {
     let stack = vCol([makeHeader(in: ctx)], insets: .medium).card(in: ctx)
     for detail in activity.details {
       if detail.id == "plan" {
-        stack.append(contentDisclosure(detail.title, expanded: ctx.disc("answer-plan-\(row.id)"), in: ctx) { MarkdownView(detail.text).makeView(in: ctx) })
+        let key = "answered-plan-\(row.id)"
+        stack.append(PersistentDisclosureView(detail.title, id: key, expanded: ctx.disc(key), in: ctx) { MarkdownView(detail.text).makeView(in: ctx) })
       } else {
         stack.append(ctx.muted(detail.title, style: .caption1))
         stack.append(detail.id.hasPrefix("question-") ? SubmittedAnswerText(values: [detail.text]).makeView(in: ctx) : contentLabel(detail.text, font: ctx.font(.callout), selectable: true))
@@ -271,7 +302,7 @@ struct ErrorRowView {
       recText.map { contentCopy($0, label: "Copy Recovery Command", showsLabel: true, in: ctx).named("error-copy-recovery-\(row.id)") },
     ].compactMap(\.self)
     let diags = Self.diagnostics(for: activity)
-    let diagView = diags.isEmpty ? nil : contentDisclosure("View Diagnostics", expanded: ctx.disc("error-\(row.id)"), in: ctx) {
+    let diagView = diags.isEmpty ? nil : PersistentDisclosureView("View Diagnostics", id: "error-diagnostics-\(row.id)", expanded: ctx.disc("error-\(row.id)"), in: ctx) {
       DetailSectionsView(sections: diags, rowID: row.id).makeView(in: ctx)
     }
     let box = vCol([line, actViews.isEmpty ? nil : FlowLayout(spacing: Gap.small, views: actViews), diagView], insets: .medium)
@@ -299,30 +330,66 @@ struct ErrorSignInActions {
 }
 private final class SignInPanel: NativeSlot {
   private let (model, ctx): (ErrorSignInActions, TabCtx)
-  private var (request, code, note) = (nil as Task<Void, Never>?, nil as String?, nil as String?)
+  private let (signInButton, copyCodeButton, noteLabel): (ContentAction, ContentAction, ContentLabel)
+  private var (request, code, note, restoreCopy) = (
+    nil as Task<Void, Never>?, nil as String?, nil as String?, nil as Task<Void, Never>?
+  )
   init(model: ErrorSignInActions, context: TabCtx) {
     (self.model, self.ctx) = (model, context)
+    signInButton = context.button("Open Sign-In Link", symbol: "arrow.up.forward.square", id: "error-sign-in-\(model.rowID)") {}
+    copyCodeButton = ContentAction("Copy Code", symbol: "doc.on.doc", in: context) {}
+    copyCodeButton.identify("error-sign-in-code-\(model.rowID)")
+    noteLabel = context.muted("").named("error-sign-in-note-\(model.rowID)")
     super.init(frame: .zero)
+    signInButton.invoke = { [weak self] in self?.openLink() }
+    copyCodeButton.invoke = { [weak self] in self?.copyCode() }
+    content = vCol([FlowLayout(spacing: Gap.small, views: [signInButton, copyCodeButton]), noteLabel])
     refresh()
   }
   required init?(coder: NSCoder) { nil }
-  isolated deinit { request?.cancel() }
-  private func refresh() {
-    let btn = ctx.button(request == nil ? "Open Sign-In Link" : "Fetching Link…", symbol: "arrow.up.forward.square", id: "error-sign-in-\(model.rowID)", enabled: request == nil) { [weak self] in
-      guard let self, request == nil else { return }
-      note = nil
-      request = Task { [weak self, model] in
-        let outcome = await model.openSignIn()
-        guard let self, !Task.isCancelled else { return }
-        request = nil
-        (code, note) = ErrorSignInActions.display(outcome, previousCode: code)
-        refresh()
-      }
+  isolated deinit {
+    request?.cancel()
+    restoreCopy?.cancel()
+  }
+  private func openLink() {
+    guard request == nil else { return }
+    note = nil
+    request = Task { [weak self, model] in
+      let outcome = await model.openSignIn()
+      guard let self, !Task.isCancelled else { return }
+      request = nil
+      (code, note) = ErrorSignInActions.display(outcome, previousCode: code)
       refresh()
     }
-    let line = FlowLayout(spacing: Gap.small, views: [btn])
-    if let code { line.addSubview(contentCopy(code, label: "Copy Code \(code)", showsLabel: true, in: ctx).named("error-sign-in-code-\(model.rowID)")) }
-    content = vCol([line, note.map { ctx.muted($0).named("error-sign-in-note-\(model.rowID)") }])
+    refresh()
+  }
+  private func copyCode() {
+    guard let code else { return }
+    ctx.copyWithConfirmation(code, confirmation: "Copied")
+    copyCodeButton.configureAccessibility(label: "Copied")
+    copyCodeButton.setPresentation(title: "Copied", symbol: "checkmark")
+    restoreCopy?.cancel()
+    restoreCopy = Task { [weak self] in
+      guard await pauseFor(.seconds(2)), let self, let code = self.code else { return }
+      let title = "Copy Code \(code)"
+      copyCodeButton.configureAccessibility(label: title)
+      copyCodeButton.setPresentation(title: title, symbol: "doc.on.doc")
+    }
+  }
+  private func refresh() {
+    signInButton.setPresentation(title: request == nil ? "Open Sign-In Link" : "Fetching Link…")
+    signInButton.isEnabled = ctx.isEnabled && request == nil
+    copyCodeButton.isHidden = code == nil
+    if let code {
+      restoreCopy?.cancel()
+      let title = "Copy Code \(code)"
+      copyCodeButton.configureAccessibility(label: title)
+      copyCodeButton.setPresentation(title: title, symbol: "doc.on.doc")
+    }
+    copyCodeButton.isEnabled = ctx.isEnabled && code != nil
+    noteLabel.isHidden = note == nil
+    noteLabel.setContent(note ?? "")
+    invalidateMeasurement()
   }
 }
 func errorRecoveryLinks(_ row: Row, _ activity: Activity, in ctx: TabCtx) -> NativeView {

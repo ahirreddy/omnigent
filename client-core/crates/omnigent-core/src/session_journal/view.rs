@@ -20,19 +20,29 @@ pub_enums! {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TaskHistoryEntry { pub id: String, pub status: StepStatus, pub text: Option<String>, pub created_at: i64, pub restarted: bool }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TaskRow {
-        pub id: String, pub number: u32, pub name: String, pub state: StepState, pub native: bool, pub detail: Option<TaskDetail>,
-        pub goal: Option<String>, pub ended_at: Option<i64>, pub started_at: Option<i64>, pub counts_up: bool, pub action: Option<TaskAction>,
-        pub marker_id: Option<String>, pub failed_names: Vec<String>, pub depends_on_names: Vec<String>, pub pending_names: Vec<String>, pub history: Vec<TaskHistoryEntry>,
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TaskHistoryEntry {
+        pub id: String, pub status: StepStatus, pub label: String, pub text: Option<String>, pub created_at: i64, pub restarted: bool,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TaskRow {
+        pub id: String, pub number: u32, pub name: String, pub state: StepState, pub state_label: String,
+        pub native: bool, pub detail: Option<TaskDetail>, pub goal: Option<String>, pub ended_at: Option<i64>,
+        pub started_at: Option<i64>, pub counts_up: bool, pub action: Option<TaskAction>,
+        pub action_title: Option<String>, pub marker_id: Option<String>, pub failed_names: Vec<String>,
+        pub depends_on_names: Vec<String>, pub pending_names: Vec<String>, pub history: Vec<TaskHistoryEntry>,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TaskCount {
+        pub state: StepState, pub text: String,
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[allow(clippy::struct_excessive_bools, reason = "independent facts the app knows about the session")] pub struct TasksContext {
         pub session_working: bool, pub awaiting_user: bool, pub can_send: bool, pub journal_read: bool, #[cfg_attr(feature = "uniffi", uniffi(default))] pub stopping: bool,
     }
-    #[allow(clippy::struct_excessive_bools, reason = "independent facts the tab shows; mirrored one to one as an FFI record")] #[derive(Debug, Clone, PartialEq, Eq)] pub struct TasksView {
+    #[allow(clippy::struct_excessive_bools, reason = "independent facts the tab shows; mirrored one to one as an FFI record")] #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TasksView {
         pub plan_name: Option<String>, pub workflow_id: Option<String>, pub from_plan: bool, pub native: bool, pub updated_at: Option<i64>,
-        pub summary: String, pub finished: usize, pub preview: Option<String>, pub counts: Vec<(StepState, String)>, pub paused: Option<String>,
-        pub can_stop: bool, pub stopping: bool, pub can_continue: bool, pub rows: Vec<TaskRow>,
+        pub summary: String, #[cfg_attr(feature = "uniffi", uniffi(default))] pub finished: u32,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub preview: Option<String>,
+        pub counts: Vec<TaskCount>, pub paused: Option<String>, pub can_stop: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub stopping: bool,
+        pub can_continue: bool, pub rows: Vec<TaskRow>,
     }
 }
 
@@ -69,10 +79,14 @@ methods! {
     fn history(item: &StepProgress, entries: &[JournalEntry]) -> Vec<TaskHistoryEntry> {
         if item.native { return vec![]; }
         let rec: Vec<_> = entries.iter().filter(|e| e.step.as_deref() == Some(item.step.id.as_str()) && e.kind == JournalEntryKind::Status && e.status.is_some()).collect();
-        rec.iter().enumerate().filter_map(|(i, e)| Some(build! { TaskHistoryEntry {
-            id: e.id.clone(), status: e.status?, text: e.text.clone().filter(|t| !t.is_empty()),
-            created_at: e.created_at, restarted: is_restart(e, rec.get(..i).unwrap_or_default()),
-        } })).collect()
+        rec.iter().enumerate().filter_map(|(i, e)| {
+            let status = e.status?;
+            Some(build! { TaskHistoryEntry {
+                id: e.id.clone(), status, label: status.label().to_owned(),
+                text: e.text.clone().filter(|t| !t.is_empty()),
+                created_at: e.created_at, restarted: is_restart(e, rec.get(..i).unwrap_or_default()),
+            } })
+        }).collect()
     }
     pub(crate) fn task_action(item: &StepProgress, context: TasksContext) -> Option<TaskAction> {
         if !context.can_send { return None; }
@@ -94,13 +108,15 @@ methods! {
             let failed_names: Vec<_> = blocked.get(&item.step.id).map(|ids| ids.iter().map(name_of).collect()).unwrap_or_default();
             let marker_id = task_marker_target(item).filter(|t| !item.native || native_markers.contains(t));
             let started = item.status.as_ref().and_then(|s| s.status);
+            let action = task_action(item, context);
             build! { TaskRow {
-                id: item.step.id.clone(), number, name: item.step.name.clone(), state: item.state, native: item.native,
+                id: item.step.id.clone(), number, name: item.step.name.clone(), state: item.state,
+                state_label: item.state.label().to_owned(), native: item.native,
                 detail: detail(item, &failed_names), goal: item.step.goal.clone(),
                 ended_at: matches!(item.state, StepState::Done | StepState::Failed).then(|| item.status.as_ref().map(|s| s.created_at)).flatten(),
                 started_at: item.started_at,
                 counts_up: item.started_at.is_some() && (item.state == StepState::Running || (item.state == StepState::NeedsInput && started == Some(StepStatus::Started))),
-                action: task_action(item, context), marker_id, failed_names,
+                action, action_title: action.map(|a| a.title().to_owned()), marker_id, failed_names,
                 depends_on_names: item.step.depends_on.iter().map(name_of).collect(),
                 pending_names: item.step.depends_on.iter().filter(|id| !done.contains(id.as_str())).map(name_of).collect(),
                 history: history(item, entries),
@@ -114,7 +130,7 @@ methods! {
             else if finished == total { fmt! { "All {total} tasks finished" } }
             else { fmt! { "{finished} of {total} finished" } };
         let counts = [StepState::NeedsInput, StepState::Running, StepState::Failed].into_iter()
-            .filter_map(|s| { let c = tally(progress, s); (c > 0).then(|| (s, fmt! { "{c} {}", s.label().to_lowercase() })) }).collect();
+            .filter_map(|s| { let c = tally(progress, s); (c > 0).then(|| TaskCount { state: s, text: fmt! { "{c} {}", s.label().to_lowercase() } }) }).collect();
         let updated_at = list.plan.iter().map(|p| p.created_at)
             .chain(progress.iter().filter_map(|i| i.status.as_ref().map(|s| s.created_at))).max().filter(|u| *u > 0);
         let (paused, revision) = (paused_label(progress, entries, context.session_working), plan_graph_revision(entries));
@@ -123,7 +139,8 @@ methods! {
         build! { TasksView {
             plan_name: list.plan.as_ref().and_then(|p| p.plan_name().map(str::to_owned)),
             workflow_id: plan_workflow_id(entries), from_plan: list.plan.is_some(), native: list.native,
-            updated_at, summary, finished, preview: task_preview_text(progress, paused, revision.as_ref()),
+            updated_at, summary, finished: u32::try_from(finished).unwrap_or(u32::MAX),
+            preview: task_preview_text(progress, paused, revision.as_ref()),
             counts, paused: paused.map(|l| PausedLabel::text(l).to_owned()),
             can_stop: context.can_send && context.session_working && !complete && !stopping, stopping,
             can_continue: context.can_send && paused.is_some() && !stopping, rows,

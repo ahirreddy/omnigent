@@ -52,7 +52,7 @@ methods! {
         let model = |id: &str, name: &str, is_default: Option<bool>, efforts: &[&str]| build! { ModelChoice {
             id: id.into(), display_name: Some(name.into()), description: Some("Offline preview only".into()), is_default,
             supported_reasoning_efforts: Some(efforts.iter().map(|e| build! { ReasoningChoice { reasoning_effort: (*e).into(), description: None } }).collect()),
-            ..ModelChoice::default()
+            title: name.into(), value: id.into(), ..ModelChoice::default()
         } };
         vec![model("sample-balanced", "Sample Balanced", Some(true), &["low", "high"]), model("sample-fast", "Sample Fast", None, &["low"])]
     }
@@ -74,7 +74,11 @@ methods! {
         } }
     }
     fn demo_agents() -> Vec<HarnessChoice> {
-        let choice = |id: &str, name: &str, harness: &str| build! { HarnessChoice { id: id.into(), name: name.into(), harness: Some(harness.into()), builtin: Some(true) } };
+        let choice = |id: &str, name: &str, harness: &str| {
+            let mut h = build! { HarnessChoice { id: id.into(), name: name.into(), harness: Some(harness.into()), builtin: Some(true), ..HarnessChoice::default() } };
+            (h.title, h.preserves_history) = (h.title(), h.preserves_history());
+            h
+        };
         vec![choice("demo-codex", "Sample Codex", "codex-native"), choice("demo-claude", "Sample Claude", "claude-native")]
     }
     fn wrapper_for(harness: &str) -> &'static str { choose! { harness == "codex-native" => "codex-native-ui"; "claude-code-native-ui" } }

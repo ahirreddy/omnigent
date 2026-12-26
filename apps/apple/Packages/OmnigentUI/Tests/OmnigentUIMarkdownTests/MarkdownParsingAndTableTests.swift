@@ -63,12 +63,6 @@ struct MarkdownParsingAndModelTests {
     let tagged = parsed.runs.compactMap { run in
       run[WorkspacePathAttribute.self].map { ($0, run[WorkspacePathIsExplicitAttribute.self]) }
     }
-    var (content, codeSpan, label) = (attr("🌿\n"), attr("span"), attr("🐚"))
-    (codeSpan.inlinePresentationIntent, label[WorkspacePathAttribute.self]) = (.code, "one.md")
-    _ = (content.append(codeSpan), content.append(label))
-    var linkedStr = attr("Caf\u{00E9} \u{1F600} ")
-    var linkPart = attr("one\ntwo")
-    (linkPart.link, _) = (URL(string: "https://a.test"), linkedStr.append(linkPart))
     chk(
       tok(src).map(\.0) == [.syntax(.keyword), .syntax(.number), .syntax(.comment)],
       tok("const a = 'b'", "ts title=app.ts").map(\.1) == ["const", "'b'"],
@@ -93,13 +87,7 @@ struct MarkdownParsingAndModelTests {
       Paths.linkedPath("src/My%20File.md") == "src/My File.md",
       Paths.linkedPath("file://other.example/etc/hosts") == nil,
       target.url.flatMap(WorkspaceFileTarget.init(url:)) == target,
-      tagged.map(\.0) == ["src/a.ts:3", "docs/x.md"], tagged.map(\.1) == [nil, true],
-      LinkGeometry.spans(in: linkedStr) == [
-        .init(paragraph: 0, range: 8..<11), .init(paragraph: 1, range: 0..<3),
-      ],
-      LinkGeometry.fileCitations(in: content) { $0.inlinePresentationIntent == .code }
-        == [.init(span: .init(paragraph: 1, range: 1..<3), path: "one.md")],
-      LinkGeometry.linkedPositions(in: [9, 8, 7, 6, 5, 4, 3], links: [4..<8]) == [2..<6])
+      tagged.map(\.0) == ["src/a.ts:3", "docs/x.md"], tagged.map(\.1) == [nil, true])
     try withDefs("message-text") { defs in
       let def = MessageTextSurface(defaults: defs)
       defs.set("textkit", forKey: MessageTextSurface.key)

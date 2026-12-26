@@ -12,7 +12,7 @@ use super::{
     MouseKind, NavOp, RemoteBrowserCapabilities, RemoteBrowserCursor, RemoteBrowserListener,
     RemoteBrowserNotice, RemoteBrowserSettingsUpdate, RemoteBrowserSnapshot, RemoteEditOp,
     RemoteViewportRequest, RemoteViewportScope, SandboxChromeTransport, StillImage, StillKind,
-    TouchInput, invalid_input, mode_of,
+    TouchInput, invalid_input, known_mode,
 };
 use crate::engine::lock;
 use crate::errors::CoreError;
@@ -86,12 +86,11 @@ impl_fns! {
                 O::CancelTimer { token } => self.io.cancel_timer(token.id),
                 O::ConnectionChanged { .. } | O::TabChanged => self.state_dirty = true,
                 O::Video(frame) => if self.video.push(frame) {
-                    self.handle(core::AttachInput::RequestKeyframe { reason: wire::KeyframeReason::Flush });
+                    self.handle(core::AttachInput::RequestKeyframe { reason: KeyframeReason::Flush });
                 },
                 O::ChromeFrame { width, height, jpeg } => { self.flush_state(); self.listener.on_chrome_frame(ChromeBrowserFrame { width, height, jpeg }); }
                 O::Still { kind, pts_us, jpeg } => {
                     self.flush_state();
-                    let kind = if kind == wire::StillKind::Thumbnail { StillKind::Thumbnail } else { StillKind::Still };
                     self.listener.on_still(StillImage { kind, pts_us, jpeg });
                 }
                 O::Clipboard { op, text } => {
@@ -149,11 +148,17 @@ fns! {
         let keyword = if custom.is_none() && tab.cursor_keyword() == "custom" { "default" } else { tab.cursor_keyword() }.to_owned();
         (RemoteBrowserSnapshot {
             chrome: machine.chrome().cloned(), connection: machine.connection().clone().into(),
-            mode: tab.mode.as_ref().map(mode_of), profile: tab.profile.clone(), host_version: tab.host_version.clone(),
+            mode: tab.mode.as_ref().map(known_mode), profile: tab.profile.clone(), host_version: tab.host_version.clone(),
             nav: tab.nav.clone(), control: tab.control.clone().map(Into::into), wants_control: machine.wants_control(),
-            cursor: RemoteBrowserCursor { keyword, custom }, text_input: tab.text_input.clone().into(), viewport: tab.viewport,
+            cursor: RemoteBrowserCursor { keyword, custom },
+            text_input: wire::TextInputUpdate {
+                mode: if tab.text_input.mode.is_unknown() { wire::TextInputMode::Text } else { tab.text_input.mode.clone() },
+                caret_rect: tab.text_input.caret_rect,
+            },
+            viewport: tab.viewport,
             viewport_scope: if tab.viewport_scope == wire::ViewportScope::Control { RemoteViewportScope::Control } else { RemoteViewportScope::Tab },
-            mobile: tab.mobile.clone().into(), agent_viewport: tab.agent_viewport, selection: tab.selection, scroll: tab.scroll,
+            mobile: if tab.mobile.is_unknown() { wire::MobileEmulation::Off } else { tab.mobile.clone() },
+            agent_viewport: tab.agent_viewport, selection: tab.selection, scroll: tab.scroll,
             capabilities: RemoteBrowserCapabilities {
                 viewport_scope: tab.has_feature(wire::features::VIEWPORT_SCOPE),
                 mobile_emulation: tab.has_feature(wire::features::MOBILE_EMULATION),
@@ -162,7 +167,14 @@ fns! {
                 scroll_metrics: tab.has_feature(wire::features::SCROLL_METRICS),
                 touch: tab.has_feature(wire::features::TOUCH),
             },
-            codecs: tab.codecs.clone(), settings: tab.settings.clone().map(Into::into), stats: tab.stats.clone(), dialogs: tab.dialogs.clone(),
+            codecs: tab.codecs.clone(),
+            settings: tab.settings.as_ref().map(|s| wire::Settings {
+                max_fps: s.max_fps,
+                quality: if s.quality.is_unknown() { wire::Quality::Medium } else { s.quality.clone() },
+                scale: s.scale,
+                codec: if s.codec.is_unknown() { wire::CodecPreference::Auto } else { s.codec.clone() },
+            }),
+            stats: tab.stats.clone(), dialogs: tab.dialogs.clone(),
         }, cursor_error)
     };
     const fn input_name(input: core::InputKind) -> &'static str => {
@@ -246,13 +258,13 @@ export_impl! { RemoteBrowserDriver {
     fn stop() -> () => |this| this.send(core::AttachInput::Stop);
     fn foreground() -> () => |this| this.send(core::AttachInput::Foreground);
     fn set_visible(visible: bool) -> () => |this| this.send(core::AttachInput::SetVisible { visible });
-    fn request_keyframe(reason: KeyframeReason) -> () => |this| this.send(core::AttachInput::RequestKeyframe { reason: reason.into() });
-    fn request_still(kind: StillKind) -> () => |this| this.send(core::AttachInput::RequestStill { kind: kind.into() });
+    fn request_keyframe(reason: KeyframeReason) -> () => |this| this.send(core::AttachInput::RequestKeyframe { reason });
+    fn request_still(kind: StillKind) -> () => |this| this.send(core::AttachInput::RequestStill { kind });
     fn mouse(input: MouseInput) -> Result<(), CoreError> => |this| {
         let (discrete, wheel) = (matches!(input.kind, MouseKind::Down | MouseKind::Up), input.kind == MouseKind::Wheel);
         this.send_validated(
             wire::MouseEvent {
-                kind: input.kind.into(), x: input.x, y: input.y, button: input.button.map(Into::into),
+                kind: input.kind, x: input.x, y: input.y, button: input.button,
                 clicks: discrete.then_some(input.clicks), modifiers: input.modifiers,
                 dx: wheel.then_some(input.dx), dy: wheel.then_some(input.dy),
             },
@@ -262,31 +274,28 @@ export_impl! { RemoteBrowserDriver {
     fn key(input: KeyInput) -> Result<(), CoreError> => |this| {
         let (code, key) = core::keymap::resolve(input.code.as_deref(), input.mac_key_code, input.hid_usage, &input.key);
         this.send_validated(
-            wire::KeyEvent { kind: input.kind.into(), code, key, text: input.text, modifiers: input.modifiers, repeat: input.repeat },
+            wire::KeyEvent { kind: input.kind, code, key, text: input.text, modifiers: input.modifiers, repeat: input.repeat },
             core::input::validate_key, core::AttachInput::Key,
         )
     };
     fn ime(input: ImeInput) -> Result<(), CoreError> => |this| this.send_validated(
-        wire::ImeEvent { op: input.op.into(), text: input.text, selection: input.selection, replacement: input.replacement },
-        core::input::validate_ime, core::AttachInput::Ime,
+        input, core::input::validate_ime, core::AttachInput::Ime,
     );
     fn nav(op: NavOp, url: Option<String>) -> Result<(), CoreError> => |this| this.send_validated(
-        wire::NavCommand { op: op.into(), url }, core::input::validate_nav, core::AttachInput::Nav,
+        wire::NavCommand { op, url }, core::input::validate_nav, core::AttachInput::Nav,
     );
     fn set_viewport(request: Option<RemoteViewportRequest>) -> Result<(), CoreError> => |this| {
-        let request = request.map(|r| core::ViewportRequest { viewport: r.viewport, mobile: r.mobile.into() });
         if let Some(r) = &request { core::input::validate_viewport(&r.viewport).map_err(|e| invalid_input(&e))?; }
         this.send(core::AttachInput::SetViewport(request));
         Ok(())
     };
     fn edit(op: RemoteEditOp, text: Option<String>) -> Result<(), CoreError> => |this| this.send_validated(
-        wire::EditCommand { op: op.into(), text }, core::input::validate_edit, core::AttachInput::Edit,
+        wire::EditCommand { op, text }, core::input::validate_edit, core::AttachInput::Edit,
     );
     fn touch(input: TouchInput) -> Result<(), CoreError> => |this| this.send_validated(
-        wire::TouchEvent { kind: input.kind.into(), id: input.id, x: input.x, y: input.y, radius: input.radius, pressure: input.pressure, modifiers: input.modifiers },
-        core::input::validate_touch, core::AttachInput::Touch,
+        input, core::input::validate_touch, core::AttachInput::Touch,
     );
     fn take_control() -> () => |this| this.send(core::AttachInput::TakeControl);
     fn release_control() -> () => |this| this.send(core::AttachInput::ReleaseControl);
-    fn update_settings(update: RemoteBrowserSettingsUpdate) -> () => |this| this.send(core::AttachInput::UpdateSettings(update.into()));
+    fn update_settings(update: RemoteBrowserSettingsUpdate) -> () => |this| this.send(core::AttachInput::UpdateSettings(update));
 } }

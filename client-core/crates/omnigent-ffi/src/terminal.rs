@@ -7,8 +7,8 @@ use futures::channel::mpsc::{self, UnboundedSender};
 use omnigent_core::realtime::{AttemptId, SplitMix64};
 use omnigent_core::terminal as core;
 pub use omnigent_core::terminal::{
-    ClosedReason as TerminalClosedReason, DropReason as TerminalInputDropReason, ShellActivity,
-    TerminalStatus,
+    ClosedReason as TerminalClosedReason, DropReason as TerminalInputDropReason, HarnessTerminal,
+    ShellActivity, TerminalResource, TerminalRow, TerminalStatus,
 };
 use omnigent_protocol::ServerStreamEvent;
 
@@ -17,10 +17,7 @@ use crate::engine::{Engine, Msg};
 use crate::errors::{CoreError, error_kind_map};
 use crate::events::CoreEvent;
 use crate::host::WebSocketTransport;
-use crate::macros::{
-    enum_from, export_impl, ffi_enums, ffi_records, impl_fns, map_vec, session_methods,
-    struct_from, u64_of,
-};
+use crate::macros::{enum_from, export_impl, ffi_enums, impl_fns, session_methods, u64_of};
 use crate::runtime::{
     AttachMsg, Sessions, SocketIo, abort_opt, attach_driver, post, run_attach, socket_callbacks,
 };
@@ -31,7 +28,7 @@ const TERMINAL_EVENTS: [&str; 4] = [
     "session.terminal.activity",
     "session.terminal_pending",
 ];
-pub(crate) type TerminalView = (Vec<core::TerminalRow>, HarnessTerminal);
+pub(crate) type TerminalView = (Vec<TerminalRow>, HarnessTerminal);
 
 error_kind_map! {
     pub enum TerminalErrorKind => terminal_kind(&core::TerminalError) {
@@ -47,18 +44,7 @@ pub(crate) fn terminal_error(error: core::TerminalError) -> CoreError {
         message: error.to_string(),
     }
 }
-ffi_records! {
-    pub struct TerminalResource {
-        id: String, session_id: Option<String>, terminal_name: String, session_key: String,
-        running: Option<bool>, environment: Option<String>, direct_attach_url: Option<String>,
-        is_agent_terminal: bool, display_label: String,
-    }
-    pub struct TerminalRow { terminal: TerminalResource, status: TerminalStatus }
-}
 ffi_enums! {
-    [Clone, PartialEq, Eq, Hash] pub enum HarnessTerminal {
-        NotTerminalFirst, StartingUp, Unavailable, Ready { terminal: TerminalResource },
-    }
     pub enum TerminalAttachFailure {
         AuthenticationRequired { detail: String }, AccessDenied { detail: String, read_only: bool },
         ServerError { reason: String }, WrongReplica,
@@ -71,18 +57,7 @@ ffi_enums! {
         Failed { failure: TerminalAttachFailure, message: String, requires_sign_in: bool },
     }
 }
-struct_from! {
-    core::TerminalResource => TerminalResource {
-        same: [id, session_id, terminal_name, session_key, running, environment, direct_attach_url],
-        pre(r): { is_agent_terminal: r.is_agent_terminal(), display_label: r.display_label() },
-    };
-    core::TerminalRow => TerminalRow { same: [status], set(r): { terminal: r.resource.into() } };
-}
 enum_from! {
-    core::HarnessTerminal => HarnessTerminal {
-        unit: [NotTerminalFirst, StartingUp, Unavailable],
-        S::Ready { terminal } => Self::Ready { terminal: terminal.into() },
-    };
     core::AttachFailure => TerminalAttachFailure {
         unit: [WrongReplica],
         S::AuthenticationRequired { detail } => Self::AuthenticationRequired { detail },
@@ -189,14 +164,14 @@ impl_fns! {
             let mut labels = BTreeMap::new();
             if terminal_first { labels.insert(core::TERMINAL_UI_LABEL.to_owned(), core::TERMINAL_UI_VALUE.to_owned()); }
             let pending = driver.sync.published().and_then(|p| p.event_state.terminal_pending).unwrap_or(false);
-            let view = (driver.terminals.rows(now), driver.terminals.harness_terminal(&labels, pending).into());
+            let view = (driver.terminals.rows(now), driver.terminals.harness_terminal(&labels, pending));
             abort_opt(&mut driver.terminal_tick);
             if let Some(expiry) = driver.terminals.next_activity_expiry(now) {
                 driver.terminal_tick = Some(self.host.post_after(expiry.saturating_sub(now), &self.tx, Msg::TerminalTick(session_id.to_owned())));
             }
             if driver.terminal_view.as_ref() != Some(&view) {
                 driver.terminal_view = Some(view.clone());
-                self.emit(CoreEvent::TerminalsChanged { session_id: session_id.to_owned(), terminals: map_vec(view.0), harness: view.1 });
+                self.emit(CoreEvent::TerminalsChanged { session_id: session_id.to_owned(), terminals: view.0, harness: view.1 });
             }
         };
         pub(crate) fn refresh_terminals(&self, session_id: &str) => {
@@ -204,7 +179,7 @@ impl_fns! {
             let id = session_id.to_owned();
             self.spawn_msg(move |sessions| async move { Msg::TerminalsListed(id.clone(), sessions.list_terminals(&id).await) });
         };
-        pub(crate) fn terminals_listed(&mut self, session_id: &str, result: Result<Vec<core::TerminalResource>, core::TerminalError>) => match result {
+        pub(crate) fn terminals_listed(&mut self, session_id: &str, result: Result<Vec<TerminalResource>, core::TerminalError>) => match result {
             Ok(list) => self.update_terminals(session_id, |t| t.apply_snapshot(list)),
             Err(error) => self.session_error(session_id, terminal_error(error)),
         };
@@ -235,13 +210,13 @@ session_methods! {
     async fn list_terminals(session_id: String) -> Vec<TerminalResource> => raw |this| {
         let terminals = this.sessions().list_terminals(&session_id).await.map_err(terminal_error)?;
         this.post(Msg::TerminalsLoaded(session_id, terminals.clone()));
-        Ok(map_vec(terminals))
+        Ok(terminals)
     };
     async fn create_terminal(session_id: String, terminal_name: String) -> TerminalResource => raw |this| {
         let create = core::CreateTerminal::new_shell(terminal_name, this.inner.entropy()?.seed()?);
         let res = this.sessions().create_terminal(&session_id, &create).await.map_err(terminal_error)?;
         this.post(Msg::TerminalUpserted(session_id, res.clone()));
-        Ok(res.into())
+        Ok(res)
     };
     async fn delete_terminal(session_id: String, terminal_id: String) -> bool => raw |this| {
         let outcome = this.sessions().delete_terminal(&session_id, &terminal_id).await.map_err(terminal_error)?;

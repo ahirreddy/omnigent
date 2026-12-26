@@ -224,7 +224,6 @@ pub mod project_repository;
 pub mod project_settings;
 pub mod projects;
 pub mod pull_request_detail;
-pub mod pull_request_publication;
 pub mod pull_requests;
 mod recovery;
 mod remote_browsers;

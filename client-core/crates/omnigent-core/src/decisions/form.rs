@@ -23,12 +23,15 @@ pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct FormOption {
         pub value: String, pub label: String, pub detail: String, #[cfg_attr(feature = "uniffi", uniffi(default))] pub preview: String,
     }
-    #[derive(Debug, Clone, PartialEq)] #[allow(clippy::struct_excessive_bools, reason = "independent answer rules a schema or question sets one by one")] pub struct FormField {
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[allow(clippy::struct_excessive_bools, reason = "independent answer rules a schema or question sets one by one")] pub struct FormField {
         pub key: String, pub title: String, pub detail: String, pub kind: FieldKind,
         pub required: bool, pub options: Vec<FormOption>, pub allows_custom: bool,
-        pub is_secret: bool, pub accepts_notes: bool, pub exact_text: bool,
-        pub minimum: Option<f64>, pub maximum: Option<f64>, pub min_length: Option<usize>, pub max_length: Option<usize>,
-        pub min_items: Option<usize>, pub max_items: Option<usize>, pub format: Option<TextFormat>, pub default_value: Option<ElicitationValue>,
+        pub is_secret: bool, #[cfg_attr(feature = "uniffi", uniffi(default))] pub exact_text: bool,
+        pub minimum: Option<f64>, pub maximum: Option<f64>, pub min_length: Option<u64>, pub max_length: Option<u64>,
+        pub min_items: Option<u64>, pub max_items: Option<u64>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub format: Option<TextFormat>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub default_value: Option<ElicitationValue>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub accepts_notes: bool,
     }
 }
 
@@ -66,7 +69,7 @@ impl FormField {
         fn validate_text(&self, text: &str) -> Result<(), AnswerError> {
             let field = self.title.clone();
             if self.required && !self.exact_text && text.trim().is_empty() { return Err(AnswerError::Missing { field }); }
-            let len = text.chars().count();
+            let len = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
             if let Some(min) = self.min_length.filter(|m| len < *m) { return Err(AnswerError::TooShort { field, min }); }
             if let Some(max) = self.max_length.filter(|m| len > *m) { return Err(AnswerError::TooLong { field, max }); }
             if self.kind == FieldKind::SingleChoice && !self.allows_custom && !self.offers(text) { return Err(AnswerError::NotAnOption { field }); }
@@ -82,8 +85,9 @@ impl FormField {
         }
         fn validate_choices(&self, values: &[String]) -> Result<(), AnswerError> {
             let field = self.title.clone();
-            if values.len() < self.min_items.unwrap_or_else(|| usize::from(self.required)) { return Err(AnswerError::TooFewChoices { field }); }
-            if let Some(max) = self.max_items.filter(|m| values.len() > *m) { return Err(AnswerError::TooManyChoices { field, max }); }
+            let len = u64::try_from(values.len()).unwrap_or(u64::MAX);
+            if len < self.min_items.unwrap_or_else(|| u64::from(self.required)) { return Err(AnswerError::TooFewChoices { field }); }
+            if let Some(max) = self.max_items.filter(|m| len > *m) { return Err(AnswerError::TooManyChoices { field, max }); }
             let distinct: BTreeSet<&str> = values.iter().map(String::as_str).collect();
             if distinct.len() != values.len() || values.iter().any(|v| v.trim().is_empty()) { return Err(AnswerError::DuplicateOrEmptyChoices { field }); }
             if !self.allows_custom && !values.iter().all(|v| self.offers(v)) { return Err(AnswerError::ChoicesNotOffered { field }); }
@@ -99,15 +103,15 @@ pub_enums! {
     #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum AnswerError {
         #[error("This response contains an unknown field.")] UnknownField { key: String },
         #[error("Answer {field}.")] Missing { field: String },
-        #[error("{field} needs at least {min} characters.")] TooShort { field: String, min: usize },
-        #[error("{field} allows at most {max} characters.")] TooLong { field: String, max: usize },
+        #[error("{field} needs at least {min} characters.")] TooShort { field: String, min: u64 },
+        #[error("{field} allows at most {max} characters.")] TooLong { field: String, max: u64 },
         #[error("Choose an available answer for {field}.")] NotAnOption { field: String },
         #[error("Enter a valid number for {field}.")] NotANumber { field: String },
         #[error("Enter a valid whole number for {field}.")] NotAWholeNumber { field: String },
         #[error("{field} must be at least {min}.")] BelowMinimum { field: String, min: f64 },
         #[error("{field} must be at most {max}.")] AboveMaximum { field: String, max: f64 },
         #[error("Choose an answer for {field}.")] TooFewChoices { field: String },
-        #[error("Choose at most {max} answers for {field}.")] TooManyChoices { field: String, max: usize },
+        #[error("Choose at most {max} answers for {field}.")] TooManyChoices { field: String, max: u64 },
         #[error("Choose distinct, nonempty answers for {field}.")] DuplicateOrEmptyChoices { field: String },
         #[error("Choose available answers for {field}.")] ChoicesNotOffered { field: String },
         #[error("Enter a valid answer for {field}.")] WrongType { field: String },
@@ -199,8 +203,8 @@ methods! {
     fn bound(field: &str, property: &Map<String, Value>, keyword: &str) -> Result<Option<f64>, FormError> {
         property.get(keyword).map(|v| v.as_f64().filter(|n| v.is_number() && n.is_finite()).ok_or_else(|| FormError::malformed_constraint(field, keyword))).transpose()
     }
-    fn count(field: &str, property: &Map<String, Value>, keyword: &str) -> Result<Option<usize>, FormError> {
-        property.get(keyword).map(|v| v.as_u64().and_then(|c| usize::try_from(c).ok()).ok_or_else(|| FormError::malformed_constraint(field, keyword))).transpose()
+    fn count(field: &str, property: &Map<String, Value>, keyword: &str) -> Result<Option<u64>, FormError> {
+        property.get(keyword).map(|v| v.as_u64().ok_or_else(|| FormError::malformed_constraint(field, keyword))).transpose()
     }
     fn string_options(field: &str, values: Option<&Value>) -> Result<Vec<String>, FormError> {
         let malformed = || FormError::malformed_opts(field);

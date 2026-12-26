@@ -38,7 +38,7 @@ client_records! {
         start_unavailable_reason: Option<String>, hosts: Vec<ForkHost>, offers_sandbox: bool,
         is_coding: bool, source_sandbox_provider: Option<String>,
     }
-    [Default, PartialEq, Eq] pub struct ForkModelCatalog {
+    [Clone, Default, PartialEq, Eq] uniffi pub struct ForkModelCatalog {
         models: Vec<ModelChoice>, selected_model: Option<String>, selected_effort: Option<String>,
         default_efforts: Vec<String>, notice: Option<String>, blocked_reason: Option<String>,
     }

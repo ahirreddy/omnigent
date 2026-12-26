@@ -187,8 +187,7 @@ struct StartupDeliveryLabel {
   static let symbol = "exclamationmark.circle"
   var identifier: String { "message-undelivered-\(rowID)" }
   func makeView(in ctx: TabCtx) -> NativeView {
-    macAccessory(.startupDelivery(outcome), rowID: rowID, in: ctx)
-      ?? hRow([contentIcon(Self.symbol), ctx.muted(String(localized: title), style: .caption1)]).named(identifier)
+    hRow([contentIcon(Self.symbol), ctx.muted(String(localized: title), style: .caption1)]).named(identifier)
   }
 }
 struct RespondingLabel {

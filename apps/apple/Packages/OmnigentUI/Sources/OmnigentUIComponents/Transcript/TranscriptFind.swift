@@ -295,13 +295,9 @@ struct EmptyTranscriptView {
   func makeView(in ctx: TabCtx) -> NativeView {
     let stack = vCol(Gap.small, insets: .edges(0, Self.loadingPadding), alignment: .center)
     if state.isHydrating {
-      #if os(macOS)
-        let caption = LoadingCaptionView(title: EmptyTranscriptView.loadingTitle)
-        caption.identify(EmptyTranscriptView.loadingIdentifier)
-        stack.append(NativeStack(.vertical, alignment: .center, views: [caption]))
-      #else
-        stack.append(TranscriptCollectionLoadingCaption(category: ctx.dynamicTypeSize.category))
-      #endif
+      let caption = LoadingCaptionView(title: EmptyTranscriptView.loadingTitle)
+      caption.identify(EmptyTranscriptView.loadingIdentifier)
+      stack.append(caption)
       return stack
     }
     guard Self.isEmpty(state) else { return NativeSlot() }

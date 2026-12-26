@@ -104,16 +104,6 @@ pub fn saved_workflow_message(
     format!("{skill_prefix}{WORKFLOW_SKILL} {}", ps.join("\n\n"))
 }
 
-/// The message that saves the session's plan as a workflow named `name`.
-#[must_use]
-#[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn save_workflow_message(skill_prefix: &str, name: &str) -> String {
-    format!(
-        "{skill_prefix}{SAVE_WORKFLOW_SKILL} Save this session's plan as a workflow named \"{}\".",
-        name.trim()
-    )
-}
-
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

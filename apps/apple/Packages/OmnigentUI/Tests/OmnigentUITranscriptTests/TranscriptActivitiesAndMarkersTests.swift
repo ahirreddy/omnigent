@@ -10,9 +10,7 @@
   @testable import OmnigentUIComponents
   @testable import OmnigentUITestSupport
 
-  private typealias AnsCell = MacAnsweredDecisionCell
   private typealias DiscCell = MacActivityDisclosureCell
-  private typealias MarkCell = MacActivityMarkerCell
   @Suite("Transcript messages, errors, receipts and activities", .serialized) @MainActor
   struct TranscriptMessagesAndErrorsTests {
     init() { Side.reset() }
@@ -112,7 +110,7 @@
         ], title: "Plan approved")
       let opened = HostLog()
       try await withRows([planRow], acts: .init(openSession: { opened.add($0) })) { win, ctrl in
-        let card = try ctrl.cell(planRow.id, as: AnsCell.self)
+        let card = try ctrl.cell(planRow.id, as: DiscCell.self)
         let (btn, closed) = (try win.button("answered-plan-\(planRow.id)"), card.idealHeight)
         try await win.drive(
           .clk(btn), .evn { try $0.shows("Restore session") && card.idealHeight > closed },
@@ -193,13 +191,13 @@
       ])
       try await withTable(rConv, width: 420, height: 720) { drv, ctrl in
         let (_, fold) = try ctrl.workedFold()
-        let iSpin = try req(fold.itemsView as? TranscriptWorkedContent)
-          .firstSubview(MacRetryCell.self).firstSubview(NSProgressIndicator.self)
-        let wasOn = !iSpin.isHidden
+        let host = try req(fold.itemsView as? TranscriptWorkedContent)
+          .firstSubview(MacActivityRowHost.self)
+        let wasOn = (try? host.firstSubview(LoopingLayerHost.self)) != nil
         try await rConv.sync(drv.win) {
           ($0.rows[1].isStreaming, $0.header.status) = (false, .running)
         }
-        chk(wasOn, iSpin.isHidden)
+        chk(wasOn, (try? host.firstSubview(LoopingLayerHost.self)) == nil)
       }
       let aside = actRow(
         .sidechat, "aside", sum: "Unused",
@@ -214,9 +212,8 @@
       try await withRows([usr("q"), tCall("call"), aside, ans("a", "Done.")], acts: aActs) {
         win, ctrl in
         let card = try req(
-          ctrl.cell(aside.id, as: DiscCell.self).content as? MacSideQuestionActivity)
-        let txt = try card.firstSubview(MacSentMessageBody.self).firstSubview(
-          MessageTextContentView.self)
+          ctrl.cell(aside.id, as: DiscCell.self).content as? TranscriptSideQuestionCard)
+        let txt = try card.firstSubview(MessageTextContentView.self)
         try await win.drive(
           .clk(try card.firstSubview(MacPressButton.self)),
           .act {
@@ -242,15 +239,16 @@
         id: "m1", role: .user, text: "Review PR 12?\nSmall.", originSessionId: "sess-peer")
       try await withRows([origRow], acts: acts) { win, _ in
         let cell = try textCell("m1", in: win)
-        let hdr = try req(cell.accessoryViews.first as? TranscriptTableSessionOrigin)
         try await win.drive(
-          .clk(hdr.sender),
+          .exp(cell.accessoryViews.first is TranscriptTableAccessoryView),
+          .btnID("message-origin-open-sess-peer"),
           .exp(log.entries == ["sess-peer"] && cell.message?.originFold == .collapsed),
-          .exp(hdr.disclosure.axPress()), .run(),
-          .exp(
-            cell.message?.originFold == .expanded && !cell.runs.isEmpty && hdr.disclosure.axPress()),
-          .run(), .exp(cell.message?.originFold == .collapsed && cell.runs.isEmpty),
-          .run { peer.value = nil }, .run(), .exp(!hdr.sender.axPress()))
+          .btnID("expand-session-message"), .run(),
+          .exp(cell.message?.originFold == .expanded && !cell.runs.isEmpty),
+          .btnID("collapse-session-message"), .run(),
+          .exp(cell.message?.originFold == .collapsed && cell.runs.isEmpty),
+          .run { peer.value = nil }, .run(),
+          .exp((try? win.button("message-origin-open-sess-peer")) == nil))
       }
       _ = log.take()
       var subActs = Acts()
@@ -264,11 +262,11 @@
         let (_, fold) = try ctrl.workedFold()
         _ = (fold.button.axPress(), try await letTasksRun(win))
         let worked = try req(fold.itemsView as? TranscriptWorkedContent)
-        try win.click(worked.firstSubview(MarkCell.self).firstSubview(NSButton.self))
+        try win.click(worked.firstSubview(MacActivityRowHost.self).firstSubview(NSButton.self))
         subActs.openChild = nil
         ctrl.environment.values?.conversationActions = subActs
         chk(
-          try ctrl.cell("last", as: MarkCell.self).firstSubview(NSButton.self).axPress(),
+          try ctrl.cell("last", as: DiscCell.self).firstSubview(NSButton.self).axPress(),
           log.take() == ["child nested", "session last"])
       }
       let nConv = Live.of([
@@ -278,7 +276,7 @@
       ])
       try await withTable(nConv, width: 380, height: 720) { drv, ctrl in
         let (win, idx) = (drv.win, try ctrl.idx("timer"))
-        let cell = try ctrl.cell("timer", as: MacSystemNoticeCell.self)
+        let cell = try ctrl.cell("timer", as: TranscriptSystemNoticeCell.self)
         let (tog, closed) = (try cell.firstSubview(NSButton.self), ctrl.rowH(idx))
         try await win.tap(tog)
         let opened = ctrl.rowH(idx) > closed
@@ -293,8 +291,8 @@
         .taskMarker, id: "m1", title: "Completed", summary: "Run tests", status: "done",
         details: [det("task", "test", code: true), det("text", "All green"), det("list", "Plan")])
       try await withRows([plan, task], env: ctx(\.taskMarkerLinks, links)) { win, ctrl in
-        let tBtn = try ctrl.cell("m1", as: MarkCell.self).firstSubview(NSButton.self)
-        let pBtn = try ctrl.cell("plan", as: MarkCell.self).firstSubview(NSButton.self)
+        let tBtn = try ctrl.cell("m1", as: DiscCell.self).firstSubview(NSButton.self)
+        let pBtn = try ctrl.cell("plan", as: DiscCell.self).firstSubview(NSButton.self)
         let firstHit = tBtn.axPress()
         list.value = .shown([])
         try await letTasksRun(win)
@@ -330,7 +328,7 @@
       let live = Live(
         conv([usr("q"), thought("First.\n\nInspect **source**.", live: true)], status: .running))
       try await withTable(live, height: 720) { drv, _ in
-        let (win, reason) = (drv.win, try drv.win.first(MacWorkedReasoning.self))
+        let (win, reason) = (drv.win, try drv.win.first(TranscriptReasoningFold.self))
         let prose = try reason.firstSubview(MessageTextContentView.self)
         prose.textView.setSelectedRange(rng(0, 5))
         try await live.sync(win) {
@@ -373,8 +371,8 @@
               .makeView()), .slp(0.3), .has("migrate --check"))
       }
       let (style, disc, log) = (textCellStyle(), TDisc(), HostLog())
-      let detV = MacToolDetails(style: style, disclosures: disc)
-      let shell = TranscriptTableShellCell(style: style, folds: .init())
+      let detV = TranscriptToolDetails(style: style, disclosures: disc)
+      let shell = TranscriptShellCell(style: style, disclosures: .init())
       detV.show(
         toolEntry("read-call", "Read", args: #"{"file_path":"/work/app.swift"}"#, out: "line 1"),
         width: 340, styleSerial: 0)
@@ -394,12 +392,12 @@
       let tItem = TranscriptItem.activity(thought("Inspecting"))
       let grp = TranscriptItem.tools(id: "g1", entries: [toolEntry("t1", "Read")])
       let shown1 = worked.show([tItem, grp], id: "w1", version: 0, width: 340)
-      let reason1 = try worked.firstSubview(MacWorkedReasoning.self)
+      let reason1 = try worked.firstSubview(TranscriptReasoningFold.self)
       chk(
         disc.madeChoice("tool-raw-read-call") == true, detV.picker.isHidden, shell.header.expanded,
         shell.idealHeight > closedH, log.entries == ["resized"], copies == ["echo ok", "ok"],
         shown1, worked.show([grp, tItem], id: "w1", version: 1, width: 340),
-        (try? worked.firstSubview(MacWorkedReasoning.self)) === reason1,
+        (try? worked.firstSubview(TranscriptReasoningFold.self)) === reason1,
         !worked.show([tItem, .message(ans("a1", "Unsupported"))], id: "w1", version: 2, width: 340))
     }
   }

@@ -12,13 +12,14 @@ import OmnigentPlatform
 #endif
 
 @MainActor final class TranscriptNativeTextStyle {
-  let (environment, disclosures, streaming): (TrEnv, TranscriptDisclosures, TranscriptTableStreamingText)
+  let (environment, disclosures, streaming, images): (
+    TrEnv, TranscriptDisclosures, TranscriptTableStreamingText, TranscriptImageSizes
+  )
   private(set) var (ramp, style, palette) = (TypeRamp(body: TypeRamp.defaultBody), nil as MessageTextStyle?, nil as MessageTextPalette?)
   private(set) var (layoutDirection, maxWidth, promptCommands) = (InterfaceDirection.leftToRight, Theme.transcriptWidth, [] as [SlashCommand])
   private(set) var (canOpenAttachments, bubble, locale, isEnabled) = (false, NativeColor.clear, Locale.current, false)
   private(set) var (scale, rasterStyle, serial) = (CGFloat(0), nil as MessageTextRasterStyle?, 0)
   #if os(macOS)
-    let markdownImages = TranscriptTableImageSizes()
     private(set) var (layoutWidth, usesNativeTableGrid, increasedContrast, controlsEnabled) = (LayoutWidth.regular, false, false, true)
     var (defersTableFields, spareGrid, surface, liveDocuments, columnCeiling) = (
       false, nil as TranscriptTableGridView?, MessageTextSurface.launchValue, Set<UInt64>(), nil as CGFloat?
@@ -28,7 +29,6 @@ import OmnigentPlatform
     static let liveResizeSnap: CGFloat = 32
     var codeWrapBinding: NativeValue<Bool> { environment.toolCodeWrapBinding }
   #else
-    let images = TranscriptCollectionImageSizes()
     private(set) var (layoutWidth, cli, hasHinge, wrapsCode, drawnNow) = (LayoutWidth.compact, nil as TranscriptCollectionCLIStyle?, false, true, 0)
     private(set) var (captionFont, captionHeight) = (UIFont.preferredFont(forTextStyle: .caption1), CGFloat(0))
     var (setCodeWrap, redraws) = ({ (_: Bool) in }, MessageTextRunRedraws.shared)
@@ -38,7 +38,9 @@ import OmnigentPlatform
     var codeWrapBinding: NativeValue<Bool> { NativeValue(get: { self.wrapsCode }, set: { self.setCodeWrap($0) }) }
   #endif
   init(environment: TrEnv, disclosures: TranscriptDisclosures = .init()) {
-    (self.environment, self.disclosures, streaming) = (environment, disclosures, TranscriptTableStreamingText())
+    (self.environment, self.disclosures, streaming, images) = (
+      environment, disclosures, TranscriptTableStreamingText(), TranscriptImageSizes()
+    )
   }
   static func typesetMath(_ math: [String], ramp: TypeRamp) -> [String: RenderedRichBlock] {
     var typeset: [String: RenderedRichBlock] = [:]
@@ -123,7 +125,7 @@ private func avatarRoundedBoldFont(size: CGFloat) -> NativeFont {
   extension TranscriptNativeTextStyle {
     @discardableResult func refresh() -> Bool {
       guard let ctx = environment.values else { return false }
-      let scopeChanged = markdownImages.refreshScope(ctx)
+      let scopeChanged = images.refreshScope(ctx)
       let next = CommonInputs(
         ctx, bodySize: CGFloat(ctx.transcriptAppearance.chatFontSize), compactLeading: false,
         canOpen: ctx.isEnabled && ctx.conversationActions.openAttachment != nil)
@@ -385,7 +387,7 @@ private func avatarRoundedBoldFont(size: CGFloat) -> NativeFont {
               TranscriptTableMathView.Equation.cached(blk, style: style)?.height(width: textW, scroller: NSScroller.preferredScrollerStyle)
               ?? MacMermaidCard.cachedHeight(for: blk, style: style, width: textW)
               ?? MacPullRequestImage.linkHeight(blk, width: textW, style: style)
-              ?? style.markdownImages.height(
+              ?? style.images.height(
                 for: blk, key: .init(row: msg.row.id, version: version, piece: piece.id), width: textW, environment: style.environment)
               ?? blockHeight(blk, piece.id, textW)
             return cgSize(textW, hgt)
@@ -407,11 +409,10 @@ private func avatarRoundedBoldFont(size: CGFloat) -> NativeFont {
       _ acc: TranscriptTableAccessory, rowID: String, width: CGFloat, style: TranscriptTableTextStyle,
       measuring: ((TranscriptTableAccessory, String, CGFloat) -> CGSize)?
     ) -> CGSize {
-      let renderer = TranscriptTableAccessoryRenderer(acc, style: style, width: width)
+      let renderer = TranscriptTableAccessoryRenderer(acc, style: style)
       switch (renderer, acc) {
       case (.fileAttachments, .attachments(let files)):
         return TranscriptFileCards.measure(files, width: width, previews: style.environment.values?.attachmentPreviews)
-      case (.sessionOrigin, _): return TranscriptTableSessionOrigin.measure(acc, width: width, environment: style.environment)
       case (.mentions, .mentions(let mentions)): return TranscriptMentionChips.measure(mentions, width: width)
       default: break
       }

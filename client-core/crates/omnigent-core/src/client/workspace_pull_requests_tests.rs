@@ -1,6 +1,5 @@
-//! The session's feature- and capability-gated pull request route and comment publication decoding.
+//! The session's feature- and capability-gated pull request route.
 
-use super::pull_request_detail::decode_comment;
 use super::test_support::prelude::*;
 use crate::http::HttpHeader;
 
@@ -25,7 +24,7 @@ fn host_pr_core() -> Core {
 }
 
 #[test]
-fn host_gated_pull_request_info_and_comment_publication_decoding() {
+fn host_gated_pull_request_info_routes_through_workspace_service() {
     let c = host_pr_core();
     c.transport().queue_ok(
         "POST",
@@ -36,21 +35,9 @@ fn host_gated_pull_request_info_and_comment_publication_decoding() {
     let calls = c.transport().taken();
     let hdr = HttpHeader::new("Connect-Protocol-Version", "1");
 
-    let mut item = json_str(
-        r#"{"database_id":7,"viewer_did_author":false,"can_delete":true,"can_update":true,"can_react":true,"reactions":[]}"#,
-    );
-    let first = decode_comment(item.as_object().unwrap())
-        .unwrap()
-        .publication
-        .unwrap();
-    item["viewer_did_author"] = true.into();
-    item["database_id"] = json!(1_u64 << 53);
-
     asserts! {
         info_ok;
         calls.iter().filter(|r| r.url.contains(PREFIX)).all(|r| r.headers.contains(&hdr));
         !calls.iter().any(|r| r.url.contains(LEGACY));
-        !first.can_delete; !first.can_edit; first.can_react;
-        decode_comment(item.as_object().unwrap()).unwrap().publication.is_none();
     }
 }

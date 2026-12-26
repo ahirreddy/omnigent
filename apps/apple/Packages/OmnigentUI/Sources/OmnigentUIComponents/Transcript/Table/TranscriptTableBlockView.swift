@@ -70,7 +70,7 @@ private struct AnswerPresentation: Equatable {
   let values: TabCtx
   let code = MessageCodeFont()
   init?(_ ctx: TabCtx?) {
-    guard let ctx, let src = ctx[TranscriptActionSource.self], ctx.pullRequestImageReader == nil else { return nil }
+    guard let ctx, let src = ctx[TranscriptActionSource.self] else { return nil }
     (actions, values) = (src, ctx)
   }
   static func == (lhs: Self, rhs: Self) -> Bool {
@@ -484,46 +484,6 @@ final class TranscriptPieceSlot: NativeSlot {
   extension TrHdr {
     var usesNativeCollectionHeader: Bool {
       usesNativeHistoryCell || (isCLI && plan != nil && superseded == nil && empty == nil)
-    }
-  }
-  final class TranscriptCollectionLoadingCaption: NativeLayoutView {
-    private let indicator = UIActivityIndicatorView(style: .medium)
-    private let label = NativeLabel(EmptyTranscriptView.loadingTitle, secondary: true)
-    var category: UIContentSizeCategory { didSet { if category != oldValue { requestLayout() } } }
-    init(category: UIContentSizeCategory) {
-      self.category = category
-      super.init(frame: .zero)
-      indicator.hidesWhenStopped = false
-      indicator.configureAccessibility(id: EmptyTranscriptView.loadingIdentifier, label: EmptyTranscriptView.loadingTitle, isElement: true)
-      label.configureAccessibility(isElement: false)
-      label.align(.center)
-      addSubviews([indicator, label])
-    }
-    required init?(coder: NSCoder) { nil }
-    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-      let wid = limit.width ?? bounds.width
-      return cgSize(wid, measure(width: wid, placing: false))
-    }
-    override func arrange(in rect: CGRect) { _ = measure(width: rect.width, placing: true) }
-    private func measure(width: CGFloat, placing: Bool) -> CGFloat {
-      let traits = UITraitCollection(preferredContentSizeCategory: category)
-      let base = indicator.intrinsicContentSize.width
-      let side = min(width, UIFontMetrics(forTextStyle: .body).scaledValue(for: base, compatibleWith: traits))
-      let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
-      if label.font != font { label.font = font }
-      let size = label.sizeThatFits(cgSize(width, .greatestFiniteMagnitude))
-      let top = side + font.capHeight / 2
-      if placing {
-        indicator.bounds = cgRect(0, 0, base, base)
-        let ratio = side / base
-        (indicator.center, indicator.transform) = (cgPoint(width / 2, side / 2), CGAffineTransform(scaleX: ratio, y: ratio))
-        label.frame = cgRect(0, top, width, size.height)
-      }
-      return ceil(top + size.height)
-    }
-    override func didMoveToWindow() {
-      super.didMoveToWindow()
-      if window == nil { indicator.stopAnimating() } else { indicator.startAnimating() }
     }
   }
 #endif

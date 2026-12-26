@@ -30,7 +30,6 @@ import UIKit
     Self.supervision.install()
     #if DEBUG
       FrameMonitor.startIfRequested()
-      PerfDriver.startIfRequested()
     #endif
     return true
   }
@@ -158,12 +157,8 @@ final class IOSRootView: OmnigentCommandController {
     guard start == nil else { return }
     #if DEBUG
       view.addSubview(
-        PerformanceHooks(["open", "newsession", "list"]) { [weak workspace] hook in
-          if hook == "open" {
-            if let id = PerfDriver.requestedSession() { workspace?.selection = .session(id) }
-          } else {
-            workspace?.selection = hook == "list" ? nil : .newSession
-          }
+        PerformanceHooks(["newsession", "list"]) { [weak workspace] hook in
+          workspace?.selection = hook == "list" ? nil : .newSession
         })
     #endif
     start = Task { [workspace] in if !Task.isCancelled { await workspace.start() } }

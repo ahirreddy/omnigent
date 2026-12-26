@@ -29,11 +29,9 @@ import XCTest
   nonisolated static func defaultServer() -> String {
     env["OMNIGENT_E2E_SERVER_URL"] ?? "http://127.0.0.1:6767"
   }
-  nonisolated static func seeded(_ key: String, _ how: String = "seed-ui-test-fixtures.py") throws
-    -> String
-  {
+  nonisolated static func seeded(_ key: String) throws -> String {
     guard let val = env[key], !val.isEmpty else {
-      throw XCTSkip("Seed with Tools/\(how); pass TEST_RUNNER_\(key).")
+      throw XCTSkip("Pass TEST_RUNNER_\(key).")
     }
     return val
   }
@@ -351,8 +349,7 @@ final class OmnigentMacUITests: XCTestCase {
     let mac = MacAppSession.launchDemo(self)
     defer { mac.app.terminate() }
     let (draft, newTabs) = ("draft \(UUID().uuidString.prefix(6))", mac.tabs("newTab"))
-    let (sidebar, inspector) = (mac.elem("sidebar"), mac.elems(prefix: "inspector-tab-").firstMatch)
-    let (beforeTabs, shownInsp, windows) = (newTabs.count, inspector.exists, mac.app.windows.count)
+    let (sidebar, beforeTabs, windows) = (mac.elem("sidebar"), newTabs.count, mac.app.windows.count)
     mac.run(
       .demo("demo-notes"), .key("k", .command), .see("command-palette"), .type("design"),
       .kbd(.escape), .off("command-palette"), .key("k", .command), .see("command-palette"),
@@ -375,8 +372,6 @@ final class OmnigentMacUITests: XCTestCase {
       .act { $0.clickTitle(of: $0.row("demo-notes"), "demo-notes") },
       .exp(mac.waitUntil { newTabs.count >= 1 }), .key("s", [.command, .control]),
       .exp(sidebar.disappears()), .key("s", [.command, .control]), .exp(sidebar.appears()),
-      .key("i", [.command, .option]), .exp(mac.waitUntil { inspector.exists == !shownInsp }),
-      .key("i", [.command, .option]), .exp(mac.waitUntil { inspector.exists == shownInsp }),
       .key("n", [.command, .shift]),
       .exp(mac.waitUntil(timeout: 20) { mac.app.windows.count == windows + 1 }),
       .key("w", [.command, .shift]),
@@ -392,7 +387,6 @@ final class OmnigentMacUITests: XCTestCase {
     let renamed = "Renamed \(UUID().uuidString.prefix(6))"
     let search = mac.app.windows.firstMatch.searchFields.firstMatch
     let approve = mac.elems(prefix: "approval-approve-").firstMatch
-    let opt = mac.elems(prefix: "inbox-decision-option-").firstMatch
     mac.run(
       .demo("demo-notes"), .act { $0.clickTitle(of: qRow, "demo-question") },
       .see("transcript-demo-question"),
@@ -407,16 +401,7 @@ final class OmnigentMacUITests: XCTestCase {
       .exp(notes.disappears() && mac.row("demo-design").exists && qRow.exists),
       .tap("quick-filter-needsResponse"), .exp(notes.appears()), .demo("demo-design"),
       .row("demo-design", "Needs you"), .clk(approve, "Approve"), .exp(approve.disappears(15)),
-      .row("demo-design", "Needs you", false), .tap("sidebar-inbox"), .see("inbox", 15),
-      .act { sess in
-        let toggles = sess.elems(prefix: "inbox-toggle-")
-        for idx in 0..<toggles.count where !opt.exists {
-          toggles.element(boundBy: idx).coordinate(withNormalizedOffset: .zero).withOffset(
-            CGVector(dx: 160, dy: 12)
-          ).click()
-          _ = opt.appears(3)
-        }
-      }, .clk(opt, "inbox option"), .row("demo-question", "Needs you", false),
+      .row("demo-design", "Needs you", false),
       .ctx(qRow, "Archive"),
       .act {
         if $0.text("Archive running session?").appears(3) { $0.clickDialogButton("Archive") }
@@ -550,7 +535,7 @@ final class MacLiveServerUITests: XCTestCase {
   #endif
   @MainActor func testTerminalTabAndPerSessionTabs() throws {
     let session = try MacAppSession.seeded("OMNIGENT_UITEST_SESSION")
-    let other = try MacAppSession.seeded("OMNIGENT_LONG_SESSION", "seed-large-fixtures.py")
+    let other = try MacAppSession.seeded("OMNIGENT_LONG_SESSION")
     let mac = MacAppSession.launch(self)
     defer { mac.app.terminate() }
     mac.open(session)
@@ -593,33 +578,17 @@ final class MacLiveServerUITests: XCTestCase {
       mac.run(.open(target), .exp(mac.waitUntil { tabCount() == want }))
     }
   }
-  @MainActor func testInspectorSectionsFileViewerAndAtMentions() throws {
+  @MainActor func testAtMentions() throws {
     let mac = MacAppSession.launch(self)
     defer { mac.app.terminate() }
     mac.open(try MacAppSession.seeded("OMNIGENT_UITEST_SESSION"))
-    let tabs = mac.elems(prefix: "inspector-tab-").firstMatch
-    if !tabs.exists { mac.key("i", [.command, .option]) }
-    XCTAssertTrue(tabs.appears())
-    for (section, content) in [
-      ("files", mac.elem("workspace.tree")), ("changes", mac.elem("workspace.changes")),
-      ("info", mac.text("Session ID")),
-    ] { mac.run(.tap("inspector-tab-\(section)"), .exp(content.appears(20), "\(section) empty")) }
-    for section in ["pullRequests", "agents"] {
-      let tab = mac.elem("inspector-tab-\(section)")
-      if tab.exists { tab.click() }
-      mac.assertRunning(section)
-    }
-    let notes = mac.elem("workspace.tree.row.notes.md")
-    let filter = mac.elem("workspace.tree.filter")
     let clearDraft: MacStep = .act { sess in
       let remove = sess.app.buttons["Remove src/model/"]
       if remove.exists { remove.click() }
       _ = (sess.focusComposer(), sess.key("a", .command), sess.key(.delete))
     }
     mac.run(
-      .tap("inspector-tab-files"), .exp(notes.appears(30)), .clk(filter, "filter"),
-      .act { _ in filter.typeText("README") }, .exp(notes.disappears(15)),
-      .tap("workspace.tree.row.README.md"), .see("workspace.viewer", 20), clearDraft, .type("@"),
+      clearDraft, .type("@"),
       .see("composer-completions", 20), .tap("composer-completion-@src/", 20),
       .tap("composer-completion-attach-@src/model/", 20), .see("composer-mention-src/model/"),
       clearDraft, .off("composer-mention-src/model/"), .exp(mac.composerText.isEmpty))

@@ -273,124 +273,6 @@ nonisolated struct TranscriptFollow: Equatable {
       return found
     }
   }
-  struct MacTranscriptNavigation {
-    let rail: TurnRail
-    let model: TranscriptTablePill
-    let feed: TranscriptScrollFeed
-    let keys: TranscriptTableKeys
-    let step: (TranscriptNavigation.Direction) -> Void
-    let hasMoreHistory, isLoading: Bool
-    let first, latest: () -> Void
-    let tracker: ScrollTopTracker
-    func apply(_ view: Buttons, in env: TabCtx) {
-      view.turns.mount(rail, in: view, environment: env)
-      (feed.offsetChanged, feed.scrollPhaseChanged) = (tracker.scrolled, tracker.phaseChanged)
-      (view.hover, view.first, view.latest) = (tracker.hover, first, latest)
-      view.step = keys.hasUserMessages && env.isEnabled ? step : nil
-      view.show(top: tracker.isShown(hasMoreHistory: hasMoreHistory), loading: isLoading, pill: model.pill, environment: env)
-    }
-    final class Buttons: TranscriptFlippedView {
-      let turns = TurnRailSurface(frame: .zero)
-      var hover: ((Bool) -> Void)?
-      var step: ((TranscriptNavigation.Direction) -> Void)?
-      var (first, latest) = (nil as (() -> Void)?, nil as (() -> Void)?)
-      private var (band, progress) = (nil as NSTrackingArea?, nil as NativeSpinner?)
-      private var (topBtn, latestBtn) = (nil as NSButton?, nil as NSButton?)
-      private var (shown, lang, tint, showsTop) = (nil as TranscriptFollow.Pill?, nil as Locale?, nil as NSColor?, false)
-      override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        let dir: TranscriptNavigation.Direction? = event.specialKey == .upArrow ? .previous : (event.specialKey == .downArrow ? .next : nil)
-        if let step, let dir, !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, mods == [.command, .option] {
-          step(dir)
-          return true
-        }
-        return super.performKeyEquivalent(with: event)
-      }
-      override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        track(&band, rect: cgRect(0, 0, bounds.width, min(bounds.height, ScrollTopReveal.band)), options: [.mouseEnteredAndExited, .activeInActiveApp])
-      }
-      override func mouseEntered(with event: NSEvent) { hover?(true) }
-      override func mouseExited(with event: NSEvent) { hover?(false) }
-      func show(top: Bool, loading: Bool, pill: TranscriptFollow.Pill, environment env: TabCtx) {
-        let (locale, color) = (env.locale, env.tint(Theme.running))
-        if topBtn == nil, top || (step != nil && !env.isTabContentHidden) {
-          let btn = addBtn("transcript-jump-top", symbol: "arrow.up", action: #selector(goFirst))
-          (btn.imagePosition, btn.alphaValue) = (.imageOnly, 0)
-          btn.symbolConfiguration = .init(pointSize: NSFont.systemFontSize, weight: .semibold)
-          btn.cell?.setAccessibilityElement(top)
-          topBtn = btn
-        }
-        if let btn = topBtn {
-          if lang != locale || btn.toolTip == nil {
-            let title = locale.loc("Jump to the first message")
-            btn.setToolTip(title)
-            btn.a11y(label: title)
-          }
-          let spins = loading && top
-          if spins, progress == nil {
-            let spin = NativeSpinner(size: .small, spinning: false)
-            spin.isHidden = true
-            spin.configureAccessibility(isElement: false)
-            spin.setFrameSize(spin.intrinsicContentSize)
-            btn.addSubview(spin)
-            progress = spin
-          }
-          if let progress { (progress.isHidden, progress.isSpinning) = (!spins, spins) }
-          btn.imagePosition = spins ? .noImage : .imageOnly
-          if top != showsTop {
-            (showsTop, btn.isEnabled) = (top, top)
-            btn.cell?.setAccessibilityElement(top)
-            if top { btn.isHidden = false }
-            btn.fadeOpacity(to: top ? 1 : 0, duration: 0.15, animated: !env.accessibilityReduceMotion) { [weak self, weak btn] in
-              if self?.showsTop == false { btn?.isHidden = true }
-            }
-          }
-        }
-        if pill.isShown, latestBtn == nil { latestBtn = addBtn("jump-to-latest", symbol: "arrow.down", action: #selector(goLatest)) }
-        if let btn = latestBtn, shown != pill || lang != locale || color != tint {
-          btn.a11y(label: locale.loc("Jump to latest message"), value: pill.accessibilityValue(locale: locale))
-          let title = MutAttrStr()
-          if pill.hasUnseenOutput { title.add("● ", color: color) }
-          title.add(pill.title)
-          (btn.attributedTitle, btn.isHidden, tint) = (title, !pill.isShown, color)
-          requestLayout()
-        }
-        (lang, shown) = (locale, pill)
-      }
-      private func addBtn(_ id: String, symbol: String, action: Selector) -> NSButton {
-        let btn = NSButton(title: "", target: self, action: action)
-        (btn.bezelStyle, btn.image, btn.imagePosition, btn.isHidden) = (.glass, .sym(symbol), .imageLeading, true)
-        btn.font = .systemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .medium)
-        btn.a11y(id: id)
-        btn.cell?.setAccessibilityIdentifier(id)
-        addSubview(btn)
-        requestLayout()
-        return btn
-      }
-      override func layout() {
-        super.layout()
-        turns.frame = bounds
-        if let topBtn {
-          topBtn.place(x: (bounds.width - 28) / 2, y: Gap.small, width: 28, height: 28)
-          let size = progress?.frame.size ?? .zero
-          progress?.setFrameOrigin(cgPoint((28 - size.width) / 2, (28 - size.height) / 2))
-        }
-        if let latestBtn {
-          let (wid, hgt) = (min(bounds.width, latestBtn.intrinsicContentSize.width), Theme.Control.target)
-          latestBtn.place(x: (bounds.width - wid) / 2, y: bounds.height - Gap.medium - hgt, width: wid, height: hgt)
-        }
-      }
-      override func hitTest(_ point: NSPoint) -> NSView? {
-        let pos = convert(point, from: unsafe superview)
-        if showsTop, let topBtn, topBtn.frame.contains(pos) { return topBtn }
-        if let latestBtn, !latestBtn.isHidden, latestBtn.frame.contains(pos) { return latestBtn }
-        return turns.hitTest(pos)
-      }
-      @objc private func goFirst() { first?() }
-      @objc private func goLatest() { latest?() }
-    }
-  }
   final class TranscriptAccessibleHistory<Element> {
     private var (order, byID, proxies) = ([] as [String], [:] as [String: Element], [] as [Element?])
     private var labels: [String: (version: Int, text: String?)] = [:]
@@ -490,116 +372,221 @@ nonisolated struct TranscriptFollow: Equatable {
       return UIMenu(children: Array(suggestedActions.prefix(1)) + own + suggestedActions.dropFirst())
     }
   }
-  struct MobileTranscriptNavigation {
-    let rail: TurnRail
-    let tracker: ScrollTopTracker
-    let hasMoreHistory, isLoading: Bool
-    let first: () -> Void
-    let pill: TranscriptTablePill
-    let keys: TranscriptTableKeys
-    let previous, next, latest: () -> Void
-    func apply(_ view: Buttons, in env: TabCtx) {
-      view.turns.mount(rail, in: view, environment: env)
-      (view.firstAction, view.previousAction, view.nextAction, view.latestAction) = (first, previous, next, latest)
-      view.show(top: tracker.isShown(hasMoreHistory: hasMoreHistory), loading: isLoading, pill: pill.pill, steps: keys.hasUserMessages, environment: env)
+#endif
+final class TranscriptNavigationButtons: NativeLayoutView {
+  let turns = TurnRailSurface(frame: .zero)
+  var step: ((TranscriptNavigation.Direction) -> Void)?
+  var (first, latest) = (nil as (() -> Void)?, nil as (() -> Void)?)
+  private var (displayed, showsTop) = (nil as TranscriptFollow.Pill?, false)
+  #if os(macOS)
+    var hover: ((Bool) -> Void)?
+    private var (band, progress) = (nil as NSTrackingArea?, nil as NativeSpinner?)
+    private var (topBtn, latestBtn) = (nil as NSButton?, nil as NSButton?)
+    private var (lang, tint) = (nil as Locale?, nil as NSColor?)
+  #else
+    private let (topBtn, earlier, later, latestBtn) = (
+      UIButton(type: .system), UIButton(type: .system), UIButton(type: .system), UIButton(type: .system))
+    private let (stepper, unread) = (UIView(), UIView())
+    private var titleFont: UIFont?
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      configureSemanticGroup()
+      stepper.configureSemanticGroup()
+      (shouldGroupAccessibilityChildren, stepper.shouldGroupAccessibilityChildren) = (true, true)
+      stepper.identify("transcript-message-stepper")
+      let specs: [(UIButton, String, @MainActor () -> Void)] = [
+        (topBtn, "arrow.up", { [weak self] in self?.goFirst() }),
+        (earlier, "chevron.up", { [weak self] in self?.step?(.previous) }),
+        (later, "chevron.down", { [weak self] in self?.step?(.next) }),
+        (latestBtn, "arrow.down", { [weak self] in self?.goLatest() }),
+      ]
+      for (btn, sym, run) in specs {
+        var cfg = UIButton.Configuration.glass()
+        (cfg.cornerStyle, cfg.image, cfg.imagePadding, cfg.contentInsets, cfg.baseForegroundColor) = (.capsule, .sym(sym), Gap.small, .zero, .label)
+        cfg.preferredSymbolConfigurationForImage = .init(textStyle: .body, scale: .medium)
+        btn.configuration = cfg
+        btn.setPrimaryAction(run)
+      }
+      topBtn.identify("transcript-jump-top")
+      latestBtn.identify("jump-to-latest")
+      topBtn.setOpacity(0)
+      topBtn.isHidden = true
+      topBtn.setInteractionEnabled(false)
+      addSubviews([topBtn, stepper])
+      stepper.addSubviews([earlier, later])
+      stepper.setAccessibleElements([earlier, later])
+      insert(latestBtn, below: stepper)
+      unread.makePassive()
+      unread.setSurface(cornerRadius: 3, continuous: false)
+      latestBtn.addSubview(unread)
     }
-    final class Buttons: UIView {
-      let turns = TurnRailSurface(frame: .zero)
-      var (firstAction, previousAction, nextAction, latestAction) = ({}, {}, {}, {})
-      private let (oldest, earlier, later, newest) = (UIButton(type: .system), UIButton(type: .system), UIButton(type: .system), UIButton(type: .system))
-      private let (stepper, unread) = (UIView(), UIView())
-      private var (displayed, titleFont) = (nil as TranscriptFollow.Pill?, nil as UIFont?)
-      override init(frame: CGRect) {
-        super.init(frame: frame)
-        configureSemanticGroup()
-        stepper.configureSemanticGroup()
-        (shouldGroupAccessibilityChildren, stepper.shouldGroupAccessibilityChildren) = (true, true)
-        stepper.identify("transcript-message-stepper")
-        let specs: [(UIButton, String, @MainActor () -> Void)] = [
-          (oldest, "arrow.up", { [weak self] in self?.firstAction() }),
-          (earlier, "chevron.up", { [weak self] in self?.previousAction() }),
-          (later, "chevron.down", { [weak self] in self?.nextAction() }),
-          (newest, "arrow.down", { [weak self] in self?.latestAction() }),
-        ]
-        for (btn, sym, run) in specs {
-          var cfg = UIButton.Configuration.glass()
-          (cfg.cornerStyle, cfg.image, cfg.imagePadding, cfg.contentInsets, cfg.baseForegroundColor) = (.capsule, .sym(sym), Gap.small, .zero, .label)
-          cfg.preferredSymbolConfigurationForImage = .init(textStyle: .body, scale: .medium)
-          btn.configuration = cfg
-          btn.setPrimaryAction(run)
-        }
-        oldest.identify("transcript-jump-top")
-        newest.identify("jump-to-latest")
-        oldest.setOpacity(0)
-        oldest.isHidden = true
-        oldest.setInteractionEnabled(false)
-        addSubviews([oldest, stepper])
-        stepper.addSubviews([earlier, later])
-        stepper.setAccessibleElements([earlier, later])
-        insert(newest, below: stepper)
-        unread.makePassive()
-        unread.setSurface(cornerRadius: 3, continuous: false)
-        newest.addSubview(unread)
-      }
-      required init?(coder: NSCoder) { nil }
-      func show(top: Bool, loading: Bool, pill: TranscriptFollow.Pill, steps: Bool, environment env: TabCtx) {
-        let locale = env.locale
-        oldest.a11y(label: locale.loc("Jump to the first message"))
-        let spin = top && loading
-        if oldest.configuration?.showsActivityIndicator != spin { oldest.configuration?.showsActivityIndicator = spin }
-        earlier.a11y(label: locale.loc("Previous user message"))
-        later.a11y(label: locale.loc("Next user message"))
-        newest.a11y(label: locale.loc("Jump to latest message"), value: pill.accessibilityValue(locale: locale))
-        unread.backgroundColor = env.tint(Theme.running)
-        if oldest.isUserInteractionEnabled != top || stepper.isHidden == steps || displayed?.isShown != pill.isShown {
-          stepper.isHidden = !steps
-          if oldest.isUserInteractionEnabled != top {
-            oldest.isUserInteractionEnabled = top
-            if top { oldest.isHidden = false }
-            let anim = !env.accessibilityReduceMotion && UIView.areAnimationsEnabled
-            oldest.fadeOpacity(to: top ? 1 : 0, duration: Theme.Motion.feedback, animated: anim) { [weak oldest] in
-              if oldest?.isUserInteractionEnabled == false { oldest?.isHidden = true }
-            }
-          }
-          setAccessibleElements((top ? [oldest] : []) + (steps ? [earlier, later] : []) + (pill.isShown ? [newest] : []))
-        }
-        let traits = UITraitCollection(preferredContentSizeCategory: env.dynamicTypeSize.category)
-        let font = UIFont.systemFont(
-          ofSize: UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize,
-          weight: env.legibilityWeight == .bold ? .semibold : .medium)
-        guard displayed != pill || titleFont != font else { return }
-        (titleFont, displayed) = (font, pill)
-        (newest.isHidden, unread.isHidden) = (!pill.isShown, !pill.hasUnseenOutput)
-        var cfg = newest.configuration
-        cfg?.preferredSymbolConfigurationForImage = .init(textStyle: .callout, scale: .small)
-        cfg?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
-          var attrs = $0
-          attrs.font = font
-          return attrs
-        }
-        cfg?.title = pill.title
-        cfg?.contentInsets = .init(top: Gap.small, leading: Gap.medium + (pill.hasUnseenOutput ? 10 : 0), bottom: Gap.small, trailing: Gap.medium)
-        newest.configuration = cfg
-        setNeedsLayout()
-      }
-      override func layoutSubviews() {
-        super.layoutSubviews()
-        turns.frame = bounds
-        let (pad, tgt, rtl) = (Gap.medium, Theme.Control.target, isLayoutRightToLeft)
-        let (wid, stepH) = (tgt + 14, 2 * (tgt + 14) + Gap.small)
-        oldest.place(x: (bounds.width - tgt) / 2, y: Gap.small, width: tgt, height: tgt)
-        stepper.place(in: .rtl(leading: bounds.width - pad - wid, top: bounds.height - pad - stepH, width: wid, height: stepH, in: bounds.width, rtl: rtl))
-        earlier.frame = cgRect(0, 0, wid, wid)
-        later.frame = earlier.frame.offsetBy(dx: 0, dy: wid + Gap.small)
-        let fit = newest.sizeThatFits(bounds.size)
-        let size = cgSize(min(bounds.width, fit.width), max(tgt, fit.height))
-        newest.place(x: (bounds.width - size.width) / 2, y: bounds.height - pad - size.height, width: size.width, height: size.height)
-        unread.place(in: .rtl(leading: pad, top: (size.height - 6) / 2, width: 6, height: 6, in: size.width, rtl: rtl))
-      }
-      override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        let hit = super.hitTest(point, with: event)
-        return hit === self || hit === stepper ? nil : hit
-      }
+  #endif
+  func apply(
+    rail: TurnRail, tracker: ScrollTopTracker, hasMoreHistory: Bool, isLoading: Bool,
+    pill: TranscriptTablePill, keys: TranscriptTableKeys,
+    step: @escaping (TranscriptNavigation.Direction) -> Void,
+    first: @escaping () -> Void, latest: @escaping () -> Void, in env: TabCtx
+  ) {
+    turns.mount(rail, in: self, environment: env)
+    (self.first, self.latest) = (first, latest)
+    #if os(macOS)
+      hover = tracker.hover
+      self.step = keys.hasUserMessages && env.isEnabled ? step : nil
+    #else
+      self.step = step
+    #endif
+    show(top: tracker.isShown(hasMoreHistory: hasMoreHistory), loading: isLoading, pill: pill.pill, steps: keys.hasUserMessages, environment: env)
+  }
+  private func fadeTop(_ btn: NativeButtonBase, to shown: Bool, duration: TimeInterval, animated: Bool) {
+    showsTop = shown
+    #if os(macOS)
+      btn.isEnabled = shown
+      btn.cell?.setAccessibilityElement(shown)
+    #else
+      btn.isUserInteractionEnabled = shown
+    #endif
+    if shown { btn.isHidden = false }
+    btn.fadeOpacity(to: shown ? 1 : 0, duration: duration, animated: animated) { [weak self, weak btn] in
+      if self?.showsTop == false { btn?.isHidden = true }
     }
   }
-#endif
+  private func show(top: Bool, loading: Bool, pill: TranscriptFollow.Pill, steps: Bool, environment env: TabCtx) {
+    let (locale, color, spins) = (env.locale, env.tint(Theme.running), top && loading)
+    let (firstTitle, latestTitle, latestValue) = (
+      locale.loc("Jump to the first message"), locale.loc("Jump to latest message"), pill.accessibilityValue(locale: locale)
+    )
+    #if os(macOS)
+      if topBtn == nil, top || (step != nil && !env.isTabContentHidden) {
+        let btn = addMacButton("transcript-jump-top", symbol: "arrow.up", action: #selector(goFirst))
+        (btn.imagePosition, btn.alphaValue) = (.imageOnly, 0)
+        btn.symbolConfiguration = .init(pointSize: NSFont.systemFontSize, weight: .semibold)
+        btn.cell?.setAccessibilityElement(top)
+        topBtn = btn
+      }
+      if let btn = topBtn {
+        if lang != locale || btn.toolTip == nil {
+          btn.setToolTip(firstTitle)
+          btn.a11y(label: firstTitle)
+        }
+        if spins, progress == nil {
+          let spin = NativeSpinner(size: .small, spinning: false)
+          spin.isHidden = true
+          spin.configureAccessibility(isElement: false)
+          spin.setFrameSize(spin.intrinsicContentSize)
+          btn.addSubview(spin)
+          progress = spin
+        }
+        if let progress { (progress.isHidden, progress.isSpinning) = (!spins, spins) }
+        btn.imagePosition = spins ? .noImage : .imageOnly
+        if top != showsTop { fadeTop(btn, to: top, duration: 0.15, animated: !env.accessibilityReduceMotion) }
+      }
+      if pill.isShown, latestBtn == nil { latestBtn = addMacButton("jump-to-latest", symbol: "arrow.down", action: #selector(goLatest)) }
+      if let btn = latestBtn, displayed != pill || lang != locale || color != tint {
+        btn.a11y(label: latestTitle, value: latestValue)
+        let title = MutAttrStr()
+        if pill.hasUnseenOutput { title.add("● ", color: color) }
+        title.add(pill.title)
+        (btn.attributedTitle, btn.isHidden, tint) = (title, !pill.isShown, color)
+        requestLayout()
+      }
+      (lang, displayed) = (locale, pill)
+    #else
+      topBtn.a11y(label: firstTitle)
+      if topBtn.configuration?.showsActivityIndicator != spins { topBtn.configuration?.showsActivityIndicator = spins }
+      earlier.a11y(label: locale.loc("Previous user message"))
+      later.a11y(label: locale.loc("Next user message"))
+      latestBtn.a11y(label: latestTitle, value: latestValue)
+      unread.backgroundColor = color
+      if top != showsTop || stepper.isHidden == steps || displayed?.isShown != pill.isShown {
+        stepper.isHidden = !steps
+        if top != showsTop {
+          fadeTop(topBtn, to: top, duration: Theme.Motion.feedback, animated: !env.accessibilityReduceMotion && UIView.areAnimationsEnabled)
+        }
+        setAccessibleElements((top ? [topBtn] : []) + (steps ? [earlier, later] : []) + (pill.isShown ? [latestBtn] : []))
+      }
+      let traits = UITraitCollection(preferredContentSizeCategory: env.dynamicTypeSize.category)
+      let font = UIFont.systemFont(
+        ofSize: UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize,
+        weight: env.legibilityWeight == .bold ? .semibold : .medium)
+      guard displayed != pill || titleFont != font else { return }
+      (titleFont, displayed) = (font, pill)
+      (latestBtn.isHidden, unread.isHidden) = (!pill.isShown, !pill.hasUnseenOutput)
+      var cfg = latestBtn.configuration
+      cfg?.preferredSymbolConfigurationForImage = .init(textStyle: .callout, scale: .small)
+      cfg?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+        var attrs = $0
+        attrs.font = font
+        return attrs
+      }
+      cfg?.title = pill.title
+      cfg?.contentInsets = .init(top: Gap.small, leading: Gap.medium + (pill.hasUnseenOutput ? 10 : 0), bottom: Gap.small, trailing: Gap.medium)
+      latestBtn.configuration = cfg
+      requestLayout()
+    #endif
+  }
+  override func arrange(in rect: CGRect) {
+    turns.frame = rect
+    #if os(macOS)
+      if let topBtn {
+        topBtn.place(x: (rect.width - 28) / 2, y: Gap.small, width: 28, height: 28)
+        let size = progress?.frame.size ?? .zero
+        progress?.setFrameOrigin(cgPoint((28 - size.width) / 2, (28 - size.height) / 2))
+      }
+      if let latestBtn {
+        let (wid, hgt) = (min(rect.width, latestBtn.intrinsicContentSize.width), Theme.Control.target)
+        latestBtn.place(x: (rect.width - wid) / 2, y: rect.height - Gap.medium - hgt, width: wid, height: hgt)
+      }
+    #else
+      let (pad, tgt, rtl) = (Gap.medium, Theme.Control.target, isLayoutRightToLeft)
+      let (wid, stepH) = (tgt + 14, 2 * (tgt + 14) + Gap.small)
+      topBtn.place(x: (rect.width - tgt) / 2, y: Gap.small, width: tgt, height: tgt)
+      stepper.place(in: .rtl(leading: rect.width - pad - wid, top: rect.height - pad - stepH, width: wid, height: stepH, in: rect.width, rtl: rtl))
+      earlier.frame = cgRect(0, 0, wid, wid)
+      later.frame = earlier.frame.offsetBy(dx: 0, dy: wid + Gap.small)
+      let fit = latestBtn.sizeThatFits(rect.size)
+      let size = cgSize(min(rect.width, fit.width), max(tgt, fit.height))
+      latestBtn.place(x: (rect.width - size.width) / 2, y: rect.height - pad - size.height, width: size.width, height: size.height)
+      unread.place(in: .rtl(leading: pad, top: (size.height - 6) / 2, width: 6, height: 6, in: size.width, rtl: rtl))
+    #endif
+  }
+  #if os(macOS)
+    private func addMacButton(_ id: String, symbol: String, action: Selector) -> NSButton {
+      let btn = NSButton(title: "", target: self, action: action)
+      (btn.bezelStyle, btn.image, btn.imagePosition, btn.isHidden) = (.glass, .sym(symbol), .imageLeading, true)
+      btn.font = .systemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .medium)
+      btn.a11y(id: id)
+      btn.cell?.setAccessibilityIdentifier(id)
+      addSubview(btn)
+      requestLayout()
+      return btn
+    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+      let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+      let dir: TranscriptNavigation.Direction? = event.specialKey == .upArrow ? .previous : (event.specialKey == .downArrow ? .next : nil)
+      if let step, let dir, !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, mods == [.command, .option] {
+        step(dir)
+        return true
+      }
+      return super.performKeyEquivalent(with: event)
+    }
+    override func updateTrackingAreas() {
+      super.updateTrackingAreas()
+      track(&band, rect: cgRect(0, 0, bounds.width, min(bounds.height, ScrollTopReveal.band)), options: [.mouseEnteredAndExited, .activeInActiveApp])
+    }
+    override func mouseEntered(with event: NSEvent) { hover?(true) }
+    override func mouseExited(with event: NSEvent) { hover?(false) }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+      let pos = convert(point, from: unsafe superview)
+      if showsTop, let topBtn, topBtn.frame.contains(pos) { return topBtn }
+      if let latestBtn, !latestBtn.isHidden, latestBtn.frame.contains(pos) { return latestBtn }
+      return turns.hitTest(pos)
+    }
+  #else
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      let hit = super.hitTest(point, with: event)
+      return hit === self || hit === stepper ? nil : hit
+    }
+  #endif
+  @objc private func goFirst() { first?() }
+  @objc private func goLatest() { latest?() }
+}

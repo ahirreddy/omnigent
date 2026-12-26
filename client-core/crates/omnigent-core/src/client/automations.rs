@@ -2,6 +2,7 @@
 use super::SessionError;
 use super::json::Obj;
 use super::requests::{bad_request, malformed, resource_path};
+use crate::branding::Branding;
 use crate::macros::table;
 use crate::session_families::{SiblingDestinations, sibling_sessions_enabled};
 use serde_json::{Map, Value, json};
@@ -21,40 +22,36 @@ const UI_FEATURE_NAMES: [&str; 11] = table!(
 );
 pub const SHARING_OFF_REASON: &str = "Sharing has been disabled for this Omnigent server.";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct UiFeatureDefaults([Option<bool>; UI_FEATURE_NAMES.len()]);
-
 client_records! {
-    [Clone, Copy, PartialEq, Eq, Hash, Default] pub struct ServerPages {
-        ui_feature_defaults: UiFeatureDefaults,
+    uniffi pub struct UiFeatureDefault { name: String, enabled: bool }
+    [Clone, PartialEq, Eq, Hash, Default] uniffi pub struct ServerPages {
+        ?ui_feature_defaults: Vec<UiFeatureDefault>,
         automations: bool, automation_session_modes: bool, usage: bool,
-        archive_worktree_cleanup: bool, sharing: bool, sharing_disabled: bool,
-        gadgets: bool, gadget_shared_list: bool, gadget_shared_from_opened: bool,
-        canvas: bool, automations_v2: bool, automation_projects: bool,
-        managed_sandboxes: bool, automation_triggers: bool, sibling_sessions: bool,
-        session_nest_moves: bool, sibling_destinations: SiblingDestinations,
-        inbox_items: bool, inbox_mark_all_read: bool, automation_inbox: bool,
-        advisor: bool, public_sharing: bool, sharing_read_only: bool,
-        sharing_restricted: bool, public_edit: bool, project_repository_creation: bool,
-        project_kanban: bool, session_overview: bool, import_review: bool,
-        floating_composer: bool, splittable_terminal_view: bool, automation_subhour: bool,
-        automation_subhour_new_sandbox: bool, automation_trigger_headers: bool,
-        automation_trigger_poll_minutes: u32, session_message_max_chars: u32,
-        automation_mcp_services: bool, automation_source_sessions: bool,
-        automation_sharing: bool, automation_shared_with_me: bool, automation_clone: bool,
-        automation_default_timezone: bool, automation_run_pull_requests: bool,
-        automation_harness_settings: bool, automation_approval_skipping_modes: bool,
-        session_create_permission_modes: bool, workflows: bool, workflow_sharing: bool,
-        session_create_workflow_id: bool, scheduled_task_workflow_id: bool,
-        session_mute: bool, project_mute: bool, session_grids: bool, sidebar_saved_views: bool,
+        ?archive_worktree_cleanup: bool, ?sharing: bool, ?sharing_disabled: bool, ?gadgets: bool,
+        ?gadget_shared_list: bool, ?gadget_shared_from_opened: bool, ?canvas: bool,
+        ?automations_v2: bool, ?automation_projects: bool, ?managed_sandboxes: bool,
+        ?automation_triggers: bool, ?sibling_sessions: bool, ?session_nest_moves: bool,
+        ?sibling_session_destinations: Option<SiblingDestinations>, ?inbox_items: bool,
+        ?inbox_mark_all_read: bool, ?automation_inbox: bool, ?advisor: bool,
+        ?branding: Option<Branding>, ?(true) public_sharing: bool,
+        ?sharing_read_only: bool, ?sharing_restricted: bool, ?public_edit: bool,
+        ?project_repository_creation: bool, ?project_kanban: bool, ?session_overview: bool,
+        ?import_review: bool, ?floating_composer: bool, ?splittable_terminal_view: bool,
+        ?automation_subhour: bool, ?automation_subhour_new_sandbox: bool,
+        ?automation_trigger_headers: bool,
+        ?(10) automation_trigger_poll_minutes: u32,
+        ?session_message_max_chars: u32, ?automation_mcp_services: bool,
+        ?automation_source_sessions: bool, ?automation_sharing: bool,
+        ?automation_shared_with_me: bool, ?automation_clone: bool,
+        ?automation_default_timezone: bool, ?automation_run_pull_requests: bool,
+        ?automation_harness_settings: bool, ?automation_approval_skipping_modes: bool,
+        ?session_create_permission_modes: bool, ?workflows: bool, ?workflow_sharing: bool,
+        ?session_create_workflow_id: bool, ?scheduled_task_workflow_id: bool, ?session_mute: bool,
+        ?project_mute: bool, ?session_grids: bool, sidebar_saved_views: bool,
     }
 }
 
 impl_fns! {
-    UiFeatureDefaults {
-        fn from_features(features: Option<&Map<String, Value>>) -> Self => Self(UI_FEATURE_NAMES.map(|n| features?.get(n)?.as_bool()));
-        pub fn advertised(self) -> impl Iterator<Item = (&'static str, bool)> => UI_FEATURE_NAMES.into_iter().zip(self.0).filter_map(|(n, v)| Some((n, v?)));
-    }
     ServerPages {
         pub fn from_value(value: &Value) -> Result<Self, String> => {
             let obj = Obj::of(value, "/v1/info")?;
@@ -65,8 +62,13 @@ impl_fns! {
             let (session_modes, single_user, sharing_mode) = (flag("scheduled_task_session_modes")?, flag("single_user")?, obj.str("sharing_mode")?);
             let (sharing_off, sharing_restricted) = (sharing_mode.as_deref() == Some("off"), sharing_mode.as_deref() == Some("restricted_read_only"));
             let (gadgets, workflows) = (feature("gadgets")?, feature("workflows")? && flag("workflows")?);
+            let ui_feature_defaults = features.map(|f| {
+                UI_FEATURE_NAMES.into_iter().filter_map(|name| {
+                    Some(UiFeatureDefault { name: name.to_owned(), enabled: f.0.get(name)?.as_bool()? })
+                }).collect()
+            }).unwrap_or_default();
             decode_obj! { obj => Self {
-                ui_feature_defaults = UiFeatureDefaults::from_features(features.map(|f| f.0)),
+                = ui_feature_defaults, branding = Branding::from_info(value),
                 = workflows, workflow_sharing = workflows && flag("workflow_sharing")? && !single_user,
                 session_create_workflow_id = workflows && flag("session_create_workflow_id")?, scheduled_task_workflow_id: bool,
                 automation_subhour: bool("scheduled_task_subhour"), automation_subhour_new_sandbox: bool("scheduled_task_subhour_new_sandbox"),
@@ -89,7 +91,7 @@ impl_fns! {
                 gadget_shared_list = gadgets && (flag("gadget_shared_list")? || (flag("gadget_sharing")? && !single_user)),
                 gadget_shared_from_opened = obj.opt_bool("gadget_shared_listing")? == Some(false),
                 canvas = feature("canvas")?, sibling_sessions = sibling_sessions_enabled(obj.0),
-                session_nest_moves: bool, sibling_destinations = SiblingDestinations::from_info(obj.0),
+                session_nest_moves: bool, sibling_session_destinations = Some(SiblingDestinations::from_info(obj.0)),
                 inbox_items: bool("inbox_items_available"), inbox_mark_all_read: bool,
                 automation_inbox: bool("scheduled_task_inbox"), advisor: bool("proactive_agent_available"),
                 public_sharing = obj.opt_bool("public_sharing_enabled")? != Some(false),
@@ -113,8 +115,7 @@ fns! {
 }
 
 client_methods! {
-    pub async fn server_pages(&self) -> ServerPages => self.server_pages_and_branding().await.map(|(p, _)| p);
-    pub async fn server_pages_and_branding(&self) -> (ServerPages, Option<crate::branding::Branding>) => {
+    pub async fn server_pages(&self) -> ServerPages => {
         let (epoch, read) = {
             let mut state = super::lock(&self.state);
             state.server_pages_reads = state.server_pages_reads.wrapping_add(1);
@@ -128,7 +129,7 @@ client_methods! {
             let server = state.connected.as_mut().ok_or(SessionError::NotConnected)?;
             server.queue_message_event = crate::auth::mode::ServerInfo::session_event_types(&info).any(|k| k == "queue_message");
         }
-        Ok((pages, crate::branding::Branding::from_info(&info)))
+        Ok(pages)
     };
     pub async fn report_automation_timezone(&self, timezone: &str) -> () => {
         let zone = timezone.trim();

@@ -6,9 +6,171 @@ import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
+  typealias TranscriptChatPhoto = MacChatPhoto
 #else
   import UIKit
+  typealias TranscriptChatPhoto = MobileChatPhoto
 #endif
+
+@MainActor final class TranscriptPhotoLoader {
+  private var task: Task<Void, Never>?
+  private(set) var photo: TranscriptChatPhoto?
+  private(set) var reason: String?
+  var isLoading: Bool { photo == nil && reason == nil }
+  #if os(macOS)
+    let progress = NativeSpinner(size: .small, spinning: false)
+    private var pending: Task<Void, Never>?
+    var needsRead: Bool { task == nil && reason == nil && photo == nil }
+    func stopSpinner() {
+      cancelTask(&pending)
+      progress.isSpinning = false
+    }
+    func center(in rect: CGRect) {
+      let size = progress.intrinsicContentSize
+      progress.frame = cgRect(
+        rect.minX + (rect.width - size.width) / 2, rect.minY + (rect.height - size.height) / 2,
+        size.width, size.height)
+    }
+    func updateDocument(suggestedName: String) {
+      if var loaded = photo {
+        loaded.document = ChatImageExport(data: loaded.original, suggestedName: suggestedName)
+        photo = loaded
+      }
+    }
+  #else
+    var needsRead: Bool { task == nil && reason == nil && photo?.preview == nil }
+    func display(in view: MobileMarkdownImagePreview.Row, title: String, values ctx: TabCtx) {
+      (view.semanticContentAttribute, view.overrideUserInterfaceStyle, view.backgroundColor) = (
+        ctx.isRightToLeft ? .forceRightToLeft : .forceLeftToRight,
+        ctx.colorScheme == .dark ? .dark : .light, photo == nil ? ThemeColor.hover.resolve(in: ctx) : .clear
+      )
+      view.show(photo, image: photo?.preview, title: title, enabled: ctx.isEnabled)
+    }
+  #endif
+  func cancel() {
+    cancelTask(&task)
+    #if os(macOS)
+      stopSpinner()
+    #endif
+  }
+  func reset() {
+    cancel()
+    (photo, reason) = (nil, nil)
+  }
+  func start(
+    delay: Duration? = nil, suggestedName: String?, scale: CGFloat = 2,
+    read: @escaping @MainActor () async throws -> Data,
+    current: @escaping @MainActor () -> Bool = { true },
+    changed: @escaping @MainActor () -> Void
+  ) {
+    guard needsRead else { return }
+    #if os(macOS)
+      if let delay {
+        pending = Task { [weak self] in
+          try? await Task.sleep(for: delay)
+          if !Task.isCancelled, let self, task != nil { progress.isSpinning = true }
+        }
+      } else {
+        progress.isSpinning = true
+      }
+      task = Task { [weak self] in
+        let res: Result<MacChatPhoto, any Error>
+        do {
+          let data = try await read()
+          try Task.checkCancellation()
+          res = .success(MacChatPhoto(data: data, image: try await MacChatPhoto.preview(from: data), suggestedName: suggestedName))
+        } catch is CancellationError { return } catch { res = .failure(error) }
+        guard !Task.isCancelled, let self else { return }
+        task = nil
+        stopSpinner()
+        guard current() else { return }
+        switch res {
+        case .success(let loaded): photo = loaded
+        case .failure(let err): (reason, photo) = (err.localizedDescription, nil)
+        }
+        changed()
+      }
+    #else
+      let prev = photo
+      task = Task { [weak self] in
+        defer { if !Task.isCancelled { self?.task = nil } }
+        guard !Task.isCancelled, current() else { return }
+        do {
+          let loaded: MobileChatPhoto
+          if let prev {
+            loaded = prev
+          } else {
+            let bytes = try await read()
+            guard !Task.isCancelled, current() else { return }
+            loaded = try MobileChatPhoto(data: bytes, suggestedName: suggestedName, scale: scale)
+            self?.photo = loaded
+            changed()
+          }
+          try await loaded.preparePreview()
+          guard !Task.isCancelled, current() else { return }
+        } catch {
+          guard !(error is CancellationError), !Task.isCancelled, current(), let self else { return }
+          (reason, photo) = (error.localizedDescription, nil)
+        }
+        changed()
+      }
+    #endif
+  }
+}
+@MainActor final class TranscriptImageSizes {
+  struct Key: Hashable {
+    var row: String
+    var version: Int
+    var piece = 0
+  }
+  private var scopeTracker = TranscriptImageScope()
+  var generation: Int { scopeTracker.generation }
+  #if os(macOS)
+    enum Outcome { case loaded(MacChatImageView.Geometry), failed(String) }
+    private final class Entry { var outcome: Outcome? }
+    private var outcomes = BoundedCache<Key, Entry>(limit: 64)
+    func refreshScope(_ ctx: TabCtx) -> Bool {
+      guard scopeTracker.refresh(ctx) else { return false }
+      outcomes = BoundedCache(limit: 64)
+      return true
+    }
+    func store(_ outcome: Outcome, for key: Key) { outcomes.value(for: key) { Entry() }.outcome = outcome }
+    func geometry(for key: Key) -> MacChatImageView.Geometry? {
+      if case .loaded(let geom) = outcomes.cached(key)?.outcome { geom } else { nil }
+    }
+    func height(for block: MarkdownBlock, key: Key, width: CGFloat, environment: TrEnv) -> CGFloat? {
+      guard let img = TranscriptMarkdownImage(block) else { return nil }
+      if case .failed(let reason) = outcomes.cached(key)?.outcome {
+        return ceil(MarkdownImageView(source: img.source, alt: img.alt, failure: reason).makeView(in: environment.values ?? TabCtx()).contentSizeThatFits(width: width).height)
+      }
+      return MacChatImageView.size(geometry(for: key), width: width).height
+    }
+  #else
+    typealias Geometry = MobileMarkdownImagePreview.Geometry
+    enum AttachmentSize { case loaded(Geometry), unavailable }
+    private var (typeSize, enabled) = (nil as InterfaceTextSize?, true)
+    private(set) var previews: AttachmentPreviews?
+    var attachments = BoundedCache<String, AttachmentSize>(limit: 256)
+    var sizes = BoundedCache<Key, Geometry>(limit: 64)
+    func recordAttachment(_ geom: Geometry?, for ref: String) {
+      if let prev = attachments.cached(ref) {
+        switch (prev, geom) {
+        case (.loaded, .some), (.unavailable, .none): return
+        default: attachments.removeAll { key, _ in key == ref }
+        }
+      }
+      attachments.store(geom.map(AttachmentSize.loaded) ?? .unavailable, for: ref)
+    }
+    func refresh(_ ctx: TabCtx) -> Bool {
+      let (readerChg, geomChg, uploadsChg) = (scopeTracker.refresh(ctx), typeSize != ctx.dynamicTypeSize, previews !== ctx.attachmentPreviews)
+      guard readerChg || geomChg || uploadsChg || enabled != ctx.isEnabled else { return false }
+      (typeSize, enabled, previews) = (ctx.dynamicTypeSize, ctx.isEnabled, ctx.attachmentPreviews)
+      if uploadsChg { attachments = BoundedCache(limit: attachments.capacity) }
+      if readerChg || geomChg { sizes = BoundedCache(limit: sizes.capacity) }
+      return true
+    }
+  #endif
+}
 
 struct TranscriptMarkdownImage: Equatable {
   let source, alt: String
@@ -140,69 +302,18 @@ final class TranscriptMentionChips: TranscriptFlippedView {
         foreground: NativeColor.primaryText.resolved(in: ctx), background: NSColor.quaternaryLabelColor.resolved(in: ctx))
     }
   }
-  extension MacChatPhoto {
-    static func load(suggestedName: String?, read: () async throws -> Data) async throws -> Self {
-      let data = try await read()
-      try Task.checkCancellation()
-      return Self(data: data, image: try await preview(from: data), suggestedName: suggestedName)
-    }
-  }
   extension MacChatImageView.Geometry {
     init(_ photo: MacChatPhoto) { self.init(natural: photo.image.size, canSave: photo.document != nil) }
   }
-  @MainActor final class MacPhotoLoader {
-    let progress = NativeSpinner(size: .small, spinning: false)
-    private var (request, pending) = (nil as Task<Void, Never>?, nil as Task<Void, Never>?)
-    var isActive: Bool { request != nil }
-    func stopSpinner() {
-      cancelTask(&pending)
-      progress.isSpinning = false
-    }
-    func cancel() {
-      cancelTask(&request)
-      stopSpinner()
-    }
-    func center(in rect: CGRect) {
-      let size = progress.intrinsicContentSize
-      progress.frame = cgRect(rect.minX + (rect.width - size.width) / 2, rect.minY + (rect.height - size.height) / 2, size.width, size.height)
-    }
-    func start(
-      delay: Duration? = nil, suggestedName: String?, read: @escaping @MainActor () async throws -> Data,
-      onFinish: @escaping @MainActor (Result<MacChatPhoto, any Error>) -> Void
-    ) {
-      guard request == nil else { return }
-      if let delay {
-        pending = Task { [weak self] in
-          try? await Task.sleep(for: delay)
-          if !Task.isCancelled, let self, request != nil { progress.isSpinning = true }
-        }
-      } else {
-        progress.isSpinning = true
-      }
-      request = Task { [weak self] in
-        let res: Result<MacChatPhoto, any Error>
-        do { res = .success(try await MacChatPhoto.load(suggestedName: suggestedName, read: read)) }
-        catch is CancellationError { return }
-        catch { res = .failure(error) }
-        guard !Task.isCancelled, let self else { return }
-        request = nil
-        stopSpinner()
-        onFinish(res)
-      }
-    }
-  }
   final class TranscriptTableImageView: NativeLayoutView, TranscriptTableBlockSurface {
     typealias Image = TranscriptMarkdownImage
-    private let (preview, loader) = (MacChatImageView(frame: .zero), MacPhotoLoader())
-    private var (key, image, failure, reason) = (
-      nil as TranscriptTableImageSizes.Key?, nil as Image?, nil as NativeView?, nil as String?
-    )
+    private let (preview, loader) = (MacChatImageView(frame: .zero), TranscriptPhotoLoader())
+    private var (key, image, failure) = (nil as TranscriptImageSizes.Key?, nil as Image?, nil as NativeView?)
     private var (width, generation, rightToLeft) = (CGFloat(0), -1, false)
     private weak var style: TranscriptTableTextStyle?
     var piece: Int { key?.piece ?? -1 }
     var markdownTable: MarkdownTable? { nil }
     var sizeChanged: (() -> Void)?
-    private var isLoading: Bool { preview.photo == nil && failure == nil }
     override init(frame: CGRect) {
       super.init(frame: frame)
       addSubviews([loader.progress, preview])
@@ -216,22 +327,21 @@ final class TranscriptMentionChips: TranscriptFlippedView {
         }
       }
     }
-    func show(_ image: Image, key: TranscriptTableImageSizes.Key, width: CGFloat, style: TranscriptTableTextStyle) {
-      let changed = self.key != key || self.image != image || self.style !== style || generation != style.markdownImages.generation
+    func show(_ image: Image, key: TranscriptImageSizes.Key, width: CGFloat, style: TranscriptTableTextStyle) {
+      let changed = self.key != key || self.image != image || self.style !== style || generation != style.images.generation
       (self.width, self.style) = (width, style)
       if changed {
-        loader.cancel()
-        reason = nil
+        loader.reset()
         preview.show(nil, title: "", enabled: false)
         detachView(&failure)
-        (self.key, self.image, generation) = (key, image, style.markdownImages.generation)
+        (self.key, self.image, generation) = (key, image, style.images.generation)
       }
       rightToLeft = style.environment.values?.isRightToLeft ?? false
       preview.rightToLeft = rightToLeft
-      preview.show(preview.photo, title: image.alt, enabled: style.controlsEnabled)
-      loader.progress.isHidden = !isLoading
+      preview.show(loader.photo, title: image.alt, enabled: style.controlsEnabled)
+      loader.progress.isHidden = !loader.isLoading
       loader.progress.a11y(label: "Loading image \(image.alt)")
-      if let reason, let ctx = style.environment.values { mountFailure(image, reason: reason, in: ctx) }
+      if let reason = loader.reason, let ctx = style.environment.values { mountFailure(image, reason: reason, in: ctx) }
       startIfVisible()
       setNeedsRedraw()
       requestLayout()
@@ -241,7 +351,7 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       _ = mount(&failure) { MarkdownImageView(source: image.source, alt: image.alt, failure: reason).makeView(in: ctx) }
     }
     private var fittedSize: CGSize {
-      let known = preview.photo.map(MacChatImageView.Geometry.init) ?? key.flatMap { style?.markdownImages.geometry(for: $0) }
+      let known = loader.photo.map(MacChatImageView.Geometry.init) ?? key.flatMap { style?.images.geometry(for: $0) }
       return MacChatImageView.size(known, width: width)
     }
     var idealHeight: CGFloat { failure.map { ceil($0.contentSizeThatFits(width: width).height) } ?? fittedSize.height }
@@ -249,7 +359,7 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       .rtl(leading: 0, top: 0, width: min(160, rect.width), height: min(120, rect.height), in: rect.width, rtl: rightToLeft)
     }
     override func draw(_ dirtyRect: NSRect) {
-      guard isLoading else { return }
+      guard loader.isLoading else { return }
       placeholderRect(in: bounds).fillRounded(radius: Theme.Radius.small, color: style?.palette?.hover ?? .controlBackgroundColor)
     }
     override func arrange(in rect: CGRect) {
@@ -262,58 +372,30 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       }
     }
     private func startIfVisible() {
-      guard isAttachedToWindow, !loader.isActive, isLoading, let image, let style, let key else { return }
+      guard isAttachedToWindow, loader.needsRead, let image, let style, let key else { return }
       let links = style.environment.values?.workspaceImageLinks
       let (scope, gen) = (links?.scope, generation)
       loader.start(
         suggestedName: MarkdownImageSource(image.source)?.suggestedName,
         read: { try await MarkdownImageSource.read(image.source, using: links) },
-        onFinish: { [weak self, weak style] res in
-          guard let self, let style, self.key == key, style.markdownImages.generation == gen,
-            style.environment.values?.workspaceImageLinks === links, links?.scope == scope
-          else { return }
-          switch res {
-          case .success(let photo):
+        current: { [weak self, weak style] in
+          self?.key == key && style?.images.generation == gen
+            && style?.environment.values?.workspaceImageLinks === links && links?.scope == scope
+        },
+        changed: { [weak self, weak style] in
+          guard let self, let style else { return }
+          if let photo = loader.photo {
             preview.show(photo, title: image.alt, enabled: style.controlsEnabled)
-            style.markdownImages.store(.loaded(.init(photo)), for: key)
-          case .failure(let err):
-            let msg = err.localizedDescription
-            reason = msg
-            if let ctx = style.environment.values { mountFailure(image, reason: msg, in: ctx) }
-            style.markdownImages.store(.failed(msg), for: key)
+            style.images.store(.loaded(.init(photo)), for: key)
+          } else if let reason = loader.reason {
+            if let ctx = style.environment.values { mountFailure(image, reason: reason, in: ctx) }
+            style.images.store(.failed(reason), for: key)
           }
           loader.progress.isHidden = true
           setNeedsRedraw()
           requestLayout()
           sizeChanged?()
         })
-    }
-  }
-  @MainActor final class TranscriptTableImageSizes {
-    struct Key: Hashable {
-      var row: String
-      var version, piece: Int
-    }
-    enum Outcome { case loaded(MacChatImageView.Geometry), failed(String) }
-    private final class Entry { var outcome: Outcome? }
-    private var outcomes = BoundedCache<Key, Entry>(limit: 64)
-    private var scopeTracker = TranscriptImageScope()
-    var generation: Int { scopeTracker.generation }
-    func refreshScope(_ ctx: TabCtx) -> Bool {
-      guard scopeTracker.refresh(ctx) else { return false }
-      outcomes = BoundedCache(limit: 64)
-      return true
-    }
-    func store(_ outcome: Outcome, for key: Key) { outcomes.value(for: key) { Entry() }.outcome = outcome }
-    func geometry(for key: Key) -> MacChatImageView.Geometry? {
-      if case .loaded(let geom) = outcomes.cached(key)?.outcome { geom } else { nil }
-    }
-    func height(for block: MarkdownBlock, key: Key, width: CGFloat, environment: TrEnv) -> CGFloat? {
-      guard let img = TranscriptTableImageView.Image(block) else { return nil }
-      if case .failed(let reason) = outcomes.cached(key)?.outcome {
-        return ceil(MarkdownImageView(source: img.source, alt: img.alt, failure: reason).makeView(in: environment.values ?? TabCtx()).contentSizeThatFits(width: width).height)
-      }
-      return MacChatImageView.size(geometry(for: key), width: width).height
     }
   }
   final class TranscriptTableMathView: NSImageView, TranscriptTableBlockSurface {
@@ -443,82 +525,6 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       }
     }
   }
-  final class TranscriptCollectionImageSizes {
-    typealias Geometry = MobileMarkdownImagePreview.Geometry
-    enum AttachmentSize { case loaded(Geometry), unavailable }
-    struct Key: Hashable {
-      let id: String
-      let version: Int
-    }
-    private var (typeSize, enabled, scopeTracker) = (nil as InterfaceTextSize?, true, TranscriptImageScope())
-    var generation: Int { scopeTracker.generation }
-    private(set) var previews: AttachmentPreviews?
-    var attachments = BoundedCache<String, AttachmentSize>(limit: 256)
-    var sizes = BoundedCache<Key, Geometry>(limit: 64)
-    func recordAttachment(_ geom: Geometry?, for ref: String) {
-      if let prev = attachments.cached(ref) {
-        switch (prev, geom) {
-        case (.loaded, .some), (.unavailable, .none): return
-        default: attachments.removeAll { key, _ in key == ref }
-        }
-      }
-      attachments.store(geom.map(AttachmentSize.loaded) ?? .unavailable, for: ref)
-    }
-    func refresh(_ ctx: TabCtx) -> Bool {
-      let (readerChg, geomChg, uploadsChg) = (scopeTracker.refresh(ctx), typeSize != ctx.dynamicTypeSize, previews !== ctx.attachmentPreviews)
-      guard readerChg || geomChg || uploadsChg || enabled != ctx.isEnabled else { return false }
-      (typeSize, enabled, previews) = (ctx.dynamicTypeSize, ctx.isEnabled, ctx.attachmentPreviews)
-      if uploadsChg { attachments = BoundedCache(limit: attachments.capacity) }
-      if readerChg || geomChg { sizes = BoundedCache(limit: sizes.capacity) }
-      return true
-    }
-  }
-  final class TranscriptCollectionPhoto {
-    private var (task, photo) = (nil as Task<Void, Never>?, nil as MobileChatPhoto?)
-    private(set) var reason: String?
-    var needsRead: Bool { task == nil && reason == nil && photo?.preview == nil }
-    func cancel() { cancelTask(&task) }
-    func reset() {
-      cancel()
-      (photo, reason) = (nil, nil)
-    }
-    func display(in view: MobileMarkdownImagePreview.Row, title: String, values ctx: TabCtx) {
-      (view.semanticContentAttribute, view.overrideUserInterfaceStyle, view.backgroundColor) = (
-        ctx.isRightToLeft ? .forceRightToLeft : .forceLeftToRight,
-        ctx.colorScheme == .dark ? .dark : .light, photo == nil ? ThemeColor.hover.resolve(in: ctx) : .clear
-      )
-      view.show(photo, image: photo?.preview, title: title, enabled: ctx.isEnabled)
-    }
-    func start(
-      name: String?, scale: CGFloat, read: @escaping @MainActor () async throws -> Data,
-      current: @escaping @MainActor () -> Bool, changed: @escaping @MainActor () -> Void
-    ) {
-      guard needsRead else { return }
-      let prev = photo
-      task = Task { [weak self] in
-        defer { if !Task.isCancelled { self?.task = nil } }
-        guard !Task.isCancelled, current() else { return }
-        do {
-          let loaded: MobileChatPhoto
-          if let prev {
-            loaded = prev
-          } else {
-            let bytes = try await read()
-            guard !Task.isCancelled, current() else { return }
-            loaded = try MobileChatPhoto(data: bytes, suggestedName: name, scale: scale)
-            self?.photo = loaded
-            changed()
-          }
-          try await loaded.preparePreview()
-          guard !Task.isCancelled, current() else { return }
-        } catch {
-          guard !(error is CancellationError), !Task.isCancelled, current(), let self else { return }
-          (reason, photo) = (error.localizedDescription, nil)
-        }
-        changed()
-      }
-    }
-  }
   final class TranscriptCollectionImageCell: TranscriptNativeCellView, TranscriptFlashRow,
     TranscriptCollectionMessageActions, UIContextMenuInteractionDelegate
   {
@@ -528,14 +534,14 @@ final class TranscriptMentionChips: TranscriptFlippedView {
     var selectionDocument: AttrStr? { nil }
     func endMessageSelection() {}
     var flashFrame: CGRect = .zero
-    private let photo = TranscriptCollectionPhoto()
+    private let photo = TranscriptPhotoLoader()
     private var (generation, styleSerial, message, image) = (
       -1, -1, nil as TrMsg?, nil as TrMsg.CollectionImage?
     )
     private var (preview, actions, failure) = (
       nil as MobileMarkdownImagePreview.Row?, nil as TranscriptCollectionAnswerFooter?, nil as NativeView?
     )
-    private var key: TranscriptCollectionImageSizes.Key? { shown.map { .init(id: $0.id, version: $0.version) } }
+    private var key: TranscriptImageSizes.Key? { shown.map { .init(row: $0.id, version: $0.version) } }
     init(style: TranscriptCollectionTextStyle) {
       self.style = style
       super.init(frame: .zero)
@@ -580,7 +586,7 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       let reader = ctx.workspaceImageLinks
       let (scope, gen) = (reader?.scope, generation)
       photo.start(
-        name: MarkdownImageSource(image.source)?.suggestedName, scale: ctx.displayScale,
+        suggestedName: MarkdownImageSource(image.source)?.suggestedName, scale: ctx.displayScale,
         read: { try await MarkdownImageSource.read(image.source, using: reader) },
         current: { [weak self] in
           self?.key == key && self?.style.images.generation == gen

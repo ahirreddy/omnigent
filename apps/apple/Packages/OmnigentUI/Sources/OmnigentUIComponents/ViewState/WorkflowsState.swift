@@ -54,16 +54,6 @@ public struct WorkflowRunSource {
     run: @escaping @MainActor (RunWorkflowRequest) -> Void, draft: @escaping @MainActor () -> String = { "" }
   ) { (self.choices, self.loadMore, self.refresh, self.blockedReason, self.run, self.draft) = (choices, loadMore, refresh, blockedReason, run, draft) }
 }
-/// Source powering Save as workflow.
-public struct WorkflowSaveSource {
-  var (initialName, disabledReason): (String, String?)
-  var blockedReason: @MainActor () -> String?
-  var save: @MainActor (String) -> Void
-  /// Creates a workflow save source.
-  public init(initialName: String, disabledReason: String? = nil, blockedReason: @escaping @MainActor () -> String? = { nil }, save: @escaping @MainActor (String) -> Void) {
-    (self.initialName, self.disabledReason, self.blockedReason, self.save) = (initialName, disabledReason, blockedReason, save)
-  }
-}
 /// How the sidebar orders projects.
 nonisolated public enum ProjectSort: String, Hashable, Sendable, CaseIterable {
   case alphabetical, manual

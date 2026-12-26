@@ -65,9 +65,8 @@ pub use client::{
     browser, browser_target, comments, configure, create, events, execution_logs, extension_reads,
     fork, gadgets, harness_inventory, host_switch, import_review, inbox, inbox_items, items,
     paired_workspace, pin_order, proactive_agent, project_repository, project_settings, projects,
-    pull_request_detail, pull_request_publication, pull_requests, rewind, server_admin,
-    session_mcp, session_search, session_tools, sessions, share, sidebar_snapshot, stream_log,
-    user_settings,
+    pull_request_detail, pull_requests, rewind, server_admin, session_mcp, session_search,
+    session_tools, sessions, share, sidebar_snapshot, stream_log, user_settings,
 };
 pub use discovery::{ServerDiscovery, discovery_from_response, manifest_request};
 pub use error::CoreError;

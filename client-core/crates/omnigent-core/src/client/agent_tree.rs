@@ -64,12 +64,14 @@ client_records! {
         last_task_error: Option<(String, String)>, busy: bool, last_message_preview: Option<String>,
         pending_elicitations_count: u64, routed_model: Option<String>,
     }
-    pub struct AgentNode {
+    uniffi pub struct AgentNode {
         session_id: String, parent_id: Option<String>, depth: u32, name: String, role: AgentRole,
-        harness: Option<String>, status: AgentStatus, preview: Option<String>,
-        routed_model: Option<String>, child_count: u32, is_side_chat: bool,
+        activity: AgentActivity, status_label: String, status_detail: Option<String>,
+        is_settled: bool, preview: Option<String>, routed_model: Option<String>,
+        child_count: u32, ?is_side_chat: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default = None))] harness: Option<String>,
     }
-    pub struct AgentTree { root_id: String, nodes: Vec<AgentNode> }
+    uniffi pub struct AgentTree { root_id: String, nodes: Vec<AgentNode> }
 }
 impl_fns! {
     AgentActivity { #[must_use] pub const fn is_settled(self) -> bool => matches!(self, Self::Done | Self::Idle); }
@@ -188,12 +190,15 @@ client_methods! {
         let root = self.root_snapshot(session_id).await?;
         let mut seen = HashSet::from([root.id.clone()]);
         let mut top = self.child_sessions(&root.id, &mut seen).await?;
+        let root_st = root_status(&root);
         let mut nodes = vec![AgentNode {
             session_id: root.id.clone(), parent_id: None, depth: 0, name: root_name(&root),
+            role: AgentRole::Generic, activity: root_st.activity, status_label: root_st.label,
+            status_detail: root_st.detail, is_settled: root_st.activity.is_settled(),
+            preview: self.latest_message(&root.id).await?, routed_model: None,
+            child_count: u32::try_from(top.len()).unwrap_or(u32::MAX), is_side_chat: false,
             harness: root.labels.value().and_then(|l| l.get(WRAPPER_LABEL)).and_then(|w| wrapper_harness(w)).map(str::to_owned)
                 .or_else(|| root.harness.value().map(|id| canonical_harness(Some(id)))),
-            role: AgentRole::Generic, status: root_status(&root), preview: self.latest_message(&root.id).await?,
-            routed_model: None, child_count: u32::try_from(top.len()).unwrap_or(u32::MAX), is_side_chat: false,
         }];
         let mut lists = 1;
         top.reverse();
@@ -206,13 +211,16 @@ client_methods! {
                 grandchildren = self.child_sessions(&child.id, &mut seen).await?;
                 lists += 1;
             }
+            let st = child.status();
             nodes.push(AgentNode {
-                parent_id: parents.last().cloned(), depth, name: child.display_name(), role: child.role(),
+                session_id: child.id.clone(), parent_id: parents.last().cloned(), depth,
+                name: child.display_name(), role: child.role(), activity: st.activity,
+                status_label: st.label, status_detail: st.detail, is_settled: st.activity.is_settled(),
+                preview: child.last_message_preview.clone(), routed_model: child.routed_model.clone(),
+                child_count: u32::try_from(grandchildren.len()).unwrap_or(u32::MAX),
+                is_side_chat: child.is_side_chat(),
                 harness: child.label(WRAPPER_LABEL).and_then(wrapper_harness)
                     .or_else(|| (child.tool.as_deref() == Some("pi")).then_some("pi-native")).map(str::to_owned),
-                status: child.status(), preview: child.last_message_preview.clone(), routed_model: child.routed_model.clone(),
-                child_count: u32::try_from(grandchildren.len()).unwrap_or(u32::MAX),
-                is_side_chat: child.is_side_chat(), session_id: child.id.clone(),
             });
             if !grandchildren.is_empty() {
                 grandchildren.reverse();

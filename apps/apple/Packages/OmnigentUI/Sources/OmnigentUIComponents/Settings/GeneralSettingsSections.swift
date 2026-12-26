@@ -174,10 +174,6 @@ public struct InterfaceAppearanceSections: SettingsContent {
   /// Refreshes the mounted settings column for the latest window context.
   public func update(_ view: NativeView, in context: NativeViewContext) { (view as? SettingsColumn)?.apply(context) }
 }
-struct PickerVisibilitySetting: SettingsContent {
-  let source: PickerVisibilitySource
-  func makeView(in ctx: NativeViewContext) -> NativeView { PickerVisibilityControls(source: source, in: ctx) }
-}
 final class PickerVisibilityControls: NativeSlot {
   private let summary: ContentLabel
   private let (edit, reset, retry): (ContentAction, ContentAction, ContentAction)

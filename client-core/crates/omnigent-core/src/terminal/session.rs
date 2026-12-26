@@ -11,7 +11,7 @@ pub_consts! {
     pub const OWNER_LEVEL: i64 = 4 => "The permission level that may type into a shared PTY (`LEVEL_OWNER` in `omnigent/server/auth.py`).";
 }
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum HarnessTerminal { NotTerminalFirst, StartingUp, Unavailable, Ready { terminal: TerminalResource } }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum HarnessTerminal { NotTerminalFirst, StartingUp, Unavailable, Ready { terminal: TerminalResource } }
 }
 
 methods! {

@@ -39,32 +39,11 @@ extension NativeView {
     slot = created
     return created
   }
-  func placeDirected(_ rect: CGRect, in width: CGFloat, inset: CGFloat = 0, rtl: Bool) {
-    place(in: directedFrame(rect, in: width, inset: inset, rtl: rtl))
-  }
-  func placeDirected(
-    _ originX: CGFloat, _ originY: CGFloat, _ span: CGFloat, _ height: CGFloat, in width: CGFloat,
-    inset: CGFloat = 0, rtl: Bool
-  ) {
-    placeDirected(CGRect(x: originX, y: originY, width: span, height: height), in: width, inset: inset, rtl: rtl)
-  }
-}
-extension NativeButton {
-  func configureIcon(id: String, title: String, symbol: String? = nil, help: String? = nil) {
-    if let symbol { setSymbol(symbol) }
-    setTitle(title)
-    if let help { setHelp(help) }
-    configureAccessibility(id: id, label: title, help: help)
-  }
 }
 extension NativeListView {
   func configureNonSelectable(separators: Bool) {
     (selectionMode, highlightStyle, showsSeparators) = (.none, .none, separators)
   }
-}
-func directedFrame(_ rect: CGRect, in width: CGFloat, inset: CGFloat = 0, rtl: Bool) -> CGRect {
-  let span = max(0, rect.width)
-  return CGRect(x: inset + (rtl ? width - rect.minX - span : rect.minX), y: rect.minY, width: span, height: max(0, rect.height))
 }
 nonisolated func platformValue<Value>(mac: Value, ios: Value) -> Value {
   #if os(macOS)
@@ -334,7 +313,6 @@ nonisolated public struct SessionStatusLine: Hashable, Sendable {
   }
 }
 #if os(macOS)
-  extension NativeColor { static var disabledLabel: NativeColor { .disabledControlTextColor } }
   extension NativeView {
     func setAccessibilityActive(_ enabled: Bool) { setAccessibilityEnabled(enabled) }
     var isCompactHorizontalSizeClass: Bool { false }
@@ -347,25 +325,10 @@ nonisolated public struct SessionStatusLine: Hashable, Sendable {
     }
     func setButtonTint(_ color: NativeColor?) { contentTintColor = color }
     func setButtonImage(_ image: NativeImage?) { self.image = image }
-    func setLeadingAlignment() { alignment = .left }
   }
   extension NativeIconBase { func setIconTint(_ color: NativeColor?) { contentTintColor = color } }
-  extension NativeControl { func setSmallControlSize() { controlSize = .small } }
-  extension NativeLabel { func truncatesLastLine() { cell?.truncatesLastVisibleLine = true } }
-  extension ContentButton {
-    func setImageOnly(_ imageOnly: Bool) { imagePosition = imageOnly ? .imageOnly : .noImage }
-  }
-  extension ContentAction {
-    func setTrailingImageTitle(_ title: String) {
-      (self.title, imagePosition) = (title, .imageTrailing)
-    }
-    func setFilledTint(_ tint: NativeColor) {
-      (isBordered, bezelColor, contentTintColor) = (true, tint, nil)
-    }
-  }
   typealias PlanChecklistScrollBase = InnerScrollView
 #else
-  extension NativeColor { static var disabledLabel: NativeColor { .tertiaryLabel } }
   extension NativeView {
     func setAccessibilityActive(_ enabled: Bool) {
       if enabled { accessibilityTraits.remove(.notEnabled) } else { accessibilityTraits.insert(.notEnabled) }
@@ -387,21 +350,8 @@ nonisolated public struct SessionStatusLine: Hashable, Sendable {
     }
     func setButtonTint(_ color: NativeColor?) { tintColor = color }
     func setButtonImage(_ image: NativeImage?) { setImage(image, for: .normal) }
-    func setLeadingAlignment() { contentHorizontalAlignment = .leading }
   }
   extension NativeIconBase { func setIconTint(_ color: NativeColor?) { tintColor = color } }
-  extension NativeControl { func setSmallControlSize() {} }
-  extension NativeLabel { func truncatesLastLine() {} }
-  extension ContentButton { func setImageOnly(_ imageOnly: Bool) {} }
-  extension ContentAction {
-    func setTrailingImageTitle(_ title: String) {
-      (configuration?.title, configuration?.imagePlacement) = (title, .trailing)
-    }
-    func setFilledTint(_ tint: NativeColor) {
-      configuration?.background.backgroundColor = tint
-      configuration?.baseForegroundColor = .white
-    }
-  }
   typealias PlanChecklistScrollBase = UIScrollView
 #endif
 struct ProgressRing {

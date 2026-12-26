@@ -40,7 +40,7 @@ methods! {
         let buttons = mask(flags, modifiers::LEFT_BUTTON, 1) | mask(flags, modifiers::RIGHT_BUTTON, 2) | mask(flags, modifiers::MIDDLE_BUTTON, 4);
         json!({
             "type":"mouse", "event":event.kind, "x":event.x, "y":event.y,
-            "button":event.button.as_ref().map_or("none", MouseButton::as_str), "buttons":buttons,
+            "button":event.button.map_or("none", MouseButton::as_str), "buttons":buttons,
             "modifiers":modifier_mask(flags), "click_count":event.clicks.unwrap_or(1).min(3),
             "delta_x":event.dx.unwrap_or_default(), "delta_y":event.dy.unwrap_or_default(),
         })

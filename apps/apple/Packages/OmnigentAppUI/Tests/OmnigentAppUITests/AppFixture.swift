@@ -21,9 +21,6 @@ typealias UIRow = OmnigentUIComponents.Row
 typealias Fix = CoreFix
 
 nonisolated let localBase = TestJSON.localBase
-nonisolated func req<Val>(_ val: Val?, sourceLocation: SourceLocation = #_sourceLocation) throws
-  -> Val
-{ try #require(val, sourceLocation: sourceLocation) }
 nonisolated func testURL(_ raw: String) throws -> URL { try req(URL(string: raw)) }
 func chat(_ sid: String = "s1") -> AppTabContent { .chat(sessionID: sid) }
 func term(_ sid: String = "s1", _ tid: String = "t1") -> AppTabContent {
@@ -33,9 +30,6 @@ func side(_ sid: String = "s1", _ row: String = "r") -> AppTabContent {
   .sideChat(sessionID: sid, rowID: row)
 }
 func web() -> AppTabContent { .browser(browserID: UUID()) }
-func chk(_ flags: Bool..., sourceLocation: SourceLocation = #_sourceLocation) {
-  for ok in flags { #expect(ok, sourceLocation: sourceLocation) }
-}
 @discardableResult func run<Val>(_ val: Val, _ act: (Val) throws -> Void) rethrows -> Val {
   try act(val)
   return val

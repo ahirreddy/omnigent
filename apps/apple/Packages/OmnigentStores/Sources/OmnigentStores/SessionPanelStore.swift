@@ -27,8 +27,6 @@ public import OmnigentCoreFFI
   @ObservationIgnored private var readingReferenceInfo = false
   /// Each linked pull request's condition as its host last read it, for the composer's chip.
   public internal(set) var liveConditions: [String: PullRequestCondition] = [:]
-  /// Each linked pull request's checks as its host last read them.
-  public internal(set) var liveChecks: [String: PullRequestChecks] = [:]
   /// The last read of the linked pull requests found the session's host offline.
   public internal(set) var linkedHostOffline = false
   /// The browser the session's agent drives, once read.
@@ -137,8 +135,6 @@ public import OmnigentCoreFFI
           pr.url == url
         {
           if liveConditions[url] != pr.condition { liveConditions[url] = pr.condition }
-          let checks = pr.checksSupported ? pr.checks : nil
-          if liveChecks[url] != checks { liveChecks[url] = checks }
         }
       } catch { offline = offline || coreError(error).isHostOffline }
     }

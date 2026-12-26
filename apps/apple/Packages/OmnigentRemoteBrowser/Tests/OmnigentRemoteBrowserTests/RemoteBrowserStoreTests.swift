@@ -24,8 +24,6 @@ private typealias RBNot = RemoteBrowserNotice
 private typealias CFrame = ChromeBrowserFrame
 private typealias FixStr = FixtureVideoStream
 
-nonisolated func chk(_ flags: Bool..., at loc: SourceLocation = #_sourceLocation) { for flag in flags { #expect(flag, sourceLocation: loc) } }
-nonisolated func req<Val>(_ val: Val?, at loc: SourceLocation = #_sourceLocation) throws -> Val { try #require(val, sourceLocation: loc) }
 nonisolated func bad<ErrType: Error, Out>(_ kind: ErrType.Type, _ act: @autoclosure () throws -> Out) -> Bool {
   if case .failure(let err) = Result(catching: act) { err is ErrType } else { false }
 }
@@ -36,8 +34,6 @@ func wait(_ secs: Int = 2, step: Int = 10, _ check: () -> Bool) async throws -> 
 }
 func letTasksRun() async { for _ in 0..<40 { await Task.yield() } }
 func pnt(_ xVal: CGFloat, _ yVal: CGFloat) -> CGPoint { CGPoint(x: xVal, y: yVal) }
-func dim(_ wid: CGFloat, _ hgt: CGFloat) -> CGSize { CGSize(width: wid, height: hgt) }
-func rng(_ loc: Int, _ len: Int) -> NSRange { NSRange(location: loc, length: len) }
 func vpt(_ wid: UInt32, _ hgt: UInt32, _ dpr: Double = 1) -> RemoteViewport { RemoteViewport(width: wid, height: hgt, dpr: dpr) }
 func scrollM(_ off: Double, wid: Double = 400, hgt: Double = 700, cHgt: Double = 5000) -> RemoteScrollMetrics {
   RemoteScrollMetrics(x: 0, y: off, contentWidth: wid, contentHeight: cHgt, viewportWidth: wid, viewportHeight: hgt)

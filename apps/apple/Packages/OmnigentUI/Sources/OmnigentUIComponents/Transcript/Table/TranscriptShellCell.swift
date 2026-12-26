@@ -5,10 +5,8 @@ import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
-  typealias TranscriptTableShellCell = TranscriptShellCell
 #else
   import UIKit
-  typealias TranscriptCollectionShellView = TranscriptShellCell
 #endif
 
 class TranscriptToolCardCell: TranscriptNativeCellView, TranscriptFlashRow {
@@ -52,10 +50,6 @@ final class TranscriptShellCell: TranscriptToolCardCell, TranscriptGroupCard {
   var memberHeight: CGFloat { idealHeight }
   #if os(iOS)
     private let details = TranscriptHostedContent()
-  #else
-    convenience init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds, grouped: Bool = false) {
-      self.init(style: style, disclosures: folds.disclosures, grouped: grouped)
-    }
   #endif
   override func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
     if let entry = row.toolExecution { show(entry, as: .init(id: row.id, version: version, width: width)) }

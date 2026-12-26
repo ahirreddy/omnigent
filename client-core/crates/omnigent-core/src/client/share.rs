@@ -12,9 +12,9 @@ const MAX_GRANTEE_ID_CHARS: usize = 128;
 const MAX_GRANT_PAGES: usize = 10;
 
 client_records! {
-    [Clone, PartialEq, Eq] pub struct SessionGrant { user_id: String, level: u8 }
+    uniffi pub struct SessionGrant { user_id: String, level: u8, is_owner: bool }
     uniffi pub struct ManagingAutomation { id: String, name: String }
-    [Clone, PartialEq, Eq] pub struct SessionPermissions { grants: Vec<SessionGrant>, managed_by: Option<ManagingAutomation> }
+    uniffi pub struct SessionPermissions { grants: Vec<SessionGrant>, managed_by: Option<ManagingAutomation> }
     uniffi pub struct WorkspaceSharing { enabled: bool, workspace: Option<String> }
 }
 impl_fns! {
@@ -53,7 +53,7 @@ fns! {
     fn decode_grant(value: &Value) -> Result<SessionGrant, String> => {
         let obj = Obj::of(value, "permission")?;
         let level = u8::try_from(obj.req_u64("level")?).map_err(|_| "`level` is out of range".to_owned())?;
-        Ok(SessionGrant { user_id: obj.req_str("user_id")?, level })
+        Ok(SessionGrant { user_id: obj.req_str("user_id")?, level, is_owner: level >= 4 })
     };
 }
 client_methods! {

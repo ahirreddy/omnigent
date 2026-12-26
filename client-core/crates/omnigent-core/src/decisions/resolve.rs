@@ -1,6 +1,6 @@
 //! Answers: a [`DecisionResponse`] is checked against its [`Decision`] and becomes the MCP `ElicitationResult`, then the resolve request, and the host's result is mapped back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use omnigent_protocol::{ElicitationAction, ElicitationResult, ElicitationValue};
 use serde_json::{Map, Value, json};
@@ -18,12 +18,17 @@ use crate::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
 use crate::macros::{choose, lut, methods, pub_enums, pub_structs};
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq)] pub enum DecisionResponse {
-        Approve, Decline, Cancel, Answer(String), Form(BTreeMap<String, ElicitationValue>),
-        FormWithNotes { values: BTreeMap<String, ElicitationValue>, notes: BTreeMap<String, String> },
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum DecisionResponse {
+        Approve, Decline, Cancel,
+        Answer { value: String },
+        Form { values: HashMap<String, ElicitationValue> },
+        FormWithNotes { values: HashMap<String, ElicitationValue>, notes: HashMap<String, String> },
         ApproveAllEdits, ApproveAutoMode, ApproveDirectories, ApproveRemembering,
-        ApproveCommandPolicy(Vec<String>), ApprovePersist(PersistMode), ApproveSuggestions,
-        ApprovePlanMode(PermissionMode), DeclineWithFeedback(String),
+        ApproveCommandPolicy { policy: Vec<String> },
+        ApprovePersist { mode: PersistMode },
+        ApproveSuggestions,
+        ApprovePlanMode { mode: PermissionMode },
+        DeclineWithFeedback { feedback: String },
     }
     #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum DecisionError {
         #[error("This request is no longer available.")] NotFound { decision_id: String },
@@ -61,7 +66,7 @@ impl Decision {
             match delivery.state {
                 NativeDeliveryState::Ready => {}
                 NativeDeliveryState::Sending => return Err(DecisionError::NotOffered),
-                NativeDeliveryState::Unconfirmed => require(matches!(response, DecisionResponse::Approve | DecisionResponse::Decline | DecisionResponse::Cancel) && delivery.action.as_ref() == Some(&result.action))?,
+                NativeDeliveryState::Unconfirmed => require(matches!(response, DecisionResponse::Approve | DecisionResponse::Decline | DecisionResponse::Cancel) && delivery.verdict.is_some_and(|v| v.matches_action(&result.action)))?,
             }
             result.meta.get_or_insert_with(Map::new).insert("native_delivery_attempt".to_owned(), Value::String(delivery.attempt.clone()));
             Ok(result)
@@ -73,11 +78,11 @@ impl Decision {
                 DecisionResponse::Approve => { require(is_binary)?; Ok(bare(ElicitationAction::Accept)) }
                 DecisionResponse::Decline => Ok(bare(ElicitationAction::Decline)),
                 DecisionResponse::Cancel => Ok(bare(ElicitationAction::Cancel)),
-                DecisionResponse::Answer(answer) => match &self.kind {
+                DecisionResponse::Answer { value: answer } => match &self.kind {
                     DecisionKind::Choice { answer_key, options } if options.contains(answer) => Ok(accept(one(answer_key, ElicitationValue::Text(answer.clone())))),
                     _ => Err(DecisionError::NotOffered),
                 },
-                DecisionResponse::Form(values) => Ok(accept(form_content(self.form().ok_or(DecisionError::NotOffered)?, values)?)),
+                DecisionResponse::Form { values } => Ok(accept(form_content(self.form().ok_or(DecisionError::NotOffered)?, values)?)),
                 DecisionResponse::FormWithNotes { values, notes } => {
                     let form = self.form().ok_or(DecisionError::NotOffered)?;
                     let (content, notes) = (form_content(form, values)?, form_notes(form, notes)?);
@@ -95,20 +100,20 @@ impl Decision {
                 DecisionResponse::ApproveDirectories => flag(!p.permission_directories.is_empty(), "allow_directories"),
                 DecisionResponse::ApproveRemembering => flag(p.remember.is_some(), "remember"),
                 DecisionResponse::ApproveSuggestions => flag(!p.suggestions.is_empty(), "apply_suggestions"),
-                DecisionResponse::ApproveCommandPolicy(amendment) => {
+                DecisionResponse::ApproveCommandPolicy { policy: amendment } => {
                     require(!amendment.is_empty() && p.exec_policy_amendment.as_ref() == Some(amendment))?;
                     Ok(accept(command_policy_content(amendment, p.approval_request_fingerprint.as_deref())))
                 }
-                DecisionResponse::ApprovePersist(mode) => {
+                DecisionResponse::ApprovePersist { mode } => {
                     require(p.offers_persist(*mode))?;
                     Ok(ElicitationResult { meta: Some(Map::from_iter([("persist".to_owned(), Value::String(mode.as_str().to_owned()))])), ..bare(ElicitationAction::Accept) })
                 }
-                DecisionResponse::DeclineWithFeedback(fb) => {
+                DecisionResponse::DeclineWithFeedback { feedback: fb } => {
                     let fb = fb.trim();
                     require(self.accepts_feedback() && !fb.is_empty())?;
                     Ok(ElicitationResult { content: Some(one("feedback", ElicitationValue::Text(fb.to_owned()))), ..bare(ElicitationAction::Decline) })
                 }
-                DecisionResponse::ApprovePlanMode(mode) => {
+                DecisionResponse::ApprovePlanMode { mode } => {
                     require(self.is_plan_review() && p.plan_modes.contains(mode))?;
                     Ok(accept(one("plan_mode", ElicitationValue::Text(mode.as_str().to_owned()))))
                 }
@@ -153,11 +158,12 @@ methods! {
         BTreeMap::from([("remember".to_owned(), ElicitationValue::Bool(true)), ("request_fingerprint".to_owned(), ElicitationValue::Text(fp.to_owned()))])
     }
     const fn require(offered: bool) -> Result<(), DecisionError> { choose! { offered => Ok(()); Err(DecisionError::NotOffered) } }
-    fn form_content(form: &DecisionForm, values: &BTreeMap<String, ElicitationValue>) -> Result<BTreeMap<String, ElicitationValue>, DecisionError> {
-        form.validate(values).map_err(DecisionError::InvalidAnswer)?;
-        Ok(values.iter().filter(|(_, v)| **v != ElicitationValue::Null).map(|(k, v)| (k.clone(), v.clone())).collect())
+    fn form_content(form: &DecisionForm, values: &HashMap<String, ElicitationValue>) -> Result<BTreeMap<String, ElicitationValue>, DecisionError> {
+        let ordered: BTreeMap<_, _> = values.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        form.validate(&ordered).map_err(DecisionError::InvalidAnswer)?;
+        Ok(ordered.into_iter().filter(|(_, v)| *v != ElicitationValue::Null).collect())
     }
-    fn form_notes(form: &DecisionForm, notes: &BTreeMap<String, String>) -> Result<Map<String, Value>, DecisionError> {
+    fn form_notes(form: &DecisionForm, notes: &HashMap<String, String>) -> Result<Map<String, Value>, DecisionError> {
         let mut kept = Map::new();
         for (key, note) in notes {
             require(form.fields.iter().any(|f| &f.key == key && f.accepts_notes))?;
@@ -198,7 +204,7 @@ mod tests {
             let dec = Decision::from_request(&req, "session");
             for_cases! { resp in {
                 DecisionResponse::Approve; DecisionResponse::Decline; DecisionResponse::Cancel;
-                DecisionResponse::Answer("a".into()); DecisionResponse::Form(BTreeMap::new());
+                DecisionResponse::Answer { value: "a".into() }; DecisionResponse::Form { values: HashMap::new() };
             } { assert_eq!(dec.permission_result(&resp), Err(DecisionError::NotOffered)); }}
             let err = serde_json::from_str::<Value>("{").unwrap_err();
             eqs! {

@@ -1,6 +1,6 @@
 //! Claude decision parsing, permission updates, and wire answer parity tests.
 
-use super::tests::{card, no_opt, ok_fix, ok_fix_form, ok_post, vals, values};
+use super::tests::{card, form_vals, form_values, no_opt, ok_fix, ok_fix_form, ok_post};
 use super::*;
 use crate::{
     client::test_support::{fixture_json, json_str},
@@ -9,7 +9,7 @@ use crate::{
 use DecisionKind as Kind;
 use DecisionResponse as Resp;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 fn c_fix(name: &str, resp: &Resp) -> Decision {
     ok_fix(&format!("Claude--{name}"), resp)
 }
@@ -28,8 +28,8 @@ fn ask_user_question_and_permission_fixtures() {
     let (item, ans) = (card(&f["elicitation"], "conv_a"), &f["answer"]);
     let q = &item.form().unwrap().fields[0];
     let with_note = |v: &Value, k: &str, note: &str| Resp::FormWithNotes {
-        values: values(v["content"].clone()),
-        notes: BTreeMap::from([(k.to_owned(), note.to_owned())]),
+        values: form_values(v["content"].clone()),
+        notes: HashMap::from([(k.to_owned(), note.to_owned())]),
     };
     let key = "Which layout should the settings screen use?";
     ok_post(
@@ -55,15 +55,17 @@ fn ask_user_question_and_permission_fixtures() {
     no_opt(
         &perm(
             "Bash--DenyWithFeedback",
-            &Resp::DeclineWithFeedback("Delete only build/cache.".into()),
+            &Resp::DeclineWithFeedback {
+                feedback: "Delete only build/cache.".into(),
+            },
         ),
         &Resp::ApproveSuggestions,
     );
     for_cases! { (sub, resp) in {
-        ("AutoMode", Resp::ApprovePlanMode(PermissionMode::Auto));
-        ("AcceptEdits", Resp::ApprovePlanMode(PermissionMode::AcceptEdits));
+        ("AutoMode", Resp::ApprovePlanMode { mode: PermissionMode::Auto });
+        ("AcceptEdits", Resp::ApprovePlanMode { mode: PermissionMode::AcceptEdits });
         ("ManualApproval", Resp::Approve);
-        ("KeepPlanning", Resp::DeclineWithFeedback("Split step 2 by time zone.".into()));
+        ("KeepPlanning", Resp::DeclineWithFeedback { feedback: "Split step 2 by time zone.".into() });
     } { assert!(c_fix(&format!("ExitPlanMode--{sub}"), &resp).is_plan_review(), "{sub}"); } }
     c_form("Elicitation--Form");
     let bad = json!([
@@ -82,7 +84,7 @@ fn ask_user_question_and_permission_fixtures() {
     }
     asserts! {
         single.form().unwrap().fields[0].allows_custom;
-        multi.result_for(&Resp::Form(vals(r#"{"Which features should the first release include?":[]}"#))).is_err();
+        multi.result_for(&Resp::Form { values: form_vals(r#"{"Which features should the first release include?":[]}"#) }).is_err();
         q.accepts_notes; q.options[0].preview.starts_with("+--------+");
         bash.permissions.allow_auto_mode; perm("Edit--AcceptEdits", &Resp::ApproveAllEdits).permissions.allow_all_edits;
     }

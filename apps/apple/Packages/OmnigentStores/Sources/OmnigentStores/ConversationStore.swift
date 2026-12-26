@@ -504,14 +504,6 @@ public func applyRowOps<Value>(
     }
   }
 }
-/// The plan's Stop, from its press until the session is seen to stop working.
-public struct PlanStop: Equatable, Sendable {
-  /// Tells one Stop from the next.
-  public let id: Int
-  let baselineRequestID: String?
-  /// The session took the stop message.
-  public var sent = false
-}
 /// The transcript's latest request.
 public struct LatestRequest: Equatable, Sendable {
   /// Its row.
@@ -531,16 +523,8 @@ public struct LatestRequest: Equatable, Sendable {
   }
 }
 struct PlanStopSettlement {
-  private var stopIDs: Set<Int> = []
   private var messageIDs: Set<String> = []
-  mutating func stopping(_ stop: PlanStop?, working: Bool, latest: LatestRequest?) -> Bool {
-    if let stop, !stopIDs.contains(stop.id) {
-      let followed = latest.map { !$0.isStop && $0.id != stop.baselineRequestID } ?? false
-      if !followed, !stop.sent || working { return true }
-      stopIDs.insert(stop.id)
-      if !followed, let latest, latest.isStop { messageIDs.insert(latest.id) }
-      return false
-    }
+  mutating func stopping(working: Bool, latest: LatestRequest?) -> Bool {
     guard let latest, latest.isStop, !latest.isPending, !messageIDs.contains(latest.id)
     else { return false }
     if working { return true }

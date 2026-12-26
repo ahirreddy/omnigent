@@ -41,5 +41,5 @@ fn server_pages_timezone_and_source_deletion() {
         run(c.delete_source_automation("stuck")) => Err(E::Rejected { status: 409, .. });
         run(c.report_automation_timezone("  ")) => Err(E::InvalidInput { .. });
     }
-    eqs! { full.sibling_destinations => SiblingDestinations::CurrentHostOrNewSandbox; }
+    eqs! { full.sibling_session_destinations => Some(SiblingDestinations::CurrentHostOrNewSandbox); }
 }

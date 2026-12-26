@@ -11,20 +11,26 @@ use crate::sandbox_state::SandboxLaunch;
 
 pub_structs! {
     #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReasoningChoice { pub reasoning_effort: String, pub description: Option<String> }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ModelChoice {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ModelChoice {
         pub id: String, pub model: Option<String>, pub display_name: Option<String>, pub description: Option<String>,
         pub hidden: Option<bool>, pub is_default: Option<bool>, pub default_reasoning_effort: Option<String>,
         pub supported_reasoning_efforts: Option<Vec<ReasoningChoice>>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub title: String,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub value: String,
     }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SessionConfiguration {
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionConfiguration {
         pub agent_id: Option<String>, pub harness: Option<String>, pub wrapper: Option<String>,
-        pub model_override: Option<String>, pub inference_configured: Option<bool>, pub base_model: Option<String>,
-        pub effort: Option<String>, pub model_reported: Option<bool>, pub effort_reported: Option<bool>,
-        pub reported_reasoning_effort: Option<crate::reducer::ReportedValue>, pub models: Vec<ModelChoice>,
-        pub host_id: Option<String>, pub host_online: Option<bool>, pub runner_online: Option<bool>,
-        pub runner_bound: Option<bool>, pub host_resumable: Option<bool>, pub parent_id: Option<String>,
-        pub routing_mode: Option<String>, pub approval_mode: Option<String>, pub git_branch: Option<String>,
-        pub sandbox_launching: Option<bool>, pub sandbox_launch: Option<SandboxLaunch>,
+        pub model_override: Option<String>, pub base_model: Option<String>, pub effort: Option<String>,
+        pub model_reported: Option<bool>, pub effort_reported: Option<bool>,
+        #[cfg_attr(feature = "uniffi", uniffi(default = None))] pub reported_reasoning_effort: Option<crate::reducer::ReportedValue>,
+        pub models: Vec<ModelChoice>, pub host_id: Option<String>, pub host_online: Option<bool>,
+        pub runner_online: Option<bool>, pub runner_bound: Option<bool>, pub host_resumable: Option<bool>,
+        pub parent_id: Option<String>, pub routing_mode: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub approval_mode: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub git_branch: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub sandbox_launching: Option<bool>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub sandbox_launch: Option<SandboxLaunch>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub inference_configured: Option<bool>,
     }
 }
 
@@ -35,11 +41,16 @@ impl ModelChoice {
         #[must_use] pub fn matches(&self, value: Option<&str>) -> bool => "Whether `value` names this option by id or model." { value.is_some_and(|v| v == self.id || Some(v) == self.model.as_deref()) }
         pub fn from_value(value: &Value) -> Result<Self, String> => "Decodes one option (camelCase keys).\n# Errors\nA description of the first field with the wrong shape." {
             let o = as_object(value, "model option")?;
+            let id = req_str(o, "id")?;
+            let model = opt_str(o, "model")?;
+            let display_name = opt_str(o, "displayName")?;
+            let title = display_name.as_deref().or(model.as_deref()).unwrap_or(&id).to_owned();
+            let value = model.as_deref().unwrap_or(&id).to_owned();
             let supported = opt_array(o, "supportedReasoningEfforts")?.map(|vs| vs.iter().map(|v| {
                 let o = as_object(v, "reasoning effort")?;
                 Ok(ReasoningChoice { reasoning_effort: req_str(o, "reasoningEffort")?, description: opt_str(o, "description")? })
             }).collect::<Result<Vec<_>, String>>()).transpose()?;
-            Ok(build! { Self { id: req_str(o, "id")?, model: opt_str(o, "model")?, display_name: opt_str(o, "displayName")?, description: opt_str(o, "description")?, hidden: opt_bool(o, "hidden")?, is_default: opt_bool(o, "isDefault")?, default_reasoning_effort: opt_str(o, "defaultReasoningEffort")?, supported_reasoning_efforts: supported } })
+            Ok(build! { Self { id, model, display_name, description: opt_str(o, "description")?, hidden: opt_bool(o, "hidden")?, is_default: opt_bool(o, "isDefault")?, default_reasoning_effort: opt_str(o, "defaultReasoningEffort")?, supported_reasoning_efforts: supported, title, value } })
         }
         #[must_use] pub fn to_value(&self) -> Value => "The camelCase encoding [`Self::from_value`] reads." {
             let mut o = Map::new();
@@ -239,8 +250,16 @@ pub_enums! {
     }
 }
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConfigurationEdit { pub model_selected: bool, pub effort_selected: bool, pub baseline: SessionConfiguration, pub model: Option<String>, pub effort: Option<String> }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HarnessChoice { pub id: String, pub name: String, pub harness: Option<String>, pub builtin: Option<bool> }
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ConfigurationEdit {
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub model_selected: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub effort_selected: bool,
+        pub baseline: SessionConfiguration, pub model: Option<String>, pub effort: Option<String>,
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HarnessChoice {
+        pub id: String, pub name: String, pub harness: Option<String>, pub builtin: Option<bool>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub title: String,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub preserves_history: bool,
+    }
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConfigurationHost { pub host_id: String, pub name: String, pub status: String, pub configured_harnesses: Option<BTreeMap<String, HarnessReadiness>> }
     #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ConfigurationCatalog { pub agents: Vec<HarnessChoice>, pub host: Option<ConfigurationHost>, pub model_options: Vec<ModelChoice>, pub model_options_error: Option<String>, pub model_options_identity: Option<SessionConfiguration> }
 }
@@ -280,7 +299,10 @@ impl HarnessChoice {
     methods! {
         pub fn from_value(value: &Value) -> Result<Self, String> => "Decodes one agent row.\n# Errors\nA description of the first field with the wrong shape." {
             let o = as_object(value, "agent")?;
-            Ok(build! { Self { id: req_str(o, "id")?, name: opt_str(o, "name")?.unwrap_or_default(), harness: opt_str(o, "harness")?, builtin: opt_bool(o, "builtin")? } })
+            let harness = opt_str(o, "harness")?;
+            let title = harness_label(harness.as_deref());
+            let preserves_history = listed(HISTORY_HARNESSES, &canonical_harness(harness.as_deref()));
+            Ok(build! { Self { id: req_str(o, "id")?, name: opt_str(o, "name")?.unwrap_or_default(), harness, builtin: opt_bool(o, "builtin")?, title, preserves_history } })
         }
         #[must_use] pub fn title(&self) -> String => "The harness display label." { harness_label(self.harness.as_deref()) }
         #[must_use] pub fn preserves_history(&self) -> bool => "Whether the target harness keeps history through an in-place switch." { listed(HISTORY_HARNESSES, &canonical_harness(self.harness.as_deref())) }
