@@ -391,9 +391,14 @@ class ContentMenuHost: NativeSlot {
   #endif
 }
 final class ContentPair: NativeLayoutView {
-  private let (leading, trailing, minimumLeading, spacing): (NativeView, NativeView, CGFloat, CGFloat)
-  init(_ leading: NativeView, _ trailing: NativeView, minimumLeading: CGFloat = 150, spacing: CGFloat = Theme.Spacing.medium) {
-    (self.leading, self.trailing, self.minimumLeading, self.spacing) = (leading, trailing, minimumLeading, spacing)
+  private let (leading, trailing, minimumLeading, spacing, wrapsLeading): (NativeView, NativeView, CGFloat, CGFloat, Bool)
+  init(
+    _ leading: NativeView, _ trailing: NativeView, minimumLeading: CGFloat = 150,
+    spacing: CGFloat = Theme.Spacing.medium, wrapsLeading: Bool = false
+  ) {
+    (self.leading, self.trailing, self.minimumLeading, self.spacing, self.wrapsLeading) = (
+      leading, trailing, minimumLeading, spacing, wrapsLeading
+    )
     super.init(frame: .zero)
     addSubviews([leading, trailing])
   }
@@ -409,8 +414,12 @@ final class ContentPair: NativeLayoutView {
     let height = wraps ? title.height + spacing + actionSize.height : max(title.height, actionSize.height)
     if let rect = bounds {
       let rtl = isLayoutRightToLeft
-      leading.place(x: rtl ? rect.maxX - titleWidth : rect.minX, y: wraps ? rect.minY : rect.midY - title.height / 2, width: titleWidth, height: title.height)
-      trailing.place(x: rtl ? rect.minX : rect.maxX - actionWidth, y: wraps ? rect.maxY - actionSize.height : rect.midY - actionSize.height / 2, width: actionWidth, height: actionSize.height)
+      let leadX = rtl ? rect.maxX - titleWidth : rect.minX
+      let trailX = (wraps && wrapsLeading)
+        ? (rtl ? rect.maxX - actionWidth : rect.minX)
+        : (rtl ? rect.minX : rect.maxX - actionWidth)
+      leading.place(x: leadX, y: wraps ? rect.minY : rect.midY - title.height / 2, width: titleWidth, height: title.height)
+      trailing.place(x: trailX, y: wraps ? rect.maxY - actionSize.height : rect.midY - actionSize.height / 2, width: actionWidth, height: actionSize.height)
     }
     return CGSize(width: width, height: height)
   }

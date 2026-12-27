@@ -345,7 +345,7 @@ final class NativeComposerView: NativeSlot {
       if state.approvalModes != nil { lead.append(status.approvals) }
       lead.identify("composer-tray")
       let minW = lead.contentSizeThatFits().width
-      return ContentPair(lead, status.model, minimumLeading: minW, spacing: Gap.small)
+      return ContentPair(lead, status.model, minimumLeading: minW, spacing: Gap.small, wrapsLeading: true)
         .named("composer-footer")
     }
     let (indicators, lead) = (state.tray?.indicators ?? .init(), hRow(Gap.medium))
@@ -383,7 +383,9 @@ final class NativeComposerView: NativeSlot {
         minW = hasOther ? minW + lead.spacing + fixed : max(minW, fixed)
       }
       bar.append(
-        ContentPair(lead.named("composer-tray"), trail, minimumLeading: minW, spacing: Gap.small))
+        ContentPair(
+          lead.named("composer-tray"), trail, minimumLeading: minW, spacing: Gap.small,
+          wrapsLeading: true))
     } else {
       bar.alignment = .end
       bar.append(trail)
