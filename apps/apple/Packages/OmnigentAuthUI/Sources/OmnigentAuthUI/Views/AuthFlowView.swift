@@ -86,7 +86,7 @@ private final class AuthBannerCard: NativeCardView {
     (reasonText.font, retryButton.isEnabled, retryButton.onPress) = (.monospaced(size: host.authFont(.callout).pointSize), context.isEnabled, action)
     switch value {
     case .notice(let text):
-      (fillColor, borderColor, headline.font, headline.value) = (nil, nil, host.authFont(.callout), ServerText.escaped(text))
+      (fillColor, borderColor, headline.font, headline.value) = (AuthMetrics.cardBackground, nil, host.authFont(.callout), ServerText.escaped(text))
       icon.show(symbol: "info.circle.fill", pointSize: 16)
       ([detail, reasonSection, retryRow] as [NativeView]).forEach { $0.isHidden = true }
       identify("auth.notice")

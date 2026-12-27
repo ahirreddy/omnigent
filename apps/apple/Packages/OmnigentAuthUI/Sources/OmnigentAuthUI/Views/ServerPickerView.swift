@@ -178,7 +178,9 @@ private final class ServerPickerSection: NativeSlot {
   init(title: String) {
     super.init(frame: .zero)
     (heading.value, heading.isHeading, footer.isHidden) = (title.localizedUppercase, true, true)
-    content = NativeStack(.vertical, spacing: 6, views: [heading, NativeCardView(content: list), footer])
+    let card = NativeCardView(content: list)
+    (card.fillColor, card.clipsToBounds) = (AuthMetrics.cardBackground, true)
+    content = NativeStack(.vertical, spacing: 6, views: [heading, card, footer])
   }
   func row(for url: String) -> ServerPickerRow? { byURL[url] }
   func update(_ entries: [(String, ServerPickerOption)], footer showsFooter: Bool, choose: @escaping (String) -> Void, forget: ((String) -> Void)?, host: AuthView) {
@@ -187,9 +189,10 @@ private final class ServerPickerSection: NativeSlot {
     [heading, footer].forEach { $0.align(rtl: context.rtl) }
     var previous = byURL
     byURL.removeAll(keepingCapacity: true)
-    let rows: [ServerPickerRow] = entries.map { url, option in
+    let rows: [ServerPickerRow] = entries.enumerated().map { index, entry in
+      let (url, option) = entry
       let row = previous.removeValue(forKey: url) ?? ServerPickerRow(frame: .zero)
-      (row.choose, row.forget) = ({ choose(url) }, forget.map { handler in { handler(url) } })
+      (row.choose, row.forget, row.showsDivider) = ({ choose(url) }, forget.map { handler in { handler(url) } }, index > 0)
       row.show(option, enabled: context.isEnabled, rtl: context.rtl, host: host)
       byURL[url] = row
       return row
@@ -203,6 +206,8 @@ private final class ServerPickerSection: NativeSlot {
 }
 private final class ServerPickerRow: NativeCardView {
   var choose, forget: (() -> Void)?
+  var showsDivider = false { didSet { if showsDivider != oldValue { divider.isHidden = !showsDivider } } }
+  private let divider = NativeLayoutView()
   private let primary = NativeButton("", role: .link, iconOnly: true), icon = NativeIcon(pointSize: 16)
   private let titleLabel = NativeLabel("", lines: 1), badgeLabel = NativeLabel("", lines: 1)
   private let subtitleLabel = NativeLabel("", secondary: true, lines: 1), managedLabel = NativeLabel(String(localized: "Managed"), lines: 1)
@@ -227,9 +232,12 @@ private final class ServerPickerRow: NativeCardView {
     (forgetButton.isHidden, forgetButton.onPress) = (AuthMetrics.hoversToRevealActions, { [weak self] in self?.performForget() })
     forgetButton.setHelp(String(localized: "Forget this server"))
     primary.onPress = { [weak self] in if self?.primary.isEnabled == true { self?.choose?() } }
-    ([icon, textColumn, secondRow, titleLabel, badgePill, badgeLabel, subtitleLabel, managedPill, managedLabel] as [NativeView]).forEach { $0.hideFromAccessibility() }
+    ([divider, icon, textColumn, secondRow, titleLabel, badgePill, badgeLabel, subtitleLabel, managedPill, managedLabel] as [NativeView]).forEach { $0.hideFromAccessibility() }
+    divider.isHidden = true
+    divider.setSurface(background: .separator)
+    divider.onAppearanceChange { [weak divider] in divider?.setSurface(background: .separator) }
     // Primary sits above decorative labels so clicks hit it directly; forgetButton sits on top.
-    addSubviews([icon, textColumn, managedPill, primary, forgetButton])
+    addSubviews([divider, icon, textColumn, managedPill, primary, forgetButton])
     if AuthMetrics.hoversToRevealActions {
       hoverTracker = onHover { [weak self] inside in
         guard let self else { return }
@@ -295,6 +303,7 @@ private final class ServerPickerRow: NativeCardView {
   }
   override func arrange(in rect: CGRect) {
     let hover = AuthMetrics.hoversToRevealActions, trailing: CGFloat = hover ? 20 : (forgetButton.isHidden ? 0 : 44)
+    divider.place(x: 12, y: 0, width: max(0, rect.width - 24), height: 0.5)
     primary.placeLeading(in: rect, inset: 0, width: max(0, rect.width - (hover ? 0 : trailing)), height: rect.height, top: 0, rtl: rtl)
     icon.placeLeading(in: rect, inset: 12, width: 18, height: 18, rtl: rtl)
     let managed = managedPill.isHidden ? .zero : managedPill.contentSizeThatFits()

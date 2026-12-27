@@ -355,6 +355,7 @@ public struct ServerRootView {
   }
 }
 private final class ServerRootHost: NativeSlot {
+  private let backdrop = ThemeBackdrop(.canvas, in: .init())
   private let (route, signIn, brand) = (Watch(), Watch(), Watch())
   private let (reconnect, brandingLogo) = (ServerReconnectWatch(), NativeValue<Data?>.local(nil))
   private var (brandingPath, brandingLoad): (String?, Task<Void, Never>?) = (nil, nil)
@@ -364,6 +365,7 @@ private final class ServerRootHost: NativeSlot {
   )
   override init(frame: CGRect) {
     super.init(frame: frame)
+    addSubview(backdrop)
     attachmentDidChange = { [weak self] visible in
       guard let self, attached != visible else { return }
       attached = visible
@@ -390,11 +392,13 @@ private final class ServerRootHost: NativeSlot {
       )
     }
     (input, context, context.presentationAnchor) = (root, values, self)
+    backdrop.configure(.canvas, in: values)
     if attached { reconnect.start(session) }
     route.bind(
       { session.showsSessions },
       update: { [weak self] connected in
         guard let self else { return }
+        backdrop.isHidden = connected
         if connected {
           showWorkspace(root)
           return

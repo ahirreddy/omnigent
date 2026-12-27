@@ -24,8 +24,10 @@ enum AuthMetrics {
   static let hoversToRevealActions = authValue(mac: true, ios: false), usesNativeLowercasing = authValue(mac: false, ios: true)
   #if os(macOS)
     static let fieldBackground: NativeColor = .textBackgroundColor
+    static let cardBackground: NativeColor = NSColor.labelColor.withAlphaComponent(0.035)
   #else
     static let fieldBackground: NativeColor = .systemBackground
+    static let cardBackground: NativeColor = .secondarySystemBackground
   #endif
 }
 /// A screen can create a native view or refresh one without replacing its editing controls.
@@ -461,7 +463,7 @@ private final class ServerSummary: NativeCardView {
     row.append(NativeIcon(symbol: "server.rack", pointSize: 18), fixed: 32)
     row.append(NativeStack(.vertical, spacing: 2, views: [name, detail]), share: 1)
     super.init(insets: ContentInsets(12))
-    (name.lineBreakMode, detail.lineBreakMode, content) = (.byTruncatingTail, .byTruncatingMiddle, row)
+    (fillColor, name.lineBreakMode, detail.lineBreakMode, content) = (AuthMetrics.cardBackground, .byTruncatingTail, .byTruncatingMiddle, row)
     configureAccessibility(id: "auth.server-summary", role: .staticText, isElement: true)
     [name, detail].forEach { $0.configureAccessibility(isElement: false) }
   }

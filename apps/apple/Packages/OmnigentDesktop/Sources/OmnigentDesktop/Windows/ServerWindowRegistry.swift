@@ -228,6 +228,7 @@ public enum ServerWindowScene {
       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
     (win.isReleasedWhenClosed, win.title, win.toolbarStyle, win.contentMinSize, win.identifier) =
       (false, title, .unified, ServerWindowMetrics.minimumSize, NSUserInterfaceItemIdentifier(id.instance.uuidString))
+    (win.titlebarAppearsTransparent, win.titlebarSeparatorStyle) = (true, .none)
     return win
   }
 }
