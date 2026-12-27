@@ -97,21 +97,22 @@ class RunnerRuntimeSupportWSError(RuntimeError):
         self.code = code
 
 
-# The only runner WS paths the relay opens: terminal and remote browser
-# attach, and the owner's Mac app browser tunnel (the app dials it; the
-# server admits only the owner of an unshared session), each optionally
+# The only runner WS paths the relay opens: terminal, remote browser,
+# Chrome browser, and the owner's Mac app browser tunnel (the app dials it;
+# the server admits only the owner of an unshared session), each optionally
 # followed by a query string. Nothing else (raw CDP in particular) can be
 # routed through the server:
 #   ``/v1/sessions/{conv}/resources/terminals/{terminal_id}/attach``
 #   ``/v1/sessions/{conv}/resources/browsers/{tab_id}/attach``
 #   ``/v1/sessions/{conv}/resources/browser-devtools/attach``
+#   ``/v1/sessions/{conv}/resources/chrome_browser/attach``
 #
 # ``session_id`` and ``conversation_id`` are the same identifier by
 # construction, so the captured value feeds
 # ``router.client_for_existing_conversation()``.
 _RUNNER_PATH_RE = re.compile(
     r"^/v1/sessions/(?P<conv>[^/?]+)/resources/"
-    r"(?:(?:terminals|browsers)/[^/?]+|browser-devtools)/attach(?:\?.*)?$"
+    r"(?:(?:terminals|browsers)/[^/?]+|browser-devtools|chrome_browser)/attach(?:\?.*)?$"
 )
 
 

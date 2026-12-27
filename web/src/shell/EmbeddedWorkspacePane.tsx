@@ -341,10 +341,11 @@ export function EmbeddedWorkspacePane() {
   }, [sessionId, localPlace]);
 
   const handleNavigate = useCallback(
-    (next: WorkspacePlace, options: { replace: boolean }) => {
+    async (next: WorkspacePlace, options: { replace: boolean }): Promise<boolean> => {
       setLocalPlace(next);
       const url = embedUrlForPlace(sessionId, next);
       if (url) navigate(url, { replace: options.replace });
+      return true;
     },
     [navigate, sessionId],
   );
@@ -352,7 +353,7 @@ export function EmbeddedWorkspacePane() {
   const openOrNavigate = useCallback(
     (target: WorkspacePlace, options?: { newTab?: boolean }, targetSession = sessionId) => {
       if (!openPlaceInNativeHost(targetSession, target, options)) {
-        handleNavigate(target, { replace: false });
+        void handleNavigate(target, { replace: false });
       }
     },
     [handleNavigate, sessionId],
@@ -373,7 +374,7 @@ export function EmbeddedWorkspacePane() {
         targetPlace.kind === "files" &&
         localPlace.kind === "files"
       ) {
-        handleNavigate(targetPlace, { replace: false });
+        void handleNavigate(targetPlace, { replace: false });
         return;
       }
 
@@ -384,7 +385,7 @@ export function EmbeddedWorkspacePane() {
         targetPlace.kind === "pull" &&
         (localPlace.kind === "pulls" || localPlace.kind === "pull")
       ) {
-        handleNavigate(targetPlace, { replace: false });
+        void handleNavigate(targetPlace, { replace: false });
         return;
       }
 
@@ -488,6 +489,7 @@ export function EmbeddedWorkspacePane() {
         return (
           <WorkspacePlaceView
             conversationId={sessionId}
+            tabId={`embed:${kind}`}
             place={localPlace}
             filesTab={localPlace.kind === "files" && searchParams.get("fileTab") !== "1"}
             active

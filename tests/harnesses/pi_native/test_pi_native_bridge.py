@@ -13,6 +13,7 @@ import pytest
 
 from omnigent.harnesses.pi_native import bridge as pi_native_bridge
 from omnigent.inner.executor import InjectionDeliveryAmbiguous
+from tests._helpers.native_bridge import write_dead_owner_marker
 from tests._helpers.polling import poll_until_async
 
 
@@ -472,7 +473,9 @@ def test_prepare_bridge_dir_writes_owner_pid_marker(
 
     bridge_dir = prepare_bridge_dir("conv_owner_marker")
 
-    assert (bridge_dir / "owner.pid").read_text(encoding="utf-8").strip() == str(os.getpid())
+    assert (bridge_dir / "owner.pid").read_text(encoding="utf-8").splitlines()[0] == str(
+        os.getpid()
+    )
 
 
 def test_prune_orphaned_bridge_dirs_only_removes_dead_owners(
@@ -481,8 +484,6 @@ def test_prune_orphaned_bridge_dirs_only_removes_dead_owners(
 ) -> None:
     """Prune removes only provably-dead-owner dirs; live and unmarked survive."""
     import os
-    import subprocess
-    import sys
 
     from omnigent.harnesses.pi_native.bridge import prune_orphaned_bridge_dirs
 
@@ -490,12 +491,10 @@ def test_prune_orphaned_bridge_dirs_only_removes_dead_owners(
     root.mkdir(parents=True)
     monkeypatch.setattr("omnigent.harnesses.pi_native.bridge._BRIDGE_ROOT", root)
 
-    dead = subprocess.Popen([sys.executable, "-c", "pass"])
-    dead.wait()
     dead_dir = root / "deadowner"
     dead_dir.mkdir()
     marker = dead_dir / "owner.pid"
-    marker.write_text(str(dead.pid), encoding="utf-8")
+    write_dead_owner_marker(marker)
     expired = pi_native_bridge.time.time() - pi_native_bridge._ORPHAN_RETENTION_SECONDS - 1
     os.utime(marker, (expired, expired))
 
@@ -533,7 +532,7 @@ def test_prune_uses_latest_pi_session_activity(
     sessions.mkdir(parents=True)
     marker = bridge / "owner.pid"
     if recent_marker is not None:
-        marker.write_text("999999")
+        write_dead_owner_marker(marker)
     native_session = sessions / "session.jsonl"
     native_session.write_text('{"type":"message","message":{"usage":{"totalTokens":800000}}}\n')
     monkeypatch.setattr(pi_native_bridge, "_BRIDGE_ROOT", root)
@@ -561,7 +560,7 @@ def test_prune_retains_pi_session_on_scan_failure(
     bridge = root / "session"
     bridge.mkdir(parents=True)
     marker = bridge / "owner.pid"
-    marker.write_text("999999")
+    write_dead_owner_marker(marker)
     # An unreadable or malformed sessions directory must not cost native history.
     (bridge / "sessions").write_text("not a directory")
     monkeypatch.setattr(pi_native_bridge, "_BRIDGE_ROOT", root)

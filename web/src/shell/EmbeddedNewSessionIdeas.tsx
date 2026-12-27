@@ -9,6 +9,7 @@ import { isFeatureEnabled } from "@/lib/capabilities";
 import { useServerInfo } from "@/lib/CapabilitiesContext";
 import FactoryHomeIdeas from "@/shell/newSessionHome/FactoryHomeIdeas";
 import type { HomeIdea } from "@/shell/newSessionHome/homeIdeas";
+import type { HomeProjectIdea } from "@/shell/newSessionHome/useHomeProject";
 import "@/shell/newSessionHome/newSessionHome.css";
 
 interface NativeHostMessage {
@@ -116,13 +117,26 @@ export function EmbeddedNewSessionIdeas() {
     });
   }, []);
 
+  const handleChooseCustom = useCallback((idea: HomeProjectIdea) => {
+    setChosenTitle(idea.title);
+    postNativeHost({
+      type: "chooseNewSessionIdea",
+      title: idea.title,
+      prompt: "",
+    });
+  }, []);
+
   return (
     <>
       <style data-omnigent-new-session-ideas-embed="true">{EMBED_STYLE}</style>
       {showFactoryIdeas ? (
         <div ref={containerRef} className="new-session-home embedded-new-session-ideas">
           <RenderErrorBoundary name="Factory ideas" fallback={null}>
-            <FactoryHomeIdeas chosenTitle={chosenTitle} onChooseIdea={handleChooseIdea} />
+            <FactoryHomeIdeas
+              chosenTitle={chosenTitle}
+              onChooseIdea={handleChooseIdea}
+              onChooseCustom={handleChooseCustom}
+            />
           </RenderErrorBoundary>
         </div>
       ) : null}
