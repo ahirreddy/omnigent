@@ -28,6 +28,9 @@ final class TableTranscriptView: NativeLayoutView {
     nil as TranscriptMessageFocus?, nil as ConvState?, nil as Int?,
     nil as TranscriptTableInputs?, nil as NativeDefaultsObservation?, TabCtx(), true
   )
+  var bottomOverlayInset: CGFloat = 0 {
+    didSet { if bottomOverlayInset != oldValue { requestLayout() } }
+  }
   #if os(macOS)
     private let sel = TranscriptSelectionPopup(frame: .zero)
     private var list: NativeView { ctrl.scrollView }
@@ -185,14 +188,15 @@ final class TableTranscriptView: NativeLayoutView {
     #endif
     let top = hgt > 0 ? edges.top + Gap.small : 0
     let rem = cgRect(rect.minX, top + hgt, rect.width, max(0, rect.height - top - hgt))
+    let navRect = cgRect(rem.minX, rem.minY, rem.width, max(0, rem.height - bottomOverlayInset))
     plan.place(in: cgRect(met.columnX, top, met.columnWidth, hgt))
     list.place(in: rem)
-    nav.place(in: rem)
+    nav.place(in: navRect)
     #if os(macOS)
-      sel.place(in: rem)
+      sel.place(in: navRect)
     #endif
     let (lft, rgt) = hinge ? (CGFloat(0), CGFloat(0)) : (edges.left, edges.right)
-    ctrl.setInsets(ContentInsets(top: max(0, edges.top - rem.minY), leading: rtl ? rgt : lft, bottom: edges.bottom, trailing: rtl ? lft : rgt))
+    ctrl.setInsets(ContentInsets(top: max(0, edges.top - rem.minY), leading: rtl ? rgt : lft, bottom: edges.bottom + bottomOverlayInset, trailing: rtl ? lft : rgt))
   }
   private func updateFocus() {
     guard let cur = inputs, let focus = ctx.transcriptFocus, focus.messageID(in: cur.state.header.id) != nil else {

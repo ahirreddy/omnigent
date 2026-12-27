@@ -102,6 +102,11 @@ private final class ConversationBody: NativeSlot {
   private let (observation, column, viewport) = (NativeObservation(), vCol(0), WidthSlot(frame: .zero))
   private let (origin, tasks, search, drop, terminal) = (NativeSlot(), NativeSlot(), NativeSlot(), ChatDropTarget(frame: .zero), NativeSlot())
   private let (terminalBand, dock, composer, terminalGap) = (NativeSlot(), NativeSlot(), NativeSlot(), NativeView(frame: .zero))
+  #if os(macOS)
+    private lazy var chatArea = ChatOverlayArea(drop: drop)
+    private let stackedBottom = vCol(0)
+    private var floatsComposer: Bool?
+  #endif
   private var (screen, context): (ConversationScreen, TabCtx)
   private var (memory, chrome, lastGridFocus) = (Memory(), nil as SessionChromeView?, 0)
   private var (mountedPanes, presentedReplace, measured) = (false, false, LayoutWidth.regular)
@@ -117,11 +122,17 @@ private final class ConversationBody: NativeSlot {
       Task { @MainActor [weak self] in self?.refresh() }
     }
     for view in [origin, tasks, search] { column.append(view) }
-    column.append(drop, share: 1)
+    #if os(macOS)
+      dock.hitTestBehavior = .passThroughBackground
+      composer.hitTestBehavior = .passThroughBackground
+      column.append(chatArea, share: 1)
+    #else
+      column.append(drop, share: 1)
+    #endif
     column.append(terminalBand)
     column.append(terminal, share: 1)
     #if os(macOS)
-      for view in [dock, composer] { column.append(view) }
+      column.append(stackedBottom)
     #else
       column.append(inputArea)
     #endif
@@ -226,7 +237,11 @@ private final class ConversationBody: NativeSlot {
     column.requestLayout()
   }
   private func showTranscript(chat: Bool, in vals: TabCtx) {
-    drop.isHidden = !chat
+    #if os(macOS)
+      chatArea.isHidden = !chat
+    #else
+      drop.isHidden = !chat
+    #endif
     let canEdit = chat && !screen.composer.isReadOnly
     drop.configure(isEnabled: canEdit && screen.composer.acceptsAttachments, in: vals, add: screen.composerActions.addAttachments)
     var acts = screen.actions
@@ -245,11 +260,31 @@ private final class ConversationBody: NativeSlot {
     var rows = vals.decisionApproveShortcut(memory.approveCandidate.value, on: .inline, owner: vals.commandReturnOwner)
     rows.isTabContentHidden = vals.isTabContentHidden || !chat
     drop.show(TranscriptView(state: screen.state, liveRows: screen.liveRows, actions: acts, scrollToLatestRequest: memory.scrollReq.value), in: rows)
+    #if os(macOS)
+      (drop.content as? TableTranscriptView)?.bottomOverlayInset = chatArea.overlayHeight
+    #endif
   }
   private func showDock(chat: Bool, in vals: TabCtx) {
     let state = screen.state
     var dockVals = vals
-    #if os(iOS)
+    #if os(macOS)
+      let floating = chat && !vals.transcriptAppearance.isCLI
+      if floatsComposer != floating {
+        floatsComposer = floating
+        if floating {
+          stackedBottom.setViews([])
+          stackedBottom.isHidden = true
+          chatArea.overlay.setViews([dock, composer])
+          chatArea.overlay.isHidden = false
+        } else {
+          chatArea.overlay.setViews([])
+          chatArea.overlay.isHidden = true
+          stackedBottom.setViews([dock, composer])
+          stackedBottom.isHidden = false
+        }
+        chatArea.requestLayout()
+      }
+    #else
       inputArea.inline = chat && dockVals.usesCompactHeightComposer && !state.decisions.isEmpty
       dockVals.usesCompactHeightComposer = inputArea.inline
       if inputArea.inline { dockVals.layoutWidth = .compact }
@@ -269,6 +304,9 @@ private final class ConversationBody: NativeSlot {
       if memory.hasDraftText.value != $0 { memory.hasDraftText.value = $0 }
     }
     composer.show(input, in: vals)
+    #if os(macOS)
+      if floating { chatArea.requestLayout() }
+    #endif
   }
   #if os(iOS)
     private lazy var inputArea = MobileConversationInput(dock: dock, composer: composer)
@@ -475,7 +513,27 @@ extension NativeViewContext {
     #endif
   }
 }
-#if os(iOS)
+#if os(macOS)
+  private final class ChatOverlayArea: NativeLayoutView {
+    let drop: ChatDropTarget
+    let overlay = vCol(0)
+    private(set) var overlayHeight: CGFloat = 0
+    init(drop: ChatDropTarget) {
+      self.drop = drop
+      super.init(frame: .zero)
+      overlay.hitTestBehavior = .passThroughBackground
+      addSubviews([drop, overlay])
+    }
+    required init?(coder: NSCoder) { nil }
+    override func arrange(in rect: CGRect) {
+      drop.place(in: rect)
+      let height = overlay.isHidden ? 0 : ceil(overlay.contentSizeThatFits(width: rect.width).height)
+      overlayHeight = height
+      overlay.place(x: rect.minX, y: rect.maxY - height, width: rect.width, height: height)
+      if let table = drop.content as? TableTranscriptView { table.bottomOverlayInset = height }
+    }
+  }
+#else
   private final class MobileConversationInput: NativeLayoutView {
     private let (dock, composer): (NativeSlot, NativeSlot)
     var inline = false { didSet { if inline != oldValue { invalidateMeasurement() } } }

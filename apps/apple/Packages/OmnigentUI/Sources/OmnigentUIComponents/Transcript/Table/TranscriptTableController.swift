@@ -319,7 +319,7 @@
       guard next.top != insets.top || next.bottom != insets.bottom else { return }
       probe("transcript dock inset", "\(insets.bottom) -> \(next.bottom)")
       let (grew, anc) = (next.bottom > insets.bottom, readingAnchor())
-      (insets, scrollView.contentInsets) = (next, next)
+      (insets, scrollView.contentInsets, scrollView.scrollerInsets) = (next, next, next)
       if grew, follow.layoutGrew() { pinBottom() } else { restore(anc) }
       reportFooter()
     }

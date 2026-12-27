@@ -80,8 +80,17 @@ final class NativeComposerView: NativeSlot {
   private let (pill, buttons) = (ComposerPillLayout(), ComposerInputButtons())
   private let (hint, footer) = (NativeSlot(), NativeSlot())
   private let (connection, liveness) = (NativeSlot(), LivenessHost())
+  private var embeddedFooter = false
   private var input: ComposerView { editing.input }
   private var ctx: NativeViewContext { editing.context }
+  private var embedsFooterInGlass: Bool {
+    #if os(macOS)
+      !input.isCLI && !input.isStartCard && !ctx.composerFillsWindow
+        && ctx.composerLayoutStyle != .touch
+    #else
+      false
+    #endif
+  }
   init(_ configuration: ComposerView, in ctx: NativeViewContext) {
     editing.configure(configuration, in: ctx)
     messageColumn = ContentColumn(messages, maximum: .infinity)
@@ -93,6 +102,11 @@ final class NativeComposerView: NativeSlot {
     cardColumn = ContentColumn(hovered, maximum: .infinity)
     super.init(frame: .zero)
     identify("composer")
+    for container: NativeLayoutView in [
+      self, drop, stack, messageColumn, messages, band, cardColumn, belowColumn, hovered,
+    ] {
+      container.hitTestBehavior = .passThroughBackground
+    }
     messages.setViews([delivery, error, designs, harness, queued, tray, suggestions])
     surface.card.setViews([unavailable, accessories, pill, buttons.lower])
     band.append(cardColumn)
@@ -168,11 +182,28 @@ final class NativeComposerView: NativeSlot {
     for col in [messageColumn, cardColumn, belowColumn] {
       (col.maximum, col.insets) = (card ? .infinity : maxW, insets)
     }
+    let embed = embedsFooterInGlass
+    if embed != embeddedFooter {
+      embeddedFooter = embed
+      if embed {
+        belowColumn.content = nil
+        below.spacing = Gap.extraSmall
+        surface.card.setViews([unavailable, accessories, pill, buttons.lower, below])
+      } else {
+        below.spacing = 0
+        surface.card.setViews([unavailable, accessories, pill, buttons.lower])
+        belowColumn.content = below
+      }
+    }
     let bandTint = ThemeColor.system(ctx.cliPalette.composerBand.color)
     band.backdrop = cli ? ThemeBackdrop(.card(tint: bandTint), in: ctx) : nil
     stack.spacing = cli ? Gap.extraSmall : Gap.small
-    let vert = cli || card ? 0 : (touch ? ComposerBarMetrics.outerPadding : Gap.medium)
-    stack.insets = .edges(0, vert)
+    if embed {
+      stack.insets = ContentInsets(top: Gap.small, leading: 0, bottom: Gap.medium, trailing: 0)
+    } else {
+      let vert = cli || card ? 0 : (touch ? ComposerBarMetrics.outerPadding : Gap.medium)
+      stack.insets = .edges(0, vert)
+    }
     (pill.usesPill, pill.spacing) = (!touch && !cli && !card, touch ? Gap.tiny : Gap.extraSmall)
     pill.minimumEditorHeight = card ? max(52, ctx.font(.body).pointSize * 3.5) : 0
   }
@@ -235,7 +266,9 @@ final class NativeComposerView: NativeSlot {
     ]
     for slot in slots where slot.isHidden != (slot.content == nil) { slot.isHidden.toggle() }
     messageColumn.isHidden = messages.subviews.allSatisfy(\.isHidden)
-    belowColumn.isHidden = below.subviews.allSatisfy(\.isHidden)
+    let belowEmpty = below.subviews.allSatisfy(\.isHidden)
+    below.isHidden = belowEmpty
+    belowColumn.isHidden = embeddedFooter || belowEmpty
   }
   private func collapsed(_ edit: ComposerEditing.Edit) -> Bool {
     guard ctx.composerLayoutStyle == .touch, input.state.purpose == .session, !edit.expanded else {
@@ -245,7 +278,7 @@ final class NativeComposerView: NativeSlot {
   }
   private func decorate(_ edit: ComposerEditing.Edit) {
     surface.configure(
-      in: ctx, cli: input.isCLI, startCard: input.isStartCard,
+      in: ctx, cli: input.isCLI, startCard: input.isStartCard, embedsFooter: embeddedFooter,
       collapsed: collapsed(edit) && !ctx.usesPhonePortraitComposer, targeted: targeted, edit: edit)
   }
   private func mountStatus(
@@ -341,7 +374,7 @@ final class NativeComposerView: NativeSlot {
     let hasLead =
       choosableHosts != nil || !indicators.isEmpty
       || ((state.tray != nil || state.context != nil) && trayView.hasLeadingItems)
-    let bar = NativeStack(insets: .edges(Gap.small, 0))
+    let bar = NativeStack(insets: .edges(embeddedFooter ? Gap.extraSmall : Gap.small, 0))
     if hasLead {
       var minW: CGFloat = 140
       if !indicators.isEmpty {
@@ -420,7 +453,9 @@ final class ComposerPillLayout: NativeLayoutView {
 }
 final class ComposerCardSurface: NativeSlot {
   let card = vCol()
-  private let (background, hud) = (ThemeBackdrop(.glass(), in: .init()), NativeSlot())
+  private let (background, hud) = (
+    ThemeBackdrop(.glass(interactive: true), in: .init()), NativeSlot()
+  )
   override init(frame: CGRect) {
     super.init(frame: frame)
     content = card
@@ -428,19 +463,25 @@ final class ComposerCardSurface: NativeSlot {
     hud.setInteractionEnabled(false)
   }
   func configure(
-    in ctx: NativeViewContext, cli: Bool, startCard: Bool = false, collapsed: Bool, targeted: Bool,
-    edit: ComposerEditing.Edit
+    in ctx: NativeViewContext, cli: Bool, startCard: Bool = false, embedsFooter: Bool = false,
+    collapsed: Bool, targeted: Bool, edit: ComposerEditing.Edit
   ) {
     let touch = ctx.composerLayoutStyle == .touch
     let (shell, fills) = (edit.shell != nil && !cli, ctx.composerFillsWindow)
     let startPad = ContentInsets(
       top: Gap.medium, leading: Gap.medium, bottom: Gap.small, trailing: Gap.medium)
+    let glassChatPad = ContentInsets(
+      top: 10, leading: Gap.medium, bottom: Gap.small, trailing: Gap.medium)
     let cliVert = touch ? ComposerBarMetrics.outerPadding : CLIMetrics.bandPadding
     let touchPad = collapsed ? .edges(6, 2) : ComposerBarMetrics.openPadding
     card.insets =
       cli
       ? .edges(0, cliVert)
-      : (startCard ? startPad : (touch ? touchPad : .init(ComposerPillMetrics.padding)))
+      : (startCard
+        ? startPad
+        : (touch
+          ? touchPad
+          : (embedsFooter ? glassChatPad : .init(ComposerPillMetrics.padding))))
     card.spacing = collapsed || ctx.usesPhonePortraitComposer ? 0 : Gap.small
     let radius: CGFloat =
       cli || fills ? 0 : (startCard ? Theme.Radius.large : Theme.Radius.composer)
@@ -459,7 +500,7 @@ final class ComposerCardSurface: NativeSlot {
       #endif
     } else {
       let style: ThemeBackdrop.Style =
-        cli ? .card(tint: .system(ctx.cliPalette.composerBand.color)) : .glass()
+        cli ? .card(tint: .system(ctx.cliPalette.composerBand.color)) : .glass(interactive: true)
       background.configure(style, in: ctx, radius: radius)
       if card.backdrop !== background { card.backdrop = background }
     }
@@ -469,7 +510,7 @@ final class ComposerCardSurface: NativeSlot {
     layer.borderColor = ctx.tint(stroke).cgColor
     let fallback = ctx.flattensGlass || ctx.accessibilityReduceTransparency
     layer.borderWidth =
-      shell || targeted ? 1.5 : (!startCard && !fills && !cli && edit.focused ? 1 : 0)
+      shell || targeted ? 1.5 : (fallback && !startCard && !fills && !cli && edit.focused ? 1 : 0)
     layer.shadowOffset = .init(width: 0, height: 3)
     if startCard && !cli {
       let tint = ctx.isDark ? NativeColor.black : ctx.tint(.accent)
