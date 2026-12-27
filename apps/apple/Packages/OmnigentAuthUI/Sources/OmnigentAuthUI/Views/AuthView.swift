@@ -322,11 +322,11 @@ public final class AuthView: NativeLayoutView {
         UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(cancel)),
         UIKeyCommand(input: ".", modifierFlags: .command, action: #selector(cancel)),
       ]
-      if primaryKey != nil, activeField?.isFirstResponder != true { keys.append(UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(confirm))) }
+      if primaryKey != nil, activeField?.isFirstResponder != true { keys.append(UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(confirmCommand))) }
       return keys
     }
     @objc private func cancel() { cancelKey?() }
-    @objc private func confirm() { primaryKey?() }
+    @objc private func confirmCommand() { primaryKey?() }
   #endif
 }
 private final class AuthDocument: NativeLayoutView {

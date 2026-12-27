@@ -861,11 +861,6 @@ enum TranscriptTableCellKind: Hashable {
   }
 #else
   typealias TranscriptOverlayToggle = TouchPrimaryActionButton
-  extension UIContextMenuConfiguration {
-    static func menu(_ build: @escaping @MainActor () -> UIMenu?) -> UIContextMenuConfiguration {
-      UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in build() }
-    }
-  }
   extension NativeImage { static func symbol(_ name: String) -> NativeImage? { UIImage(systemName: name) } }
   extension NativeView {
     func setAccessibilityLabelOptional(_ label: String?) { accessibilityLabel = label }

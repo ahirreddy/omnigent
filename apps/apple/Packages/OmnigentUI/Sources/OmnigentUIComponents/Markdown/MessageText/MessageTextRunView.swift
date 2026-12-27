@@ -153,9 +153,9 @@
     }
   }
   final class MessageTextRunElement: UIAccessibilityElement {
-    let item: Item
+    let item: MessageTextAccessibilityItem
     private weak var run: MessageTextRunView?
-    init(item: Item, container: MessageTextRunView) {
+    init(item: MessageTextAccessibilityItem, container: MessageTextRunView) {
       (self.item, run) = (item, container)
       super.init(accessibilityContainer: container)
       accessibilityLabel = item.label ?? item.value

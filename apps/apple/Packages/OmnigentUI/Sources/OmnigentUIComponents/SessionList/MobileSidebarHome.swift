@@ -1,4 +1,5 @@
 #if os(iOS)
+  import CoreTransferable
   import OmnigentCoreFFI
   import OmnigentPlatform
   import UIKit
@@ -65,7 +66,7 @@
         return cell
       }
     }
-    func registerCells(_ pairs: [(AnyClass, String)]) { for (cls, id) in pairs { tableView.register(cls, forCellReuseIdentifier: id) } }
+    func registerCells(_ pairs: [(UITableViewCell.Type, String)]) { for (cellClass, id) in pairs { tableView.register(cellClass, forCellReuseIdentifier: id) } }
     func registerProjectCells() {
       registerCells([(MobileProjectHeaderCell.self, "folder"), (MobileProjectMoreCell.self, "more"), (MobileSidebarHomeController.Cell.self, "note")])
     }
@@ -251,7 +252,8 @@
         applyBackground(fill, selected: selected)
       }
       func showNavigation(_ model: SidebarNavigationSource, env: NativeViewContext) {
-        let (label, isFilter) = (model.label, if case .filter = model.item { true } else { false })
+        let label = model.label
+        let isFilter = if case .filter = model.item { true } else { false }
         let badge = model.liveBadge != nil && navigation == model.item ? lastBadge : model.snapshotBadge
         (lastBadge, navigation) = (badge, model.item)
         nativeLabel(title: label.title, symbol: label.symbol, id: label.identifier, badge: isFilter ? nil : badge, indent: model.item.indent, medium: model.item == .newSession || (isFilter && model.selected))

@@ -99,13 +99,26 @@
     }
   }
   final class MacTabStripButton: NSButton {
+    private struct LayoutTier: Equatable {
+      let (iconOnly, hideMode, hideHoverClose, narrow): (Bool, Bool, Bool, Bool)
+      init(width: CGFloat = 0, selected: Bool = false, pinned: Bool = false) {
+        guard !pinned, width > 0 else {
+          (iconOnly, hideMode, hideHoverClose, narrow) = (false, false, false, false)
+          return
+        }
+        iconOnly = width < (selected ? 44 : 56)
+        hideMode = selected ? width < 96 : width < 120
+        hideHoverClose = !selected && width < 60
+        narrow = width < 108
+      }
+    }
     let tabID: String
     private weak var strip: MacTabStripGroupView?
     private let face = TabFaceView()
     private var (mode, close, tab, liveStatus, profileCol): (TabModeSwitchView?, MacTabCloseButton?, TabItemState?, String?, NativeColor?) = (nil, nil, nil, nil, nil)
     private var (selected, shown, isCloseHovered, isHovered, stripDragging, didDrag, env) = (false, false, false, false, false, false, TabCtx())
     private var (badge, hover, hoverTrack, preview, start): (TabPaneBadgeLabel?, TabHoverAnchor?, NativeHoverTracker?, TabHoverDetails?, CGPoint?) = (nil, nil, nil, nil, nil)
-    private var (base, border, hoverColor) = (NSColor.clear, NSColor.clear, NSColor.clear)
+    private var (base, border, hoverColor, tier) = (NSColor.clear, NSColor.clear, NSColor.clear, LayoutTier())
     init(id: String, strip: MacTabStripGroupView) {
       (tabID, self.strip) = (id, strip)
       super.init(frame: .zero)
@@ -117,7 +130,7 @@
     override func hitTest(_ point: NSPoint) -> NSView? {
       guard super.hitTest(point) != nil else { return nil }
       let loc = convert(point, from: unsafe superview)
-      return (close?.isHidden == false ? close?.hitTest(loc) : nil) ?? mode?.hitTest(loc) ?? self
+      return (close?.isHidden == false ? close?.hitTest(loc) : nil) ?? (mode?.isHidden == false ? mode?.hitTest(loc) : nil) ?? self
     }
     func show(_ tab: TabItemState, _ group: TabStripGroup, _ env: TabCtx, refresh: Bool) {
       let (sec, col) = (group.section, tab.profileColor?.resolved(in: env))
@@ -136,6 +149,7 @@
         detachView(&mode)
         syncAccessible()
       }
+      tier = LayoutTier(width: bounds.width, selected: sel, pinned: tab.isPinned)
       updateFace()
       TabPaneBadgeLabel.sync(&badge, tab.paneNumber, in: self, NSFont.preferredFont(forTextStyle: .caption2).pointSize)
       tab.tabA11y(on: self, sel: sel, shown: shown, live: status)
@@ -148,8 +162,18 @@
     override func layout() {
       super.layout()
       guard let tab else { return }
+      let nextTier = LayoutTier(width: bounds.width, selected: selected, pinned: tab.isPinned)
+      if nextTier != tier {
+        tier = nextTier
+        updateFace(requestLayout: false)
+      }
       let closeW = close?.isHidden == false ? TabMetrics.closeSize : 0
-      TabStripItemFrames.layout(in: bounds, pin: tab.isPinned, rtl: isLayoutRightToLeft, badge: (badge, 3), mode: mode, close: (close, closeW, TabMetrics.closeSize, Space.small + 2), face: face, faceH: TabMetrics.height)
+      let closeInset: CGFloat = tier.narrow ? Space.extraSmall + 2 : Space.small + 2
+      let activeMode = mode?.isHidden == false ? mode : nil
+      TabStripItemFrames.layout(
+        in: bounds, pin: tab.isPinned || tier.iconOnly, rtl: isLayoutRightToLeft, badge: (badge, 3),
+        mode: activeMode, close: (close, closeW, TabMetrics.closeSize, closeInset), face: face,
+        faceH: TabMetrics.height, narrow: tier.narrow)
       hover?.frame = bounds
     }
     private var tabShape: NSBezierPath {
@@ -177,9 +201,17 @@
       updateHover()
       needsDisplay = true
     }
-    private func updateFace() {
+    private func updateFace(requestLayout: Bool = true) {
       guard let tab else { return }
-      let showClose = face.show(tab, sel: selected, shown: shown, hov: isHovered, showsIcon: mode == nil, env: env)
+      let modeHidden = tier.hideMode
+      if let mode, mode.isHidden != modeHidden {
+        mode.isHidden = modeHidden
+        syncAccessible()
+      }
+      let showsIcon = mode == nil || modeHidden
+      let showClose = face.show(
+        tab, sel: selected, shown: shown, hov: isHovered, showsIcon: showsIcon,
+        iconOnly: tier.iconOnly, allowsHoverClose: !tier.hideHoverClose, env: env)
       if (close?.isHidden == false) != showClose {
         if showClose {
           let btn = ensure(&close) {
@@ -200,7 +232,7 @@
         syncAccessible()
       }
       if close?.isHidden != false { isCloseHovered = false }
-      needsLayout = true
+      if requestLayout { needsLayout = true }
     }
     private func updateHover() {
       if isHovered && !isCloseHovered && !stripDragging && !didDrag, let preview {
@@ -364,7 +396,7 @@
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
     override var intrinsicContentSize: NSSize { .init(width: width, height: WorkspaceToolbarIcon.side) }
-    func show(_ model: TabStripControls, in env: TabCtx, open: @escaping @MainActor () -> Void, arrange: (() -> Void)?) {
+    func show(_ model: TabStripControls, in env: TabCtx, open: @escaping @MainActor () -> Void, arrange: (@MainActor () -> Void)?) {
       let loc = env.locale
       TabOverviewMenu.configure(overview, state: model.state, actions: model.actions, showAll: open, locale: loc)
       var next: [NSView] = []

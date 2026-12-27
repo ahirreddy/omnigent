@@ -176,12 +176,12 @@ extension NativeViewContext {
       return true
     }
     private func presentArchiveWorktree(title: String, message: String, destructive: String, cancel: @escaping @MainActor () -> Void, finish: @escaping @MainActor (Bool, Bool) -> Void) -> Bool {
-      var remember = false
+      let remember = NativeValue.local(false)
       return presentSheet(title, size: CGSize(width: 420, height: 380), showsDone: false, onDismiss: cancel) { sheet in
-        let opt = ContentToggle("Remember my choice", isOn: NativeValue({ remember }, { remember = $0 }), identifier: "archive-worktree-remember", in: sheet)
-        func done(_ del: Bool) {
+        let opt = ContentToggle("Remember my choice", isOn: remember, identifier: "archive-worktree-remember", in: sheet)
+        let done: @MainActor (Bool) -> Void = { del in
           sheet.dismiss()
-          finish(del, remember)
+          finish(del, remember.value)
         }
         return NativeScrollPane(content: vCol(Space.medium, insets: ContentInsets(20), [
           sheet.bodyLabel(message), opt,

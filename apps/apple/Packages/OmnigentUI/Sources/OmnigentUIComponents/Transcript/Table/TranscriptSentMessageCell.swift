@@ -263,7 +263,7 @@ struct TranscriptTurnStatusColumn {
       originX + (rightToLeft ? 0 : col + gap), span - col - gap)
   }
 }
-class TranscriptTurnStatusView: TranscriptNativeCellView {
+class TranscriptTurnStatusView: TranscriptFlippedView {
   enum Content: Equatable {
     case working(String), preparing, responding
     var showsElapsedTime: Bool { if case .working = self { true } else { false } }
@@ -339,7 +339,8 @@ class TranscriptTurnStatusView: TranscriptNativeCellView {
     refreshAppearance()
     if lineHeight != prev { lineHeightChanged() }
   }
-  func lineHeightChanged() {}
+  var onLineHeightChanged: (() -> Void)?
+  func lineHeightChanged() { onLineHeightChanged?() }
   override func attachmentChanged() { if isAttachedToWindow { refreshLineHeight() } }
 }
 final class TranscriptRespondingView: TranscriptTurnStatusView {
@@ -487,32 +488,38 @@ final class TranscriptInlineStep: NativeSlot {
     super.arrange(in: rect)
   }
 }
-final class TranscriptWorkingFooterView: TranscriptTurnStatusView, TranscriptNativeRowProtocol {
+final class TranscriptWorkingFooterView: TranscriptNativeCellView, TranscriptNativeRowProtocol {
   var kind: TranscriptTableCellKind? { .native(.footer) }
+  private let status: TranscriptTurnStatusView
   private var working: TranscriptTableFooter.Working?
   private let clock = TranscriptSecondClock()
-  override init(style: TranscriptNativeTextStyle) {
-    super.init(style: style)
+  init(style: TranscriptNativeTextStyle) {
+    status = TranscriptTurnStatusView(style: style)
+    super.init(frame: .zero)
     idealHeight = 1
+    status.onLineHeightChanged = { [weak self] in self?.lineHeightChanged() }
+    addSubview(status)
   }
   required init?(coder: NSCoder) { nil }
   func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
     guard case .footer(let ftr) = row.content, ftr.usesNativeWorkingLine else { return }
     (shown, working) = (.init(id: row.id, version: version, width: width), ftr.working)
     if working == nil {
-      showLine(nil, originX: 0, width: width)
+      status.showLine(nil, originX: 0, width: width)
+      status.frame = .zero
       idealHeight = TranscriptTableFooterView.bottomPadding(isCLI: ftr.isCLI, hasContent: false)
     } else { layoutWorkingLine() }
     updateClock()
   }
   private func layoutWorkingLine() {
     guard let working, let shown else { return }
-    let col = style.metrics(width: shown.width)
-    showLine(.working(TurnElapsed.label(since: working.startedAt, now: Date())), originX: col.columnX, width: col.columnWidth)
-    let hinge = style.environment.values?.hasDeviceHinge ?? false
-    idealHeight = lineHeight + TranscriptTableFooterView.bottomPadding(isCLI: false, hasContent: true, hasHinge: hinge)
+    let col = status.style.metrics(width: shown.width)
+    status.showLine(.working(TurnElapsed.label(since: working.startedAt, now: Date())), originX: col.columnX, width: col.columnWidth)
+    status.frame = cgRect(0, 0, shown.width, status.lineHeight)
+    let hinge = status.style.environment.values?.hasDeviceHinge ?? false
+    idealHeight = status.lineHeight + TranscriptTableFooterView.bottomPadding(isCLI: false, hasContent: true, hasHinge: hinge)
   }
-  override func lineHeightChanged() { resizeIfHeightChanged { layoutWorkingLine() } }
+  private func lineHeightChanged() { resizeIfHeightChanged { layoutWorkingLine() } }
   private func updateClock() {
     clock.update(running: isAttachedToWindow && working?.startedAt != nil) { [weak self] in self?.lineHeightChanged() }
   }

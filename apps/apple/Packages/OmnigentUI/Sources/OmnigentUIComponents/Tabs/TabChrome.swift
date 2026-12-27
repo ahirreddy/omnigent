@@ -81,9 +81,15 @@ extension TabItemState {
 enum TabStripItemFrames {
   @MainActor static func layout(
     in box: CGRect, pin: Bool, rtl: Bool, badge: (TabPaneBadgeLabel?, CGFloat), mode: NativeView?,
-    close: (NativeView?, CGFloat, CGFloat, CGFloat), face: NativeView, faceH: CGFloat
+    close: (NativeView?, CGFloat, CGFloat, CGFloat), face: NativeView, faceH: CGFloat,
+    narrow: Bool = false
   ) {
-    let (gap, pad, iconW, badgeW) = (Space.small - 2, Space.small + 2, Theme.Control.icon, badge.0?.badgeWidth(badge.1) ?? 0)
+    let (gap, pad, iconW, badgeW) = (
+      narrow ? Space.extraSmall : Space.small - 2,
+      narrow ? Space.small - 1 : Space.small + 2,
+      Theme.Control.icon,
+      badge.0?.badgeWidth(badge.1) ?? 0
+    )
     var lead = pin ? max(0, (box.width - iconW - badgeW - (badgeW == 0 ? 0 : gap)) / 2) : pad
     if badgeW > 0 {
       badge.0?.frame = box.horizontalSlot(lead, badgeW, 15, rtl: rtl)
@@ -149,7 +155,7 @@ final class TabFaceIcon: NativeLayoutView {
     addSubview(symbol)
   }
   override var intrinsicContentSize: CGSize { Self.size }
-  func show(_ tab: TabItemState, sel: Bool, env: TabCtx) {
+  func show(_ tab: TabItemState, sel: Bool, iconOnly: Bool = false, env: TabCtx) {
     let newIcon = data != tab.favicon
     if newIcon {
       #if os(macOS)
@@ -161,7 +167,7 @@ final class TabFaceIcon: NativeLayoutView {
     if newIcon || lastKind != tab.kind { (symbol.image, lastKind) = (favicon ?? .sym(tab.kind.systemImage, 12, .medium), tab.kind) }
     let tint: NativeColor = sel ? .primaryLabel : .secondaryLabel
     symbol.setIconTint(platformValue(mac: favicon == nil ? tint : nil, ios: tint))
-    let dot = tab.isPinned ? tab.status.pinnedDotColor : nil
+    let dot = (tab.isPinned || iconOnly) ? tab.status.pinnedDotColor : nil
     if marks == nil, dot != nil || tab.profileColor != nil || tab.agentControl != nil {
       let (pin, prof, agt) = (NativeView(), NativeView(), NativeIcon())
       addPassive([pin, agt, prof], interactive: false)
@@ -246,13 +252,17 @@ final class TabFaceView: NativeLayoutView {
     #endif
     addPassive([icon, title, mark], interactive: false)
   }
-  @discardableResult func show(_ tab: TabItemState, sel: Bool, shown: Bool, hov: Bool, showsIcon: Bool, env: TabCtx) -> Bool {
-    let close = !tab.isPinned && tab.isClosable && (sel || hov)
-    let status: TabStatus = !tab.isPinned && (sel || !close) ? tab.status : .none
-    let hasAudio = !tab.isPinned && tab.isPlayingAudio && (sel || (!close && status == .none))
-    (icon.isHidden, title.isHidden) = (!showsIcon, tab.isPinned)
-    if showsIcon { icon.show(tab, sel: sel, env: env) }
-    if !tab.isPinned {
+  @discardableResult func show(
+    _ tab: TabItemState, sel: Bool, shown: Bool, hov: Bool, showsIcon: Bool,
+    iconOnly: Bool = false, allowsHoverClose: Bool = true, env: TabCtx
+  ) -> Bool {
+    let compact = tab.isPinned || iconOnly
+    let close = !compact && tab.isClosable && (sel || (hov && allowsHoverClose))
+    let status: TabStatus = !compact && (sel || !close) ? tab.status : .none
+    let hasAudio = !compact && tab.isPlayingAudio && (sel || (!close && status == .none))
+    (icon.isHidden, title.isHidden) = (!showsIcon, compact)
+    if showsIcon { icon.show(tab, sel: sel, iconOnly: iconOnly, env: env) }
+    if !compact {
       let font = env.font(.callout, weight: sel || shown ? .medium : .regular)
       (title.value, title.textColor) = (tab.displayTitle, sel ? .primaryLabel : .secondaryLabel)
       if title.font != font { title.font = font }
@@ -265,7 +275,7 @@ final class TabFaceView: NativeLayoutView {
     return close
   }
   override func arrange(in rect: CGRect) {
-    let (gap, rtl, markW) = (Space.small - 2, isLayoutRightToLeft, mark.preferredWidth)
+    let (gap, rtl, markW): (CGFloat, Bool, CGFloat) = (rect.width < 64 ? Space.extraSmall : Space.small - 2, isLayoutRightToLeft, mark.preferredWidth)
     var (lead, trail) = (CGFloat(0), rect.width)
     func put(_ view: NativeView, _ pos: CGFloat, _ wid: CGFloat, _ hgt: CGFloat) {
       view.place(in: rect.horizontalSlot(pos, wid, hgt, rtl: rtl, roundY: true))
@@ -554,7 +564,8 @@ enum TabPlatform {
     func tabNavOrder(_ els: [NativeView]) {}
     func tabSplitHinge() -> (compact: Bool, hinge: CGRect?) { (isCompactHorizontalSizeClass, sideBySideHinge()) }
   }
-  extension NSLayoutAnchor { func tabPin(_ to: NSLayoutAnchor<AnchorType>, _ off: CGFloat = 0) -> NSLayoutConstraint { constraint(equalTo: to, constant: off) } }
+  extension NSLayoutXAxisAnchor { func tabPin(_ to: NSLayoutXAxisAnchor, _ off: CGFloat = 0) -> NSLayoutConstraint { constraint(equalTo: to, constant: off) } }
+  extension NSLayoutYAxisAnchor { func tabPin(_ to: NSLayoutYAxisAnchor, _ off: CGFloat = 0) -> NSLayoutConstraint { constraint(equalTo: to, constant: off) } }
   extension NSLayoutDimension {
     func tabMin(_ val: CGFloat) -> NSLayoutConstraint { constraint(greaterThanOrEqualToConstant: val) }
     func tabEq(_ val: CGFloat) -> NSLayoutConstraint { constraint(equalToConstant: val) }

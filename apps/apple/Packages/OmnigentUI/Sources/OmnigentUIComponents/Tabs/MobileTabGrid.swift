@@ -58,7 +58,8 @@
       doneBtn.titleLabel?.font = head
       doneBtn.titleLabel?.adjustsFontForContentSizeCategory = true
       let safe = view.safeAreaLayoutGuide
-      let pinX = [(hdr, CGFloat(8)), (txt, TabGridLayout.spacing), (list, 0), (ftr, 8)].flatMap {
+      let horizontalPins: [(UIView, CGFloat)] = [(hdr, 8), (txt, TabGridLayout.spacing), (list, 0), (ftr, 8)]
+      let pinX = horizontalPins.flatMap {
         [$0.0.leadingAnchor.tabPin(safe.leadingAnchor, $0.1), $0.0.trailingAnchor.tabPin(safe.trailingAnchor, -$0.1)]
       }
       let btns = [addBtn, doneBtn].flatMap {

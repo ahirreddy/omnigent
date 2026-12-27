@@ -103,7 +103,7 @@ final class DecisionSummaryButton: InteractiveRowButton {
     detail.place(x: textLeft, y: top + first.height + gap, width: width, height: second.height)
   }
   override func updateHighlight() {
-    setSurface(background: isEnabled && (isHovered || isHighlighted) ? hoverColor : selectionColor, cornerRadius: Theme.Radius.small)
+    setSurface(background: isEnabled && (isPointerHovered || isHighlighted) ? hoverColor : selectionColor, cornerRadius: Theme.Radius.small)
   }
 }
 private struct ResponsiveSummaryPair {

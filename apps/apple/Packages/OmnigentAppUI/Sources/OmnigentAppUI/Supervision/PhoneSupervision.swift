@@ -195,7 +195,7 @@ enum SupervisionNotificationCategories {
         launchHandler: { [weak self] task in
           MainActor.assumeIsolated {
             guard let self else { return }
-            scheduleRefresh()
+            self.scheduleRefresh()
             let work = Task { [weak self] in await self?.poll() ?? false }
             task.expirationHandler = { work.cancel() }
             Task { task.setTaskCompleted(success: await work.value) }

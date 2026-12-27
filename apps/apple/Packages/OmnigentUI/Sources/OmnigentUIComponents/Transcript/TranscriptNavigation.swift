@@ -412,7 +412,7 @@ final class TranscriptNavigationButtons: NativeLayoutView {
       stepper.addSubviews([earlier, later])
       stepper.setAccessibleElements([earlier, later])
       insert(latestBtn, below: stepper)
-      unread.makePassive()
+      unread.tabPassive()
       unread.setSurface(cornerRadius: 3, continuous: false)
       latestBtn.addSubview(unread)
     }

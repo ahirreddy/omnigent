@@ -267,7 +267,7 @@
       addSubviews([primary, pane, overview, more, issue])
       issue.configureAccessibility(id: "tab-issue", isElement: true)
     }
-    func show(_ model: TabStripControls, in ctx: TabCtx, open: @escaping () -> Void, arrange: (() -> Void)?) {
+    func show(_ model: TabStripControls, in ctx: TabCtx, open: @escaping @MainActor () -> Void, arrange: (@MainActor () -> Void)?) {
       let moreOn = model.usesMoreMenu
       (rtl, primary.isHidden, more.isHidden) = (ctx.isRightToLeft, moreOn, !moreOn)
       (overview.isHidden, pane.isHidden, issue.isHidden) = (moreOn || model.showsTabSwitcher, moreOn || (arrange ?? model.actions.toggleSplit) == nil, moreOn || model.state.issue == nil)
@@ -278,7 +278,7 @@
         if !pane.isHidden, let spec = model.paneButton(arrange: arrange, loc: ctx.locale) {
           let btn = pane.content as? ContentAction ?? ContentAction(spec.label, symbol: spec.symbol, iconOnly: true, in: ctx, action: spec.run)
           btn.configureAccessibility(id: spec.id, label: spec.label)
-          btn.configuration?.image = .sym(spec.symbol)
+          btn.configuration?.image = NativeImage.sym(spec.symbol)
           (btn.toolTip, btn.isEnabled, pane.content, btn.invoke) = (spec.help, ctx.isEnabled, btn, spec.run)
         }
         if !overview.isHidden { TabOverviewMenu.configure(overview, state: model.state, actions: model.actions, showAll: open, locale: ctx.locale) }
@@ -325,7 +325,7 @@
     }
   }
   extension TabStripControls {
-    fileprivate func workspaceMenu(in ctx: TabCtx, open: @escaping () -> Void, arrange: (() -> Void)?) -> [TabMenuEntry] {
+    fileprivate func workspaceMenu(in ctx: TabCtx, open: @escaping @MainActor () -> Void, arrange: (@MainActor () -> Void)?) -> [TabMenuEntry] {
       var list: [TabMenuEntry] = [.action(.init(title: "Show All Tabs (\(state.tabs.count))", symbol: "square.on.square", identifier: "tab-switcher", run: open))]
       if let spec = paneButton(arrange: arrange, loc: ctx.locale) { list.append(.action(.init(title: spec.label, symbol: spec.symbol, identifier: spec.id, run: spec.run))) }
       if let issue = state.issue { list.append(.action(.init(title: issue, symbol: "exclamationmark.triangle", enabled: false, run: {}))) }

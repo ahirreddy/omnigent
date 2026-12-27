@@ -7,7 +7,7 @@ internal import os
 #if os(macOS)
   public import AppKit
 #else
-  internal import UIKit
+  public import UIKit
 #endif
 enum BrowserTouchBackground { case system, surface, grouped }
 /// Evaluates `mac` on macOS and `touch` on iOS/iPadOS.

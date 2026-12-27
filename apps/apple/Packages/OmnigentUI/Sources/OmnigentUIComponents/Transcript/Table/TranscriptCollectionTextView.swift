@@ -25,9 +25,9 @@ extension TrRow {
       nil as TranscriptFileCards?, nil as UIButton?, nil as TranscriptMentionChips?,
       nil as AuthorAvatar.View?, nil as NativeLabel?
     )
-    var (sizeChanged, drawingLanded, cannotDraw, redrawPosition):
-      (((TranscriptCollectionTextView) -> Void)?, ((TranscriptCollectionTextView) -> Void)?, ((String) -> Void)?, ((String) -> Double?)?) =
-        (nil, nil, nil, nil)
+    var (drawingLanded, cannotDraw, redrawPosition):
+      (((TranscriptCollectionTextView) -> Void)?, ((String) -> Void)?, ((String) -> Double?)?) =
+        (nil, nil, nil)
     var awaitedWidth: CGFloat?
     private var (styleSerial, shownRow, typesetting) = (-1, nil as TrRow?, nil as Task<Void, Never>?)
     init(style: TranscriptCollectionTextStyle) {

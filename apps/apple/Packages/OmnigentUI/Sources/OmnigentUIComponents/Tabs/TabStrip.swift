@@ -85,7 +85,7 @@ struct TabStripControls {
   init(state: TabsState, actions: TabActions) { (self.state, self.actions) = (state, actions) }
   func makeView(in context: NativeViewContext = .init()) -> NativeView { TabStripButtons().tabWith { $0.show(self, in: context) } }
   func update(_ view: NativeView, in context: NativeViewContext) { (view as? TabStripButtons)?.show(self, in: context) }
-  func paneButton(arrange: (() -> Void)?, loc: Locale) -> (symbol: String, label: String, help: String, id: String, run: () -> Void)? {
+  func paneButton(arrange: (@MainActor () -> Void)?, loc: Locale) -> (symbol: String, label: String, help: String, id: String, run: @MainActor () -> Void)? {
     if let arrange { return ("rectangle.3.group", loc.loc("Layout"), loc.loc("Arrange Panes"), "arrange-panes", arrange) }
     guard let toggle = actions.toggleSplit else { return nil }
     let title = loc.loc(state.split == nil ? "Show Split View" : "Hide Split View")
@@ -136,7 +136,9 @@ private final class TabStripButtons: NativeLayoutView {
     let src = model.arranger
     arrangement.show(src, in: ctx)
     let old = intrinsicContentSize
-    let arrange: (() -> Void)? = src.map { _ in { [weak arrangement] in arrangement?.open() } }
+    let arrange: (@MainActor () -> Void)? = src == nil ? nil : { @MainActor [weak arrangement] in
+      _ = arrangement?.open()
+    }
     buttons.show(model, in: ctx, open: { [weak overview] in overview?.open() }, arrange: arrange)
     if old != intrinsicContentSize { invalidateMeasurement() }
   }

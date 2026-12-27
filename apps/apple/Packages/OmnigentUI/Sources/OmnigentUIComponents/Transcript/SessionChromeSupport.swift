@@ -157,7 +157,8 @@ public final class PullRequestPopover: NSObject {
       (host.view, body.backgroundColor) = (body, .systemBackground)
       (host.modalPresentationStyle, host.preferredContentSize) = (.popover, size)
       let presentation = host.popoverPresentationController
-      (presentation?.sourceView, presentation?.sourceRect) = (button, button.bounds)
+      presentation?.sourceView = button
+      presentation?.sourceRect = button.bounds
       if compact { presentation?.delegate = self }
       button.containingController?.present(host, animated: !context.accessibilityReduceMotion)
     #endif
@@ -357,7 +358,10 @@ nonisolated public struct SessionStatusLine: Hashable, Sendable {
       backgroundColor = .clear
       addTarget(target, action: action, for: .primaryActionTriggered)
     }
-    func setButtonTint(_ color: NativeColor?) { (tintColor, configuration?.baseForegroundColor) = (color, color) }
+    func setButtonTint(_ color: NativeColor?) {
+      tintColor = color
+      configuration?.baseForegroundColor = color
+    }
     func setButtonImage(_ image: NativeImage?) { setImage(image, for: .normal) }
   }
   extension NativeIconBase { func setIconTint(_ color: NativeColor?) { tintColor = color } }

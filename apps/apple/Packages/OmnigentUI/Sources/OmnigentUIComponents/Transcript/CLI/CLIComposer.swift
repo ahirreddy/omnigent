@@ -95,7 +95,8 @@ struct CLIStatusLine {
     static func model(_ menu: ConfigurationMenu, in ctx: TabCtx) -> NativeView {
       let cfg = menu.configuration
       let vals = ctx.setting(\.isEnabled, ctx.isEnabled && !cfg.isApplying)
-      let text = contentLabel(joinNonNil([cfg.modelTitle, cfg.effortTitle?.lowercased()], sep: " "), font: vals.cliFont(), color: vals.cliPalette.strong.color, lines: 1)
+      let label = [cfg.modelTitle, cfg.effortTitle?.lowercased()].compactMap(\.self).joined(separator: " ")
+      let text = contentLabel(label, font: vals.cliFont(), color: vals.cliPalette.strong.color, lines: 1)
       let btn = contentMenu("Agent, model and effort, \(cfg.title)", symbol: nil, in: vals) { menu.menuContent }
       return ComposerMenuFace(text, trigger: btn.named("composer-configuration"))
     }

@@ -271,7 +271,7 @@
   }
   final class MobileProjectMoreCell: UITableViewCell {
     private let (moreView, observation) = (SidebarMoreView(), SidebarHiddenActivity())
-    private var (projectID, hidden): (String?, SidebarHiddenMarker?) = (nil, nil)
+    private var (projectID, hiddenMarker): (String?, SidebarHiddenMarker?) = (nil, nil)
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
       super.init(style: style, reuseIdentifier: reuseIdentifier)
       moreView.horizontalInset = 28
@@ -281,7 +281,7 @@
     override func prepareForReuse() {
       super.prepareForReuse()
       observation.cancel()
-      (projectID, hidden) = (nil, nil)
+      (projectID, hiddenMarker) = (nil, nil)
     }
     override func didMoveToWindow() {
       super.didMoveToWindow()
@@ -290,11 +290,11 @@
     func show(_ more: SidebarProjectMore, env: NativeViewContext) {
       let changed = projectID != more.projectID
       if changed { observation.cancel() }
-      (projectID, hidden) = (more.projectID, more.marker)
+      (projectID, hiddenMarker) = (more.projectID, more.marker)
       moreView.show(more, env: env, resetMarker: changed)
       if window != nil { observe() }
     }
-    private func observe() { observation.show(hidden) { [weak self] in self?.moreView.showMarker($0) } }
+    private func observe() { observation.show(hiddenMarker) { [weak self] in self?.moreView.showMarker($0) } }
   }
   final class MobileSidebarHeadingCell: UITableViewCell {
     private let (disclosure, activity, line) = (TouchPrimaryActionButton(type: .system), SidebarHiddenBadgeView(), UIStackView())
@@ -377,7 +377,7 @@
       overflow.isHidden = true
       addArrangedSubview(overflow)
     }
-    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    @available(*, unavailable) required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
     func clear() {
       (title, buttons) = (nil, [])
       if !isHidden { isHidden = true }
@@ -426,7 +426,7 @@
     func menuItems(for id: String) -> [UIMenuElement] {
       guard let title else { return [] }
       let locale = env.locale
-      let valid = { [weak self, account, ids = buttons.map(\.id)] in
+      let valid: @MainActor () -> Bool = { [weak self, account, ids = buttons.map(\.id)] in
         guard let self else { return false }
         return self.account == account && self.title == title && env.isEnabled && buttons.map(\.id) == ids
       }
@@ -534,7 +534,7 @@
     }
     func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
       searchBar.text = ""
-      searchBar(searchBar, textDidChange: "")
+      self.searchBar(searchBar, textDidChange: "")
       searchBar.searchTextField.resignFirstResponder()
     }
   }

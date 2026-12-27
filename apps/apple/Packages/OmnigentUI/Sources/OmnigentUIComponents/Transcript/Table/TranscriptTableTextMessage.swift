@@ -250,7 +250,7 @@ extension MarkdownBlock {
     }
   }
   #if os(iOS)
-    func document(for msg: TrMsg, palette: Palette) -> Doc? {
+    func document(for msg: TrMsg, palette: MessageTextPalette) -> MessageTextDocument? {
       msg.runs.first.map { document(for: $0.blocks, piece: $0.id, in: msg, palette: palette) }
     }
   #endif

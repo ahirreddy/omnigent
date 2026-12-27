@@ -178,7 +178,7 @@ private enum ChatImageControl: Int {
     let scroll = UIScrollView()
     let imageView: UIImageView
     private var (viewport, establishingViewport) = (CGSize.zero, false)
-    init(image: UIImage, natural: CGSize, title: String, document: Export?) {
+    init(image: UIImage, natural: CGSize, title: String, document: ChatImageExport?) {
       (imageView, self.natural, self.document) = (UIImageView(image: image), natural, document)
       super.init(nibName: nil, bundle: nil)
       self.title = title
@@ -253,7 +253,7 @@ private enum ChatImageControl: Int {
     private(set) var preview: UIImage?
     let natural: CGSize
     let original: Data
-    let document: Export?
+    let document: ChatImageExport?
     private var needsPreview = false
     private let displayScale: CGFloat
     init(data: Data, suggestedName: String?, scale: CGFloat) throws {

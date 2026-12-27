@@ -3,14 +3,17 @@ public import Foundation
 import OmnigentAuthUI
 import OmnigentCoreFFI
 public import OmnigentDeepLinks
-import OmnigentPlatform
-public import OmnigentStores
 public import OmnigentUIComponents
 
 #if os(macOS)
   import LocalAuthentication
   public import Observation
   public import OmnigentDesktop
+  import OmnigentPlatform
+  public import OmnigentStores
+#else
+  public import OmnigentPlatform
+  import OmnigentStores
 #endif
 typealias LinkRoute = OmnigentDeepLinks.DeepLinkRoute
 @MainActor final class PaletteAdapter {

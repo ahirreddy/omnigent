@@ -105,7 +105,7 @@ extension NativeView {
 }
 class InteractiveRowButton: ContentButton, NativeMeasuring {
   var onPress: (@MainActor () -> Void)?
-  private(set) var isHovered = false
+  private(set) var isPointerHovered = false
   #if os(macOS)
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
@@ -130,7 +130,7 @@ class InteractiveRowButton: ContentButton, NativeMeasuring {
     configureInteractiveRowButton()
     configureAccessibility(role: .button, isElement: true)
     onHover { [weak self] inside in
-      self?.isHovered = inside
+      self?.isPointerHovered = inside
       self?.updateHighlight()
     }
   }

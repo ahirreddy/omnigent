@@ -235,7 +235,8 @@
     @objc func tapped(_ recognizer: UITapGestureRecognizer) {
       if !isFirstResponder { _ = becomeFirstResponder() }
       guard let surf = unsafe controller?.surface else { return }
-      if selecting || unsafe ghostty_surface_has_selection(surf) {
+      let hasSelection = unsafe ghostty_surface_has_selection(surf)
+      if selecting || hasSelection {
         unsafe ghostty_surface_clear_selection(surf)
         selecting = false
         return

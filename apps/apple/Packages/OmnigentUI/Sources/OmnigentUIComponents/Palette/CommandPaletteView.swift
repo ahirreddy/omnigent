@@ -5,7 +5,7 @@ import QuartzCore
 #if os(macOS)
   public import AppKit
 #else
-  public import UIKit
+  import UIKit
 #endif
 private enum PaletteListSectionID: Hashable { case group(Int, String), status }
 private enum PaletteListRowID: Hashable { case entry(String), status }

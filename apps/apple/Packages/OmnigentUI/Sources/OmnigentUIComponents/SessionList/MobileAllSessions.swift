@@ -438,7 +438,8 @@
       }
     }
     private var connector: CAShapeLayer?
-    private let (harness, shared, title, indicator) = (UIImageView(), NativeIcon(), UILabel(), SidebarActivityView())
+    private let (harness, shared, indicator) = (UIImageView(), NativeIcon(), SidebarActivityView())
+    fileprivate let title = UILabel()
     var titleEditor: UITextField? {
       didSet {
         oldValue?.removeFromSuperview()
@@ -623,7 +624,7 @@
       symbol.setContentHuggingPriority(.required, for: .horizontal)
       for view in [symbol, label] as [UIView] { addArrangedSubview(view) }
     }
-    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    @available(*, unavailable) required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
     func show(_ caption: SessionRowLabels.Caption?, font: UIFont) {
       (isHidden, label.font, label.value) = (caption == nil, font, caption?.text ?? "")
       symbol.show(symbol: caption?.symbol, pointSize: font.pointSize)

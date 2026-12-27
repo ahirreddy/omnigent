@@ -4,6 +4,10 @@ import Observation
 import OmnigentCoreFFI
 import OmnigentPlatform
 
+#if os(iOS)
+  import UIKit
+#endif
+
 nonisolated enum SidebarDragItem: Hashable {
   case session(String), project(String)
   private static let (sessionPrefix, projectPrefix) = ("omnigent-session:", "omnigent-project:")

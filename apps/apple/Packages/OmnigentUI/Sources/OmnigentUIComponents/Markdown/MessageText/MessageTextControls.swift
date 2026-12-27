@@ -323,7 +323,7 @@ final class MessageTableControlsView: NativeLayoutView {
     }
   #else
     private var (symbolSize, symbolColor, overflow) = (nil as CGFloat?, nil as UIColor?, nil as UIScrollView?)
-    private(set) var buttons: [Control: UIButton] = [:]
+    private(set) var buttons: [MarkdownTableControl: UIButton] = [:]
     init(table: MDTable, environment: TranscriptTableEnvironment?, size: CGFloat, tint: UIColor) {
       (self.table, self.environment) = (table, environment)
       super.init(frame: .zero)
@@ -348,7 +348,7 @@ final class MessageTableControlsView: NativeLayoutView {
       setReadingOrder()
       updateSymbols(size: size, tint: tint)
     }
-    convenience init(table: MDTable, environment: TableEnv, palette: MTPalette) {
+    convenience init(table: MDTable, environment: TranscriptTableEnvironment, palette: MTPalette) {
       self.init(table: table, environment: environment, size: palette.style.ramp.body, tint: palette.secondary)
     }
     private func updateExpandVisibility() {

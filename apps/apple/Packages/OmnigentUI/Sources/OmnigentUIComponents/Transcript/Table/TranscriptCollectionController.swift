@@ -196,7 +196,7 @@
       return pool.take(id: rowID(idx), kind: kind) ?? makeRowView(kind)
     }
     private func makeRowView(_ kind: TrCellKind) -> any TrRowView {
-      let view: TranscriptNativeCellView & TranscriptCollectionRowView
+      let view: any TranscriptNativeCellView & TranscriptCollectionRowView
       switch kind {
       case .cliText: return TranscriptCollectionCLIMessage(style: textStyle)
       case .native(.cliFooter): return TranscriptCollectionCLIFooter(style: textStyle)
@@ -622,8 +622,11 @@
         let (step, end) = earlier ? (-1, 0) : (1, rowCnt - 1)
         return stride(from: pos + step, through: end, by: step).lazy.compactMap(quoteMessage).first
       }
-      func guarded(_ act: (@MainActor (String) -> Void)?) -> (@MainActor (String) -> Void)? {
-        act.map { call in { [weak self] in if self?.sessionID == sessionID { call($0) } } }
+      @MainActor func guarded(_ act: (@MainActor (String) -> Void)?) -> ((String) -> Void)? {
+        guard let act else { return nil }
+        return { [weak self] text in
+          if self?.sessionID == sessionID { act(text) }
+        }
       }
       (picker.reply, picker.ask) = (guarded(actions.replyWithSelection), guarded(actions.askInSideChat))
       let nav = UINavigationController(rootViewController: picker)

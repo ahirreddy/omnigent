@@ -120,8 +120,7 @@ nonisolated enum MessageTextPlatform {
       img.accessibilityDescription = description
       return img
     #else
-      guard let sym = UIImage(systemName: name, withConfiguration: .init(pointSize: size, weight: .regular)) else { return nil }
-      let img = sym.withTintColor(color, renderingMode: .alwaysOriginal)
+      guard let img = NativeImage.symbol(name, pointSize: size, tint: color) else { return nil }
       if Thread.isMainThread { MainActor.assumeIsolated { img.accessibilityLabel = description } }
       return img
     #endif

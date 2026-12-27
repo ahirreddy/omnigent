@@ -331,19 +331,19 @@ final class TerminalFindBar: NativeBlurSurface {
   private static func iconButton(_ title: LocalizedStringResource, _ symbol: String) -> NativeButton { NativeButton(String(localized: title), symbol: symbol, iconOnly: true) }
   private let field = NativeSearchField(String(localized: "Find"), label: String(localized: "Find in terminal"))
   private let count = NativeLabel(font: .monospacedDigit(size: NativeFont.preferredFont(forTextStyle: .caption1).pointSize), secondary: true, lines: 1)
-  private let (previous, next, close) = (iconButton("Previous match", "chevron.up"), iconButton("Next match", "chevron.down"), iconButton("Close find", "xmark"))
+  private let (previousMatch, nextMatch, close) = (iconButton("Previous match", "chevron.up"), iconButton("Next match", "chevron.down"), iconButton("Close find", "xmark"))
   private let controls = NativeStack(.horizontal, spacing: 6, insets: .init(horizontal: 10, vertical: 6), alignment: .center)
   private weak var controller: TerminalSurfaceController?
   init() {
     super.init(style: .popover, cornerRadius: 10, content: controls)
     count.isHidden = true
     controls.append(field, share: 1)
-    for view in [count, previous, next, close] as [NativeView] { controls.append(view) }
+    for view in [count, previousMatch, nextMatch, close] as [NativeView] { controls.append(view) }
     field.onChange = { [weak self] text in if let self, !self.field.hasMarkedText { self.controller?.updateSearch(text) } }
     field.onSubmit = { [weak self] in self?.controller?.searchNext() }
     field.onEscape = { [weak self] in self?.closeFind() }
-    previous.onPress = { [weak self] in self?.controller?.searchNext(backwards: true) }
-    next.onPress = { [weak self] in self?.controller?.searchNext() }
+    previousMatch.onPress = { [weak self] in self?.controller?.searchNext(backwards: true) }
+    nextMatch.onPress = { [weak self] in self?.controller?.searchNext() }
     close.onPress = { [weak self] in self?.closeFind() }
     #if os(macOS)
       attachmentDidChange = { [weak self] attached in
@@ -366,7 +366,7 @@ final class TerminalFindBar: NativeBlurSurface {
     (count.value, count.isHidden) = (label ?? "", label == nil)
     if changed { controls.invalidateMeasurement() }
     if field.isEnabled != enabled { field.isEnabled = enabled }
-    for button in [previous, next, close] where button.isEnabled != enabled { button.isEnabled = enabled }
+    for button in [previousMatch, nextMatch, close] where button.isEnabled != enabled { button.isEnabled = enabled }
   }
   private func closeFind() {
     guard let controller else { return }

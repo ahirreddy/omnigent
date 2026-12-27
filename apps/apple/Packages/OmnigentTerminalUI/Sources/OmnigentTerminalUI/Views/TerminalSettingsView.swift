@@ -266,7 +266,7 @@ private final class TerminalSettingsCard: NativeLayoutView {
       NSColor.separatorColor.withAlphaComponent(0.12).setFill()
       for sep in separators where sep.intersects(rect) { sep.fill() }
     #else
-      guard let ctx = currentGraphicsContext else { return }
+      guard let ctx = UIGraphicsGetCurrentContext() else { return }
       ctx.setFillColor(UIColor.separator.resolvedColor(with: traitCollection).cgColor)
       for sep in separators where sep.intersects(rect) { ctx.fill(sep) }
     #endif

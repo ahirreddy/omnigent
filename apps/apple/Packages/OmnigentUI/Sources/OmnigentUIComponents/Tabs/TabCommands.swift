@@ -239,9 +239,11 @@ nonisolated enum TabDropPayload {
 enum TabMetrics {
   static let height: CGFloat = platformValue(mac: 30, ios: 34)
   static let stripHeight: CGFloat = platformValue(mac: 38, ios: 44)
-  static let (pinnedWidth, minWidth, compactMinWidth): (CGFloat, CGFloat, CGFloat) = (38, 140, 96)
+  static let minWidth: CGFloat = platformValue(mac: 36, ios: 140)
+  static let selectedWidth: CGFloat = platformValue(mac: 104, ios: 200)
+  static let (pinnedWidth, compactMinWidth): (CGFloat, CGFloat) = (38, 96)
   static let (sectionMinWidth, closeSize, touchTarget): (CGFloat, CGFloat, CGFloat) = (180, 20, 44)
-  static let (maxWidth, selectedWidth, spacing): (CGFloat, CGFloat, CGFloat) = (224, 200, 2)
+  static let (maxWidth, spacing): (CGFloat, CGFloat) = (224, 2)
   static func pinnedGroupWidth(count: Int) -> CGFloat { CGFloat(count) * Self.pinnedWidth + CGFloat(max(0, count - 1)) * Self.spacing }
 }
 #if os(macOS)

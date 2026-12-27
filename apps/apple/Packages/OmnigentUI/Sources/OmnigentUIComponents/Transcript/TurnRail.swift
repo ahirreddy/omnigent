@@ -641,7 +641,7 @@ private final class RailTick: NativeButtonBase {
   typealias Key = TurnRailTicks.Key
   private(set) var key: Key?
   private(set) var turn: TranscriptTurn?
-  private var (active, hovered) = (false, false)
+  private var (active, isTickHovered) = (false, false)
   override init(frame: CGRect) {
     super.init(frame: frame)
     #if os(macOS)
@@ -662,7 +662,7 @@ private final class RailTick: NativeButtonBase {
   ) {
     let (act, hov) = (key.id == content.markedID, key.id == content.hoveredID)
     let same = self.key == key
-    guard !same || self.turn != turn || active != act || hovered != hov || isEnabled != enabled
+    guard !same || self.turn != turn || active != act || isTickHovered != hov || isEnabled != enabled
     else { return }
     self.key = key
     if self.turn != turn {
@@ -670,8 +670,8 @@ private final class RailTick: NativeButtonBase {
       a11y(id: RailContent.identifier(turn.id), label: RailContent.label(turn.text))
     }
     if isEnabled != enabled { isEnabled = enabled }
-    let (prevAct, prevHov) = (active, hovered)
-    (active, hovered) = (act, hov)
+    let (prevAct, prevHov) = (active, isTickHovered)
+    (active, isTickHovered) = (act, hov)
     #if os(macOS)
       if prevAct != act { setAccessibilitySelected(act) }
       if prevHov != hov {
@@ -721,7 +721,7 @@ private final class RailTick: NativeButtonBase {
     }
     override func draw(_ dirtyRect: NSRect) {
       let tint: NSColor =
-        active || hovered ? .labelColor : .secondaryLabelColor.withAlphaComponent(0.4)
+        active || isTickHovered ? .labelColor : .secondaryLabelColor.withAlphaComponent(0.4)
       (isEnabled ? tint : .disabledControlTextColor).setFill()
       let line = Rail.markRect(in: bounds, width: markWidth, rtl: isLayoutRightToLeft)
       NSBezierPath(roundedRect: line, xRadius: 1, yRadius: 1).fill()
@@ -741,7 +741,7 @@ private final class RailTick: NativeButtonBase {
       placeMark()
     }
     private func placeMark() {
-      let wid = hovered ? Rail.tickWidth : Rail.restingTickWidth
+      let wid = isTickHovered ? Rail.tickWidth : Rail.restingTickWidth
       mark.frame = Rail.markRect(in: bounds, width: wid, rtl: isLayoutRightToLeft)
     }
   #endif
@@ -861,7 +861,7 @@ private final class RailTick: NativeButtonBase {
       scroll.addSubview(ticks)
     }
     required init?(coder: NSCoder) { nil }
-    func show(_ next: RailContent, enabled: Bool, reduceMotion: Bool) {
+    func show(_ next: TurnRailContent, enabled: Bool, reduceMotion: Bool) {
       ticks.show(next, enabled: enabled, reduceMotion: reduceMotion)
       positionDoc()
     }
