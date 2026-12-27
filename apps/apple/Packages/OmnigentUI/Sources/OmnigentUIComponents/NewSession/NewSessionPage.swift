@@ -17,14 +17,19 @@ public struct NewSessionPage {
   fileprivate let (showsContextDetails, isFloating): (Bool, Bool)
   fileprivate let options: NewSessionOptions?
   fileprivate let optionActions: NewSessionOptionActions
+  fileprivate let supplementary: NativeView?
+  fileprivate let supplementaryShown: Bool
+  fileprivate let focusComposerRevision: Int
   static let composerWidth = Theme.transcriptWidth + 2 * Theme.Spacing.extraLarge
   /// Default heading shown when server branding does not specify one.
   public static let defaultHeading = "What should we build?"
   /// Creates the new-session start page with composer and workspace options.
-  public init(draft: NativeValue<String>, composer: ComposerViewState, actions: ComposerActions, heading: String? = nil, subtitle: String? = nil, importSessions: (@MainActor () -> Void)? = nil, showsContextDetails: Bool = false, options: NewSessionOptions? = nil, optionActions: NewSessionOptionActions = .init(), isFloating: Bool = false) {
+  public init(draft: NativeValue<String>, composer: ComposerViewState, actions: ComposerActions, heading: String? = nil, subtitle: String? = nil, importSessions: (@MainActor () -> Void)? = nil, showsContextDetails: Bool = false, options: NewSessionOptions? = nil, optionActions: NewSessionOptionActions = .init(), isFloating: Bool = false, supplementary: NativeView? = nil, supplementaryShown: Bool = false, focusComposerRevision: Int = 0) {
     (_draft, self.composer, self.actions, self.heading, self.subtitle) = (draft, composer, actions, heading, subtitle)
     (self.importSessions, self.showsContextDetails, self.options, self.optionActions, self.isFloating) = (
       importSessions, showsContextDetails, options, optionActions, isFloating)
+    (self.supplementary, self.supplementaryShown, self.focusComposerRevision) = (
+      supplementary, supplementaryShown, focusComposerRevision)
   }
   static func greeting(hour: Int) -> String { "Good \(hour < 12 ? "morning" : (hour < 17 ? "afternoon" : "evening")). \(defaultHeading)" }
   fileprivate func usesStartCard(in context: NativeViewContext) -> Bool { !isFloating && context.composerLayoutStyle == .card && !context.composerFillsWindow }
@@ -45,10 +50,11 @@ public struct NewSessionPage {
 }
 private final class StartPage: NativeSlot {
   private let composer: NativeView
-  private let (options, hero) = (NativeSlot(), StarterHeading(frame: .zero))
+  private let (options, hero, supplementarySlot) = (NativeSlot(), StarterHeading(frame: .zero), NativeSlot())
   private let (column, optionColumn): (ContentColumn, ContentColumn)
   private let editor = NativeStack(.vertical, spacing: Theme.Spacing.small)
-  private var (layout, home): (Layout?, ContentColumn?) = (nil, nil)
+  private var (layout, home, scrollPane): (Layout?, ContentColumn?, NativeScrollPane?) = (nil, nil, nil)
+  private var (showsSupplementary, lastFocusRevision) = (false, 0)
   private struct Layout: Equatable {
     let (floating, pinned, startCard, poweredBy, imports): (Bool, Bool, Bool, Bool, Bool)
   }
@@ -56,6 +62,7 @@ private final class StartPage: NativeSlot {
     composer = model.editor(in: context).makeView(in: context)
     (column, optionColumn) = (ContentColumn(composer, maximum: NewSessionPage.composerWidth), ContentColumn(options, maximum: Theme.transcriptWidth))
     super.init(frame: .zero)
+    lastFocusRevision = model.focusComposerRevision
     refresh(model, in: context, initial: true)
   }
   private func refreshOptions(_ model: NewSessionPage, in context: NativeViewContext) {
@@ -75,20 +82,32 @@ private final class StartPage: NativeSlot {
     optionColumn.insets = ContentInsets(horizontal: startCard ? Theme.Spacing.medium : (context.hasDeviceHinge ? Theme.Spacing.small : Theme.Spacing.extraLarge), vertical: 0)
     if !initial { model.editor(in: context).update(composer, in: context) }
     refreshOptions(model, in: context)
+    if supplementarySlot.content !== model.supplementary { supplementarySlot.content = model.supplementary }
     let next = Layout(floating: model.isFloating, pinned: pinned, startCard: startCard, poweredBy: context.appBranding?.poweredBy == true, imports: model.importSessions != nil)
     if !model.isFloating { hero.show(model, in: context) }
-    guard next != layout else { return }
-    if layout?.startCard != startCard {
-      editor.spacing = startCard ? 0 : Theme.Spacing.small
-      editor.setViews(startCard ? [optionColumn, column] : [column, optionColumn])
+    let supplementaryChanged = showsSupplementary != model.supplementaryShown
+    showsSupplementary = model.supplementaryShown
+    if next != layout {
+      if layout?.startCard != startCard {
+        editor.spacing = startCard ? 0 : Theme.Spacing.small
+        editor.setViews(startCard ? [optionColumn, column] : [column, optionColumn])
+      }
+      (home, scrollPane, layout) = (nil, nil, next)
+      identify(model.isFloating ? "new-session-floating" : "new-session-page")
+      if model.isFloating {
+        content = editor
+      } else {
+        buildPage(model, layout: next, in: context)
+      }
+    } else if supplementaryChanged, let scrollPane {
+      scrollPane.centersShortContent = !startCard || !showsSupplementary
+      requestLayout()
     }
-    (home, layout) = (nil, next)
-    identify(model.isFloating ? "new-session-floating" : "new-session-page")
-    if model.isFloating {
-      content = editor
-      return
+    if model.focusComposerRevision != lastFocusRevision {
+      lastFocusRevision = model.focusComposerRevision
+      scrollPane?.move(to: 0)
+      focusComposerInput()
     }
-    buildPage(model, layout: next, in: context)
   }
   private func buildPage(_ model: NewSessionPage, layout next: Layout, in context: NativeViewContext) {
     let (pinned, startCard, page) = (next.pinned, next.startCard, NativeStack(.vertical))
@@ -98,9 +117,20 @@ private final class StartPage: NativeSlot {
     if let run = model.importSessions {
       center.append(ContentAction("Import your recent sessions", symbol: "square.and.arrow.down", in: context, action: run).named("new-session-import"))
     }
-    if next.poweredBy && !pinned { center.append(PoweredByFooter().makeView(in: context)) }
-    if startCard { home = ContentColumn(center, maximum: 768) }
-    let scroll = NativeScrollPane(content: home ?? center, centersShortContent: !startCard)
+    let body: NativeView
+    if startCard {
+      let outer = NativeStack(.vertical, spacing: 0, alignment: .center, views: [center, supplementarySlot])
+      if next.poweredBy { outer.append(PoweredByFooter().makeView(in: context)) }
+      let column = ContentColumn(outer, maximum: 768)
+      home = column
+      body = column
+    } else {
+      if !pinned { center.append(supplementarySlot) }
+      if next.poweredBy && !pinned { center.append(PoweredByFooter().makeView(in: context)) }
+      body = center
+    }
+    let scroll = NativeScrollPane(content: body, centersShortContent: !startCard || !showsSupplementary)
+    scrollPane = scroll
     #if os(iOS)
       scroll.scrollView.keyboardDismissMode = .interactive
     #endif
@@ -108,11 +138,33 @@ private final class StartPage: NativeSlot {
     if pinned { page.append(editor) }
     content = page
   }
+  private func focusComposerInput() {
+    #if os(macOS)
+      func findTextView(in view: NSView) -> NSTextView? {
+        if let tv = view as? NSTextView, tv.isEditable { return tv }
+        for child in view.subviews { if let found = findTextView(in: child) { return found } }
+        return nil
+      }
+      if let tv = findTextView(in: composer), let win = unsafe tv.window {
+        win.makeFirstResponder(tv)
+        let end = (tv.string as NSString).length
+        tv.setSelectedRange(NSRange(location: end, length: 0))
+      }
+    #else
+      func findTextView(in view: UIView) -> UITextView? {
+        if let tv = view as? UITextView, tv.isEditable { return tv }
+        for child in view.subviews { if let found = findTextView(in: child) { return found } }
+        return nil
+      }
+      findTextView(in: composer)?.becomeFirstResponder()
+    #endif
+  }
   override func arrange(in rect: CGRect) {
     if let home {
       let narrow = rect.width < 680
       let margin: CGFloat = narrow ? 20 : 40
-      home.insets = .init(top: narrow ? 40 : min(104, max(48, floor(rect.height * 0.1))), leading: margin, bottom: 40, trailing: margin)
+      let top: CGFloat = showsSupplementary ? (narrow ? 40 : min(104, max(48, floor(rect.height * 0.1)))) : 40
+      home.insets = .init(top: top, leading: margin, bottom: 40, trailing: margin)
     }
     super.arrange(in: rect)
   }

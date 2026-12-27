@@ -43,6 +43,8 @@ struct EmbeddedWebRoutes {
   var syncTabTitle: (@MainActor (String) -> Void)?
   var onSignOut: (@MainActor () -> Void)?
   var syncSettingsSection: (@MainActor (String) -> Void)?
+  var onEmbeddedHeight: (@MainActor (CGFloat, Bool) -> Void)?
+  var onChooseIdea: (@MainActor (String, String) -> Void)?
 }
 
 /// Owns a single loopback `LocalWebAppBridge` and a warm pool (size 1 normally, growing only for
@@ -206,6 +208,7 @@ struct EmbeddedWebRoutes {
     routePrefix: String,
     forceNavigation: Bool,
     allowsSettingsNavigation: Bool,
+    nonScrolling: Bool = false,
     routes: EmbeddedWebRoutes,
     context: ViewContext
   ) -> WebSPASlot? {
@@ -214,7 +217,7 @@ struct EmbeddedWebRoutes {
     let fullPrefix = Self.withMount(mountPath, path: routePrefix)
     let appearance = Self.currentAppearance(in: context)
 
-    if let existing = slots.first(where: { $0.owner == owner }) {
+    if let existing = slots.first(where: { $0.owner == owner && $0.nonScrolling == nonScrolling }) {
       existing.slotKey = slotKey
       existing.update(
         path: fullPath, routePrefix: fullPrefix, forceNavigation: forceNavigation,
@@ -222,7 +225,11 @@ struct EmbeddedWebRoutes {
       touch(existing)
       return existing
     }
-    if let slotKey, let keyed = slots.first(where: { $0.owner == nil && $0.slotKey == slotKey }) {
+    if let slotKey,
+      let keyed = slots.first(where: {
+        $0.owner == nil && $0.slotKey == slotKey && $0.nonScrolling == nonScrolling
+      })
+    {
       keyed.owner = owner
       keyed.update(
         path: fullPath, routePrefix: fullPrefix, forceNavigation: forceNavigation,
@@ -230,7 +237,11 @@ struct EmbeddedWebRoutes {
       touch(keyed)
       return keyed
     }
-    if slotKey == nil, let warm = slots.last(where: { $0.owner == nil && $0.slotKey == nil }) {
+    if slotKey == nil,
+      let warm = slots.last(where: {
+        $0.owner == nil && $0.slotKey == nil && $0.nonScrolling == nonScrolling
+      })
+    {
       warm.owner = owner
       warm.update(
         path: fullPath, routePrefix: fullPrefix, forceNavigation: forceNavigation,
@@ -239,7 +250,7 @@ struct EmbeddedWebRoutes {
       return warm
     }
     if slots.count >= Self.maxWarmSlots,
-      let reusable = slots.first(where: { $0.owner == nil })
+      let reusable = slots.first(where: { $0.owner == nil && $0.nonScrolling == nonScrolling })
     {
       reusable.owner = owner
       reusable.slotKey = slotKey
@@ -258,6 +269,7 @@ struct EmbeddedWebRoutes {
       publicBaseURL: serverBaseURL,
       initialPath: fullPath,
       allowsSettingsNavigation: allowsSettingsNavigation,
+      nonScrolling: nonScrolling,
       routes: routes,
       appearance: appearance
     )
@@ -510,6 +522,150 @@ private final class EmbeddedWebPageView: NativeSlot {
   }
 }
 
+/// Auto-sized, non-scrolling web view rendering the Agent Factory ideas below the native composer.
+final class EmbeddedNewSessionIdeasView: NativeLayoutView {
+  private let host: EmbeddedWebPagesHost
+  private let watch = Watch()
+  private var context = ViewContext()
+  private var attached = false
+  private var measuredHeight: CGFloat = 0
+  private(set) var isAvailable = false
+  private weak var activeSlot: WebSPASlot?
+  private var chosenTitle: String?
+  var onStateChange: (@MainActor (Bool) -> Void)?
+  var onChooseIdea: (@MainActor (String, String) -> Void)?
+
+  init(host: EmbeddedWebPagesHost, in context: ViewContext) {
+    self.host = host
+    self.context = context
+    super.init(frame: .zero)
+    #if os(macOS)
+      wantsLayer = true
+      layer?.masksToBounds = true
+    #else
+      clipsToBounds = true
+    #endif
+    attachmentDidChange = { [weak self] isAttached in
+      guard let self, attached != isAttached else { return }
+      attached = isAttached
+      if isAttached { startObserving() } else { stopObserving() }
+    }
+  }
+
+  isolated deinit { stopObserving() }
+
+  func update(in context: ViewContext) {
+    self.context = context
+    if attached { refresh() }
+  }
+
+  func setChosenIdea(_ title: String?) {
+    chosenTitle = title
+    activeSlot?.setChosenIdea(title)
+  }
+
+  private func startObserving() {
+    host.ensureStarted()
+    watch.bind(
+      { [weak self] in self?.host.availability ?? .idle },
+      update: { [weak self] _ in self?.refresh() }
+    )
+  }
+
+  private func stopObserving() {
+    watch.cancel()
+    releaseActiveSlot()
+  }
+
+  private func releaseActiveSlot() {
+    guard activeSlot != nil else { return }
+    activeSlot?.webView.removeFromSuperview()
+    host.releaseSlot(for: ObjectIdentifier(self))
+    activeSlot = nil
+  }
+
+  private func refresh() {
+    guard attached else { return }
+    host.ensureStarted()
+    guard case .ready = host.availability else {
+      releaseActiveSlot()
+      applySize(height: 0, available: false)
+      return
+    }
+    var routes = EmbeddedWebRoutes(
+      openDestination: { _ in },
+      syncDestination: { _ in },
+      syncProjectByName: { _ in },
+      openLinkedSession: { _ in },
+      openLinkedFile: { _, _, _ in },
+      openLinkedMessage: { _, _ in },
+      openSettings: { _ in },
+      openApproval: { _ in },
+      openExternalURL: { [context] url in context.openURL(url) },
+      openNewSession: { _ in }
+    )
+    routes.onEmbeddedHeight = { [weak self] height, available in
+      self?.applySize(height: height, available: available)
+    }
+    routes.onChooseIdea = { [weak self] title, prompt in
+      self?.chosenTitle = title
+      self?.onChooseIdea?(title, prompt)
+    }
+    guard
+      let slot = host.acquireSlot(
+        for: ObjectIdentifier(self),
+        slotKey: "new-session-ideas",
+        path: "/embed/new-session-ideas",
+        routePrefix: "/embed/new-session-ideas",
+        forceNavigation: false,
+        allowsSettingsNavigation: false,
+        nonScrolling: true,
+        routes: routes,
+        context: context
+      )
+    else { return }
+    activeSlot = slot
+    if slot.webView.parentView !== self {
+      slot.webView.removeFromSuperview()
+      addSubview(slot.webView)
+    }
+    slot.setChosenIdea(chosenTitle)
+    slot.syncAppearance(EmbeddedWebPagesHost.currentAppearance(in: context))
+    if let cached = slot.lastEmbeddedHeight {
+      applySize(height: cached.height, available: cached.available)
+    }
+    requestLayout()
+  }
+
+  private func applySize(height: CGFloat, available: Bool) {
+    let nextHeight = available ? max(0, ceil(height)) : 0
+    let availabilityChanged = isAvailable != available
+    let heightChanged = measuredHeight != nextHeight
+    isAvailable = available
+    measuredHeight = nextHeight
+    if availabilityChanged { onStateChange?(available) }
+    if availabilityChanged || heightChanged { invalidateMeasurement() }
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    CGSize(width: limit.width ?? 768, height: isAvailable ? measuredHeight : 0)
+  }
+
+  override func arrange(in rect: CGRect) {
+    // Keep at least 1pt height while probing so WebKit still lays out and reports DOM height.
+    activeSlot?.webView.place(
+      x: 0, y: 0, width: max(1, rect.width), height: max(1, rect.height))
+  }
+}
+
+#if os(macOS)
+  private final class InlineNonScrollingWebView: WKWebView {
+    override func scrollWheel(with event: NSEvent) {
+      unsafe nextResponder?.scrollWheel(with: event)
+    }
+  }
+#endif
+
 struct WebAppearanceSnapshot: Equatable {
   let mode: String
   let isDark: Bool
@@ -561,6 +717,7 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
 
   var owner: ObjectIdentifier?
   var slotKey: String?
+  let nonScrolling: Bool
   let webView: WKWebView
   private let bridge: LocalWebAppBridge
   private let mountPath: String
@@ -569,6 +726,8 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
   private var routes: EmbeddedWebRoutes
   private var currentPath: String
   private var hasFinishedInitialLoad = false
+  private var pendingChosenIdea: String?
+  fileprivate var lastEmbeddedHeight: (height: CGFloat, available: Bool)?
   private(set) var lastAppearance: WebAppearanceSnapshot
 
   init(
@@ -580,11 +739,13 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     publicBaseURL: String?,
     initialPath: String,
     allowsSettingsNavigation: Bool,
+    nonScrolling: Bool = false,
     routes: EmbeddedWebRoutes,
     appearance: WebAppearanceSnapshot
   ) {
     self.owner = owner
     self.slotKey = slotKey
+    self.nonScrolling = nonScrolling
     self.bridge = bridge
     self.mountPath = mountPath
     self.publicBaseURL = publicBaseURL
@@ -609,7 +770,14 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
       )
     )
     config.userContentController = controller
-    webView = WKWebView(frame: .zero, configuration: config)
+    #if os(macOS)
+      webView =
+        nonScrolling
+        ? InlineNonScrollingWebView(frame: .zero, configuration: config)
+        : WKWebView(frame: .zero, configuration: config)
+    #else
+      webView = WKWebView(frame: .zero, configuration: config)
+    #endif
     super.init()
 
     controller.add(WeakScriptMessageHandler(self), name: Self.handlerName)
@@ -627,7 +795,17 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
       webView.isOpaque = false
       webView.backgroundColor = .clear
       webView.scrollView.backgroundColor = .clear
+      if nonScrolling { webView.scrollView.isScrollEnabled = false }
     #endif
+  }
+
+  func setChosenIdea(_ title: String?) {
+    pendingChosenIdea = title
+    guard hasFinishedInitialLoad else { return }
+    let literal = title.flatMap(Self.jsonString) ?? "null"
+    webView.evaluateJavaScript(
+      "window.__omnigentSetChosenIdea && window.__omnigentSetChosenIdea(\(literal));",
+      completionHandler: nil)
   }
 
   private func applyNativeAppearance(_ appearance: WebAppearanceSnapshot) {
@@ -783,6 +961,15 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
       if let title = payload["title"] as? String, !title.isEmpty {
         routes.syncTabTitle?(title)
       }
+    case "embeddedHeight":
+      let height = (payload["height"] as? NSNumber)?.doubleValue ?? 0
+      let available = (payload["available"] as? Bool) ?? (height > 0)
+      lastEmbeddedHeight = (CGFloat(height), available)
+      routes.onEmbeddedHeight?(CGFloat(height), available)
+    case "chooseNewSessionIdea":
+      if let title = payload["title"] as? String, let prompt = payload["prompt"] as? String {
+        routes.onChooseIdea?(title, prompt)
+      }
     default:
       break
     }
@@ -868,6 +1055,7 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     hasFinishedInitialLoad = true
     let js = "window.__omnigentSyncAppearance && window.__omnigentSyncAppearance(\(lastAppearance.jsonLiteral()));"
     webView.evaluateJavaScript(js, completionHandler: nil)
+    if let pendingChosenIdea { setChosenIdea(pendingChosenIdea) }
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

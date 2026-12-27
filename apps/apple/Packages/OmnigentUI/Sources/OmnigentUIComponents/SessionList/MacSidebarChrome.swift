@@ -87,7 +87,14 @@ final class SidebarHeaderView: NativeLayoutView {
   private func showBrand(_ next: Presentation, in env: NativeViewContext) {
     let active = next.newSession
     #if os(macOS)
-      if brand.title != next.brand { (brand.title, brandSize) = (next.brand, brand.intrinsicContentSize) }
+      let font = env.font(.headline)
+      if brand.title != next.brand || brand.font != font {
+        brand.font = font
+        brand.title = next.brand
+        brand.sizeToFit()
+        let measured = brand.intrinsicContentSize
+        brandSize = CGSize(width: ceil(measured.width), height: ceil(measured.height))
+      }
       (brand.refusesFirstResponder, brand.action) = (!active, active ? #selector(startSession) : nil)
     #else
       brand.titleLabel?.font = env.font(.headline)

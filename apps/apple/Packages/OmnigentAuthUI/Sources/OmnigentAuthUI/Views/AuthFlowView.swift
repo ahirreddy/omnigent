@@ -329,7 +329,7 @@ private final class AccountMenu: NativeLayoutView {
   }
   private func applySurface() {
     (surface.cornerRadius, surface.borderWidth, surface.fillColor, surface.borderColor) =
-      (chip ? rowHeight / 2 : 8, chip ? 0.5 : 0, chip ? .surfaceFill : (hovered ? .quaternaryFill : .clear), chip ? .separator : .clear)
+      (chip ? rowHeight / 2 : 16, chip ? 0.5 : 0, chip ? .surfaceFill : (hovered ? .quaternaryFill : .clear), chip ? .separator : .clear)
   }
   private func buildMenuItems() -> [NativeMenuItem] {
     guard let captured = account else { return [] }

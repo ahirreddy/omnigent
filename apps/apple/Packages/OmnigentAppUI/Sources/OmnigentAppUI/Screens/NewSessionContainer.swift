@@ -21,6 +21,7 @@ struct NewSessionContainer: PageAdapter {
   let isFloating: Bool
   let onlyThisMachine: Bool
   let nestedDrafts: NestedComposerDrafts?
+  let webPages: EmbeddedWebPagesHost?
   var local: NewSessionLifecycle
   var form: NewSessionForm { local.form }
   var identity: AnyHashable {
@@ -37,12 +38,14 @@ struct NewSessionContainer: PageAdapter {
     openWithNotice: (@MainActor (String, String) -> Void)? = nil,
     continueInNewSession: VoidAction? = nil, project: ProjectSummary? = nil,
     isFloating: Bool = false, onlyThisMachine: Bool = false,
-    nestedDrafts: NestedComposerDrafts? = nil
+    nestedDrafts: NestedComposerDrafts? = nil, webPages: EmbeddedWebPagesHost? = nil
   ) {
     (self.connection, self.open, self.nestedSourceID) = (connection, open, nestedSourceID)
     (self.openWithNotice, self.continueInNewSession) = (openWithNotice, continueInNewSession)
     (self.project, self.isFloating) = (project, isFloating)
-    (self.onlyThisMachine, self.nestedDrafts) = (onlyThisMachine, nestedDrafts)
+    (self.onlyThisMachine, self.nestedDrafts, self.webPages) = (
+      onlyThisMachine, nestedDrafts, webPages
+    )
     local = NewSessionLifecycle(form: form)
   }
   func render(in page: PageAdapterContent<Self>) {
@@ -99,11 +102,26 @@ struct NewSessionContainer: PageAdapter {
     if local.previousDraft != draft {
       local.previousDraft = draft
       local.launch?.draftChanged(draft, target: form.mentionTarget(creation))
+      if let chosen = local.chosenIdea, draft != chosen.prompt {
+        local.chosenIdea = nil
+        local.ideasView?.setChosenIdea(nil)
+      }
       if let sourceID = form.nested?.sourceID {
         creation.composerDrafts[sourceID] = draft.isEmpty ? nil : draft
       }
     }
     let (context, list) = (page.context, connection.sessionList)
+    let showsIdeas =
+      webPages != nil && !isFloating && nestedSourceID == nil && project == nil
+      && form.project == nil
+    let ideasView: EmbeddedNewSessionIdeasView? =
+      if showsIdeas, let webPages {
+        local.ensureIdeasView(host: webPages, in: context)
+      } else {
+        nil
+      }
+    let ideasShown = showsIdeas && local.ideasAvailable.value
+    let focusRevision = local.focusComposerRevision.value
     let importSessions: VoidAction? =
       if list.isLoaded, list.sessionsByID.isEmpty {
         if let openSettingsAt = context.openSettingsAt {
@@ -127,7 +145,9 @@ struct NewSessionContainer: PageAdapter {
         heading: form.heading(branded: connection.pages?.offered?.branding?.heading),
         subtitle: form.nested?.subtitle, importSessions: importSessions,
         options: form.options(creation, projects: list.projects),
-        optionActions: optionActions(creation), isFloating: isFloating))
+        optionActions: optionActions(creation), isFloating: isFloating,
+        supplementary: ideasView, supplementaryShown: ideasShown,
+        focusComposerRevision: focusRevision))
     local.handleCompletion(
       creation, list: connection.sessionList,
       opened: { sessionID in
@@ -276,6 +296,8 @@ struct NewSessionContainer: PageAdapter {
       creation.composerDrafts[sourceID] = nil
       nestedDrafts?.discard(sourceID)
     }
+    local.chosenIdea = nil
+    local.ideasView?.setChosenIdea(nil)
     draft = ""
     local.launch?.clearMentions()
   }
@@ -326,9 +348,13 @@ extension NativeViewContext {
 final class NewSessionLifecycle: NSObject {
   let form: NewSessionForm
   let draft = NativeValue.local("")
+  let ideasAvailable = NativeValue.local(false)
+  let focusComposerRevision = NativeValue.local(0)
   let preferences = NativeValue.local(StoredComposerPreferences.stored())
   weak var page: PageAdapterContent<NewSessionContainer>?
   var (previousDraft, creation, hostSheet): (String, CreationStore?, NativeSheet?) = ("", nil, nil)
+  var ideasView: EmbeddedNewSessionIdeasView?
+  var chosenIdea: (title: String, prompt: String)?
   var (harnessSetup, customAgents, launch):
     (HarnessSetupStore?, CustomAgentsStore?, LaunchCompletionsStore?) = (nil, nil, nil)
   private lazy var alwaysUseWorktree = StoredPreference(
@@ -358,11 +384,35 @@ final class NewSessionLifecycle: NSObject {
     preferenceReader = ComposerPreferencesReader(
       preferences: preferences, defaults: page.context.settingsDefaults)
   }
+  func ensureIdeasView(host: EmbeddedWebPagesHost, in context: ViewContext)
+    -> EmbeddedNewSessionIdeasView
+  {
+    if let existing = ideasView {
+      existing.update(in: context)
+      return existing
+    }
+    let view = EmbeddedNewSessionIdeasView(host: host, in: context)
+    view.onStateChange = { [weak self] available in
+      guard let self, ideasAvailable.value != available else { return }
+      ideasAvailable.value = available
+    }
+    view.onChooseIdea = { [weak self] title, prompt in
+      guard let self else { return }
+      chosenIdea = (title, prompt)
+      draft.value = prompt
+      focusComposerRevision.value += 1
+    }
+    ideasView = view
+    return view
+  }
   func detach() {
     waitingForSignIn = false
     hostSheet?.dismiss()
     creation?.composingProject = nil
-    (hostSheet, creation, preferenceReader, priorWorktrees, page) = (nil, nil, nil, nil, nil)
+    ideasAvailable.value = false
+    (hostSheet, creation, preferenceReader, priorWorktrees, page, ideasView, chosenIdea) = (
+      nil, nil, nil, nil, nil, nil, nil
+    )
   }
   func refresh(
     _ creation: CreationStore, connection: ConnectionStore,

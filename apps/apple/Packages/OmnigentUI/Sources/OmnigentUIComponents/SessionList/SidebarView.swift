@@ -411,7 +411,7 @@ private struct SidebarInputs: Equatable {
 }
 final class SidebarPane: NativeLayoutView {
   private static let headerInsets = ContentInsets(horizontal: Space.large, vertical: Space.small)
-  private let (observation, stack, headerArea) = (NativeObservation(), NativeStack(), NativeStack())
+  private let (observation, stack, headerArea, bottomDock) = (NativeObservation(), NativeStack(), NativeStack(), NativeStack())
   private let (header, search, list, selection, undo, notice, footer) = (NativeSlot(), NativeSlot(), NativeSlot(), NativeSlot(), NativeSlot(), NativeSlot(), NativeSlot())
   var titlebarInset: CGFloat = 0 { didSet { if titlebarInset != oldValue { requestLayout() } } }
   private let (backdrop, forms, relay) = (ThemeBackdrop(.sidebar, in: .init()), ProjectFormPresenter(), SearchTextRelay(.constant("")))
@@ -424,7 +424,12 @@ final class SidebarPane: NativeLayoutView {
     stack.append(headerArea)
     configurePlatformSearch()
     stack.append(list, share: 1)
-    for slot in [selection, undo, notice, footer] { stack.append(slot) }
+    #if os(macOS)
+      for slot in [selection, undo, notice, footer] { bottomDock.append(slot) }
+      addSubview(bottomDock)
+    #else
+      for slot in [selection, undo, notice, footer] { stack.append(slot) }
+    #endif
   }
   isolated deinit { load?.cancel() }
   func apply(_ source: SidebarView, in env: NativeViewContext) {
@@ -492,6 +497,10 @@ final class SidebarPane: NativeLayoutView {
     selection.show(sidebar.selectionBar?.bar, in: context)
     context.pagePaletteActions(on: selection) { [weak self] in self?.current?.selectionBar?.paletteActions ?? [] }
     stack.invalidateMeasurement()
+    #if os(macOS)
+      bottomDock.invalidateMeasurement()
+      requestLayout()
+    #endif
   }
   #if os(macOS)
     fileprivate struct PlatformInputs: Equatable {
@@ -509,7 +518,18 @@ final class SidebarPane: NativeLayoutView {
     }
     override func arrange(in rect: CGRect) {
       backdrop.place(in: rect)
-      stack.place(in: ContentInsets(top: titlebarInset).inset(rect, rtl: isLayoutRightToLeft))
+      let body = ContentInsets(top: titlebarInset).inset(rect, rtl: isLayoutRightToLeft)
+      stack.place(in: body)
+      let dockHeight = ceil(bottomDock.contentSizeThatFits(width: body.width).height)
+      bottomDock.place(x: body.minX, y: body.maxY - dockHeight, width: body.width, height: dockHeight)
+      if let scroll = (list.content as? BoundControl<MacSidebarTable>)?.control {
+        scroll.automaticallyAdjustsContentInsets = false
+        let insets = NSEdgeInsets(top: 0, left: 0, bottom: dockHeight, right: 0)
+        if scroll.contentInsets.bottom != insets.bottom {
+          scroll.contentInsets = insets
+          scroll.scrollerInsets = insets
+        }
+      }
     }
     override func mouseEntered(with event: NSEvent) { pointer(inside: true) }
     override func mouseExited(with event: NSEvent) { pointer(inside: false) }
@@ -560,9 +580,11 @@ extension NativeSlot {
   }
 }
 private final class SidebarAccountFooter: NativeLayoutView {
-  private let (divider, padding) = (contentDivider(), ContentInsets(horizontal: Space.small, vertical: Space.extraSmall))
+  private let glass = ThemeBackdrop(.glass(interactive: true), in: .init(), radius: Theme.Radius.large)
+  private let insets = ContentInsets(top: Space.extraSmall, leading: Space.small, bottom: Space.small, trailing: Space.small)
   private var chip: AuthView?
   func show(_ model: AccountChip, in ctx: NativeViewContext) {
+    glass.configure(.glass(interactive: true), in: ctx, radius: Theme.Radius.large)
     var opts = AuthViewOptions()
     (opts.isEnabled, opts.locale, opts.openURL, opts.direction) = (ctx.isEnabled, ctx.locale, ctx.openURL, ctx.isRightToLeft ? .rightToLeft : .leftToRight)
     if let chip {
@@ -571,17 +593,17 @@ private final class SidebarAccountFooter: NativeLayoutView {
     } else {
       let view = model.makeView(options: opts)
       chip = view
-      addSubviews([divider, view])
+      addSubviews([glass, view])
     }
     invalidateMeasurement()
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let size = chip?.sizeThatFits(width: limit.width.map { max(0, $0 - padding.horizontal) }) ?? .zero
-    return CGSize(width: limit.width ?? size.width + padding.horizontal, height: size.height + padding.vertical + 1)
+    let size = chip?.sizeThatFits(width: limit.width.map { max(0, $0 - insets.horizontal) }) ?? .zero
+    return CGSize(width: limit.width ?? size.width + insets.horizontal, height: size.height + insets.vertical)
   }
   override func arrange(in rect: CGRect) {
-    let (rule, body) = rect.divided(atDistance: 1, from: .minYEdge)
-    divider.place(in: rule)
-    chip?.place(in: padding.inset(body, rtl: isLayoutRightToLeft))
+    let pill = insets.inset(rect, rtl: isLayoutRightToLeft)
+    glass.place(in: pill)
+    chip?.place(in: pill)
   }
 }

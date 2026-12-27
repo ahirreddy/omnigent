@@ -243,7 +243,7 @@ public struct ConnectedServerView {
           }, continueInNewSession: { selection.value = .newSession },
           nestedDrafts: session.nestedComposerDrafts)
       }
-      return NewSessionContainer(connection: connection, open: open)
+      return NewSessionContainer(connection: connection, open: open, webPages: session.webPages)
     case .inbox: return webPage("Inbox", "/inbox")
     case .canvas:
       let request = connection.pages?.requestedCanvasLink

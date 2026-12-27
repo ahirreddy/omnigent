@@ -82,6 +82,14 @@ const EmbeddedWorkspacePane = withPageView(
     })),
   ),
 );
+const EmbeddedNewSessionIdeas = withPageView(
+  "embedded_new_session_ideas",
+  lazy(() =>
+    import("@/shell/EmbeddedNewSessionIdeas").then((m) => ({
+      default: m.EmbeddedNewSessionIdeas,
+    })),
+  ),
+);
 const InboxPage = withPageView(
   "inbox",
   withPaneLoading(lazy(() => import("@/pages/InboxPage").then((m) => ({ default: m.InboxPage })))),
@@ -278,6 +286,14 @@ function AppRoutes({ basename }: AppProps) {
           element={
             <Suspense fallback={<PageLoading quiet />}>
               <EmbeddedWorkspacePane />
+            </Suspense>
+          }
+        />
+        <Route
+          path={`${prefix}/embed/new-session-ideas`}
+          element={
+            <Suspense fallback={null}>
+              <EmbeddedNewSessionIdeas />
             </Suspense>
           }
         />
