@@ -526,11 +526,14 @@ extension NativeViewContext {
     }
     required init?(coder: NSCoder) { nil }
     override func arrange(in rect: CGRect) {
-      drop.place(in: rect)
       let height = overlay.isHidden ? 0 : ceil(overlay.contentSizeThatFits(width: rect.width).height)
       overlayHeight = height
+      drop.place(in: rect)
       overlay.place(x: rect.minX, y: rect.maxY - height, width: rect.width, height: height)
-      if let table = drop.content as? TableTranscriptView { table.bottomOverlayInset = height }
+      if let table = drop.content as? TableTranscriptView, table.bottomOverlayInset != height {
+        table.bottomOverlayInset = height
+        if table.bounds.width > 0 { table.layoutNow() }
+      }
     }
   }
 #else

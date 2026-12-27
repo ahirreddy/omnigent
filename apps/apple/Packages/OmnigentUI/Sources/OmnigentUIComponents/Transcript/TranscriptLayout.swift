@@ -166,6 +166,9 @@ nonisolated enum TranscriptLayout {
       group.removeAll(keepingCapacity: true)
     }
     for row in rows where !row.isActivityOnly {
+      if row.role == .assistant, row.isStreaming, row.text.isEmpty, row.attachments.isEmpty, row.activity == nil {
+        continue
+      }
       guard row.role == .tool, let act = row.activity, toolKinds.contains(act.kind) else {
         flush()
         items.append(row.role == .tool ? .activity(row) : .message(row))
@@ -267,15 +270,19 @@ nonisolated enum TurnSegment: Hashable, Sendable, Identifiable {
   fileprivate var taskMarkerRow: Row? { if case .item(.activity(let row)) = self, row.activity?.kind == .taskMarker { row } else { nil } }
 }
 nonisolated enum TurnLayout {
-  static func segments(_ items: [TranscriptItem], isRunning: Bool, closesLastTurn: Bool = false) -> [TurnSegment] {
+  static func segments(
+    _ items: [TranscriptItem], isRunning: Bool, closesLastTurn: Bool = false,
+    unfoldedTurns: Set<String> = []
+  ) -> [TurnSegment] {
     var (result, turn) = ([] as [TurnSegment], [] as [TranscriptItem])
     func flush(isLast: Bool) {
       guard !turn.isEmpty else { return }
       let live = isLast && (isRunning || turn.contains(where: \.isStreaming))
-      if !live, !turn.contains(where: \.isVisibleMessage) {
+      let keepUnfolded = live || turn.first.map { unfoldedTurns.contains($0.id) } == true
+      if keepUnfolded || (!live && !turn.contains(where: \.isVisibleMessage)) {
         result += turn.map(TurnSegment.item)
       } else if !turn.contains(where: \.isTaskMarker) {
-        result += foldStretch(turn, isLive: live)
+        result += foldStretch(turn, isLive: false)
       } else {
         var start = turn.startIndex
         for idx in turn.indices where turn[idx].isTaskMarker {
@@ -283,7 +290,7 @@ nonisolated enum TurnLayout {
           result.append(.item(turn[idx]))
           start = idx + 1
         }
-        result += foldStretch(Array(turn[start...]), isLive: live)
+        result += foldStretch(Array(turn[start...]), isLive: false)
       }
       turn.removeAll(keepingCapacity: true)
     }

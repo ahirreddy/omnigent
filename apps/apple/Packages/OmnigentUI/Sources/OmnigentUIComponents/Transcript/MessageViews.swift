@@ -105,18 +105,16 @@ struct MessageRowView: Equatable {
       row.activity.map { UnsupportedContentView(activity: $0, rowID: row.id).makeView(in: ctx) },
       row.interrupted ? InterruptedLabel(rowID: row.id).makeView(in: ctx) : nil,
     ])
-    guard !row.isStreaming || !row.text.isEmpty else { return stack }
-    let footer: NativeView = row.isStreaming
-      ? RespondingLabel().makeView(in: ctx)
-      : hRow(0).tabWith { line in
-        if let worked = decoration.workedFor {
-          let lbl = ctx.muted(TurnElapsed.worked(worked), style: .caption1)
-          lbl.explain(decoration.timestamp.map { "Finished \(MessageTimestamp.format($0, now: Date()))" })
-          line.append(lbl.named("worked-for"))
-        }
-        line.appendSpace()
-        line.append(MessageActionRow(row: row, actions: ctx.conversationActions, timestamp: decoration.timestamp, focus: focus).makeView(in: ctx))
+    guard !row.isStreaming else { return stack }
+    let footer: NativeView = hRow(0).tabWith { line in
+      if let worked = decoration.workedFor {
+        let lbl = ctx.muted(TurnElapsed.worked(worked), style: .caption1)
+        lbl.explain(decoration.timestamp.map { "Finished \(MessageTimestamp.format($0, now: Date()))" })
+        line.append(lbl.named("worked-for"))
       }
+      line.appendSpace()
+      line.append(MessageActionRow(row: row, actions: ctx.conversationActions, timestamp: decoration.timestamp, focus: focus).makeView(in: ctx))
+    }
     return addFooter(footer, to: stack, gap: Gap.small)
   }
 }

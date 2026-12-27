@@ -285,12 +285,18 @@ nonisolated enum ToolRunFragment: Hashable, Sendable {
 }
 nonisolated struct ToolRunPresentation {
   private var watched: Set<String> = []
+  private var unfoldedTurns: Set<String> = []
   private var (starts, finishes) = ([:] as [String: Date], [:] as [String: Date])
   mutating func segments(for rows: [Row], timestamps: [String: Date], isRunning: Bool, closesLastTurn: Bool = false, now: Date = Date()) -> [TurnSegment] {
     let items = TranscriptLayout.items(for: rows)
     let latest = items.last { !$0.isActivityMarker }
-    if !closesLastTurn, case .tools(let id, let entries) = latest, isRunning || entries.contains(where: { $0.call?.isStreaming == true && $0.isRunning }) {
-      watched.insert(id)
+    if !closesLastTurn {
+      let boundary = items.lastIndex(where: \.isTurnBoundary)
+      let tailStart = boundary.map { $0 + 1 } ?? items.startIndex
+      let tail = items[tailStart...]
+      if isRunning || tail.contains(where: \.isStreaming) {
+        for case .tools(let id, _) in tail { watched.insert(id) }
+      }
     }
     let presented = items.flatMap { item -> [TranscriptItem] in
       guard case .tools(let id, let entries) = item else { return [item] }
@@ -321,7 +327,15 @@ nonisolated struct ToolRunPresentation {
       }
       return Self.fragments(timed, showsTail: tail).map(TranscriptItem.toolFragment)
     }
-    return TurnLayout.segments(presented, isRunning: isRunning, closesLastTurn: closesLastTurn)
+    if !closesLastTurn {
+      let boundary = presented.lastIndex(where: \.isTurnBoundary)
+      let tailStart = boundary.map { $0 + 1 } ?? presented.startIndex
+      let tail = presented[tailStart...]
+      if let first = tail.first, isRunning || tail.contains(where: \.isStreaming) {
+        unfoldedTurns.insert(first.id)
+      }
+    }
+    return TurnLayout.segments(presented, isRunning: isRunning, closesLastTurn: closesLastTurn, unfoldedTurns: unfoldedTurns)
   }
   static func fragments(_ entries: [ToolEntry], showsTail: Bool) -> [ToolRunFragment] {
     let tailStart = showsTail ? max(0, entries.count - 3) : entries.count

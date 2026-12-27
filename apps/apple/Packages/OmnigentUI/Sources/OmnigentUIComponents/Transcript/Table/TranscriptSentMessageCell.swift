@@ -507,7 +507,11 @@ final class TranscriptWorkingFooterView: TranscriptNativeCellView, TranscriptNat
     if working == nil {
       status.showLine(nil, originX: 0, width: width)
       status.frame = .zero
-      idealHeight = TranscriptTableFooterView.bottomPadding(isCLI: ftr.isCLI, hasContent: false)
+      let hinge = status.style.environment.values?.hasDeviceHinge ?? false
+      // Reserve the working line's height in chat mode so starting/stopping a turn causes zero vertical shift.
+      idealHeight = ftr.isCLI
+        ? TranscriptTableFooterView.bottomPadding(isCLI: true, hasContent: false, hasHinge: hinge)
+        : Theme.Control.target + TranscriptTableFooterView.bottomPadding(isCLI: false, hasContent: true, hasHinge: hinge)
     } else { layoutWorkingLine() }
     updateClock()
   }

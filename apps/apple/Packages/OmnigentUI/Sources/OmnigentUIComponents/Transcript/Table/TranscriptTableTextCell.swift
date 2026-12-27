@@ -259,7 +259,7 @@ import QuartzCore
       let frames = TranscriptTableTextFrames(
         role: .answer, gaps: msg.gaps, sizes: entrySizes(of: msg, textWidth: textWidth, fillsWidth: true), metrics: metrics,
         workedHeight: msg.row.isStreaming ? nil : msg.decoration.workedFor.map { _ in Self.workedLabelHeight },
-        hasFooter: !msg.row.isStreaming)
+        hasFooter: true)
       place(frames, message: msg)
       if let worked = msg.decoration.workedFor, let frame = frames.worked {
         let lbl = ensure(&workedLabel) {
@@ -280,7 +280,8 @@ import QuartzCore
       let below = msg.belowBubble == nil ? nil : accessoryViews.last
       let frames = TranscriptTableTextFrames(
         role: .user, gaps: msg.gaps, sizes: entrySizes(of: msg, textWidth: textWidth, fillsWidth: false), metrics: metrics,
-        workedHeight: nil, belowBubbleSize: below?.idealSize, hasAvatar: msg.avatar != nil,
+        workedHeight: nil, belowBubbleSize: below?.idealSize,
+        belowBubbleFitsInRowGap: msg.belowBubble?.fitsInRowGap == true, hasAvatar: msg.avatar != nil,
         awaitingHeight: awaitingPrompt?.height ?? 0)
       place(frames, message: msg)
       if let below, let frame = frames.belowBubble { below.frame = frame }

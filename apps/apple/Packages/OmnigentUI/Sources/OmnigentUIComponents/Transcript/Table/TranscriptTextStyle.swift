@@ -304,8 +304,8 @@ import OmnigentPlatform
     var (actionsTop, actionsLineHeight, actionsTrailing, content, height) = (CGFloat(0), CGFloat(0), CGFloat(0), CGRect.zero, CGFloat(0))
     init(
       role: TrMsg.Role, gaps: [CGFloat], sizes: [CGSize], metrics: TranscriptTableTextMetrics,
-      workedHeight: CGFloat?, belowBubbleSize: CGSize? = nil, hasAvatar: Bool = false,
-      hasFooter: Bool = true, awaitingHeight: CGFloat = 0
+      workedHeight: CGFloat?, belowBubbleSize: CGSize? = nil, belowBubbleFitsInRowGap: Bool = false,
+      hasAvatar: Bool = false, hasFooter: Bool = true, awaitingHeight: CGFloat = 0
     ) {
       actionsTrailing = metrics.columnX + metrics.columnWidth
       func placeEntries(originX: CGFloat, startY: CGFloat) -> CGFloat {
@@ -341,9 +341,13 @@ import OmnigentPlatform
         bubble = cgRect(bubbleX, 0, bubbleW, bubbleH)
         var bottom = max(bubbleH, avatar?.maxY ?? 0)
         if let below = belowBubbleSize {
-          bottom += Gap.extraSmall
-          belowBubble = cgRect(actionsTrailing - below.width, bottom, below.width, below.height)
-          bottom += below.height
+          let rect = cgRect(actionsTrailing - below.width, bottom + Gap.extraSmall, below.width, below.height)
+          belowBubble = rect
+          if belowBubbleFitsInRowGap {
+            actionsTrailing = rect.minX - Gap.small
+          } else {
+            bottom += Gap.extraSmall + below.height
+          }
         }
         actionsTop = bottom
         content = cgRect(metrics.columnX, 0, metrics.columnWidth, bottom + Gap.extraSmall)
@@ -397,7 +401,8 @@ import OmnigentPlatform
       return TranscriptTableTextFrames(
         role: msg.role, gaps: msg.gaps, sizes: sizes, metrics: metrics,
         workedHeight: isAnswer ? msg.decoration.workedFor.map { _ in workedLabelHeight } : nil,
-        belowBubbleSize: msg.belowBubble.map(measureAcc), hasAvatar: msg.avatar != nil,
+        belowBubbleSize: msg.belowBubble.map(measureAcc),
+        belowBubbleFitsInRowGap: msg.belowBubble?.fitsInRowGap == true, hasAvatar: msg.avatar != nil,
         awaitingHeight: TranscriptAwaitingPrompt(msg, style: style, width: metrics.columnWidth)?.height ?? 0
       ).height
     }
@@ -640,7 +645,7 @@ import OmnigentPlatform
       return run.blocks.allSatisfy(\.isTranscriptProse)
     }
     var hasSingleTextBody: Bool {
-      let hasStatus = role == .answer && (row.isStreaming || row.interrupted)
+      let hasStatus = role == .answer && row.interrupted
       if entries.count == (hasStatus ? 2 : 1), case .piece(let piece) = entries[0], case .text = piece.content { return true }
       return false
     }
@@ -723,11 +728,9 @@ import OmnigentPlatform
       if msg.row.isStreaming {
         actionFooter?.sizeChanged = nil
         detachView(&actionFooter)
-        let status = ensure(&responding) { TranscriptRespondingView(style: style) }
-        status.sizeChanged = { [weak self] in self?.owner?.showAgain() }
-        status.show(width: width, preparing: msg.isPreparing)
-        status.accessibilityCustomActions = msg.isPreparing ? owner.messageAccessibilityActions() : nil
-        (footer, hgt) = (status, status.lineHeight)
+        responding?.sizeChanged = nil
+        detachView(&responding)
+        (footer, hgt) = (nil, 0)
       } else {
         responding?.sizeChanged = nil
         detachView(&responding)

@@ -148,6 +148,8 @@ final class TableTranscriptView: NativeLayoutView {
       { [focus, sid = state.header.id] in focus?.messageID(in: sid) },
       { [liveRows, state] in (liveRows?.read().rows ?? state.rows).first?.id }
     )
+    let hasNewSend = prev.map { !switched && TranscriptSends(state).hasNewSend(since: TranscriptSends($0)) } ?? false
+    if hasNewSend { pacer.flushImmediately(from: liveRows) }
     updates.update(next, environment: ctx)
     let vis = !ctx.isTabContentHidden
     if prev == nil || vis != ctrl.isShown { next.setShown(vis) }
@@ -155,7 +157,7 @@ final class TableTranscriptView: NativeLayoutView {
     if todo == nil || switched { plan.content = nil }
     if let todo { plan.mountOrUpdate(make: { todo.makeView(in: ctx) }, update: { todo.update($0, in: ctx) }) }
     if let prev, !switched {
-      if lastReq != request || TranscriptSends(state).hasNewSend(since: TranscriptSends(prev)) { jumpToLatest() }
+      if lastReq != request || hasNewSend { jumpToLatest() }
       if !state.isLoadingHistory, prev.isLoadingHistory || prev.historyReads != state.historyReads, let cur = ctrl.state {
         let more = cur.hasMoreHistory && ctrl.actions.loadOlder != nil
         switch ctrl.position.pageEnded(sourceTop: ctrl.sourceTopRow(), hasMore: more) {
@@ -399,6 +401,12 @@ extension TranscriptListController {
   }
   func keepReader(_ anc: ReadingAnchor?, isNew: Bool, keepVP: Bool = false) {
     if isNew ? follow.contentChanged() : follow.layoutGrew() {
+      #if os(macOS)
+        if curJump != nil {
+          measureEnd()
+          return
+        }
+      #endif
       pinBottom()
       return
     }
@@ -412,7 +420,18 @@ extension TranscriptListController {
     guard !idxs.isEmpty else { return }
     let anc = readingAnchor()
     noteInPlace(idxs)
-    if follow.layoutGrew() { pinBottom() } else { restore(anc, prop: prop) }
+    if follow.layoutGrew() {
+      #if os(macOS)
+        if curJump != nil { return }
+      #endif
+      pinBottom()
+    } else {
+      #if os(macOS)
+        if curJump == nil { restore(anc, prop: prop) }
+      #else
+        restore(anc, prop: prop)
+      #endif
+    }
   }
   func scheduleRemeasure(_ row: any TrRowView) {
     #if os(macOS)
@@ -789,6 +808,6 @@ struct TranscriptReasoningState {
   init(disclosures: TranscriptDisclosures) { self.disclosures = disclosures }
   mutating func show(_ next: Row) { (duration, row) = (disclosures.reasoningDuration(next), next) }
   private var key: String? { row.map { "reasoning-\($0.id)" } }
-  var isExpanded: Bool { key.flatMap(disclosures.madeChoice) ?? row?.isStreaming ?? false }
+  var isExpanded: Bool { key.flatMap(disclosures.madeChoice) ?? false }
   func toggle() { if let key { disclosures.setOpen(!isExpanded, for: key) } }
 }

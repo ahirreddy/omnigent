@@ -369,6 +369,14 @@ nonisolated struct CLIBlockEntry: Hashable, Sendable, Identifiable {
     cancelTask(&pending)
     publish()
   }
+  func flushImmediately(from reader: LiveTranscriptRows?) {
+    guard isShown, !isHeld, let reader else { return }
+    self.reader = reader
+    cancelTask(&pending)
+    isStale = false
+    if isPreparing { isPreparing = false }
+    (latest, lastPublished, published) = (track(reader), clock.now, published + 1)
+  }
   func showCompletedPage(from reader: LiveTranscriptRows) {
     guard isShown, !isHeld, let first = latest.rows.first?.id, let lastPublished, clock.now - lastPublished < interval else { return }
     let page = reader.read()

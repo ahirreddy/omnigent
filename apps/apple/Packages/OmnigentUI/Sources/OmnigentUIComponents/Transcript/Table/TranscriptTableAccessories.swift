@@ -23,6 +23,9 @@ enum TranscriptTableAccessory: Hashable {
   var togglesOrigin: Bool {
     if case .origin = self { true } else if case .collapsedOrigin = self { true } else { false }
   }
+  var fitsInRowGap: Bool {
+    if case .promptState = self { true } else { false }
+  }
 }
 final class TranscriptStatusLabel: TranscriptFlippedView {
   private let glyph = NativeIcon(tintColor: .secondaryLabel)

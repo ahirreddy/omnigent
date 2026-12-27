@@ -279,7 +279,7 @@ final class TranscriptToolSummaryCell: TranscriptToolCardCell {
       (timing, key) = (group.timing, ToolGroupView.disclosureKey(entries))
       identify("tool-group-\(first.id)")
     }
-    let open = disclosures.isOpen(key, default: presentation?.status == .running)
+    let open = disclosures.isOpen(key, default: false)
     guard next != shown || styleSerial != style.serial || expanded != open else {
       details?.refreshDisclosures()
       return

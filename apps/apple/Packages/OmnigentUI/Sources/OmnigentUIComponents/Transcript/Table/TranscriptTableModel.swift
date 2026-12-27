@@ -93,7 +93,11 @@ nonisolated struct TranscriptTableRow: Hashable, Sendable, Identifiable {
       plan: todos?.details.isEmpty == false ? todos : nil, empty: isEmpty ? cur : nil)
   }
   @MainActor static func footer(for cur: ConvState, isCLI: Bool) -> TrFtr {
-    let (fail, run) = (TranscriptFailures(cur), cur.header.status == .running && cur.rows.last?.isStreaming != true)
+    let hasPendingSend = cur.rows.last.map {
+      $0.role == .user && $0.isEphemeral && !$0.isQueuedPending
+        && $0.startupDelivery == nil && $0.awaitingAgentSince == nil
+    } ?? false
+    let (fail, run) = (TranscriptFailures(cur), cur.header.status == .running || hasPendingSend)
     let dec = cur.decisions.contains { !$0.answered }
       ? ConvState(header: cur.header, decisions: cur.decisions, decisionPhases: cur.decisionPhases) : nil
     let work: TrFtr.Working? = run ? .init(isBlocked: !cur.blockingDecisions.isEmpty, startedAt: TurnElapsed.start(in: cur)) : nil

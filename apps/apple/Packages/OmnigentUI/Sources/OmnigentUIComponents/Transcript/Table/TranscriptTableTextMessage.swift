@@ -219,7 +219,7 @@ extension MarkdownBlock {
     let dec = entry.decorations[msg.id] ?? MessageDecoration()
     if msg.text.isEmpty {
       streams[row.id] = nil
-      return TrMsg(role: .answer, row: msg, decoration: dec, markdown: "", split: Split([], ramp: ramp), entries: [.accessory(.preparing)])
+      return nil
     }
     let text = dec.linkedText?.markdown ?? msg.text
     let stream = streams[row.id] ?? Stream()
@@ -238,7 +238,7 @@ extension MarkdownBlock {
     guard let split = stream.split else { return nil }
     return TrMsg(
       role: .answer, row: msg, decoration: dec, markdown: text, split: split,
-      entries: split.pieces.map(TrMsg.Entry.piece) + [.accessory(.responding)])
+      entries: split.pieces.map(TrMsg.Entry.piece))
   }
   private static func supports(_ piece: MessageTextPiece) -> Bool {
     switch piece.content {

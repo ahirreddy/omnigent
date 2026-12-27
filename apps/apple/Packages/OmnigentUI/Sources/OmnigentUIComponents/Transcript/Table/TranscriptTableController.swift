@@ -156,16 +156,21 @@
       textStyle.streaming.removeFinished(in: model)
       if chg.orderChanged {
         let (rem, ins) = (chg.removed, chg.inserted)
-        let (wasAdj, deferred) = (isAdjusting, tableView.defersPrependViewport)
-        if ins.lowerBound == 1, ins.count > rem.count { isAdjusting = true }
+        let isPrepend = ins.lowerBound == 1 && ins.count > rem.count
+        if !isPrepend, wid > 0, !ins.isEmpty, ins.count <= 24 {
+          for idx in ins { measureInserted(idx) }
+        }
+        let deferred = tableView.defersPrependViewport
         if canDeferPrependViewport(chg) { tableView.defersPrependViewport = true }
-        defer { (isAdjusting, tableView.defersPrependViewport) = (wasAdj, deferred) }
-        withoutAnimation {
-          tableView.beginUpdates()
-          if !rem.isEmpty { tableView.removeRows(at: .init(integersIn: rem), withAnimation: []) }
-          if !ins.isEmpty { tableView.insertRows(at: .init(integersIn: ins), withAnimation: []) }
-          tableView.endUpdates()
-          if visiblePrependWindow(chg) != nil { for row in ins { _ = rowRect(row) } }
+        defer { tableView.defersPrependViewport = deferred }
+        adjusting {
+          withoutAnimation {
+            tableView.beginUpdates()
+            if !rem.isEmpty { tableView.removeRows(at: .init(integersIn: rem), withAnimation: []) }
+            if !ins.isEmpty { tableView.insertRows(at: .init(integersIn: ins), withAnimation: []) }
+            tableView.endUpdates()
+            if visiblePrependWindow(chg) != nil { for row in ins { _ = rowRect(row) } }
+          }
         }
         if !rem.isEmpty { pool.keep { rowOf($0) != nil } }
         prefetchCur = nil
@@ -299,7 +304,9 @@
       measureEnd()
       guard abs(offY - maximumOffset) >= 0.5 else { return }
       probe("transcript layout scroll", "end, \(follow)")
-      move(to: maximumOffset)
+      adjusting { move(to: maximumOffset) }
+      didScrollViewport()
+      reportFooter()
     }
     func moveToTop() {
       noteInPlace(measureSpan(0, step: 1, dist: bnd.height * 1.5))
@@ -307,20 +314,25 @@
     }
     func jumpToLatest(animated: Bool = false) {
       follow.jumpToLatest()
-      guard animated, rowCnt > 0 else {
+      guard rowCnt > 0 else { return }
+      measureEnd()
+      guard animated, abs(offY - maximumOffset) >= 0.5 else {
         pinBottom()
         return
       }
-      measureEnd()
       jump(to: { [weak self] in self?.maximumOffset ?? 0 }, arrived: { [weak self] in self?.pinBottom() })
     }
     func setInsets(_ edges: ContentInsets) {
       let next = NSEdgeInsets(top: edges.top, left: 0, bottom: edges.bottom, right: 0)
       guard next.top != insets.top || next.bottom != insets.bottom else { return }
       probe("transcript dock inset", "\(insets.bottom) -> \(next.bottom)")
-      let (grew, anc) = (next.bottom > insets.bottom, readingAnchor())
-      (insets, scrollView.contentInsets, scrollView.scrollerInsets) = (next, next, next)
-      if grew, follow.layoutGrew() { pinBottom() } else { restore(anc) }
+      let anc = readingAnchor()
+      adjusting {
+        (insets, scrollView.contentInsets, scrollView.scrollerInsets) = (next, next, next)
+      }
+      if curJump == nil {
+        if follow.layoutGrew() { pinBottom() } else { restore(anc) }
+      }
       reportFooter()
     }
     func jump(to target: @escaping @MainActor () -> CGFloat, arrived: @escaping @MainActor () -> Void = {}) {

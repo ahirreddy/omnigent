@@ -100,6 +100,12 @@
       if textStyle.isLiveResizing { resizeMeas.insert(rowID(idx)) }
       return record(hgt, at: idx)
     }
+    func measureInserted(_ idx: Int) {
+      guard wid > 0, needsMeas(idx) else { return }
+      let cell = keptCell(at: idx)
+      _ = measure(idx, with: cell)
+      pool.park(cell)
+    }
     func measureKeeping(_ idx: Int) -> Bool {
       let kind = cellKind(at: idx)
       if let cell = realizedCell(at: idx), cell.kind == kind { return measure(idx, with: cell) }
@@ -109,7 +115,7 @@
       return chg
     }
     func reloadAndNote(_ reloaded: IndexSet, _ noted: IndexSet) {
-      if !reloaded.isEmpty { withoutAnimation { tableView.reloadData(forRowIndexes: reloaded, columnIndexes: [0]) } }
+      if !reloaded.isEmpty { adjusting { withoutAnimation { tableView.reloadData(forRowIndexes: reloaded, columnIndexes: [0]) } } }
       noteHeights(noted)
     }
     func measureAhead(_ idx: Int) -> Bool {
@@ -159,8 +165,10 @@
     func noteInPlace(_ indexes: IndexSet) {
       guard !indexes.isEmpty else { return }
       probeHeights(indexes)
-      withoutAnimation { tableView.noteHeightOfRows(withIndexesChanged: indexes) }
-      placeRows()
+      adjusting {
+        withoutAnimation { tableView.noteHeightOfRows(withIndexesChanged: indexes) }
+        placeRows()
+      }
     }
     func placeRows() {
       tableView.enumerateAvailableRowViews { view, row in
