@@ -59,39 +59,35 @@ public final class TerminalSettingsView: NativeLayoutView {
   /// Lays out the scrollable settings form.
   public override func arrange(in rect: CGRect) { scroll.place(in: rect) }
   private func installControls() {
-    heading("Appearance")
-    add("Preset", "preset", preset)
-    heading("Font")
-    add("Size", "font-size", size, companion: pointsMenu)
-    add("Family", "font-family", font)
-    heading("Behavior")
-    add("Scrollback", "scrollback", history)
+    section("Appearance", rows: [makeRow("Preset", "preset", preset)])
+    section("Font", rows: [makeRow("Size", "font-size", size, companion: pointsMenu), makeRow("Family", "font-family", font)])
+    var behavior: [NativeView] = [makeRow("Scrollback", "scrollback", history)]
     #if os(macOS)
-      add("Use Option as Alt", "option-as-alt", optionAsAlt)
+      behavior.append(makeRow("Use Option as Alt", "option-as-alt", optionAsAlt))
     #endif
-    add("Blinking cursor", "cursor-blink", blink)
-    add("Smooth scrolling", "smooth-scrolling", smoothScroll)
-    heading("Clipboard")
-    add("Copying from terminals", "clipboard", clipboard)
-    note("Allowing copying also lets terminal programs silently replace your clipboard with text or commands you didn\u{2019}t intend to paste.")
-    heading("Colors")
-    form.addSubview(palette)
-    heading("Ghostty configuration")
-    note("Local overrides take precedence over the controls above. Enter one setting per line, such as font-size = 15. Apply or revert your draft to edit colors.")
+    behavior += [makeRow("Blinking cursor", "cursor-blink", blink), makeRow("Smooth scrolling", "smooth-scrolling", smoothScroll)]
+    section("Behavior", rows: behavior)
+    section(
+      "Clipboard", rows: [makeRow("Copying from terminals", "clipboard", clipboard)],
+      footer: "Allowing copying also lets terminal programs silently replace your clipboard with text or commands you didn\u{2019}t intend to paste.")
+    section("Colors", rows: [palette])
     message.textColor = .systemOrange
-    [overrides, message].forEach { form.addSubview($0) }
+    section(
+      "Ghostty configuration", rows: [overrides, message],
+      footer: "Local overrides take precedence over the controls above. Enter one setting per line, such as font-size = 15. Apply or revert your draft to edit colors.")
     configureActions()
   }
-  private func note(_ text: String) { form.addSubview(NativeLabel(text, font: .preferredFont(forTextStyle: .caption1), secondary: true)) }
-  private func heading(_ title: String) {
+  private func section(_ title: String, rows: [NativeView], footer: String? = nil) {
     let label = NativeLabel(title, font: .preferredFont(forTextStyle: .headline))
     label.isHeading = true
     form.addSubview(label)
+    form.addSubview(TerminalSettingsCard(rows: rows))
+    if let footer { form.addSubview(NativeLabel(footer, font: .preferredFont(forTextStyle: .caption1), secondary: true)) }
   }
-  private func add(_ label: String, _ suffix: String, _ control: NativeControl, companion: NativeChoicePicker? = nil) {
+  private func makeRow(_ label: String, _ suffix: String, _ control: NativeControl, companion: NativeChoicePicker? = nil) -> TerminalSetting {
     let row = TerminalSetting(label, id: "settings.terminal-\(suffix)", control: control, companion: companion) { [weak self] in self?.scroll.reveal($0) }
     settings.append(row)
-    form.addSubview(row)
+    return row
   }
   private func edit(_ change: (inout TerminalAppearance) -> Void) {
     var candidate = preferences
@@ -204,16 +200,76 @@ public final class TerminalSettingsView: NativeLayoutView {
     }
   }
   private func arrangeForm(_ width: CGFloat, place: Bool) -> CGFloat {
-    let column = max(1, width - 32)
-    var top: CGFloat = 16
+    let inset: CGFloat = 20, column = max(1, width - 2 * inset)
+    var top: CGFloat = 20
     for child in form.subviews where !child.isHidden {
       let label = child as? NativeLabel
-      if label != nil { top += 8 }
-      let height = label?.height(for: column) ?? child.contentSizeThatFits(width: column).height
-      if place { child.place(x: 16, y: top, width: column, height: height) }
-      top += height + 6
+      let isHeading = label?.isHeading == true
+      if isHeading, top > 20 { top += 22 }
+      let margin: CGFloat = label != nil ? 10 : 0
+      let avail = max(1, column - 2 * margin)
+      let height = label?.height(for: avail) ?? child.contentSizeThatFits(width: avail).height
+      if place { child.place(x: inset + margin, y: top, width: avail, height: height) }
+      top += height + (isHeading ? 10 : 8)
     }
-    return top + 10
+    return top + 16
+  }
+}
+
+private final class TerminalSettingsCard: NativeLayoutView {
+  private let rows: [NativeView]
+  private var separators: [CGRect] = []
+  init(rows: [NativeView]) {
+    self.rows = rows
+    super.init(frame: .zero)
+    rows.forEach { addSubview($0) }
+    #if os(macOS)
+      onAppearanceChange { [weak self] in self?.needsDisplay = true }
+    #else
+      setSurface(background: .groupedSurfaceFill, cornerRadius: 12)
+      onAppearanceChange { [weak self] in self?.setSurface(background: .groupedSurfaceFill, cornerRadius: 12) }
+    #endif
+  }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let width = limit.width ?? bounds.width
+    return CGSize(width: width, height: layoutRows(at: width, place: false))
+  }
+  override func arrange(in rect: CGRect) {
+    _ = layoutRows(at: rect.width, place: true)
+    #if os(macOS)
+      needsDisplay = true
+    #else
+      setNeedsDisplay()
+    #endif
+  }
+  private func layoutRows(at width: CGFloat, place: Bool) -> CGFloat {
+    let pad: CGFloat = 10, gap: CGFloat = 20, avail = max(1, width - 2 * pad)
+    let visible = rows.filter { !$0.isHidden }
+    var top = pad
+    var lines: [CGRect] = []
+    for (idx, row) in visible.enumerated() {
+      if idx > 0 {
+        lines.append(CGRect(x: pad, y: top + gap / 2, width: avail, height: 1))
+        top += gap
+      }
+      let height = (row as? NativeLabel)?.height(for: avail) ?? ceil(max(0, row.contentSizeThatFits(width: avail).height))
+      if place { row.place(x: pad, y: top, width: avail, height: height) }
+      top += height
+    }
+    if place { separators = lines }
+    return visible.isEmpty ? 0 : top + pad
+  }
+  override func draw(_ rect: CGRect) {
+    #if os(macOS)
+      NSColor.labelColor.withAlphaComponent(0.035).setFill()
+      NSBezierPath(roundedRect: bounds, xRadius: 12, yRadius: 12).fill()
+      NSColor.separatorColor.withAlphaComponent(0.12).setFill()
+      for sep in separators where sep.intersects(rect) { sep.fill() }
+    #else
+      guard let ctx = currentGraphicsContext else { return }
+      ctx.setFillColor(UIColor.separator.resolvedColor(with: traitCollection).cgColor)
+      for sep in separators where sep.intersects(rect) { ctx.fill(sep) }
+    #endif
   }
 }
 
@@ -226,7 +282,6 @@ private final class TerminalSetting: NativeLayoutView {
     (self.control, self.companion, caption) = (control, companion, NativeLabel(title, font: .preferredFont(forTextStyle: .body)))
     super.init(frame: .zero)
     [caption, companion, control].compactMap(\.self).forEach { addSubview($0) }
-    setSurface(cornerRadius: 8)
     caption.configureAccessibility(isElement: false)
     control.identify(id, label: title)
     companion?.identify(id + "-choices", label: title)
@@ -245,7 +300,7 @@ private final class TerminalSetting: NativeLayoutView {
     refreshSurface()
   }
   private func refreshSurface() {
-    setSurface(background: reveal?.update(in: lastContext) ?? .groupedSurfaceFill, cornerRadius: 8)
+    setSurface(background: reveal?.update(in: lastContext), cornerRadius: 6)
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? bounds.width
@@ -253,7 +308,7 @@ private final class TerminalSetting: NativeLayoutView {
   }
   override func arrange(in rect: CGRect) { _ = layoutRow(at: rect.width, place: true) }
   private func layoutRow(at width: CGFloat, place: Bool) -> CGFloat {
-    let available = max(1, width - 24)
+    let available = max(1, width)
     var (ctlSize, compSize) = (control.intrinsicContentSize, companion?.intrinsicContentSize ?? .zero)
     #if os(macOS)
       if let picker = control as? NativeChoicePicker { ctlSize.width = max(ctlSize.width, ceil(picker.attributedTitle.size().width) + 40) }
@@ -269,12 +324,12 @@ private final class TerminalSetting: NativeLayoutView {
     let body = stack ? labelH + 6 + groupH : max(labelH, groupH)
     if place {
       let rtl = isLayoutRightToLeft
-      let (lead, mid) = (rtl == stack ? width - groupW - 12 : 12, stack ? labelH + 14 + groupH / 2 : body / 2 + 8)
-      caption.place(x: rtl ? width - labelW - 12 : 12, y: stack ? 8 : (body - labelH) / 2 + 8, width: labelW, height: labelH)
+      let (lead, mid) = (rtl == stack ? width - groupW : 0, stack ? labelH + 6 + groupH / 2 : body / 2)
+      caption.place(x: rtl ? width - labelW : 0, y: stack ? 0 : (body - labelH) / 2, width: labelW, height: labelH)
       companion?.place(x: rtl ? lead + groupW - compSize.width : lead, y: mid - compSize.height / 2, width: compSize.width, height: compSize.height)
       control.place(x: rtl ? lead : lead + groupW - ctlSize.width, y: mid - ctlSize.height / 2, width: ctlSize.width, height: ctlSize.height)
     }
-    return ceil(body + 16)
+    return ceil(body)
   }
 }
 
@@ -392,11 +447,17 @@ final class TerminalConfigEditor: NativeLayoutView {
     private var editor: NSTextView? { container.documentView as? NSTextView }
     private var editorText: String { get { editor?.string ?? "" } set { editor?.string = newValue } }
     private func setEditable(_ flag: Bool) { editor?.isEditable = flag }
-    private func styleEditor() { container.setSurface(border: .separator, borderWidth: 1, cornerRadius: 8) }
+    private func styleEditor() {
+      container.setSurface(
+        background: NSColor.labelColor.withAlphaComponent(0.03),
+        border: NSColor.separatorColor.withAlphaComponent(0.2), borderWidth: 1, cornerRadius: 8)
+    }
     private func setupEditor() -> Notification.Name {
       container.borderType = .noBorder
+      container.drawsBackground = false
       container.layer?.masksToBounds = true
       if let editor {
+        editor.drawsBackground = false
         (editor.textColor, editor.textContainerInset, editor.font) = (.textColor, NSSize(width: 7, height: 9), .monospaced(size: 12))
         editor.identify("settings.terminal-config", label: "Ghostty configuration")
         ([\.isRichText, \.importsGraphics, \.isAutomaticQuoteSubstitutionEnabled, \.isAutomaticDashSubstitutionEnabled, \.isAutomaticTextReplacementEnabled, \.isAutomaticSpellingCorrectionEnabled, \.isContinuousSpellCheckingEnabled] as [ReferenceWritableKeyPath<NSTextView, Bool>]).forEach { editor[keyPath: $0] = false }
