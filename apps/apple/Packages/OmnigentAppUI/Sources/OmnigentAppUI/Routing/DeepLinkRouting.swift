@@ -394,7 +394,7 @@ extension ServerSession {
       select(.canvas)
     case .extensionPage(let extensionID, let route):
       select(.extensionPage(extensionID: extensionID, route: route))
-    case .home: select(nil)
+    case .home: select(AppPlatform.isMac ? .newSession : nil)
     case .approval: approvalLink = ApprovalLinkRequest(route)
     case .conversation, .file, .message, .settings, .register: return false
     }

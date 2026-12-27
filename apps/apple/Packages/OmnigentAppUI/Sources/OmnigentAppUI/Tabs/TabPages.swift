@@ -225,8 +225,9 @@ extension ServerSession {
   func restoreTabPage(
     _ saved: SidebarDestination?, current: SidebarDestination?, select: (SidebarDestination) -> Void
   ) {
-    if current == nil, let saved { select(saved) }
-    tabs.show(current ?? saved)
+    let target = current ?? saved ?? (AppPlatform.isMac ? .newSession : nil)
+    if current == nil, let target { select(target) }
+    tabs.show(target)
   }
 }
 enum TabAdapter {

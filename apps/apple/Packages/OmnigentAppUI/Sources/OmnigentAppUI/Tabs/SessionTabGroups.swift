@@ -114,9 +114,12 @@ public import OmnigentUIComponents
     if let sessionID = destination?.sessionID { noteShown(sessionID) }
     onChange?(nil)
   }
+  private static var emptyFallback: NavTarget? { AppPlatform.isMac ? .newSession : nil }
   @discardableResult func showAway(from sessionIDs: Set<String>) -> Bool {
     guard let shown = currentSessionID, sessionIDs.contains(shown) else { return false }
-    show(recentSessions.first { !sessionIDs.contains($0) }.map(NavTarget.session))
+    show(
+      recentSessions.first { !sessionIDs.contains($0) }.map(NavTarget.session)
+        ?? Self.emptyFallback)
     return true
   }
   /// Shows a session with its primary chat selected, as links to its conversation do.
@@ -171,10 +174,12 @@ public import OmnigentUIComponents
   public func removeSessions(_ sessionIDs: Set<String>) {
     if let displacedSession, sessionIDs.contains(displacedSession) { self.displacedSession = nil }
     trimGrids(removing: sessionIDs)
-    discardGroups(sessionIDs, release: retire)
+    discardGroups(sessionIDs, release: retire, fallback: Self.emptyFallback)
     onRemove?(sessionIDs)
   }
-  func discardGroups(_ sessionIDs: Set<String>, release: (TabStore) -> Void) {
+  func discardGroups(
+    _ sessionIDs: Set<String>, release: (TabStore) -> Void, fallback: NavTarget? = nil
+  ) {
     for sessionID in sessionIDs {
       readingPlaces[sessionID] = nil
       if let group = groups.removeValue(forKey: sessionID) { release(group) }
@@ -184,7 +189,7 @@ public import OmnigentUIComponents
     viewChoices = viewChoices.filter { !sessionIDs.contains($0.key) }
     chromes = chromes.filter { !sessionIDs.contains($0.key) }
     if let shown = currentSessionID, sessionIDs.contains(shown) {
-      page = recentSessions.first.map(NavTarget.session)
+      page = recentSessions.first.map(NavTarget.session) ?? fallback
       onChange?(nil)
     }
   }
@@ -563,7 +568,7 @@ extension SessionTabGroups {
     let remaining = ids.reduce(Optional(grid.layout)) { $0?.removing($1) }
     let shown = page == .grid(grid.id)
     guard let remaining, remaining.keys.count >= 2 else {
-      if shown { show(remaining?.keys.first.map(NavTarget.session)) }
+      if shown { show(remaining?.keys.first.map(NavTarget.session) ?? Self.emptyFallback) }
       forgetGrid(grid.id, from: account)
       return
     }
@@ -577,7 +582,7 @@ extension SessionTabGroups {
   }
   func deleteGrid(_ id: String) {
     guard let account = gridAccount else { return }
-    if currentGrid?.id == id { show(currentSessionID.map(NavTarget.session)) }
+    if currentGrid?.id == id { show(currentSessionID.map(NavTarget.session) ?? Self.emptyFallback) }
     forgetGrid(id, from: account)
   }
   func renameGrid(_ id: String, to name: String) {

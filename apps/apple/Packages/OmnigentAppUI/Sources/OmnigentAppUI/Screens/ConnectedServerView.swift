@@ -230,7 +230,7 @@ public struct ConnectedServerView {
         return SessionChatPage(chat: chat, session: session, ownerID: ownerID ?? id, source: source)
       }
       return WaitingPage(title: "Opening the session\u{2026}")
-    case .newSession, .nestedSession:
+    case .newSession, .nestedSession, nil:
       let selection = selectionBinding
       let open: IDAction = { selection.value = .session($0) }
       if case .nestedSession(let sourceID) = destination {
@@ -302,10 +302,6 @@ public struct ConnectedServerView {
         return webPage(project.name, path, routePrefix: path)
       }
       return ProjectRedirectPage(session: session, folderID: id, newSession: newSession(in:))
-    case nil:
-      return UnavailablePage(
-        title: "No Session Selected", symbol: "bubble.left.and.text.bubble.right",
-        message: "Choose a session in the sidebar, or start a new one.")
     }
   }
   func chat(_ id: String, in ownerID: String? = nil, sideChatOf source: String? = nil)
@@ -377,7 +373,8 @@ public struct ConnectedServerView {
     let tabs = session.tabs
     if case .grid(let id) = tabs.page { return gridPage(id) }
     let (routes, store) = (windowTabs, tabs.current)
-    let page = store == nil ? tabs.page.map { AppTab(id: "page", content: AppTabContent($0)) } : nil
+    let page =
+      store == nil ? AppTab(id: "page", content: AppTabContent(tabs.page ?? .newSession)) : nil
     let kept: [AppTab] =
       if context.layoutWidth == .compact { (tabs.selected ?? page).map { [$0] } ?? [] } else {
         tabs.keptAlive() + (page.map { [$0] } ?? [])

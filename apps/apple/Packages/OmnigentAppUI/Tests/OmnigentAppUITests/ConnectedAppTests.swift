@@ -83,7 +83,9 @@ nonisolated private final class AutoHydratingStreams: EventStreamTransport, Send
     )
     let (screen, tabs) = (openWindow(sess, sel), sess.tabs)
     defer { screen.close() }
-    try await screen.expectShows("Native mobile design", "Project notes", "Local Omnigent")
+    try await screen.expectShows(
+      "Native mobile design", "Project notes", "Local Omnigent", "What should we build?")
+    chk(sel.page == .newSession)
     let rows = screen.allViews.filter { String(describing: type(of: $0)) == "ListTableRowView" }
     try screen.click(try req(rows.last))
     await screen.wait {
@@ -141,9 +143,10 @@ nonisolated private final class AutoHydratingStreams: EventStreamTransport, Send
     try screen.press(keyCode: 36, characters: "\r")
     await screen.wait { conv.composer.text.isEmpty }
     try await screen.expectShows("ship it")
-    tabs.removeSessions(["conv_design"])
-    await screen.wait { sel.page != .session("conv_design") }
-    try chk(screen.shows("No Session Selected"), tabs.groups["conv_design"] == nil)
+    tabs.removeSessions(["conv_design", "conv_notes", "conv_question"])
+    await screen.wait { sel.page == .newSession }
+    try await screen.expectShows("What should we build?")
+    chk(tabs.groups["conv_design"] == nil)
   }
   @Test func windowRestorationRenderTallyAndSessionGrids() async throws {
     try await withTempDir("connected-restore") { folder in

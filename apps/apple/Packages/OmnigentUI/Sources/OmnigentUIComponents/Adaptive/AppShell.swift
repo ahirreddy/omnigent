@@ -377,7 +377,7 @@ extension NativeSlot {
     func destination(_ selection: NativeValue<SidebarDestination?>) -> NativeValue<SidebarDestination?> { selection }
     func selected(_ destination: SidebarDestination?) {
       switch destination {
-      case .newSession: titlebar.title("New Session", subtitle: "")
+      case .newSession, nil: titlebar.title("New Session", subtitle: "")
       case .nestedSession: titlebar.title("Add Nested Agent", subtitle: "")
       default: break
       }
