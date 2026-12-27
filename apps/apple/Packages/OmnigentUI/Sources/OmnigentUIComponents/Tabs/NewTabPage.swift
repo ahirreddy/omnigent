@@ -133,6 +133,21 @@ enum NewTabLauncher: Equatable, Identifiable {
   var id: String { descriptor.id }
   var title: String { descriptor.title }
   var symbol: String { descriptor.symbol }
+  func iconColor(isDark: Bool) -> NativeColor {
+    let (light, dark): (UInt32, UInt32) = switch self {
+    case .terminal: (0x16A34A, 0x4ADE80)
+    case .sideChat: (0x2563EB, 0x60A5FA)
+    case .changes: (0xD97706, 0xFB923C)
+    case .files: (0x0284C7, 0x38BDF8)
+    case .pullRequests: (0x7E22CE, 0xC084FC)
+    case .agents: (0xDB2777, 0xF472B6)
+    case .tasks: (0xCA8A04, 0xFACC15)
+    case .search: (0x0D9488, 0x2DD4BF)
+    case .browser: (0x4F46E5, 0x818CF8)
+    case .remote, .recovery: (0xDC2626, 0xF87171)
+    }
+    return NativeColor(hex: isDark ? dark : light)
+  }
   private var descriptor: (id: String, title: String, symbol: String) {
     switch self {
     case .sideChat: ("side-chat", "Side Chat", TabKind.sideChat.systemImage)
@@ -246,11 +261,11 @@ extension NewTabOptions {
 private struct NewTabPageStyle: Equatable {
   let (title, body, label, caption): (NativeFont, NativeFont, NativeFont, NativeFont)
   let (primary, secondary, surface, border, hover): (NativeColor, NativeColor, NativeColor, NativeColor, NativeColor)
-  let (borderWidth, rtl): (CGFloat, Bool)
+  let (borderWidth, rtl, isDark): (CGFloat, Bool, Bool)
   init(_ ctx: TabCtx) {
     (title, body, label, caption) = (ctx.font(.title2, weight: .semibold), ctx.font(.body), ctx.font(.callout, weight: .medium), ctx.font(.caption1))
     (primary, secondary, surface, border, hover) = (ctx.tint(.primary), ctx.tint(Theme.secondary), ctx.tint(.surface), ctx.tint(.border), ctx.tint(.hover))
-    (borderWidth, rtl) = (ctx.colorSchemeContrast == .increased ? 1.5 : 0.5, ctx.isRightToLeft)
+    (borderWidth, rtl, isDark) = (ctx.colorSchemeContrast == .increased ? 1.5 : 0.5, ctx.isRightToLeft, ctx.colorScheme == .dark)
   }
 }
 private final class NewTabSurface: NativeLayoutView {
@@ -347,13 +362,13 @@ private final class NewTabPageGrid: NativeLayoutView {
   }
 }
 private final class NewTabLauncherCard: NativeLayoutView {
-  private let (primary, symbol, title, detail) = (NativeButton("", role: .link), NativeIcon(), NativeLabel(lines: 0), NativeLabel(lines: 2))
+  private let (primary, iconBadge, symbol, title, detail) = (NativeButton("", role: .link), NativeView(), NativeIcon(), NativeLabel(lines: 0), NativeLabel(lines: 2))
   private var (chooser, hoverTracker, launcher, style): (NativeView?, NativeHoverTracker?, NewTabLauncher?, NewTabPageStyle?) = (nil, nil, nil, nil)
   private var measured: (width: CGFloat, title: CGFloat, detail: CGFloat)?
   var (open, choose): (((NewTabLauncher) -> Void)?, ((NewTabLauncher, String) -> Void)?) = (nil, nil)
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addPassive([symbol, title, detail])
+    addPassive([iconBadge, symbol, title, detail])
     addSubview(primary)
     configureAccessibility(role: .group, isElement: true)
     primary.setToolTip(nil)
@@ -367,9 +382,11 @@ private final class NewTabLauncherCard: NativeLayoutView {
   func show(_ next: NewTabLauncher, style: NewTabPageStyle) {
     guard launcher != next || self.style != style else { return }
     (measured, launcher, self.style, primary.isEnabled) = (nil, next, style, next.enabled)
+    let tint = next.iconColor(isDark: style.isDark)
     title.tabStyle(next.title, style.label, style.primary, rtl: style.rtl)
     detail.tabStyle(next.detail, style.caption, style.secondary, rtl: style.rtl)
-    symbol.show(symbol: next.symbol, pointSize: style.title.pointSize, tintColor: style.secondary)
+    iconBadge.setSurface(background: tint.applyingOpacity(style.isDark ? 0.16 : 0.12), cornerRadius: Theme.Radius.small)
+    symbol.show(symbol: next.symbol, pointSize: (style.title.pointSize * 0.72).rounded(), weight: .medium, tintColor: tint)
     primary.configureAccessibility(id: "newtab-\(next.id)", label: "\(next.title), \(next.detail)", isElement: true)
     setOpacity(next.enabled ? 1 : 0.5)
     applySurface(hovered: hoverTracker?.isHovered == true)
@@ -379,7 +396,7 @@ private final class NewTabLauncherCard: NativeLayoutView {
   }
   func height(_ width: CGFloat) -> CGFloat {
     let (pad, text) = (Space.large, textHeights(max(0, width - 2 * Space.large)))
-    return 2 * pad + max(92, symbolHeight + text.title + text.detail + 2 * Space.small)
+    return 2 * pad + max(96, symbolHeight + Space.medium + text.title + Space.extraSmall + text.detail)
   }
   private func textHeights(_ width: CGFloat) -> (width: CGFloat, title: CGFloat, detail: CGFloat) {
     if let measured, measured.width == width { return measured }
@@ -387,13 +404,17 @@ private final class NewTabLauncherCard: NativeLayoutView {
     measured = res
     return res
   }
-  private var symbolHeight: CGFloat { ceil(style?.title.pointSize ?? 22) + 4 }
+  private var symbolHeight: CGFloat { ceil(style?.title.pointSize ?? 22) + 10 }
   override func arrange(in rect: CGRect) {
     let (pad, wid, rtl) = (Space.large, max(0, rect.width - 2 * Space.large), style?.rtl == true)
     let (text, side) = (textHeights(wid), min(wid, symbolHeight))
-    symbol.place(x: rtl ? rect.width - pad - side : pad, y: pad, width: side, height: symbolHeight)
-    title.place(x: pad, y: symbol.frame.maxY + Space.small, width: wid, height: text.title)
-    detail.place(x: pad, y: title.frame.maxY + Space.small, width: wid, height: text.detail)
+    let badgeX = rtl ? rect.width - pad - side : pad
+    let glyphSide = min(side, ceil((style?.title.pointSize ?? 22) * 0.8))
+    let inset = ((side - glyphSide) / 2).rounded()
+    iconBadge.place(x: badgeX, y: pad, width: side, height: side)
+    symbol.place(x: badgeX + inset, y: pad + inset, width: glyphSide, height: glyphSide)
+    title.place(x: pad, y: iconBadge.frame.maxY + Space.medium, width: wid, height: text.title)
+    detail.place(x: pad, y: title.frame.maxY + Space.extraSmall, width: wid, height: text.detail)
     primary.place(in: rect)
     guard let chooser else { return }
     let (ins, size) = (Space.medium, chooser.intrinsicContentSize)
