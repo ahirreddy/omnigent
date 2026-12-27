@@ -355,7 +355,6 @@ public struct ServerRootView {
   }
 }
 private final class ServerRootHost: NativeSlot {
-  private let backdrop = ThemeBackdrop(.canvas, in: .init())
   private let (route, signIn, brand) = (Watch(), Watch(), Watch())
   private let (reconnect, brandingLogo) = (ServerReconnectWatch(), NativeValue<Data?>.local(nil))
   private var (brandingPath, brandingLoad): (String?, Task<Void, Never>?) = (nil, nil)
@@ -365,7 +364,6 @@ private final class ServerRootHost: NativeSlot {
   )
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubview(backdrop)
     attachmentDidChange = { [weak self] visible in
       guard let self, attached != visible else { return }
       attached = visible
@@ -392,13 +390,11 @@ private final class ServerRootHost: NativeSlot {
       )
     }
     (input, context, context.presentationAnchor) = (root, values, self)
-    backdrop.configure(.canvas, in: values)
     if attached { reconnect.start(session) }
     route.bind(
       { session.showsSessions },
       update: { [weak self] connected in
         guard let self else { return }
-        backdrop.isHidden = connected
         if connected {
           showWorkspace(root)
           return
@@ -408,22 +404,24 @@ private final class ServerRootHost: NativeSlot {
         approvals = nil
         context.workspaceCommands?(nil)
         let (options, signIn) = (AppPlatform.authOptions(in: context), root.session.signIn)
-        (content as? AuthView)?.options = options
+        (content as? AuthScreenHost)?.update(options: options, in: context)
         self.signIn.start(
           { AuthFlowView(state: signIn.state, actions: signIn.actions, validator: .app) },
           deliver: { [weak self] auth in
             guard let self else { return }
-            if let view = content as? AuthView {
-              auth.update(view)
+            if let host = content as? AuthScreenHost {
+              auth.update(host.authView)
             } else {
-              content = auth.makeView(options: options).named("auth.flow")
+              let view = auth.makeView(options: options)
+              view.identify("auth.flow")
+              content = AuthScreenHost(authView: view, in: context)
             }
           })
       })
   }
   private func showWorkspace(_ root: ServerRootView) {
     signIn.cancel()
-    if content is AuthView { content = nil }
+    if content is AuthScreenHost { content = nil }
     let connection = root.session.connection
     brand.start { [weak self, context] in
       var values = context
@@ -476,6 +474,40 @@ private final class ServerRootHost: NativeSlot {
     approvals?.update(in: context)
     imports?.update(in: context)
   }
+}
+private final class AuthScreenHost: NativeLayoutView {
+  let authView: AuthView
+  private let backdrop: ThemeBackdrop
+  #if os(macOS)
+    private weak var titledWindow: NSWindow?
+    private var savedTransparency = false
+  #endif
+  init(authView: AuthView, in context: ViewContext) {
+    (self.authView, backdrop) = (authView, ThemeBackdrop(.canvas, in: context))
+    super.init(frame: .zero)
+    addSubview(backdrop)
+    addSubview(authView)
+  }
+  func update(options: AuthViewOptions, in context: ViewContext) {
+    backdrop.configure(.canvas, in: context)
+    authView.options = options
+  }
+  #if os(macOS)
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+      if newWindow == nil, let win = titledWindow {
+        if win.toolbar == nil { win.titlebarAppearsTransparent = savedTransparency }
+        titledWindow = nil
+      }
+      super.viewWillMove(toWindow: newWindow)
+    }
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      guard let win = unsafe window, titledWindow !== win, win.toolbar == nil else { return }
+      (titledWindow, savedTransparency, win.titlebarAppearsTransparent) = (
+        win, win.titlebarAppearsTransparent, true
+      )
+    }
+  #endif
 }
 struct ConnectionIssuesBanner {
   let connection: ConnectionStore
