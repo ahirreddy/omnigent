@@ -481,6 +481,8 @@ private final class AuthScreenHost: NativeLayoutView {
   #if os(macOS)
     private weak var titledWindow: NSWindow?
     private var savedTransparency = false
+    private var savedSeparator: NSTitlebarSeparatorStyle = .automatic
+    private var pendingTitlebar: Task<Void, Never>?
   #endif
   init(authView: AuthView, in context: ViewContext) {
     (self.authView, backdrop) = (authView, ThemeBackdrop(.canvas, in: context))
@@ -493,19 +495,37 @@ private final class AuthScreenHost: NativeLayoutView {
     authView.options = options
   }
   #if os(macOS)
+    isolated deinit { pendingTitlebar?.cancel() }
     override func viewWillMove(toWindow newWindow: NSWindow?) {
-      if newWindow == nil, let win = titledWindow {
-        if win.toolbar == nil { win.titlebarAppearsTransparent = savedTransparency }
-        titledWindow = nil
+      if newWindow == nil {
+        pendingTitlebar?.cancel()
+        pendingTitlebar = nil
+        if let win = titledWindow {
+          if win.toolbar == nil {
+            win.titlebarAppearsTransparent = savedTransparency
+            win.titlebarSeparatorStyle = savedSeparator
+          }
+          titledWindow = nil
+        }
       }
       super.viewWillMove(toWindow: newWindow)
     }
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
+      pendingTitlebar?.cancel()
+      pendingTitlebar = nil
       guard let win = unsafe window, titledWindow !== win, win.toolbar == nil else { return }
-      (titledWindow, savedTransparency, win.titlebarAppearsTransparent) = (
-        win, win.titlebarAppearsTransparent, true
-      )
+      // Defer past `NSWindow.setContentViewController` so AppKit finishes ordering `contentView`
+      // behind `NSTitlebarContainerView` before toggling titlebar transparency.
+      pendingTitlebar = Task { @MainActor [weak self, weak win] in
+        guard let self, let win, !Task.isCancelled,
+          unsafe self.window === win, self.titledWindow !== win, win.toolbar == nil
+        else { return }
+        (self.titledWindow, self.savedTransparency, self.savedSeparator) = (
+          win, win.titlebarAppearsTransparent, win.titlebarSeparatorStyle
+        )
+        (win.titlebarAppearsTransparent, win.titlebarSeparatorStyle) = (true, .none)
+      }
     }
   #endif
 }
