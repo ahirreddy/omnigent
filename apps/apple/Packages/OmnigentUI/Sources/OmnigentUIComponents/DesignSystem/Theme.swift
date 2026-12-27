@@ -389,6 +389,10 @@ public final class ThemeBackdrop: NativeLayoutView {
       background.addSublayer(glow)
     }
   }
+  /// Re-resolves this backdrop's current style and corner radius against `context`.
+  public func reconfigure(in context: NativeViewContext) {
+    if let last { configure(last.style, in: context, radius: last.radius) }
+  }
   /// Updates the backdrop only when its resolved appearance changes.
   public func configure(_ style: Style, in context: NativeViewContext, radius: CGFloat = 0) {
     let next = Appearance(style: style, palette: context.omnigentTheme.palette(for: context.colorScheme), dark: context.isDark, contrast: context.colorSchemeContrast == .increased, solid: context.accessibilityReduceTransparency, flat: context.flattensGlass, radius: radius)

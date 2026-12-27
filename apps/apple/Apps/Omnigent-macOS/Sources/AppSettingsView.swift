@@ -92,7 +92,7 @@ extension Locale {
       Sec(
         "Browser", footer: "\(BUI.engineFooter(preferences: prefs))",
         rows: [BUI.engine(preferences: prefs, provider: services.browserProvider)]),
-      Sec(content: BUI.browsing(environment: brw)),
+      Sec(rows: [BUI.browsing(environment: brw)]),
     ]
     if services.desktop.localServer.capability.isAvailable {
       secs.append(TrustedSSHHostsView(hosts: .shared, browser: brw).section)

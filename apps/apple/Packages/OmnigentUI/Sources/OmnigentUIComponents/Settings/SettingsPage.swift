@@ -80,7 +80,10 @@
       guard let dest else { return }
       var values = ctx
       reveal.update(&values)
-      if let pane { dest.update(pane, values) } else {
+      if let pane {
+        dest.update(pane, values)
+        pane.reconfigureThemeBackdrops(in: values)
+      } else {
         let next = dest.make(values)
         pane = next
         addSubview(next)
@@ -386,12 +389,13 @@
       let (inset, gap) = (Theme.Spacing.large, Theme.Spacing.medium)
       let width = max(0, rect.width - 2 * inset)
       var top = Theme.Spacing.small
-      for control in [back as NSView, heading] {
-        let size = control.intrinsicContentSize
-        let controlW = min(width, ceil(size.width))
-        control.place(x: rightToLeft ? rect.width - inset - controlW : inset, y: top, width: controlW, height: ceil(size.height))
-        top = control.frame.maxY + gap
-      }
+      let backSize = back.intrinsicContentSize
+      let backW = min(width, ceil(backSize.width))
+      back.place(x: rightToLeft ? rect.width - inset - backW : inset, y: top, width: backW, height: ceil(backSize.height))
+      top = back.frame.maxY + gap
+      heading.align(rightToLeft ? .right : .left)
+      heading.place(x: inset, y: top, width: width, height: ceil(heading.intrinsicContentSize.height))
+      top = heading.frame.maxY + gap
       if let field {
         field.place(x: inset, y: top, width: width, height: ceil(field.intrinsicContentSize.height))
         top = field.frame.maxY + gap

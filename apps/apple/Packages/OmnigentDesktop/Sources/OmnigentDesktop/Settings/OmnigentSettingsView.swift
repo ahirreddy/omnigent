@@ -330,7 +330,7 @@ final class SettingsDocument: NSView {
         entries.append(Entry(key: part, view: view, margin: margin, gap: rowIdx == 0 ? gap + margin : 20, height: { ctrl.height(view, $0) }))
       }
       if sec.drawsCard { cards.append(start..<entries.count) }
-      gap = sec.drawsCard ? 40 : 0
+      gap = sec.drawsCard ? 40 : 28
       if let footer = sec.footer {
         appendLabel(.footer(idx), title: footer, heading: false, gap: 16, in: env)
         gap = 32

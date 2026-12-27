@@ -109,6 +109,7 @@ final class SwitchGroupsView: NativeSlot {
   }
   func apply(_ ctx: NativeViewContext) {
     self.ctx = ctx
+    reconfigureThemeBackdrops(in: ctx)
     monitor.watch(ctx.settingsDefaults) { [weak self] in self?.refresh() }
     refresh()
   }

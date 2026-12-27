@@ -78,6 +78,7 @@ final class SettingsColumn: NativeSlot {
   func onUpdate(_ update: @escaping (NativeViewContext) -> Void) { updates.append(update) }
   func apply(_ ctx: NativeViewContext) {
     self.ctx = ctx
+    reconfigureThemeBackdrops(in: ctx)
     defaults.watch(ctx.settingsDefaults) { [weak self] in self?.refresh() }
     refresh()
   }
@@ -136,6 +137,13 @@ final class SettingsColumn: NativeSlot {
     }
     let size = hRow(6, [readout, stepper])
     return showsLabel ? ContentPair(ctx.caption(label), size) : size
+  }
+}
+extension NativeView {
+  /// Re-resolves every ``ThemeBackdrop`` in this view subtree for `context`.
+  func reconfigureThemeBackdrops(in context: NativeViewContext) {
+    if let backdrop = self as? ThemeBackdrop { backdrop.reconfigure(in: context) }
+    for child in subviews { child.reconfigureThemeBackdrops(in: context) }
   }
 }
 func settingsGroup(_ title: String? = nil, footer: String? = nil, in ctx: NativeViewContext, rows: [NativeView]) -> NativeStack {
@@ -280,6 +288,7 @@ final class SettingsSwitchView: NativeLayoutView {
     addSubview(toggle)
     toggle.onChange = { [weak self] in self?.row?.isOn = $0 }
     makeTransparentDrawing(redraw: true)
+    onAppearanceChange { [weak self] in self?.setNeedsRedraw() }
     setAccessibleElements([toggle])
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize { size(at: limit.width) }

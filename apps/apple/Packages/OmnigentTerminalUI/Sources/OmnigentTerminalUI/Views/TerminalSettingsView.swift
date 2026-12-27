@@ -221,6 +221,7 @@ private final class TerminalSetting: NativeLayoutView {
   let caption: NativeLabel, control: NativeControl
   private let companion: NativeChoicePicker?
   private var reveal: NativeSettingsRowReveal?
+  private var lastContext = NativeViewContext()
   init(_ title: String, id: String, control: NativeControl, companion: NativeChoicePicker? = nil, revealRow: @escaping (NativeView) -> Void) {
     (self.control, self.companion, caption) = (control, companion, NativeLabel(title, font: .preferredFont(forTextStyle: .body)))
     super.init(frame: .zero)
@@ -230,12 +231,21 @@ private final class TerminalSetting: NativeLayoutView {
     control.identify(id, label: title)
     companion?.identify(id + "-choices", label: title)
     reveal = NativeSettingsRowReveal(id, row: self, control: control, reveal: revealRow)
-    attachmentDidChange = { [weak self] in if $0 { self?.reveal?.revealIfMounted() } }
+    attachmentDidChange = { [weak self] attached in
+      guard attached, let self else { return }
+      self.refreshSurface()
+      self.reveal?.revealIfMounted()
+    }
+    onAppearanceChange { [weak self] in self?.refreshSurface() }
   }
   func update(_ context: NativeViewContext) {
+    lastContext = context
     control.isEnabled = context.isEnabled
     companion?.isEnabled = context.isEnabled
-    setSurface(background: reveal?.update(in: context) ?? .groupedSurfaceFill, cornerRadius: 8)
+    refreshSurface()
+  }
+  private func refreshSurface() {
+    setSurface(background: reveal?.update(in: lastContext) ?? .groupedSurfaceFill, cornerRadius: 8)
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? bounds.width
