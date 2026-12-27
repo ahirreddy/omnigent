@@ -39,6 +39,8 @@ public import OmnigentCoreFFI
         (nativeSubmissionModes, nativeQueue, unconfirmedQueueStart) = (nil, nil, nil)
         nativeQueueIsStale = false
         queueReadRevision &+= 1
+        retiredNativeQueueIDs.removeAll()
+        recentlyRetiredQueueTexts.removeAll()
       }
       if configuration != oldValue { refreshRules() }
     }
@@ -54,6 +56,8 @@ public import OmnigentCoreFFI
   var unconfirmedQueueStart: (action: String, stillOffered: Bool)?
   @ObservationIgnored var queueReadRevision = 0
   @ObservationIgnored var submissionHarnessRevision = 0
+  @ObservationIgnored var retiredNativeQueueIDs: Set<String> = []
+  @ObservationIgnored var recentlyRetiredQueueTexts: [String: Date] = [:]
   let submissionModesRead = ConfigurationRead<NativeSubmissionModes>()
   /// Their display labels.
   public internal(set) var configurationLabels: ConfigurationLabels?

@@ -233,25 +233,20 @@ import OmnigentPlatform
     }
   }
   struct TranscriptAwaitingPrompt: Equatable {
-    let state: PromptRunState
-    let (title, identifier): (String, String)
-    let attributedTitle: AttrStr
-    let (width, captionHeight): (CGFloat, CGFloat)
-    let labelFrame: CGRect
-    let buttonFrame: CGRect?
-    let submission: Submission?
     struct Submission: Equatable {
       let (title, identifier): (String, String)
       let isEnabled: Bool
       let unavailableReason: String?
       init?(rowID: String, values: TabCtx?) {
-        guard let values, let act = values.conversationActions.pendingSubmission?(rowID) else { return nil }
+        guard let values, let act = values.conversationActions.pendingSubmission?(rowID),
+          values.isEnabled && act.isEnabled
+        else { return nil }
         (title, identifier, isEnabled, unavailableReason) = (
-          act.title(locale: values.locale), "message-submit-now-\(rowID)", values.isEnabled && act.isEnabled, act.unavailableReason
+          act.title(locale: values.locale), "message-submit-now-\(rowID)", true, act.unavailableReason
         )
       }
     }
-    private static let (measuringButton, measuringLabel) = (makeButton(), makeLabel())
+    private static let measuringButton = makeButton()
     static func makeButton() -> NSButton {
       let btn = NSButton(title: "", target: nil, action: nil)
       configure(btn)
@@ -261,51 +256,21 @@ import OmnigentPlatform
       (btn.isBordered, btn.controlSize, btn.bezelStyle) = (true, .small, .rounded)
       btn.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
     }
-    static func makeLabel() -> NSTextField {
-      let lbl = NativeLabel("", secondary: true)
-      lbl.align(.right)
-      lbl.font = .preferredFont(forTextStyle: .caption1)
-      return lbl
-    }
-    var height: CGFloat { captionHeight + Gap.tiny + Theme.Control.target }
-    init?(_ msg: TrMsg, style: TranscriptTableTextStyle, width: CGFloat) {
-      guard msg.row.awaitingAgentSince != nil else { return nil }
-      let ctx = style.environment.values ?? TabCtx()
-      let resolved = msg.decoration.promptState ?? (msg.row.isQueuedPending ? .queued : .submitted)
-      submission = Submission(rowID: msg.row.id, values: style.environment.values)
-      (state, title) = (resolved, MessageActionRow.awaitingCaption(state: resolved, locale: ctx.locale, reason: submission?.unavailableReason))
-      let attributed = MutAttrStr(
-        attributedString: MessageActionRow.awaitingAttributed(
-          state: resolved, reason: submission?.unavailableReason, font: ctx.font(.caption1), locale: ctx.locale, in: ctx))
-      let para = NSMutableParagraphStyle()
-      para.alignment = alignRTL(!ctx.isRightToLeft)
-      attributed.addAttribute(.paragraphStyle, value: para, range: nsRange(0, attributed.length))
-      (attributedTitle, identifier, self.width) = (attributed, "awaiting-agent-\(msg.row.id)", width)
-      Self.measuringLabel.attributedStringValue = attributed
-      guard let submission else {
-        captionHeight = RoutingText.height(Self.measuringLabel, width: width)
-        (labelFrame, buttonFrame) = (cgRect(0, 0, width, captionHeight), nil)
-        return
-      }
-      Self.measuringButton.title = submission.title
-      let size = Self.measuringButton.intrinsicContentSize
-      let (btnW, btnH) = (min(width, ceil(size.width)), max(Theme.Control.target, ceil(size.height)))
-      let rem = width - btnW - Gap.small
-      let stacked = rem < 120
-      let textW = stacked ? width : rem
-      let textH = RoutingText.height(Self.measuringLabel, width: textW)
-      captionHeight = stacked ? textH + Gap.tiny + btnH : max(textH, btnH)
-      labelFrame = cgRect(0, stacked ? 0 : floor((captionHeight - textH) / 2), textW, textH)
-      buttonFrame = cgRect(width - btnW, stacked ? captionHeight - btnH : floor((captionHeight - btnH) / 2), btnW, btnH)
+    static func buttonSize(for submission: Submission, maxWidth: CGFloat) -> CGSize {
+      measuringButton.title = submission.title
+      let size = measuringButton.intrinsicContentSize
+      return cgSize(min(maxWidth, ceil(size.width)), min(Gap.extraSmall + Gap.row - 2, ceil(size.height)))
     }
   }
   struct TranscriptTableTextFrames: Equatable {
-    var (entries, bubble, belowBubble, avatar, worked) = ([] as [CGRect], nil as CGRect?, nil as CGRect?, nil as CGRect?, nil as CGRect?)
+    var (entries, bubble, belowBubble, submitButton, avatar, worked) = (
+      [] as [CGRect], nil as CGRect?, nil as CGRect?, nil as CGRect?, nil as CGRect?, nil as CGRect?
+    )
     var (actionsTop, actionsLineHeight, actionsTrailing, content, height) = (CGFloat(0), CGFloat(0), CGFloat(0), CGRect.zero, CGFloat(0))
     init(
       role: TrMsg.Role, gaps: [CGFloat], sizes: [CGSize], metrics: TranscriptTableTextMetrics,
       workedHeight: CGFloat?, belowBubbleSize: CGSize? = nil, belowBubbleFitsInRowGap: Bool = false,
-      hasAvatar: Bool = false, hasFooter: Bool = true, awaitingHeight: CGFloat = 0
+      submitButtonSize: CGSize? = nil, hasAvatar: Bool = false, hasFooter: Bool = true
     ) {
       actionsTrailing = metrics.columnX + metrics.columnWidth
       func placeEntries(originX: CGFloat, startY: CGFloat) -> CGFloat {
@@ -340,23 +305,35 @@ import OmnigentPlatform
         let bubbleH = placeEntries(originX: bubbleX + Gap.large, startY: Gap.bubbleVertical) + Gap.bubbleVertical
         bubble = cgRect(bubbleX, 0, bubbleW, bubbleH)
         var bottom = max(bubbleH, avatar?.maxY ?? 0)
+        var laneTrailing = actionsTrailing
+        if let btnSize = submitButtonSize {
+          let laneH = Gap.extraSmall + Gap.row
+          let btnY = bottom + max(1, floor((laneH - btnSize.height) / 2))
+          let rect = cgRect(laneTrailing - btnSize.width, btnY, btnSize.width, btnSize.height)
+          submitButton = rect
+          laneTrailing = rect.minX - Gap.small
+        }
         if let below = belowBubbleSize {
-          let rect = cgRect(actionsTrailing - below.width, bottom + Gap.extraSmall, below.width, below.height)
-          belowBubble = rect
           if belowBubbleFitsInRowGap {
-            actionsTrailing = rect.minX - Gap.small
+            let y: CGFloat =
+              if let btn = submitButton {
+                max(bottom + 1, floor(btn.midY - below.height / 2))
+              } else {
+                bottom + Gap.extraSmall
+              }
+            let rect = cgRect(laneTrailing - below.width, y, below.width, below.height)
+            belowBubble = rect
+            laneTrailing = rect.minX - Gap.small
           } else {
+            let rect = cgRect(actionsTrailing - below.width, bottom + Gap.extraSmall, below.width, below.height)
+            belowBubble = rect
             bottom += Gap.extraSmall + below.height
           }
         }
+        actionsTrailing = laneTrailing
         actionsTop = bottom
         content = cgRect(metrics.columnX, 0, metrics.columnWidth, bottom + Gap.extraSmall)
         height = (bottom + Gap.extraSmall + Gap.row).rounded(.up)
-        if awaitingHeight > 0 {
-          actionsTop = content.maxY
-          content.size.height += awaitingHeight
-          height += awaitingHeight
-        }
       }
     }
   }
@@ -402,8 +379,7 @@ import OmnigentPlatform
         role: msg.role, gaps: msg.gaps, sizes: sizes, metrics: metrics,
         workedHeight: isAnswer ? msg.decoration.workedFor.map { _ in workedLabelHeight } : nil,
         belowBubbleSize: msg.belowBubble.map(measureAcc),
-        belowBubbleFitsInRowGap: msg.belowBubble?.fitsInRowGap == true, hasAvatar: msg.avatar != nil,
-        awaitingHeight: TranscriptAwaitingPrompt(msg, style: style, width: metrics.columnWidth)?.height ?? 0
+        belowBubbleFitsInRowGap: msg.belowBubble?.fitsInRowGap == true, hasAvatar: msg.avatar != nil
       ).height
     }
     private static func accessorySize(

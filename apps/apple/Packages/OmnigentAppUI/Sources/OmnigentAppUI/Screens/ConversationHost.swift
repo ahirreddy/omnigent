@@ -442,10 +442,13 @@ struct ClaudeTerminalQueue: Equatable {
 @Observable @MainActor final class ClaudeQueuePresentation {
   var visible: ClaudeTerminalQueue?
   var pressedIDs: [String] = []
+  var submitOfferTick = 0
 }
 extension ConversationContainer {
+  private static let submitNowGrace: TimeInterval = 1.5
   func watchNativeQueue(_ presentation: ClaudeQueuePresentation) async {
     let composer = conversation.composer
+    var armedRows: Set<String> = []
     while !Task.isCancelled {
       let visible = legacyClaudeQueue()
       if visible != presentation.visible { presentation.visible = visible }
@@ -455,6 +458,10 @@ extension ConversationContainer {
         presentation.pressedIDs = []
       }
       let waiting = composer.nativeQueue?.items.isEmpty == false
+      let nextArmed = waiting
+        ? conversation.pendingMessages.armedAwaitingRowIDs(grace: Self.submitNowGrace) : []
+      if !nextArmed.subtracting(armedRows).isEmpty { presentation.submitOfferTick &+= 1 }
+      armedRows = nextArmed
       guard conversation.isRunning || waiting,
         (try? await Task.sleep(for: .seconds(waiting ? 1 : 3))) != nil
       else { return }
@@ -463,35 +470,26 @@ extension ConversationContainer {
   }
   func pendingSubmission(for rowID: String) -> PendingSubmission? {
     let composer = conversation.composer
+    _ = local.legacyQueue.submitOfferTick
     guard isSessionOwner, !ComposerAdapter.isReadOnly(conversation),
+      !composer.nativeQueueIsStale, composer.startingQueueAction == nil,
+      ComposerAdapter.availability(conversation).reason == nil,
       let queue = composer.nativeQueue,
-      let input = conversation.pendingMessages.input(for: rowID, in: queue)
+      let input = conversation.pendingMessages.input(for: rowID, in: queue),
+      let awaiting = conversation.pendingMessages.awaitingInfo(for: rowID)
     else { return nil }
     let all = queue.scope == "all" || queue.scope == "pending"
     let action =
       queue.scope == "pending"
       ? terminalSubmission(local.legacyQueue) : (all ? queue.items.first?.action : input.action)
-    let reason: String? = {
-      if let reason = ComposerAdapter.availability(conversation).reason { return reason }
-      if composer.nativeQueueIsStale { return "Waiting for the queue to reconnect" }
-      if composer.startingQueueAction != nil { return "Starting queued input…" }
-      guard action == nil else { return nil }
-      if queue.scope == "first", input.id != queue.items.first?.id {
-        return "Only the first queued message can start now"
-      }
-      guard queue.scope == "pending" else { return "Waiting for the agent to allow Submit now" }
-      guard usesClaudeTerminal else { return "This host doesn’t offer Submit now" }
-      let presentation = local.legacyQueue
-      if !presentation.pressedIDs.isEmpty { return "Submit now requested" }
-      guard let connection = harnessSurface?.connection,
-        case .attached(let readOnly) = connection.state
-      else { return "Waiting for Claude’s terminal to connect" }
-      if readOnly { return "The terminal is read-only" }
-      return presentation.visible?.ids == queue.items.map(\.id)
-        ? "Waiting for an empty terminal prompt" : "Waiting for Claude to confirm the queue"
-    }()
-    return PendingSubmission(startsAll: all && queue.items.count > 1, unavailableReason: reason) {
-      guard reason == nil, let action, isSessionOwner, composer.nativeQueue == queue,
+    guard let action else { return nil }
+    if !awaiting.explicitlyQueued,
+      Date().timeIntervalSince(awaiting.since) < Self.submitNowGrace
+    {
+      return nil
+    }
+    return PendingSubmission(startsAll: all && queue.items.count > 1) {
+      guard isSessionOwner, composer.nativeQueue == queue,
         !composer.nativeQueueIsStale, composer.startingQueueAction == nil,
         ComposerAdapter.availability(conversation).reason == nil,
         conversation.pendingMessages.input(for: rowID, in: queue)?.id == input.id

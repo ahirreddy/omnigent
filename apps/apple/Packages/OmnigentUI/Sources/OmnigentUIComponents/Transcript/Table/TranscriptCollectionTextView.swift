@@ -544,7 +544,7 @@ extension TrRow {
     private func render(_ row: Row, _ state: (values: TabCtx?, submission: PendingSubmission?)) -> CGFloat {
       configureSubmission(state.submission, id: row.id, enabled: state.values?.isEnabled == true)
       guard let ctx = state.values else { return 0 }
-      let showsActions = decoration.showsActions || row.awaitingAgentSince != nil
+      let showsActions = decoration.showsActions
       let items = showsActions ? MessageActionItem.items(for: row, actions: ctx.conversationActions, copy: ctx.copyWithConfirmation) : []
       var controls: [UIView] = syncMessageActionButtons(items, in: self, buttons: &buttons, font: style.captionFont, enabled: ctx.isEnabled)
       let stamp = (decoration.timestamp ?? row.awaitingAgentSince).map { MessageTimestamp.format($0, now: Date()) }

@@ -207,25 +207,64 @@ public struct PendingMessages: Equatable, Sendable {
   }
   /// Whether `item` already has a matching pending row in the transcript.
   public func tracks(_ item: HarnessQueueItem, in queue: HarnessQueue) -> Bool {
-    entries.contains { input(for: $0.rowID, in: queue)?.id == item.id }
+    entries.contains { match($0, in: queue)?.id == item.id }
+  }
+  /// When the pending row `rowID` was sent into a running turn, and whether it was explicitly queued.
+  public func awaitingInfo(for rowID: String) -> (since: Date, explicitlyQueued: Bool)? {
+    guard let entry = entries.first(where: { $0.rowID == rowID }),
+      let since = entry.awaitingAgentSince
+    else { return nil }
+    return (since, entry.submittedToQueue)
+  }
+  /// Pending row IDs sent into a running turn without explicit queuing that have waited at least `grace`.
+  public func armedAwaitingRowIDs(grace: TimeInterval, now: Date = Date()) -> Set<String> {
+    Set(entries.compactMap {
+      guard !$0.submittedToQueue, let since = $0.awaitingAgentSince,
+        now.timeIntervalSince(since) >= grace
+      else { return nil }
+      return $0.rowID
+    })
   }
   /// Relates a local prompt to its receipt. Native journals can assign independent IDs.
   public func input(for rowID: String, in queue: HarnessQueue) -> HarnessQueueItem? {
     guard let entry = entries.first(where: { $0.rowID == rowID }), entry.isAcknowledged,
       entry.awaitingAgentSince != nil
     else { return nil }
+    return match(entry, in: queue)
+  }
+  private func match(_ entry: Entry, in queue: HarnessQueue) -> HarnessQueueItem? {
     if let receipt = entry.pendingID {
-      if let match = queue.items.first(where: { $0.id == receipt }) { return match }
+      if let found = queue.items.first(where: { $0.id == receipt }) { return found }
       if queue.scope == "pending" { return nil }
     }
     guard !entry.text.isEmpty, entry.attachments.isEmpty,
-      !entries.contains(where: { $0.rowID != rowID && $0.text == entry.text })
+      !entries.contains(where: { $0.rowID != entry.rowID && $0.text == entry.text })
     else { return nil }
     let matches = queue.items.filter { $0.text.trimmed == entry.text }
     guard matches.count == 1, let input = matches.first,
-      !entries.contains(where: { $0.pendingID == input.id })
+      !entries.contains(where: { $0.rowID != entry.rowID && $0.pendingID == input.id })
     else { return nil }
     return input
+  }
+  static func matchedQueueInfo(for retired: [Entry], in queue: HarnessQueue?) -> (
+    ids: Set<String>, texts: Set<String>
+  ) {
+    var ids: Set<String> = []
+    var texts: Set<String> = []
+    for entry in retired {
+      if let pendingID = entry.pendingID { ids.insert(pendingID) }
+      if !entry.text.isEmpty { texts.insert(entry.text) }
+      guard let queue else { continue }
+      if let pendingID = entry.pendingID,
+        let found = queue.items.first(where: { $0.id == pendingID })
+      {
+        ids.insert(found.id)
+      } else if !entry.text.isEmpty, entry.attachments.isEmpty {
+        let matches = queue.items.filter { $0.text.trimmed == entry.text }
+        if matches.count == 1, let found = matches.first { ids.insert(found.id) }
+      }
+    }
+    return (ids, texts)
   }
   mutating func acknowledge(
     _ rowID: String, itemID: String?, pendingID: String? = nil, queued: Bool = false
@@ -243,9 +282,9 @@ public struct PendingMessages: Equatable, Sendable {
     entries.removeAll { $0.rowID == rowID }
     if entries.count != before { generation += 1 }
   }
-  mutating func retireEchoes(in transcript: [Row]) {
-    guard !entries.isEmpty else { return }
-    let before = entries.count
+  @discardableResult mutating func retireEchoes(in transcript: [Row]) -> [Entry] {
+    guard !entries.isEmpty else { return [] }
+    var retired: [Entry] = []
     let users = transcript.filter {
       $0.role == .user && !$0.isEphemeral && $0.startupDelivery == nil
     }
@@ -257,7 +296,7 @@ public struct PendingMessages: Equatable, Sendable {
         (row.startupDelivery == nil ? $0.itemID : $0.pendingID) == row.id
       }) {
         claimedRowIDs.insert(row.id)
-        entries.remove(at: idx)
+        retired.append(entries.remove(at: idx))
       }
     }
     for (pos, row) in users.enumerated() where !claimedRowIDs.contains(row.id) {
@@ -273,10 +312,11 @@ public struct PendingMessages: Equatable, Sendable {
         return row.attachments.elementsEqual(entry.attachments) { $0.title == $1.title }
       }) {
         claimedRowIDs.insert(row.id)
-        entries.remove(at: echoed)
+        retired.append(entries.remove(at: echoed))
       }
     }
-    if entries.count != before { generation += 1 }
+    if !retired.isEmpty { generation += 1 }
+    return retired
   }
   static func attachment(id: String, name: String, mediaType: String?, isImage: Bool) -> Attachment
   {

@@ -54,7 +54,7 @@ struct TranscriptTableTextMessage {
   }
   private static func promptStatus(_ msg: Row, decoration: MessageDecoration) -> Acc? {
     msg.startupDelivery.map(Acc.startupDelivery) ?? (msg.interrupted ? .interrupted : nil)
-      ?? (msg.awaitingAgentSince == nil ? decoration.promptState.map(Acc.promptState) : nil)
+      ?? decoration.promptState.map(Acc.promptState)
   }
   static func make(
     _ row: TrRow, ramp: TypeRamp, expandsPrompt: Bool = false, expandsOrigin: Bool = false,

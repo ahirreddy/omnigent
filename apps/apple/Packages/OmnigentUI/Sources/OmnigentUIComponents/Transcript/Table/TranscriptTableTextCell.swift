@@ -22,9 +22,9 @@ import QuartzCore
     private(set) var (kind, message, accessoryViews) = (
       nil as TrCellKind?, nil as TrMsg?, [] as [any TranscriptTableAccessorySurface]
     )
-    var (runs, nextResizeWidth, workedLabel, actionsView, awaitingPrompt, submissionChanges) = (
+    var (runs, nextResizeWidth, workedLabel, actionsView, awaitingSubmission, submitNowButton, submissionChanges) = (
       [] as [TranscriptTableTextRun], nil as ResizeWidth?, nil as NativeLabel?, nil as TranscriptMessageActionsView?,
-      nil as TranscriptAwaitingPrompt?, nil as NativeObservation?
+      nil as TranscriptAwaitingPrompt.Submission?, nil as NSButton?, nil as NativeObservation?
     )
     var (actionsTop, actionsLineHeight, actionsTrailing, contentFrame) = (CGFloat(0), CGFloat(0), CGFloat(0), CGRect.zero)
     var (avatarView, isHovered, hoverArea) = (nil as AuthorAvatar.View?, false, nil as NSTrackingArea?)
@@ -84,7 +84,8 @@ import QuartzCore
     }
     private func layoutMessage(_ msg: TrMsg, metrics: TranscriptTableTextMetrics, textWidth: CGFloat) -> Bool {
       let prev = idealHeight
-      awaitingPrompt = TranscriptAwaitingPrompt(msg, style: style, width: metrics.columnWidth)
+      awaitingSubmission = msg.row.awaitingAgentSince == nil
+        ? nil : TranscriptAwaitingPrompt.Submission(rowID: msg.row.id, values: style.environment.values)
       idealHeight = msg.role == .answer
         ? layOutAnswer(metrics: metrics, textWidth: textWidth, message: msg)
         : layOutPrompt(metrics: metrics, textWidth: textWidth, message: msg)
@@ -194,7 +195,10 @@ import QuartzCore
       endFlash()
       for run in runs { run.release() }
       for view in accessoryViews { release(view) }
-      (nextResizeWidth, shownRow, runs, accessoryViews, shown, message) = (nil, nil, [], [], nil, nil)
+      submitNowButton?.isHidden = true
+      (nextResizeWidth, shownRow, runs, accessoryViews, shown, message, awaitingSubmission, submissionChanges) = (
+        nil, nil, [], [], nil, nil, nil, nil
+      )
     }
     private var awaitsRasters: Bool {
       message?.row.isStreaming != true && style.drawsAhead && runs.contains {
@@ -246,7 +250,10 @@ import QuartzCore
       submissionChanges = changes
       changes.bind(
         { [env = style.environment, id = row.id] in TranscriptAwaitingPrompt.Submission(rowID: id, values: env.values) },
-        update: { [weak self] act in if let self, act != awaitingPrompt?.submission { blockSizeChanged() } })
+        update: { [weak self] act in if let self, act != awaitingSubmission { blockSizeChanged() } })
+    }
+    @objc private func submitPendingPrompt() {
+      message?.submitPendingIfEnabled(in: style.environment.values)
     }
     private func notePrewarm(_ prewarm: MessageTextPrewarm, width: CGFloat) {
       guard let palette = style.palette, width >= MessageTextContentView.minimumWidth else { return }
@@ -255,6 +262,7 @@ import QuartzCore
     private func layOutAnswer(metrics: TranscriptTableTextMetrics, textWidth: CGFloat, message msg: TrMsg) -> CGFloat {
       bubbleView.isHidden = true
       avatarView?.isHidden = true
+      submitNowButton?.isHidden = true
       if !msg.row.isStreaming { notePrewarm(.shared, width: textWidth) }
       let frames = TranscriptTableTextFrames(
         role: .answer, gaps: msg.gaps, sizes: entrySizes(of: msg, textWidth: textWidth, fillsWidth: true), metrics: metrics,
@@ -278,13 +286,27 @@ import QuartzCore
       workedLabel?.isHidden = true
       if msg.avatar == nil { notePrewarm(.prompts, width: textWidth) }
       let below = msg.belowBubble == nil ? nil : accessoryViews.last
+      let btnSize = awaitingSubmission.map {
+        TranscriptAwaitingPrompt.buttonSize(for: $0, maxWidth: metrics.columnWidth)
+      }
       let frames = TranscriptTableTextFrames(
         role: .user, gaps: msg.gaps, sizes: entrySizes(of: msg, textWidth: textWidth, fillsWidth: false), metrics: metrics,
         workedHeight: nil, belowBubbleSize: below?.idealSize,
-        belowBubbleFitsInRowGap: msg.belowBubble?.fitsInRowGap == true, hasAvatar: msg.avatar != nil,
-        awaitingHeight: awaitingPrompt?.height ?? 0)
+        belowBubbleFitsInRowGap: msg.belowBubble?.fitsInRowGap == true,
+        submitButtonSize: btnSize, hasAvatar: msg.avatar != nil)
       place(frames, message: msg)
       if let below, let frame = frames.belowBubble { below.frame = frame }
+      if let sub = awaitingSubmission, let frame = frames.submitButton {
+        let btn = ensure(&submitNowButton) {
+          let ctrl = TranscriptAwaitingPrompt.makeButton()
+          ctrl.setPrimaryAction(target: self, action: #selector(submitPendingPrompt))
+          return ctrl
+        }
+        (btn.title, btn.isEnabled, btn.frame, btn.isHidden) = (sub.title, sub.isEnabled, frame, false)
+        btn.identify(sub.identifier)
+      } else {
+        submitNowButton?.isHidden = true
+      }
       if let author = msg.avatar, let frame = frames.avatar {
         let view = ensure(&avatarView) { AuthorAvatar.View() }
         view.show(name: author)
@@ -506,7 +528,7 @@ import QuartzCore
   extension TranscriptTableTextCell: TranscriptFlashRow {
     var flashFrame: CGRect { contentFrame.insetBy(dx: -Gap.small, dy: -Gap.small) }
     var revealsActions: Bool {
-      awaitingPrompt != nil || isHovered || message?.decoration.showsActions == true || hasKeyboardFocus || Self.assistive.voiceOverIsOn()
+      isHovered || message?.decoration.showsActions == true || hasKeyboardFocus || Self.assistive.voiceOverIsOn()
     }
     func refreshActions(animated: Bool = false) {
       let fades = animated && !(style.environment.values?.accessibilityReduceMotion ?? false)
@@ -517,11 +539,10 @@ import QuartzCore
       let view = ensure(&actionsView) {
         let view = TranscriptMessageActionsView()
         view.focusChanged = { [weak self] in self?.focusMoved() }
-        view.submitPending = { [weak self] in self?.message?.submitPendingIfEnabled(in: self?.style.environment.values) }
         return view
       }
       let items = MessageActionItem.items(for: msg.row, actions: ctx.conversationActions, copy: ctx.copyWithConfirmation)
-      view.show(items, timestamp: msg.decoration.timestamp ?? msg.row.awaitingAgentSince, hover: style.palette?.hover, awaiting: awaitingPrompt)
+      view.show(items, timestamp: msg.decoration.timestamp ?? msg.row.awaitingAgentSince, hover: style.palette?.hover)
       let size = view.frame.size
       let top = actionsLineHeight > 0 ? actionsTop + ((actionsLineHeight - size.height) / 2).rounded() : actionsTop
       view.frame = cgRect(actionsTrailing - size.width, top, size.width, size.height)
@@ -575,7 +596,8 @@ import QuartzCore
     func focusMoved() { MainRunLoop.onMain { [weak self] in self?.refreshActions(animated: true) } }
     var hasKeyboardFocus: Bool {
       guard let responder = unsafe window?.firstResponder as? NSView else { return false }
-      return responder === self || (actionsView.map { responder.isDescendant(of: $0) } ?? false)
+      return responder === self || responder === submitNowButton
+        || (actionsView.map { responder.isDescendant(of: $0) } ?? false)
     }
     override var focusRingMaskBounds: NSRect { contentFrame }
     override func drawFocusRingMask() {
@@ -639,12 +661,9 @@ import QuartzCore
   }
   final class TranscriptMessageActionsView: TranscriptFlippedView {
     private(set) var (buttons, isShown) = ([] as [TranscriptMessageActionButton], false)
-    var (focusChanged, submitPending): ((() -> Void)?, (() -> Void)?) = (nil, nil)
+    var focusChanged: (() -> Void)?
     private let timestamp = NativeLabel("", secondary: true, lines: 1)
     private var buttonMap: [MessageActionItem.Kind: TranscriptMessageActionButton] = [:]
-    private var (submitButton, awaitingLabel, shownAwaiting) = (
-      nil as NSButton?, nil as NSTextField?, nil as TranscriptAwaitingPrompt?
-    )
     private var (shownIDs, shownTimestamp) = ([] as [String], nil as String?)
     init() {
       super.init(frame: .zero)
@@ -655,10 +674,6 @@ import QuartzCore
     func setShown(_ shown: Bool, animated: Bool) {
       guard shown != isShown || (shown && (isHidden || alphaValue < 1)) else { return }
       isShown = shown
-      if !shown, shownAwaiting != nil {
-        shownAwaiting = nil
-        layOutControls()
-      }
       guard animated, Theme.Motion.isEnabled else {
         setOpacity(1)
         isHidden = !shown
@@ -674,11 +689,11 @@ import QuartzCore
         setOpacity(1)
       }
     }
-    func show(_ items: [MessageActionItem], timestamp date: Date?, hover: NSColor? = nil, awaiting: TranscriptAwaitingPrompt? = nil) {
+    func show(_ items: [MessageActionItem], timestamp date: Date?, hover: NSColor? = nil) {
       let stamp = date.map { MessageTimestamp.format($0, now: Date()) }
       let ids = items.map(\.identifier)
-      let layoutDirty = ids != shownIDs || stamp != shownTimestamp || shownAwaiting != awaiting
-      (shownIDs, shownTimestamp, shownAwaiting) = (ids, stamp, awaiting)
+      let layoutDirty = ids != shownIDs || stamp != shownTimestamp
+      (shownIDs, shownTimestamp) = (ids, stamp)
       buttons = syncMessageActionButtons(items, in: self, buttons: &buttonMap) { [weak self] btn in
         btn.hoverColor = hover
         btn.focusChanged = { [weak self] in self?.focusChanged?() }
@@ -701,41 +716,8 @@ import QuartzCore
       } else if !buttons.isEmpty {
         leading -= Gap.medium
       }
-      guard let awaiting = shownAwaiting else {
-        awaitingLabel?.isHidden = true
-        submitButton?.isHidden = true
-        setFrameSize(cgSize(max(0, leading), target))
-        return
-      }
-      let wid = max(leading, awaiting.width)
-      layOutAwaiting(awaiting, width: wid)
-      for ctrl in (buttons as [NSView]) + [timestamp] {
-        ctrl.frame = ctrl.frame.offsetBy(dx: wid - leading, dy: awaiting.height - target)
-      }
-      setFrameSize(cgSize(wid, awaiting.height))
+      setFrameSize(cgSize(max(0, leading), target))
     }
-    private func layOutAwaiting(_ awaiting: TranscriptAwaitingPrompt, width: CGFloat) {
-      let lbl = ensure(&awaitingLabel) { TranscriptAwaitingPrompt.makeLabel() }
-      let offset = width - awaiting.width
-      (lbl.isHidden, lbl.attributedStringValue, lbl.frame) = (
-        false, awaiting.attributedTitle, awaiting.labelFrame.offsetBy(dx: offset, dy: 0)
-      )
-      lbl.identify(awaiting.identifier)
-      if let sub = awaiting.submission, let frame = awaiting.buttonFrame {
-        let btn = ensure(&submitButton) {
-          let ctrl = TranscriptAwaitingPrompt.makeButton()
-          ctrl.setPrimaryAction(target: self, action: #selector(submitNow))
-          return ctrl
-        }
-        (btn.title, btn.isEnabled, btn.frame, btn.isHidden) = (sub.title, sub.isEnabled, frame.offsetBy(dx: offset, dy: 0), false)
-        btn.setToolTip(sub.unavailableReason)
-        btn.identify(sub.identifier)
-        btn.setAccessibilityHelpOptional(sub.unavailableReason)
-      } else {
-        submitButton?.isHidden = true
-      }
-    }
-    @objc private func submitNow() { submitPending?() }
   }
   @MainActor struct TranscriptTableAssistive {
     var keyboardNavigates: @MainActor () -> Bool = { NSApplication.shared.isFullKeyboardAccessEnabled }

@@ -26,10 +26,11 @@ extension ComposerStore {
     do {
       let snapshot = try await core.harnessQueue(sessionId: sessionID)
       guard !Task.isCancelled, rev == queueReadRevision else { return }
-      set(\.nativeQueue, snapshot)
+      let filtered = filterRetiredNativeQueue(snapshot)
+      set(\.nativeQueue, filtered)
       nativeQueueIsStale = false
       if let review = unconfirmedQueueStart {
-        if snapshot?.items.contains(where: { $0.action == review.action }) == true {
+        if filtered?.items.contains(where: { $0.action == review.action }) == true {
           if !review.stillOffered { unconfirmedQueueStart?.stillOffered = true }
         } else {
           unconfirmedQueueStart = nil
@@ -40,6 +41,53 @@ extension ComposerStore {
         nativeQueueIsStale = true
       }
     }
+  }
+  func noteNewPendingMessage(_ text: String) {
+    let trimmed = text.trimmed
+    if !trimmed.isEmpty { recentlyRetiredQueueTexts.removeValue(forKey: trimmed) }
+  }
+  /// Drops echoed prompts from the cached queue immediately so stale snapshots never flash.
+  func retireNativeQueueItems(ids: Set<String>, texts: Set<String>) {
+    guard !ids.isEmpty || !texts.isEmpty else { return }
+    queueReadRevision &+= 1
+    retiredNativeQueueIDs.formUnion(ids)
+    let expiry = Date().addingTimeInterval(2.5)
+    for text in texts where !text.isEmpty { recentlyRetiredQueueTexts[text] = expiry }
+    guard let current = nativeQueue else { return }
+    let remaining = current.items.filter { item in
+      if retiredNativeQueueIDs.contains(item.id) { return false }
+      if texts.contains(item.text.trimmed) {
+        retiredNativeQueueIDs.insert(item.id)
+        return false
+      }
+      return true
+    }
+    if remaining.count != current.items.count {
+      set(\.nativeQueue, HarnessQueue(scope: current.scope, items: remaining))
+    }
+  }
+  private func filterRetiredNativeQueue(_ snapshot: HarnessQueue?) -> HarnessQueue? {
+    let now = Date()
+    recentlyRetiredQueueTexts = recentlyRetiredQueueTexts.filter { $0.value > now }
+    guard let snapshot else {
+      retiredNativeQueueIDs.removeAll()
+      return nil
+    }
+    let rawIDs = Set(snapshot.items.map(\.id))
+    retiredNativeQueueIDs.formIntersection(rawIDs)
+    guard !retiredNativeQueueIDs.isEmpty || !recentlyRetiredQueueTexts.isEmpty else {
+      return snapshot
+    }
+    let kept = snapshot.items.filter { item in
+      if retiredNativeQueueIDs.contains(item.id) { return false }
+      if recentlyRetiredQueueTexts[item.text.trimmed] != nil {
+        retiredNativeQueueIDs.insert(item.id)
+        return false
+      }
+      return true
+    }
+    return kept.count == snapshot.items.count
+      ? snapshot : HarnessQueue(scope: snapshot.scope, items: kept)
   }
   /// Asks the harness to start the input identified by its current action token.
   public func startNativeQueue(_ action: String) async {

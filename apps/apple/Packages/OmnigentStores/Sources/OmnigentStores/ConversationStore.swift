@@ -218,7 +218,11 @@ public import OmnigentCoreFFI
   }
   private func retireEchoedMessages() {
     composer.settleConfirmedSend()
-    if !pendingMessages.entries.isEmpty { pendingMessages.retireEchoes(in: rows) }
+    guard !pendingMessages.entries.isEmpty else { return }
+    let retired = pendingMessages.retireEchoes(in: rows)
+    guard !retired.isEmpty else { return }
+    let matched = PendingMessages.matchedQueueInfo(for: retired, in: composer.nativeQueue)
+    composer.retireNativeQueueItems(ids: matched.ids, texts: matched.texts)
   }
   private static func known(_ header: SessionHeader?) -> SessionHeader? {
     header?.isPlaceholder == true ? nil : header
@@ -357,6 +361,7 @@ public import OmnigentCoreFFI
   }
   func showSending(_ text: String, attachments: [Attachment] = []) -> String? {
     sendCount += 1
+    composer.noteNewPendingMessage(text)
     let settings = header?.settings
     let awaitsRead =
       isRunning
