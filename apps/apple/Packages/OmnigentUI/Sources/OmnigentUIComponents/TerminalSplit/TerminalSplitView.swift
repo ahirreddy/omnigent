@@ -442,10 +442,15 @@ private final class TerminalSplitSurface: NativeLayoutView {
     let controls = model?.state.map { state in
       WorkspacePaneDividers(
         layout: .terminal(preview ?? state.layout), source: .terminal(state.layout),
-        drag: { [weak self] path, ratio in self?.setPreview(state.layout.resizing(at: path, to: ratio)) },
+        drag: { [weak self] path, ratio in
+          guard let self else { return }
+          setPreview((preview ?? state.layout).resizing(at: path, to: ratio))
+        },
         commit: { [weak self] path, ratio in
-          self?.setPreview(nil)
-          self?.model?.resize(path, ratio)
+          guard let self else { return }
+          let next = (preview ?? state.layout).resizing(at: path, to: ratio)
+          setPreview(next == state.layout ? nil : next)
+          model?.resize(path, ratio)
         })
     }
     dividers.show(controls, in: context) { [weak self] in self?.setPreview(nil) }

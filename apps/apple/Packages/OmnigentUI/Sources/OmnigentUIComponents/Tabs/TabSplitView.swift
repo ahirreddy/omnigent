@@ -63,7 +63,7 @@ private struct TabSplitRegion: Equatable {
   var layout: WorkspaceDividerLayout? { tree.map(WorkspaceDividerLayout.tiled) ?? classic.map { _ in .classic(fraction, hinge: hinge) } }
   func preview(path: [Int], ratio: Double) -> Self {
     var next = self
-    if let tree { next.tree = tree.resizing(at: path, to: ratio) } else { next.fraction = ratio }
+    if let tree { next.tree = tree.resizing(at: path, to: ratio) } else { next.fraction = TabSplitState.clamp(ratio) }
     return next
   }
 }
@@ -112,10 +112,19 @@ private final class TabSplitSurface<Item: Identifiable>: NativeLayoutView {
     let divs: WorkspacePaneDividers? = if let lay = cur.layout, let base = saved.layout {
       WorkspacePaneDividers(
         layout: lay, source: base,
-        drag: { [weak self] in self?.setPreview(saved.preview(path: $0, ratio: $1)) },
+        drag: { [weak self] in
+          guard let self else { return }
+          setPreview((preview ?? saved).preview(path: $0, ratio: $1))
+        },
         commit: { [weak self] path, ratio in
-          self?.setPreview(nil)
-          if saved.tree != nil { self?.model?.actions.resizePane?(path, ratio) } else { self?.model?.actions.setSplitFraction?(ratio) }
+          guard let self else { return }
+          let next = (preview ?? saved).preview(path: path, ratio: ratio)
+          let commits: (() -> Void)? =
+            saved.tree != nil
+            ? self.model?.actions.resizePane.map { act in { act(path, ratio) } }
+            : self.model?.actions.setSplitFraction.map { act in { act(ratio) } }
+          setPreview(commits != nil && next != saved ? next : nil)
+          commits?()
         })
     } else { nil }
     let pres = WorkspacePaneOverlay.Presentation(dividers: divs, classic: cur.classic, fraction: cur.fraction, isTiled: cur.tree != nil, drop: drop, actions: model.actions)
