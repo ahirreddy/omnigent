@@ -220,7 +220,7 @@ struct BrowserDesignInputHandlers {
     var handlers = BrowserDesignInputHandlers(), cursor = NSCursor.crosshair
     weak var scrollTarget, pageKeyboard: NSView?
     private var tracking: NSTrackingArea?
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     func configure(model: BrowserTabModel, aims: Bool, scrolls: Bool, draws: Bool = false) {

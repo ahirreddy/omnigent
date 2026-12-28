@@ -97,7 +97,7 @@
     }
     /// Returns nil because the controls require a live updater.
     public required init?(coder: NSCoder) { nil }
-    public override var isFlipped: Bool { true }
+    nonisolated public override var isFlipped: Bool { true }
     private func addRow(_ title: String, detail: String, control: NSControl, id: String) {
       let (label, desc) = (NSTextField(wrappingLabelWithString: title), NSTextField(wrappingLabelWithString: detail))
       (desc.font, desc.textColor) = (.preferredFont(forTextStyle: .callout), .secondaryLabelColor)

@@ -250,12 +250,33 @@ nonisolated struct CLIToolArguments: Hashable, Sendable {
     }
     return items.map { Dictionary($0.map { ($0.key, $0.value) }) { first, _ in first } }
   }
+  private static func parseFieldLine(_ row: Substring) -> Field? {
+    let bytes = row.utf8
+    guard let first = bytes.first,
+      (first >= 65 && first <= 90) || (first >= 97 && first <= 122) || first == 95 || first == 45
+    else { return nil }
+    var idx = bytes.index(after: bytes.startIndex)
+    while idx < bytes.endIndex {
+      let byte = bytes[idx]
+      if byte == 58 {
+        let afterColon = bytes.index(after: idx)
+        guard afterColon < bytes.endIndex, bytes[afterColon] == 32 else { return nil }
+        let valueStart = bytes.index(after: afterColon)
+        return Field(key: String(row[..<idx]), value: String(row[valueStart...]))
+      }
+      let valid =
+        (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57)
+        || byte == 95 || byte == 46 || byte == 45
+      guard valid else { return nil }
+      bytes.formIndex(after: &idx)
+    }
+    return nil
+  }
   private static func pairs(_ text: Substring) -> [Field] {
-    let line = /(?<key>[A-Za-z_\-][A-Za-z0-9_.\-]*): (?<value>.*)/
     var pairs: [Field] = []
     for row in text.rawLines {
-      if let match = row.wholeMatch(of: line) {
-        pairs.append(Field(key: String(match.key), value: String(match.value)))
+      if let field = parseFieldLine(row) {
+        pairs.append(field)
         continue
       }
       if !pairs.isEmpty { pairs[pairs.count - 1].value += "\n\(row)" }

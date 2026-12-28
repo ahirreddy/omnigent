@@ -162,7 +162,7 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
     var (hiddenBlocks, overflows) = (Set<Int>(), [:] as [Int: MessageTextOverflowView])
     private var (accessibilityItems, accessibilityItemsAreBuilt) = ([] as [Any], false)
     static let (minimumWidth, unconstrainedWidth): (CGFloat, CGFloat) = (40, 10_000)
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     init(document: MsgDoc, isStreaming: Bool = false) {
       (self.document, self.isStreaming) = (document, isStreaming)
       prepared = document.takePreparedLayout()

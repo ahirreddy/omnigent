@@ -184,7 +184,7 @@ public nonisolated enum NativeHitTestBehavior: Equatable, Sendable { case normal
     }
   }
   #if os(macOS)
-    public override var isFlipped: Bool { true }
+    nonisolated public override var isFlipped: Bool { true }
     open override func layout() {
       super.layout()
       arrange(in: bounds)

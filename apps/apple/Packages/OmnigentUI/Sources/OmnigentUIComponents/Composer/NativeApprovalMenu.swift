@@ -178,8 +178,7 @@ struct NativeApprovalMenu {
       symbolColor = env.tint(tint)
     }
     func size(_ intrinsic: CGSize, proposal: ControlSizeLimit) -> CGSize {
-      let width = ceil(title.size(withAttributes: [.font: font]).width)
-      let overflow = touch ? max(0, width - ComposerBarMetrics.modeWidth) : 0
+      let overflow = touch ? max(0, ceil(title.size(withAttributes: [.font: font]).width) - ComposerBarMetrics.modeWidth) : 0
       return CGSize(
         width: min(proposal.width ?? .infinity, max(1, intrinsic.width - overflow)),
         height: touch ? max(Theme.Control.target, intrinsic.height) : intrinsic.height)
@@ -197,7 +196,7 @@ extension NativeApprovalMenu: NativeControlConfiguration {
     button.show(Face(self, environment: context.environment))
   }
   func measure(_ proposal: ControlSizeLimit, control view: Control, context: Context) -> CGSize? {
-    view.face?.size(view.intrinsicContentSize, proposal: proposal)
+    view.face?.size(view.measuredIntrinsicSize, proposal: proposal)
   }
   static func releaseControl(_ view: Control, coordinator: Void) { view.source = nil }
 }
@@ -210,6 +209,17 @@ final class ApprovalMenuButton: ApprovalMenuButtonBase {
   var source: NativeApprovalMenu?
   var locale = Locale.current
   private(set) var face: NativeApprovalMenu.Face?
+  private var cachedIntrinsicSize: CGSize?
+  var measuredIntrinsicSize: CGSize {
+    if let cachedIntrinsicSize { return cachedIntrinsicSize }
+    let size = intrinsicContentSize
+    cachedIntrinsicSize = size
+    return size
+  }
+  override func invalidateIntrinsicContentSize() {
+    cachedIntrinsicSize = nil
+    super.invalidateIntrinsicContentSize()
+  }
   override init(frame: CGRect) {
     super.init(frame: frame)
     identify("composer-approval-mode")
@@ -228,6 +238,7 @@ final class ApprovalMenuButton: ApprovalMenuButtonBase {
   func show(_ next: NativeApprovalMenu.Face) {
     guard next != face else { return }
     face = next
+    cachedIntrinsicSize = nil
     let sym = next.symbol.flatMap {
       NativeImage.symbol($0, pointSize: next.font.pointSize, tint: next.symbolColor)
     }

@@ -390,7 +390,7 @@ struct MessageTextBlocksView: NativeControlConfiguration {
   final class MessageTextHostView: NSView {
     private(set) var content: MTContent?
     private var fillsWidth = true
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     func show(_ doc: MsgDoc, fillsWidth: Bool, isStreaming: Bool = false, copyFileCitation: (@MainActor (String) -> Void)? = nil, openURL: @escaping @MainActor (URL) -> Void) {
       self.fillsWidth = fillsWidth
       if let content, content.isStreaming, content.document !== doc { content.show(doc, isStreaming: isStreaming) }

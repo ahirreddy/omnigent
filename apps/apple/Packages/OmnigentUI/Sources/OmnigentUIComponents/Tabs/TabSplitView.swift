@@ -337,7 +337,7 @@ extension PaneLayout {
   }
   final class PaneClickMonitor: MacWindowEventMonitorView {
     var onClick: (@MainActor (CGPoint) -> Void)?
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var eventMask: NSEvent.EventTypeMask { [.leftMouseDown, .rightMouseDown] }
     override func handleMonitorEvent(_ event: NSEvent) -> NSEvent? {
       handleMouseDown(at: event.locationInWindow, in: event.window)

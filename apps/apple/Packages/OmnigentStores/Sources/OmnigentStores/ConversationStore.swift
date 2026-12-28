@@ -490,14 +490,25 @@ public struct TranscriptDigest: Equatable, Sendable {
   }
   /// The digest of `rows`.
   public init(rows: [Row]) {
-    let transcript = rows.lazy.filter { !$0.isActivityOnly }
-    (isEmpty, lastInterrupted) = (transcript.isEmpty, transcript.last?.interrupted == true)
-    if let input = transcript.last(where: {
-      $0.role == .user && !$0.isEphemeral && $0.startupDelivery == nil
-    }) {
-      lastConsumedPrompt = input.text.isEmpty ? input.attachments.first?.title : input.text
+    var (foundRow, interrupted, foundPrompt, foundActivity) = (false, false, false, false)
+    var (consumedPrompt, activeTitle): (String?, String?) = (nil, nil)
+    for index in rows.indices.reversed() {
+      let row = rows[index]
+      guard !row.isActivityOnly else { continue }
+      if !foundRow {
+        (foundRow, interrupted) = (true, row.interrupted)
+      }
+      if !foundPrompt, row.role == .user, !row.isEphemeral, row.startupDelivery == nil {
+        foundPrompt = true
+        consumedPrompt = row.text.isEmpty ? row.attachments.first?.title : row.text
+      }
+      if !foundActivity, row.activity?.status == "in_progress" {
+        foundActivity = true
+        activeTitle = row.activity?.title
+      }
+      if foundPrompt, foundActivity { break }
     }
-    activityTitle = transcript.last { $0.activity?.status == "in_progress" }?.activity?.title
+    (isEmpty, lastInterrupted, lastConsumedPrompt, activityTitle) = (!foundRow, interrupted, consumedPrompt, activeTitle)
   }
 }
 /// The row operations since one transcript reader's last publication.

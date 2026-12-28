@@ -29,7 +29,7 @@
     }
   }
   private final class TestRootView: NSView {
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     init(_ content: NSView) {
       super.init(frame: content.frame)
       (content.frame, content.autoresizingMask) = (bounds, [.width, .height])

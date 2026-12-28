@@ -92,7 +92,7 @@ extension ControlSizeLimit {
         entries.count <= 200 && (subviews.isEmpty || (!deferred.isEmpty && entries.allSatisfy { $0.field?.currentEditor() == nil }))
       }
       var naturalWidth: CGFloat { MTCols.naturalGridWidth(for: naturalWidths) }
-      override var isFlipped: Bool { true }
+      nonisolated override var isFlipped: Bool { true }
       func installPinnedHeader(_ header: NSView) {
         mountFields()
         addSubview(header)
@@ -173,7 +173,7 @@ extension ControlSizeLimit {
     }
     final class Field: MacMarkdownLinkField {
       // Match cell drawing while scrolling; layer updates brighten translucent text.
-      override var wantsUpdateLayer: Bool { false }
+      nonisolated override var wantsUpdateLayer: Bool { false }
     }
     final class Entry {
       private static let prototype = Field(wrappingLabelWithString: "").tabWith { ($0.isSelectable, $0.allowsEditingTextAttributes) = (true, true) }
@@ -259,7 +259,7 @@ extension ControlSizeLimit {
     }
     private final class Header: NSView {
       var colors: MTColors?
-      override var isFlipped: Bool { true }
+      nonisolated override var isFlipped: Bool { true }
       override func draw(_ dirtyRect: NSRect) {
         guard let colors else { return }
         for color in [colors.grid, colors.header] {

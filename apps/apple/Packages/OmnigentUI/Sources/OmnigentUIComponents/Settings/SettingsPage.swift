@@ -202,7 +202,7 @@
     private var (content, style): (MacSettingsNavRow?, MacSettingsNavigationStyle?) = (nil, nil)
     private var (selected, hovered) = (false, false)
     private var hoverTracker: NativeHoverTracker?
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override init(frame: NSRect) {
       super.init(frame: frame)
       configureAccessibility(role: .button, isElement: true)

@@ -276,7 +276,7 @@ final class MessageTextImageView: NativeView {
       super.init(frame: .zero)
       (wantsLayer, layerContentsRedrawPolicy) = (true, .never)
     }
-    override var wantsUpdateLayer: Bool { true }
+    nonisolated override var wantsUpdateLayer: Bool { true }
     override func hitTest(_ pos: NSPoint) -> NSView? { nil }
     func show(_ image: IOSurface?, scale: CGFloat) {
       (self.image, self.scale) = (image, scale)
@@ -311,7 +311,7 @@ final class MessageTextImageView: NativeView {
     private(set) var live: MTContent?
     var (copyFileCitation, openURL, wrapChanged) = (nil as (@MainActor (String) -> Void)?, nil as (@MainActor (URL) -> Void)?, nil as ((Int, Bool) -> Void)?)
     private var (pointerArea, pressedLink) = (nil as NSTrackingArea?, nil as URL?)
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     init(document: MsgDoc, raster: MTRaster) {
       (self.document, self.raster) = (document, raster)
       super.init(frame: .zero)

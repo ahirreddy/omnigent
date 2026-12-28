@@ -26,7 +26,7 @@
       0x3A: .option, 0x3D: .option, 0x37: .command, 0x36: .command,
     ]
     override var acceptsFirstResponder: Bool { true }
-    override var isFlipped: Bool { false }
+    nonisolated override var isFlipped: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func becomeFirstResponder() -> Bool { updateFocus(super.becomeFirstResponder(), true) }
     override func resignFirstResponder() -> Bool { updateFocus(super.resignFirstResponder(), false) }

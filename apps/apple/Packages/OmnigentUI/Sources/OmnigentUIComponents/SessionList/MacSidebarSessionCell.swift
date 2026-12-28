@@ -179,7 +179,7 @@
       configureAccessibility(role: .group, isElement: true)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { .init(width: NSView.noIntrinsicMetric, height: height) }
     func closeField() {
       field?.retire()
@@ -403,7 +403,7 @@
       (para.lineBreakMode, para.alignment) = (.byTruncatingTail, align)
       return para
     }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     func show(_ next: SessionRowLabels, env: NativeViewContext = NativeViewContext()) {
       let nextStyle = Style(size: env.dynamicTypeSize, bold: env.legibilityWeight == .bold, rtl: env.isRightToLeft)
@@ -578,7 +578,7 @@
       configureAccessibility(role: .button, isElement: true)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var intrinsicContentSize: CGSize { .init(width: SessionFamilyMetrics.gutter, height: SessionFamilyMetrics.gutter) }
     func show(sessionID: String, expanded: Bool, toggle: @escaping @MainActor () -> Void) {
       self.toggle = toggle

@@ -244,7 +244,7 @@ final class SidebarPagingView: NativeLayoutView {
     private let moreView = SidebarMoreView()
     var observation = MacSidebarProjectActivity()
     private var source: SidebarProjectMore?
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func setup() {
       addSubview(moreView)
       configureAccessibility(isElement: false)
@@ -283,7 +283,7 @@ final class SidebarPagingView: NativeLayoutView {
     private let label = NativeLabel("", secondary: true, lines: 1)
     private var (draft, progress): (NativeIcon?, NativeSpinner?) = (nil, nil)
     private var (highlight, rendered): (MacSidebarRowHighlight?, Style?) = (nil, nil)
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func setup() {
       addSubview(label)
       configureAccessibility(isElement: false)
@@ -361,7 +361,7 @@ final class SidebarPagingView: NativeLayoutView {
   }
   final class MacSidebarPagingCell: MacSidebarCell {
     private let pagingView = SidebarPagingView()
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { .init(width: NSView.noIntrinsicMetric, height: pagingView.preferredSize(in: .init()).height) }
     override func setup() {
       addSubview(pagingView)
@@ -414,7 +414,7 @@ final class SidebarPagingView: NativeLayoutView {
     private let (detail, button) = (NSTextField(wrappingLabelWithString: ""), NSButton())
     private let spinner = NativeSpinner(size: .regular, spinning: false)
     private var (rendered, action): (Appearance?, (@MainActor () -> Void)?) = (nil, nil)
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func setup() {
       setContentHuggingPriority(.defaultHigh, for: .vertical)
       (detail.textColor, detail.alignment) = (.secondaryLabelColor, .center)

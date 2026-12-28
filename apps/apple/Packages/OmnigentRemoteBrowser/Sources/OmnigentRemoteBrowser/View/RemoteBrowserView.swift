@@ -85,7 +85,7 @@ public final class RemoteBrowserView: RemotePlatformView {
   /// The fit with the local zoom applied: where the page is drawn and how touches map to it.
   public var displayGeometry: RemoteViewportGeometry? { geometry.map { zoom.apply(to: $0) } }
   #if os(macOS)
-    override public var isFlipped: Bool { true }
+    nonisolated public override var isFlipped: Bool { true }
     override public func layout() {
       super.layout()
       relayout()

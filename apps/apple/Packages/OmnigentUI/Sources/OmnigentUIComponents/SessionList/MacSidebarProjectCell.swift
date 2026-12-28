@@ -17,7 +17,7 @@
     private var (env, openBoard, targeted) = (NativeViewContext(), {} as () -> Void, false)
     var observation = MacSidebarProjectActivity()
     private let pager = ProjectFolder.Pager()
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { Self.rowSize(name.intrinsicContentSize.height + 4) }
     override func setup() {
       configureAccessibility(role: .group, isElement: true)

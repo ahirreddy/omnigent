@@ -11,7 +11,7 @@
     enum WidthHold: Hashable { case liveResize, columnMotion }
     enum WidthAnchor: Equatable { case top, middle(id: String, fraction: CGFloat) }
     static let holdsColumnMotion = UserDefaults.standard.string(forKey: "omnigent:transcript-column-motion") != "exact"
-    static let pausesCursorRects = UserDefaults.standard.string(forKey: "omnigent:transcript-cursor-rects") == "paused"
+    static let pausesCursorRects = UserDefaults.standard.string(forKey: "omnigent:transcript-cursor-rects") != "active"
     func txtMsg(_ idx: Int) -> TrMsg? {
       guard textStyle.isEnabled else { return nil }
       let (row, ver) = (model.rows[idx], rowVer(idx))

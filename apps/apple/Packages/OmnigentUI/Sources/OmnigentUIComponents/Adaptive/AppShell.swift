@@ -290,8 +290,18 @@ extension NativeSlot {
   func showStrip(_ tabs: TabStripContent?, in context: NativeViewContext) {
     show(tabs.map { TabStrip(state: $0.state, actions: $0.actions, isInTitlebar: true, includesControls: false) }, in: context)
   }
-  func showConversation(_ items: ConversationToolbarItems?, in context: NativeViewContext) {
-    show(items.map { ConversationToolbar(items: $0) }, in: context)
+  @discardableResult
+  func showConversation(_ items: ConversationToolbarItems?, in context: NativeViewContext) -> Bool {
+    guard let items else {
+      let hadContent = content != nil
+      content = nil
+      return hadContent
+    }
+    if let bar = content as? ConversationToolbarBarView {
+      return bar.show(items, in: context)
+    }
+    show(ConversationToolbar(items: items), in: context)
+    return true
   }
 }
 #if os(macOS)

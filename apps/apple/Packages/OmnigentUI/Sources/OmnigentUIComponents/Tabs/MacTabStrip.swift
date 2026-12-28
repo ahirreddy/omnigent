@@ -8,7 +8,7 @@
     private var widths = (selected: TabMetrics.pinnedWidth, other: TabMetrics.pinnedWidth)
     private var (titlebarMenu, group, faceApp, env): (TitlebarMenuClickView?, TabStripGroup?, TabThemeAppearance?, TabCtx) = (nil, nil, nil, .init())
     var actions: TabActions? { group?.section.actions }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override init(frame: NSRect) {
       super.init(frame: frame)
       clipsToBounds = false
@@ -510,7 +510,7 @@
   private final class MacTabHoverLabels: NSView {
     private var (texts, rendered) = ([String](), [(value: NSAttributedString, frame: CGRect)]())
     private let styles: [NSFont.TextStyle] = [.headline, .subheadline, .caption1]
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     @objc var drawnText: String { texts.joined(separator: "\n") }
     func show(_ list: [String]) { if texts != list { (texts, needsDisplay) = (list, true) } }
     func measure(width: CGFloat, symbolWidth: CGFloat, rtl: Bool) -> CGSize {

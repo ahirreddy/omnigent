@@ -287,7 +287,7 @@ final class SettingsDocument: NSView {
   private var entries: [Entry] = [], retained: [Part: NSView] = [:], cards: [Range<Int>] = []
   private var cardFrames: [CGRect] = [], separators: [CGRect] = [], placing = false, focusChange: NSKeyValueObservation?
   private weak var focusedControl: NSView?
-  override var isFlipped: Bool { true }
+  nonisolated override var isFlipped: Bool { true }
   override func viewWillMove(toWindow newWindow: NSWindow?) {
     focusedControl = nil
     focusChange = newWindow?.observe(\.firstResponder, options: []) { [weak self] _, _ in Task { @MainActor in self?.revealFocusedControl() } }

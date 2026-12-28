@@ -179,7 +179,7 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
   private var (mirrored, nameH, detailH, iconSize) = (false, CGFloat(0), CGFloat(0), CGSize.zero)
   #if os(macOS)
     private static var cachedSizes = BoundedCache<Attachment, CGSize>(limit: 256)
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     static func size(_ file: Attachment, width: CGFloat) -> CGSize {
       let nat = cachedSizes.value(for: file) { CardMetrics(TabCtx()).size(of: file, width: .greatestFiniteMagnitude) }
       return cgSize(min(max(0, width), nat.width), nat.height)

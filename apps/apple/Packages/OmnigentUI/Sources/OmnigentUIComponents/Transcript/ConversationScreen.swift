@@ -1,3 +1,4 @@
+import Observation
 import OmnigentCoreFFI
 public import OmnigentPlatform
 
@@ -86,6 +87,10 @@ private final class WidthSlot: NativeSlot {
     measureWidth?(rect.width)
   }
 }
+@MainActor @Observable private final class TasksPreviewSource {
+  var read: (@MainActor () -> ChatTasksPreviewState?)?
+  @ObservationIgnored var open: (@MainActor () -> Void)?
+}
 private final class ConversationBody: NativeSlot {
   private struct Signals: Equatable {
     let mode: SessionViewMode
@@ -93,6 +98,21 @@ private final class ConversationBody: NativeSlot {
     let find: Bool
     let target: DecisionShortcutTarget?
     let owner: CommandReturnOwner
+  }
+  private struct OriginKey: Equatable {
+    let id: String
+    let title: String?
+    let isSideChat, isDark, isRightToLeft, isEnabled: Bool
+    let textSize: InterfaceTextSize
+    let theme: OmnigentTheme
+  }
+  private struct TasksKey: Equatable {
+    let sessionID: String
+    let hasDeviceHinge: Bool
+    let contentWidth: TranscriptContentWidth
+    let isDark, isRightToLeft, isEnabled: Bool
+    let textSize: InterfaceTextSize
+    let theme: OmnigentTheme
   }
   private final class Memory {
     let (drafts, surfaces, find, commandRelay) = (DecisionDrafts(), DecisionSurfaces(), TranscriptFind(), FocusedActionsRelay<SessionCommandActions>())
@@ -102,6 +122,7 @@ private final class ConversationBody: NativeSlot {
   private let (observation, column, viewport) = (NativeObservation(), vCol(0), WidthSlot(frame: .zero))
   private let (origin, tasks, search, drop, terminal) = (NativeSlot(), NativeSlot(), NativeSlot(), ChatDropTarget(frame: .zero), NativeSlot())
   private let (terminalBand, dock, composer, terminalGap) = (NativeSlot(), NativeSlot(), NativeSlot(), NativeView(frame: .zero))
+  private let tasksSource = TasksPreviewSource()
   #if os(macOS)
     private lazy var chatArea = ChatOverlayArea(drop: drop)
     private let stackedBottom = vCol(0)
@@ -109,6 +130,7 @@ private final class ConversationBody: NativeSlot {
   #endif
   private var (screen, context): (ConversationScreen, TabCtx)
   private var (memory, chrome, lastGridFocus) = (Memory(), nil as SessionChromeView?, 0)
+  private var (originKey, tasksKey): (OriginKey?, TasksKey?) = (nil, nil)
   private var (mountedPanes, presentedReplace, measured) = (false, false, LayoutWidth.regular)
   init(_ screen: ConversationScreen, in ctx: TabCtx) {
     (self.screen, context, lastGridFocus) = (screen, ctx, ctx.gridComposerFocusRequest)
@@ -143,8 +165,9 @@ private final class ConversationBody: NativeSlot {
   required init?(coder: NSCoder) { nil }
   func apply(_ screen: ConversationScreen, in ctx: TabCtx) {
     if self.screen.state.header.id != screen.state.header.id {
-      (memory, presentedReplace, mountedPanes) = (Memory(), false, false)
-      for slot in [search, terminal, composer, dock] { slot.content = nil }
+      (memory, presentedReplace, mountedPanes, originKey, tasksKey) = (Memory(), false, false, nil, nil)
+      (tasksSource.read, tasksSource.open) = (nil, nil)
+      for slot in [origin, tasks, search, terminal, composer, dock] { slot.content = nil }
     }
     if ctx.gridComposerFocusRequest != lastGridFocus {
       lastGridFocus = ctx.gridComposerFocusRequest
@@ -208,13 +231,42 @@ private final class ConversationBody: NativeSlot {
         search.content = nil
       }
     #endif
-    origin.content = screen.actions.openSession.flatMap { open in
+    let nextOriginKey: OriginKey? = screen.actions.openSession.flatMap { _ in
       (state.sideChatSourceID ?? state.parentSessionID).map { src in
         let title = screen.extras.menuContext.parent.flatMap { $0.id == src ? $0.title : nil }
-        return SessionOriginBar(relation: state.sideChatSourceID != nil ? .sideChatOf : .subagentOf, origin: CreatingSession(id: src, title: title), open: open).makeView(in: vals)
+        return OriginKey(
+          id: src, title: title, isSideChat: state.sideChatSourceID != nil,
+          isDark: vals.isDark, isRightToLeft: vals.isRightToLeft, isEnabled: vals.isEnabled,
+          textSize: vals.dynamicTypeSize, theme: vals.omnigentTheme)
       }
     }
-    tasks.content = chat ? screen.extras.tasksPreview.flatMap { read in screen.extras.showTasks.map { chatTasksPreviewBar(read: read, open: $0, in: vals) } } : nil
+    if nextOriginKey != originKey {
+      originKey = nextOriginKey
+      origin.content = nextOriginKey.map { key in
+        SessionOriginBar(relation: key.isSideChat ? .sideChatOf : .subagentOf, origin: CreatingSession(id: key.id, title: key.title)) { [weak self] id in
+          self?.screen.actions.openSession?(id)
+        }.makeView(in: vals)
+      }
+    }
+    let nextTasksKey: TasksKey? =
+      chat && screen.extras.tasksPreview != nil && screen.extras.showTasks != nil
+      ? TasksKey(
+        sessionID: state.header.id, hasDeviceHinge: vals.hasDeviceHinge,
+        contentWidth: vals.transcriptAppearance.contentWidth, isDark: vals.isDark,
+        isRightToLeft: vals.isRightToLeft, isEnabled: vals.isEnabled,
+        textSize: vals.dynamicTypeSize, theme: vals.omnigentTheme)
+      : nil
+    if let nextTasksKey {
+      tasksSource.open = screen.extras.showTasks
+      tasksSource.read = screen.extras.tasksPreview
+      if nextTasksKey != tasksKey {
+        tasksKey = nextTasksKey
+        tasks.content = chatTasksPreviewBar(read: { [tasksSource] in tasksSource.read?() }, open: { [tasksSource] in tasksSource.open?() }, in: vals)
+      }
+    } else if tasksKey != nil || tasks.content != nil {
+      tasksKey = nil
+      (tasksSource.read, tasksSource.open, tasks.content) = (nil, nil, nil)
+    }
     showTranscript(chat: chat, in: vals)
     showTerminal(!chat, in: vals)
     showDock(chat: chat, in: vals)

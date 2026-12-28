@@ -70,26 +70,113 @@ struct ConversationToolbarItems {
 }
 struct ConversationToolbar: SlotContent {
   let items: ConversationToolbarItems
-  func makeView(in ctx: TabCtx) -> NativeView { BarView(frame: .zero).tabWith { $0.show(items, in: ctx) } }
-  func update(_ view: NativeView, in ctx: TabCtx) { (view as? BarView)?.show(items, in: ctx) }
+  func makeView(in ctx: TabCtx) -> NativeView { ConversationToolbarBarView(frame: .zero).tabWith { _ = $0.show(items, in: ctx) } }
+  func update(_ view: NativeView, in ctx: TabCtx) { _ = (view as? ConversationToolbarBarView)?.show(items, in: ctx) }
   static func otherViewers(_ state: ConvState) -> [SectionReading.Viewer] {
     state.section("presence").map { SectionReading.viewers($0).filter { $0.name != state.viewerName } } ?? []
   }
 }
-private final class BarView: NativeSlot {
+final class ConversationToolbarBarView: NativeSlot {
+  private struct CreatorKey: Equatable {
+    let title: String
+    let subtitle, symbol, identifier: String?
+  }
+  private struct TerminalSplitKey: Equatable {
+    let panesID: ObjectIdentifier
+    let shells: [String]
+    let isBusy: Bool
+    let focused: TerminalPaneKey?
+  }
+  private struct Snapshot: Equatable {
+    let hasHinge: Bool
+    #if os(macOS)
+      let controlSize: NSControl.ControlSize
+    #else
+      let usesPhoneTabMenu: Bool
+    #endif
+    let showsInspector, offersTerminal, isRegular, tabCarriesViewSwitch: Bool
+    let mode: SessionViewMode
+    let terminalSplit: TerminalSplitKey?
+    let otherViewers: [SectionReading.Viewer]
+    #if os(macOS)
+      let sandbox: SandboxStatusState?
+      let browserTarget: BrowserTargetState?
+    #endif
+    let hasAgentInfo: Bool
+    let creatorShortcut: CreatorKey?
+    let showsSessionMenu, hasShare: Bool
+    let shareUnavailableReason: String?
+    let offersSessionOverview: Bool
+    let cost: String?
+    let dockedOverview: Bool?
+    let isDark, isRightToLeft, isEnabled: Bool
+    let dynamicTypeSize: InterfaceTextSize
+    let colorSchemeContrast: InterfaceContrast
+    let omnigentTheme: OmnigentTheme
+    let locale: Locale
+    init(_ items: ConversationToolbarItems, in ctx: TabCtx) {
+      let state = items.state
+      hasHinge = items.hasHinge
+      #if os(macOS)
+        controlSize = ctx.controlSize
+        sandbox = state.sandbox
+        browserTarget = items.browserTarget?.state
+      #else
+        usesPhoneTabMenu = ctx.usesPhoneTabMenu
+      #endif
+      showsInspector = items.showsInspector.value
+      offersTerminal = items.offersTerminal
+      isRegular = items.isRegular
+      tabCarriesViewSwitch = items.tabCarriesViewSwitch
+      mode = items.mode.value
+      terminalSplit = items.terminalSplit.map {
+        TerminalSplitKey(panesID: ObjectIdentifier($0.panes), shells: $0.shells, isBusy: $0.isBusy, focused: $0.panes.state?.focused)
+      }
+      otherViewers = items.isRegular ? ConversationToolbar.otherViewers(state) : []
+      hasAgentInfo = state.agentInfo.map { !($0.tools.isEmpty && $0.policies.isEmpty) } ?? false
+      creatorShortcut = items.creatorShortcut.map {
+        CreatorKey(title: $0.title, subtitle: $0.subtitle, symbol: $0.symbol, identifier: $0.identifier)
+      }
+      showsSessionMenu = items.showsSessionMenu
+      hasShare = items.extras.share != nil
+      shareUnavailableReason = state.shareUnavailableReason
+      offersSessionOverview = ctx.offersSessionOverview
+      cost = items.isRegular && ctx.offersSessionOverview ? SessionOverviewReading.cost(in: state.section("usage")) : nil
+      dockedOverview = items.dockedOverview?.value
+      isDark = ctx.isDark
+      isRightToLeft = ctx.isRightToLeft
+      isEnabled = ctx.isEnabled
+      dynamicTypeSize = ctx.dynamicTypeSize
+      colorSchemeContrast = ctx.colorSchemeContrast
+      omnigentTheme = ctx.omnigentTheme
+      locale = ctx.locale
+    }
+  }
   private let (line, infoPopover) = (hRow(6), PullRequestPopover())
   private var sandboxView: SandboxControl?
-  func show(_ items: ConversationToolbarItems, in ctx: TabCtx) {
+  private var (current, currentContext, lastSnapshot): (ConversationToolbarItems?, TabCtx?, Snapshot?) = (nil, nil, nil)
+  @discardableResult
+  func show(_ items: ConversationToolbarItems, in ctx: TabCtx) -> Bool {
+    (current, currentContext) = (items, ctx)
     content = line
     #if !os(macOS)
       if items.hasHinge {
+        lastSnapshot = nil
         line.setViews(ctx.usesPhoneTabMenu ? [] : [PhoneSessionMenu(items: items).makeView(in: ctx)])
-        return
+        return true
       }
     #endif
+    let snapshot = Snapshot(items, in: ctx)
+    if snapshot == lastSnapshot {
+      #if os(macOS)
+        if let sandbox = items.state.sandbox { sandboxView?.apply(sandbox, actions: items.extras.sandbox, in: ctx) }
+      #endif
+      return false
+    }
+    lastSnapshot = snapshot
     let help = "\(items.showsInspector.value ? "Hide" : "Show") the right panel (Option-Command-])"
-    let panel = ctx.button("Right panel", symbol: "sidebar.trailing", iconOnly: true, help: help, id: "toggle-inspector") {
-      items.showsInspector.value.toggle()
+    let panel = ctx.button("Right panel", symbol: "sidebar.trailing", iconOnly: true, help: help, id: "toggle-inspector") { [weak self] in
+      self?.current?.showsInspector.value.toggle()
     }
     let views = tools(items, in: ctx) + sessionActions(items, in: ctx) + [panel]
     #if os(macOS)
@@ -98,19 +185,19 @@ private final class BarView: NativeSlot {
     #else
       line.setViews(views)
     #endif
+    return true
   }
   private func tools(_ items: ConversationToolbarItems, in ctx: TabCtx) -> [NativeView] {
     let state = items.state
     var views: [NativeView] = []
     if items.offersTerminal, items.isRegular, !items.tabCarriesViewSwitch {
-      let mode = items.mode
       #if os(macOS)
-        let buttons = TabModeSwitchView { mode.value = $0 }
-        buttons.show(mode.value, env: ctx, hoverColor: .secondaryText.applyingOpacity(0.1))
+        let buttons = TabModeSwitchView { [weak self] in self?.current?.mode.value = $0 }
+        buttons.show(items.mode.value, env: ctx, hoverColor: .secondaryText.applyingOpacity(0.1))
       #else
         let buttons = TabModeSwitchView(frame: .zero)
-        buttons.choose = { mode.value = $0 }
-        buttons.show(mode.value, in: ctx)
+        buttons.choose = { [weak self] in self?.current?.mode.value = $0 }
+        buttons.show(items.mode.value, in: ctx)
       #endif
       buttons.explain("Chat or Terminal (Option-Command-\\)")
       views.append(SizedContent(buttons, width: 78, height: 26))
@@ -139,8 +226,8 @@ private final class BarView: NativeSlot {
       }
       if state.sandbox == nil { sandboxView = nil }
       if let browser = items.browserTarget {
-        let btn = contentMenu(browser.state.choice.title, symbol: browser.state.choice.systemImage, iconOnly: false, in: ctx) {
-          browser.state.menuEntries(choose: browser.choose)
+        let btn = contentMenu(browser.state.choice.title, symbol: browser.state.choice.systemImage, iconOnly: false, in: ctx) { [weak self] in
+          self?.current?.browserTarget.map { $0.state.menuEntries(choose: $0.choose) } ?? []
         }
         btn.explain(browser.state.summary)
         btn.describeContent(browser.state.summary)
@@ -154,35 +241,47 @@ private final class BarView: NativeSlot {
     var views: [NativeView] = []
     if let info = state.agentInfo, !(info.tools.isEmpty && info.policies.isEmpty) {
       let btn = ContentAction("Agent info", symbol: "info.circle", iconOnly: true, in: ctx) {}
-      btn.invoke = { [weak btn, infoPopover] in
-        guard let btn else { return }
+      btn.invoke = { [weak self, weak btn, infoPopover] in
+        guard let self, let btn, let latestInfo = current?.state.agentInfo else { return }
         if infoPopover.isShown {
           infoPopover.close()
           return
         }
-        let body = info.popoverView(in: ctx)
-        infoPopover.present(body, size: cgSize(300, min(520, max(100, body.contentSizeThatFits(width: 300).height))), from: btn, in: ctx)
+        let activeCtx = currentContext ?? ctx
+        let body = latestInfo.popoverView(in: activeCtx)
+        infoPopover.present(body, size: cgSize(300, min(520, max(100, body.contentSizeThatFits(width: 300).height))), from: btn, in: activeCtx)
       }
       views.append(btn.named("header-agent-info"))
     }
     if let creator = items.creatorShortcut {
-      let btn = ContentAction(creator.subtitle.map { "Created by \($0)" } ?? creator.title, symbol: creator.symbol, iconOnly: true, in: ctx, action: creator.run)
+      let btn = ContentAction(creator.subtitle.map { "Created by \($0)" } ?? creator.title, symbol: creator.symbol, iconOnly: true, in: ctx) { [weak self] in
+        self?.current?.creatorShortcut?.run()
+      }
       btn.a11y(id: creator.identifier, help: creator.title)
       views.append(btn)
     }
     if items.showsSessionMenu {
-      let btn = contentMenu("Session", symbol: "ellipsis.circle", in: ctx, entries: items.titleMenu)
+      let btn = contentMenu("Session", symbol: "ellipsis.circle", in: ctx) { [weak self] in
+        self?.current?.titleMenu() ?? []
+      }
       btn.explain("Session actions")
       views.append(btn.named("header-session-menu"))
     }
     if items.extras.share != nil, items.isRegular {
-      let share = ContentAction("Share", symbol: "person.badge.plus", iconOnly: true, in: ctx, action: items.showShare)
+      let share = ContentAction("Share", symbol: "person.badge.plus", iconOnly: true, in: ctx) { [weak self] in
+        self?.current?.showShare()
+      }
       share.isEnabled = state.shareUnavailableReason == nil
       share.explain(state.shareUnavailableReason ?? "Share this session")
       views.append(share.named("header-share"))
     }
     if items.isRegular, ctx.offersSessionOverview {
-      views.append(SessionCostChip(state: state, costs: items.extras.agentCosts, changes: items.extras.overviewChanges, docked: items.dockedOverview).makeView(in: ctx))
+      let chip = SessionCostChip(state: state, costs: items.extras.agentCosts, changes: items.extras.overviewChanges, docked: items.dockedOverview) { [weak self] in
+        guard let self, let latest = current else { return nil }
+        let next = SessionCostChip(state: latest.state, costs: latest.extras.agentCosts, changes: latest.extras.overviewChanges, docked: latest.dockedOverview)
+        return (next, currentContext ?? ctx)
+      }
+      views.append(chip.makeView(in: ctx))
     }
     return views
   }
@@ -372,9 +471,17 @@ nonisolated public struct BrowserTargetState: Hashable, Sendable {
   }
 #endif
 private final class SandboxControl: NativeLayoutView {
+  private struct AppearanceKey: Equatable {
+    let title, statusLine: String
+    let mark: SandboxStatusState.Mark
+    let isDark, isEnabled: Bool
+    let textSize: InterfaceTextSize
+    let theme: OmnigentTheme
+  }
   private let (model, popover, observer) = (SandboxPanelModel(), PullRequestPopover(), NativeObservation())
   private let (mark, panel, button) = (NativeSlot(), NativeSlot(), NativeSlot())
   private var (state, actions, ctx): (SandboxStatusState, SandboxStatusActions, TabCtx)
+  private var lastKey: AppearanceKey?
   init(_ state: SandboxStatusState, actions: SandboxStatusActions, in ctx: TabCtx) {
     (self.state, self.actions, self.ctx) = (state, actions, ctx)
     super.init(frame: .zero)
@@ -390,15 +497,21 @@ private final class SandboxControl: NativeLayoutView {
   func apply(_ state: SandboxStatusState, actions: SandboxStatusActions, in ctx: TabCtx) {
     if self.state.mark != state.mark { model.sandboxChanged() }
     (self.state, self.actions, self.ctx) = (state, actions, ctx)
-    let action = ctx.button(state.title, symbol: "shippingbox", iconOnly: true, help: "Shows the sandbox’s state and what it can do", id: "header-sandbox") { [model] in
-      model.toggle()
+    let key = AppearanceKey(
+      title: state.title, statusLine: state.statusLine, mark: state.mark,
+      isDark: ctx.isDark, isEnabled: ctx.isEnabled, textSize: ctx.dynamicTypeSize, theme: ctx.omnigentTheme)
+    if key != lastKey {
+      lastKey = key
+      let action = ctx.button(state.title, symbol: "shippingbox", iconOnly: true, help: "Shows the sandbox’s state and what it can do", id: "header-sandbox") { [model] in
+        model.toggle()
+      }
+      action.a11y(value: state.statusLine)
+      #if os(macOS)
+        WorkspaceToolbarIcon.style(action)
+      #endif
+      button.content = ComposerHover(action) { [model] in model.pointerChanged(overControl: $0) }
+      mark.content = sandboxMark(state.mark, in: ctx)
     }
-    action.a11y(value: state.statusLine)
-    #if os(macOS)
-      WorkspaceToolbarIcon.style(action)
-    #endif
-    button.content = ComposerHover(action) { [model] in model.pointerChanged(overControl: $0) }
-    mark.content = sandboxMark(state.mark, in: ctx)
     if popover.isShown { fillPanel() }
   }
   private func fillPanel() {

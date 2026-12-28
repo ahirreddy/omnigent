@@ -321,7 +321,7 @@ func newSessionProjectMenu(project: String?, projects: [String], select: @escapi
       configure(in: context, focused: focused)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     func configure(in context: NativeViewContext, focused: Bool = false) {
       let palette = context.omnigentTheme.palette(for: context.colorScheme)

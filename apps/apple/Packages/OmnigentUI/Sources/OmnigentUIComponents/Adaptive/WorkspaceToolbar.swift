@@ -129,8 +129,9 @@ nonisolated struct SidebarPeek: Equatable {
       synchronize()
     }
     func conversation(_ items: ConversationToolbarItems?) {
-      actions.showConversation(items, in: context)
-      synchronize()
+      if actions.showConversation(items, in: context) {
+        synchronize()
+      }
     }
     private var identifiers: [ID] {
       [Self.sidebar, Self.separator] + (showsStrip ? [Self.tabs] : []) + [.flexibleSpace] + (controls.content != nil ? [Self.controls] : []) + (actions.content != nil ? [Self.actions] : [])

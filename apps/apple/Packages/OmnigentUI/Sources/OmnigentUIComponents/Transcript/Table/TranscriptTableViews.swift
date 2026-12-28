@@ -158,7 +158,7 @@ struct TranscriptStatusPresentation {
 class TranscriptFlippedView: NativeView {
   @objc dynamic func attachmentChanged() {}
   #if os(macOS)
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       attachmentChanged()

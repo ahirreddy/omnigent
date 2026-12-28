@@ -313,7 +313,7 @@ private final class GridPaneTitleButton: ContentButton {
   private func dragPayload() -> GridCellDrag? { account.map { GridCellDrag(id: cellID, grid: grid, account: $0) } }
   @objc private func activate() { select?() }
   #if os(macOS)
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func layout() {
       super.layout()
       arrangeContent()

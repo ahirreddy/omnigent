@@ -566,7 +566,7 @@ final class TurnRailTicks: NativeView {
     private var firstTickY: CGFloat = 0
     private weak var clip: NSClipView?
     private var (a11yTurns, a11yOrder) = ([:] as [String: MacRailItem], [] as [MacRailItem])
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     func fit(to rect: NSRect) {
       if frame != rect { frame = rect }
       if bounds.origin.y != firstTickY { setBoundsOrigin(cgPoint(0, firstTickY)) }

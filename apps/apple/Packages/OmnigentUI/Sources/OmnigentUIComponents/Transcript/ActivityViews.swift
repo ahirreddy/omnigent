@@ -113,13 +113,13 @@ struct ActivityRowView: Equatable {
   private func terminal(_ act: Activity, in ctx: TabCtx) -> NativeView {
     let (input, stdout, stderr) = (act.detail("input"), act.detail("stdout"), act.detail("stderr"))
     let (hasOut, expanded) = (stdout?.isEmpty == false || stderr?.isEmpty == false, ctx.disc("terminal-\(row.id)"))
-    let stack = ObservedContent {
+    let stack = ObservedContent(reading: { expanded.value }) { isExpanded in
       let card = vCol(0).card(.card(tint: .codeSurface, stroke: .border), in: ctx)
       let title = input.flatMap { $0.isEmpty ? nil : "$ \($0)" } ?? (hasOut ? "Terminal output" : "Terminal (no output)")
       card.append(expandableHeader(
         expanded: expanded, symbol: "apple.terminal", tint: .success, title: title, titleLines: 1, monoTitle: true,
         enabled: hasOut, id: "terminal-toggle-\(row.id)", accessory: row.isStreaming ? LiveIndicator.makeView(in: ctx) : nil, in: ctx))
-      if expanded.value {
+      if isExpanded {
         let out = vCol(Gap.small, insets: .medium)
         for (line, color) in [(stdout, NativeColor.primaryText), (stderr, NativeColor.systemRed)] where line?.isEmpty == false {
           out.append(NativeScrollPane(content: contentLabel(line ?? "", font: Theme.codeFont, color: color, selectable: true), axis: .horizontal))
@@ -152,7 +152,7 @@ struct ActivityRowView: Equatable {
     let pre = unknown ? "unknown" : (compacted ? "compaction" : "activity")
     let (key, disc) = ("\(pre)-\(row.id)", ctx.disc("\(pre)-\(row.id)"))
     let color: ThemeColor = act.isFailure ? .failure : act.kind == .policy ? .warning : act.kind == .routing ? .system(.systemPurple) : .secondary
-    return ObservedContent {
+    return ObservedContent(reading: { disc.value }) { isExpanded in
       let stack = unknown || compacted ? vCol(0).card(.card(stroke: .border), in: ctx) : vCol(0)
       let status: String? = unknown ? "Unsupported" : act.status.flatMap { !$0.isEmpty && !act.isFailure ? $0.replacingOccurrences(of: "_", with: " ").capitalized : nil }
       let badge = (act.isFailure || row.isStreaming) ? ActivityStatusView(isRunning: row.isStreaming, isFailure: act.isFailure).makeView(in: ctx) : nil
@@ -162,7 +162,7 @@ struct ActivityRowView: Equatable {
       stack.append(expandableHeader(
         expanded: disc, symbol: act.kind.systemImage, tint: color, title: title, subtitle: sub, monoSub: act.kind == .command,
         enabled: !act.details.isEmpty || !row.attachments.isEmpty, id: "\(pre)-toggle-\(row.id)", accessory: tail, in: ctx))
-      if disc.value {
+      if isExpanded {
         let note = [.browser, .clientTask].contains(act.kind) ? ctx.muted("Recorded activity only. Nothing runs on this device.", style: .caption1) : nil
         let files = row.attachments.isEmpty ? nil : AttachmentStrip(attachments: row.attachments).makeView(in: ctx)
         stack.append(vCol([note, DetailSectionsView(sections: act.details, rowID: row.id).makeView(in: ctx), files], insets: .medium))
@@ -172,9 +172,9 @@ struct ActivityRowView: Equatable {
   }
   private func systemNotice(_ act: Activity, in ctx: TabCtx) -> NativeView {
     let (body, expanded) = (TranscriptMarker.noticeBody(act), ctx.disc(TranscriptMarker.noticeKey(row.id)))
-    return ObservedContent {
+    return ObservedContent(reading: { expanded.value }) { isExpanded in
       let head = expandableHeader(expanded: expanded, symbol: TranscriptMarker.noticeSymbol(act.status), title: "System: \(act.title)", enabled: body != nil, id: "system-notice-toggle-\(row.id)", in: ctx)
-      let note = expanded.value ? body.map { txt -> NativeView in
+      let note = isExpanded ? body.map { txt -> NativeView in
         vCol(0, insets: .toolbar, [contentLabel(txt, font: ctx.font(.callout), color: .secondaryText, lines: TranscriptMarker.noticeLineLimit, selectable: true)]).card(in: ctx)
       } : nil
       return vCol(Gap.extraSmall, [head, note]).named("system-notice-\(row.id)")
@@ -182,8 +182,7 @@ struct ActivityRowView: Equatable {
   }
   private func activityMarker(_ act: Activity, in ctx: TabCtx) -> NativeView {
     let (links, actions) = (ctx.taskMarkerLinks, ctx.conversationActions)
-    return ObservedContent {
-      let listed = links?.listed() ?? .hidden
+    return ObservedContent(reading: { links?.listed() ?? .hidden }) { listed in
       let color = TranscriptMarker.waitsForReader(act) ? Theme.brandAccent : Theme.secondary
       let line = hRow(Gap.small, insets: .edges(Gap.medium, Gap.extraSmall))
       line.append(contentDivider(), share: 1)

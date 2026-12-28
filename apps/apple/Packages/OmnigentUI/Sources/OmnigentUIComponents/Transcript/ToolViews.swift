@@ -184,14 +184,13 @@ nonisolated struct ToolTitle {
   }
   static func unwrappedShellCommand(_ command: String) -> String {
     let trimmed = command.trimmed
-    let wrapper = #/^(?:\S+\/)?(?:bash|zsh|sh|dash|fish)\s+-l?c\s+(?<word>[\s\S]+)$/#
-    guard let match = trimmed.wholeMatch(of: wrapper) else { return trimmed }
-    var (decoded, rest) = ("", Substring(String(match.word).trimmed))
+    guard var rest = shellWrapperPayload(trimmed) else { return trimmed }
+    var decoded = ""
     while let first = rest.first {
       if first == "'" {
         let body = rest.dropFirst()
-        guard let end = body.firstIndex(of: "'") else { return trimmed }
-        (decoded, rest) = (decoded + body[..<end], body[body.index(after: end)...])
+        guard let end = body.utf8.firstIndex(of: 0x27) else { return trimmed }
+        (decoded, rest) = (decoded + body[..<end], body[body.utf8.index(after: end)...])
       } else if first == "\"" {
         rest = rest.dropFirst()
         var closed = false
@@ -222,6 +221,24 @@ nonisolated struct ToolTitle {
     }
     let inner = decoded.trimmed
     return inner.isEmpty ? trimmed : inner
+  }
+  private static func shellWrapperPayload(_ trimmed: String) -> Substring? {
+    guard let afterShell = trimmed.firstIndex(where: \.isWhitespace) else { return nil }
+    let shellToken = trimmed[..<afterShell]
+    let shellName: Substring
+    if let slash = shellToken.lastIndex(of: "/") {
+      guard slash > shellToken.startIndex else { return nil }
+      shellName = shellToken[shellToken.index(after: slash)...]
+    } else {
+      shellName = shellToken
+    }
+    guard shellName == "bash" || shellName == "zsh" || shellName == "sh" || shellName == "dash" || shellName == "fish" else { return nil }
+    guard let flagStart = trimmed[afterShell...].firstIndex(where: { !$0.isWhitespace }) else { return nil }
+    guard let afterFlag = trimmed[flagStart...].firstIndex(where: \.isWhitespace) else { return nil }
+    let flag = trimmed[flagStart..<afterFlag]
+    guard flag == "-c" || flag == "-lc" else { return nil }
+    guard let payloadStart = trimmed[afterFlag...].firstIndex(where: { !$0.isWhitespace }) else { return nil }
+    return trimmed[payloadStart...]
   }
   private static let fileArguments: [String: (verb: String, keys: [String])] = [
     "sys_os_read": ("Read", ["path"]), "sys_os_write": ("Write", ["path"]), "sys_os_edit": ("Edit", ["path"]),

@@ -545,6 +545,8 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
   var customOrder: [String: [String]]
   /// Creates group sort preferences.
   public init(chosen: [String: SessionGroupSort] = [:], customOrder: [String: [String]] = [:]) { (self.chosen, self.customOrder) = (chosen, customOrder) }
+  /// Whether no group has a custom sort or remembered manual order.
+  public var isEmpty: Bool { chosen.isEmpty && customOrder.isEmpty }
   func sort(of group: SessionGroup, listSort: SessionSort) -> SessionGroupSort {
     chosen[group.key] ?? (group != .pinned ? .recent : listSort == .created ? .created : .custom)
   }

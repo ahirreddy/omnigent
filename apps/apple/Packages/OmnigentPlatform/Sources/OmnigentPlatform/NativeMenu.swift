@@ -184,6 +184,12 @@ extension NativeView {
   /// Pull-down menu button whose items are evaluated lazily on open.
   @MainActor
   public final class NativeMenuButton: NSPopUpButton, NSMenuDelegate {
+    private struct Presentation: Equatable {
+      let label, symbol: String
+      let iconOnly: Bool
+      let help: String?
+    }
+    private var presentation: Presentation?
     /// Supplies menu items whenever the menu opens.
     public var items: @MainActor () -> [NativeMenuItem] = { [] }
     /// Creates a pull-down menu button.
@@ -196,6 +202,9 @@ extension NativeView {
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
     /// Configures label, SF Symbol, icon-only chrome, and tooltip.
     public func show(_ label: String, symbol: String, iconOnly: Bool = false, help: String? = nil) {
+      let next = Presentation(label: label, symbol: symbol, iconOnly: iconOnly, help: help)
+      guard next != presentation else { return }
+      presentation = next
       (isBordered, imagePosition, toolTip) = (!iconOnly, iconOnly ? .imageOnly : .imageLeading, help ?? label)
       (cell as? NSPopUpButtonCell)?.arrowPosition = iconOnly ? .noArrow : .arrowAtBottom
       if let first = item(at: 0) { (first.title, first.image) = (iconOnly ? "" : label, NativeImage.plainSymbol(symbol)) }

@@ -150,15 +150,28 @@ extension NativeView {
     cornerRadius: CGFloat = 0, continuous: Bool = true
   ) {
     #if os(macOS)
-      wantsLayer = true
+      if !wantsLayer { wantsLayer = true }
       guard let targetLayer = layer else { return }
-      effectiveAppearance.performAsCurrentDrawingAppearance { (targetLayer.backgroundColor, targetLayer.borderColor) = (background?.cgColor, border?.cgColor) }
+      if background == nil && border == nil {
+        if targetLayer.backgroundColor != nil { targetLayer.backgroundColor = nil }
+        if targetLayer.borderColor != nil { targetLayer.borderColor = nil }
+      } else {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+          let nextBg = background?.cgColor
+          let nextBorder = border?.cgColor
+          if targetLayer.backgroundColor != nextBg { targetLayer.backgroundColor = nextBg }
+          if targetLayer.borderColor != nextBorder { targetLayer.borderColor = nextBorder }
+        }
+      }
     #else
       backgroundColor = background
       let targetLayer = layer
       targetLayer.borderColor = border?.resolvedColor(with: traitCollection).cgColor
     #endif
-    (targetLayer.borderWidth, targetLayer.cornerRadius, targetLayer.cornerCurve) = (borderWidth, cornerRadius, continuous ? .continuous : .circular)
+    if targetLayer.borderWidth != borderWidth { targetLayer.borderWidth = borderWidth }
+    if targetLayer.cornerRadius != cornerRadius { targetLayer.cornerRadius = cornerRadius }
+    let nextCurve: CALayerCornerCurve = continuous ? .continuous : .circular
+    if targetLayer.cornerCurve != nextCurve { targetLayer.cornerCurve = nextCurve }
   }
   /// Sets view opacity from `0` (transparent) to `1` (opaque).
   public func setOpacity(_ value: CGFloat) {

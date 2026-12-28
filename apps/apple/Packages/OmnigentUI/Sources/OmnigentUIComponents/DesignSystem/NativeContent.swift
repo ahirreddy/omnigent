@@ -107,7 +107,7 @@ class InteractiveRowButton: ContentButton, NativeMeasuring {
   var onPress: (@MainActor () -> Void)?
   private(set) var isPointerHovered = false
   #if os(macOS)
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
     override func highlight(_ flag: Bool) {
       super.highlight(flag)

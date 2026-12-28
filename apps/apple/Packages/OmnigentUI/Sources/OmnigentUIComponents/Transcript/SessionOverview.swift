@@ -66,20 +66,22 @@ struct SessionCostChip {
   let costs: AgentCostSource?
   var changes: SessionChangesSummarySource?
   var docked: NativeValue<Bool>?
+  var latest: (@MainActor () -> (Self, TabCtx)?)?
   func makeView(in ctx: TabCtx) -> NativeView {
     let (cost, pop) = (SessionOverviewReading.cost(in: state.section("usage")), PullRequestPopover())
     let btn = ContentAction(cost ?? "—", in: ctx) {}
     btn.invoke = { [weak btn, pop] in
       guard let btn else { return }
-      if let docked {
+      let (chip, activeCtx) = latest?() ?? (self, ctx)
+      if let docked = chip.docked {
         docked.value.toggle()
         btn.explain(docked.value ? "Hide session overview" : "Show session overview")
       } else if pop.isShown {
         pop.close()
       } else {
-        let body = OverviewBox(SessionOverviewView(state: state, costs: costs, changes: changes) { [weak pop] in pop?.close() }, in: ctx)
+        let body = OverviewBox(SessionOverviewView(state: chip.state, costs: chip.costs, changes: chip.changes) { [weak pop] in pop?.close() }, in: activeCtx)
         body.popover = pop
-        pop.present(body, size: body.popoverSize, from: btn, in: ctx)
+        pop.present(body, size: body.popoverSize, from: btn, in: activeCtx)
       }
     }
     btn.explain(docked?.value == true ? "Hide session overview" : "Show session overview")

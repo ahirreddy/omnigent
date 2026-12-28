@@ -120,7 +120,7 @@ private enum ChatImageControl: Int {
     private weak var sheet: NSWindow?
     let (preview, save) = (MacPressButton(), MacPressButton())
     var rightToLeft = false { didSet { if rightToLeft != oldValue { needsLayout = true } } }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override init(frame: CGRect) {
       super.init(frame: frame)
       setAccessibilityElement(false)

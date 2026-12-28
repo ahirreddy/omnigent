@@ -65,13 +65,28 @@ extension NativeColor {
     public static var separator: NativeColor { .separatorColor }
   #endif
 }
+private final class PlainSymbolCache: @unchecked Sendable {
+  static let shared = PlainSymbolCache()
+  private let cache: NSCache<NSString, NativeImage> = {
+    let store = NSCache<NSString, NativeImage>()
+    store.countLimit = 256
+    return store
+  }()
+  func image(named name: String) -> NativeImage? {
+    let key = name as NSString
+    if let cached = cache.object(forKey: key) { return cached }
+    #if os(macOS)
+      guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) else { return nil }
+    #else
+      guard let image = UIImage(systemName: name) else { return nil }
+    #endif
+    cache.setObject(image, forKey: key)
+    return image
+  }
+}
 extension NativeImage {
   static func plainSymbol(_ name: String?) -> NativeImage? {
-    #if os(macOS)
-      name.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
-    #else
-      name.flatMap(UIImage.init(systemName:))
-    #endif
+    name.flatMap { PlainSymbolCache.shared.image(named: $0) }
   }
   /// Loads an SF Symbol configured with `pointSize`, `weight`, and optional `tint`.
   public static func symbol(_ name: String, pointSize: CGFloat, weight: NativeFontWeight = .regular, tint: NativeColor? = nil) -> NativeImage? {

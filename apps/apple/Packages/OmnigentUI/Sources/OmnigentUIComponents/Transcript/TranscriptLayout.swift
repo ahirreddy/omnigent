@@ -193,12 +193,27 @@ nonisolated enum JournalWrite {
     guard let result = entry.result else { return entry.isRunning }
     return !entry.isFailure && !reportsError(result.activity?.detail("output") ?? result.text)
   }
-  static func ownTool(_ name: String) -> String? {
-    let bare = name.hasPrefix("mcp__") ? String(name.dropFirst(5)) : name
-    guard let sep = bare.range(of: "__"), sep.lowerBound > bare.startIndex else { return name }
-    let srv = bare[..<sep.lowerBound]
-    guard srv.allSatisfy({ $0.isLetter || $0.isNumber || "_-".contains($0) }) else { return name }
-    return srv == "omnigent" ? ownTool(String(bare[sep.upperBound...])) : nil
+  private static func firstDoubleUnderscore(in slice: Substring) -> Substring.Index? {
+    let bytes = slice.utf8
+    var idx = bytes.startIndex
+    while idx < bytes.endIndex {
+      let next = bytes.index(after: idx)
+      if bytes[idx] == 95, next < bytes.endIndex, bytes[next] == 95 { return idx }
+      idx = next
+    }
+    return nil
+  }
+  static func ownTool(_ name: String) -> String? { ownTool(name[...]) }
+  private static func ownTool(_ slice: Substring) -> String? {
+    let bare = slice.utf8.starts(with: "mcp__".utf8) ? slice.dropFirst(5) : slice
+    guard let sep = firstDoubleUnderscore(in: bare), sep > bare.startIndex else { return String(slice) }
+    let srv = bare[..<sep]
+    guard srv.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }) else { return String(slice) }
+    if srv == "omnigent" {
+      let after = bare.utf8.index(sep, offsetBy: 2)
+      return ownTool(bare[after...])
+    }
+    return nil
   }
   static func reportsError(_ output: String) -> Bool {
     let text = output.trimmed
@@ -237,8 +252,34 @@ nonisolated struct DiffSummary: Hashable, Sendable {
     }
   }
   private static let headerLeads = ["+++", "---", "diff --git", "index ", "*** ", "@@"]
+  private static let beginPatchBytes = Array("*** Begin Patch".utf8)
+  private static let hunkHeaderBytes = Array("\n@@ ".utf8)
+  private static let diffGitBytes = Array("diff --git".utf8)
+  private static let minusHeaderBytes = Array("--- ".utf8)
+  private static let atHeaderBytes = Array("@@ ".utf8)
+  private static func containsUTF8(_ haystack: String.UTF8View, _ needle: [UInt8]) -> Bool {
+    guard let first = needle.first, needle.count <= haystack.count else { return false }
+    var idx = haystack.startIndex
+    let limit = haystack.index(haystack.endIndex, offsetBy: -(needle.count - 1))
+    while idx < limit {
+      if haystack[idx] == first {
+        var cur = haystack.index(after: idx)
+        var pos = 1
+        while pos < needle.count, haystack[cur] == needle[pos] {
+          haystack.formIndex(after: &cur)
+          pos += 1
+        }
+        if pos == needle.count { return true }
+      }
+      haystack.formIndex(after: &idx)
+    }
+    return false
+  }
   static func parse(_ text: String) -> Self? {
-    guard text.contains("*** Begin Patch") || text.contains("\n@@ ") || ["diff --git", "--- ", "@@ "].contains(where: text.hasPrefix) else { return nil }
+    let utf8 = text.utf8
+    guard utf8.starts(with: diffGitBytes) || utf8.starts(with: minusHeaderBytes) || utf8.starts(with: atHeaderBytes)
+      || containsUTF8(utf8, hunkHeaderBytes) || containsUTF8(utf8, beginPatchBytes)
+    else { return nil }
     var (files, added, removed, lines) = ([] as [String], 0, 0, [] as [Line])
     for raw in text.rawLines {
       let line = String(raw)

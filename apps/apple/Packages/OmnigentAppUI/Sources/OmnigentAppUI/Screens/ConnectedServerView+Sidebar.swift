@@ -477,6 +477,7 @@ final class ConnectedSidebarEffects {
       groups.bind(
         {
           var current = sorts.sorts(for: account)
+          guard !current.isEmpty else { return current }
           current.prune(
             to: window.sidebarState, isSearching: !window.connection.sessionList.searchText.isEmpty)
           return current

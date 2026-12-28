@@ -59,7 +59,7 @@ class WebSurfaceView: NSView {
     observeCursor()
   }
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
-  override var isFlipped: Bool { true }
+  nonisolated override var isFlipped: Bool { true }
   override var acceptsFirstResponder: Bool { true }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
   override func becomeFirstResponder() -> Bool {
@@ -301,7 +301,7 @@ final class WebViewStatusOverlay: NSView {
   private let detail = NSTextField(wrappingLabelWithString: "")
   private let scroller = NSScrollView()
   private let retry = NSButton(title: "Reload", target: nil, action: nil)
-  override var isFlipped: Bool { true }
+  nonisolated override var isFlipped: Bool { true }
   init(webView: WebView) {
     self.webView = webView
     super.init(frame: .zero)
