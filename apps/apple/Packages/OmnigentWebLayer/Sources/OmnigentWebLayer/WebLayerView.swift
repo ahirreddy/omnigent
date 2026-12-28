@@ -43,6 +43,7 @@ class WebSurfaceView: NSView {
   private var redispatching = false
   private var trackingArea: NSTrackingArea?
   private var windowObservers: [any NSObjectProtocol] = []
+  private var appliedCursor: WebCursor?
   let textComposer = TextInputComposer()
   var pageDrag: WebDragStart?
   var lastMouseDown: NSEvent?
@@ -116,7 +117,7 @@ class WebSurfaceView: NSView {
   override func updateTrackingAreas() {
     super.updateTrackingAreas()
     if let trackingArea { removeTrackingArea(trackingArea) }
-    let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+    let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self)
     addTrackingArea(area)
     trackingArea = area
   }
@@ -161,16 +162,15 @@ class WebSurfaceView: NSView {
     if let menu = NSApp.mainMenu, UnhandledKeyRouting.mayOffer(event, to: menu), menu.performKeyEquivalent(with: event) { return }
     unsafe nextResponder?.keyDown(with: event)
   }
-  override func resetCursorRects() { addCursorRect(bounds, cursor: Self.nsCursor(webView.cursor)) }
+  override func cursorUpdate(with event: NSEvent) { Self.nsCursor(webView.cursor).set() }
   private func observeCursor() {
-    withObservationTracking { _ = webView.cursor } onChange: { [weak self] in
-      Task { @MainActor in
-        guard let self else { return }
-        self.hostWindow?.invalidateCursorRects(for: self)
-        if let window = self.hostWindow { self.updateCursor(pointerAt: self.convert(window.mouseLocationOutsideOfEventStream, from: nil)) }
-        self.observeCursor()
-      }
+    let cursor = withObservationTracking { webView.cursor } onChange: { [weak self] in
+      Task { @MainActor in self?.observeCursor() }
     }
+    guard cursor != appliedCursor else { return }
+    appliedCursor = cursor
+    guard !isHiddenOrHasHiddenAncestor, let window = hostWindow, window.isVisible else { return }
+    updateCursor(pointerAt: convert(window.mouseLocationOutsideOfEventStream, from: nil))
   }
   func updateCursor(pointerAt point: CGPoint) { if bounds.contains(point) { Self.nsCursor(webView.cursor).set() } }
   private static let cursors: [WebCursor: @MainActor () -> NSCursor] = [

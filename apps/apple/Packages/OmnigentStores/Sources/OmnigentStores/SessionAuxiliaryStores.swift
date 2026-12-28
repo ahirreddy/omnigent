@@ -500,7 +500,12 @@ nonisolated final class TerminalAttachRelay: TerminalAttachListener, Sendable {
   private let continuation: AsyncStream<TerminalAttachEvent>.Continuation
   init() { (events, continuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded) }
   func onState(state: TerminalAttachState) { continuation.yield(.state(state)) }
-  func onOutput(bytes: Data) { continuation.yield(.output(Array(bytes))) }
+  func onOutput(bytes: Data) {
+    let buffer = unsafe [UInt8](unsafeUninitializedCapacity: bytes.count) { dst, count in
+      count = unsafe bytes.copyBytes(to: dst)
+    }
+    continuation.yield(.output(buffer))
+  }
   func onResetScreen() { continuation.yield(.resetScreen) }
   func onClipboardWrite(text: String) { continuation.yield(.clipboardWrite(text)) }
   func onInputDropped(byteCount: UInt64, reason: TerminalInputDropReason) {

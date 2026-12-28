@@ -171,8 +171,10 @@ final class TableTranscriptView: NativeLayoutView {
       }
     }
     (prev, lastReq) = (state, request)
-    navWatch.observe { [weak self] in self?.updateNavigation() }
-    focusWatch.observe { [weak self] in self?.updateFocus() }
+    navWatch.observe(key: state.header.id) { [weak self] in self?.updateNavigation() }
+    focusWatch.observe(key: [AnyHashable(state.header.id), AnyHashable(ctx.transcriptFocus.map(ObjectIdentifier.init))]) {
+      [weak self] in self?.updateFocus()
+    }
     requestLayout()
   }
   override func arrange(in rect: CGRect) {

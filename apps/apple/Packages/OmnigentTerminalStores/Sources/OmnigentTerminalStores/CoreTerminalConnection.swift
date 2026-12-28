@@ -28,10 +28,19 @@ public final class CoreTerminalConnection: TerminalConnection {
     (states, stateContinuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
     stateContinuation.yield(.idle)
     let events = attach.events
-    pump = Task { [weak self] in
+    let outputContinuation = self.outputContinuation
+    pump = Task.detached(priority: .userInitiated) { [weak self] in
       for await event in events {
-        guard let self else { return }
-        self.handle(event)
+        guard !Task.isCancelled else { return }
+        switch event {
+        case .state(let core):
+          let mapped = Self.state(core)
+          await MainActor.run { [weak self] in self?.applyState(mapped) }
+        case .output(let bytes): outputContinuation.yield(.bytes(bytes))
+        case .resetScreen: outputContinuation.yield(.resetScreen)
+        case .clipboardWrite(let text): outputContinuation.yield(.clipboardWrite(text))
+        case .inputDropped, .notice: break
+        }
       }
     }
   }
@@ -55,18 +64,10 @@ public final class CoreTerminalConnection: TerminalConnection {
   public func stop() { attach.stop() }
   /// Notifies the attach driver that the app or window became visible.
   public func foreground() { attach.foreground() }
-  private func handle(_ event: TerminalAttachEvent) {
-    switch event {
-    case .state(let core):
-      let mapped = Self.state(core)
-      guard mapped != state else { return }
-      state = mapped
-      stateContinuation.yield(mapped)
-    case .output(let bytes): outputContinuation.yield(.bytes(bytes))
-    case .resetScreen: outputContinuation.yield(.resetScreen)
-    case .clipboardWrite(let text): outputContinuation.yield(.clipboardWrite(text))
-    case .inputDropped, .notice: break
-    }
+  private func applyState(_ mapped: TerminalConnectionState) {
+    guard mapped != state else { return }
+    state = mapped
+    stateContinuation.yield(mapped)
   }
   /// Maps a core attach state into the view's connection state.
   nonisolated public static func state(_ state: TerminalAttachState) -> TerminalConnectionState {

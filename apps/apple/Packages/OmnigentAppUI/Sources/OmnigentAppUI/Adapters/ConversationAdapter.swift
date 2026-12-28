@@ -638,7 +638,7 @@ final class SessionGoalObservation {
       input.isPresented = false
     }
     owner = chat
-    changes.start {
+    changes.start(key: ObjectIdentifier(chat)) {
       (input.currentSummary?.currentGoalObservation, input.control, input.fallback(in: context))
     } deliver: { [weak self] snapshot in
       guard let self else { return }
@@ -661,7 +661,7 @@ final class SessionGoalObservation {
           }
         }, attached: true, in: context)
     }
-    form.observe { [weak self] in
+    form.observe(key: ObjectIdentifier(chat)) { [weak self] in
       guard let self else { return }
       let (store, summary) = (input.conversation, input.currentSummary)
       guard input.isPresented, let state = SessionToolsAdapter.goalSheet(store, summary: summary)
@@ -701,7 +701,7 @@ final class SessionRewindPresenter {
     composer: ComposerStore, open: @escaping IDAction, report: @escaping IDAction,
     in context: ViewContext
   ) {
-    changes.observe { [weak self] in
+    changes.observe(key: ObjectIdentifier(composer)) { [weak self] in
       guard let self else { return }
       guard let picker = composer.rewindPicker else { return close() }
       let phase: RewindPickerState.Phase =

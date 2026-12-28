@@ -345,6 +345,7 @@ nonisolated struct CLIBlockEntry: Hashable, Sendable, Identifiable {
   private func resetRows() {
     cancelTask(&pending)
     observation &+= 1
+    isTrackingReader = false
     (reader, lastPublished, latest) = (nil, nil, ([], 0))
     (warmup, hasPrepared, isHeld, isStale) = (MarkdownWarmup(), false, false, false)
     if isPreparing { isPreparing = false }
@@ -385,12 +386,16 @@ nonisolated struct CLIBlockEntry: Hashable, Sendable, Identifiable {
     self.reader = reader
     schedule(after: .zero)
   }
+  @ObservationIgnored private var isTrackingReader = false
   private func track(_ reader: LiveTranscriptRows) -> Rows {
+    if isTrackingReader { return reader.read() }
     observation &+= 1
     let current = observation
+    isTrackingReader = true
     return withObservationTracking { reader.read() } onChange: { [weak self] in
       Task { @MainActor in
         guard let self, self.observation == current else { return }
+        self.isTrackingReader = false
         guard self.isShown, !self.isHeld else {
           self.isStale = true
           return

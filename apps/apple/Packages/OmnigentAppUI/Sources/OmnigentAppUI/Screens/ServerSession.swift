@@ -392,6 +392,7 @@ private final class ServerRootHost: NativeSlot {
     (input, context, context.presentationAnchor) = (root, values, self)
     if attached { reconnect.start(session) }
     route.bind(
+      key: ObjectIdentifier(session),
       { session.showsSessions },
       update: { [weak self] connected in
         guard let self else { return }
@@ -406,6 +407,7 @@ private final class ServerRootHost: NativeSlot {
         let (options, signIn) = (AppPlatform.authOptions(in: context), root.session.signIn)
         (content as? AuthScreenHost)?.update(options: options, in: context)
         self.signIn.start(
+          key: ObjectIdentifier(signIn),
           { AuthFlowView(state: signIn.state, actions: signIn.actions, validator: .app) },
           deliver: { [weak self] auth in
             guard let self else { return }
@@ -423,7 +425,7 @@ private final class ServerRootHost: NativeSlot {
     signIn.cancel()
     if content is AuthScreenHost { content = nil }
     let connection = root.session.connection
-    brand.start { [weak self, context] in
+    brand.start(key: ObjectIdentifier(connection)) { [weak self, context] in
       var values = context
       guard let self else { return values }
       let branding = connection.pages?.offered?.branding
@@ -643,6 +645,7 @@ final class ImportReviewPresenter {
   isolated deinit { load?.cancel() }
   func update(in context: ViewContext) {
     requests.bind(
+      key: ObjectIdentifier(connection),
       { [connection] () -> String? in
         guard let server = connection.connectedServer?.baseUrl,
           connection.pages?.offered?.importReview == true,

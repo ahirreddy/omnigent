@@ -16,6 +16,7 @@ final class AttachedTerminalView: NativeLayoutView {
   private weak var controller: TerminalSurfaceController?
   private let links = TerminalLinkHandler()
   private var notices: [NoticeSlot: TerminalNoticeBanner] = [:], finder: TerminalFindBar?, status: TerminalStatusOverlay?, backgroundAppearance: TerminalAppearance?
+  private var (lastAccessibilityLabel, lastLayoutDirection, lastEnabled): (String?, InterfaceDirection?, Bool?) = (nil, nil, nil)
   #if os(iOS)
     private var restoresSurfaceFocus = false
   #endif
@@ -23,7 +24,7 @@ final class AttachedTerminalView: NativeLayoutView {
     super.init(frame: frame)
     configureSemanticGroup()
   }
-  func show(_ next: TerminalSurfaceController, opener: TerminalLinkOpener?, context: NativeViewContext) {
+  func show(_ next: TerminalSurfaceController, opener: TerminalLinkOpener?, layoutDirection: InterfaceDirection, isEnabled: Bool) {
     let isNew = controller !== next
     if isNew {
       unmount()
@@ -37,20 +38,29 @@ final class AttachedTerminalView: NativeLayoutView {
     }
     guard next.view.parentView === self else { return }
     links.bind(to: next, opener: opener)
-    configureAccessibility(label: next.title ?? String(localized: "Terminal"))
+    let label = next.title ?? String(localized: "Terminal")
+    if label != lastAccessibilityLabel {
+      lastAccessibilityLabel = label
+      configureAccessibility(label: label)
+    }
     let appearance = next.runtime.appearance
     if backgroundAppearance != appearance {
       backgroundAppearance = appearance
       setSurface(background: appearance.color(for: .background))
     }
-    applyLayoutDirection(context.layoutDirection)
-    setInteractionEnabled(context.isEnabled)
-    let enabled = context.isEnabled
-    syncNotice(.readOnly, next.state == .attached(readOnly: true) ? .readOnly : nil, next, enabled)
-    showFind(next, enabled: enabled)
-    syncNotice(.consent, next.pendingClipboard.map { .clipboard($0) }, next, enabled)
-    syncNotice(.error, next.lastError.map { .error($0) }, next, enabled)
-    showStatus(next, enabled: enabled)
+    if layoutDirection != lastLayoutDirection {
+      lastLayoutDirection = layoutDirection
+      applyLayoutDirection(layoutDirection)
+    }
+    if isEnabled != lastEnabled {
+      lastEnabled = isEnabled
+      setInteractionEnabled(isEnabled)
+    }
+    syncNotice(.readOnly, next.state == .attached(readOnly: true) ? .readOnly : nil, next, isEnabled)
+    showFind(next, enabled: isEnabled)
+    syncNotice(.consent, next.pendingClipboard.map { .clipboard($0) }, next, isEnabled)
+    syncNotice(.error, next.lastError.map { .error($0) }, next, isEnabled)
+    showStatus(next, enabled: isEnabled)
   }
   func unmount() {
     links.unbind(from: controller)
@@ -61,6 +71,7 @@ final class AttachedTerminalView: NativeLayoutView {
     notices.removeAll()
     [finder, status].forEach { $0?.removeFromSuperview() }
     (controller, finder, status) = (nil, nil, nil)
+    (lastAccessibilityLabel, lastLayoutDirection, lastEnabled) = (nil, nil, nil)
   }
   override func arrange(in rect: CGRect) {
     guard let surface = controller?.view, surface.parentView === self else { return }
@@ -84,8 +95,8 @@ final class AttachedTerminalView: NativeLayoutView {
     }
   }
   private func syncNotice(_ slot: NoticeSlot, _ kind: TerminalNoticeBanner.Kind?, _ controller: TerminalSurfaceController, _ enabled: Bool) {
-    if let current = notices[slot], current.kind == kind {
-      current.enableButtons(enabled)
+    if notices[slot]?.kind == kind {
+      notices[slot]?.enableButtons(enabled)
       return
     }
     notices.removeValue(forKey: slot)?.removeFromSuperview()

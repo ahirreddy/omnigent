@@ -94,7 +94,7 @@ struct PlanCard {
     guard let card = view as? PinnedCard else { return }
     let (key, store) = (Self.disclosureKey(section), ctx.transcriptDisclosures ?? card.fallback)
     let disc = RowDisclosure(ctx.setting(\.transcriptDisclosures, store))
-    card.obs.bind({ disc.isExpanded(key) }) { [weak card] open in
+    card.obs.bind(key: [AnyHashable(key), AnyHashable(ObjectIdentifier(store))], { disc.isExpanded(key) }) { [weak card] open in
       card?.cardView.update(section, expanded: open, environment: ctx) { disc.choose($0, for: key) }
       card?.invalidateMeasurement()
     }

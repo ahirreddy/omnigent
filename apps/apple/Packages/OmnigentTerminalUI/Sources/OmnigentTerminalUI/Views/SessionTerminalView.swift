@@ -7,7 +7,12 @@ public import OmnigentPlatform
 
 extension TerminalThemeMode {
   @MainActor static func current(in view: NativeView) -> TerminalColorScheme {
-    Self(stored: UserDefaults.standard.string(forKey: key)).resolved(app: NativeViewContext(view: view).isDark ? .dark : .light)
+    #if os(macOS)
+      let isDark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    #else
+      let isDark = view.traitCollection.userInterfaceStyle == .dark
+    #endif
+    return Self(stored: UserDefaults.standard.string(forKey: key)).resolved(app: isDark ? .dark : .light)
   }
 }
 
@@ -121,7 +126,7 @@ public final class SessionTerminalView: NativeLayoutView {
   }
   private func attach() {
     page.frame = bounds
-    observation.observe { [weak self] in self?.updatePage() }
+    observation.observe(key: ObjectIdentifier(current)) { [weak self] in self?.updatePage() }
     #if os(macOS)
       keyboard?.update(target: current.view, isShown: shown, isActive: active)
     #endif
@@ -129,9 +134,8 @@ public final class SessionTerminalView: NativeLayoutView {
   }
   private func updatePage() {
     guard mounted else { return }
-    var context = NativeViewContext(view: self)
-    context.isEnabled = isEnabled
-    page.show(current, opener: openTerminalURL, context: context)
+    let direction: InterfaceDirection = isLayoutRightToLeft ? .rightToLeft : .leftToRight
+    page.show(current, opener: openTerminalURL, layoutDirection: direction, isEnabled: isEnabled)
   }
   private func applyAppearance() {
     guard mounted, current.view.parentView === page else { return }

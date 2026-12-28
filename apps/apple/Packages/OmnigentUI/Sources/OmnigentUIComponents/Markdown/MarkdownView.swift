@@ -179,7 +179,11 @@ final class NativeMarkdownContent: NativeLayoutView {
       }
     }
     typeset(math)
-    observation.observe { [weak self] in self?.render(last: last) }
+    let watchKey: [AnyHashable] = [
+      AnyHashable(isStreaming), AnyHashable(context.workspaceFileLinks.map(ObjectIdentifier.init)),
+      AnyHashable(split.cited.count),
+    ]
+    observation.observe(key: watchKey) { [weak self] in self?.render(last: last) }
   }
   private var lastSourcePieceID: Int? { split.pieces.last { if case .block(.videos) = $0.content { false } else { true } }?.id }
   private func render(last: Int?) {

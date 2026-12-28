@@ -275,7 +275,11 @@ private final class HarnessTerminalHost: NativeSlot {
       focusTask = nil
     }
     let split = input.split
-    changes.start {
+    let splitKey: [AnyHashable] = [
+      AnyHashable(split.map(ObjectIdentifier.init)),
+      AnyHashable(input.terminals.map(ObjectIdentifier.init)),
+    ]
+    changes.start(key: splitKey) {
       (split?.state, input.terminals?.terminals.rows.map(\.terminal.id), split?.closingShell)
     } deliver: { [weak self] snapshot in
       guard let self else { return }

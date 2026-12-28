@@ -94,10 +94,13 @@ private final class DecisionDockControl: NativeSlot {
     (source, context) = (next, values)
     (context.presentationAnchor, context.decisionDrafts, context.conversationActions) = (self, values.decisionDrafts ?? drafts, next.actions)
     if let open = next.actions.openURL { context.openURL = open }
-    observation.bind { [surfaces = context.decisionSurfaces] in surfaces?.visibility ?? InlineDecisionVisibility() } update: { [weak self] visibility in
-      self?.visibility = visibility
-      self?.refresh()
-    }
+    observation.bind(
+      key: AnyHashable(context.decisionSurfaces.map(ObjectIdentifier.init)),
+      { [surfaces = context.decisionSurfaces] in surfaces?.visibility ?? InlineDecisionVisibility() },
+      update: { [weak self] visibility in
+        self?.visibility = visibility
+        self?.refresh()
+      })
   }
   private func refresh() {
     guard let source, let drafts = context.decisionDrafts else { return }

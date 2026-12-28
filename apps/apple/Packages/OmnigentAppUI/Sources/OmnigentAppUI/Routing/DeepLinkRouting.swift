@@ -59,6 +59,7 @@ typealias LinkRoute = OmnigentDeepLinks.DeepLinkRoute
         }, recent: { [weak self] in await self?.recentSessions(limit: $0) }))
     self.context = context
     featureWatch.bind(
+      key: ObjectIdentifier(session),
       { [session] in session.connection.pages?.quickPickEnabled == true },
       update: { [weak self] in if !$0 { self?.featureSheet?.dismiss() } })
   }

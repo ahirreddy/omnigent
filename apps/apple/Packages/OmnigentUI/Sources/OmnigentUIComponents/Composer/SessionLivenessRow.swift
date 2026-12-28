@@ -222,6 +222,7 @@ final class LivenessHost: NativeSlot {
   }
   private func watch() {
     observation.bind(
+      key: ObjectIdentifier(sheets),
       { [weak self] in self?.sheets.shown }, update: { [weak self] in self?.reconcile($0) })
   }
   private func reconcile(_ next: SessionLivenessSheet?) {

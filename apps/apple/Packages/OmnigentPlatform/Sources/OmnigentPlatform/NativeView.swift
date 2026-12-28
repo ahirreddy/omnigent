@@ -147,8 +147,9 @@ public struct NativeViewContext {
   public var markedSettingsRow: SettingsRowRequest?
   /// Reports the first mounted control matching a Settings search request.
   public var foundSettingsRow: NativeValue<SettingsRowRequest?>?
+  private static let defaultSettingsMarkColor = NativeColor.controlAccent.withAlphaComponent(0.18)
   /// Highlight fill color for a matched Settings search row.
-  public var settingsMarkColor = NativeColor.controlAccent.withAlphaComponent(0.18)
+  public var settingsMarkColor = Self.defaultSettingsMarkColor
   /// Handler invoked to open external URLs.
   public var openURL: @MainActor (URL) -> Void = { url in ExternalURLOpener.openImmediately(url) }
   /// Creates a standalone context or resolves traits from `view`.
@@ -160,12 +161,11 @@ public struct NativeViewContext {
   public mutating func resolveAppearance(of view: NativeView) {
     (displayScale, isRightToLeft) = (view.displayScale, view.isLayoutRightToLeft)
     #if os(macOS)
-      let workspace = NSWorkspace.shared
+      let accessibility = MacAccessibilityTraits.shared
       (isDark, colorSchemeContrast, accessibilityReduceMotion, accessibilityReduceTransparency, accessibilityVoiceOverEnabled, windowIsActive) = (
         view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua,
-        workspace.accessibilityDisplayShouldIncreaseContrast ? .increased : .standard,
-        workspace.accessibilityDisplayShouldReduceMotion, workspace.accessibilityDisplayShouldReduceTransparency,
-        workspace.isVoiceOverEnabled, unsafe view.window?.isKeyWindow ?? true)
+        accessibility.contrast, accessibility.reduceMotion, accessibility.reduceTransparency,
+        accessibility.voiceOver, unsafe view.window?.isKeyWindow ?? true)
     #else
       let traits = view.traitCollection
       (isDark, colorSchemeContrast, dynamicTypeSize, legibilityWeight) = (
@@ -242,5 +242,33 @@ public struct NativeViewContext {
     public init(_ key: KeyPath<NativeViewContext, Value?>) { self.key = key }
     /// Current value for the focused workspace pane, if available.
     public var wrappedValue: Value? { NativeViewContext.activeWorkspace?[keyPath: key] }
+  }
+  @MainActor
+  private final class MacAccessibilityTraits {
+    static let shared = MacAccessibilityTraits()
+    var contrast: InterfaceContrast = .standard
+    var reduceMotion = false
+    var reduceTransparency = false
+    var voiceOver = false
+    private var voiceOverWatch: NSKeyValueObservation?
+    private init() {
+      refresh()
+      NSWorkspace.shared.notificationCenter.addObserver(
+        forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+        object: NSWorkspace.shared, queue: .main
+      ) { _ in MainActor.assumeIsolated { MacAccessibilityTraits.shared.refresh() } }
+      voiceOverWatch = NSWorkspace.shared.observe(\.isVoiceOverEnabled) { _, _ in
+        MainActor.assumeIsolated {
+          MacAccessibilityTraits.shared.voiceOver = NSWorkspace.shared.isVoiceOverEnabled
+        }
+      }
+    }
+    private func refresh() {
+      let workspace = NSWorkspace.shared
+      contrast = workspace.accessibilityDisplayShouldIncreaseContrast ? .increased : .standard
+      reduceMotion = workspace.accessibilityDisplayShouldReduceMotion
+      reduceTransparency = workspace.accessibilityDisplayShouldReduceTransparency
+      voiceOver = workspace.isVoiceOverEnabled
+    }
   }
 #endif

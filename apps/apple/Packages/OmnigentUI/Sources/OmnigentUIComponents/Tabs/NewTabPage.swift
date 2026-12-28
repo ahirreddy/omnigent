@@ -285,7 +285,7 @@ private final class NewTabSurface: NativeLayoutView {
     }
     guard let sel = selection else { return }
     let (style, compact) = (NewTabPageStyle(ctx), ctx.layoutWidth == .compact)
-    obs.bind({ sel.value }) { [weak self] name in
+    obs.bind(key: ObjectIdentifier(sel), { sel.value }) { [weak self] name in
       self?.grid.show(opts.state.sessionTitle, opts.launchers(preferred: name.isEmpty ? nil : name), opts.actions, compact, style) { sel.value = $0 }
       self?.scroll.requestLayout()
     }

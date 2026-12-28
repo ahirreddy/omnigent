@@ -584,12 +584,17 @@ private final class PaneSurface: NativeLayoutView {
       observation.cancel()
       return
     }
-    observation.observe { [weak self] in
+    let headerKey: [AnyHashable] = [
+      AnyHashable(pane.tab.id), AnyHashable(pane.tab.content), AnyHashable(isCompactHorizontal),
+    ]
+    observation.observe(key: headerKey) { [weak self] in
       guard let self else { return }
       guard !isCompactHorizontal, let model = pane.header() else {
-        header?.removeFromSuperview()
-        header = nil
-        requestLayout()
+        if let header {
+          header.removeFromSuperview()
+          self.header = nil
+          requestLayout()
+        }
         return
       }
       if let header {
@@ -599,8 +604,8 @@ private final class PaneSurface: NativeLayoutView {
         header.show(model, mirrored: context.isRightToLeft, enabled: context.isEnabled)
         self.header = header
         addSubview(header)
+        requestLayout()
       }
-      requestLayout()
     }
   }
   override func arrange(in rect: CGRect) {

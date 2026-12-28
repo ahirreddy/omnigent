@@ -358,8 +358,9 @@ final class TerminalOutputPacer {
     )
     feed(bytes)
   }
+  private static let synchronizedOutputPrefix: [UInt8] = [0x5B, 0x3F, 0x32, 0x30, 0x32, 0x36]
   static func leavesSynchronizedOutputOn(_ bytes: [UInt8], from isOn: Bool) -> Bool {
-    let mode = Array("[?2026".utf8)
+    let mode = Self.synchronizedOutputPrefix
     var (state, start) = (isOn, bytes.startIndex)
     while let escape = bytes[start...].firstIndex(of: 0x1B) {
       let rest = bytes[(escape + 1)...]

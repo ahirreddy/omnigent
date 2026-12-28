@@ -877,6 +877,7 @@ final class ConversationPanelEffects {
       await chat.panel?.loadBrowserTarget()
     }
     turns.bind(
+      key: ObjectIdentifier(chat.conversation),
       { chat.conversation.isRunning },
       update: { [weak self] running in
         guard let self else { return }
