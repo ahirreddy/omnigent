@@ -386,6 +386,7 @@ public struct ConnectedServerView {
         values.transcriptReadingPlace = tabs.readingPlace(for: tab)
         (view as? WindowPage)?.apply(
           in: values,
+          key: [AnyHashable(tab.id), AnyHashable(tab.content)],
           notice: {
             switch tab.content {
             case .browser(let id):
@@ -812,6 +813,7 @@ private final class ConnectedDetail: NativeSlot {
         .makeView(in: context)
     }
     failureWatch.bind(
+      key: ObjectIdentifier(session),
       { window.tabFailure },
       update: { [weak self] message in
         guard let self, message != lastFailure else { return }
@@ -823,7 +825,8 @@ private final class ConnectedDetail: NativeSlot {
     let render: @MainActor (ViewContext) -> Void = { [weak detail] values in
       var view = window
       view.context = values
-      detail?.apply(in: values, page: view.tabDetail)
+      detail?.apply(
+        in: values, key: AnyHashable(window.selectionBinding.value), page: view.tabDetail)
     }
     if let chrome {
       chrome.wiring.chat = { window.chat($0) }
@@ -850,7 +853,9 @@ private struct SessionGridPage: PageContent {
     (view as? SessionGridSurface)?.show(self, in: context)
   }
   func show(_ cell: SidebarGrid, in view: NativeView, context: ViewContext, focus: Int) {
-    (view as? WindowPage)?.apply(in: context.setting(\.gridComposerFocusRequest, focus)) {
+    (view as? WindowPage)?.apply(
+      in: context.setting(\.gridComposerFocusRequest, focus), key: cell.id
+    ) {
       guard let chat = window.chat(cell.id) else {
         return WaitingPage(title: "Loading conversation…")
       }

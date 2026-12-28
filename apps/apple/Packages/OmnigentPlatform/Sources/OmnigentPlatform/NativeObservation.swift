@@ -4,6 +4,8 @@ import Observation
 @MainActor
 public final class NativeObservation {
   private var generation: UInt64 = 0
+  private var isTracking = false
+  private var activeKey: AnyHashable?
   private var refresh: (@MainActor () -> Void)?
   /// Creates an idle observer.
   public init() {}
@@ -16,27 +18,79 @@ public final class NativeObservation {
       update(value)
     }
   }
+  /// Like `bind(_:update:)`, reusing an armed observation registration while `key` is unchanged.
+  public func bind<Value: Equatable>(
+    key: AnyHashable, _ read: @escaping @MainActor () -> Value,
+    update: @escaping @MainActor (Value) -> Void
+  ) {
+    var previous: Value?
+    start(key: key, read) { value in
+      guard previous != value else { return }
+      previous = value
+      update(value)
+    }
+  }
   /// Runs `update` immediately and again on the main actor after any observed read changes.
   public func observe(_ update: @escaping @MainActor () -> Void) { start(update) {} }
+  /// Like `observe(_:)`, reusing an armed observation registration while `key` is unchanged.
+  public func observe(key: AnyHashable, _ update: @escaping @MainActor () -> Void) {
+    start(key: key, update) {}
+  }
   /// Cancels active and pending observation callbacks.
   public func cancel() {
     generation &+= 1
+    isTracking = false
+    activeKey = nil
     refresh = nil
   }
   /// Tracks reads inside `read` and delivers each snapshot to `deliver` without tracking writes.
   public func start<Value>(_ read: @escaping @MainActor () -> Value, deliver: @escaping @MainActor (Value) -> Void) {
     cancel()
-    let revision = generation
+    arm(key: nil, read, deliver: deliver)
+    refresh?()
+  }
+  /// Like `start(_:deliver:)`, reusing an armed observation registration while `key` is unchanged.
+  public func start<Value>(
+    key: AnyHashable, _ read: @escaping @MainActor () -> Value,
+    deliver: @escaping @MainActor (Value) -> Void
+  ) {
+    if isTracking, activeKey == key {
+      let revision = generation
+      installRefresh(revision: revision, read, deliver: deliver)
+      let value = read()
+      if generation == revision { deliver(value) }
+      return
+    }
+    cancel()
+    arm(key: key, read, deliver: deliver)
+    refresh?()
+  }
+  private func arm<Value>(
+    key: AnyHashable?, _ read: @escaping @MainActor () -> Value,
+    deliver: @escaping @MainActor (Value) -> Void
+  ) {
+    activeKey = key
+    installRefresh(revision: generation, read, deliver: deliver)
+  }
+  private func installRefresh<Value>(
+    revision: UInt64, _ read: @escaping @MainActor () -> Value,
+    deliver: @escaping @MainActor (Value) -> Void
+  ) {
     refresh = { [weak self] in
+      guard let self, self.generation == revision else { return }
+      self.isTracking = true
       let value = withObservationTracking {
         read()
       } onChange: { [weak self] in
         // Observation fires once before mutation; reading on the next turn coalesces bursts.
-        Task { @MainActor in if let self, self.generation == revision { self.refresh?() } }
+        Task { @MainActor in
+          guard let self, self.generation == revision else { return }
+          self.isTracking = false
+          self.refresh?()
+        }
       }
-      if self?.generation == revision { deliver(value) }
+      if self.generation == revision { deliver(value) }
     }
-    refresh?()
   }
 }
 /// Observes `UserDefaults` changes and forwards them to the main actor without blocking posters.

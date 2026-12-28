@@ -123,6 +123,7 @@ final class TableTranscriptView: NativeLayoutView {
     ctx = vals
     publishAppearance()
     histWatch.bind(
+      key: [AnyHashable(state.header.id), AnyHashable(liveRows != nil)],
       {
         let cur = liveRows?.applyingHistory(to: state) ?? state
         return Page(load: cur.isLoadingHistory, more: cur.hasMoreHistory, reads: cur.historyReads)

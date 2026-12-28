@@ -96,7 +96,7 @@ final class ConnectedWindow: NativeLayoutView {
   }
   private func refresh() {
     let (window, conn) = (input, input.connection)
-    offers.start { [weak self] in
+    offers.start(key: ObjectIdentifier(session)) { [weak self] in
       var ctx = window.context
       ctx.tabStatusDetails = TabAdapter.statusDetails(window.session)
       ctx.transcriptFocus = window.session.transcriptFocus
@@ -141,7 +141,7 @@ final class ConnectedWindow: NativeLayoutView {
     } else {
       copy.content = current.shell.makeView(in: context)
     }
-    forms.observe { [weak self] in
+    forms.observe(key: ObjectIdentifier(window.sidebar.fork)) { [weak self] in
       let form = window.sidebar.fork
       if let state = form.viewState {
         self?.fork.show(
@@ -151,7 +151,9 @@ final class ConnectedWindow: NativeLayoutView {
         self?.fork.dismiss()
       }
     }
-    edits.observe { [weak self] in self?.presentError(in: context) }
+    edits.observe(key: ObjectIdentifier(session.connection.sessionList)) { [weak self] in
+      self?.presentError(in: context)
+    }
   }
   private func presentError(in context: ViewContext) {
     let list = session.connection.sessionList
@@ -202,7 +204,8 @@ final class WindowPage: NativeSlot {
     content = NativeStack.filling(head: [banner], fill: body)
   }
   func apply(
-    in context: ViewContext, notice: @escaping @MainActor () -> NativeView? = { nil },
+    in context: ViewContext, key: AnyHashable,
+    notice: @escaping @MainActor () -> NativeView? = { nil },
     page: @escaping @MainActor () -> any PageContent
   ) {
     if context.isTabContentHidden {
@@ -210,8 +213,8 @@ final class WindowPage: NativeSlot {
       if let view = body.content { screen?.update(view, in: context) }
       return
     }
-    notices.observe { [weak self] in self?.banner.content = notice() }
-    changes.start(page) { [weak self] next in
+    notices.observe(key: key) { [weak self] in self?.banner.content = notice() }
+    changes.start(key: key, page) { [weak self] next in
       guard let self else { return }
       if let screen, type(of: screen) == type(of: next), let view = body.content {
         next.update(view, in: context)
@@ -302,7 +305,7 @@ final class WindowPage: NativeSlot {
         }
       }
       (context.paletteRecentSessions, context.recentSessions) = (acts, acts)
-      platform.visits.observe { [weak self] in
+      platform.visits.observe(key: ObjectIdentifier(connection)) { [weak self] in
         guard let self else { return }
         let account = connection.connectedServer?.accountId
         if platform.account != account {

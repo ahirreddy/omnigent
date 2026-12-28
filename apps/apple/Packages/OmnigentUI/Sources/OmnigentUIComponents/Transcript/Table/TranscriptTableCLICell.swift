@@ -453,8 +453,17 @@ extension TranscriptTableCLIText {
       if isAttachedToWindow { refresh() }
       updateClock()
     }
+    override func viewDidHide() {
+      super.viewDidHide()
+      updateClock()
+    }
+    override func viewDidUnhide() {
+      super.viewDidUnhide()
+      if isAttachedToWindow { refresh() }
+      updateClock()
+    }
     private func updateClock() {
-      clock.update(running: isAttachedToWindow && working?.startedAt != nil) { [weak self] in
+      clock.update(running: isAttachedToWindow && working?.startedAt != nil, in: self) { [weak self] in
         self?.resizeIfHeightChanged { self?.refresh() }
       }
     }

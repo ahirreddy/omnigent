@@ -66,7 +66,7 @@ struct Writer {
     last_failure: Option<CacheError>,
     temp_counter: u64,
     disk_generation: u64,
-    last_frontier: Option<(String, String)>,
+    last_frontiers: BTreeMap<String, String>,
 }
 
 macro_rules! cache_ops {
@@ -184,7 +184,7 @@ impl_fns! {
     }
     Writer {
         const fn new(root: PathBuf, report: UnboundedSender<Msg>, cap: u64) -> Self =>
-            Self { root, report, cap, total: None, last_failure: None, temp_counter: 0, disk_generation: 0, last_frontier: None };
+            Self { root, report, cap, total: None, last_failure: None, temp_counter: 0, disk_generation: 0, last_frontiers: BTreeMap::new() };
         fn run(mut self, jobs: &Receiver<Job>) => {
             while let Ok(first) = jobs.recv() {
                 let mut batch = vec![first];
@@ -200,7 +200,10 @@ impl_fns! {
         };
         fn handle(&mut self, job: Job) => {
             let mut generation = lock(&DISK_GENERATION);
-            if self.disk_generation != *generation { (self.total, self.last_frontier) = (None, None); }
+            if self.disk_generation != *generation {
+                self.total = None;
+                self.last_frontiers.clear();
+            }
             let changes_convs = matches!(&job, Job::Conversation(..) | Job::Discard(..) | Job::ForgetAccount(_) | Job::ForgetServer(_));
             self.handle_locked(job);
             if changes_convs { *generation = generation.wrapping_add(1); }
@@ -221,9 +224,18 @@ impl_fns! {
             Job::LastAccount(scope, at_ms) => self.write_encoded(&cache::last_account_path(scope.server_key()), at_ms, cache::ACCOUNT_ROLE, CacheFailureScope::Connection, cache::encode_last_account(scope.account_key(), at_ms)),
             Job::Endpoint(key, base_url, at_ms) => self.write_encoded(&cache::endpoint_path(&key), at_ms, cache::ENDPOINT_ROLE, CacheFailureScope::Connection, cache::encode_endpoint(&base_url, at_ms)),
             Job::Touch(scope, id, at_ms) => { let res = self.touch(&scope.conversation_path(&id), at_ms); self.outcome(CacheFailureScope::Session(id), res); }
-            Job::Discard(path, failure, what) => { let res = remove_file(&self.root.join(path)).map_err(|e| io_err(true, what, &e)); self.reset_outcome(failure, res); }
-            Job::ForgetAccount(scope) => { let res = self.forget_account(&scope); self.reset_outcome(CacheFailureScope::Connection, res); }
+            Job::Discard(path, failure, what) => {
+                self.last_frontiers.remove(&path);
+                let res = remove_file(&self.root.join(path)).map_err(|e| io_err(true, what, &e));
+                self.reset_outcome(failure, res);
+            }
+            Job::ForgetAccount(scope) => {
+                self.last_frontiers.clear();
+                let res = self.forget_account(&scope);
+                self.reset_outcome(CacheFailureScope::Connection, res);
+            }
             Job::ForgetServer(key) => {
+                self.last_frontiers.clear();
                 let res = ignore_missing(fs::remove_dir_all(self.root.join(&key)), ()).map_err(|e| io_err(true, "this server's sessions", &e));
                 self.reset_outcome(CacheFailureScope::Connection, res);
             }
@@ -259,7 +271,7 @@ impl_fns! {
         fn write_conversation(&mut self, scope: &CacheScope, session_id: &str, mut saved: SavedConversation) => {
             let path = scope.conversation_path(session_id);
             let fail = || CacheFailureScope::Session(session_id.to_owned());
-            let covers_prior = self.last_frontier.as_ref().is_some_and(|(f, first)| f == &path && saved.items().any(|i| &i.id == first));
+            let covers_prior = self.last_frontiers.get(&path).is_some_and(|first| saved.items().any(|i| &i.id == first));
             if saved.older_cursor.is_some() && !covers_prior && saved.items().count() < cache::MAX_SAVED_ITEMS {
                 match read_optional(&self.root.join(&path), cache::CONVERSATION_ROLE) {
                     Ok(Some(bytes)) => match cache::decode_conversation(&bytes, session_id) {
@@ -274,7 +286,14 @@ impl_fns! {
                 Ok((prev, written)) => {
                     self.last_failure = None;
                     self.account_for(&path, prev, written);
-                    self.last_frontier = saved.items().next().map(|i| (path, i.id.clone()));
+                    if let Some(first) = saved.items().next() {
+                        if self.last_frontiers.len() >= 64 && !self.last_frontiers.contains_key(&path) {
+                            self.last_frontiers.clear();
+                        }
+                        self.last_frontiers.insert(path, first.id.clone());
+                    } else {
+                        self.last_frontiers.remove(&path);
+                    }
                 }
                 Err(e) => self.report(fail(), e),
             }
@@ -327,7 +346,12 @@ impl_fns! {
             for index in cache::evictions(&cached, self.cap) {
                 let Some((path, bytes, _)) = files.get(index) else { continue; };
                 match remove_file(path) {
-                    Ok(()) => total = total.saturating_sub(*bytes),
+                    Ok(()) => {
+                        total = total.saturating_sub(*bytes);
+                        if let Ok(rel) = path.strip_prefix(&self.root) {
+                            self.last_frontiers.remove(&rel.to_string_lossy().into_owned());
+                        }
+                    }
                     Err(e) => self.report(CacheFailureScope::Connection, io_err(true, cache::CONVERSATION_ROLE, &e)),
                 }
             }

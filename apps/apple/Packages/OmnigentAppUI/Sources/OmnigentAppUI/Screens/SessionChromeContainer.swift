@@ -51,7 +51,7 @@ final class SessionChromeContainer: NativeSlot {
   private func refresh() {
     let tabs = session.tabs
     var initial = true
-    display.start {
+    display.start(key: ObjectIdentifier(session)) {
       [weak self] () -> (
         (
           chat: ConversationContainer, kept: SessionChromeState, model: SessionChrome,
@@ -181,7 +181,8 @@ public struct ApprovalLinkRequest: Identifiable, Hashable, Sendable {
   func update(in context: ViewContext) {
     self.context = context
     observation.bind(
-      { [session] in session.approvalLink }, update: { [weak self] in self?.present($0) })
+      key: ObjectIdentifier(session), { [session] in session.approvalLink },
+      update: { [weak self] in self?.present($0) })
   }
   private func present(_ request: ApprovalLinkRequest?) {
     guard request != shown else { return }

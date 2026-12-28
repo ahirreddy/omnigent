@@ -91,15 +91,17 @@ nonisolated final class MessageTextRaster: @unchecked Sendable {
     }
     return areas
   }
+  private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)
+  private static let srgbICCData = srgbSpace?.copyICCData() as Data?
   private static func draw(fragments: [LayoutFrag], shapes: [MTShape], stamps: [(CGRect, MTStamp)], size: CGSize, scale: CGFloat, style: MTRasterStyle) -> IOSurface? {
     let (pxW, pxH) = (Int((size.width * scale).rounded(.up)), Int((size.height * scale).rounded(.up)))
-    guard pxW > 0, pxH > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
+    guard pxW > 0, pxH > 0, let space = Self.srgbSpace,
       let surface = IOSurface(properties: [
         .init(rawValue: "IOSurfaceWidth"): pxW, .init(rawValue: "IOSurfaceHeight"): pxH,
         .init(rawValue: "IOSurfaceBytesPerElement"): 4, .init(rawValue: "IOSurfacePixelFormat"): UInt32(0x4247_5241),
       ])
     else { return nil }
-    if let profile = space.copyICCData() as Data? { surface.setAttachment(profile, forKey: "IOSurfaceColorSpace") }
+    if let profile = Self.srgbICCData { surface.setAttachment(profile, forKey: "IOSurfaceColorSpace") }
     _ = unsafe surface.lock(options: [], seed: nil)
     defer { _ = unsafe surface.unlock(options: [], seed: nil) }
     let info = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
@@ -156,7 +158,7 @@ nonisolated struct MessageTextRasterKey: Hashable, Sendable {
   var width, scale: CGFloat
 }
 nonisolated final class MessageTextRasters: Sendable {
-  static let shared = MessageTextRasters(byteLimit: 256 << 20)
+  static let shared = MessageTextRasters(byteLimit: 48 << 20)
   private let cache: Mutex<ByteBudgetLRU<MTRasterKey, MTRaster>>
   init(byteLimit: Int) { cache = Mutex(.init(byteLimit: byteLimit, keepLastOnEvict: true)) }
   func raster(for key: MTRasterKey) -> MTRaster? { cache.withLock { $0.touch(key) } }

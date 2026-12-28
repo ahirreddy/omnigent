@@ -312,6 +312,10 @@
         savePlace()
         (hiddenAnc, self.isShown) = (widthAnchor(), false)
         resumeCursorRects()
+        eachCell { _, cell in
+          (cell as? TxtCell)?.releaseBitmaps()
+          (cell as? CLICell)?.releaseBitmaps()
+        }
         return
       }
       let anchor = hiddenAnc
@@ -323,6 +327,7 @@
       if syncWidth() {
         takeWidth(keeping: anchor)
       } else {
+        eachCell(valid: true) { row, cell in showRow(at: row, in: cell) }
         if follow.layoutGrew(), !isNearBottom { pinBottom() }
         queuePrefetch()
       }

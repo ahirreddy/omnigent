@@ -484,7 +484,7 @@ final class ConnectedSidebarEffects {
         }, update: { pruned in sorts.update(account) { $0 = pruned } })
     }
     let context = window.context
-    forms.observe { [weak self] in
+    forms.observe(key: [ObjectIdentifier(source) as AnyHashable, AnyHashable(window.savedViewAccount)]) { [weak self] in
       guard let self else { return }
       let (source, account) = (window.sidebarModel, window.savedViewAccount)
       if savedAccount != account {
@@ -522,7 +522,7 @@ final class ConnectedSidebarEffects {
         presentation.dismiss()
       }
     }
-    alerts.observe { window.presentSidebarAlerts(in: context) }
+    alerts.observe(key: ObjectIdentifier(source)) { window.presentSidebarAlerts(in: context) }
   }
   func stop() {
     cancelAll(groups, drafts, forms, alerts)

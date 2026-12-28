@@ -752,6 +752,10 @@ extension ConversationContainer {
   }
 }
 final class ConversationDialogs {
+  private struct ExportKey: Hashable {
+    let sessionID: String
+    let kept: ObjectIdentifier?
+  }
   private let (exports, alerts) = (Watch(), Watch())
   private var presenting = false
   func update(
@@ -759,6 +763,7 @@ final class ConversationDialogs {
   ) {
     let (failures, sessionID) = (kept?.failures ?? chat.failureList, chat.conversation.sessionID)
     exports.start(
+      key: ExportKey(sessionID: sessionID, kept: kept.map(ObjectIdentifier.init)),
       { kept.map(\.export) ?? chat.export },
       deliver: { document in
         guard let document else { return }
@@ -768,6 +773,7 @@ final class ConversationDialogs {
         }
       })
     alerts.bind(
+      key: ObjectIdentifier(failures),
       { failures.messages },
       update: { [weak self] _ in
         guard let self, !presenting, !failures.messages.isEmpty else { return }
@@ -823,8 +829,14 @@ final class WorkspacePanelReader {
     let session: ObjectIdentifier
     let reconnections: Int
   }
+  private struct ReaderKey: Hashable {
+    let conversation, health: ObjectIdentifier?
+  }
   func update(chat: ConversationContainer?, kept: SessionChromeState? = nil) {
-    changes.bind { () -> Read? in
+    let key = ReaderKey(
+      conversation: chat.map { ObjectIdentifier($0.conversation) },
+      health: chat?.connectionHealth.map(ObjectIdentifier.init))
+    changes.bind(key: key) { () -> Read? in
       chat.flatMap { chat in
         guard chat.conversation.header?.workspaceFilesAllowed == true,
           chat.connectionHealth?.reachability.isDisrupted != true

@@ -246,11 +246,53 @@ extension TranscriptFlashRow {
 }
 @MainActor final class TranscriptSecondClock {
   private var task: Task<Void, Never>?
-  func update(running: Bool, immediate: Bool = false, tick: @escaping @MainActor () -> Void) {
+  #if os(macOS)
+    private var occlusionObserver: (any NSObjectProtocol)?
+    private weak var observedWindow: NSWindow?
+  #endif
+  isolated deinit { stop() }
+  func update(
+    running: Bool, in view: NativeView? = nil, immediate: Bool = false,
+    tick: @escaping @MainActor () -> Void
+  ) {
     guard running else {
       stop()
       return
     }
+    #if os(macOS)
+      if let view {
+        let win = unsafe view.window
+        if observedWindow !== win {
+          if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
+          observedWindow = win
+          occlusionObserver = win.map { window in
+            NotificationCenter.default.addObserver(
+              forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+            ) { [weak self, weak view] _ in
+              MainActor.assumeIsolated {
+                guard let self, let view else { return }
+                let visible = !view.isHiddenOrHasHiddenAncestor
+                  && (unsafe view.window?.occlusionState.contains(.visible)) == true
+                if visible {
+                  self.startTask(immediate: true, tick: tick)
+                } else {
+                  cancelTask(&self.task)
+                }
+              }
+            }
+          }
+        }
+        let visible = !view.isHiddenOrHasHiddenAncestor
+          && win?.occlusionState.contains(.visible) == true
+        guard visible else {
+          cancelTask(&task)
+          return
+        }
+      }
+    #endif
+    startTask(immediate: immediate, tick: tick)
+  }
+  private func startTask(immediate: Bool, tick: @escaping @MainActor () -> Void) {
     if immediate { tick() }
     guard task == nil else { return }
     task = Task {
@@ -260,7 +302,13 @@ extension TranscriptFlashRow {
       }
     }
   }
-  func stop() { cancelTask(&task) }
+  func stop() {
+    cancelTask(&task)
+    #if os(macOS)
+      if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
+      (occlusionObserver, observedWindow) = (nil, nil)
+    #endif
+  }
 }
 @MainActor final class TranscriptCopyReset {
   private var task: Task<Void, Never>?

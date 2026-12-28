@@ -437,6 +437,7 @@ private final class BrowserHostPage: NativeLayoutView {
     let model = controller.model
     #if os(macOS)
       focusTarget.bind(
+        key: ObjectIdentifier(model),
         { model.showsEmptyPage ? nil : model.tab?.keyboardView },
         update: { [weak focus] keyboard in
           focus?.update(
@@ -444,8 +445,10 @@ private final class BrowserHostPage: NativeLayoutView {
             isActive: context.isActiveTabPane)
         })
     #endif
-    title.cancel()
-    guard controller.commandsActive else { return }
+    guard controller.commandsActive else {
+      title.cancel()
+      return
+    }
     var output = context
     output[NativeViewContext.ActiveBrowser.self] = { [weak self, weak controller] in
       guard let controller, self?.contentIsAttached == true, controller.commandsActive,
@@ -454,7 +457,9 @@ private final class BrowserHostPage: NativeLayoutView {
       return controller
     }
     output.workspaceCommands?(output)
-    title.bind({ model.displayTitle }, update: { context.sessionTitle?($0, "") })
+    title.bind(
+      key: ObjectIdentifier(model), { model.displayTitle },
+      update: { context.sessionTitle?($0, "") })
   }
 }
 enum DesignRequestMessage {

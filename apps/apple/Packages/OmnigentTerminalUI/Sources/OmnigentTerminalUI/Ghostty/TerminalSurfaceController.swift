@@ -93,6 +93,7 @@ public final class TerminalSurfaceController {
     @ObservationIgnored private var contentsObservation: NSKeyValueObservation?
     @ObservationIgnored private(set) var displayID: UInt32?
     @ObservationIgnored private var scrollRenderToken: UInt64 = 0
+    @ObservationIgnored private var isSurfaceVisible = true
   #endif
   /// A surface for `connection`. Starts the connection, throwing ``GhosttyError`` on failure.
   public convenience init(
@@ -115,6 +116,9 @@ public final class TerminalSurfaceController {
     view = TerminalSurfaceView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
     unsafe try createSurface(newSurface)
     view.controller = self
+    #if os(macOS)
+      view.reportVisibility()
+    #endif
     resolved.register(self)
     guard let connection else { return }
     #if os(macOS)
@@ -236,13 +240,20 @@ public final class TerminalSurfaceController {
       let view = view
       let probe = TerminalFrameProbe(
         updatedFrames: { frameUpdateCounts.withLock { $0[key] ?? 0 } },
-        shownFrames: { [weak self] in self?.framesShown ?? 0 }, isInWindow: { unsafe view.window != nil })
+        shownFrames: { [weak self] in self?.framesShown ?? 0 }, isInWindow: { view.isSurfaceVisible })
       return TerminalOutputPacer(probe: probe, feed: { [weak self] in self?.parse($0) }, commit: { CATransaction.flush() })
     }
     func setDisplay(_ id: UInt32) {
       guard let surf = unsafe surface, id != displayID else { return }
       displayID = id
       unsafe ghostty_surface_set_display_id(surf, id)
+    }
+    func setVisible(_ visible: Bool) {
+      guard visible != isSurfaceVisible else { return }
+      isSurfaceVisible = visible
+      guard let surf = unsafe surface else { return }
+      unsafe ghostty_surface_set_occlusion(surf, visible)
+      if visible { unsafe ghostty_surface_refresh(surf) }
     }
     // Unfocused surfaces pace normal wakes to 30 FPS; bypass that while actively scrolling.
     func requestUnfocusedScrollRender() {

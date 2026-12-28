@@ -107,9 +107,17 @@ public final class SessionChromeView: NativeSlot {
     }
     watch()
   }
+  private struct WatchKey: Hashable {
+    let sessionID: String?
+    let hasSession, hasPanelShown: Bool
+    let spaceID: ObjectIdentifier?
+  }
   private func watch() {
     let (session, shown) = (chrome, panelShown ?? chrome?.showsInspector ?? noPanel)
-    observation.bind({ [space = context.sessionOverviewSpace, overviewOpen] in
+    let key = WatchKey(
+      sessionID: session?.state.header.id, hasSession: session != nil,
+      hasPanelShown: panelShown != nil, spaceID: context.sessionOverviewSpace.map(ObjectIdentifier.init))
+    observation.bind(key: key, { [space = context.sessionOverviewSpace, overviewOpen] in
       Display(mode: session?.mode.value, panel: shown.value, wide: space?.isWide == true, overview: overviewOpen.value, fork: session?.fork.value)
     }) { [weak self] display in self?.display(display, shown: shown) }
   }

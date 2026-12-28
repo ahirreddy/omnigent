@@ -661,6 +661,7 @@ final class WindowTabEffects: NSObject {
       (previousPages, restoration) = (nil, nil)
     } else {
       navigation.bind(
+        key: ObjectIdentifier(tabs.session),
         { WindowPages(selected: selection.value, shown: tabs.groups.page) },
         update: { [weak self] current in
           guard let self else { return }
@@ -680,7 +681,7 @@ final class WindowTabEffects: NSObject {
         restoration = Task { await binding.observe() }
       }
     }
-    viewed.observe { [weak self] in
+    viewed.observe(key: ObjectIdentifier(tabs.session)) { [weak self] in
       guard let self else { return }
       let current = (tabs.groups.viewedSessionID, focused)
       guard previousViewed.map({ $0 != current }) ?? true else { return }
@@ -689,7 +690,7 @@ final class WindowTabEffects: NSObject {
       if shouldReport { tabs.session.connection.setView(sessionID: current.0, focused: current.1) }
     }
     reportCommands = tabs.context.reportCommands
-    commands.observe { [weak self] in
+    commands.observe(key: ObjectIdentifier(tabs.session)) { [weak self] in
       guard let self else { return }
       let fresh = relay.publish(tabs.commands)
       if published?.menuSignature != fresh?.menuSignature {
@@ -700,7 +701,7 @@ final class WindowTabEffects: NSObject {
     (context.tabCommands, context.tabOverviewPresenter) = (published, presenter)
     configureTabPreviewCapture(&context, previews: tabs.groups.previews)
     let values = context
-    closing.observe { [weak self] in
+    closing.observe(key: ObjectIdentifier(tabs.session)) { [weak self] in
       guard let self else { return }
       if let failure = tabs.groups.sideChatStopFailure {
         tabs.groups.sideChatStopFailure = nil

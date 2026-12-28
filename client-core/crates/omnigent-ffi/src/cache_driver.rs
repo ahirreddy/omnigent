@@ -19,7 +19,7 @@ use crate::message_cache::{CacheFailureScope, MessageCache};
 use crate::runtime::abort_opt;
 use crate::stream_driver::{Applied, DriverInstance};
 
-pub(crate) const STREAM_SAVE_DELAY_MS: u64 = 1_000;
+pub(crate) const STREAM_SAVE_DELAY_MS: u64 = 4_000;
 
 #[derive(Debug, Default)]
 pub(crate) struct SavedState {

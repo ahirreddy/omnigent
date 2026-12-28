@@ -221,16 +221,15 @@ private final class ShellBody: NativeLayoutView {
     observe(shell, in: context)
   }
   private func observe(_ shell: AppShell, in context: NativeViewContext) {
-    sidebar.bind({ shell.sidebar() }, update: { [weak self] state in
+    sidebar.bind(key: 0, { shell.sidebar() }, update: { [weak self] state in
       guard let self else { return }
       currentSidebar = state
       self.context.setSessionListCommands(state, actions: shell.actions)
       showSidebar()
       publishCommands(in: context)
     })
-    selection.cancel()
     initialStrip = true
-    strip.start({ shell.tabs.flatMap { $0.isShown() ? $0.content() : nil } }, deliver: { [weak self] tabs in
+    strip.start(key: shell.tabs != nil, { shell.tabs.flatMap { $0.isShown() ? $0.content() : nil } }, deliver: { [weak self] tabs in
       guard let self else { return }
       let visibilityChanged = (currentTabs == nil) != (tabs == nil)
       currentTabs = tabs
@@ -238,7 +237,7 @@ private final class ShellBody: NativeLayoutView {
       if !initialStrip, visibilityChanged { showDetail() }
     })
     initialStrip = false
-    selection.bind({ shell.selection.value }, update: { [weak self] destination in
+    selection.bind(key: 0, { shell.selection.value }, update: { [weak self] destination in
       guard let self else { return }
       panes.selected(destination)
       showDetail()

@@ -12,13 +12,18 @@
     var markedText = NSMutableAttributedString()
     var trackingArea: NSTrackingArea?
     var ringBell: @MainActor () -> Void = NSSound.beep
-    private var (screenObserver, keyObserver): ((any NSObjectProtocol)?, (any NSObjectProtocol)?) = (nil, nil)
+    private var (screenObserver, keyObserver, occlusionObserver): ((any NSObjectProtocol)?, (any NSObjectProtocol)?, (any NSObjectProtocol)?) = (nil, nil, nil)
     private var wheelGlideLink: CADisplayLink?
     private var (pendingWheelPoints, lastWheelTimestamp) = (CGFloat(0), CFTimeInterval(0))
     isolated deinit {
       wheelGlideLink?.invalidate()
       if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
       if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
+      if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
+    }
+    var isSurfaceVisible: Bool {
+      guard !isHiddenOrHasHiddenAncestor, let window = unsafe window else { return false }
+      return window.occlusionState.contains(.visible)
     }
     private var backingScale: CGFloat { unsafe window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2 }
     private static let modifierKeyCodes: [UInt16: NSEvent.ModifierFlags] = [
@@ -63,11 +68,22 @@
       syncFocusWithWindow()
       followScreen()
       reportSize()
+      reportVisibility()
     }
+    override func viewDidHide() {
+      super.viewDidHide()
+      reportVisibility()
+    }
+    override func viewDidUnhide() {
+      super.viewDidUnhide()
+      reportVisibility()
+    }
+    func reportVisibility() { controller?.setVisible(isSurfaceVisible) }
     private func followScreen() {
       if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
       if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
-      (screenObserver, keyObserver) = (nil, nil)
+      if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
+      (screenObserver, keyObserver, occlusionObserver) = (nil, nil, nil)
       guard let window = unsafe window else { return }
       screenObserver = NotificationCenter.default.addObserver(
         forName: NSWindow.didChangeScreenNotification, object: window, queue: .main
@@ -80,6 +96,9 @@
           self?.syncFocusWithWindow()
         }
       }
+      occlusionObserver = NotificationCenter.default.addObserver(
+        forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+      ) { [weak self] _ in MainActor.assumeIsolated { self?.reportVisibility() } }
       reportScreen()
     }
     private func reportScreen() {

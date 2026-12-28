@@ -115,11 +115,22 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
       entry.flatMap { message?.showsDuration(for: $0) == true ? $0.executionTime(at: Date()) : nil })
   }
   override func attachmentChanged() { updateClock() }
+  #if os(macOS)
+    override func viewDidHide() {
+      super.viewDidHide()
+      updateClock()
+    }
+    override func viewDidUnhide() {
+      super.viewDidUnhide()
+      updateDuration()
+      updateClock()
+    }
+  #endif
   private func updateClock() {
     let hasStart = (entry?.call?.createdAt?.timeIntervalSince1970 ?? 0) > 0
     let running = isAttachedToWindow && entry?.isRunning == true && entry?.result?.createdAt == nil
       && hasStart && entry.map { message?.showsDuration(for: $0) == true } == true
-    clock.update(running: running) { [weak self] in
+    clock.update(running: running, in: self) { [weak self] in
       self?.updateDuration()
       self?.resized()
     }
@@ -282,10 +293,20 @@ class TranscriptTurnStatusView: TranscriptFlippedView {
   }
   required init?(coder: NSCoder) { nil }
   func showLine(_ next: Content?, originX: CGFloat, width: CGFloat) {
-    guard next != content || self.originX != originX || self.width != width || serial != style.serial
+    let clampedWidth = max(0, width)
+    guard next != content || self.originX != originX || self.width != clampedWidth || serial != style.serial
     else { return }
+    if case .working = content, case .working(let elapsed) = next,
+      self.originX == originX, self.width == clampedWidth, serial == style.serial,
+      caption.frame.width >= 160
+    {
+      content = next
+      caption.value = elapsed
+      setAccessibleTitle(elapsed, identifier: WorkingIndicator.identifier)
+      return
+    }
     let wasVisible = content != nil
-    (content, self.originX, self.width, serial) = (next, originX, max(0, width), style.serial)
+    (content, self.originX, self.width, serial) = (next, originX, clampedWidth, style.serial)
     guard next != nil else {
       caption.removeFromSuperview()
       indicator.removeFromSuperview()
@@ -525,11 +546,24 @@ final class TranscriptWorkingFooterView: TranscriptNativeCellView, TranscriptNat
   }
   private func lineHeightChanged() { resizeIfHeightChanged { layoutWorkingLine() } }
   private func updateClock() {
-    clock.update(running: isAttachedToWindow && working?.startedAt != nil) { [weak self] in self?.lineHeightChanged() }
+    clock.update(running: isAttachedToWindow && working?.startedAt != nil, in: self) { [weak self] in
+      self?.lineHeightChanged()
+    }
   }
   override func attachmentChanged() {
     super.attachmentChanged()
     if isAttachedToWindow { lineHeightChanged() }
     updateClock()
   }
+  #if os(macOS)
+    override func viewDidHide() {
+      super.viewDidHide()
+      updateClock()
+    }
+    override func viewDidUnhide() {
+      super.viewDidUnhide()
+      if isAttachedToWindow { lineHeightChanged() }
+      updateClock()
+    }
+  #endif
 }

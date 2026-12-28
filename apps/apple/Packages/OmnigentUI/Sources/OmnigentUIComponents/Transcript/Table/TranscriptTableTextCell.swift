@@ -243,12 +243,14 @@ import QuartzCore
     func configureActions(for row: Row) {
       refreshActions()
       guard row.awaitingAgentSince != nil else {
+        submissionChanges?.cancel()
         submissionChanges = nil
         return
       }
       let changes = submissionChanges ?? NativeObservation()
       submissionChanges = changes
       changes.bind(
+        key: row.id,
         { [env = style.environment, id = row.id] in TranscriptAwaitingPrompt.Submission(rowID: id, values: env.values) },
         update: { [weak self] act in if let self, act != awaitingSubmission { blockSizeChanged() } })
     }

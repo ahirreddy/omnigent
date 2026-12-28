@@ -24,6 +24,15 @@ final class ConversationHost: NativeSlot {
   )
   private var (activeQueue, settings): (QueueRead?, Task<Void, Never>?) = (nil, nil)
   private var (attached, active) = (false, false)
+  private struct DisplayKey: Hashable {
+    let store: ObjectIdentifier
+    let panel, terminals, workspace, tasks: ObjectIdentifier?
+  }
+  private struct QueueKey: Hashable {
+    let store: ObjectIdentifier
+    let hidden, available, offersTerminal: Bool
+    let health: ObjectIdentifier?
+  }
   private struct QueueRead: Equatable {
     let owner: ObjectIdentifier
     let running, waiting: Bool
@@ -99,14 +108,17 @@ final class ConversationHost: NativeSlot {
     SessionToolsAdapter.watchForks(store, routes: chat.toolRoutes)
     tasks.update(chat, in: context)
     submission.bind(
+      key: ObjectIdentifier(store),
       { store.isRunning },
       update: { [weak self] running in
         let work: (@MainActor (Bool) async -> Void)? =
           if running { { _ in await composer.watchRunningSubmissionModes() } } else { nil }
         self?.modes.update(work, attached: running, in: context)
       })
-    terminal.bind({ chat.terminals?.terminals.harness }, update: { _ in chat.attachHarness() })
-    prLinks.bind { [panel = chat.panel] () -> Bool in
+    terminal.bind(
+      key: AnyHashable(chat.terminals.map(ObjectIdentifier.init)),
+      { chat.terminals?.terminals.harness }, update: { _ in chat.attachHarness() })
+    prLinks.bind(key: AnyHashable(chat.panel.map(ObjectIdentifier.init))) { [panel = chat.panel] () -> Bool in
       guard let panel, panel.referenceInfo == nil else { return false }
       if ComposerAdapter.quickAnswer(store)?.answer.contains("#") == true { return true }
       return store.displayRows.reversed().contains {
@@ -132,7 +144,12 @@ final class ConversationHost: NativeSlot {
       composer: composer, open: chat.toolRoutes.openSession, report: report, in: context)
     dialogs.update(chat, in: context)
     panel.update(chat.windowLoadsPanel ? nil : chat)
-    display.start {
+    let displayKey = DisplayKey(
+      store: ObjectIdentifier(store), panel: chat.panel.map(ObjectIdentifier.init),
+      terminals: chat.terminals.map(ObjectIdentifier.init),
+      workspace: chat.workspace.map(ObjectIdentifier.init),
+      tasks: chat.tasks.map(ObjectIdentifier.init))
+    display.start(key: displayKey) {
       let state = chat.state
       var local = values
       local.chatPullRequestScope = state.chatPullRequestReferences
@@ -141,7 +158,12 @@ final class ConversationHost: NativeSlot {
       return (chat.screen(state), local, state.terminalAvailable, chat.composerWatch)
     } deliver: { [weak self] screen, local, available, watchComposer in
       guard let self else { return }
+      let queueKey = QueueKey(
+        store: ObjectIdentifier(chat.conversation), hidden: local.isTabContentHidden,
+        available: available, offersTerminal: local.offersTerminalView,
+        health: chat.connectionHealth.map(ObjectIdentifier.init))
       queueChanges.bind(
+        key: queueKey,
         { () -> QueueRead? in
           guard !local.isTabContentHidden,
             !(available && local.offersTerminalView && chat.modeRoute.mode == .terminal),

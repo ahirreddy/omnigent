@@ -453,7 +453,7 @@ final class SidebarPane: NativeLayoutView {
     refreshGadgets(next)
     forms.update(next.state.projectRunChoices)
     updateChrome(next)
-    observation.bind({ SidebarInputs(next) }) { [weak self] in self?.refresh(next, inputs: $0) }
+    observation.bind(key: ObjectIdentifier(next.memory), { SidebarInputs(next) }) { [weak self] in self?.refresh(next, inputs: $0) }
   }
   private func refreshGadgets(_ next: SidebarView) {
     guard shelf != next.openGadgets?.shelfID else { return }

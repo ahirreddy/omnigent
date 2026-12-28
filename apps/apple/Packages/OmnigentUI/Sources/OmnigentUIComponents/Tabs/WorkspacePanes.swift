@@ -126,7 +126,7 @@ final class WorkspacePaneOverlay: NativeLayoutView {
     hinge = if case .classic(_, let rect) = pres.dividers?.layout { rect } else { nil }
     syncFocusTracking(!ctx.isTabContentHidden && (classic != nil || isTiled))
     updateMarkers()
-    obs.observe { [weak self] in self?.updateDropPreview() }
+    obs.observe(key: AnyHashable(activeTracker.map(ObjectIdentifier.init))) { [weak self] in self?.updateDropPreview() }
   }
   override func arrange(in rect: CGRect) {
     dividers.place(in: rect)

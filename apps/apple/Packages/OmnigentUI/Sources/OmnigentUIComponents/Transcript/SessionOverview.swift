@@ -124,7 +124,7 @@ private final class OverviewBox: NativeSlot {
     if changed && contentIsAttached { reload() } else { refresh() }
   }
   private func refresh() {
-    observation.observe { [weak self] in
+    observation.observe(key: input.state.header.id) { [weak self] in
       guard let self else { return }
       let state = input.state
       let rows = SessionOverviewRow.rows(

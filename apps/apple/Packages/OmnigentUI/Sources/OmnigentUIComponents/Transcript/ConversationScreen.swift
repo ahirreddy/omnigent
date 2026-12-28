@@ -201,8 +201,15 @@ private final class ConversationBody: NativeSlot {
     #endif
     return chr
   }
+  private struct ObservationKey: Hashable {
+    let sessionID: String
+    let sendOpen, hasAttachments: Bool
+  }
   private func refresh() {
-    observation.bind({ [weak self] () -> Signals? in
+    let key = ObservationKey(
+      sessionID: screen.state.header.id, sendOpen: sendOpen,
+      hasAttachments: !screen.composer.attachments.isEmpty || !screen.composer.mentions.isEmpty)
+    observation.bind(key: key, { [weak self] () -> Signals? in
       self.map {
         Signals(
           mode: $0.screen.mode, scroll: $0.memory.scrollReq.value, focus: $0.memory.focusReq.value,

@@ -432,8 +432,19 @@ final class LoopingLayerHost: NativeView {
       super.viewDidMoveToWindow()
       updateAnimation(restart: false)
     }
+    override func viewDidHide() {
+      super.viewDidHide()
+      updateAnimation(restart: false)
+    }
+    override func viewDidUnhide() {
+      super.viewDidUnhide()
+      updateAnimation(restart: false)
+    }
     @objc private func occlusionChanged() { updateAnimation(restart: false) }
-    private var isOnScreen: Bool { unsafe window?.occlusionState.contains(.visible) == true }
+    private var isOnScreen: Bool {
+      guard !isHiddenOrHasHiddenAncestor, let window = unsafe window else { return false }
+      return window.occlusionState.contains(.visible)
+    }
   #else
     override func layoutSubviews() {
       super.layoutSubviews()

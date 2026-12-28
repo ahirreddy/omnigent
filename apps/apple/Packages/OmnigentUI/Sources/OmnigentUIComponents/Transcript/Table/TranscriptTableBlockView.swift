@@ -94,7 +94,7 @@ private struct AnswerPresentation: Equatable {
   }
 }
 final class TranscriptPieceSlot: NativeSlot {
-  private let observation = NativeObservation()
+  private let (observation, answerWatch) = (NativeObservation(), NativeObservation())
   private var (measured, offeredWidth, revision, pending) = (nil as CGSize?, CGFloat(0), 0, false)
   var sizeChanged: (() -> Void)?
   override init(frame: CGRect) {
@@ -102,6 +102,7 @@ final class TranscriptPieceSlot: NativeSlot {
     sizeDidChange = { [weak self] in self?.scheduleMeasurement() }
   }
   private func prepare(width: CGFloat, reuse: Bool) {
+    answerWatch.cancel()
     revision &+= 1
     (pending, measured, offeredWidth) = (false, nil, max(0, width))
     if !reuse { content = nil }
@@ -149,17 +150,16 @@ final class TranscriptPieceSlot: NativeSlot {
     }
   }
   private func observeAnswer(_ env: @escaping @MainActor () -> TabCtx?, render: @escaping @MainActor (TabCtx?) -> Void) {
-    let watch = NativeObservation()
     var prev: AnswerPresentation?
     observation.start(
       {
         let ctx = env()
         return (ctx, AnswerPresentation(ctx))
       },
-      deliver: { ctx, pres in
+      deliver: { [weak self] ctx, pres in
         if let pres, pres == prev { return }
         prev = pres
-        watch.observe { render(ctx) }
+        self?.answerWatch.observe { render(ctx) }
       })
   }
   func show(_ root: some TranscriptTablePieceContent, reuse: Bool = true) {

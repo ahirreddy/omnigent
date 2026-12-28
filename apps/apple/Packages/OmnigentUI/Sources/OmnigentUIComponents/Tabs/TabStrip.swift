@@ -429,7 +429,7 @@ final class TabOverviewAnchor: NativeSlot {
   }
   func open() { if let open = presenter?.open { open() } else { local.value = true } }
   func show(_ model: TabOverviewPresentation, in ctx: TabCtx) {
-    obs.bind({ model.isPresented.value }) { [weak self] presented in
+    obs.bind(key: 0, { model.isPresented.value }) { [weak self] presented in
       guard let self else { return }
       if presented { presentOverview(model.state, model.actions, { model.isPresented.value = false }, ctx) } else { stopOverview() }
     }

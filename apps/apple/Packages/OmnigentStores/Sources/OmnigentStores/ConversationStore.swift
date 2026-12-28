@@ -85,6 +85,7 @@ public import OmnigentCoreFFI
   @ObservationIgnored private var sendingListStatus: [String: ListStatusExpectation.Pending] = [:]
   @ObservationIgnored let rowChangeReaders = NSHashTable<ConversationRowChanges>.weakObjects()
   @ObservationIgnored private var rowWatches: [String: RowWatch] = [:]
+  @ObservationIgnored private var inProgressActivityRowIDs: Set<String> = []
   @ObservationIgnored var streamWarningDelay: Duration = .seconds(10)
   @ObservationIgnored private var linkGraceTask: Task<Void, Never>?
   @ObservationIgnored private var offlineGraceTask: Task<Void, Never>?
@@ -110,7 +111,7 @@ public import OmnigentCoreFFI
     }
     return ConversationFacts(
       tokensUsed: num("context_tokens"), contextWindow: num("context_window"),
-      items: transcriptRows.count, isRunning: isRunning,
+      items: rows.count { !$0.isActivityOnly }, isRunning: isRunning,
       hostOnline: header?.settings?.hostOnline ?? false, permissionLevel: header?.permissionLevel)
   }
   /// Observes the row `rowID` on its own, for a view that shows only that row (see ``RowWatch``).
@@ -174,6 +175,8 @@ public import OmnigentCoreFFI
     decisions cards: [DecisionCard]
   ) {
     (self.revision, self.rows) = (revision, rows)
+    inProgressActivityRowIDs.removeAll(keepingCapacity: true)
+    for row in rows where Self.isInProgressActivity(row) { inProgressActivityRowIDs.insert(row.id) }
     set(\.header, Self.known(header))
     set(\.sections, sections)
     relayReportedMode()
@@ -194,6 +197,17 @@ public import OmnigentCoreFFI
       record(.RowOps(message: error.detail))
       core.openSession(sessionId: sessionID)
       return
+    }
+    for op in change.rows {
+      switch op {
+      case .insert(_, let row), .update(_, let row):
+        if Self.isInProgressActivity(row) {
+          inProgressActivityRowIDs.insert(row.id)
+        } else {
+          inProgressActivityRowIDs.remove(row.id)
+        }
+      case .remove(let id): inProgressActivityRowIDs.remove(id)
+      }
     }
     if let header = Self.known(change.header) { set(\.header, header) }
     if let sections = change.sections, sections != self.sections {
@@ -227,11 +241,24 @@ public import OmnigentCoreFFI
   private static func known(_ header: SessionHeader?) -> SessionHeader? {
     header?.isPlaceholder == true ? nil : header
   }
-  private func digestRows() { set(\.transcriptDigest, TranscriptDigest(rows: displayRows)) }
+  private static func isInProgressActivity(_ row: Row) -> Bool {
+    !row.isActivityOnly && row.activity?.status == "in_progress"
+  }
+  private func digestRows() {
+    let pending = pendingMessages.entries.isEmpty ? [] : pendingMessages.rows
+    let digest = TranscriptDigest(
+      rows: rows, pending: pending, hasInProgressActivity: !inProgressActivityRowIDs.isEmpty)
+    if digest.activityTitle == nil, !inProgressActivityRowIDs.isEmpty {
+      inProgressActivityRowIDs.removeAll(keepingCapacity: true)
+    }
+    set(\.transcriptDigest, digest)
+  }
   private func timeTurn(observed: Bool) {
+    let running = isRunning
+    guard turnTimer.isRunning != running else { return }
     var timer = turnTimer
     timer.update(
-      isRunning: isRunning, observed: observed,
+      isRunning: running, observed: observed,
       responseIDs: {
         let start = rows.lastIndex { $0.role == .user }.map { $0 + 1 } ?? rows.startIndex
         var seen = Set<String>()
@@ -490,24 +517,31 @@ public struct TranscriptDigest: Equatable, Sendable {
   }
   /// The digest of `rows`.
   public init(rows: [Row]) {
-    var (foundRow, interrupted, foundPrompt, foundActivity) = (false, false, false, false)
+    self.init(rows: rows, pending: [], hasInProgressActivity: true)
+  }
+  init(rows: [Row], pending: [Row], hasInProgressActivity: Bool) {
+    var (foundRow, interrupted, foundPrompt, foundActivity) = (false, false, false, !hasInProgressActivity)
     var (consumedPrompt, activeTitle): (String?, String?) = (nil, nil)
-    for index in rows.indices.reversed() {
-      let row = rows[index]
-      guard !row.isActivityOnly else { continue }
-      if !foundRow {
-        (foundRow, interrupted) = (true, row.interrupted)
+    func visit(_ slice: [Row]) -> Bool {
+      for index in slice.indices.reversed() {
+        let row = slice[index]
+        guard !row.isActivityOnly else { continue }
+        if !foundRow {
+          (foundRow, interrupted) = (true, row.interrupted)
+        }
+        if !foundPrompt, row.role == .user, !row.isEphemeral, row.startupDelivery == nil {
+          foundPrompt = true
+          consumedPrompt = row.text.isEmpty ? row.attachments.first?.title : row.text
+        }
+        if !foundActivity, row.activity?.status == "in_progress" {
+          foundActivity = true
+          activeTitle = row.activity?.title
+        }
+        if foundPrompt, foundActivity { return true }
       }
-      if !foundPrompt, row.role == .user, !row.isEphemeral, row.startupDelivery == nil {
-        foundPrompt = true
-        consumedPrompt = row.text.isEmpty ? row.attachments.first?.title : row.text
-      }
-      if !foundActivity, row.activity?.status == "in_progress" {
-        foundActivity = true
-        activeTitle = row.activity?.title
-      }
-      if foundPrompt, foundActivity { break }
+      return false
     }
+    if !visit(pending) { _ = visit(rows) }
     (isEmpty, lastInterrupted, lastConsumedPrompt, activityTitle) = (!foundRow, interrupted, consumedPrompt, activeTitle)
   }
 }
@@ -622,7 +656,7 @@ public struct TurnTimer: Equatable, Sendable {
   public private(set) var startedAt: Date?
   /// How long each timed turn worked, by the response ids its rows carry.
   public private(set) var durations: [String: TimeInterval] = [:]
-  private var isRunning = false
+  fileprivate var isRunning = false
   /// Creates a timer with no turns.
   public init() {}
   /// Records the conversation's state.

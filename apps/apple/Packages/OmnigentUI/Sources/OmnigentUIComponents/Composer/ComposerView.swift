@@ -146,7 +146,7 @@ final class NativeComposerView: NativeSlot {
     configureColumns()
     updateMessages(state, actions: actions)
     last = nil
-    changes.bind({ [editing] in editing.read() }, update: { [weak self] in self?.refresh($0) })
+    changes.bind(key: ObjectIdentifier(editing), { [editing] in editing.read() }, update: { [weak self] in self?.refresh($0) })
   }
   private func updateMessages(_ state: ComposerViewState, actions: ComposerActions) {
     let ext = actions.extras

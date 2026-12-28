@@ -30,6 +30,16 @@ class TranscriptToolCardCell: TranscriptNativeCellView, TranscriptFlashRow {
   func updateClock() {}
   func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {}
   override func attachmentChanged() { updateClock() }
+  #if os(macOS)
+    override func viewDidHide() {
+      super.viewDidHide()
+      updateClock()
+    }
+    override func viewDidUnhide() {
+      super.viewDidUnhide()
+      updateClock()
+    }
+  #endif
   func placeHeader(extra: CGFloat = 0) -> CGRect {
     guard let shown else { return .zero }
     let col = style.toolCardMetrics(width: shown.width, grouped: grouped)
@@ -155,7 +165,7 @@ final class TranscriptShellCell: TranscriptToolCardCell, TranscriptGroupCard {
   private func updateTime() { if let entry { header.setDuration(entry.executionTime(at: Date())) } }
   override func updateClock() {
     let running = isAttachedToWindow && entry?.isRunning == true && entry?.call?.createdAt != nil
-    clock.update(running: running, immediate: true) { [weak self] in self?.updateTime() }
+    clock.update(running: running, in: self, immediate: true) { [weak self] in self?.updateTime() }
   }
 }
 extension TranscriptTableRow {
