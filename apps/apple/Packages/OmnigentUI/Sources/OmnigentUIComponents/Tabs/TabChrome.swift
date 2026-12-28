@@ -430,9 +430,7 @@ enum TabOverviewMenu {
   }
   static func configure(_ btn: NativeMenuButton, state: TabsState, actions: TabActions, showAll: @escaping @MainActor () -> Void, locale: Locale) {
     btn.show(locale.loc("Tab overview, \(state.tabs.count) tabs"), symbol: "chevron.down", iconOnly: true, help: locale.loc("Search and switch tabs"))
-    #if os(macOS)
-      btn.synchronizeTitleAndSelectedItem()
-    #else
+    #if !os(macOS)
       btn.configuration?.preferredSymbolConfigurationForImage = .init(pointSize: 11, weight: .semibold)
     #endif
     btn.items = {

@@ -38,11 +38,6 @@ final class AttachedTerminalView: NativeLayoutView {
     }
     guard next.view.parentView === self else { return }
     links.bind(to: next, opener: opener)
-    let label = next.title ?? String(localized: "Terminal")
-    if label != lastAccessibilityLabel {
-      lastAccessibilityLabel = label
-      configureAccessibility(label: label)
-    }
     let appearance = next.runtime.appearance
     if backgroundAppearance != appearance {
       backgroundAppearance = appearance
@@ -61,6 +56,12 @@ final class AttachedTerminalView: NativeLayoutView {
     syncNotice(.consent, next.pendingClipboard.map { .clipboard($0) }, next, isEnabled)
     syncNotice(.error, next.lastError.map { .error($0) }, next, isEnabled)
     showStatus(next, enabled: isEnabled)
+  }
+  func updateAccessibilityTitle(_ title: String?) {
+    let label = title ?? String(localized: "Terminal")
+    guard label != lastAccessibilityLabel else { return }
+    lastAccessibilityLabel = label
+    configureAccessibility(label: label)
   }
   func unmount() {
     links.unbind(from: controller)

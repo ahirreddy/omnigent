@@ -104,15 +104,18 @@ class WebSurfaceView: NSView {
     reportGeometry()
   }
   private func reportGeometry() {
-    webView.layerHost.layout(bounds: bounds)
+    let hasSize = bounds.width >= 2 && bounds.height >= 2
+    if hasSize { webView.layerHost.layout(bounds: bounds) }
     guard let window = hostWindow else {
       webView.setVisible(false)
       return
     }
-    let screenRect = window.convertToScreen(convert(bounds, to: nil))
-    let primaryHeight = NSScreen.screens.first?.frame.maxY ?? screenRect.maxY
-    webView.updateGeometry(size: bounds.size, scale: window.backingScaleFactor, screenOrigin: CGPoint(x: screenRect.minX, y: primaryHeight - screenRect.maxY))
-    webView.setVisible(window.occlusionState.contains(.visible) && !isHiddenOrHasHiddenAncestor)
+    if hasSize {
+      let screenRect = window.convertToScreen(convert(bounds, to: nil))
+      let primaryHeight = NSScreen.screens.first?.frame.maxY ?? screenRect.maxY
+      webView.updateGeometry(size: bounds.size, scale: window.backingScaleFactor, screenOrigin: CGPoint(x: screenRect.minX, y: primaryHeight - screenRect.maxY))
+    }
+    webView.setVisible(hasSize && window.occlusionState.contains(.visible) && !isHiddenOrHasHiddenAncestor)
   }
   override func updateTrackingAreas() {
     super.updateTrackingAreas()
@@ -380,7 +383,7 @@ public final class LayerHost {
   /// Whether this macOS still provides the private `CALayerHost` class used by remote-layer mode.
   public static var isRemoteLayerSupported: Bool { (NSClassFromString("CALayerHost") as? CALayer.Type)?.instancesRespond(to: NSSelectorFromString("setContextId:")) ?? false }
   init() {
-    (rootLayer.isGeometryFlipped, rootLayer.masksToBounds, rootLayer.backgroundColor) = (true, true, NSColor.white.cgColor)
+    (rootLayer.isGeometryFlipped, rootLayer.masksToBounds, rootLayer.backgroundColor) = (true, true, nil)
     for layer in [pageLayer, popupLayer] {
       (layer.anchorPoint, layer.contentsGravity, layer.isHidden) = (.zero, .resize, true)
       rootLayer.addSublayer(layer)

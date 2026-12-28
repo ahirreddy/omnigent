@@ -69,8 +69,9 @@ struct TerminalStatusCard: Equatable {
 
 /// A terminal surface with connection status, find, read-only state and clipboard consent.
 public final class SessionTerminalView: NativeLayoutView {
-  private let page = AttachedTerminalView(frame: .zero), observation = NativeObservation()
+  private let page = AttachedTerminalView(frame: .zero), observation = NativeObservation(), titleObservation = NativeObservation()
   private var defaultsObservation: NativeDefaultsObservation?, current: TerminalSurfaceController, appliedAppearance: TerminalAppearance?, mounted = false
+  private var cachedDirection: InterfaceDirection = .leftToRight
   #if os(macOS)
     private var keyboard: PageFocusView?, (shown, active) = (false, false)
   #endif
@@ -118,6 +119,7 @@ public final class SessionTerminalView: NativeLayoutView {
     } else {
       (defaultsObservation, appliedAppearance) = (nil, nil)
       observation.cancel()
+      titleObservation.cancel()
       #if os(macOS)
         keyboard?.update(target: nil, isShown: false, isActive: false)
       #endif
@@ -126,7 +128,11 @@ public final class SessionTerminalView: NativeLayoutView {
   }
   private func attach() {
     page.frame = bounds
+    cachedDirection = isLayoutRightToLeft ? .rightToLeft : .leftToRight
     observation.observe(key: ObjectIdentifier(current)) { [weak self] in self?.updatePage() }
+    titleObservation.bind(key: ObjectIdentifier(current), { [weak current] in current?.title }) { [weak self] title in
+      self?.page.updateAccessibilityTitle(title)
+    }
     #if os(macOS)
       keyboard?.update(target: current.view, isShown: shown, isActive: active)
     #endif
@@ -134,8 +140,7 @@ public final class SessionTerminalView: NativeLayoutView {
   }
   private func updatePage() {
     guard mounted else { return }
-    let direction: InterfaceDirection = isLayoutRightToLeft ? .rightToLeft : .leftToRight
-    page.show(current, opener: openTerminalURL, layoutDirection: direction, isEnabled: isEnabled)
+    page.show(current, opener: openTerminalURL, layoutDirection: cachedDirection, isEnabled: isEnabled)
   }
   private func applyAppearance() {
     guard mounted, current.view.parentView === page else { return }
@@ -150,7 +155,14 @@ public final class SessionTerminalView: NativeLayoutView {
     } catch { current.report(error.description) }
   }
   /// Arranges the terminal surface.
-  public override func arrange(in rect: CGRect) { page.place(in: rect) }
+  public override func arrange(in rect: CGRect) {
+    let direction: InterfaceDirection = isLayoutRightToLeft ? .rightToLeft : .leftToRight
+    if direction != cachedDirection {
+      cachedDirection = direction
+      updatePage()
+    }
+    page.place(in: rect)
+  }
 }
 
 #if os(macOS)

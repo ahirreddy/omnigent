@@ -15,16 +15,26 @@
       configureAccessibility(role: .group, isElement: true)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-    @discardableResult func update(_ next: TabStripGroup, env: TabCtx) -> Bool {
+    @discardableResult func update(_ next: TabStripGroup, env: TabCtx) -> (reposition: Bool, replacedAll: Bool) {
       let (nextApp, sec, old) = (TabThemeAppearance(env), next.section, group?.section)
       let orderChg = !buttons.elementsEqual(next.tabs) { $0.tabID == $1.id }
       let reposition = orderChg || old?.activeID != sec.activeID || old?.drag != sec.drag || old?.isInTitlebar != sec.isInTitlebar || group?.pinned != next.pinned || faceApp?.layoutDirection != nextApp.layoutDirection
       let refresh = faceApp != nextApp || group?.hasSplit != next.hasSplit || (old?.drag != nil) != (sec.drag != nil) || (old?.actions.setViewMode != nil) != (sec.actions.setViewMode != nil)
       if group?.pinned != next.pinned { setAccessibilityLabel(next.pinned ? "Pinned tabs" : "Tabs") }
       (faceApp, group, self.env) = (nextApp, next, env)
+      var replacedAll = false
       if orderChg {
         var prev = buttons.keyed(by: \.tabID)
-        buttons = next.tabs.map { tab in prev.removeValue(forKey: tab.id) ?? MacTabStripButton(id: tab.id, strip: self).tabWith { addSubview($0) } }
+        let hadButtons = !prev.isEmpty
+        var reusedAny = false
+        buttons = next.tabs.map { tab in
+          if let existing = prev.removeValue(forKey: tab.id) {
+            reusedAny = true
+            return existing
+          }
+          return MacTabStripButton(id: tab.id, strip: self).tabWith { addSubview($0) }
+        }
+        replacedAll = hadButtons && !reusedAny
         for removed in prev.values { removed.removeFromSuperview() }
         setAccessibilityChildren(buttons)
       }
@@ -41,7 +51,7 @@
         menu.stop()
         detachView(&titlebarMenu)
       }
-      return reposition
+      return (reposition, replacedAll)
     }
     func measure(viewportWidth: CGFloat) -> CGFloat {
       guard let group else { return viewportWidth }
@@ -325,7 +335,7 @@
   final class MacTabScrollViewport: NativeLayoutView {
     private let (doc, fade) = (MacTabStripGroupView(), TabOverflowFadeMask())
     private let scroll: NSScrollView?
-    private var (activeID, reveal, firstLayout, reduceMotion): (String?, Bool, Bool, Bool) = (nil, true, true, false)
+    private var (activeID, reveal, firstLayout, snapReveal, reduceMotion): (String?, Bool, Bool, Bool, Bool) = (nil, true, true, false, false)
     init(pinned: Bool) {
       scroll = pinned ? nil : NSScrollView()
       super.init(frame: .zero)
@@ -342,7 +352,9 @@
       let sel = group.tabs.first { $0.id == group.section.activeID }?.id
       if sel != activeID { reveal = true }
       (activeID, reduceMotion) = (sel, env.accessibilityReduceMotion)
-      if doc.update(group, env: env) || reveal { requestLayout() }
+      let result = doc.update(group, env: env)
+      if result.replacedAll { (reveal, snapReveal) = (true, true) }
+      if result.reposition || reveal { requestLayout() }
     }
     override func arrange(in rect: CGRect) {
       if let scroll, scroll.frame != rect {
@@ -355,16 +367,17 @@
       doc.positionButtons()
       if let scroll, reveal {
         let clip = scroll.contentView
-        let dst = Self.revealOrigin(current: firstLayout ? (doc.isLayoutRightToLeft ? doc.bounds.maxX - wid : 0) : clip.bounds.minX, viewport: wid, content: doc.bounds.width, button: doc.buttons.first { $0.tabID == activeID }?.frame)
+        let snap = firstLayout || snapReveal
+        let dst = Self.revealOrigin(current: snap ? (doc.isLayoutRightToLeft ? doc.bounds.maxX - wid : 0) : clip.bounds.minX, viewport: wid, content: doc.bounds.width, button: doc.buttons.first { $0.tabID == activeID }?.frame)
         let pos = NSPoint(x: dst, y: clip.bounds.minY)
-        if !firstLayout, !reduceMotion, unsafe window?.isVisible == true, clip.bounds.origin != pos {
+        if !snap, !reduceMotion, unsafe window?.isVisible == true, clip.bounds.origin != pos {
           NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.15
             clip.animator().setBoundsOrigin(pos)
           }
         } else { clip.scroll(to: pos) }
       }
-      (firstLayout, reveal) = (false, false)
+      (firstLayout, reveal, snapReveal) = (false, false, false)
       updateFade()
     }
     static func revealOrigin(current: CGFloat, viewport: CGFloat, content: CGFloat, button: NSRect?) -> CGFloat {

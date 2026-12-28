@@ -208,6 +208,7 @@ extension NativeView {
       (isBordered, imagePosition, toolTip) = (!iconOnly, iconOnly ? .imageOnly : .imageLeading, help ?? label)
       (cell as? NSPopUpButtonCell)?.arrowPosition = iconOnly ? .noArrow : .arrowAtBottom
       if let first = item(at: 0) { (first.title, first.image) = (iconOnly ? "" : label, NativeImage.plainSymbol(symbol)) }
+      synchronizeTitleAndSelectedItem()
       setAccessibilityLabel(label)
       cell?.setAccessibilityLabel(label)
     }

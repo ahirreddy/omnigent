@@ -211,17 +211,31 @@ methods! {
         Ok(build! { SavedConversation { saved_at_ms, session, older, newest, older_cursor } })
     }
     pub fn encode_list(list: &SavedSessionList) -> Result<Vec<u8>, CacheError> => "A saved session list's file.\n# Errors\n[`CacheError::Encode`] when a row does not encode." {
-        let what = LIST_ROLE;
-        let mut fields = envelope(list.saved_at_ms);
-        fields.insert("rows".to_owned(), serde_json::to_value(&list.rows).map_err(|e| encode_error(what, &e))?);
-        if let Some(viewer) = &list.viewer_id { fields.insert("viewer_id".to_owned(), Value::String(viewer.clone())); }
-        if let Some(saved) = &list.projects {
-            let projects = saved.projects.iter().map(|p| serde_json::json!({"id": p.id, "name": p.name, "icon": p.icon, "muted": p.muted})).collect();
-            fields.insert("projects".to_owned(), Value::Array(projects));
-            let sort = lut! { saved.sort; ProjectSortMode::Alphabetical => "alphabetical"; ProjectSortMode::Manual => "manual"; };
-            fields.insert("project_sort".to_owned(), Value::from(sort));
+        #[derive(serde::Serialize)]
+        struct Project<'a> { id: Option<&'a str>, name: &'a str, icon: Option<&'a str>, muted: bool }
+        #[derive(serde::Serialize)]
+        struct File<'a> {
+            version: u64,
+            saved_at_ms: u64,
+            rows: &'a [SessionListItem],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            viewer_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            projects: Option<Vec<Project<'a>>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            project_sort: Option<&'static str>,
         }
-        to_bytes(what, fields)
+        let projects = list.projects.as_ref().map(|saved| {
+            saved.projects.iter().map(|p| Project { id: p.id.as_deref(), name: &p.name, icon: p.icon.as_deref(), muted: p.muted }).collect()
+        });
+        let project_sort = list.projects.as_ref().map(|saved| {
+            lut! { saved.sort; ProjectSortMode::Alphabetical => "alphabetical"; ProjectSortMode::Manual => "manual"; }
+        });
+        let file = File {
+            version: FORMAT_VERSION, saved_at_ms: list.saved_at_ms, rows: &list.rows,
+            viewer_id: list.viewer_id.as_deref(), projects, project_sort,
+        };
+        serde_json::to_vec(&file).map_err(|e| encode_error(LIST_ROLE, &e))
     }
     pub fn decode_list(bytes: &[u8]) -> Result<SavedSessionList, CacheError> => "Decodes a saved session list.\n# Errors\n[`CacheError::Corrupt`] for a file that is not this format." {
         let what = LIST_ROLE;

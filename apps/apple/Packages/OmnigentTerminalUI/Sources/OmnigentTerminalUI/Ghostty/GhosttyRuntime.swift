@@ -276,7 +276,7 @@ nonisolated final class GhosttyParserMailbox: @unchecked Sendable {
     }
     while !finished {
       if !needsTick {
-        progress.wait(until: Date(timeIntervalSinceNow: 0.001))
+        progress.wait(until: Date(timeIntervalSinceNow: 0.01))
         guard !finished else { break }
       }
       needsTick = false

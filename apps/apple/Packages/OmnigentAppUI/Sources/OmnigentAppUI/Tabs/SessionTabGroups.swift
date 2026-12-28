@@ -288,21 +288,28 @@ public import OmnigentUIComponents
     return place
   }
   func keptAlive(limit: Int = TabStore.keptAliveLimit) -> [AppTab] {
-    var (remaining, kept, owners) = (limit, Set<String>(), Set<String>())
+    var (remaining, remainingBrowsers, kept, owners) = (
+      limit, AppPlatform.isMac ? min(limit, Self.liveLimit) : 0, Set<String>(), Set<String>()
+    )
     if let sessionID = currentSessionID, let group = groups[sessionID] {
       owners.insert(sessionID)
       for tab in group.shownTabs {
         kept.insert(tab.id)
         if tab.content.isConversation, remaining > 0 { remaining -= 1 }
+        else if tab.content.isBrowser, remainingBrowsers > 0 { remainingBrowsers -= 1 }
       }
     }
-    if remaining > 0 {
+    if remaining > 0 || remainingBrowsers > 0 {
       let live = liveSessionIDs
-      for recent in recentTabs where remaining > 0 {
+      for recent in recentTabs where remaining > 0 || remainingBrowsers > 0 {
         guard !kept.contains(recent.id), live.contains(recent.sessionID),
-          let tab = groups[recent.sessionID]?.tab(recent.id), tab.content.isConversation
+          let tab = groups[recent.sessionID]?.tab(recent.id)
         else { continue }
-        remaining -= 1
+        if tab.content.isConversation, remaining > 0 {
+          remaining -= 1
+        } else if tab.content.isBrowser, remainingBrowsers > 0 {
+          remainingBrowsers -= 1
+        } else { continue }
         owners.insert(recent.sessionID)
         kept.insert(tab.id)
       }

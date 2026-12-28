@@ -61,15 +61,29 @@ public final class NativeSpinner: NativeLayoutView {
       if spinnerSize != .mini { indicator.bounds = CGRect(origin: .zero, size: CGSize(width: side, height: side)) }
     #endif
   }
-  private func syncAnimation() {
-    let shouldAnimate = isSpinning && isAttachedToWindow
-    indicator.isHidden = !isSpinning
     #if os(macOS)
-      if shouldAnimate { indicator.startAnimation(nil) } else { indicator.stopAnimation(nil) }
-    #else
-      if shouldAnimate { indicator.startAnimating() } else { indicator.stopAnimating() }
+      public override func viewDidHide() {
+        super.viewDidHide()
+        syncAnimation()
+      }
+      public override func viewDidUnhide() {
+        super.viewDidUnhide()
+        syncAnimation()
+      }
     #endif
-  }
+    private func syncAnimation() {
+      #if os(macOS)
+        let shouldAnimate = isSpinning && isAttachedToWindow && !isHiddenOrHasHiddenAncestor
+      #else
+        let shouldAnimate = isSpinning && isAttachedToWindow
+      #endif
+      indicator.isHidden = !isSpinning
+      #if os(macOS)
+        if shouldAnimate { indicator.startAnimation(nil) } else { indicator.stopAnimation(nil) }
+      #else
+        if shouldAnimate { indicator.startAnimating() } else { indicator.stopAnimating() }
+      #endif
+    }
 }
 /// Centered progress indicator with a caption that stays visible at narrow widths.
 @MainActor

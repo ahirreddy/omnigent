@@ -773,6 +773,12 @@ extension AppTabContent {
     default: false
     }
   }
+  var isBrowser: Bool {
+    switch self {
+    case .browser, .remoteBrowser: true
+    default: false
+    }
+  }
 }
 extension PaneLayout where Key == String {
   func focus(retaining key: String, from previous: Self) -> String {

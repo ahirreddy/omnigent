@@ -168,7 +168,12 @@ typealias PendingChromeFrame = (received: ContinuousClock.Instant, frame: Chrome
   /// Shows or hides the tab: hidden tabs get no video and keep navigation state.
   public func setVisible(_ visible: Bool) {
     if isChrome && visible != (visibleSince != nil) {
-      if visible { visibleSince = .now } else { clearChromePicture() }
+      if visible {
+        visibleSince = .now
+      } else {
+        // Keep the last rendered Chrome frame visible across session switches until a fresh frame arrives.
+        (visibleSince, composition) = (nil, nil)
+      }
     }
     driver?.setVisible(visible: visible)
     if visible && !isChrome { driver?.requestKeyframe(reason: .flush) }

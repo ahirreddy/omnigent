@@ -33,6 +33,7 @@ public final class BrowserProgressBar: NativeLayoutView {
   #else
     private let indicator = UIProgressView()
   #endif
+  private var lastState: (visible: Bool, fraction: Double, indeterminate: Bool)?
   /// Creates a bar sized by its superview.
   public override init(frame: CGRect) {
     super.init(frame: frame)
@@ -44,6 +45,12 @@ public final class BrowserProgressBar: NativeLayoutView {
   /// Updates visibility, determinate progress (`0...1`), and indeterminate state.
   public func update(visible: Bool, value: Double, indeterminate: Bool = false) {
     let fraction = value.isFinite ? min(1, max(0, value)) : 0
+    if let last = lastState, last.visible == visible, last.indeterminate == indeterminate,
+      !visible || last.fraction == fraction
+    {
+      return
+    }
+    lastState = (visible, fraction, indeterminate)
     isHidden = !visible
     #if os(macOS)
       indicator.isIndeterminate = indeterminate

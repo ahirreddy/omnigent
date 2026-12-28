@@ -1,10 +1,10 @@
 //! Persistent conversation item models (`ItemData` union).
 use crate::content::{self, AttachmentPart, ContentPart};
 use crate::display;
-use crate::error::{DecodeError, FromWire, decode_as, serialized_object};
+use crate::error::{DecodeError, FromWire, decode_as};
 use crate::native_tools::NativeToolItem;
 use crate::wire_enum::{de_from_wire, eq_structs, impl_fns, pub_structs, table, wire_enum};
-use serde::ser::Error as _;
+use serde::ser::{Error as _, Impossible, SerializeMap, SerializeStruct};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 pub const BARE_NATIVE_TOOL_TYPES: &[&str] = &table!(
@@ -129,8 +129,11 @@ macro_rules! item_variants {
                     }
                 })
             }
-            fn to_value(&self) -> Result<Value, serde_json::Error> {
-                match self { $( Self::$v(data) => serde_json::to_value(data), )+ Self::Unknown { raw, .. } => Ok(raw.clone()) }
+            fn serialize_fields<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
+                match self {
+                    $( Self::$v(data) => data.serialize(FlatMapSerializer(map)), )+
+                    Self::Unknown { raw, .. } => raw.serialize(FlatMapSerializer(map)),
+                }
             }
         }
         fn is_known_item_type(item_type: &str) -> bool {
@@ -328,46 +331,117 @@ impl FromWire for ConversationItem {
     }
 }
 de_from_wire!(ConversationItem);
+struct FlatMapSerializer<'a, M>(&'a mut M);
+impl<M: SerializeMap> SerializeStruct for FlatMapSerializer<'_, M> {
+    type Ok = ();
+    type Error = M::Error;
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), M::Error> {
+        self.0.serialize_entry(key, value)
+    }
+    fn end(self) -> Result<(), M::Error> {
+        Ok(())
+    }
+}
+impl<M: SerializeMap> SerializeMap for FlatMapSerializer<'_, M> {
+    type Ok = ();
+    type Error = M::Error;
+    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), M::Error> {
+        self.0.serialize_key(key)
+    }
+    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), M::Error> {
+        self.0.serialize_value(value)
+    }
+    fn serialize_entry<K: Serialize + ?Sized, V: Serialize + ?Sized>(
+        &mut self,
+        key: &K,
+        value: &V,
+    ) -> Result<(), M::Error> {
+        self.0.serialize_entry(key, value)
+    }
+    fn end(self) -> Result<(), M::Error> {
+        Ok(())
+    }
+}
+impl<M: SerializeMap> Serializer for FlatMapSerializer<'_, M> {
+    type Ok = ();
+    type Error = M::Error;
+    type SerializeSeq = Impossible<(), M::Error>;
+    type SerializeTuple = Impossible<(), M::Error>;
+    type SerializeTupleStruct = Impossible<(), M::Error>;
+    type SerializeTupleVariant = Impossible<(), M::Error>;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Impossible<(), M::Error>;
+    fn serialize_bool(self, _: bool) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_i8(self, _: i8) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_i16(self, _: i16) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_i32(self, _: i32) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_i64(self, _: i64) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_u8(self, _: u8) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_u16(self, _: u16) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_u32(self, _: u32) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_u64(self, _: u64) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_f32(self, _: f32) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_f64(self, _: f64) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_char(self, _: char) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_str(self, _: &str) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_bytes(self, _: &[u8]) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_none(self) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_some<T: Serialize + ?Sized>(self, _: &T) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_unit(self) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_unit_struct(self, _: &'static str) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_unit_variant(self, _: &'static str, _: u32, _: &'static str) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(self, _: &'static str, v: &T) -> Result<(), M::Error> { v.serialize(self) }
+    fn serialize_newtype_variant<T: Serialize + ?Sized>(self, _: &'static str, _: u32, _: &'static str, _: &T) -> Result<(), M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_seq(self, _: Option<usize>) -> Result<Self::SerializeSeq, M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_tuple(self, _: usize) -> Result<Self::SerializeTuple, M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<Self::SerializeTupleStruct, M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_tuple_variant(self, _: &'static str, _: u32, _: &'static str, _: usize) -> Result<Self::SerializeTupleVariant, M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+    fn serialize_map(self, _: Option<usize>) -> Result<Self::SerializeMap, M::Error> { Ok(self) }
+    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Self::SerializeStruct, M::Error> { Ok(self) }
+    fn serialize_struct_variant(self, _: &'static str, _: u32, _: &'static str, _: usize) -> Result<Self::SerializeStructVariant, M::Error> { Err(M::Error::custom("item data must serialize to an object")) }
+}
 impl Serialize for ConversationItem {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if let ItemData::Unknown { raw, .. } = &self.data {
             return raw.serialize(serializer);
         }
-        let data = serialized_object(self.data.to_value().map_err(S::Error::custom)?, "item data")?;
-        let mut fields = Map::from_iter([
-            ("id".to_owned(), Value::String(self.id.clone())),
-            (
-                "type".to_owned(),
-                Value::String(self.item_type().to_owned()),
-            ),
-        ]);
-        for (key, value) in [
-            (
-                "status",
-                self.status.as_ref().map(|s| s.as_str().to_owned()),
-            ),
-            ("response_id", self.response_id.clone()),
-            ("created_by", self.created_by.clone()),
-        ] {
-            if let Some(value) = value {
-                fields.insert(key.to_owned(), Value::String(value));
-            }
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("id", &self.id)?;
+        map.serialize_entry("type", self.item_type())?;
+        if let Some(status) = &self.status {
+            map.serialize_entry("status", status.as_str())?;
+        }
+        if let Some(response_id) = &self.response_id {
+            map.serialize_entry("response_id", response_id)?;
+        }
+        if let Some(created_by) = &self.created_by {
+            map.serialize_entry("created_by", created_by)?;
         }
         if let Some(created_at) = self.created_at {
-            fields.insert("created_at".to_owned(), Value::from(created_at));
+            map.serialize_entry("created_at", &created_at)?;
         }
-        fields.extend(data);
-        fields.serialize(serializer)
+        self.data.serialize_fields(&mut map)?;
+        map.end()
     }
 }
 impl Serialize for ReasoningSummaryPart {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::SummaryText { text } => {
-                serde_json::json!({"type": "summary_text", "text": text}).serialize(serializer)
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("type", "summary_text")?;
+                map.serialize_entry("text", text)?;
+                map.end()
             }
             Self::Other { part_type } => {
-                serde_json::json!({"type": part_type}).serialize(serializer)
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("type", part_type)?;
+                map.end()
             }
         }
     }

@@ -140,7 +140,11 @@ nonisolated struct SidebarPeek: Equatable {
     private func reserveControls() {
       let width = controls.fittingSize.width + actions.fittingSize.width + TitlebarMetrics.trailingWidth(items: 0) + Theme.Spacing.small
       guard space.controlWidth != width else { return }
-      (space.controlWidth, space.measuredRoom) = (width, nil)
+      let delta = width - space.controlWidth
+      space.controlWidth = width
+      if let room = space.measuredRoom {
+        space.measuredRoom = (max(0, room.reserved + delta), room.sidebarHidden)
+      }
       let target = space.stripWidth(sidebarHidden: space.isSidebarHidden)
       strip.fixedWidth = target
       anchor.narrow(to: target)

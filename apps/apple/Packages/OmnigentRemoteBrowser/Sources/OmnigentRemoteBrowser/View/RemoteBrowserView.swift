@@ -38,6 +38,7 @@ public final class RemoteBrowserView: RemotePlatformView {
   #else
     var trackingArea: NSTrackingArea?
     var pointerInside = false
+    var appliedCursor: RemoteBrowserCursor?
     let textComposer = TextInputComposer()
   #endif
   /// Creates the view and connects it to the store's video.
@@ -161,7 +162,7 @@ public final class RemoteBrowserView: RemotePlatformView {
     override public func updateTrackingAreas() {
       super.updateTrackingAreas()
       if let trackingArea { removeTrackingArea(trackingArea) }
-      let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+      let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self)
       addTrackingArea(area)
       trackingArea = area
     }
@@ -213,10 +214,14 @@ public final class RemoteBrowserView: RemotePlatformView {
     private func sendKeys(_ event: NSEvent) {
       for key in RemoteInputMapping.keys(InputTranslator.keyInputs(for: event), characters: event.type == .flagsChanged ? "" : (event.characters ?? "")) { store.send(key) }
     }
-    override public func resetCursorRects() { if let geometry { addCursorRect(geometry.contentRect, cursor: currentCursor) } }
+    override public func cursorUpdate(with event: NSEvent) {
+      if geometry?.contentRect.contains(convert(event.locationInWindow, from: nil)) == true { currentCursor.set() }
+    }
     func cursorChanged() {
-      guard let window = hostWindow else { return }
-      window.invalidateCursorRects(for: self)
+      let next = store.snapshot.cursor
+      guard next != appliedCursor else { return }
+      appliedCursor = next
+      guard !isHiddenOrHasHiddenAncestor, let window = hostWindow, window.isVisible else { return }
       if geometry?.contentRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) == true { currentCursor.set() }
     }
     private var currentCursor: NSCursor {

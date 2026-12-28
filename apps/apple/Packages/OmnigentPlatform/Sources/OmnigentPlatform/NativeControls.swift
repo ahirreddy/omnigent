@@ -270,10 +270,11 @@ public final class NativeButton: NativeButtonBase {
   }
   /// Updates title and accessibility label.
   public func setTitle(_ label: String) {
+    guard label != labelText else { return }
     labelText = label
     #if os(macOS)
-      if !iconOnly { title = label }
-      toolTip = toolTip ?? label
+      if !iconOnly, title != label { title = label }
+      if toolTip == nil { toolTip = label }
       setAccessibilityLabel(label)
       cell?.setAccessibilityLabel(label)
     #else
@@ -283,18 +284,23 @@ public final class NativeButton: NativeButtonBase {
   }
   /// Updates the displayed SF Symbol image.
   public func setSymbol(_ symbol: String?) {
+    guard symbol != symbolName else { return }
     symbolName = symbol
+    applySymbol()
+  }
+  private func applySymbol() {
     #if os(macOS)
-      if !isBusy { image = NativeImage.plainSymbol(symbol) }
+      if !isBusy { image = NativeImage.plainSymbol(symbolName) }
       syncMacImagePosition(hasImage: image != nil || isBusy)
     #else
-      configuration?.image = NativeImage.plainSymbol(symbol)
+      configuration?.image = NativeImage.plainSymbol(symbolName)
     #endif
   }
   /// Sets tooltip and accessibility help text.
   public func setHelp(_ help: String?) {
     #if os(macOS)
-      toolTip = help ?? labelText
+      let next = help ?? labelText
+      if toolTip != next { toolTip = next }
     #else
       (toolTip, accessibilityHint) = (help, help)
     #endif
@@ -330,7 +336,7 @@ public final class NativeButton: NativeButtonBase {
       (bezelStyle, title, hasDestructiveAction) = (isBordered ? .rounded : .inline, iconOnly ? "" : labelText, buttonRole == .destructive)
       contentTintColor = buttonRole == .link ? .linkColor : (buttonRole == .destructive ? .systemRed : nil)
       (keyEquivalent, keyEquivalentModifierMask, toolTip) = (buttonRole == .primary ? "\r" : (buttonRole == .cancel ? "\u{1b}" : ""), [], toolTip ?? labelText)
-      setSymbol(symbolName)
+      applySymbol()
       applyBusy()
     }
     private func applyBusy() {

@@ -203,7 +203,7 @@ final class BrowserPageContainer: NativeLayoutView {
   }
   private func adopt() {
     page.removeFromSuperview()
-    page.place(in: bounds)
+    if !bounds.isEmpty { page.place(in: bounds) }
     addSubview(page)
     requestLayout()
   }
