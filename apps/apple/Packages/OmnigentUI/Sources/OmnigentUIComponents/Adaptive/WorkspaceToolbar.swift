@@ -445,44 +445,216 @@ nonisolated struct SidebarPeek: Equatable {
     }
   }
   private final class PhoneSidebarBackdrop: TouchPrimaryActionButton {
-    private let edge = UIView()
     var close: (() -> Void)?
     override init(frame: CGRect) {
       super.init(frame: frame)
       (accessibilityIdentifier, alpha) = ("phone-sidebar-dismiss", 0)
       addTarget(self, action: #selector(dismiss), for: .primaryActionTriggered)
-      (edge.backgroundColor, edge.isUserInteractionEnabled, edge.isAccessibilityElement) = (UIColor.black.withAlphaComponent(0.12), false, false)
-      edge.setLayerShadow(opacity: 0.25, radius: 3, offset: .zero)
-      addSubview(edge)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-    func apply(layout: PhoneSidebarLayout, shown: Bool, in context: NativeViewContext) {
+    func apply(layout: PhoneSidebarLayout, shown: Bool, progress: CGFloat? = nil, in context: NativeViewContext) {
       (semanticContentAttribute, accessibilityLabel) = (context.isRightToLeft ? .forceRightToLeft : .forceLeftToRight, String(localized: "Close sidebar", locale: context.locale))
-      (edge.isHidden, backgroundColor, isEnabled, isAccessibilityElement) = (layout != .folded, UIColor.black.withAlphaComponent(layout == .drawer ? 0.24 : 0.06), shown, shown)
-      let target: CGFloat = shown ? 1 : 0
+      let dim: CGFloat = layout == .drawer ? 0.24 : (context.isDark ? 0.26 : 0.12)
+      (backgroundColor, isEnabled, isAccessibilityElement) = (UIColor.black.withAlphaComponent(dim), shown, shown)
+      let target: CGFloat = progress ?? (shown ? 1 : 0)
       guard alpha != target else { return }
-      if context.accessibilityReduceMotion || window == nil { alpha = target } else {
+      if progress != nil || context.accessibilityReduceMotion || window == nil { alpha = target } else {
         UIView.animate(withDuration: Theme.Motion.feedback, delay: 0, options: .beginFromCurrentState) { self.alpha = target }
       }
     }
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      edge.place(x: 0, y: 0, width: 1, height: bounds.height)
-      if edge.layer.shadowPath?.boundingBox != edge.bounds { edge.layer.shadowPath = UIBezierPath(rect: edge.bounds).cgPath }
-    }
     @objc private func dismiss() { close?() }
   }
+  private final class PhoneWorkspaceBottomBar: NativeLayoutView {
+    enum Slot: Int, CaseIterable {
+      case chat, tasks, agents, tabs
+      var identifier: String {
+        switch self {
+        case .chat: "phone-bottom-chat"
+        case .tasks: "phone-bottom-tasks"
+        case .agents: "phone-bottom-agents"
+        case .tabs: "phone-bottom-tabs"
+        }
+      }
+      var title: String {
+        switch self {
+        case .chat: "Chat"
+        case .tasks: "Tasks"
+        case .agents: "Agents"
+        case .tabs: "Tabs"
+        }
+      }
+    }
+    static let barHeight: CGFloat = 54
+    private let surface = ThemeBackdrop(.glass(interactive: true), in: .init(), radius: 27)
+    private let selectionPill = UIView()
+    private let overview = TabOverviewAnchor()
+    private let buttons: [Slot: UIButton]
+    private var activeSlot: Slot?
+    private var isAnimatingPill = false
+    private var (tabs, context, rtl): (TabStripContent?, NativeViewContext, Bool) = (nil, .init(), false)
+    override init(frame: CGRect) {
+      var made: [Slot: UIButton] = [:]
+      for slot in Slot.allCases {
+        let button = UIButton(type: .system)
+        button.accessibilityIdentifier = slot.identifier
+        button.isPointerInteractionEnabled = true
+        made[slot] = button
+      }
+      buttons = made
+      super.init(frame: frame)
+      identify("phone-bottom-bar")
+      selectionPill.isUserInteractionEnabled = false
+      selectionPill.layer.cornerCurve = .continuous
+      addSubviews([surface, selectionPill, overview] + Slot.allCases.compactMap { made[$0] })
+      for slot in Slot.allCases {
+        made[slot]?.addAction(UIAction { [weak self] _ in self?.activate(slot) }, for: .primaryActionTriggered)
+      }
+    }
+    func configure(_ tabs: TabStripContent?, in context: NativeViewContext) {
+      (self.tabs, self.context, rtl) = (tabs, context, context.isRightToLeft)
+      surface.configure(.glass(interactive: true), in: context, radius: Self.barHeight / 2)
+      guard let tabs else { return }
+      overview.show(state: tabs.state, actions: tabs.actions, in: context)
+      let selectedKind = tabs.state.selected?.kind
+      let nextActive: Slot = switch selectedKind {
+      case .chat, .terminal, .agentTerminal, nil: .chat
+      case .tasks: .tasks
+      case .agents: .agents
+      default: .tabs
+      }
+      let slotChanged = activeSlot != nil && activeSlot != nextActive
+      activeSlot = nextActive
+      let options = tabs.actions.newTabMenu?()
+      let hasTasks = tabs.state.tabs.contains { $0.kind == .tasks } || options?.actions.openTasks != nil
+      let hasAgents = tabs.state.tabs.contains { $0.kind == .agents } || options?.actions.openAgents != nil
+      let count = max(1, tabs.state.tabs.count)
+      let accent = context.controlAccent
+      selectionPill.backgroundColor = accent.withAlphaComponent(context.isDark ? 0.22 : 0.14)
+      for slot in Slot.allCases {
+        guard let button = buttons[slot] else { continue }
+        let selected = slot == nextActive
+        let slotAvailable: Bool = switch slot {
+        case .chat: !tabs.state.tabs.isEmpty
+        case .tasks: hasTasks
+        case .agents: hasAgents
+        case .tabs: true
+        }
+        let enabled = context.isEnabled && slotAvailable
+        let symbol: String = switch slot {
+        case .chat: selected ? "bubble.left.and.text.bubble.right.fill" : "bubble.left.and.text.bubble.right"
+        case .tasks: "checklist"
+        case .agents: selected ? "cpu.fill" : "cpu"
+        case .tabs: (1...50).contains(count) ? (selected ? "\(count).square.fill" : "\(count).square") : (selected ? "square.on.square.fill" : "square.on.square")
+        }
+        var cfg = UIButton.Configuration.plain()
+        cfg.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: selected ? .semibold : .medium))
+        cfg.imagePlacement = .top
+        cfg.imagePadding = 2
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2)
+        cfg.baseForegroundColor = selected ? accent : .secondaryLabel
+        cfg.title = context.locale.loc(.init(slot.title))
+        cfg.titleLineBreakMode = .byTruncatingTail
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+          var out = incoming
+          out.font = .systemFont(ofSize: 10, weight: selected ? .semibold : .medium)
+          return out
+        }
+        button.configuration = cfg
+        button.isEnabled = enabled
+        button.alpha = enabled ? 1 : 0.42
+        button.accessibilityLabel = slot == .tabs ? context.locale.loc("Tab switcher, \(count) tabs") : context.locale.loc(.init(slot.title))
+        button.accessibilityTraits = selected ? [.button, .selected] : [.button]
+        if slot == .tabs {
+          let openItems: [TabMenuEntry] = tabs.state.tabs.map { tab in
+            .action(.init(title: tab.displayTitle, symbol: tab.kind.systemImage, checked: tab.id == tabs.state.selectedID) { tabs.actions.select(tab.id) })
+          }
+          let newItem: [TabMenuEntry] = (openItems.isEmpty ? [] : [.divider]) + [
+            .action(.init(title: context.locale.loc("New Tab"), symbol: "plus", run: tabs.actions.newTab)),
+          ]
+          button.menu = MobileTabMenu.menu(openItems + newItem)
+          button.showsMenuAsPrimaryAction = false
+        }
+      }
+      positionSelectionPill(animated: slotChanged && !context.accessibilityReduceMotion && window != nil)
+      requestLayout()
+    }
+    private func activate(_ slot: Slot) {
+      guard let tabs else { return }
+      switch slot {
+      case .chat:
+        if let target = tabs.state.tabs.first(where: { $0.kind == .chat }) ?? tabs.state.tabs.first {
+          tabs.actions.select(target.id)
+        }
+      case .tasks:
+        if let existing = tabs.state.tabs.first(where: { $0.kind == .tasks }) {
+          tabs.actions.select(existing.id)
+        } else {
+          tabs.actions.newTabMenu?().actions.openTasks?()
+        }
+      case .agents:
+        if let existing = tabs.state.tabs.first(where: { $0.kind == .agents }) {
+          tabs.actions.select(existing.id)
+        } else {
+          tabs.actions.newTabMenu?().actions.openAgents?()
+        }
+      case .tabs:
+        overview.open()
+      }
+    }
+    private func frame(for slot: Slot, in rect: CGRect) -> CGRect {
+      let inset = rect.insetBy(dx: min(6, rect.width / 2), dy: 0)
+      let count = CGFloat(Slot.allCases.count)
+      let slotWidth = inset.width / max(1, count)
+      let visualIndex = rtl ? Int(count) - 1 - slot.rawValue : slot.rawValue
+      return CGRect(x: inset.minX + CGFloat(visualIndex) * slotWidth, y: inset.minY, width: slotWidth, height: inset.height)
+    }
+    private func positionSelectionPill(animated: Bool) {
+      guard bounds.width > 0, bounds.height > 0, let activeSlot else { return }
+      let slotRect = frame(for: activeSlot, in: bounds)
+      let target = slotRect.insetBy(dx: min(3, slotRect.width / 2), dy: min(5, slotRect.height / 2))
+      let radius = target.height / 2
+      if animated {
+        isAnimatingPill = true
+        UIView.animate(
+          withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0.3,
+          options: [.beginFromCurrentState, .allowUserInteraction]
+        ) {
+          self.selectionPill.frame = target
+          self.selectionPill.layer.cornerRadius = radius
+        } completion: { [weak self] _ in
+          self?.isAnimatingPill = false
+        }
+      } else if !isAnimatingPill {
+        selectionPill.place(in: target)
+        selectionPill.layer.cornerRadius = radius
+      }
+    }
+    override func arrange(in rect: CGRect) {
+      surface.place(in: rect)
+      for slot in Slot.allCases {
+        buttons[slot]?.place(in: frame(for: slot, in: rect))
+      }
+      positionSelectionPill(animated: false)
+    }
+  }
   private final class PhoneWorkspaceHeader: NativeLayoutView {
-    private let (surface, controlsViewport) = (ThemeBackdrop(.glass(), in: .init(), radius: 21), UIScrollView())
+    private let (surface, leadingPill, trailingPill, controlsViewport) = (
+      ThemeBackdrop(.glass(), in: .init(), radius: 21),
+      ThemeBackdrop(.glass(interactive: true), in: .init(), radius: 20),
+      ThemeBackdrop(.glass(interactive: true), in: .init(), radius: 20),
+      UIScrollView()
+    )
     private let toggleButton = ContentAction("Open sidebar", symbol: "sidebar.leading", iconOnly: true, in: .init()) {}
     private let projectButton = ContentAction("Projects", symbol: "folder", iconOnly: true, in: .init()) {}
     private let add = ContentAction("New Tab", symbol: "plus", iconOnly: true, in: .init()) {}
     private let titleLabel = NativeLabel(lines: 1)
     private let (strip, controls, conversation, inspector, harness) = (NativeSlot(), NativeSlot(), NativeSlot(), NativeSlot(), NativeSlot())
     private var (hadTabs, vertical, rtl) = (false, false, false)
+    private var (sessionTitle, sessionSubtitle) = ("", "")
     var (toggle, projects): ((() -> Void)?, (() -> Void)?) = (nil, nil)
     override init(frame: CGRect) {
       super.init(frame: frame)
+      hitTestBehavior = .passThroughBackground
       toggleButton.identify("phone-sidebar-toggle")
       projectButton.identify("phone-folded-projects")
       add.identify("phone-new-tab")
@@ -493,16 +665,26 @@ nonisolated struct SidebarPeek: Equatable {
         button.tintColor = .label
         button.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 15)
       }
-      addSubviews([surface, controlsViewport])
+      addSubviews([surface, leadingPill, trailingPill, controlsViewport])
       (controlsViewport.contentInsetAdjustmentBehavior, controlsViewport.delaysContentTouches, controlsViewport.showsVerticalScrollIndicator) = (.never, false, false)
       controlsViewport.addSubviews([toggleButton, projectButton, titleLabel, strip, add, controls, conversation, inspector, harness])
     }
     func sidebarShown(_ shown: Bool) { toggleButton.accessibilityLabel = shown ? "Close sidebar" : "Open sidebar" }
-    func title(_ title: String, subtitle: String) { (titleLabel.value, titleLabel.accessibilityValue) = (title, subtitle) }
+    func title(_ title: String, subtitle: String) {
+      (sessionTitle, sessionSubtitle) = (title, subtitle)
+      (titleLabel.value, titleLabel.accessibilityValue) = (title, subtitle)
+    }
     func configure(_ tabs: TabStripContent?, session: ConversationToolbarItems?, showProjects: Bool, in context: NativeViewContext) {
       (vertical, rtl) = (context.usesVerticalSessionToolbar, context.isRightToLeft)
       surface.configure(.glass(), in: context, radius: 21)
+      leadingPill.configure(.glass(interactive: true), in: context, radius: 20)
+      trailingPill.configure(.glass(interactive: true), in: context, radius: 20)
       (titleLabel.font, titleLabel.isHidden, projectButton.isHidden) = (context.font(.subheadline, weight: .semibold), vertical || context.tabsInTitlebar, !showProjects)
+      if let selected = tabs?.state.selected, selected.kind != .chat, !selected.displayTitle.isEmpty {
+        (titleLabel.value, titleLabel.accessibilityValue) = (selected.displayTitle, sessionTitle)
+      } else {
+        (titleLabel.value, titleLabel.accessibilityValue) = (sessionTitle, sessionSubtitle)
+      }
       strip.showStrip(context.tabsInTitlebar ? tabs : nil, in: context)
       (strip.isHidden, add.isHidden, add.invoke) = (strip.content == nil, tabs == nil || (!vertical && !context.usesPhoneTabMenu), { tabs?.actions.newTab() })
       if let tabs {
@@ -523,6 +705,7 @@ nonisolated struct SidebarPeek: Equatable {
     override func arrange(in rect: CGRect) {
       controlsViewport.place(in: rect)
       if vertical {
+        (surface.isHidden, leadingPill.isHidden, trailingPill.isHidden) = (false, true, true)
         var cursor = rect.minY + 4
         for view in [toggleButton, projectButton, controls, add, inspector, harness, conversation] where !view.isHidden {
           let height = view === harness ? view.contentSizeThatFits(width: rect.width).height : 44
@@ -537,22 +720,48 @@ nonisolated struct SidebarPeek: Equatable {
       }
       (controlsViewport.isScrollEnabled, controlsViewport.contentSize, controlsViewport.contentOffset) = (false, rect.size, .zero)
       let box = rect.standardized
-      let row = box.insetBy(dx: min(5, box.width / 2), dy: 0)
-      surface.place(in: row.insetBy(dx: 0, dy: min(1, row.height / 2)))
+      let floatingPills = strip.isHidden
+      let row = box.insetBy(dx: min(floatingPills ? 10 : 5, box.width / 2), dy: 0)
       var (leading, trailing) = (CGFloat(0), row.width)
+      let itemWidth: CGFloat = floatingPills ? 40 : 44
       func place(_ view: UIView, from start: CGFloat, width: CGFloat) {
         view.place(in: CGRect(x: rtl ? row.maxX - start - width : row.minX + start, y: row.minY, width: max(0, width), height: row.height))
       }
       for button in [toggleButton, projectButton] where !button.isHidden {
-        place(button, from: leading, width: 44)
-        leading += 44
+        place(button, from: leading, width: itemWidth)
+        leading += itemWidth
       }
+      let trailingStart = trailing
       for action in [conversation, controls, add] where !action.isHidden {
-        let width = max(44, action.contentSizeThatFits(height: row.height).width)
+        let width = max(itemWidth, action.contentSizeThatFits(height: row.height).width)
         trailing -= width
         place(action, from: trailing, width: width)
       }
-      place(strip.isHidden ? titleLabel : strip, from: leading, width: max(0, trailing - leading))
+      let trailingSpan = trailingStart - trailing
+      if floatingPills {
+        surface.isHidden = true
+        let pillHeight = min(40, row.height)
+        let pillY = row.midY - pillHeight / 2
+        leadingPill.isHidden = leading <= 0
+        if !leadingPill.isHidden {
+          leadingPill.place(x: rtl ? row.maxX - leading : row.minX, y: pillY, width: leading, height: pillHeight)
+        }
+        trailingPill.isHidden = trailingSpan <= 0
+        if !trailingPill.isHidden {
+          trailingPill.place(x: rtl ? row.minX : row.minX + trailing, y: pillY, width: trailingSpan, height: pillHeight)
+        }
+        let side = max(leading, trailingSpan) + 8
+        let centeredWidth = row.width - 2 * side
+        if centeredWidth >= 110 {
+          place(titleLabel, from: side, width: centeredWidth)
+        } else {
+          place(titleLabel, from: leading + 6, width: max(0, trailing - leading - 12))
+        }
+      } else {
+        (surface.isHidden, leadingPill.isHidden, trailingPill.isHidden) = (false, true, true)
+        surface.place(in: row.insetBy(dx: 0, dy: min(1, row.height / 2)))
+        place(strip, from: leading, width: max(0, trailing - leading))
+      }
     }
   }
   private enum PhoneSidebarLayout: Equatable {
@@ -560,46 +769,74 @@ nonisolated struct SidebarPeek: Equatable {
     init(posture: HingePosture, width: CGFloat) { self = posture == .closed ? .folded : (width >= 760 ? .columns : .drawer) }
     func sidebarWidth(in width: CGFloat) -> CGFloat {
       switch self {
-      case .folded: max(0, width - 24)
+      case .folded: min(336, max(240, (width * 0.84).rounded()))
       case .drawer: min(320, (width * 0.48).rounded())
       case .columns: min(320, width)
       }
     }
   }
-  final class WorkspaceColumns: NativeLayoutView {
+  final class WorkspaceColumns: NativeLayoutView, UIGestureRecognizerDelegate {
     let columns: ShellColumns
     let (detail, section) = (NativeSlot(), NativeValue<PhoneSidebarSection>.local(.home))
     var (onLayoutChange, onPeekChange): ((() -> Void)?, (() -> Void)?) = (nil, nil)
     private var context = NativeViewContext()
-    private let (sidebar, leading, divider) = (NativeSlot(), UIView(), UIView())
+    private let (sidebar, leading, sidebarVeil, divider) = (NativeSlot(), UIView(), UIView(), UIView())
+    private let recessedBackdrop = ThemeBackdrop(.sidebar, in: .init())
     let page = UIView()
-    private let (backdrop, header) = (PhoneSidebarBackdrop(frame: .zero), PhoneWorkspaceHeader(frame: .zero))
+    private let pageCard = UIView()
+    private let (backdrop, header, bottomBar) = (PhoneSidebarBackdrop(frame: .zero), PhoneWorkspaceHeader(frame: .zero), PhoneWorkspaceBottomBar(frame: .zero))
+    private let edgePan = UIScreenEdgePanGestureRecognizer()
+    private let closePan = UIPanGestureRecognizer()
     private var (temporarySidebar, columnsSidebar, initialized, pending, covered) = (false, true, false, false, false)
+    private var interactiveProgress: CGFloat?
+    private var isAnimatingSlider = false
     private var (placement, destination, backdropLayout, tabs, items): (Placement?, SidebarDestination?, PhoneSidebarLayout?, TabStripContent?, ConversationToolbarItems?) = (nil, nil, nil, nil, nil)
     init(columns: ShellColumns) {
       self.columns = columns
       super.init(frame: .zero)
-      (clipsToBounds, divider.backgroundColor, leading.backgroundColor, page.backgroundColor) = (true, PhoneSidebarStyle.divider, PhoneSidebarStyle.surface, .systemBackground)
-      leading.addSubviews([sidebar, divider])
-      page.addSubviews([detail, header, backdrop])
-      addSubviews([leading, page])
+      (clipsToBounds, divider.backgroundColor) = (true, PhoneSidebarStyle.divider)
+      (sidebarVeil.backgroundColor, sidebarVeil.isUserInteractionEnabled, sidebarVeil.alpha) = (.black, false, 0)
+      (page.clipsToBounds, page.backgroundColor, pageCard.clipsToBounds, pageCard.backgroundColor) = (false, .clear, true, .systemBackground)
+      pageCard.layer.cornerCurve = .continuous
+      leading.addSubviews([sidebar, sidebarVeil, divider])
+      page.addSubview(pageCard)
+      pageCard.addSubviews([detail, header, bottomBar, backdrop])
+      recessedBackdrop.layer.zPosition = -1
+      addSubviews([recessedBackdrop, leading, page])
+      applyRecessedSurfaces()
+      onAppearanceChange { [weak self] in self?.applyRecessedSurfaces() }
       backdrop.close = { [weak self] in self?.closeSidebar() }
       header.toggle = { [weak self] in self?.toggle() }
       header.projects = { [weak self] in
         self?.section.value = .projects
         self?.setSidebar(true)
       }
-      let edge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(openFromEdge(_:)))
-      edge.edges = .left
-      addGestureRecognizer(edge)
+      edgePan.addTarget(self, action: #selector(handleEdgePan(_:)))
+      edgePan.edges = .left
+      edgePan.delegate = self
+      addGestureRecognizer(edgePan)
+      closePan.addTarget(self, action: #selector(handleClosePan(_:)))
+      closePan.delegate = self
+      backdrop.addGestureRecognizer(closePan)
+    }
+    private func applyRecessedSurfaces() {
+      let surface = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+          ? UIColor(white: 0.04, alpha: 1)
+          : UIColor(white: 0.93, alpha: 1)
+      }
+      backgroundColor = surface
+      leading.backgroundColor = surface
     }
     private func isSidebarVisible(_ layout: PhoneSidebarLayout) -> Bool { layout == .columns ? columnsSidebar : temporarySidebar }
     func prepare(in context: NativeViewContext) {
       (self.context, backdropLayout) = (context, nil)
+      recessedBackdrop.configure(.sidebar, in: context)
       let rtl = context.isRightToLeft
       semanticContentAttribute = rtl ? .forceRightToLeft : .forceLeftToRight
-      for case let edge as UIScreenEdgePanGestureRecognizer in gestureRecognizers ?? [] { edge.edges = rtl ? .right : .left }
+      edgePan.edges = rtl ? .right : .left
       if bounds.width > 0 { placement = placement(for: bounds.size) }
+      configureHeader()
       requestLayout()
     }
     private struct Placement: Equatable {
@@ -635,10 +872,65 @@ nonisolated struct SidebarPeek: Equatable {
     }
     func toggle() { setSidebar(!isSidebarVisible(current.layout)) }
     func closeSidebar() { setSidebar(false) }
-    @objc private func openFromEdge(_ gesture: UIScreenEdgePanGestureRecognizer) {
-      guard gesture.state == .ended, !isSidebarVisible(current.layout) else { return }
-      let translation = gesture.translation(in: self).x
-      if (context.isRightToLeft ? -translation : translation) > 36 { setSidebar(true) }
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+      let layout = current.layout
+      if gestureRecognizer === edgePan {
+        return layout != .columns && !temporarySidebar
+      }
+      if gestureRecognizer === closePan {
+        guard layout == .folded && temporarySidebar else { return false }
+        let velocity = closePan.velocity(in: self)
+        return abs(velocity.x) > abs(velocity.y)
+      }
+      return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+    @objc private func handleEdgePan(_ gesture: UIScreenEdgePanGestureRecognizer) {
+      let layout = current.layout
+      guard layout != .columns else { return }
+      let span = max(1, sidebarSpan(for: layout, in: bounds.width))
+      let delta = gesture.translation(in: self).x * (context.isRightToLeft ? -1 : 1)
+      let velocity = gesture.velocity(in: self).x * (context.isRightToLeft ? -1 : 1)
+      if layout == .folded {
+        let progress = min(1, max(0, delta / span))
+        switch gesture.state {
+        case .began:
+          page.endEditing(true)
+          interactiveProgress = progress
+          applyFoldedSlider(in: bounds, span: span, progress: progress, rtl: context.isRightToLeft)
+        case .changed:
+          interactiveProgress = progress
+          applyFoldedSlider(in: bounds, span: span, progress: progress, rtl: context.isRightToLeft)
+        case .ended, .cancelled, .failed:
+          let shouldOpen = gesture.state == .ended && (progress > 0.32 || velocity > 420)
+          finishInteractiveSlider(open: shouldOpen, velocity: abs(velocity) / span)
+        default: break
+        }
+      } else if gesture.state == .ended, delta > 36 {
+        setSidebar(true)
+      }
+    }
+    @objc private func handleClosePan(_ gesture: UIPanGestureRecognizer) {
+      guard current.layout == .folded else { return }
+      let span = max(1, sidebarSpan(for: .folded, in: bounds.width))
+      let delta = gesture.translation(in: self).x * (context.isRightToLeft ? -1 : 1)
+      let velocity = gesture.velocity(in: self).x * (context.isRightToLeft ? -1 : 1)
+      let progress = min(1, max(0, 1 + delta / span))
+      switch gesture.state {
+      case .began, .changed:
+        interactiveProgress = progress
+        applyFoldedSlider(in: bounds, span: span, progress: progress, rtl: context.isRightToLeft)
+      case .ended, .cancelled, .failed:
+        let shouldOpen = gesture.state != .ended || (progress > 0.65 && velocity > -420)
+        finishInteractiveSlider(open: shouldOpen, velocity: abs(velocity) / span)
+      default: break
+      }
+    }
+    private func finishInteractiveSlider(open: Bool, velocity: CGFloat) {
+      interactiveProgress = nil
+      temporarySidebar = open
+      (open ? page : leading).endEditing(true)
+      header.sidebarShown(open)
+      animateSliderTransition(initialVelocity: min(1.2, max(0.2, velocity)))
     }
     override func accessibilityPerformEscape() -> Bool {
       guard current.layout != .columns, temporarySidebar else { return false }
@@ -648,6 +940,7 @@ nonisolated struct SidebarPeek: Equatable {
     private func setSidebar(_ shown: Bool) {
       let layout = current.layout
       guard isSidebarVisible(layout) != shown else { return }
+      interactiveProgress = nil
       layoutIfNeeded()
       if layout == .columns {
         columnsSidebar = shown
@@ -656,13 +949,46 @@ nonisolated struct SidebarPeek: Equatable {
         (shown ? page : leading).endEditing(true)
       }
       header.sidebarShown(shown)
+      guard layout != .columns else {
+        requestLayout()
+        return
+      }
+      animateSliderTransition(initialVelocity: 0.35)
+    }
+    private func animateSliderTransition(initialVelocity: CGFloat) {
+      let targetShown = temporarySidebar
+      if current.layout == .folded {
+        leading.isHidden = false
+        recessedBackdrop.isHidden = false
+      }
+      isAnimatingSlider = true
       requestLayout()
-      guard layout != .columns, !context.accessibilityReduceMotion, window != nil else { return }
-      UIView.animate(withDuration: Theme.Motion.disclosure, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) { self.layoutIfNeeded() }
+      guard !context.accessibilityReduceMotion, window != nil else {
+        isAnimatingSlider = false
+        if current.layout == .folded, !targetShown, interactiveProgress == nil {
+          leading.isHidden = true
+          recessedBackdrop.isHidden = true
+        }
+        return
+      }
+      UIView.animate(
+        withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.90,
+        initialSpringVelocity: initialVelocity,
+        options: [.beginFromCurrentState, .allowUserInteraction]
+      ) {
+        self.layoutIfNeeded()
+      } completion: { [weak self] _ in
+        guard let self else { return }
+        self.isAnimatingSlider = false
+        if self.current.layout == .folded, !self.temporarySidebar, self.interactiveProgress == nil {
+          self.leading.isHidden = true
+          self.recessedBackdrop.isHidden = true
+        }
+      }
     }
     func installCanvas(_ canvas: ThemeBackdrop) {
-      page.insertSubview(canvas, at: 0)
-      canvas.frame = page.bounds
+      pageCard.insertSubview(canvas, at: 0)
+      canvas.frame = pageCard.bounds
     }
     func installInShell(_ shell: NativeView) {
       (shell.keyboardLayoutGuide.usesBottomSafeArea, translatesAutoresizingMaskIntoConstraints) = (false, false)
@@ -683,7 +1009,7 @@ nonisolated struct SidebarPeek: Equatable {
       let position = current
       var values = context
       (values.usesVerticalSessionToolbar, values.usesCompactHeightComposer, values.usesPhoneTabMenu) = (position.vertical, position.short && position.compact, position.usesMenu && tabs != nil)
-      values.tabsInTitlebar = tabs != nil && (position.usesMenu || (!position.compact && !position.vertical))
+      values.tabsInTitlebar = tabs != nil && !position.usesMenu && !position.compact && !position.vertical
       if position.compact { values.layoutWidth = .compact }
       return values
     }
@@ -694,9 +1020,19 @@ nonisolated struct SidebarPeek: Equatable {
     }
     private func configureHeader() {
       let position = current
+      let detailCtx = detailContext(context)
       header.sidebarShown(isSidebarVisible(position.layout))
-      header.configure(tabs, session: items, showProjects: context.hasDeviceHinge && position.layout == .folded && destination == nil, in: detailContext(context))
+      header.configure(tabs, session: items, showProjects: context.hasDeviceHinge && position.layout == .folded && destination == nil, in: detailCtx)
+      bottomBar.configure(tabs, in: detailCtx)
       requestLayout()
+    }
+    private func sidebarSpan(for layout: PhoneSidebarLayout, in width: CGFloat) -> CGFloat {
+      if context.hasDeviceHinge { return layout.sidebarWidth(in: width) }
+      switch layout {
+      case .columns: return min(320, (width * 0.34).rounded())
+      case .drawer: return layout.sidebarWidth(in: width)
+      case .folded: return layout.sidebarWidth(in: width)
+      }
     }
     override func arrange(in rect: CGRect) {
       guard rect.width > 0, rect.height > 0 else { return }
@@ -712,18 +1048,72 @@ nonisolated struct SidebarPeek: Equatable {
         }
       }
       let (rtl, layout) = (context.isRightToLeft, next.layout)
+      let span = sidebarSpan(for: layout, in: rect.width)
+      if layout == .folded {
+        let progress = interactiveProgress ?? (temporarySidebar ? 1 : 0)
+        applyFoldedSlider(in: rect, span: span, progress: progress, rtl: rtl)
+        layoutPage(next, sidebarVisible: false, rtl: rtl)
+        return
+      }
       let (shown, obscured) = (isSidebarVisible(layout), isSidebarVisible(layout) && layout != .columns)
-      let span = context.hasDeviceHinge ? layout.sidebarWidth(in: rect.width) : layout == .columns ? min(320, (rect.width * 0.34).rounded()) : rect.width
       let offset = shown && layout != .drawer ? span : 0
       let width = layout == .columns ? max(0, rect.width - offset) : rect.width
       let travel = layout == .drawer && !shown ? -span : 0
+      page.transform = .identity
+      pageCard.layer.cornerRadius = 0
+      pageCard.layer.borderWidth = 0
+      page.layer.shadowOpacity = 0
+      page.layer.shadowPath = nil
+      sidebarVeil.alpha = 0
+      recessedBackdrop.isHidden = true
+      leading.isHidden = false
+      divider.isHidden = false
       leading.place(in: CGRect(x: rtl ? rect.width - span - travel : travel, y: 0, width: span, height: rect.height))
       (leading.layer.zPosition, leading.isUserInteractionEnabled, leading.accessibilityElementsHidden) = (layout == .drawer ? 1 : 0, shown, !shown)
+      page.layer.zPosition = 0
       sidebar.place(in: leading.bounds)
+      sidebarVeil.place(in: leading.bounds)
       divider.place(in: CGRect(x: rtl ? 0 : max(0, span - 1), y: 0, width: 1, height: rect.height))
       page.place(in: CGRect(x: rtl ? rect.width - width - offset : offset, y: 0, width: width, height: rect.height))
+      pageCard.place(in: page.bounds)
       updateBackdrop(for: layout, obscured: obscured)
       layoutPage(next, sidebarVisible: shown && layout == .columns, rtl: rtl)
+    }
+    private func applyFoldedSlider(in rect: CGRect, span: CGFloat, progress: CGFloat, rtl: Bool) {
+      let clamped = min(1, max(0, progress))
+      let active = clamped > 0.001
+      let shown = interactiveProgress != nil ? active : temporarySidebar
+      let recessShift = (1 - clamped) * (rtl ? 28 : -28)
+      recessedBackdrop.isHidden = !active && !isAnimatingSlider
+      recessedBackdrop.place(in: rect)
+      leading.isHidden = !active && !isAnimatingSlider
+      divider.isHidden = true
+      leading.layer.zPosition = 0
+      page.layer.zPosition = 1
+      leading.place(in: CGRect(x: (rtl ? rect.width - span : 0) + recessShift, y: 0, width: span, height: rect.height))
+      (leading.isUserInteractionEnabled, leading.accessibilityElementsHidden) = (shown, !shown)
+      sidebar.place(in: leading.bounds)
+      sidebarVeil.place(in: leading.bounds)
+      sidebarVeil.alpha = (1 - clamped) * (context.isDark ? 0.36 : 0.14)
+
+      let scale = 1 - 0.032 * clamped
+      let shiftX = (rtl ? -span : span) * clamped
+      page.bounds = CGRect(origin: .zero, size: rect.size)
+      page.center = CGPoint(x: rect.midX + shiftX, y: rect.midY)
+      page.transform = active ? CGAffineTransform(scaleX: scale, y: scale) : .identity
+      pageCard.place(in: page.bounds)
+
+      let cornerRadius = 28 * clamped
+      pageCard.layer.cornerRadius = cornerRadius
+      pageCard.layer.borderWidth = active ? (1 / max(1, traitCollection.displayScale)) : 0
+      pageCard.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.38 * clamped).cgColor
+      page.layer.shadowColor = UIColor.black.cgColor
+      page.layer.shadowOpacity = Float((context.isDark ? 0.48 : 0.22) * clamped)
+      page.layer.shadowRadius = 22
+      page.layer.shadowOffset = CGSize(width: rtl ? 6 : -6, height: 0)
+      page.layer.shadowPath = active ? UIBezierPath(roundedRect: page.bounds, cornerRadius: cornerRadius).cgPath : nil
+
+      updateBackdrop(for: .folded, obscured: shown, interactiveProgress: interactiveProgress)
     }
     private static func clampedInset(_ rect: CGRect, by insets: UIEdgeInsets) -> CGRect {
       let inset = rect.inset(by: insets)
@@ -734,34 +1124,49 @@ nonisolated struct SidebarPeek: Equatable {
     private func layoutPage(_ next: Placement, sidebarVisible: Bool, rtl: Bool) {
       var safe = safeAreaInsets
       if sidebarVisible { if rtl { safe.right = 0 } else { safe.left = 0 } }
-      var insets = context.hasDeviceHinge && { if case .session = destination { true } else { false } }() ? page.belowCornerInsets(safe) : safe
-      placeHeader(vertical: next.vertical, rtl: rtl, area: Self.clampedInset(page.bounds, by: next.vertical ? insets : safe))
+      var insets = context.hasDeviceHinge && { if case .session = destination { true } else { false } }() ? pageCard.belowCornerInsets(safe) : safe
+      let safeArea = Self.clampedInset(pageCard.bounds, by: next.vertical ? insets : safe)
+      placeHeader(vertical: next.vertical, rtl: rtl, area: safeArea)
       if next.vertical {
-        if rtl { insets.left = max(insets.left, header.frame.maxX + 4) } else { insets.right = max(insets.right, page.bounds.width - header.frame.minX + 4) }
+        if rtl { insets.left = max(insets.left, header.frame.maxX + 4) } else { insets.right = max(insets.right, pageCard.bounds.width - header.frame.minX + 4) }
       } else {
         insets.top = header.frame.maxY + 4
       }
-      detail.place(in: Self.clampedInset(page.bounds, by: insets))
+      let displayHeight = superview?.bounds.height ?? bounds.height
+      let keyboardOpen = displayHeight - bounds.height > 100
+      let showsBottomBar = !next.vertical && next.usesMenu && tabs != nil && !keyboardOpen
+      bottomBar.isHidden = !showsBottomBar
+      if showsBottomBar {
+        let barArea = Self.clampedInset(pageCard.bounds, by: safe)
+        let barWidth = min(404, max(0, barArea.width - 24))
+        let barHeight = PhoneWorkspaceBottomBar.barHeight
+        let barY = max(insets.top, barArea.maxY - barHeight - 4)
+        bottomBar.place(x: barArea.midX - barWidth / 2, y: barY, width: barWidth, height: barHeight)
+        insets.bottom = max(insets.bottom, pageCard.bounds.height - bottomBar.frame.minY + 6)
+      }
+      detail.place(in: Self.clampedInset(pageCard.bounds, by: insets))
     }
-    private func updateBackdrop(for layout: PhoneSidebarLayout, obscured: Bool) {
-      if backdropLayout != layout || covered != obscured {
+    private func updateBackdrop(for layout: PhoneSidebarLayout, obscured: Bool, interactiveProgress: CGFloat? = nil) {
+      if backdropLayout != layout || covered != obscured || interactiveProgress != nil {
         (backdropLayout, covered) = (layout, obscured)
-        backdrop.apply(layout: layout, shown: obscured, in: context)
+        backdrop.apply(layout: layout, shown: obscured, progress: interactiveProgress, in: context)
       }
       backdrop.isUserInteractionEnabled = obscured
-      backdrop.place(in: page.bounds)
-      (detail.accessibilityElementsHidden, header.accessibilityElementsHidden, detail.isUserInteractionEnabled, header.isUserInteractionEnabled) = (obscured, obscured, !obscured, !obscured)
+      backdrop.place(in: pageCard.bounds)
+      let hideContent = obscured
+      (detail.accessibilityElementsHidden, header.accessibilityElementsHidden, bottomBar.accessibilityElementsHidden) = (hideContent, hideContent, hideContent)
+      (detail.isUserInteractionEnabled, header.isUserInteractionEnabled, bottomBar.isUserInteractionEnabled) = (!hideContent, !hideContent, !hideContent)
     }
     private func placeHeader(vertical: Bool, rtl: Bool, area: CGRect) {
       if vertical {
         let rail: CGFloat = 46
         let origin = rtl ? area.minX + 6 : area.maxX - rail - 6
         let column = CGRect(x: origin, y: area.minY, width: rail, height: area.height)
-        let top = max(area.minY, page.topCornerOcclusions.filter { column.intersects($0) }.map(\.maxY).max() ?? 0) + 8
+        let top = max(area.minY, pageCard.topCornerOcclusions.filter { column.intersects($0) }.map(\.maxY).max() ?? 0) + 8
         header.place(in: CGRect(x: origin, y: top, width: rail, height: max(0, area.maxY - top - 8)))
       } else {
         let gutter: CGFloat = area.minY == 0 ? 12 : 0
-        let (left, right) = (area.minX == 0 ? gutter : 0, area.maxX == page.bounds.maxX ? gutter : 0)
+        let (left, right) = (area.minX == 0 ? gutter : 0, area.maxX == pageCard.bounds.maxX ? gutter : 0)
         header.place(in: CGRect(x: area.minX + left, y: area.minY + 4, width: max(0, area.width - left - right), height: 44))
       }
     }

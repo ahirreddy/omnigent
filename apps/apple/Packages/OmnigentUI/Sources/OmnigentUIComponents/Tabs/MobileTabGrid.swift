@@ -79,11 +79,18 @@
     @objc private func textSizeChanged() { list.collectionViewLayout.invalidateLayout() }
     override func viewDidAppear(_ animated: Bool) {
       super.viewDidAppear(animated)
-      guard !didOpen, let pres else { return }
+      guard !didOpen, let pres else {
+        view.alpha = 1
+        return
+      }
       didOpen = true
       (list.collectionViewLayout as? MobileTabGridLayout)?.openingTabID = nil
       list.collectionViewLayout.invalidateLayout()
-      if let sel = pres.state.selectedID { zoom(id: sel, opening: true) {} }
+      if let sel = pres.state.selectedID {
+        zoom(id: sel, opening: true) {}
+      } else {
+        view.alpha = 1
+      }
     }
     isolated deinit {
       zoomAnim?.stopAnimation(true)
@@ -181,6 +188,7 @@
       zoomAnim?.stopAnimation(true)
       zoomOrig?.isHidden = false
       zoomSnap?.removeFromSuperview()
+      (view.alpha, list.transform) = (1, .identity)
       (zoomAnim, zoomOrig, zoomSnap) = (nil, nil, nil)
       if finishPendingDismiss, wasClosing {
         isClosing = false
@@ -190,6 +198,7 @@
     private func zoom(id: String, opening: Bool, completion: @escaping () -> Void) {
       cancelZoom(finishPendingDismiss: false)
       guard let tab = tabs[id], let path = source.indexPath(for: id), view.window != nil else {
+        view.alpha = 1
         completion()
         return
       }
@@ -200,6 +209,7 @@
       }
       guard !env.accessibilityReduceMotion, let cell = list.cellForItem(at: path) as? MobileTabGridCell, cell.tabID == id,
         let win = cell.window, case let thumb = cell.picture, case let box = thumb.convert(thumb.bounds, to: win), !box.isEmpty else {
+        view.alpha = 1
         completion()
         return
       }
@@ -208,16 +218,26 @@
       snap.layer.cornerRadius = opening ? 0 : MobileTabGridCell.corner
       win.addSubview(snap)
       snap.layoutIfNeeded()
+      if opening {
+        view.alpha = 0
+        list.transform = CGAffineTransform(scaleX: 1.07, y: 1.07)
+      }
       (thumb.isHidden, zoomOrig, zoomSnap) = (true, thumb, snap)
-      let anim = UIViewPropertyAnimator(duration: opening ? 0.35 : 0.3, dampingRatio: 0.92) {
+      let anim = UIViewPropertyAnimator(duration: opening ? 0.34 : 0.30, dampingRatio: 0.90) {
         (snap.frame, snap.layer.cornerRadius) = (opening ? box : win.bounds, opening ? MobileTabGridCell.corner : 0)
+        self.view.alpha = opening ? 1 : 0
+        self.list.transform = opening ? .identity : CGAffineTransform(scaleX: 1.06, y: 1.06)
         snap.layoutIfNeeded()
       }
       zoomAnim = anim
       anim.addCompletion { [weak self] _ in
         self?.zoomOrig?.isHidden = false
         snap.removeFromSuperview()
-        if let self { (zoomSnap, zoomOrig, zoomAnim) = (nil, nil, nil) }
+        if let self {
+          self.list.transform = .identity
+          if opening { self.view.alpha = 1 }
+          (zoomSnap, zoomOrig, zoomAnim) = (nil, nil, nil)
+        }
         completion()
       }
       anim.startAnimation()
@@ -419,6 +439,7 @@
       let ctrl = MobileTabOverviewController()
       ctrl.modalPresentationStyle = .overFullScreen
       configureGrid(ctrl, for: overview)
+      if !env.accessibilityReduceMotion, overview.state.selectedID != nil { ctrl.view.alpha = 0 }
       guard presentFromFront(ctrl, animated: false), ctrl.presentingViewController != nil else {
         self.overview = nil
         overview.dismiss()
