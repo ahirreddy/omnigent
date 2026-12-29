@@ -197,7 +197,11 @@ private final class ConversationBody: NativeSlot {
       state: screen.state, extras: screen.extras, actions: screen.actions, mode: screen.$mode,
       showsInspector: screen.$showsInspector, fork: screen.$fork)
     #if os(iOS)
-      if context.hasDeviceHinge { chr.harnessMenus = SessionHarnessMenus(state: screen.composer, actions: screen.composerActions) }
+      if context.hasDeviceHinge || context.usesPhoneTabMenu {
+        chr.harnessMenus = SessionHarnessMenus(
+          state: screen.composer, actions: screen.composerActions,
+          includeConfiguration: context.usesPhoneTabMenu)
+      }
     #endif
     return chr
   }
@@ -566,8 +570,12 @@ extension NativeViewContext {
   }
   mutating func setComposerLayout(for items: ConversationToolbarItems?) {
     #if os(iOS)
+      let phoneBottomControls = usesPhoneTabMenu && !usesVerticalSessionToolbar
       usesPhonePortraitComposer = !usesCompactHeightComposer && items?.hasHinge == true && items?.usesVerticalSessionToolbar == false
-      showsModelInSessionToolbar = isActiveTabPane && items?.usesVerticalSessionToolbar == true && items?.harnessMenus?.offersModel == true
+      showsModelInSessionToolbar = isActiveTabPane && (
+        (items?.usesVerticalSessionToolbar == true && items?.harnessMenus?.offersModel == true)
+        || (phoneBottomControls && items?.harnessMenus?.configuration != nil)
+      )
       showsApprovalsInSessionToolbar = isActiveTabPane && items?.harnessMenus?.approval != nil
     #endif
   }

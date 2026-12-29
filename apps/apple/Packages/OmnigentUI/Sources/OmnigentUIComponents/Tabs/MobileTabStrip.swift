@@ -333,7 +333,10 @@
   }
   extension TabStripControls {
     fileprivate func workspaceMenu(in ctx: TabCtx, open: @escaping @MainActor () -> Void, arrange: (@MainActor () -> Void)?) -> [TabMenuEntry] {
-      var list: [TabMenuEntry] = [.action(.init(title: "Show All Tabs (\(state.tabs.count))", symbol: "square.on.square", identifier: "tab-switcher", run: open))]
+      let count = UIDevice.current.userInterfaceIdiom == .phone && !ctx.usesVerticalSessionToolbar
+        ? state.tabs.filter { !$0.isExcludedFromPhoneSwitcher }.count
+        : state.tabs.count
+      var list: [TabMenuEntry] = [.action(.init(title: "Show All Tabs (\(count))", symbol: "square.on.square", identifier: "tab-switcher", run: open))]
       if let spec = paneButton(arrange: arrange, loc: ctx.locale) { list.append(.action(.init(title: spec.label, symbol: spec.symbol, identifier: spec.id, run: spec.run))) }
       if let issue = state.issue { list.append(.action(.init(title: issue, symbol: "exclamationmark.triangle", enabled: false, run: {}))) }
       if let sel = state.selected { list.append(.submenu("Tab Actions", state.tabContextMenu(for: sel, actions: actions).commands(copy: ctx.copyWithConfirmation), symbol: "rectangle.on.rectangle")) }

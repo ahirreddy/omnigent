@@ -290,18 +290,83 @@ struct SessionHarnessMenus {
   let configuration: ConfigurationMenu?
   let offersModel, offersEffort: Bool
   let approval: NativeApprovalMenu?
-  init?(state: ComposerViewState, actions: ComposerActions) {
+  init?(state: ComposerViewState, actions: ComposerActions, includeConfiguration: Bool = false) {
     guard state.purpose == .session, state.isEditable, !state.isReadOnly else { return nil }
     let cfg = state.configuration
     configuration = cfg.map { ConfigurationMenu(configuration: $0, actions: actions) }
     offersModel = cfg.map { (actions.selectModel != nil && !$0.visibleModels.isEmpty) || (actions.extras.setSmartRouting != nil && $0.smartRouting != .unavailable) } ?? false
     offersEffort = cfg.map { actions.selectEffort != nil && !$0.efforts.isEmpty && !$0.isSmartRoutingOn } ?? false
     approval = state.approvalModes.flatMap { modes in
-      guard let select = actions.extras.selectApprovalMode, modes.options.contains(where: \.isSwitchable) else { return nil }
-      return NativeApprovalMenu(modes: modes, style: .footer, select: select)
+      let switchable = actions.extras.selectApprovalMode != nil && modes.options.contains(where: \.isSwitchable)
+      guard switchable || includeConfiguration else { return nil }
+      return NativeApprovalMenu(modes: modes, style: .footer, select: actions.extras.selectApprovalMode)
     }
-    if !offersModel && !offersEffort && approval == nil { return nil }
+    if !offersModel && !offersEffort && approval == nil && !(includeConfiguration && cfg != nil) { return nil }
   }
+  #if os(iOS)
+    @MainActor func bottomControlMenuElements(in ctx: TabCtx) -> [UIMenuElement] {
+      var elements: [UIMenuElement] = []
+      if let menu = configuration {
+        let cfg = menu.configuration
+        let modelSubtitle = cfg.isSmartRoutingOn ? ComposerConfiguration.smartRoutingTitle : cfg.modelTitle
+        let modelEntries = menu.availableChoices(menu.modelChoices)
+        if !modelEntries.isEmpty {
+          let sub = UIMenu(
+            title: ctx.locale.loc("Model"), subtitle: modelSubtitle,
+            image: NativeImage.sym("sparkles"),
+            children: MobileTabMenu.elements(modelEntries, enabled: ctx.isEnabled && !cfg.isApplying))
+          sub.accessibilityIdentifier = "phone-controls-model"
+          elements.append(sub)
+        } else {
+          let act = UIAction(title: ctx.locale.loc("Model"), image: NativeImage.sym("sparkles"), attributes: .disabled) { _ in }
+          act.subtitle = modelSubtitle
+          act.accessibilityIdentifier = "phone-controls-model"
+          elements.append(act)
+        }
+        let effortEntries = menu.availableChoices(menu.effortChoices)
+        if offersEffort || !effortEntries.isEmpty {
+          let effortSubtitle = cfg.isSmartRoutingOn
+            ? ctx.locale.loc("Auto")
+            : (cfg.effortTitle ?? cfg.defaultEffortTitle)
+          let sub = UIMenu(
+            title: ctx.locale.loc("Effort"), subtitle: effortSubtitle,
+            image: NativeImage.sym("gauge.with.dots.needle.67percent"),
+            children: MobileTabMenu.elements(effortEntries, enabled: ctx.isEnabled && !cfg.isApplying && !cfg.isSmartRoutingOn))
+          sub.accessibilityIdentifier = "phone-controls-effort"
+          elements.append(sub)
+        }
+        let agentEntries = menu.availableChoices(menu.agentChoices)
+        if !agentEntries.isEmpty {
+          let sub = UIMenu(
+            title: ctx.locale.loc("Agent"), subtitle: cfg.agentTitle,
+            image: NativeImage.sym("cpu"),
+            children: MobileTabMenu.elements(agentEntries, enabled: ctx.isEnabled && !cfg.isApplying))
+          sub.accessibilityIdentifier = "phone-controls-agent"
+          elements.append(sub)
+        }
+      }
+      if let approval {
+        let sel = approval.modes.selected
+        let symbol = sel?.risk.systemImage ?? "shield"
+        let subtitle = sel?.label ?? ctx.locale.loc("Not reported")
+        let canSwitch = approval.select != nil && approval.modes.options.contains(where: \.isSwitchable)
+        if canSwitch {
+          let sub = UIMenu(
+            title: ctx.locale.loc("Permissions"), subtitle: subtitle,
+            image: NativeImage.sym(symbol),
+            children: MobileTabMenu.elements(approval.toolbarEntries, enabled: ctx.isEnabled))
+          sub.accessibilityIdentifier = "phone-controls-permissions"
+          elements.append(sub)
+        } else {
+          let act = UIAction(title: ctx.locale.loc("Permissions"), image: NativeImage.sym(symbol), attributes: .disabled) { _ in }
+          act.subtitle = subtitle
+          act.accessibilityIdentifier = "phone-controls-permissions"
+          elements.append(act)
+        }
+      }
+      return elements
+    }
+  #endif
 }
 extension TitlebarTrailingItems {
   static func presence(_ state: ConvState, isRegular: Bool) -> Int { isRegular ? min(ConversationToolbar.otherViewers(state).count, 2) : 0 }
