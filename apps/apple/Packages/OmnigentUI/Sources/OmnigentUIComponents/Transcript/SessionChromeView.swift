@@ -253,7 +253,7 @@ public final class SessionChromeView: NativeSlot {
     }
     if let summary = state.summary {
       var acts = chrome.extras.sessionActions
-      (acts.share, acts.moveToNest) = (nil, nil)
+      (acts.share, acts.moveToNest, acts.deleteNestedDraft) = (nil, nil, nil)
       if chrome.extras.share != nil { acts.share = { [weak self] _ in self?.share() } }
       let meta = chrome.extras.menuContext
       var rowMenu = SessionRowMenu(
@@ -274,7 +274,12 @@ public final class SessionChromeView: NativeSlot {
       if let browser = state.browserTarget, let choose = chrome.extras.chooseBrowserTarget { menu.append(browser.submenu(choose: choose)) }
     #endif
     chrome.appendSessionActions(to: &menu, in: context) { [weak self] in self?.logs() }
-    if compact {
+    #if os(macOS)
+      let showRightPanel = compact
+    #else
+      let showRightPanel = compact && !context.usesPhoneTabMenu
+    #endif
+    if showRightPanel {
       let tabs: [InspectorTab] = chrome.extras.showsWorkspaceFiles ? InspectorTab.allCases : [.tasks, .agents]
       let entries: [TabMenuEntry] = tabs.map { tab in
         .item(tab.title, symbol: tab.systemImage, id: "header-panel-\(tab.rawValue)") { chrome.showPanel(tab) }

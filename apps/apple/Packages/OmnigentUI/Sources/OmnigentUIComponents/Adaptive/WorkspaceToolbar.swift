@@ -709,6 +709,20 @@ nonisolated struct SidebarPeek: Equatable {
       positionSelectionPill(animated: false)
     }
   }
+  private final class PassThroughHeaderScrollView: UIScrollView {
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      canCancelContentTouches = false
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+      !(view is UIControl) && super.touchesShouldCancel(in: view)
+    }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      let hit = super.hitTest(point, with: event)
+      return hit === self ? nil : hit
+    }
+  }
   private final class PhoneWorkspaceHeader: NativeLayoutView {
     private static let minimalMenuIcon: UIImage = {
       let size = CGSize(width: 18, height: 18)
@@ -726,9 +740,9 @@ nonisolated struct SidebarPeek: Equatable {
     }()
     private let (surface, leadingPill, trailingPill, controlsViewport) = (
       ThemeBackdrop(.glass(), in: .init(), radius: 21),
-      ThemeBackdrop(.glass(interactive: true), in: .init(), radius: 22),
-      ThemeBackdrop(.glass(interactive: true), in: .init(), radius: 22),
-      UIScrollView()
+      ThemeBackdrop(.glass(), in: .init(), radius: 22),
+      ThemeBackdrop(.glass(), in: .init(), radius: 22),
+      PassThroughHeaderScrollView()
     )
     private let toggleButton = ContentAction("Open sidebar", symbol: "sidebar.leading", iconOnly: true, in: .init()) {}
     private let projectButton = ContentAction("Projects", symbol: "folder", iconOnly: true, in: .init()) {}
@@ -763,8 +777,8 @@ nonisolated struct SidebarPeek: Equatable {
     func configure(_ tabs: TabStripContent?, session: ConversationToolbarItems?, showProjects: Bool, in context: NativeViewContext) {
       (vertical, rtl) = (context.usesVerticalSessionToolbar, context.isRightToLeft)
       surface.configure(.glass(), in: context, radius: 21)
-      leadingPill.configure(.glass(interactive: true), in: context, radius: 22)
-      trailingPill.configure(.glass(interactive: true), in: context, radius: 22)
+      leadingPill.configure(.glass(), in: context, radius: 22)
+      trailingPill.configure(.glass(), in: context, radius: 22)
       let minimalPhoneHeader = !vertical && context.usesPhoneTabMenu
       toggleButton.configuration?.image = minimalPhoneHeader
         ? Self.minimalMenuIcon

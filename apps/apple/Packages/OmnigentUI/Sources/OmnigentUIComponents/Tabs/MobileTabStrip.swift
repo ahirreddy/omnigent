@@ -268,6 +268,17 @@
     private let (overview, issue) = (TabOverviewMenu.makeButton(), NativeIcon(symbol: "exclamationmark.triangle"))
     private var (primaryKind, rtl): (Primary?, Bool) = (nil, false)
     private var launcherEntries: () -> [TabMenuEntry] = { [] }
+    private var moreEntries: @MainActor () -> [TabMenuEntry] = { [] }
+    private lazy var moreButton: ContentAction = {
+      let button = contentMenu("More", in: .init()) { [weak self] in
+        self?.moreEntries() ?? []
+      }
+      button.tintColor = .label
+      button.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 15)
+      button.isPointerInteractionEnabled = true
+      button.a11y(id: "header-session-menu")
+      return button
+    }()
     private enum Primary { case launcher, create, switcher }
     override init(frame: CGRect) {
       super.init(frame: frame)
@@ -279,7 +290,12 @@
       (rtl, primary.isHidden, more.isHidden) = (ctx.isRightToLeft, moreOn, !moreOn)
       (overview.isHidden, pane.isHidden, issue.isHidden) = (moreOn || model.showsTabSwitcher, moreOn || (arrange ?? model.actions.toggleSplit) == nil, moreOn || model.state.issue == nil)
       if moreOn {
-        more.content = PhoneSessionMenu(items: model.session).makeView(in: ctx) { model.workspaceMenu(in: ctx, open: open, arrange: arrange) }
+        moreEntries = { PhoneSessionMenu(items: model.session).entries(in: ctx) { model.workspaceMenu(in: ctx, open: open, arrange: arrange) } }
+        moreButton.tintColor = .label
+        moreButton.isEnabled = ctx.isEnabled
+        moreButton.accessibilityLabel = ctx.locale.loc("More")
+        moreButton.a11y(id: "header-session-menu", value: model.session?.state.header.title)
+        if more.content !== moreButton { more.content = moreButton }
       } else {
         showPrimary(model, in: ctx)
         if !pane.isHidden, let spec = model.paneButton(arrange: arrange, loc: ctx.locale) {
@@ -333,13 +349,25 @@
   }
   extension TabStripControls {
     fileprivate func workspaceMenu(in ctx: TabCtx, open: @escaping @MainActor () -> Void, arrange: (@MainActor () -> Void)?) -> [TabMenuEntry] {
-      let count = UIDevice.current.userInterfaceIdiom == .phone && !ctx.usesVerticalSessionToolbar
+      let isCompactPhone = UIDevice.current.userInterfaceIdiom == .phone && !ctx.usesVerticalSessionToolbar
+      let count = isCompactPhone
         ? state.tabs.filter { !$0.isExcludedFromPhoneSwitcher }.count
         : state.tabs.count
-      var list: [TabMenuEntry] = [.action(.init(title: "Show All Tabs (\(count))", symbol: "square.on.square", identifier: "tab-switcher", run: open))]
+      var list: [TabMenuEntry] = []
+      if !isCompactPhone {
+        list.append(.action(.init(title: "Show All Tabs (\(count))", symbol: "square.on.square", identifier: "tab-switcher", run: open)))
+      }
       if let spec = paneButton(arrange: arrange, loc: ctx.locale) { list.append(.action(.init(title: spec.label, symbol: spec.symbol, identifier: spec.id, run: spec.run))) }
       if let issue = state.issue { list.append(.action(.init(title: issue, symbol: "exclamationmark.triangle", enabled: false, run: {}))) }
-      if let sel = state.selected { list.append(.submenu("Tab Actions", state.tabContextMenu(for: sel, actions: actions).commands(copy: ctx.copyWithConfirmation), symbol: "rectangle.on.rectangle")) }
+      if let sel = state.selected, !isCompactPhone || sel.isClosable {
+        list.append(.submenu("Tab Actions", state.tabContextMenu(for: sel, actions: actions).commands(copy: ctx.copyWithConfirmation), symbol: "rectangle.on.rectangle"))
+      }
+      if isCompactPhone {
+        if session == nil && list.isEmpty {
+          list.append(.action(.init(title: "Show All Tabs (\(count))", symbol: "square.on.square", identifier: "tab-switcher", run: open)))
+        }
+        return list
+      }
       return list + additionalActions(in: ctx)
     }
   }

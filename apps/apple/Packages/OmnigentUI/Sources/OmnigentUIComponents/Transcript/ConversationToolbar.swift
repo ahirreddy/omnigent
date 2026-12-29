@@ -432,22 +432,23 @@ nonisolated public struct BrowserTargetState: Hashable, Sendable {
   }
   struct PhoneSessionMenu {
     let items: ConversationToolbarItems?
+    func entries(in ctx: TabCtx, additional: @escaping () -> [TabMenuEntry] = { [] }) -> [TabMenuEntry] {
+      let extra = additional()
+      guard let items else { return extra }
+      var list = sessionActions(items, in: ctx)
+      if !extra.isEmpty { list += [.divider] + extra }
+      return list
+    }
     func makeView(in ctx: TabCtx, additional: @escaping () -> [TabMenuEntry] = { [] }) -> NativeView {
-      let menu = contentMenu("More", in: ctx) {
-        var entries = additional()
-        if let items {
-          if !entries.isEmpty { entries.append(.divider) }
-          entries += sessionActions(items, in: ctx)
-        }
-        return entries
-      }
+      let menu = contentMenu("More", in: ctx) { entries(in: ctx, additional: additional) }
       menu.tintColor = .primaryLabel
       menu.a11y(id: "header-session-menu", value: items?.state.header.title)
       return menu
     }
     private func sessionActions(_ items: ConversationToolbarItems, in ctx: TabCtx) -> [TabMenuEntry] {
       var entries: [TabMenuEntry] = [.item(items.state.header.title, subtitle: SessionStatusLine(items.state).text, enabled: false) {}]
-      if !items.usesVerticalSessionToolbar {
+      let hasPhoneBottomBar = UIDevice.current.userInterfaceIdiom == .phone && !items.usesVerticalSessionToolbar
+      if !items.usesVerticalSessionToolbar && !hasPhoneBottomBar {
         entries.append(PhoneInspectorToggle(isPresented: items.showsInspector).menuEntry)
         if let approval = items.harnessMenus?.approval {
           entries.append(.submenu("Approval mode", approval.toolbarEntries, symbol: approval.modes.selected?.risk.systemImage ?? "shield", identifier: "session-toolbar-approvals"))
@@ -456,26 +457,27 @@ nonisolated public struct BrowserTargetState: Hashable, Sendable {
           entries.append(.submenu("Agent, model and effort", cfg.menuContent, symbol: "cpu"))
         }
       }
-      entries += items.titleMenu() + [.divider]
+      entries += items.titleMenu()
+      var tail: [TabMenuEntry] = []
       if let split = items.terminalSplit {
         if !split.isBusy && !split.shells.isEmpty {
           for axis in [TerminalSplitAxis.columns, .rows] {
             let opts = split.shells.enumerated().map { idx, cmd in TabMenuEntry.item(idx == 0 ? "\(cmd) (default)" : cmd) { split.split(axis, cmd) } }
-            entries.append(.submenu(axis == .columns ? "Split Right" : "Split Down", opts))
+            tail.append(.submenu(axis == .columns ? "Split Right" : "Split Down", opts))
           }
         }
         if let focused = split.panes.state?.focused, focused != .agent {
-          entries.append(.item("Close Pane", symbol: "xmark.rectangle") { split.close(focused) })
+          tail.append(.item("Close Pane", symbol: "xmark.rectangle") { split.close(focused) })
         }
       }
       if items.extras.share != nil, items.state.summary == nil {
-        entries.append(.item("Share", symbol: "person.badge.plus", enabled: items.state.shareUnavailableReason == nil, run: items.showShare))
+        tail.append(.item("Share", symbol: "person.badge.plus", enabled: items.state.shareUnavailableReason == nil, run: items.showShare))
       }
       if let info = items.state.agentInfo, !(info.tools.isEmpty && info.policies.isEmpty) {
-        entries.append(.item("Agent info", symbol: "info.circle") { ctx.presentSheet("Agent info", size: cgSize(320, 440)) { info.popoverView(in: $0) } })
+        tail.append(.item("Agent info", symbol: "info.circle") { ctx.presentSheet("Agent info", size: cgSize(320, 440)) { info.popoverView(in: $0) } })
       }
       if ctx.offersSessionOverview {
-        entries.append(.item("Session overview", symbol: "chart.bar") {
+        tail.append(.item("Session overview", symbol: "chart.bar") {
           ctx.presentSheet("Session overview", size: cgSize(320, 440), showsDone: false) { sheet in
             SessionOverviewView(state: items.state, costs: items.extras.agentCosts, changes: items.extras.overviewChanges, close: sheet.dismiss).makeView(in: sheet)
           }
@@ -483,8 +485,9 @@ nonisolated public struct BrowserTargetState: Hashable, Sendable {
       }
       let others = ConversationToolbar.otherViewers(items.state)
       if !others.isEmpty {
-        entries.append(.submenu("Also viewing", others.map { .item($0.isIdle ? "\($0.name) (idle)" : $0.name, enabled: false) {} }, symbol: "person.2"))
+        tail.append(.submenu("Also viewing", others.map { .item($0.isIdle ? "\($0.name) (idle)" : $0.name, enabled: false) {} }, symbol: "person.2"))
       }
+      if !tail.isEmpty { entries += [.divider] + tail }
       return entries
     }
   }
