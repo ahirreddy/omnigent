@@ -486,7 +486,7 @@ final class ComposerCardSurface: NativeSlot {
           : (embedsFooter ? glassChatPad : .init(ComposerPillMetrics.padding))))
     card.spacing = collapsed || ctx.usesPhonePortraitComposer ? 0 : Gap.small
     let radius: CGFloat =
-      cli || fills ? 0 : (startCard ? Theme.Radius.large : Theme.Radius.composer)
+      cli || fills ? 0 : (startCard ? Theme.Radius.large : (touch && collapsed ? 24 : Theme.Radius.composer))
     if fills && !cli {
       if card.backdrop != nil { card.backdrop = nil }
     } else if startCard && !cli {

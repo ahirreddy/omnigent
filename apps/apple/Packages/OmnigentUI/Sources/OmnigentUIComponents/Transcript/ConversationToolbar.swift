@@ -419,10 +419,16 @@ nonisolated public struct BrowserTargetState: Hashable, Sendable {
 #if !os(macOS)
   extension NativeViewContext {
     private enum PhoneTabTag {}
+    private enum FloatingTopInsetTag {}
     var usesPhoneTabMenu: Bool {
       get { self[FalseContextKey<PhoneTabTag>.self] }
       set { self[FalseContextKey<PhoneTabTag>.self] = newValue }
     }
+    var floatingTopHeaderInset: CGFloat {
+      get { self[ZeroTopInsetKey.self] }
+      set { self[ZeroTopInsetKey.self] = newValue }
+    }
+    private enum ZeroTopInsetKey: NativeContextKey { static let defaultValue: CGFloat = 0 }
   }
   struct PhoneSessionMenu {
     let items: ConversationToolbarItems?
@@ -440,7 +446,7 @@ nonisolated public struct BrowserTargetState: Hashable, Sendable {
       return menu
     }
     private func sessionActions(_ items: ConversationToolbarItems, in ctx: TabCtx) -> [TabMenuEntry] {
-      var entries: [TabMenuEntry] = [.item("\(items.state.header.title) · \(SessionStatusLine(items.state).text)", enabled: false) {}]
+      var entries: [TabMenuEntry] = [.item(items.state.header.title, subtitle: SessionStatusLine(items.state).text, enabled: false) {}]
       if !items.usesVerticalSessionToolbar {
         entries.append(PhoneInspectorToggle(isPresented: items.showsInspector).menuEntry)
         if let approval = items.harnessMenus?.approval {

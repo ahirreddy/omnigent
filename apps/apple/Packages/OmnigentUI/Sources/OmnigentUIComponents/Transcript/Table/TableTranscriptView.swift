@@ -187,6 +187,7 @@ final class TableTranscriptView: NativeLayoutView {
       let edges = safeAreaInsets
     #else
       var edges = safeAreaInsets
+      edges.top += ctx.floatingTopHeaderInset
       let corner = hinge ? topCornerOcclusions.max { $0.maxY < $1.maxY } : nil
       shade.show(corner, above: list, in: ctx)
       if let corner { edges.top = max(edges.top, corner.maxY) }

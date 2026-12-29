@@ -384,6 +384,7 @@ final class TranscriptNavigationButtons: NativeLayoutView {
       UIButton(type: .system), UIButton(type: .system), UIButton(type: .system), UIButton(type: .system))
     private let (stepper, unread) = (UIView(), UIView())
     private var titleFont: UIFont?
+    private var (compactLatestOrb, topClearance): (Bool, CGFloat) = (false, 0)
     override init(frame: CGRect) {
       super.init(frame: frame)
       configureSemanticGroup()
@@ -493,29 +494,41 @@ final class TranscriptNavigationButtons: NativeLayoutView {
       later.a11y(label: locale.loc("Next user message"))
       latestBtn.a11y(label: latestTitle, value: latestValue)
       unread.backgroundColor = color
-      if top != showsTop || stepper.isHidden == steps || displayed?.isShown != pill.isShown {
-        stepper.isHidden = !steps
+      let showSteps = steps && !env.usesPhoneTabMenu
+      let nextCompactOrb = env.usesPhoneTabMenu && !pill.hasUnseenOutput
+      if topClearance != env.floatingTopHeaderInset {
+        topClearance = env.floatingTopHeaderInset
+        requestLayout()
+      }
+      if top != showsTop || stepper.isHidden == showSteps || displayed?.isShown != pill.isShown {
+        stepper.isHidden = !showSteps
         if top != showsTop {
           fadeTop(topBtn, to: top, duration: Theme.Motion.feedback, animated: !env.accessibilityReduceMotion && UIView.areAnimationsEnabled)
         }
-        setAccessibleElements((top ? [topBtn] : []) + (steps ? [earlier, later] : []) + (pill.isShown ? [latestBtn] : []))
+        setAccessibleElements((top ? [topBtn] : []) + (showSteps ? [earlier, later] : []) + (pill.isShown ? [latestBtn] : []))
       }
       let traits = UITraitCollection(preferredContentSizeCategory: env.dynamicTypeSize.category)
       let font = UIFont.systemFont(
         ofSize: UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize,
         weight: env.legibilityWeight == .bold ? .semibold : .medium)
-      guard displayed != pill || titleFont != font else { return }
-      (titleFont, displayed) = (font, pill)
+      guard displayed != pill || titleFont != font || compactLatestOrb != nextCompactOrb else { return }
+      (titleFont, displayed, compactLatestOrb) = (font, pill, nextCompactOrb)
       (latestBtn.isHidden, unread.isHidden) = (!pill.isShown, !pill.hasUnseenOutput)
       var cfg = latestBtn.configuration
-      cfg?.preferredSymbolConfigurationForImage = .init(textStyle: .callout, scale: .small)
-      cfg?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
-        var attrs = $0
-        attrs.font = font
-        return attrs
+      if nextCompactOrb {
+        cfg?.title = nil
+        cfg?.preferredSymbolConfigurationForImage = .init(pointSize: 15, weight: .semibold)
+        cfg?.contentInsets = .zero
+      } else {
+        cfg?.preferredSymbolConfigurationForImage = .init(textStyle: .callout, scale: .small)
+        cfg?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+          var attrs = $0
+          attrs.font = font
+          return attrs
+        }
+        cfg?.title = pill.title
+        cfg?.contentInsets = .init(top: Gap.small, leading: Gap.medium + (pill.hasUnseenOutput ? 10 : 0), bottom: Gap.small, trailing: Gap.medium)
       }
-      cfg?.title = pill.title
-      cfg?.contentInsets = .init(top: Gap.small, leading: Gap.medium + (pill.hasUnseenOutput ? 10 : 0), bottom: Gap.small, trailing: Gap.medium)
       latestBtn.configuration = cfg
       requestLayout()
     #endif
@@ -535,13 +548,19 @@ final class TranscriptNavigationButtons: NativeLayoutView {
     #else
       let (pad, tgt, rtl) = (Gap.medium, Theme.Control.target, isLayoutRightToLeft)
       let (wid, stepH) = (tgt + 14, 2 * (tgt + 14) + Gap.small)
-      topBtn.place(x: (rect.width - tgt) / 2, y: Gap.small, width: tgt, height: tgt)
+      let topY = (topClearance > 0 ? safeAreaInsets.top + topClearance : 0) + Gap.small
+      topBtn.place(x: (rect.width - tgt) / 2, y: topY, width: tgt, height: tgt)
       stepper.place(in: .rtl(leading: rect.width - pad - wid, top: rect.height - pad - stepH, width: wid, height: stepH, in: rect.width, rtl: rtl))
       earlier.frame = cgRect(0, 0, wid, wid)
       later.frame = earlier.frame.offsetBy(dx: 0, dy: wid + Gap.small)
-      let fit = latestBtn.sizeThatFits(rect.size)
-      let size = cgSize(min(rect.width, fit.width), max(tgt, fit.height))
-      latestBtn.place(x: (rect.width - size.width) / 2, y: rect.height - pad - size.height, width: size.width, height: size.height)
+      let size: CGSize
+      if compactLatestOrb {
+        size = cgSize(38, 38)
+      } else {
+        let fit = latestBtn.sizeThatFits(rect.size)
+        size = cgSize(min(rect.width, fit.width), max(tgt, fit.height))
+      }
+      latestBtn.place(x: (rect.width - size.width) / 2, y: rect.height - (compactLatestOrb ? Gap.small : pad) - size.height, width: size.width, height: size.height)
       unread.place(in: .rtl(leading: pad, top: (size.height - 6) / 2, width: 6, height: 6, in: size.width, rtl: rtl))
     #endif
   }
