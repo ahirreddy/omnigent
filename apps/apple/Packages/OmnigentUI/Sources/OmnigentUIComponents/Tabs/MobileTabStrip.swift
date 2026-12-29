@@ -12,20 +12,18 @@
       return item
     }
   }
-  extension UICollectionViewDiffableDataSource where SectionIdentifierType == Int, ItemIdentifierType == String {
-    @discardableResult func tabSync(_ next: [TabItemState], map: inout [String: TabItemState], ids: inout [String], animated: Bool) -> Bool {
+  enum TabStripIndex {
+    static func deduplicated(_ next: [TabItemState]) -> (map: [String: TabItemState], ids: [String]) {
       var seen: [String: TabItemState] = [:]
-      let nextIDs = next.compactMap { tab -> String? in
+      let ids = next.compactMap { tab -> String? in
         guard seen[tab.id] == nil else { return nil }
         seen[tab.id] = tab
         return tab.id
       }
-      map = seen
-      guard nextIDs != ids else { return false }
-      ids = nextIDs
-      apply(tabSnap(ids), animatingDifferences: animated)
-      return true
+      return (seen, ids)
     }
+  }
+  extension UICollectionViewDiffableDataSource where SectionIdentifierType == Int, ItemIdentifierType == String {
     func tabDropMatch(_ items: [UIDragItem], scope: UUID, at dst: IndexPath?) -> (item: UIDragItem, from: String, to: String)? {
       guard items.count == 1, let item = items.first, let drag = item.localObject as? TabReorderDrag,
         let from = TabReorderDrag.source(in: [drag], scope: scope), let dst, let to = itemIdentifier(for: dst)
@@ -76,7 +74,16 @@
       let (oldSel, tabsChg, cmpChg) = (group?.section.activeID.flatMap { tabs[$0]?.id }, group?.tabs != next.tabs, self.env.usesPhoneTabMenu != env.usesPhoneTabMenu)
       (group, self.env) = (next, env)
       if isScrollEnabled == next.pinned { isScrollEnabled = !next.pinned }
-      if tabsChg, source.tabSync(next.tabs, map: &tabs, ids: &ordered, animated: false) { measuredWidth = nil }
+      if tabsChg {
+        let (seen, nextIDs) = TabStripIndex.deduplicated(next.tabs)
+        tabs = seen
+        if nextIDs != ordered {
+          ordered = nextIDs
+          // Apply after releasing writes to tabs/ordered so synchronous cell configuration cannot trigger an exclusivity conflict.
+          source.apply(tabSnap(nextIDs), animatingDifferences: false)
+          measuredWidth = nil
+        }
+      }
       let sel = next.section.activeID.flatMap { tabs[$0]?.id }
       if !next.pinned && (sel != oldSel || cmpChg) { (measuredWidth, revealSel) = (nil, sel != nil) }
       updateWidths()

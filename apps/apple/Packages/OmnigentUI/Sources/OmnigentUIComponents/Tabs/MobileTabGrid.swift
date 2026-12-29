@@ -96,7 +96,14 @@
     }
     private func refresh(_ next: TabGridOverview, changed: Bool) {
       let matches = index.matches
-      if changed || tabs.isEmpty != matches.isEmpty { _ = source.tabSync(matches, map: &tabs, ids: &ordered, animated: didOpen && !env.accessibilityReduceMotion) }
+      if changed || tabs.isEmpty != matches.isEmpty {
+        let (seen, nextIDs) = TabStripIndex.deduplicated(matches)
+        tabs = seen
+        if nextIDs != ordered {
+          ordered = nextIDs
+          source.apply(tabSnap(nextIDs), animatingDifferences: didOpen && !env.accessibilityReduceMotion)
+        }
+      }
       if !didOpen, let lay = list.collectionViewLayout as? MobileTabGridLayout { lay.openingTabID = next.state.selectedID == ordered.first ? nil : next.state.selectedID }
       for case let cell as MobileTabGridCell in list.visibleCells { if let id = cell.tabID, tabs[id] != nil { configure(cell, id: id) } }
       let (loc, query, total) = (env.locale, index.query, next.state.tabs.count)
