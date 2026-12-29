@@ -397,14 +397,14 @@ final class BrowserOffscreenHost {
   func observeAppTermination(_ handler: @escaping @MainActor () -> Void) -> (any NSObjectProtocol)? { nil }
   func resolvedExternalApplication(for url: URL) -> (available: Bool, name: String?) { (true, nil) }
   private final class HTMLDocumentPickerDelegate: NSObject, UIDocumentPickerDelegate {
-    static var active: [ObjectIdentifier: HTMLDocumentPickerDelegate] = [:]
+    static let active = NSMapTable<UIDocumentPickerViewController, HTMLDocumentPickerDelegate>.weakToStrongObjects()
     let picked: @MainActor (URL) -> Void
     init(picked: @escaping @MainActor (URL) -> Void) { self.picked = picked }
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-      Self.active.removeValue(forKey: ObjectIdentifier(self))
+      Self.active.removeObject(forKey: controller)
       if let url = urls.first { picked(url) }
     }
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { Self.active.removeValue(forKey: ObjectIdentifier(self)) }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { Self.active.removeObject(forKey: controller) }
   }
   extension NativeImage {
     static func render(size: CGSize, description: String? = nil, draw: @escaping (CGContext, CGRect) -> Void) -> NativeImage {
@@ -431,9 +431,13 @@ final class BrowserOffscreenHost {
     func setMobileCustomActions(_ actions: [(String, @MainActor () -> Bool)]) { accessibilityCustomActions = actions.map { title, perform in UIAccessibilityCustomAction(name: title) { _ in perform() } } }
     func dismissContainingSheet(completion: (() -> Void)?) { if let controller = containingController, controller.presentingViewController != nil { controller.dismiss(animated: true, completion: completion) } else { completion?() } }
     func pickHTMLFile(message: String? = nil, picked: @escaping @MainActor (URL) -> Void) {
+      guard let presenter = containingController ?? window?.rootViewController,
+        presenter.presentedViewController == nil, !presenter.isBeingDismissed, !presenter.isBeingPresented
+      else { return }
       let (delegate, picker) = (HTMLDocumentPickerDelegate(picked: picked), UIDocumentPickerViewController(forOpeningContentTypes: [.html]))
-      (HTMLDocumentPickerDelegate.active[ObjectIdentifier(delegate)], picker.delegate) = (delegate, delegate)
-      (containingController ?? window?.rootViewController)?.present(picker, animated: true)
+      HTMLDocumentPickerDelegate.active.setObject(delegate, forKey: picker)
+      picker.delegate = delegate
+      presenter.present(picker, animated: true)
     }
   }
   extension NativeScrollPane { func dismissKeyboardOnDrag() { scrollView.keyboardDismissMode = .onDrag } }

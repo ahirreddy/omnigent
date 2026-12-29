@@ -1,5 +1,6 @@
 #if os(iOS)
   import AVFoundation
+  import Foundation
   import Observation
   import OmnigentPlatform
   import Speech
@@ -231,20 +232,38 @@
     @ObservationIgnored private var engine: AVAudioEngine?
     @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored private var task: SFSpeechRecognitionTask?
+    @ObservationIgnored private var dictationSessionID: UUID?
+    @ObservationIgnored private var isStarting = false
+    @ObservationIgnored private var hasActiveAudioSession = false
+    nonisolated private enum StartError: LocalizedError {
+      case noAudioInput
+      var errorDescription: String? {
+        switch self {
+        case .noAudioInput: "No audio input is available right now."
+        }
+      }
+    }
     // coverage:off the microphone and speech recognizer, by consent; iOS flow backlog: dictate
     func toggle(update: @escaping @MainActor (String) -> Void) async -> String? {
-      if isListening {
+      if isListening || isStarting {
         stop()
         return nil
       }
-      guard await Self.authorized() else {
+      let token = UUID()
+      (dictationSessionID, isStarting) = (token, true)
+      defer { if dictationSessionID == token { isStarting = false } }
+      let granted = await Self.authorized()
+      guard dictationSessionID == token else { return nil }
+      guard granted else {
+        dictationSessionID = nil
         return "Allow Omnigent to use the microphone and speech recognition in Settings to dictate."
       }
       guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
+        dictationSessionID = nil
         return "Dictation is unavailable right now."
       }
       do {
-        try start(recognizer, update: update)
+        try start(recognizer, token: token, update: update)
         return nil
       } catch {
         stop()
@@ -252,36 +271,43 @@
       }
     }
     private func start(
-      _ recognizer: SFSpeechRecognizer, update: @escaping @MainActor (String) -> Void
+      _ recognizer: SFSpeechRecognizer, token: UUID, update: @escaping @MainActor (String) -> Void
     ) throws {
       let session = AVAudioSession.sharedInstance()
       try session.setCategory(.record, mode: .measurement, options: .duckOthers)
       try session.setActive(true, options: .notifyOthersOnDeactivation)
+      hasActiveAudioSession = true
       let (engine, request) = (AVAudioEngine(), SFSpeechAudioBufferRecognitionRequest())
       request.shouldReportPartialResults = true
       let input = engine.inputNode
-      input.installTap(
-        onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0), block: Self.tap(request))
+      let format = input.outputFormat(forBus: 0)
+      guard format.sampleRate > 0, format.channelCount > 0 else { throw StartError.noAudioInput }
+      (self.engine, self.request) = (engine, request)
+      input.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.tap(request))
       engine.prepare()
       try engine.start()
-      (self.engine, self.request, isListening) = (engine, request, true)
+      isListening = true
       task = recognizer.recognitionTask(with: request) { [weak self] result, error in
         let text = result?.bestTranscription.formattedString
         let finished = error != nil || result?.isFinal == true
         Task { @MainActor in
+          guard let self, self.dictationSessionID == token else { return }
           if let text { update(text) }
-          if finished { self?.stop() }
+          if finished { self.stop() }
         }
       }
     }
     // coverage:on
     func stop() {
+      (dictationSessionID, isStarting) = (nil, false)
       engine?.stop()
       engine?.inputNode.removeTap(onBus: 0)
       request?.endAudio()
       task?.finish()
       (engine, request, task) = (nil, nil, nil)
       if isListening { isListening = false }
+      guard hasActiveAudioSession else { return }
+      hasActiveAudioSession = false
       do {
         try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
       } catch {

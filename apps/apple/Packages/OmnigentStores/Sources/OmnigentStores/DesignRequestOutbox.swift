@@ -110,7 +110,8 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
   @ObservationIgnored let storage: DesignOutboxStorage?
   @ObservationIgnored private let now: () -> Date
   @ObservationIgnored private var outcomes: [UUID: (DesignOutboxOutcome) -> Void] = [:]
-  @ObservationIgnored private var draining: Set<String> = []
+  @ObservationIgnored private var drainTasks: [String: Task<Void, Never>] = [:]
+  @ObservationIgnored private var drainTokens: [String: UUID] = [:]
   /// An outbox over a connection's core, reading each session's turn from its open conversation.
   public convenience init(connection: ConnectionStore, storage: DesignOutboxStorage? = nil) {
     self.init(
@@ -131,6 +132,7 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
             ExternalAttachment(filename: $0.name, mediaType: $0.mediaType, data: $0.data)
           })
       })
+    watchConnection(connection)
   }
   init(
     timing: Timing, isRunning: @escaping (String) -> Bool,
@@ -140,6 +142,22 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
   ) {
     (self.timing, self.isRunning, self.owner) = (timing, isRunning, owner)
     (self.storage, self.now, self.deliver) = (storage, now, deliver)
+  }
+  isolated deinit {
+    for task in drainTasks.values { task.cancel() }
+    drainTasks.removeAll()
+    drainTokens.removeAll()
+  }
+  private func watchConnection(_ connection: ConnectionStore) {
+    withObservationTracking {
+      _ = connection.connectedServer
+    } onChange: { [weak self, weak connection] in
+      Task { @MainActor [weak self, weak connection] in
+        guard let self, let connection else { return }
+        if connection.connectedServer != nil { self.drainWaiting() }
+        self.watchConnection(connection)
+      }
+    }
   }
   /// The session's requests not yet sent.
   public func requests(in sessionID: String) -> [DesignOutboxRequest] {
@@ -170,41 +188,89 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
   /// Drops a request that isn't on its way.
   public func remove(_ id: UUID) {
     guard let idx = requestIndex(id), requests[idx].status != .sending else { return }
+    let sessionID = requests[idx].sessionID
     requests.remove(at: idx)
     outcomes[id] = nil
     persisted(id)
+    if !hasWaitingRequest(in: sessionID), !hasSendingRequest(in: sessionID) {
+      drainTokens[sessionID] = nil
+      drainTasks.removeValue(forKey: sessionID)?.cancel()
+    }
   }
+  /// Resumes draining any sessions that still have waiting requests.
+  public func drainWaiting() {
+    guard owner() != nil else { return }
+    for sessionID in Set(requests.filter { $0.status == .waiting }.map(\.sessionID)) {
+      drain(sessionID)
+    }
+  }
+  private func hasWaitingRequest(in sessionID: String) -> Bool {
+    requests.contains { $0.sessionID == sessionID && $0.status == .waiting }
+  }
+  private func hasSendingRequest(in sessionID: String) -> Bool {
+    requests.contains { $0.sessionID == sessionID && $0.status == .sending }
+  }
+  private func nextAction(for sessionID: String) -> DesignOutboxRequest? {
+    while let idx = requests.firstIndex(where: { $0.sessionID == sessionID && $0.status == .waiting }) {
+      guard let signedIn = owner() else { return nil }
+      if let made = requests[idx].owner, made != signedIn {
+        fail(requests[idx].id, Copy.accountChanged, canRetry: true)
+        continue
+      }
+      requests[idx].owner = signedIn
+      requests[idx].status = .sending
+      persisted(requests[idx].id)
+      return requests[idx]
+    }
+    return nil
+  }
+  private func finishAttempt(_ requestID: UUID, outcome: DesignOutboxAttempt) -> Bool {
+    switch outcome {
+    case .sent:
+      requests.removeAll { $0.id == requestID }
+      persisted(requestID)
+      outcomes.removeValue(forKey: requestID)?(.sent)
+      return true
+    case .failed(let error):
+      let failure = Self.failure(error)
+      fail(requestID, failure.message, canRetry: failure.canRetry)
+      return false
+    case .stalled:
+      fail(requestID, Copy.stalled, canRetry: true)
+      return true
+    }
+  }
+  private enum WaitStatus { case ready, keepWaiting, stop }
   private func drain(_ sessionID: String) {
-    guard draining.insert(sessionID).inserted else { return }
-    Task {
-      defer { draining.remove(sessionID) }
-      while let next = requests.first(where: { $0.sessionID == sessionID && $0.status == .waiting })
-      {
-        guard await wait(until: { !self.isRunning(sessionID) && self.owner() != nil }) else {
+    guard drainTasks[sessionID] == nil, hasWaitingRequest(in: sessionID), owner() != nil else { return }
+    let (token, poll, turnStart) = (UUID(), timing.poll, timing.turnStart)
+    drainTokens[sessionID] = token
+    drainTasks[sessionID] = Task { [weak self] in
+      defer {
+        if let self, self.drainTokens[sessionID] == token {
+          self.drainTokens[sessionID] = nil
+          self.drainTasks[sessionID] = nil
+        }
+      }
+      while !Task.isCancelled {
+        let ready = await Self.wait(poll: poll) { [weak self] in
+          guard let self, !Task.isCancelled else { return .stop }
+          guard self.owner() != nil, self.hasWaitingRequest(in: sessionID) else { return .stop }
+          return self.isRunning(sessionID) ? .keepWaiting : .ready
+        }
+        guard ready, !Task.isCancelled else { return }
+        guard let next = self?.nextAction(for: sessionID) else { continue }
+        guard let outcome = await self?.attempt(next) else { return }
+        guard !Task.isCancelled, let shouldWaitForTurn = self?.finishAttempt(next.id, outcome: outcome) else {
           return
         }
-        guard let idx = requests.firstIndex(where: { $0.id == next.id && $0.status == .waiting }),
-          let signedIn = owner()
-        else { continue }
-        if let made = requests[idx].owner, made != signedIn {
-          fail(next.id, Copy.accountChanged, canRetry: true)
-          continue
+        guard shouldWaitForTurn else { continue }
+        guard self?.hasWaitingRequest(in: sessionID) == true else { return }
+        _ = await Self.wait(poll: poll, atMost: turnStart) { [weak self] in
+          guard let self, !Task.isCancelled else { return .stop }
+          guard self.owner() != nil, self.hasWaitingRequest(in: sessionID) else { return .stop }
+          return self.isRunning(sessionID) ? .ready : .keepWaiting
         }
-        requests[idx].owner = signedIn
-        requests[idx].status = .sending
-        persisted(next.id)
-        switch await attempt(requests[idx]) {
-        case .sent:
-          requests.removeAll { $0.id == next.id }
-          persisted(next.id)
-          outcomes.removeValue(forKey: next.id)?(.sent)
-        case .failed(let error):
-          let failure = Self.failure(error)
-          fail(next.id, failure.message, canRetry: failure.canRetry)
-          continue
-        case .stalled: fail(next.id, Copy.stalled, canRetry: true)
-        }
-        _ = await wait(until: { self.isRunning(sessionID) }, atMost: timing.turnStart)
       }
     }
   }
@@ -218,14 +284,20 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
     requests[idx].isSlow = false
     persisted(id)
   }
-  private func wait(until condition: () -> Bool, atMost: Duration? = nil) async -> Bool {
+  private static func wait(
+    poll: Duration, atMost: Duration? = nil, check: @MainActor () -> WaitStatus
+  ) async -> Bool {
     let clock = ContinuousClock()
     let deadline = atMost.map { clock.now + $0 }
-    while !condition() {
+    while true {
+      switch check() {
+      case .ready: return true
+      case .stop: return false
+      case .keepWaiting: break
+      }
       if let deadline, clock.now >= deadline { return false }
-      guard await sleepIfNotCancelled(for: timing.poll) else { return false }
+      guard await sleepIfNotCancelled(for: poll) else { return false }
     }
-    return true
   }
   static func failure(_ error: any Error) -> (message: String, canRetry: Bool) {
     let err = coreError(error)
@@ -242,32 +314,48 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
       var pending: CheckedContinuation<DesignOutboxAttempt, Never>?
       var timers: [Task<Void, Never>] = []
       var delivery: Task<Void, Never>?
-      init(_ cont: CheckedContinuation<DesignOutboxAttempt, Never>) { pending = cont }
+      var finished = false
+      func start(_ cont: CheckedContinuation<DesignOutboxAttempt, Never>) {
+        if finished { cont.resume(returning: .stalled) } else { pending = cont }
+      }
       func finish(_ result: DesignOutboxAttempt) {
-        guard let cont = pending else { return }
+        guard !finished else { return }
+        finished = true
+        let cont = pending
         pending = nil
         for timer in timers { timer.cancel() }
+        timers.removeAll()
         if case .stalled = result { delivery?.cancel() }
-        cont.resume(returning: result)
+        cont?.resume(returning: result)
+      }
+      func cancel() {
+        delivery?.cancel()
+        finish(.stalled)
       }
     }
-    return await withCheckedContinuation { cont in
-      let race = Race(cont)
-      race.timers = [
-        Task { [weak self] in
-          if await sleepIfNotCancelled(for: timing.slow), let self,
-            let idx = requestIndex(request.id), requests[idx].status == .sending
-          {
-            requests[idx].isSlow = true
-          }
-        }, Task { if await sleepIfNotCancelled(for: timing.stalled) { race.finish(.stalled) } },
-      ]
-      race.delivery = Task {
-        do {
-          try await deliver(request)
-          race.finish(.sent)
-        } catch { race.finish(.failed(error)) }
+    let race = Race()
+    return await withTaskCancellationHandler {
+      await withCheckedContinuation { cont in
+        race.start(cont)
+        guard !race.finished else { return }
+        race.timers = [
+          Task { [weak self] in
+            if await sleepIfNotCancelled(for: timing.slow), let self,
+              let idx = requestIndex(request.id), requests[idx].status == .sending
+            {
+              requests[idx].isSlow = true
+            }
+          }, Task { if await sleepIfNotCancelled(for: timing.stalled) { race.finish(.stalled) } },
+        ]
+        race.delivery = Task {
+          do {
+            try await deliver(request)
+            race.finish(.sent)
+          } catch { race.finish(.failed(error)) }
+        }
       }
+    } onCancel: {
+      Task { @MainActor in race.cancel() }
     }
   }
   func persisted(_ id: UUID) {
@@ -281,14 +369,18 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
   }
   /// Brings back the signed-in account's requests kept from before the app last closed.
   public func restoreSaved() {
-    guard let storage, let owner = owner() else { return }
-    let known = Set(requests.map(\.id))
-    let restored = storage.adopt(owner: owner, holder: self).compactMap { saved in
-      known.contains(saved.record.id) ? nil : Self.request(saved.record, files: saved.files)
+    guard let owner = owner() else { return }
+    if let storage {
+      let known = Set(requests.map(\.id))
+      let restored = storage.adopt(owner: owner, holder: self).compactMap { saved in
+        known.contains(saved.record.id) ? nil : Self.request(saved.record, files: saved.files)
+      }
+      if !restored.isEmpty {
+        requests.insert(contentsOf: restored, at: 0)
+        for req in restored { persisted(req.id) }
+      }
     }
-    guard !restored.isEmpty else { return }
-    requests.insert(contentsOf: restored, at: 0)
-    for req in restored { persisted(req.id) }
+    drainWaiting()
   }
   private static func request(_ record: DesignOutboxRecord, files: [DesignOutboxRequest.File])
     -> DesignOutboxRequest

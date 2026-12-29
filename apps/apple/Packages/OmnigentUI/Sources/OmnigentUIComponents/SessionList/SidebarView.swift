@@ -542,7 +542,10 @@ final class SidebarPane: NativeLayoutView {
     private func configurePlatformSearch() { stack.append(search) }
     override func arrange(in rect: CGRect) {
       backdrop.place(in: rect)
-      stack.place(in: rect.inset(by: safeAreaInsets))
+      let inset = rect.inset(by: safeAreaInsets)
+      stack.place(in: CGRect(
+        x: min(rect.maxX, inset.origin.x), y: min(rect.maxY, inset.origin.y),
+        width: max(0, inset.width), height: max(0, inset.height)))
     }
     override func safeAreaInsetsDidChange() {
       super.safeAreaInsetsDidChange()

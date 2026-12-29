@@ -56,13 +56,23 @@ public enum BrowserPrompt: Identifiable {
   public private(set) var isFinished = false
   /// Why the engine withdrew it, if it did.
   public private(set) var cancellationReason: String?
+  @ObservationIgnored private var didFinish = false
   init() {}
   func finish() -> Bool {
-    guard !isFinished else { return false }
+    guard !didFinish else { return false }
+    didFinish = true
     isFinished = true
     return true
   }
-  package func withdraw(reason: String) { (cancellationReason, isFinished) = (reason, true) }
+  func finishOnDeinit() -> Bool {
+    guard !didFinish else { return false }
+    didFinish = true
+    return true
+  }
+  package func withdraw(reason: String) {
+    didFinish = true
+    (cancellationReason, isFinished) = (reason, true)
+  }
 }
 /// Which JavaScript dialog the page opened.
 nonisolated public enum BrowserDialogKind: String, Sendable, Hashable { case alert, confirm, prompt, beforeUnload = "beforeunload" }
@@ -84,6 +94,7 @@ public final class BrowserDialogPrompt: BrowserPromptBase {
   public func accept(text: String? = nil) { if finish() { answer(true, text) } }
   /// Cancel, Stay.
   public func cancel() { if finish() { answer(false, nil) } }
+  isolated deinit { if finishOnDeinit() { answer(false, nil) } }
 }
 /// Permissions a page can ask for.
 nonisolated public struct BrowserPermissions: OptionSet, Sendable, Hashable {
@@ -133,6 +144,7 @@ public final class BrowserPermissionPrompt: BrowserPromptBase {
   public func deny() { if finish() { answer(.deny) } }
   /// Closes without deciding.
   public func dismiss() { if finish() { answer(.dismiss) } }
+  isolated deinit { if finishOnDeinit() { answer(.deny) } }
 }
 /// What a file chooser may pick.
 nonisolated public enum BrowserFileChooserMode: String, Sendable, Hashable { case open, openMultiple, openFolder, save }
@@ -154,6 +166,7 @@ public final class BrowserFileChooserPrompt: BrowserPromptBase {
   public func choose(_ urls: [URL]) { if finish() { answer(urls) } }
   /// Cancels.
   public func cancel() { if finish() { answer([]) } }
+  isolated deinit { if finishOnDeinit() { answer([]) } }
 }
 /// A download waiting for a destination.
 public final class BrowserDownloadPrompt: BrowserPromptBase {
@@ -173,6 +186,7 @@ public final class BrowserDownloadPrompt: BrowserPromptBase {
   public func save(to destination: URL) { if finish() { answer(destination) } }
   /// Cancels the download.
   public func cancel() { if finish() { answer(nil) } }
+  isolated deinit { if finishOnDeinit() { answer(nil) } }
 }
 /// Where credentials apply.
 nonisolated public struct BrowserProtectionSpace: Sendable, Hashable {
@@ -212,6 +226,7 @@ public final class BrowserAuthPrompt: BrowserPromptBase {
   public func respond(_ credential: BrowserCredential) { if finish() { answer(credential) } }
   /// Cancels.
   public func cancel() { if finish() { answer(nil) } }
+  isolated deinit { if finishOnDeinit() { answer(nil) } }
 }
 /// A certificate error. Proceed only when `isOverridable` and the app's policy allows it.
 public final class BrowserCertificatePrompt: BrowserPromptBase {
@@ -241,6 +256,7 @@ public final class BrowserCertificatePrompt: BrowserPromptBase {
   }
   /// Goes back to safety.
   public func cancel() { if finish() { answer(false) } }
+  isolated deinit { if finishOnDeinit() { answer(false) } }
 }
 /// `<input type=color>`.
 public final class BrowserColorPrompt: BrowserPromptBase {
@@ -252,4 +268,5 @@ public final class BrowserColorPrompt: BrowserPromptBase {
   public func choose(_ hex: String) { if finish() { answer(hex) } }
   /// Leaves the input unchanged.
   public func cancel() { if finish() { answer(nil) } }
+  isolated deinit { if finishOnDeinit() { answer(nil) } }
 }

@@ -56,12 +56,14 @@ public struct CreateAccountView: AuthContent {
   }
 }
 extension AuthView {
+  private final class InitialFocusFields { var keys: Set<ObjectIdentifier> = [] }
   func textField(
     _ key: String, title: String, content: NativeTextContentType, prompt: String? = nil,
     next: Bool = false, initial: Bool = false, enabled: Bool = true, lowercasesInput: Bool = false
   ) -> NativeTextField {
     label("\(key).title", title, weight: .medium, gap: 12).hideFromAccessibility()
     let (secure, placeholderText) = (content == .password || content == .newPassword, prompt ?? title)
+    let initialFocus = state(InitialFocusFields())
     let field: NativeTextField = row(key, gap: AuthMetrics.fieldSpacing, minHeight: AuthMetrics.minControlHeight) {
       let control = NativeTextField(
         placeholderText, id: key, label: title, isSecure: secure, contentType: content, verbatim: true, clearOnDetach: secure, lowercasesInput: lowercasesInput)
@@ -70,7 +72,26 @@ extension AuthView {
       #else
         control.textField.clearButtonMode = .whileEditing
       #endif
+      let previousAttachment = control.attachmentDidChange
+      control.attachmentDidChange = { [weak control, weak initialFocus] attached in
+        previousAttachment?(attached)
+        guard attached, let control, control.isEnabled,
+          initialFocus?.keys.contains(ObjectIdentifier(control)) == true
+        else { return }
+        #if os(macOS)
+          guard let window = unsafe control.window, window.firstResponder === window else { return }
+          window.initialFirstResponder = control.textField
+          if window.isKeyWindow { window.makeFirstResponder(control.textField) }
+        #else
+          Task { @MainActor [weak control] in if let control, control.isAttachedToWindow, control.isEnabled { control.focus() } }
+        #endif
+      }
       return control
+    }
+    if initial {
+      initialFocus.keys.insert(ObjectIdentifier(field))
+    } else {
+      initialFocus.keys.remove(ObjectIdentifier(field))
     }
     if field.placeholder != placeholderText { field.placeholder = placeholderText }
     if field.contentType != content { field.contentType = content }
@@ -81,16 +102,6 @@ extension AuthView {
       if field.font != desiredFont { field.font = desiredFont }
       (field.textField.returnKeyType, field.began) = (next ? .next : .go, { [weak self, weak field] in if let field { self?.focus(on: field.textField) } })
     #endif
-    field.attachmentDidChange = initial ? { [weak field] attached in
-      guard attached, let field, field.isEnabled else { return }
-      #if os(macOS)
-        guard let window = unsafe field.window, window.firstResponder === window else { return }
-        window.initialFirstResponder = field.textField
-        if window.isKeyWindow { window.makeFirstResponder(field.textField) }
-      #else
-        Task { @MainActor [weak field] in if let field, field.isAttachedToWindow, field.isEnabled { field.focus() } }
-      #endif
-    } : nil
     return field
   }
   private final class CredentialIdentity { var server: String?, form: AccountForm?, inviteDraft = SyncedFieldDraft() }

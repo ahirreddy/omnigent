@@ -177,7 +177,7 @@ private final class Indicator: NativeSlot {
     let panel = NativeSlot()
     refresh?(panel)
     body = panel
-    popup.present(panel, size: preferredSize(panel), from: self, in: ctx)
+    if !popup.present(panel, size: preferredSize(panel), from: self, in: ctx) { body = nil }
   }
 }
 @MainActor func composerGoalButton(

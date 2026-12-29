@@ -158,7 +158,8 @@ final class WorkspacePaneOverlay: NativeLayoutView {
       highlight.show(tile: true, pane: nil, accent: accent, in: ctx)
     } else if !isTiled, let pane = trk.target {
       highlight.isHidden = false
-      highlight.place(in: classicLayout.frame(of: pane, in: bounds).insetBy(dx: Space.small, dy: Space.small))
+      let target = classicLayout.frame(of: pane, in: bounds).standardized
+      highlight.place(in: target.insetBy(dx: min(Space.small, target.width / 2), dy: min(Space.small, target.height / 2)))
       highlight.show(tile: false, pane: pane, accent: accent, in: ctx)
       if revealing, !ctx.accessibilityReduceMotion && Theme.Motion.isEnabled {
         let fade = CABasicAnimation(keyPath: "opacity")

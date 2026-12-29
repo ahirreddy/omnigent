@@ -70,6 +70,7 @@ class BrowserToolLayer: NativeLayoutView {
 }
 final class BrowserAnnotateLayer: BrowserToolLayer {
   private let hint: BrowserDesignPickHint, outline = BrowserDesignOutline(frame: .zero), anchorView = NativeView(), request = NativePopover()
+  private var presentedPick: BrowserDesignPick?, presentTask: Task<Void, Never>?
   override init(model: BrowserTabModel) {
     hint = BrowserDesignPickHint(close: model.designTools.close)
     super.init(model: model)
@@ -83,10 +84,46 @@ final class BrowserAnnotateLayer: BrowserToolLayer {
       input.configure(model: model, aims: picked == nil, scrolls: picked == nil)
       hint.isHidden = picked != nil
       outline.apply(hit: picked?.hit ?? tools.hover, picked: picked != nil)
-      if picked == nil { request.close(animated: false) }
+      if let picked {
+        if picked != presentedPick { scheduleRequestPresentation(for: picked) }
+      } else {
+        cancelRequestPresentation()
+      }
       requestLayout()
     }
-    attachmentDidChange = { [weak self] mounted in if mounted { self?.requestLayout() } else { self?.request.close(animated: false) } }
+    attachmentDidChange = { [weak self] mounted in
+      guard let self else { return }
+      if mounted {
+        requestLayout()
+        if let picked = tools.picked, picked != presentedPick { scheduleRequestPresentation(for: picked) }
+      } else {
+        cancelRequestPresentation()
+      }
+    }
+  }
+  isolated deinit { presentTask?.cancel() }
+  private func cancelRequestPresentation() {
+    presentTask?.cancel()
+    presentTask = nil
+    presentedPick = nil
+    request.close(animated: false)
+  }
+  private func scheduleRequestPresentation(for picked: BrowserDesignPick) {
+    guard isAttachedToWindow, !bounds.isEmpty else { return }
+    presentTask?.cancel()
+    presentedPick = picked
+    presentTask = Task { @MainActor [weak self] in
+      await Task.yield()
+      guard !Task.isCancelled, let self else { return }
+      presentTask = nil
+      guard isAttachedToWindow, !bounds.isEmpty, tools.picked == picked, !request.isPresented else { return }
+      anchorView.place(in: picked.hit.rect(in: bounds.size))
+      let card = BrowserAnnotateRequestCard(tools: tools)
+      request.present(card, size: CGSize(width: 320, height: 188), from: anchorView) { [weak self, tools] in
+        if self?.isAttachedToWindow == true && !tools.isPreparing { tools.unpick() }
+      }
+      if request.isPresented { Task { @MainActor in card.request.editor.focusKeyboard() } }
+    }
   }
   private func fraction(_ point: CGPoint) -> CGPoint? { bounds.width > 0 && bounds.height > 0 ? CGPoint(x: point.x / bounds.width, y: point.y / bounds.height) : nil }
   private func press(_ point: CGPoint) {
@@ -97,12 +134,11 @@ final class BrowserAnnotateLayer: BrowserToolLayer {
     input.place(in: rect)
     outline.place(in: rect)
     placeCentered(hint, in: rect, inset: 24) { _ in 12 }
-    guard let hit = tools.picked?.hit, isAttachedToWindow, !rect.isEmpty else { return }
-    anchorView.place(in: hit.rect(in: rect.size))
-    guard !request.isPresented else { return }
-    let card = BrowserAnnotateRequestCard(tools: tools)
-    request.present(card, size: CGSize(width: 320, height: 188), from: anchorView) { [weak self, tools] in if self?.isAttachedToWindow == true && !tools.isPreparing { tools.unpick() } }
-    Task { @MainActor in card.request.editor.focusKeyboard() }
+    guard let picked = tools.picked, !rect.isEmpty else { return }
+    anchorView.place(in: picked.hit.rect(in: rect.size))
+    if isAttachedToWindow, picked != presentedPick, presentTask == nil {
+      scheduleRequestPresentation(for: picked)
+    }
   }
 }
 final class BrowserAnnotateRequestCard: NativeLayoutView {

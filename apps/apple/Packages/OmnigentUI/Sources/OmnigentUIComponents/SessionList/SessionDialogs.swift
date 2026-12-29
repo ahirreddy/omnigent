@@ -19,11 +19,26 @@ struct SessionDialogs {
   let (rowInfo, actions, deletedMany): ([String: SessionRowInfo], SessionListActions, () -> Void)
   static let maxTitleLength = 120
   @discardableResult func present(in ctx: NativeViewContext) -> Bool {
-    if renaming != nil { return ctx.sessionRenamePrompt($renaming, text: $renameText, rename: actions.rename) }
-    if ctx.confirmItem($confirmingLeave, "Leave this session?", "You lose access until someone shares it with you again.", "Leave", actions.leave) { return true }
-    if let session = confirmingDelete { return delete([session], bulk: false, in: ctx) }
-    if !confirmingBulkDelete.isEmpty { return delete(confirmingBulkDelete, bulk: true, in: ctx) }
-    return ctx.confirmItem($confirmingStop, { _ in "Stop session?" }, stopMessage, "Stop session", id: "stop-session-confirm", actions.stop)
+    if renaming != nil {
+      return clearIfDropped(ctx.sessionRenamePrompt($renaming, text: $renameText, rename: actions.rename)) { renaming = nil }
+    }
+    if confirmingLeave != nil {
+      return clearIfDropped(ctx.confirmItem($confirmingLeave, "Leave this session?", "You lose access until someone shares it with you again.", "Leave", actions.leave)) { confirmingLeave = nil }
+    }
+    if let session = confirmingDelete {
+      return clearIfDropped(delete([session], bulk: false, in: ctx)) { confirmingDelete = nil }
+    }
+    if !confirmingBulkDelete.isEmpty {
+      return clearIfDropped(delete(confirmingBulkDelete, bulk: true, in: ctx)) { confirmingBulkDelete = [] }
+    }
+    if confirmingStop != nil {
+      return clearIfDropped(ctx.confirmItem($confirmingStop, { _ in "Stop session?" }, stopMessage, "Stop session", id: "stop-session-confirm", actions.stop)) { confirmingStop = nil }
+    }
+    return false
+  }
+  private func clearIfDropped(_ presented: Bool, clear: () -> Void) -> Bool {
+    if !presented { clear() }
+    return presented
   }
   private func stopMessage(_ session: SessionSummary) -> String {
     let run = rowInfo[session.id]?.runsOnHost == true ? " and stops its runner, including side chats running on it" : ""
@@ -157,7 +172,9 @@ extension NativeViewContext {
   #else
     private func showTitleEditor(_ text: NativeValue<String>, finish: @escaping @MainActor (Bool) -> Void) -> Bool {
       guard let anchor = presentationAnchor, let win = anchor.window,
-        let owner = anchor.containingController ?? win.rootViewController, owner.presentedViewController == nil else { return false }
+        let owner = anchor.containingController ?? win.rootViewController,
+        owner.presentedViewController == nil, !owner.isBeingDismissed, !owner.isBeingPresented
+      else { return false }
       let alert = UIAlertController(title: "Rename Session", message: nil, preferredStyle: .alert)
       let accept = UIAlertAction(title: "Rename", style: .default) { _ in finish(true) }
       accept.isEnabled = Self.sessionTitle(text.value) != nil
@@ -173,7 +190,7 @@ extension NativeViewContext {
       alert.addAction(accept)
       alert.preferredAction = accept
       owner.present(alert, animated: true) { [weak alert] in alert?.textFields?.first?.selectAll(nil) }
-      return true
+      return alert.presentingViewController != nil
     }
     private func presentArchiveWorktree(title: String, message: String, destructive: String, cancel: @escaping @MainActor () -> Void, finish: @escaping @MainActor (Bool, Bool) -> Void) -> Bool {
       let remember = NativeValue.local(false)

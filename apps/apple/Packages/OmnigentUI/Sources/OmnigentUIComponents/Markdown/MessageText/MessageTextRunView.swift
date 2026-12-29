@@ -143,9 +143,9 @@
         func chromeView(_ block: Int) -> [Any] { chromeViews[block].map { [$0] } ?? [] }
         return items.flatMap { item -> [Any] in
           switch item.role {
-          case .codeBlock(let block): [element(item)] + chromeView(block) + item.children.dropFirst().map(element)
+          case .codeBlock(let block): chromeView(block) + item.children.dropFirst().map(element) + [element(item)]
           case .table(let block): chromeView(block) + item.children.map(element)
-          case .text: [element(item)] + item.children.map(element)
+          case .text: item.children.map(element) + [element(item)]
           case .heading, .link, .image: [element(item)]
           }
         }
@@ -202,12 +202,23 @@
   }
   extension UIView {
     /// Presents `controller` over the front-most controller of this view's window.
-    public func presentFromFront(_ controller: UIViewController, animated: Bool = true) {
+    @discardableResult
+    public func presentFromFront(_ controller: UIViewController, animated: Bool = true) -> Bool {
       var front = window?.rootViewController
       while let presented = front?.presentedViewController, !presented.isBeingDismissed { front = presented }
-      guard let front else { return }
-      if let pop = controller.popoverPresentationController { (pop.sourceView, pop.sourceRect) = (self, bounds) }
+      guard let front, front.presentedViewController == nil, !front.isBeingDismissed,
+        !front.isBeingPresented
+      else { return false }
+      if let pop = controller.popoverPresentationController {
+        if isDescendant(of: front.view) {
+          (pop.sourceView, pop.sourceRect) = (self, bounds)
+        } else {
+          (pop.sourceView, pop.sourceRect) = (
+            front.view, CGRect(x: front.view.bounds.midX, y: front.view.bounds.midY, width: 1, height: 1))
+        }
+      }
       front.present(controller, animated: animated)
+      return controller.presentingViewController != nil
     }
     func presentTextExport(_ item: TextExport) { presentExport { try Export(item) } }
     func presentImageExport(_ document: ChatImageExport) { presentExport { try Export(data: document.data, filename: document.filename) } }

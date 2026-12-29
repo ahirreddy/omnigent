@@ -127,6 +127,8 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     var rowToIndexPath: [RowID: IndexPath] = [:]
     var doubleTapRecognizer: UITapGestureRecognizer?
     var lastLayoutWidth: CGFloat = 0
+    var needsFullReload = true
+    var pendingWidthInvalidation: Task<Void, Never>?
     /// Optional iOS hook constructing a custom `UITableViewCell`.
     public var makeUIKitCell: (@MainActor (UITableView, String) -> UITableViewCell)?
     /// Optional iOS hook configuring a `UITableViewCell` directly.
@@ -141,7 +143,7 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
   /// Whether macOS uses ``NativeInnerScrollView`` for nested gestures.
   public let nestedScrolling: Bool
   /// Current sections snapshot.
-  public private(set) var sections: [NativeListSection<SectionID, RowID>] = []
+  public internal(set) var sections: [NativeListSection<SectionID, RowID>] = []
   /// Currently selected row identifiers.
   public internal(set) var selection: Set<RowID> = []
   /// Preserves the top visible row anchor across structural diffs.
@@ -256,10 +258,15 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     applySeparators()
     applyContentInsets()
   }
+  #if !os(macOS)
+    isolated deinit { pendingWidthInvalidation?.cancel() }
+  #endif
   /// Applies a sectioned snapshot using minimal diffs and rebinds visible rows.
   public func apply(sections next: [NativeListSection<SectionID, RowID>], forceReload: Bool = false) {
     let previous = sections
-    sections = next
+    #if os(macOS)
+      sections = next
+    #endif
     applyPlatformSections(from: previous, to: next, forceReload: forceReload)
     syncPlatformSelection()
     reconfigureVisible()

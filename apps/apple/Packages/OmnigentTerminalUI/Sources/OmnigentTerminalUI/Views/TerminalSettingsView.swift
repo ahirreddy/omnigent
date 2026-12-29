@@ -157,6 +157,7 @@ public final class TerminalSettingsView: NativeLayoutView {
     let issue = errorMessage ?? startupWarning
     (message.isHidden, message.value) = (issue == nil, issue ?? "")
     update(in: context)
+    settings.forEach { $0.invalidateMeasurement() }
     form.invalidateMeasurement()
     invalidateMeasurement()
   }
@@ -192,7 +193,14 @@ public final class TerminalSettingsView: NativeLayoutView {
     #if os(macOS)
       optionAsAlt.onChange = bindEdit { $0.optionAsAlt = $1 }
     #endif
-    font.onSelect = { [weak self] id in if let self, let idx = Int(id) { edit { $0.fontFamily = idx == 0 ? nil : self.families[idx - 1] } } }
+    font.onSelect = { [weak self] id in
+      guard let self, !self.families.isEmpty, let idx = Int(id) else { return }
+      if idx == 0 {
+        self.edit { $0.fontFamily = nil }
+      } else if self.families.indices.contains(idx - 1) {
+        self.edit { $0.fontFamily = self.families[idx - 1] }
+      }
+    }
     bindCase(history, bindEdit { $0.scrollback = $1 })
     bindCase(clipboard) { [weak self] (policy: TerminalClipboardPolicy) in
       UserDefaults.standard.set(policy.rawValue, forKey: TerminalClipboardPolicy.key)
@@ -313,8 +321,26 @@ private final class TerminalSetting: NativeLayoutView {
     #if os(macOS)
       if let picker = control as? NativeChoicePicker { ctlSize.width = max(ctlSize.width, ceil(picker.attributedTitle.size().width) + 40) }
     #else
-      if let button = control as? UIButton { ctlSize.height = max(44, button.sizeThatFits(CGSize(width: min(available, max(1, ctlSize.width)), height: .greatestFiniteMagnitude)).height) }
-      if companion != nil { compSize.height = max(44, compSize.height) }
+      if let button = control as? UIButton {
+        let fit = button.sizeThatFits(CGSize(width: available, height: .greatestFiniteMagnitude))
+        var width = max(ctlSize.width, ceil(fit.width))
+        if let picker = control as? NativeChoicePicker, let title = picker.selectedTitle {
+          let font = button.titleLabel?.font ?? UIFont.preferredFont(forTextStyle: .body)
+          let titleWidth = ceil((title as NSString).size(withAttributes: [.font: font]).width) + 48
+          width = max(width, min(available, titleWidth))
+        }
+        ctlSize = CGSize(width: width, height: max(44, ceil(fit.height)))
+      }
+      if let companionButton = companion {
+        let fit = companionButton.sizeThatFits(CGSize(width: available, height: .greatestFiniteMagnitude))
+        var width = max(compSize.width, ceil(fit.width))
+        if let title = companionButton.selectedTitle {
+          let font = companionButton.titleLabel?.font ?? UIFont.preferredFont(forTextStyle: .body)
+          let titleWidth = ceil((title as NSString).size(withAttributes: [.font: font]).width) + 48
+          width = max(width, min(available, titleWidth))
+        }
+        compSize = CGSize(width: width, height: max(44, ceil(fit.height)))
+      }
     #endif
     ctlSize.width = min(available, max(1, ctlSize.width))
     compSize.width = min(compSize.width, max(0, available - ctlSize.width - 8))

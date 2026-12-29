@@ -60,11 +60,17 @@ struct CLIStatusLine {
         let label = "⚠ \(warnings.count) warning\(warnings.count == 1 ? "" : "s")"
         let (text, popup) = (lbl(label, pal.heading), PullRequestPopover())
         let show = { [weak text] in
-          guard let text, text.contentIsAttached, !popup.isShown else { return }
+          guard !popup.isShown else { return }
+          guard let text, text.contentIsAttached else {
+            showsWarnings = false
+            return
+          }
           let stack = vCol(warnings.map { ctx.text($0) }, insets: .large)
           stack.attachmentDidChange = { if !$0 { showsWarnings = false } }
           let size = cgSize(360, min(440, stack.contentSizeThatFits(width: 360).height))
-          popup.present(NativeScrollPane(content: stack, maximumHeight: size.height), size: size, from: text, in: ctx)
+          if !popup.present(NativeScrollPane(content: stack, maximumHeight: size.height), size: size, from: text, in: ctx) {
+            showsWarnings = false
+          }
         }
         let trigger = ctx.pressable(text, label: label, id: "composer-warnings") {
           if popup.isShown {

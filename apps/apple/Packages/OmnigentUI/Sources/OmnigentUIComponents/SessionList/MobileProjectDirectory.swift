@@ -122,7 +122,8 @@
         header.frame.size.height = tall
         tableView.tableHeaderView = header
       }
-      search.frame = header.bounds.insetBy(dx: 24, dy: 6)
+      let bounds = header.bounds.standardized
+      search.frame = bounds.insetBy(dx: min(24, bounds.width / 2), dy: min(6, bounds.height / 2))
     }
     func show(_ model: MobileProjectDirectory, env: NativeViewContext) {
       updateTable {

@@ -667,7 +667,7 @@ nonisolated public enum SupervisionReply {
       }) {
         return .answer(value: option)
       }
-      if let num = Int(reply), options.indices.contains(num - 1) {
+      if let num = Int(reply), num >= 1, options.indices.contains(num - 1) {
         return .answer(value: options[num - 1])
       }
       throw .replyDoesNotMatch

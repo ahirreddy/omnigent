@@ -121,7 +121,7 @@ public final class PullRequestPopover: NSObject {
     #if os(macOS)
       popover.isShown
     #else
-      controller != nil
+      controller?.presentingViewController != nil
     #endif
   }
   /// Sets the preferred size as the popover content changes.
@@ -137,34 +137,73 @@ public final class PullRequestPopover: NSObject {
     #if os(macOS)
       popover.close()
     #else
-      controller?.dismiss(animated: false)
+      let current = controller
+      controller = nil
+      if let current, let presenter = current.presentingViewController, !current.isBeingDismissed {
+        presenter.dismiss(animated: false)
+      }
     #endif
   }
   /// Presents a popover anchored to `button`, optionally keeping it compact on a phone.
+  @discardableResult
   public func present(
     _ body: NativeView, size: CGSize, from button: NativeView, compact: Bool = false,
     in context: NativeViewContext
-  ) {
+  ) -> Bool {
     #if os(macOS)
+      guard unsafe button.window != nil else { return false }
       let host = NSViewController()
       host.view = body
       (popover.contentViewController, popover.contentSize) = (host, size)
       popover.behavior = .transient
       popover.show(relativeTo: button.bounds, of: button, preferredEdge: .maxY)
+      return popover.isShown
     #else
-      let host = UIViewController()
-      controller = host
-      (host.view, body.backgroundColor) = (body, .systemBackground)
+      close()
+      guard let owner = button.containingController,
+        owner.presentedViewController == nil, !owner.isBeingDismissed, !owner.isBeingPresented
+      else { return false }
+      let host: UIViewController
+      if compact {
+        host = UIViewController()
+        (host.view, body.backgroundColor) = (body, .systemBackground)
+      } else {
+        host = PopoverHostController(body: body)
+      }
       (host.modalPresentationStyle, host.preferredContentSize) = (.popover, size)
       let presentation = host.popoverPresentationController
       presentation?.sourceView = button
       presentation?.sourceRect = button.bounds
       if compact { presentation?.delegate = self }
-      button.containingController?.present(host, animated: !context.accessibilityReduceMotion)
+      owner.present(host, animated: !context.accessibilityReduceMotion)
+      guard host.presentingViewController != nil else { return false }
+      controller = host
+      return true
     #endif
   }
 }
 #if os(iOS)
+  private final class PopoverHostController: UIViewController {
+    private let body: UIView
+    init(body: UIView) {
+      self.body = body
+      super.init(nibName: nil, bundle: nil)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    override func viewDidLoad() {
+      super.viewDidLoad()
+      view.backgroundColor = .systemBackground
+      body.backgroundColor = .systemBackground
+      view.addSubview(body)
+    }
+    override func viewDidLayoutSubviews() {
+      super.viewDidLayoutSubviews()
+      let safe = view.safeAreaLayoutGuide.layoutFrame
+      body.place(in: CGRect(
+        x: safe.origin.x, y: safe.origin.y,
+        width: max(0, safe.width), height: max(0, safe.height)))
+    }
+  }
   extension PullRequestPopover: UIPopoverPresentationControllerDelegate {
     /// Keeps a compact picker in its popover when the available width changes.
     public func adaptivePresentationStyle(
@@ -177,7 +216,11 @@ public final class VisibleActivity: NSObject {
   private var watch: (@MainActor (Bool) async -> Void)?
   private var running: Task<Void, Never>?
   private var (wasHidden, visible, backgrounded) = (false, false, false)
-  private weak var scene: AnyObject?
+  #if os(iOS)
+    private weak var scene: UIWindowScene?
+    private weak var ownerView: UIView?
+    private weak var contextAnchor: UIView?
+  #endif
   /// Creates an activity watcher observing default application lifecycle notifications.
   public override convenience init() { self.init(notifications: .default) }
   init(notifications center: NotificationCenter) {
@@ -194,21 +237,33 @@ public final class VisibleActivity: NSObject {
   isolated deinit { running?.cancel() }
   /// Reconciles the watcher with the view's attachment, tab visibility, and foreground state.
   public func update(
-    _ next: (@MainActor (Bool) async -> Void)?, attached: Bool, in context: NativeViewContext
+    _ next: (@MainActor (Bool) async -> Void)?, attached: Bool, in context: NativeViewContext,
+    view: NativeView? = nil
   ) {
     (watch, visible) = (next, attached && !context.isTabContentHidden)
     #if os(iOS)
-      if let windowScene = context.presentationAnchor?.window?.windowScene, scene !== windowScene {
-        (scene, backgrounded) = (windowScene, windowScene.activationState == .background)
-      }
+      if let view { ownerView = view }
+      contextAnchor = context.presentationAnchor
+      captureScene()
     #endif
     if !attached && running == nil && !wasHidden { return }
     apply()
   }
+  #if os(iOS)
+    private func captureScene() {
+      guard
+        let windowScene = ownerView?.window?.windowScene ?? contextAnchor?.window?.windowScene
+      else { return }
+      if scene !== windowScene {
+        (scene, backgrounded) = (windowScene, windowScene.activationState == .background)
+      }
+    }
+  #endif
   @objc private func hide(_ note: Notification) { setBackgrounded(true, for: note) }
   @objc private func show(_ note: Notification) { setBackgrounded(false, for: note) }
   private func setBackgrounded(_ value: Bool, for note: Notification) {
     #if os(iOS)
+      if scene == nil { captureScene() }
       guard let scene, (note.object as? UIWindowScene) === scene else { return }
     #endif
     backgrounded = value

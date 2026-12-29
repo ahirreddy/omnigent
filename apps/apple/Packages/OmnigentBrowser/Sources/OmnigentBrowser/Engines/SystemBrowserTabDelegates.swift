@@ -47,30 +47,47 @@ extension SystemBrowserTab: WKNavigationDelegate {
   }
   private func serverTrust(_ challenge: URLAuthenticationChallenge, completionHandler: @escaping @MainActor @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
     let space = challenge.protectionSpace
-    var error: CFError?
-    guard let trust = space.serverTrust, !SecTrustEvaluateWithError(trust, &error) else {
+    guard let trust = space.serverTrust else {
       completionHandler(.performDefaultHandling, nil)
       return
     }
-    let exception = "\(space.host):\(space.port)"
-    if certificateExceptions.contains(exception) {
-      completionHandler(.useCredential, URLCredential(trust: trust))
-      return
+    let (host, port, box) = (space.host, space.port, SendableServerTrust(trust: trust))
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      var error: CFError?
+      let trusted = SecTrustEvaluateWithError(box.trust, &error)
+      let trustError = error.map { $0 as any Error as NSError }
+      Task { @MainActor [weak self] in
+        guard !trusted else {
+          completionHandler(.performDefaultHandling, nil)
+          return
+        }
+        guard let self else {
+          completionHandler(.cancelAuthenticationChallenge, nil)
+          return
+        }
+        let exception = "\(host):\(port)"
+        if certificateExceptions.contains(exception) {
+          completionHandler(.useCredential, URLCredential(trust: box.trust))
+          return
+        }
+        let chain = SecTrustCopyCertificateChain(box.trust) as? [SecCertificate] ?? []
+        let summary = chain.first.flatMap { SecCertificateCopySubjectSummary($0) as String? } ?? ""
+        let issuer = chain.dropFirst().first.flatMap { SecCertificateCopySubjectSummary($0) as String? }
+        var components = URLComponents()
+        (components.scheme, components.host, components.port) = ("https", host, port == 443 ? nil : port)
+        present(.certificateError(BrowserCertificatePrompt(url: components.url, message: trustError?.localizedDescription ?? "The certificate is not trusted.", errorCode: trustError?.code ?? Int(errSecNotTrusted), subject: summary, issuer: issuer ?? summary, isOverridable: true) { [weak self] proceed in
+          if proceed {
+            self?.certificateExceptions.insert(exception)
+            completionHandler(.useCredential, URLCredential(trust: box.trust))
+          } else { completionHandler(.cancelAuthenticationChallenge, nil) }
+          self?.pruneFinishedPrompts()
+        }))
+      }
     }
-    let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate] ?? []
-    let summary = chain.first.flatMap { SecCertificateCopySubjectSummary($0) as String? } ?? ""
-    let issuer = chain.dropFirst().first.flatMap { SecCertificateCopySubjectSummary($0) as String? }
-    var components = URLComponents()
-    (components.scheme, components.host, components.port) = ("https", space.host, space.port == 443 ? nil : space.port)
-    let trustError = error.map { $0 as any Error as NSError }
-    present(.certificateError(BrowserCertificatePrompt(url: components.url, message: trustError?.localizedDescription ?? "The certificate is not trusted.", errorCode: trustError?.code ?? Int(errSecNotTrusted), subject: summary, issuer: issuer ?? summary, isOverridable: true) { [weak self] proceed in
-      if proceed {
-        self?.certificateExceptions.insert(exception)
-        completionHandler(.useCredential, URLCredential(trust: trust))
-      } else { completionHandler(.cancelAuthenticationChallenge, nil) }
-      self?.pruneFinishedPrompts()
-    }))
   }
+}
+nonisolated private struct SendableServerTrust: @unchecked Sendable {
+  let trust: SecTrust
 }
 final class SystemDownloadTracker: NSObject, WKDownloadDelegate {
   private weak var tab: SystemBrowserTab?
@@ -189,7 +206,7 @@ extension SystemBrowserTab: WKUIDelegate {
     let size = windowFeatures.width.flatMap { width in windowFeatures.height.map { CGSize(width: width.doubleValue, height: $0.doubleValue) } }
     let disposition: BrowserPopupDisposition = size != nil || windowFeatures.toolbarsVisibility?.boolValue == false ? .popup : .foregroundTab
     delegate.tab(self, didOpen: BrowserPopup(tab: popup, opener: self, targetURL: url, disposition: disposition, requestedSize: size))
-    return popup.webView
+    return popup.state.isClosed ? nil : popup.webView
   }
   func webViewDidClose(_ webView: WKWebView) { close() }
   private func blockPopup(url: URL?, reason: String) {

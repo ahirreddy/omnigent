@@ -270,7 +270,7 @@
     private let icon = NativeIcon(), labels = NativeLabel("", lines: 0), more = NativeMenuButton(), toggle = NativeToggle(), row = NativeStack(.horizontal, spacing: 10)
     init() {
       super.init(frame: .zero)
-      configureAccessibility(role: .group, isElement: true)
+      configureSemanticGroup()
       more.show("More", symbol: "ellipsis.circle", iconOnly: true)
       more.items = { [weak self] in
         guard let self, let item else { return [] }

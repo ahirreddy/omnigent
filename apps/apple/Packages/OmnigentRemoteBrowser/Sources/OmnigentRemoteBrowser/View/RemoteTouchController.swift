@@ -46,6 +46,11 @@
       view.addInteraction(menu)
       editMenu = menu
     }
+    isolated deinit {
+      pendingMenu?.cancel()
+      scrollBarGrab?.cancel()
+      stopMomentum()
+    }
     func css(_ point: CGPoint, clamped: Bool = false) -> CGPoint? { view?.displayGeometry?.cssPoint(for: point, clamped: clamped) }
     var fit: CGRect { view?.geometry?.contentRect ?? .zero }
     var bounds: CGSize { view?.bounds.size ?? .zero }
@@ -220,6 +225,7 @@
     }
     func stopMomentum() {
       momentum = nil
+      springFrom = nil
       exchange(&displayLink, nil)?.invalidate()
     }
     @objc func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
@@ -335,5 +341,6 @@
     }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) { if owner?.sendKeys(presses, down: true) != true { super.pressesBegan(presses, with: event) } }
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) { if owner?.sendKeys(presses, down: false) != true { super.pressesEnded(presses, with: event) } }
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) { if owner?.sendKeys(presses, down: false) != true { super.pressesCancelled(presses, with: event) } }
   }
 #endif

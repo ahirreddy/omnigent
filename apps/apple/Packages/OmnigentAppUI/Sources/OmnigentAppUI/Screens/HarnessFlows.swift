@@ -274,21 +274,41 @@ func importAgentBundle(
   #else
     guard let anchor = context.presentationAnchor else { return }
     let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.gzip])
-    let selection = AgentBundleSelection(frame: .zero)
-    (selection.isHidden, selection.finish) = (true, asyncAction(install))
-    picker.view.addSubview(selection)
-    picker.delegate = selection
+    let selection = AgentBundleSelection(finish: asyncAction(install))
+    selection.attach(to: picker)
     anchor.presentFromFront(picker)
   #endif
 }
 #if !os(macOS)
-  private final class AgentBundleSelection: UIView, UIDocumentPickerDelegate {
-    var finish: (@MainActor (URL) -> Void)?
+  private final class AgentBundleSelection: NSObject, UIDocumentPickerDelegate {
+    private static let pending =
+      NSMapTable<UIDocumentPickerViewController, AgentBundleSelection>.weakToStrongObjects()
+    private var finish: (@MainActor (URL) -> Void)?
+
+    init(finish: @escaping @MainActor (URL) -> Void) {
+      self.finish = finish
+      super.init()
+    }
+
+    func attach(to controller: UIDocumentPickerViewController) {
+      controller.delegate = self
+      Self.pending.setObject(self, forKey: controller)
+    }
+
     func documentPicker(
       _ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]
     ) {
       if let url = urls.first { finish?(url) }
+      release(controller)
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+      release(controller)
+    }
+
+    private func release(_ controller: UIDocumentPickerViewController) {
       finish = nil
+      Self.pending.removeObject(forKey: controller)
     }
   }
 #endif

@@ -94,6 +94,8 @@ public final class TerminalSurfaceController {
     @ObservationIgnored private(set) var displayID: UInt32?
     @ObservationIgnored private var scrollRenderToken: UInt64 = 0
     @ObservationIgnored private var isSurfaceVisible = true
+  #else
+    @ObservationIgnored private var needsConfigRefresh = false
   #endif
   /// A surface for `connection`. Starts the connection, throwing ``GhosttyError`` on failure.
   public convenience init(
@@ -326,8 +328,16 @@ public final class TerminalSurfaceController {
     }
     return CGFloat(smoothPixelOffset) / max(1, scale)
   }
-  func renderNow() { if let surf = unsafe surface { unsafe ghostty_surface_render_now(surf) } }
+  func renderNow() {
+    #if os(iOS)
+      guard !view.renderingSuspended else { return }
+    #endif
+    if let surf = unsafe surface { unsafe ghostty_surface_render_now(surf) }
+  }
   func resize(points: CGSize, scale: CGFloat) {
+    #if os(iOS)
+      guard !view.renderingSuspended else { return }
+    #endif
     guard let surf = unsafe surface, let wide = Self.pixels(points.width, scale),
       let high = Self.pixels(points.height, scale) else { return }
     contentScale = Double(scale)
@@ -335,6 +345,20 @@ public final class TerminalSurfaceController {
     unsafe ghostty_surface_set_size(surf, wide, high)
     reportGrid()
   }
+  #if os(iOS)
+    func resumeRendering() {
+      guard !view.renderingSuspended else { return }
+      if needsConfigRefresh {
+        needsConfigRefresh = false
+        do {
+          let cfg = unsafe try GhosttyRuntime.makeConfig(runtime.appearance)
+          defer { unsafe ghostty_config_free(cfg) }
+          unsafe apply(config: cfg, colorScheme: runtime.appearance.effectiveColorScheme)
+        } catch {}
+      }
+      resize(points: view.bounds.size, scale: view.traitCollection.displayScale)
+    }
+  #endif
   func reportGrid() {
     guard let surf = unsafe surface else { return }
     let size = unsafe ghostty_surface_size(surf)
@@ -553,6 +577,12 @@ public final class TerminalSurfaceController {
     return CGRect(x: originX, y: originY, width: width, height: height)
   }
   func apply(config: ghostty_config_t, colorScheme: TerminalColorScheme) {
+    #if os(iOS)
+      if view.renderingSuspended {
+        needsConfigRefresh = true
+        return
+      }
+    #endif
     guard let surf = unsafe surface else { return }
     unsafe ghostty_surface_update_config(surf, config)
     if connection != nil { unsafe ghostty_surface_update_theme_config(surf, config) }

@@ -673,6 +673,16 @@ public enum HarnessFixPhase: Equatable, Sendable {
   init(core: ClientCore, setup: HarnessSetupStore, pollInterval: Duration = .seconds(2)) {
     (self.core, self.setup, self.pollInterval) = (core, setup, pollInterval)
   }
+  isolated deinit {
+    poll?.cancel()
+    if let login = activeLogin {
+      let core = core
+      Task {
+        await Self.cancelLogin(
+          core: core, hostID: login.hostID, harness: login.harness, loginID: login.id)
+      }
+    }
+  }
   /// Starts signing in to `detail` on `hostID`.
   public func begin(detail: HarnessDetail, hostID: String) async {
     cancel()
@@ -766,7 +776,11 @@ public enum HarnessFixPhase: Equatable, Sendable {
     poll = nil
     if let login = activeLogin {
       activeLogin = nil
-      Task { await cancelLogin(hostID: login.hostID, harness: login.harness, loginID: login.id) }
+      let core = core
+      Task {
+        await Self.cancelLogin(
+          core: core, hostID: login.hostID, harness: login.harness, loginID: login.id)
+      }
     }
     set(\.phase, .idle)
   }
@@ -779,6 +793,11 @@ public enum HarnessFixPhase: Equatable, Sendable {
     do { try await body(id) } catch { fail(error, run: id) }
   }
   private func cancelLogin(hostID: String, harness: String, loginID: String) async {
+    await Self.cancelLogin(core: core, hostID: hostID, harness: harness, loginID: loginID)
+  }
+  private static func cancelLogin(
+    core: ClientCore, hostID: String, harness: String, loginID: String
+  ) async {
     do {
       try await core.cancelHarnessLogin(hostId: hostID, harness: harness, loginId: loginID)
     } catch {

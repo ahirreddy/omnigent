@@ -357,6 +357,7 @@ public final class ThemeBackdrop: NativeLayoutView {
     let radius: CGFloat
   }
   private var (last, gradient, material): (Appearance?, CAGradientLayer?, NativeView?) = (nil, nil, nil)
+  private var (lastTheme, lastFlattensGlass): (OmnigentTheme?, Bool) = (nil, false)
   private var background: CALayer {
     guard let layer = backingLayer else { preconditionFailure("A backdrop must be layer-backed") }
     return layer
@@ -367,7 +368,19 @@ public final class ThemeBackdrop: NativeLayoutView {
     hitTestBehavior = .ignoreAll
     configureFlexibleSizing()
     configure(style, in: context, radius: radius)
+    #if os(iOS)
+      onAppearanceChange { [weak self] in self?.refreshForTraitChange() }
+    #endif
   }
+  #if os(iOS)
+    private func refreshForTraitChange() {
+      guard let last, window != nil else { return }
+      var refreshed = NativeViewContext(view: self)
+      if let lastTheme { refreshed.omnigentTheme = lastTheme }
+      refreshed.flattensGlass = lastFlattensGlass
+      configure(last.style, in: refreshed, radius: last.radius)
+    }
+  #endif
   public override func arrange(in rect: CGRect) { resize() }
   private func configureBackground(_ next: Appearance, in context: NativeViewContext) {
     let palette = next.palette
@@ -395,6 +408,7 @@ public final class ThemeBackdrop: NativeLayoutView {
   }
   /// Updates the backdrop only when its resolved appearance changes.
   public func configure(_ style: Style, in context: NativeViewContext, radius: CGFloat = 0) {
+    (lastTheme, lastFlattensGlass) = (context.omnigentTheme, context.flattensGlass)
     let next = Appearance(style: style, palette: context.omnigentTheme.palette(for: context.colorScheme), dark: context.isDark, contrast: context.colorSchemeContrast == .increased, solid: context.accessibilityReduceTransparency, flat: context.flattensGlass, radius: radius)
     guard next != last else { return }
     last = next

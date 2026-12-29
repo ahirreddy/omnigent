@@ -4,6 +4,7 @@
 #if os(iOS)
   import OmnigentGhosttyKit
   import OmnigentPlatform
+  import QuartzCore
   import UIKit
   final class TerminalSurfaceUIView: UIView, UIKeyInput, UITextInputTraits {
     weak var controller: TerminalSurfaceController?
@@ -12,6 +13,8 @@
     var (lastPan, coast, selecting, renderPending) = (CGPoint.zero, TerminalMomentum(velocity: 0), false, false)
     var (momentum, displayLink): (CADisplayLink?, CADisplayLink?) = (nil, nil)
     var blinkTimer: Timer?
+    var renderingSuspended = UIApplication.shared.applicationState == .background
+    private var lifecycleObservers: [any NSObjectProtocol] = []
     lazy var editMenu = UIEditMenuInteraction(delegate: self)
     lazy var accessoryBar = TerminalAccessoryBar(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
     var autocorrectionType: UITextAutocorrectionType = .no
@@ -40,20 +43,67 @@
         addGestureRecognizer(recognizer)
       }
       accessoryBar.onKey = { [weak self] in self?.accessoryKey($0) }
+      lifecycleObservers = [
+        NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.suspendRendering() }
+        },
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.suspendRendering() }
+        },
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.resumeRendering() }
+        },
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.resumeRendering() }
+        },
+      ]
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    isolated deinit {
+      for obs in lifecycleObservers { NotificationCenter.default.removeObserver(obs) }
+      stopRendering()
+    }
     override func layoutSubviews() {
       super.layoutSubviews()
-      for sublayer in layer.sublayers ?? [] { sublayer.frame = bounds }
+      guard !renderingSuspended else { return }
+      syncSublayerFrames()
       controller?.resize(points: bounds.size, scale: traitCollection.displayScale)
     }
     override func didMoveToWindow() {
       super.didMoveToWindow()
-      controller?.resize(points: bounds.size, scale: traitCollection.displayScale)
-      if window != nil { requestRender() } else {
+      if window != nil {
+        guard !renderingSuspended else { return }
+        syncSublayerFrames()
+        controller?.resumeRendering()
+        if isFirstResponder { updateBlinkTimer(focused: true) }
+        requestRender()
+      } else {
         stopMomentum()
         displayLink?.isPaused = true
+        updateBlinkTimer(focused: false)
       }
+    }
+    private func syncSublayerFrames() {
+      guard let sublayers = layer.sublayers, !sublayers.isEmpty else { return }
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      for sublayer in sublayers where sublayer.frame != bounds { sublayer.frame = bounds }
+      CATransaction.commit()
+    }
+    private func suspendRendering() {
+      renderingSuspended = true
+      stopMomentum()
+      displayLink?.isPaused = true
+      updateBlinkTimer(focused: false)
+    }
+    private func resumeRendering() {
+      guard renderingSuspended else { return }
+      renderingSuspended = false
+      guard window != nil else { return }
+      syncSublayerFrames()
+      controller?.resumeRendering()
+      if isFirstResponder { updateBlinkTimer(focused: true) }
+      requestRender()
     }
     override var canBecomeFirstResponder: Bool { true }
     override var inputAccessoryView: UIView? { accessoryBar }
@@ -111,8 +161,10 @@
     }
     private func sendText(_ text: String, modifiers: TerminalModifiers) {
       guard let controller else { return }
-      if modifiers.contains(.control), let code = Self.letterKeyCode(text) {
+      if !modifiers.isDisjoint(with: [.control, .option]), let code = Self.letterKeyCode(text) {
         controller.pressKey(code: code, codepoint: text.unicodeScalars.first?.value ?? 0, modifiers: modifiers)
+      } else if modifiers.contains(.option), !text.isEmpty {
+        controller.type("\u{1B}\(text)")
       } else { controller.type(text) }
     }
     static func letterKeyCode(_ text: String) -> UInt32? {
@@ -122,6 +174,11 @@
     }
     var hasText: Bool { true }
     func insertText(_ text: String) {
+      markedSelection = NSRange(location: 0, length: 0)
+      if !markedText.isEmpty {
+        markedText = ""
+        syncPreedit()
+      }
       let mods = accessoryBar.takeModifiers()
       if text == "\n" { controller?.press(.enter, modifiers: mods) } else { sendText(text, modifiers: mods) }
     }
@@ -138,13 +195,13 @@
     @discardableResult
     func requestRender() -> Bool {
       renderPending = true
-      guard window != nil else { return true }
+      guard window != nil, !renderingSuspended else { return true }
       displayLink = displayLink ?? makeDisplayLink(#selector(displayTick(_:)))
       displayLink?.isPaused = false
       return true
     }
     @objc private func displayTick(_ link: CADisplayLink) {
-      guard renderPending else {
+      guard !renderingSuspended, renderPending else {
         link.isPaused = true
         return
       }
@@ -154,7 +211,7 @@
     private func updateBlinkTimer(focused: Bool) {
       blinkTimer?.invalidate()
       blinkTimer = nil
-      guard focused else { return }
+      guard focused, window != nil, !renderingSuspended else { return }
       let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { _ = self?.requestRender() } }
       RunLoop.main.add(timer, forMode: .common)
       blinkTimer = timer
@@ -170,14 +227,26 @@
     private func offsetOf(_ pos: UITextPosition) -> Int { (pos as? TerminalTextPosition)?.offset ?? 0 }
     var selectedTextRange: UITextRange? {
       get { TerminalTextRange(markedSelection.location, NSMaxRange(markedSelection)) }
-      set { if let range = newValue as? TerminalTextRange { markedSelection = NSRange(location: range.lower, length: range.upper - range.lower) } }
+      set {
+        guard let range = newValue as? TerminalTextRange else { return }
+        let count = markedText.utf16.count
+        let lower = min(max(0, range.lower), count)
+        let upper = min(max(lower, range.upper), count)
+        markedSelection = NSRange(location: lower, length: upper - lower)
+      }
     }
     var markedTextRange: UITextRange? { markedText.isEmpty ? nil : TerminalTextRange(0, markedText.utf16.count) }
     func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
-      (self.markedText, markedSelection) = (markedText ?? "", selectedRange)
+      let text = markedText ?? ""
+      let count = text.utf16.count
+      let rawLocation = selectedRange.location == NSNotFound ? count : selectedRange.location
+      let location = min(max(0, rawLocation), count)
+      let length = min(max(0, selectedRange.length), count - location)
+      (self.markedText, markedSelection) = (text, NSRange(location: location, length: length))
       syncPreedit()
     }
     func unmarkText() {
+      markedSelection = NSRange(location: 0, length: 0)
       guard !markedText.isEmpty else { return }
       let committed = markedText
       markedText = ""
@@ -199,15 +268,23 @@
       return TerminalTextRange(min(from.offset, to.offset), max(from.offset, to.offset))
     }
     func position(from position: UITextPosition, offset: Int) -> UITextPosition? {
-      guard let pos = position as? TerminalTextPosition, (0...markedText.utf16.count).contains(pos.offset + offset) else { return nil }
-      return TerminalTextPosition(pos.offset + offset)
+      guard let pos = position as? TerminalTextPosition else { return nil }
+      let (target, overflow) = pos.offset.addingReportingOverflow(offset)
+      guard !overflow, (0...markedText.utf16.count).contains(target) else { return nil }
+      return TerminalTextPosition(target)
     }
     func position(from position: UITextPosition, in direction: UITextLayoutDirection, offset: Int) -> UITextPosition? {
-      self.position(from: position, offset: direction == .left || direction == .up ? -offset : offset)
+      let delta: Int
+      if direction == .left || direction == .up {
+        let (negated, overflow) = 0.subtractingReportingOverflow(offset)
+        guard !overflow else { return nil }
+        delta = negated
+      } else { delta = offset }
+      return self.position(from: position, offset: delta)
     }
     func compare(_ position: UITextPosition, to other: UITextPosition) -> ComparisonResult {
-      let diff = offsetOf(position) - offsetOf(other)
-      return diff < 0 ? .orderedAscending : (diff > 0 ? .orderedDescending : .orderedSame)
+      let (lhs, rhs) = (offsetOf(position), offsetOf(other))
+      return lhs < rhs ? .orderedAscending : (lhs > rhs ? .orderedDescending : .orderedSame)
     }
     func offset(from: UITextPosition, to toPosition: UITextPosition) -> Int { offsetOf(toPosition) - offsetOf(from) }
     func position(within range: UITextRange, farthestIn direction: UITextLayoutDirection) -> UITextPosition? {
@@ -268,7 +345,7 @@
     }
     func startMomentum(velocity: CGFloat) {
       stopMomentum()
-      guard window != nil else { return }
+      guard window != nil, !renderingSuspended else { return }
       coast = TerminalMomentum(velocity: velocity)
       if !coast.isFinished { momentum = makeDisplayLink(#selector(momentumStep(_:))) }
     }

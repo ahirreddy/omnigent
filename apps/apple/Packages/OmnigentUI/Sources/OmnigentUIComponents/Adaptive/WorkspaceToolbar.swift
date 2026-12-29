@@ -536,8 +536,9 @@ nonisolated struct SidebarPeek: Equatable {
         return
       }
       (controlsViewport.isScrollEnabled, controlsViewport.contentSize, controlsViewport.contentOffset) = (false, rect.size, .zero)
-      let row = rect.insetBy(dx: 5, dy: 0)
-      surface.place(in: row.insetBy(dx: 0, dy: 1))
+      let box = rect.standardized
+      let row = box.insetBy(dx: min(5, box.width / 2), dy: 0)
+      surface.place(in: row.insetBy(dx: 0, dy: min(1, row.height / 2)))
       var (leading, trailing) = (CGFloat(0), row.width)
       func place(_ view: UIView, from start: CGFloat, width: CGFloat) {
         view.place(in: CGRect(x: rtl ? row.maxX - start - width : row.minX + start, y: row.minY, width: max(0, width), height: row.height))
@@ -623,7 +624,12 @@ nonisolated struct SidebarPeek: Equatable {
     }
     func selected(_ destination: SidebarDestination?) {
       guard !initialized || self.destination != destination else { return }
-      (self.destination, initialized, temporarySidebar) = (destination, true, destination == nil)
+      let nextTemporary = destination == nil
+      let changedTemporary = initialized && temporarySidebar != nextTemporary
+      (self.destination, initialized, temporarySidebar) = (destination, true, nextTemporary)
+      if changedTemporary, current.layout != .columns {
+        (nextTemporary ? page : leading).endEditing(true)
+      }
       configureHeader()
       requestLayout()
     }
@@ -643,7 +649,12 @@ nonisolated struct SidebarPeek: Equatable {
       let layout = current.layout
       guard isSidebarVisible(layout) != shown else { return }
       layoutIfNeeded()
-      if layout == .columns { columnsSidebar = shown } else { temporarySidebar = shown }
+      if layout == .columns {
+        columnsSidebar = shown
+      } else {
+        temporarySidebar = shown
+        (shown ? page : leading).endEditing(true)
+      }
       header.sidebarShown(shown)
       requestLayout()
       guard layout != .columns, !context.accessibilityReduceMotion, window != nil else { return }
@@ -714,17 +725,23 @@ nonisolated struct SidebarPeek: Equatable {
       updateBackdrop(for: layout, obscured: obscured)
       layoutPage(next, sidebarVisible: shown && layout == .columns, rtl: rtl)
     }
+    private static func clampedInset(_ rect: CGRect, by insets: UIEdgeInsets) -> CGRect {
+      let inset = rect.inset(by: insets)
+      return CGRect(
+        x: min(rect.maxX, inset.origin.x), y: min(rect.maxY, inset.origin.y),
+        width: max(0, inset.width), height: max(0, inset.height))
+    }
     private func layoutPage(_ next: Placement, sidebarVisible: Bool, rtl: Bool) {
       var safe = safeAreaInsets
       if sidebarVisible { if rtl { safe.right = 0 } else { safe.left = 0 } }
       var insets = context.hasDeviceHinge && { if case .session = destination { true } else { false } }() ? page.belowCornerInsets(safe) : safe
-      placeHeader(vertical: next.vertical, rtl: rtl, area: page.bounds.inset(by: next.vertical ? insets : safe))
+      placeHeader(vertical: next.vertical, rtl: rtl, area: Self.clampedInset(page.bounds, by: next.vertical ? insets : safe))
       if next.vertical {
         if rtl { insets.left = max(insets.left, header.frame.maxX + 4) } else { insets.right = max(insets.right, page.bounds.width - header.frame.minX + 4) }
       } else {
         insets.top = header.frame.maxY + 4
       }
-      detail.place(in: page.bounds.inset(by: insets))
+      detail.place(in: Self.clampedInset(page.bounds, by: insets))
     }
     private func updateBackdrop(for layout: PhoneSidebarLayout, obscured: Bool) {
       if backdropLayout != layout || covered != obscured {

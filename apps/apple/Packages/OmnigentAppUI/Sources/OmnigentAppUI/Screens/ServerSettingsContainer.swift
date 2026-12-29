@@ -83,6 +83,7 @@ public struct ServerSettingsContainer {
     var source: ServerSettingsView?
     var pane: ServerSettingsPane?
     weak var detail: NativeView?
+    var detailContext: ViewContext?
     func show(_ container: ServerSettingsContainer, in context: ViewContext) {
       changes.observe { [weak self] in
         guard let self else { return }
@@ -183,11 +184,15 @@ public struct ServerSettingsContainer {
                   fields.pane = next
                 }
               })
+            var hostedContext = context
+            if let anchor = self.detailContext?.presentationAnchor {
+              hostedContext.presentationAnchor = anchor
+            }
             return EmbeddedWebPage(
               host: webHost, title: pane.title, path: path,
               slotKey: "settings:\(account.serverURL)", forceNavigation: true,
               allowsSettingsNavigation: true, routes: routes
-            ).makeView(in: context)
+            ).makeView(in: hostedContext)
           })
         if let content, self.account == account {
           config.update(content, in: context)
@@ -195,7 +200,16 @@ public struct ServerSettingsContainer {
           (self.account, content) = (account, config.makeView(in: context))
         }
         source = config
-        if let detail, let pane { config.updatePane(pane, view: detail, in: context) }
+        if let detail, let pane {
+          var paneContext = context
+          if let anchor = detailContext?.presentationAnchor {
+            paneContext.presentationAnchor = anchor
+          }
+          detailContext = paneContext
+          config.updatePane(pane, view: detail, in: paneContext)
+        } else {
+          (pane, detailContext) = (nil, nil)
+        }
       }
     }
   }
@@ -203,9 +217,14 @@ public struct ServerSettingsContainer {
     -> NativeView?
   {
     guard let root = root as? Mounted, let source = root.source else { return nil }
+    (root.pane, root.detailContext) = (pane, context)
     let detail = source.makePane(pane, in: context)
-    (root.pane, root.detail) = (pane, detail)
+    root.detail = detail
     return detail
+  }
+  static func clearPushed(from root: NativeView) {
+    guard let root = root as? Mounted else { return }
+    (root.pane, root.detail, root.detailContext) = (nil, nil, nil)
   }
   private static func choice(_ connection: ConnectionStore) -> ServerChoice {
     let url = connection.supervisedServerURL ?? ""
@@ -488,6 +507,10 @@ struct PhoneSettingsRoute: Equatable {
     }
   }
   func screenAppeared() { if let page = pendingPage { (pendingPage, path) = (nil, [page]) } }
+  func resetPresentation() {
+    (isPresented, isSearching, searchQuery, pendingPage) = (false, false, "", nil)
+    path.removeAll()
+  }
 }
 #if os(macOS)
   private func isPairedSession(_ connection: ConnectionStore) -> Bool { false }
@@ -678,13 +701,12 @@ struct PhoneSettingsRoute: Equatable {
             return
           }
           guard sheet == nil else { return }
-          sheet = self.context.presentSheet(
+          let presented = self.context.presentSheet(
             "Settings", size: CGSize(width: 610, height: 760), showsDone: false,
             onDismiss: { [weak self] in
               guard let self else { return }
-              (sheet, router.isPresented, router.isSearching) = (nil, false, false)
-              router.searchQuery = ""
-              router.path.removeAll()
+              sheet = nil
+              router.resetPresentation()
             },
             content: {
               [
@@ -695,6 +717,11 @@ struct PhoneSettingsRoute: Equatable {
                 router: router, supervision: supervision, connection: connection, theme: theme,
                 openSession: { [weak self] in self?.openSession($0, $1) }, in: local)
             })
+          if let presented {
+            sheet = presented
+          } else {
+            router.resetPresentation()
+          }
         })
       #if DEBUG
         if let anchor = context.presentationAnchor, hooks.parentView !== anchor {
@@ -738,15 +765,16 @@ struct PhoneSettingsRoute: Equatable {
     private let supervision: PhoneSupervision
     private let connection: ConnectionStore?
     private let theme: ThemePreferences?
-    private let context: ViewContext
+    private var context: ViewContext
     private let list: UIView
     private let (reveal, search) = (NativeValue<SettingsReveal?>.local(nil), UISearchBar())
     private let results = NativeListView<Int, SettingsSearchEntry>(
       style: .plain, rowHeight: .automatic(estimated: 56))
-    private let (selection, filter, focus) = (Watch(), Watch(), Watch())
+    private let (selection, filter, focus, themeWatch) = (Watch(), Watch(), Watch(), Watch())
     private var matches: [SettingsSearchEntry] = []
     private var loading: Task<Void, Never>?
     private var pushed: PhoneSettingsRoute.Page?
+    private weak var appearanceView: NativeView?
     private weak var navigation: UINavigationController?
     private weak var root: UIViewController?
     init(
@@ -827,6 +855,14 @@ struct PhoneSettingsRoute: Equatable {
         else { return }
         (self.root, self.navigation, navigation.delegate) = (root, navigation, self)
         configure(root, title: "Settings")
+        if let theme {
+          themeWatch.observe { [weak self] in
+            guard let self else { return }
+            _ = (theme.mode, theme.theme, theme.paletteID, theme.custom)
+            self.refreshAppearance()
+          }
+        }
+        onAppearanceChange { [weak self] in self?.refreshAppearance() }
         Task { [weak self] in
           guard let self, isAttachedToWindow else { return }
           router.screenAppeared()
@@ -867,6 +903,7 @@ struct PhoneSettingsRoute: Equatable {
       let animate = !context.accessibilityReduceMotion && navigation.transitionCoordinator == nil
       guard let next else {
         pushed = nil
+        ServerSettingsContainer.clearPushed(from: list)
         navigation.popToRootViewController(animated: animate)
         return
       }
@@ -874,6 +911,7 @@ struct PhoneSettingsRoute: Equatable {
       var values = context.setting(\.presentationAnchor, screen.body)
       switch next {
       case .app(let page):
+        ServerSettingsContainer.clearPushed(from: list)
         configure(screen, title: page.title)
         let reveal = NativeSettingsReveal(request: self.reveal)
         reveal.update(&values)
@@ -924,7 +962,9 @@ struct PhoneSettingsRoute: Equatable {
           \.pickerVisibilitySource,
           PickerVisibilityAdapter.source(
             connection.map { [$0] } ?? SupervisionConnections.shared.connections))
-        return AppearanceSettingsView(preferences: theme, includesData: true).makeView(in: values)
+        let view = AppearanceSettingsView(preferences: theme, includesData: true).makeView(in: values)
+        appearanceView = view
+        return view
       case .notifications:
         return PhoneNotificationSettingsView(supervision: supervision).makeView(in: context)
       case .terminal:
@@ -939,8 +979,23 @@ struct PhoneSettingsRoute: Equatable {
     ) {
       if viewController === root, navigationController.topViewController === root, pushed != nil {
         pushed = nil
+        ServerSettingsContainer.clearPushed(from: list)
         router.path.removeAll()
       }
+    }
+    private func refreshAppearance() {
+      guard let theme else { return }
+      window?.updateTraitsIfNeeded()
+      updateTraitsIfNeeded()
+      context.resolveAppearance(of: self)
+      context.apply(theme)
+      context.appearanceSettings(theme)
+      guard let appearanceView else { return }
+      let values = context.setting(
+        \.pickerVisibilitySource,
+        PickerVisibilityAdapter.source(
+          connection.map { [$0] } ?? SupervisionConnections.shared.connections))
+      AppearanceSettingsView(preferences: theme, includesData: true).update(appearanceView, in: values)
     }
     private func setSearching(_ active: Bool, on searchBar: UISearchBar) {
       router.isSearching = active

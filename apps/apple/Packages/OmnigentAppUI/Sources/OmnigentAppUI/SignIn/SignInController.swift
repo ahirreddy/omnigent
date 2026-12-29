@@ -9,6 +9,8 @@ import Security
 
 #if os(macOS)
   public import OmnigentDesktop
+#else
+  import UIKit
 #endif
 /// Drives the sign-in UI for one ``ConnectionStore``.
 @Observable public final class SignInController {
@@ -51,12 +53,16 @@ import Security
       : LoopbackRedirectListener(successMessage: "Signed in. You can return to Omnigent.")
   }
   @ObservationIgnored var databricksLoopbackPage = LoopbackPage.platformDefault
-  @ObservationIgnored var authenticateInSheet: AuthenticateInSheet = SignInController.systemSheet()
+  @ObservationIgnored private let webAuthPresenter: WebAuthenticationPresenter
+  @ObservationIgnored var authenticateInSheet: AuthenticateInSheet
   /// Creates a controller.
   public init(
     store: ConnectionStore, opener: ExternalURLOpener = .system, defaults: UserDefaults = .standard
   ) {
+    let presenter = WebAuthenticationPresenter()
     (self.store, self.opener, accounts) = (store, opener, RememberedAccounts(defaults: defaults))
+    self.webAuthPresenter = presenter
+    self.authenticateInSheet = Self.systemSheet(presenter: presenter)
   }
   /// Everything the sign-in UI renders.
   public var state: AuthViewState {
@@ -274,8 +280,9 @@ import Security
   static let unmatchedCallbackScheme = "ai.omnigent.loopback-sign-in"
   typealias AuthenticateInSheet =
     @MainActor (URL, WebAuthenticationCallback) async throws(WebAuthenticationError) -> URL
-  static func systemSheet() -> AuthenticateInSheet {
-    let presenter = WebAuthenticationPresenter()
+  static func systemSheet(
+    presenter: WebAuthenticationPresenter = WebAuthenticationPresenter()
+  ) -> AuthenticateInSheet {
     return { url, callback throws(WebAuthenticationError) in
       try await presenter.authenticate(
         url: url, callback: callback, anchorProvider: KeyWindowAnchorProvider())
@@ -367,6 +374,11 @@ import Security
         }
       } else { false }
     if usesLoopback {
+      #if os(iOS)
+        let backgroundAssertion = OAuthBackgroundAssertion()
+        backgroundAssertion.begin(name: "Omnigent OAuth loopback")
+        defer { backgroundAssertion.end() }
+      #endif
       let listener = makeListener()
       self.listener = listener
       let port: UInt16
@@ -510,6 +522,7 @@ import Security
   }
   func stopBrowserSignIn() {
     browserTask?.cancel()
+    webAuthPresenter.cancel()
     listener?.cancel()
     (browserTask, listener) = (nil, nil)
     if let challenge {
@@ -830,6 +843,30 @@ extension KeychainModeSelection.Choice {
     }
   }
 #else
+  private final class OAuthBackgroundAssertion {
+    private let application: UIApplication
+    private var taskID: UIBackgroundTaskIdentifier = .invalid
+    private var ended = false
+
+    init(application: UIApplication = .shared) {
+      self.application = application
+    }
+
+    func begin(name: String) {
+      ended = false
+      taskID = application.beginBackgroundTask(withName: name) { [weak self] in
+        self?.end()
+      }
+    }
+
+    func end() {
+      guard !ended else { return }
+      ended = true
+      let id = taskID
+      taskID = .invalid
+      if id != .invalid { application.endBackgroundTask(id) }
+    }
+  }
   extension KeychainModeSelection {
     /// Picks the storage for this build.
     public static func current() -> Choice { .default }

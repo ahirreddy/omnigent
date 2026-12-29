@@ -76,6 +76,13 @@ public final class RemoteBrowserView: RemotePlatformView {
     relayout()
   }
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
+  isolated deinit {
+    indicatorFade?.cancel()
+    #if os(iOS)
+      keyboardHide?.cancel()
+      touchInput?.stopMomentum()
+    #endif
+  }
   /// The current fit of the viewport in the view, once its size is known.
   public var geometry: RemoteViewportGeometry? {
     let viewport = store.isChrome ? store.picture?.viewport : store.snapshot.viewport ?? renderer.videoSize.map { RemoteViewportGeometry.viewport(videoSize: $0) }
@@ -284,6 +291,10 @@ public final class RemoteBrowserView: RemotePlatformView {
       (touchInput, keyboardProxy.owner, keyboardProxy.frame) = (RemoteTouchController(view: self), self, CGRect(x: 0, y: 0, width: 1, height: 1))
       addSubview(keyboardProxy)
     }
+    override public func didMoveToWindow() {
+      super.didMoveToWindow()
+      if window == nil { touchInput?.stopMomentum() }
+    }
     override public var canBecomeFirstResponder: Bool { true }
     func cursorChanged() {}
     func toggleChromeKeyboard() {
@@ -350,14 +361,16 @@ public final class RemoteBrowserView: RemotePlatformView {
     }
     override public func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) { if !sendKeys(presses, down: true) { super.pressesBegan(presses, with: event) } }
     override public func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) { if !sendKeys(presses, down: false) { super.pressesEnded(presses, with: event) } }
+    override public func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) { if !sendKeys(presses, down: false) { super.pressesCancelled(presses, with: event) } }
     func sendKeys(_ presses: Set<UIPress>, down: Bool) -> Bool {
       guard store.canSendInput else { return false }
       var handled = false
       for press in presses {
         guard let key = press.key else { continue }
         if store.canEdit, key.modifierFlags.contains(.command), Self.editChords.contains(key.charactersIgnoringModifiers.lowercased()) { continue }
+        guard key.keyCode.rawValue >= 0, let usage = UInt32(exactly: key.keyCode.rawValue) else { continue }
         handled = true
-        let (usage, mods) = (UInt32(key.keyCode.rawValue), Self.modifiers(key.modifierFlags).rawValue)
+        let mods = Self.modifiers(key.modifierFlags).rawValue
         let name = RemoteInputMapping.namedKey(hidUsage: usage) ?? (key.characters.isEmpty ? "Unidentified" : key.characters)
         sendKey(down ? .rawKeyDown : .keyUp, usage: usage, key: name, modifiers: mods)
         guard down, !key.modifierFlags.contains(.command) else { continue }

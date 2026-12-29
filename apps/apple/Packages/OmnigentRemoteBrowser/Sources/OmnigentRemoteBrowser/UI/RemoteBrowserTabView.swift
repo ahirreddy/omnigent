@@ -38,6 +38,10 @@ final class RemoteBrowserPage: NativeLayoutView {
   let surface: RemoteBrowserView
   let status: RemoteBrowserStatusOverlay
   private var visible = false
+  #if os(iOS)
+    private var appBackgrounded = UIApplication.shared.applicationState == .background
+    private var lifecycleObservers: [any NSObjectProtocol] = []
+  #endif
   var isTabVisible = true { didSet { updateVisibility() } }
   let chrome: RemotePageChrome
   init(store: RemoteBrowserStore, reopen: (@MainActor (String) -> Void)? = nil, showSessions: (@MainActor () -> Void)? = nil, tabsButton: RemotePlatformView? = nil) {
@@ -45,11 +49,38 @@ final class RemoteBrowserPage: NativeLayoutView {
     super.init(frame: .zero)
     addSubviews([surface, status])
     attachmentDidChange = { [weak self] _ in self?.updateVisibility() }
+    #if os(iOS)
+      lifecycleObservers = [
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.setAppBackgrounded(true) }
+        },
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.setAppBackgrounded(false) }
+        },
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.setAppBackgrounded(false) }
+        },
+      ]
+    #endif
     chrome.install(in: self)
   }
+  #if os(iOS)
+    isolated deinit {
+      for obs in lifecycleObservers { NotificationCenter.default.removeObserver(obs) }
+    }
+    private func setAppBackgrounded(_ backgrounded: Bool) {
+      guard appBackgrounded != backgrounded else { return }
+      appBackgrounded = backgrounded
+      updateVisibility()
+    }
+  #endif
   func attach(presenter: NativeViewController) { chrome.attach(presenter: presenter) }
   private func updateVisibility() {
-    let next = isAttachedToWindow && isTabVisible
+    #if os(iOS)
+      let next = isAttachedToWindow && isTabVisible && !appBackgrounded
+    #else
+      let next = isAttachedToWindow && isTabVisible
+    #endif
     if exchange(&visible, next) != next { store.setVisible(next) }
   }
   override func arrange(in rect: CGRect) { chrome.layout(in: self) }

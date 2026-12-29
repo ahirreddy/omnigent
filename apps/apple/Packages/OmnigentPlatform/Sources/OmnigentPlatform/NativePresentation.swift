@@ -29,7 +29,8 @@ extension NativeViewContext {
     private var modalPresenter: UIViewController? {
       guard let anchor = presentationAnchor, let window = anchor.window,
         let presenter = anchor.containingController ?? window.rootViewController,
-        presenter.presentedViewController == nil, !presenter.isBeingDismissed else { return nil }
+        presenter.presentedViewController == nil, !presenter.isBeingDismissed,
+        !presenter.isBeingPresented else { return nil }
       return presenter
     }
   #endif
@@ -146,11 +147,19 @@ extension NativeViewContext {
       (navigation.isNavigationBarHidden, navigation.modalPresentationStyle, navigation.preferredContentSize) = (
         !showsDone && title.isEmpty, fullScreen ? .fullScreen : .formSheet, size)
       controller.loadViewIfNeeded()
-      handle.close = { [weak navigation, weak handle] in navigation?.dismiss(animated: true) { handle?.finish() } }
+      handle.close = { [weak controller, weak handle] in
+        if let controller {
+          controller.requestDismiss()
+        } else {
+          handle?.finish()
+        }
+      }
       environment.presentationAnchor = controller.body
       controller.body.addSubview(content(environment))
       navigation.presentationController?.delegate = controller
-      presenter.present(navigation, animated: true)
+      presenter.present(navigation, animated: true) { [weak controller] in
+        controller?.finishPresentation()
+      }
     #endif
     return handle
   }
@@ -218,6 +227,7 @@ extension NativeViewContext {
     let body = NativeLayoutView(frame: .zero)
     var showsDone = true
     var presentation: NativeSheet?
+    private var dismissWhenPresented = false
     override func viewDidLoad() {
       super.viewDidLoad()
       view.backgroundColor = .systemBackground
@@ -233,7 +243,83 @@ extension NativeViewContext {
       let bottom = max(safe.minY, min(safe.maxY, view.keyboardLayoutGuide.layoutFrame.minY))
       body.place(x: safe.minX, y: safe.minY, width: safe.width, height: bottom - safe.minY)
     }
+    private var hostController: UIViewController { navigationController ?? self }
+    override func viewDidDisappear(_ animated: Bool) {
+      super.viewDidDisappear(animated)
+      let host = hostController
+      if host.isBeingDismissed || host.presentingViewController == nil { presentation?.finish() }
+    }
+    func finishPresentation() {
+      let host = hostController
+      if host.presentingViewController == nil {
+        dismissWhenPresented = false
+        presentation?.finish()
+      } else if dismissWhenPresented {
+        dismissWhenPresented = false
+        requestDismiss()
+      }
+    }
+    func requestDismiss() {
+      let host = hostController
+      if host.isBeingPresented {
+        dismissWhenPresented = true
+        return
+      }
+      if host.isBeingDismissed {
+        if let coordinator = host.transitionCoordinator {
+          _ = coordinator.animate(alongsideTransition: nil) { [weak self] context in
+            guard let self else { return }
+            if context.isCancelled { self.requestDismiss() } else { self.presentation?.finish() }
+          }
+        } else {
+          presentation?.finish()
+        }
+        return
+      }
+      guard let presenter = host.presentingViewController else {
+        presentation?.finish()
+        return
+      }
+      presenter.dismiss(animated: true) { [weak self] in self?.presentation?.finish() }
+    }
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { presentation?.finish() }
+  }
+  private final class PopoverContentController: UIViewController {
+    let contentView: NativeView
+    var onDisappear: (@MainActor () -> Void)?
+    var onPresentationDismissed: (@MainActor () -> Void)?
+    var dismissWhenPresented = false
+    init(contentView: NativeView) {
+      self.contentView = contentView
+      super.init(nibName: nil, bundle: nil)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    override func viewDidLoad() {
+      super.viewDidLoad()
+      view.backgroundColor = .systemBackground
+      view.addSubview(contentView)
+    }
+    override func viewDidLayoutSubviews() {
+      super.viewDidLayoutSubviews()
+      let safe = view.safeAreaLayoutGuide.layoutFrame
+      let bottom = max(safe.minY, min(safe.maxY, view.keyboardLayoutGuide.layoutFrame.minY))
+      contentView.place(x: safe.minX, y: safe.minY, width: safe.width, height: bottom - safe.minY)
+    }
+    override func viewDidDisappear(_ animated: Bool) {
+      super.viewDidDisappear(animated)
+      if isBeingDismissed || presentingViewController == nil { onDisappear?() }
+    }
+    func finishPresentation() {
+      if presentingViewController == nil {
+        dismissWhenPresented = false
+        onDisappear?()
+        take(&onPresentationDismissed)?()
+      } else if dismissWhenPresented {
+        dismissWhenPresented = false
+        let completion = take(&onPresentationDismissed)
+        presentingViewController?.dismiss(animated: false) { completion?() }
+      }
+    }
   }
 #endif
 /// Retains one anchored popover and releases its content on dismissal.
@@ -243,7 +329,8 @@ public final class NativePopover: NSObject {
   #if os(macOS)
     private var panel: NSPopover?
   #else
-    private weak var controller: UIViewController?
+    private weak var controller: PopoverContentController?
+    private var presentationToken: UInt64 = 0
   #endif
   /// Whether a popover is currently presented.
   public var isPresented: Bool {
@@ -255,8 +342,8 @@ public final class NativePopover: NSObject {
   }
   /// Presents `view` anchored to `anchor`, replacing any active popover.
   public func present(_ view: NativeView, size: CGSize, from anchor: NativeView, animated: Bool = true, dismiss: (@MainActor () -> Void)? = nil) {
-    close(animated: false)
     #if os(macOS)
+      close(animated: false)
       guard unsafe anchor.window != nil else { return }
       let content = NSViewController()
       (view.frame, content.view, content.preferredContentSize) = (NSRect(origin: .zero, size: size), view, size)
@@ -265,25 +352,52 @@ public final class NativePopover: NSObject {
       (popover.contentViewController, popover.contentSize) = (content, size)
       popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
     #else
-      guard let owner = anchor.containingController, owner.presentedViewController == nil else { return }
-      let content = UIViewController()
-      content.view.backgroundColor = .systemBackground
-      content.view.addSubview(view)
-      view.translatesAutoresizingMaskIntoConstraints = false
-      let guide = content.view.safeAreaLayoutGuide
-      NSLayoutConstraint.activate([
-        view.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
-        view.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
-        view.topAnchor.constraint(equalTo: guide.topAnchor),
-        view.bottomAnchor.constraint(equalTo: content.view.keyboardLayoutGuide.topAnchor),
-      ])
-      (content.modalPresentationStyle, content.preferredContentSize) = (.popover, size)
-      if let popover = content.popoverPresentationController {
-        (popover.sourceView, popover.sourceRect, popover.delegate) = (anchor, anchor.bounds, self)
-        popover.adaptiveSheetPresentationController.detents = [.medium(), .large()]
+      presentationToken &+= 1
+      let token = presentationToken
+      let previous = controller
+      controller = nil
+      finishDismiss()
+      let show: @MainActor () -> Void = { [weak self, weak anchor] in
+        guard let self, self.presentationToken == token, let anchor,
+          let owner = anchor.containingController,
+          owner.presentedViewController == nil, !owner.isBeingDismissed, !owner.isBeingPresented
+        else { return }
+        let content = PopoverContentController(contentView: view)
+        content.onDisappear = { [weak self, weak content] in
+          guard let self, let content, self.controller === content else { return }
+          self.controller = nil
+          self.finishDismiss()
+        }
+        (content.modalPresentationStyle, content.preferredContentSize) = (.popover, size)
+        if let popover = content.popoverPresentationController {
+          (popover.sourceView, popover.sourceRect, popover.delegate) = (anchor, anchor.bounds, self)
+          popover.adaptiveSheetPresentationController.detents = [.medium(), .large()]
+        }
+        (self.controller, self.onDismiss) = (content, dismiss)
+        owner.present(content, animated: animated) { [weak content] in
+          content?.finishPresentation()
+        }
       }
-      (controller, onDismiss) = (content, dismiss)
-      owner.present(content, animated: animated)
+      if let previous {
+        if previous.isBeingPresented {
+          previous.dismissWhenPresented = true
+          previous.onPresentationDismissed = show
+          return
+        }
+        if previous.isBeingDismissed {
+          if let coordinator = previous.transitionCoordinator {
+            _ = coordinator.animate(alongsideTransition: nil) { _ in show() }
+          } else {
+            show()
+          }
+          return
+        }
+        if let presenter = previous.presentingViewController {
+          presenter.dismiss(animated: false) { show() }
+          return
+        }
+      }
+      show()
     #endif
   }
   /// Dismisses the active popover, if any, and invokes the dismissal callback once.
@@ -293,8 +407,17 @@ public final class NativePopover: NSObject {
       panel?.close()
       panel = nil
     #else
-      controller?.dismiss(animated: animated)
+      presentationToken &+= 1
+      let active = controller
       controller = nil
+      if let active {
+        active.onPresentationDismissed = nil
+        if active.isBeingPresented {
+          active.dismissWhenPresented = true
+        } else if let presenter = active.presentingViewController, !active.isBeingDismissed {
+          presenter.dismiss(animated: animated)
+        }
+      }
     #endif
     finishDismiss()
   }

@@ -70,7 +70,7 @@ private final class AuthBannerCard: NativeCardView {
     retryRow.appendSpace(1)
     retryRow.append(retryButton)
     super.init(insets: ContentInsets(12))
-    configureAccessibility(role: .group, isElement: true)
+    configureSemanticGroup()
     #if os(macOS)
       retryButton.controlSize = .small
     #else

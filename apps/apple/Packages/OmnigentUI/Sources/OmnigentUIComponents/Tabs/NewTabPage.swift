@@ -298,7 +298,7 @@ private final class NewTabPageGrid: NativeLayoutView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubviews([heading, subtitle, empty])
-    configureAccessibility(role: .group, isElement: true)
+    configureSemanticGroup()
     heading.isHeading = true
     heading.configureAccessibility(isElement: true)
   }
@@ -370,7 +370,7 @@ private final class NewTabLauncherCard: NativeLayoutView {
     super.init(frame: frame)
     addPassive([iconBadge, symbol, title, detail])
     addSubview(primary)
-    configureAccessibility(role: .group, isElement: true)
+    configureSemanticGroup()
     primary.setToolTip(nil)
     primary.onPress = { [weak self] in if let cur = self?.launcher, cur.enabled { self?.open?(cur) } }
     hoverTracker = onHover { [weak self] inside in self?.applySurface(hovered: inside) }

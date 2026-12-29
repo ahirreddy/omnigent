@@ -290,6 +290,7 @@ extension NativeView {
       setAccessibilityChildren(children)
       setAccessibilityChildrenInNavigationOrder(children)
     #else
+      isAccessibilityElement = false
       accessibilityElements = children
     #endif
   }

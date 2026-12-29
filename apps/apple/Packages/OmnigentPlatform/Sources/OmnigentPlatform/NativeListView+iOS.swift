@@ -49,9 +49,9 @@
   }
   @MainActor
   protocol TouchListBridgeOwner: AnyObject {
-    var sectionCount: Int { get }
     var activatesOnReturn: Bool { get }
     var activatesOnSpace: Bool { get }
+    func tableSectionCount() -> Int
     func rowCount(in section: Int) -> Int
     func headerTitle(in section: Int) -> String?
     func footerTitle(in section: Int) -> String?
@@ -73,7 +73,10 @@
     var cellSelectionStyle: UITableViewCell.SelectionStyle {
       highlightStyle == .system && (selectionMode != .none || activationPolicy != .none) ? .default : .none
     }
-    var sectionCount: Int { sections.count }
+    func tableSectionCount() -> Int {
+      if tableView.window != nil { needsFullReload = false }
+      return sections.count
+    }
     func finishPlatformSetup() {
       (bridge.owner, listTable.owner, tableView.dataSource, tableView.delegate) = (self, self, bridge, bridge)
       addSubview(tableView)
@@ -85,6 +88,7 @@
       syncDoubleTapGesture()
     }
     func reconfigureVisiblePlatform() {
+      guard tableView.window != nil, !needsFullReload else { return }
       let width = tableView.bounds.width
       for cell in tableView.visibleCells {
         if let path = tableView.indexPath(for: cell), let id = rowID(at: path) { configureTouchCell(cell, id: id, width: width) }
@@ -109,10 +113,11 @@
     }
     func arrangePlatform(in rect: CGRect) {
       tableView.place(in: rect)
-      if rect.width > 0 && lastLayoutWidth != rect.width {
-        lastLayoutWidth = rect.width
-        notifyWidthChanged(rect.width)
-      }
+      guard rect.width > 0, lastLayoutWidth != rect.width else { return }
+      let previousWidth = lastLayoutWidth
+      lastLayoutWidth = rect.width
+      guard previousWidth > 0 else { return }
+      notifyWidthChanged(rect.width)
     }
     func reconfigureRows(_ ids: Set<RowID>) {
       let width = tableView.bounds.width
@@ -161,11 +166,24 @@
       else if let host = cell as? NativeListHostCell { configureRow(host.content, id, state) }
     }
     private func invalidateTouchRowHeights() {
+      guard tableView.window != nil, !needsFullReload else {
+        invalidateSelfSizingIfNeeded()
+        return
+      }
       UIView.performWithoutAnimation {
         tableView.beginUpdates()
         tableView.endUpdates()
       }
       invalidateSelfSizingIfNeeded()
+    }
+    private func scheduleWidthRowHeightInvalidation() {
+      guard pendingWidthInvalidation == nil else { return }
+      pendingWidthInvalidation = Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.pendingWidthInvalidation = nil
+        guard !Task.isCancelled else { return }
+        self.invalidateTouchRowHeights()
+      }
     }
     private func rebuildIndexPaths(_ sections: [NativeListSection<SectionID, RowID>]) -> [RowID: IndexPath] {
       var map: [RowID: IndexPath] = [:]
@@ -174,41 +192,50 @@
       }
       return map
     }
+    private func restoreTouchScrollAnchor(_ anchor: (IndexPath, CGFloat)?) {
+      guard let (path, offset) = anchor else { return }
+      UIView.performWithoutAnimation {
+        tableView.scrollToRow(at: path, at: .top, animated: false)
+        tableView.layoutIfNeeded()
+        tableView.contentOffset.y = max(-tableView.adjustedContentInset.top, tableView.rectForRow(at: path).minY - offset)
+      }
+    }
     func applyPlatformSections(from previous: [NativeListSection<SectionID, RowID>], to next: [NativeListSection<SectionID, RowID>], forceReload: Bool) {
       let nextMap = rebuildIndexPaths(next)
-      let anchor = preserveScrollAnchor && !previous.isEmpty ? findTouchScrollAnchor(in: previous, nextMap: nextMap) : nil
-      rowToIndexPath = nextMap
       let sameSectionShell = !forceReload && !previous.isEmpty && previous.count == next.count
         && zip(previous, next).allSatisfy { $0.id == $1.id && $0.header == $1.header && $0.footer == $1.footer }
-      var didMutate = false
-      if sameSectionShell {
-        var (deletes, inserts) = ([IndexPath](), [IndexPath]())
-        for index in next.indices {
-          let diff = NativeTableRowDiff(from: previous[index].rows, to: next[index].rows)
-          if diff.isEmpty { continue }
-          deletes.append(contentsOf: diff.removed.map { IndexPath(row: $0, section: index) })
-          inserts.append(contentsOf: diff.inserted.map { IndexPath(row: $0, section: index) })
-        }
-        if !deletes.isEmpty || !inserts.isEmpty {
-          didMutate = true
-          UIView.performWithoutAnimation {
-            tableView.performBatchUpdates {
-              if !deletes.isEmpty { tableView.deleteRows(at: deletes, with: .none) }
-              if !inserts.isEmpty { tableView.insertRows(at: inserts, with: .none) }
-            }
-          }
-        }
-      } else {
-        didMutate = true
+      guard tableView.window != nil, !needsFullReload, sameSectionShell else {
+        let anchor = preserveScrollAnchor && !previous.isEmpty && tableView.window != nil && !needsFullReload
+          ? findTouchScrollAnchor(in: previous, nextMap: nextMap) : nil
+        sections = next
+        rowToIndexPath = nextMap
+        needsFullReload = true
         UIView.performWithoutAnimation { tableView.reloadData() }
+        restoreTouchScrollAnchor(anchor)
+        return
       }
-      if didMutate, let (path, offset) = anchor {
-        UIView.performWithoutAnimation {
-          tableView.scrollToRow(at: path, at: .top, animated: false)
-          tableView.layoutIfNeeded()
-          tableView.contentOffset.y = max(-tableView.adjustedContentInset.top, tableView.rectForRow(at: path).minY - offset)
+      var (deletes, inserts) = ([IndexPath](), [IndexPath]())
+      for index in next.indices {
+        let diff = NativeTableRowDiff(from: previous[index].rows, to: next[index].rows)
+        if diff.isEmpty { continue }
+        deletes.append(contentsOf: diff.removed.map { IndexPath(row: $0, section: index) })
+        inserts.append(contentsOf: diff.inserted.map { IndexPath(row: $0, section: index) })
+      }
+      guard !deletes.isEmpty || !inserts.isEmpty else {
+        sections = next
+        rowToIndexPath = nextMap
+        return
+      }
+      let anchor = preserveScrollAnchor ? findTouchScrollAnchor(in: previous, nextMap: nextMap) : nil
+      UIView.performWithoutAnimation {
+        tableView.performBatchUpdates {
+          sections = next
+          rowToIndexPath = nextMap
+          if !deletes.isEmpty { tableView.deleteRows(at: deletes, with: .none) }
+          if !inserts.isEmpty { tableView.insertRows(at: inserts, with: .none) }
         }
       }
+      restoreTouchScrollAnchor(anchor)
     }
     private func findTouchScrollAnchor(in previous: [NativeListSection<SectionID, RowID>], nextMap: [RowID: IndexPath]) -> (IndexPath, CGFloat)? {
       guard tableView.contentOffset.y > 0.5 else { return nil }
@@ -220,10 +247,10 @@
       return nil
     }
     func notifyWidthChanged(_ width: CGFloat) {
-      if let onWidthChanged {
+      if let onWidthChanged, tableView.window != nil, !needsFullReload {
         for cell in tableView.visibleCells { onWidthChanged((cell as? NativeListHostCell)?.content ?? cell, width) }
       }
-      if case .measured = rowHeight { invalidateRowHeights() }
+      if case .measured = rowHeight { scheduleWidthRowHeightInvalidation() }
     }
     func syncDoubleTapGesture() {
       if activationPolicy == .doubleClick {
@@ -339,7 +366,7 @@
   @MainActor
   final class TouchTableBridge: NSObject, UITableViewDataSource, UITableViewDelegate {
     weak var owner: (any TouchListBridgeOwner)?
-    func numberOfSections(in tableView: UITableView) -> Int { owner?.sectionCount ?? 0 }
+    func numberOfSections(in tableView: UITableView) -> Int { owner?.tableSectionCount() ?? 0 }
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { owner?.rowCount(in: section) ?? 0 }
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? { owner?.headerTitle(in: section) }
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? { owner?.footerTitle(in: section) }

@@ -28,13 +28,22 @@ public import OmnigentStores
   }
   private var entries: [String: Entry] = [:]
   private var webHosts: [ObjectIdentifier: WebHostEntry] = [:]
+  private var registrationObservers: [ObjectIdentifier: @MainActor (String) -> Void] = [:]
   /// Creates an empty registry.
   public init() {}
   /// Records that `connection` is signed in to its server.
   public func register(_ connection: ConnectionStore) {
     guard let server = connection.supervisedServerURL else { return }
+    let key = Self.key(server)
     entries = entries.filter { $0.value.connection != nil && $0.value.connection !== connection }
-    entries[Self.key(server)] = Entry(connection: connection)
+    entries[key] = Entry(connection: connection)
+    for observer in registrationObservers.values { observer(key) }
+  }
+  func observeRegistrations(owner: AnyObject, _ handler: @escaping @MainActor (String) -> Void) {
+    registrationObservers[ObjectIdentifier(owner)] = handler
+  }
+  func stopObservingRegistrations(owner: AnyObject) {
+    registrationObservers.removeValue(forKey: ObjectIdentifier(owner))
   }
   /// Associates a session's `EmbeddedWebPagesHost` with its `ConnectionStore` so Settings reuses it.
   func registerWebPages(_ host: EmbeddedWebPagesHost, for connection: ConnectionStore) {
@@ -176,6 +185,8 @@ enum SupervisionNotificationCategories {
     @ObservationIgnored private let connections: SupervisionConnections
     @ObservationIgnored private var ledger: SupervisionLedger
     @ObservationIgnored private var headless: [String: ServerSession] = [:]
+    @ObservationIgnored private var headlessUses: [String: Int] = [:]
+    @ObservationIgnored private var backgroundGrace: BackgroundGrace?
     @ObservationIgnored private let logger = Logger(
       subsystem: "ai.omnigent.ios", category: "supervision")
     /// Creates the coordinator.
@@ -184,6 +195,15 @@ enum SupervisionNotificationCategories {
       preferences = SupervisionPreferences(defaults: defaults)
       ledger = SupervisionLedger(entries: defaults.stringArray(forKey: Self.ledgerKey) ?? [])
       super.init()
+      connections.observeRegistrations(owner: self) { [weak self] key in
+        self?.evictHeadless(key: key)
+      }
+    }
+    isolated deinit {
+      connections.stopObservingRegistrations(owner: self)
+      cancelBackgroundGrace()
+      for session in headless.values { session.connection.disconnect() }
+      headless.removeAll()
     }
     /// Becomes the notification delegate, registers the categories and the refresh task.
     public func install() {
@@ -194,11 +214,18 @@ enum SupervisionNotificationCategories {
         forTaskWithIdentifier: Self.refreshTaskIdentifier, using: .main,
         launchHandler: { [weak self] task in
           MainActor.assumeIsolated {
-            guard let self else { return }
+            let completion = BackgroundRefreshCompletion(task)
+            guard let self else {
+              completion.finish(success: false)
+              return
+            }
             self.scheduleRefresh()
             let work = Task { [weak self] in await self?.poll() ?? false }
-            task.expirationHandler = { work.cancel() }
-            Task { task.setTaskCompleted(success: await work.value) }
+            task.expirationHandler = {
+              work.cancel()
+              MainActor.assumeIsolated { completion.finish(success: false) }
+            }
+            Task { completion.finish(success: await work.value) }
           }
         })
       {
@@ -313,19 +340,38 @@ enum SupervisionNotificationCategories {
     /// The scene went to the background.
     public func didEnterBackground(_ connection: ConnectionStore) {
       scheduleRefresh()
-      let application = UIApplication.shared
-      var taskID = UIBackgroundTaskIdentifier.invalid
-      let work = Task { [weak self] in
-        guard let self else { return }
+      cancelBackgroundGrace()
+      let grace = BackgroundGrace()
+      guard
+        grace.begin(
+          name: "Omnigent attention",
+          onExpire: { [weak self, weak grace] in
+            if let grace, self?.backgroundGrace === grace { self?.backgroundGrace = nil }
+          })
+      else { return }
+      backgroundGrace = grace
+      grace.work = Task { [weak self, weak grace] in
+        defer {
+          grace?.end()
+          if let grace, self?.backgroundGrace === grace { self?.backgroundGrace = nil }
+        }
+        guard let self, !Task.isCancelled else { return }
         await sweep(connection)
-        guard (try? await Task.sleep(for: Self.backgroundGrace)) != nil else { return }
+        guard !Task.isCancelled, (try? await Task.sleep(for: Self.backgroundGrace)) != nil else {
+          return
+        }
+        guard !Task.isCancelled else { return }
         await deliverPending(from: connection)
       }
-      taskID = application.beginBackgroundTask(withName: "Omnigent attention") { work.cancel() }
-      Task {
-        await work.value
-        application.endBackgroundTask(taskID)
-      }
+    }
+    /// The scene became active again; cancels any pending background grace task.
+    public func didBecomeActive() {
+      cancelBackgroundGrace()
+    }
+    private func cancelBackgroundGrace() {
+      guard let active = backgroundGrace else { return }
+      backgroundGrace = nil
+      active.cancel()
     }
     func scheduleRefresh() {
       let request = BGAppRefreshTaskRequest(identifier: Self.refreshTaskIdentifier)
@@ -335,9 +381,11 @@ enum SupervisionNotificationCategories {
       }
     }
     func poll() async -> Bool {
-      guard let server = lastServerURL(), let connection = await connection(for: server) else {
-        return false
-      }
+      guard let server = lastServerURL() else { return false }
+      let key = SupervisionConnections.key(server)
+      headlessUses[key, default: 0] += 1
+      defer { releaseHeadless(key: key) }
+      guard let connection = await connection(for: server) else { return false }
       let applied = connection.eventsApplied
       connection.core?.refreshSessions()
       for _ in 0..<40 where connection.eventsApplied == applied {
@@ -351,15 +399,39 @@ enum SupervisionNotificationCategories {
       let key = SupervisionConnections.key(serverURL)
       if let session = headless[key], session.isSignedIn { return session.connection }
       let session = ServerSession.live(keychain: KeychainModeSelection.current())
-      headless[key] = session
+      if let replaced = headless.updateValue(session, forKey: key), replaced !== session {
+        replaced.connection.disconnect()
+      }
       await session.signIn.connectNow(serverURL)
-      guard session.isSignedIn else {
-        headless[key] = nil
-        return nil
+      if let foreground = connections.connection(for: serverURL) {
+        if headless[key] === session { headless.removeValue(forKey: key) }
+        session.connection.disconnect()
+        return foreground
+      }
+      guard headless[key] === session, session.isSignedIn else {
+        if headless[key] === session { headless.removeValue(forKey: key) }
+        session.connection.disconnect()
+        return headless[key]?.isSignedIn == true ? headless[key]?.connection : nil
       }
       return session.connection
     }
+    private func releaseHeadless(key: String) {
+      let remaining = (headlessUses[key] ?? 1) - 1
+      if remaining <= 0 {
+        headlessUses.removeValue(forKey: key)
+        evictHeadless(key: key)
+      } else {
+        headlessUses[key] = remaining
+      }
+    }
+    private func evictHeadless(key: String) {
+      guard let session = headless.removeValue(forKey: key) else { return }
+      session.connection.disconnect()
+    }
     func perform(_ action: SupervisionAction, text: String?, payload: SupervisionPayload) async {
+      let key = SupervisionConnections.key(payload.serverURL)
+      headlessUses[key, default: 0] += 1
+      defer { releaseHeadless(key: key) }
       guard let connection = await connection(for: payload.serverURL) else {
         await post(.failure(.notConnected, payload: payload, sessionTitle: nil))
         return
@@ -395,6 +467,57 @@ enum SupervisionNotificationCategories {
     func report(_ message: String) {
       lastError = message
       logger.error("\(message, privacy: .public)")
+    }
+  }
+  private final class BackgroundGrace {
+    private let application: UIApplication
+    private var taskID: UIBackgroundTaskIdentifier = .invalid
+    private var ended = false
+    private var onExpire: (@MainActor () -> Void)?
+    var work: Task<Void, Never>?
+
+    init(application: UIApplication = .shared) {
+      self.application = application
+    }
+
+    func begin(name: String, onExpire: @escaping @MainActor () -> Void = {}) -> Bool {
+      self.onExpire = onExpire
+      taskID = application.beginBackgroundTask(withName: name) { [self] in
+        let expire = self.onExpire
+        cancel()
+        expire?()
+      }
+      if taskID == .invalid { self.onExpire = nil }
+      return taskID != .invalid
+    }
+
+    func end() {
+      guard !ended else { return }
+      ended = true
+      onExpire = nil
+      let id = taskID
+      taskID = .invalid
+      if id != .invalid { application.endBackgroundTask(id) }
+    }
+
+    func cancel() {
+      work?.cancel()
+      work = nil
+      end()
+    }
+  }
+  private final class BackgroundRefreshCompletion {
+    private let task: BGTask
+    private var completed = false
+
+    init(_ task: BGTask) {
+      self.task = task
+    }
+
+    func finish(success: Bool) {
+      guard !completed else { return }
+      completed = true
+      task.setTaskCompleted(success: success)
     }
   }
   extension PhoneSupervision: UNUserNotificationCenterDelegate {
@@ -547,6 +670,7 @@ enum SupervisionNotificationCategories {
     }
     /// Rechecks permission after the user may have changed it in Settings.
     public func didBecomeActive() {
+      supervision.didBecomeActive()
       if connection != nil { Task { [supervision] in await supervision.refreshAuthorization() } }
       if let pendingPairing { openPairingCode(pendingPairing) }
     }

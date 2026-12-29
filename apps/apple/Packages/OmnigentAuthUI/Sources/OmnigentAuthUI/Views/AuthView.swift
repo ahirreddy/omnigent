@@ -210,6 +210,9 @@ public final class AuthView: NativeLayoutView {
       var viewport = rect
       if !keyboard.isEmpty, keyboard.intersects(rect) { viewport.size.height = max(1, keyboard.minY - rect.minY) }
       pane.place(in: viewport)
+      pane.setNeedsLayout()
+      pane.layoutIfNeeded()
+      document.layoutIfNeeded()
       pane.scrollView.isScrollEnabled = pane.scrollView.contentSize.height > viewport.height
       if let field = activeField, field.isFirstResponder {
         pane.scrollView.scrollRectToVisible(field.convert(field.bounds, to: pane.scrollView).insetBy(dx: 0, dy: -16), animated: false)

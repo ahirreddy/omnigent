@@ -342,7 +342,8 @@ final class ComposerAttachmentHost: NativeLayoutView, PHPickerViewControllerDele
     }
   }
   private func clearFlag(_ kind: Kind) {
-    (kind == .files ? editing.importing : editing.pickingPhotos).value = false
+    let flag = kind == .files ? editing.importing : editing.pickingPhotos
+    if flag.value { flag.value = false }
   }
   func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
     let providers = results.map(\.itemProvider)
@@ -410,7 +411,11 @@ final class ComposerAttachmentHost: NativeLayoutView, PHPickerViewControllerDele
           return docs
         }() : makePhotoPicker()
       picker = ctrl
-      presentFromFront(ctrl)
+      guard presentFromFront(ctrl), ctrl.presentingViewController != nil else {
+        (picker, pending, finishing) = (nil, nil, false)
+        clearFlag(kind)
+        return
+      }
       ctrl.presentationController?.delegate = self
     }
     fileprivate func finish(_ ctrl: UIViewController) {
@@ -421,18 +426,20 @@ final class ComposerAttachmentHost: NativeLayoutView, PHPickerViewControllerDele
         (self.picker, self.pending, self.finishing) = (nil, nil, false)
         self.clearFlag(kind)
       }
-      if ctrl.presentingViewController != nil && !ctrl.isBeingDismissed {
-        ctrl.dismiss(animated: true, completion: done)
+      if let presenter = ctrl.presentingViewController, !ctrl.isBeingDismissed {
+        presenter.dismiss(animated: true, completion: done)
       } else {
         done()
       }
     }
     private func stop() {
-      pending = nil
-      if let picker, picker.presentingViewController != nil, !picker.isBeingDismissed {
-        picker.dismiss(animated: false)
+      let current = picker
+      (picker, pending, finishing) = (nil, nil, false)
+      if editing.importing.value { editing.importing.value = false }
+      if editing.pickingPhotos.value { editing.pickingPhotos.value = false }
+      if let current, let presenter = current.presentingViewController, !current.isBeingDismissed {
+        presenter.dismiss(animated: false)
       }
-      picker = nil
     }
   #endif
 }

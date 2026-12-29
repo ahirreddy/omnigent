@@ -72,11 +72,23 @@ extension NativeView {
     let measuredHeight = size.height.isFinite && size.height >= 0 ? ceil(size.height) : height ?? 0
     return CGSize(width: min(measuredWidth, width ?? measuredWidth), height: min(measuredHeight, height ?? measuredHeight))
   }
-  /// Sets `frame` only when `rect` differs from the current frame.
-  public func place(in rect: CGRect) { if frame != rect { frame = rect } }
+  /// Sets `frame` only when the sanitized `rect` differs from the current frame.
+  public func place(in rect: CGRect) {
+    guard !rect.isNull, !rect.isInfinite,
+      rect.origin.x.isFinite, rect.origin.y.isFinite,
+      rect.size.width.isFinite, rect.size.height.isFinite
+    else { return }
+    let sanitized =
+      rect.size.width >= 0 && rect.size.height >= 0
+      ? rect
+      : CGRect(
+        x: rect.origin.x, y: rect.origin.y,
+        width: max(0, rect.size.width), height: max(0, rect.size.height))
+    if frame != sanitized { frame = sanitized }
+  }
   /// Sets `frame` at explicit coordinates, clamping negative dimensions to zero.
   public func place(x left: CGFloat, y top: CGFloat, width: CGFloat, height: CGFloat) {
-    place(in: CGRect(x: left, y: top, width: max(0, width), height: max(0, height)))
+    place(in: CGRect(x: left, y: top, width: width, height: height))
   }
   /// Attaches `child` when `visible` is true and detaches it otherwise.
   public func display(_ child: NativeView, when visible: Bool) {

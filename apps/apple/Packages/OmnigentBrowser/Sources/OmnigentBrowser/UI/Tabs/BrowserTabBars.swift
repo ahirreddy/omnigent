@@ -123,10 +123,24 @@ internal import OmnigentPlatform
       addSubview(action)
       observation.bind { model.url } update: { [weak self] in self?.action.isEnabled = $0.map(BrowserHistoryStore.isRecordable) == true }
       action.onPress = { [weak self] in
-        guard let self, let url = model.url, BrowserHistoryStore.isRecordable(url) else { return }
+        guard let self, let url = model.url, BrowserHistoryStore.isRecordable(url),
+          var presenter = containingController ?? window?.rootViewController
+        else { return }
+        while let presented = presenter.presentedViewController, !presented.isBeingDismissed {
+          presenter = presented
+        }
+        guard presenter.presentedViewController == nil, !presenter.isBeingDismissed,
+          !presenter.isBeingPresented
+        else { return }
         let sheet = UIActivityViewController(activityItems: [BrowserShareSource(url: url, title: model.title, preview: model.displayTitle)], applicationActivities: nil)
-        if let popover = sheet.popoverPresentationController { (popover.sourceView, popover.sourceRect) = (action, action.bounds) }
-        (containingController ?? window?.rootViewController)?.present(sheet, animated: true)
+        if let popover = sheet.popoverPresentationController {
+          if action.isDescendant(of: presenter.view) {
+            (popover.sourceView, popover.sourceRect) = (action, action.bounds)
+          } else {
+            (popover.sourceView, popover.sourceRect) = (presenter.view, CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1))
+          }
+        }
+        presenter.present(sheet, animated: true)
       }
     }
   }

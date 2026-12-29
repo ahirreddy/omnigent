@@ -416,8 +416,10 @@ extension ASWebAuthenticationSession: WebAuthenticationSessionRunning {}
 @MainActor public final class WebAuthenticationPresenter {
   typealias SessionFactory = @MainActor (URL, WebAuthenticationCallback, @escaping @Sendable (URL?, (any Error)?) -> Void) -> any WebAuthenticationSessionRunning
   private let makeSession: SessionFactory
+  private var activeAttempt: UUID?
   private var activeSession: (any WebAuthenticationSessionRunning)?
   private var presentationContext: SignInPresentationContext?
+  private var activeWaiter: OutcomeWaiter?
   /// Creates a presenter.
   public convenience init() {
     self.init { url, callback, done in
@@ -429,22 +431,49 @@ extension ASWebAuthenticationSession: WebAuthenticationSessionRunning {}
     }
   }
   init(makeSession: @escaping SessionFactory) { self.makeSession = makeSession }
+  /// Cancels any active sign-in session immediately and clears presenter state.
+  public func cancel() {
+    guard let attempt = activeAttempt else { return }
+    cancelAttempt(attempt)
+  }
+  private func cancelAttempt(_ attempt: UUID) {
+    guard activeAttempt == attempt else { return }
+    let (session, waiter) = (activeSession, activeWaiter)
+    (activeAttempt, activeSession, presentationContext, activeWaiter) = (nil, nil, nil, nil)
+    session?.cancel()
+    waiter?.resume(returning: .failure(.cancelled))
+  }
+  private func clearAttempt(_ attempt: UUID) {
+    guard activeAttempt == attempt else { return }
+    (activeAttempt, activeSession, presentationContext, activeWaiter) = (nil, nil, nil, nil)
+  }
   /// Presents the sign-in page and waits for the callback.
   public func authenticate(url: URL, callback: WebAuthenticationCallback, prefersEphemeralSession: Bool = false, anchorProvider: any WebAuthenticationAnchorProviding) async throws(WebAuthenticationError) -> URL {
     guard activeSession == nil else { throw .failed(message: "A sign-in is already in progress.") }
     guard let anchor = anchorProvider.presentationAnchor() else { throw .failed(message: "No window is available to present the sign-in sheet.") }
+    let attempt = UUID()
     let (context, waiter) = (SignInPresentationContext(anchor: anchor), OutcomeWaiter())
-    presentationContext = context
-    defer { (activeSession, presentationContext) = (nil, nil) }
+    (activeAttempt, presentationContext, activeWaiter) = (attempt, context, waiter)
+    defer { clearAttempt(attempt) }
     let outcome = await withTaskCancellationHandler {
       await withCheckedContinuation { (cont: OutcomeContinuation) in
         guard waiter.wait(cont) else { return }
         let session = makeSession(url, callback) { @Sendable callbackURL, err in waiter.resume(returning: Self.outcome(callbackURL: callbackURL, error: err)) }
         (session.presentationContextProvider, session.prefersEphemeralWebBrowserSession, activeSession) = (context, prefersEphemeralSession, session)
-        if !session.start() { waiter.resume(returning: .failure(.failed(message: "The sign-in session could not start."))) }
+        if !session.start() {
+          clearAttempt(attempt)
+          waiter.resume(returning: .failure(.failed(message: "The sign-in session could not start.")))
+        }
       }
-    } onCancel: { waiter.resume(returning: .failure(.cancelled)) }
-    if Task.isCancelled { activeSession?.cancel() }
+    } onCancel: {
+      if Thread.isMainThread {
+        MainActor.assumeIsolated { self.cancelAttempt(attempt) }
+      } else {
+        waiter.resume(returning: .failure(.cancelled))
+        Task { @MainActor in self.cancelAttempt(attempt) }
+      }
+    }
+    if Task.isCancelled { cancelAttempt(attempt) }
     return try outcome.get()
   }
   nonisolated static func outcome(callbackURL: URL?, error: (any Error)?) -> Result<URL, WebAuthenticationError> {
@@ -497,7 +526,15 @@ private final class OutcomeWaiter: Sendable {
     #if os(macOS)
       NSApplication.shared.keyWindow ?? NSApplication.shared.mainWindow
     #else
-      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first { $0.isKeyWindow }
+      let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+      let activeWindows = scenes.filter { $0.activationState == .foregroundActive }.flatMap(\.windows)
+      if let key = activeWindows.first(where: { $0.isKeyWindow && !$0.isHidden }) { return key }
+      if let key = activeWindows.first(where: \.isKeyWindow) { return key }
+      if let visible = activeWindows.first(where: { !$0.isHidden }) { return visible }
+      let inactiveWindows = scenes.filter { $0.activationState == .foregroundInactive }.flatMap(\.windows)
+      return inactiveWindows.first(where: { $0.isKeyWindow && !$0.isHidden })
+        ?? inactiveWindows.first(where: { !$0.isHidden })
+        ?? inactiveWindows.first
     #endif
   }
 }

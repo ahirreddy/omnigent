@@ -525,7 +525,7 @@ private final class SandboxControl: NativeLayoutView {
     fillPanel()
     let region = NativeScrollPane(content: panel)
     region.attachmentDidChange = { [weak model] in if !$0 { model?.isPresented = false } }
-    popover.present(region, size: panelSize, from: button, in: ctx)
+    if !popover.present(region, size: panelSize, from: button, in: ctx) { model.isPresented = false }
   }
   override func preferredSize(in _: ControlSizeLimit) -> CGSize { cgSize(30, 28) }
   override func arrange(in rect: CGRect) {

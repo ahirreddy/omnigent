@@ -7,6 +7,9 @@ import ImageIO
 public import OmnigentCoreFFI
 import VideoToolbox
 import os
+#if os(iOS)
+  import UIKit
+#endif
 
 /// Feeds access units to an `AVSampleBufferDisplayLayer`.
 public final class RemoteVideoRenderer {
@@ -31,6 +34,11 @@ public final class RemoteVideoRenderer {
   private var waitingForKeyframe = true
   private var keyframeRequested = false
   private var observers: [any NSObjectProtocol] = []
+  private var probeTask: Task<Void, Never>?
+  private var cachedProbes: [H264ParameterSets: HardwareDecodeReport] = [:]
+  #if os(iOS)
+    private var isBackgrounded = UIApplication.shared.applicationState == .background
+  #endif
   private static let log = Logger(subsystem: "ai.omnigent.remote-browser", category: "video")
   /// Creates a renderer.
   public init() {
@@ -39,10 +47,35 @@ public final class RemoteVideoRenderer {
     observers = [AVSampleBufferVideoRenderer.didFailToDecodeNotification, AVSampleBufferVideoRenderer.requiresFlushToResumeDecodingDidChangeNotification].map {
       NotificationCenter.default.addObserver(forName: $0, object: renderer, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.recoverIfNeeded() } }
     }
+    #if os(iOS)
+      observers += [
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.handleBackground() }
+        },
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.handleForeground() }
+        },
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.handleForeground() }
+        },
+        NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+          MainActor.assumeIsolated { self?.handleMediaServicesReset() }
+        },
+      ]
+    #endif
   }
-  isolated deinit { for obs in observers { NotificationCenter.default.removeObserver(obs) } }
+  isolated deinit {
+    probeTask?.cancel()
+    for obs in observers { NotificationCenter.default.removeObserver(obs) }
+  }
   /// Decodes and shows `frame`, or drops it while waiting for a keyframe.
   public func enqueue(_ frame: VideoFrame) {
+    #if os(iOS)
+      guard !isBackgrounded else {
+        waitingForKeyframe = true
+        return
+      }
+    #endif
     recoverIfNeeded()
     let renderer = layer.sampleBufferRenderer
     if frame.keyframe {
@@ -70,15 +103,58 @@ public final class RemoteVideoRenderer {
         videoSize = size
         videoSizeChanged(size)
       }
-      let report = HardwareDecodeReport.probe(desc)
-      hardwareDecode = report
-      Self.log.log(level: report.usingHardware ? .default : .error, "H.264 \(report.description, privacy: .public)")
+      if let cached = cachedProbes[sets] {
+        hardwareDecode = cached
+      } else {
+        probeHardwareDecode(for: sets)
+      }
       return true
     } catch {
       fail(error, reason: .decoderError)
       return false
     }
   }
+  private func probeHardwareDecode(for sets: H264ParameterSets) {
+    probeTask?.cancel()
+    probeTask = Task.detached(priority: .utility) { [weak self] in
+      guard !Task.isCancelled, let format = try? H264SampleBuffers.formatDescription(sets) else { return }
+      let report = HardwareDecodeReport.probe(format)
+      guard !Task.isCancelled else { return }
+      await MainActor.run {
+        guard let self, self.parameterSets == sets else { return }
+        #if os(iOS)
+          guard !self.isBackgrounded else { return }
+        #endif
+        if report.sessionCreated {
+          if self.cachedProbes.count >= 16 { self.cachedProbes.removeAll() }
+          self.cachedProbes[sets] = report
+        }
+        self.hardwareDecode = report
+        Self.log.log(level: report.usingHardware ? .default : .error, "H.264 \(report.description, privacy: .public)")
+      }
+    }
+  }
+  #if os(iOS)
+    private func handleBackground() {
+      isBackgrounded = true
+      probeTask?.cancel()
+      probeTask = nil
+    }
+    private func handleForeground() {
+      guard isBackgrounded else { return }
+      isBackgrounded = false
+      recoverAfterSuspension()
+    }
+    private func handleMediaServicesReset() {
+      guard !isBackgrounded else { return }
+      recoverAfterSuspension()
+    }
+    private func recoverAfterSuspension() {
+      layer.sampleBufferRenderer.flush()
+      keyframeRequested = false
+      awaitKeyframe(.flush)
+    }
+  #endif
   /// The colour along the top edge of the picture on screen.
   public func sampleTopEdge() -> RemoteEdgeColor? { layer.sampleBufferRenderer.displayedPixelBuffer().flatMap { RemoteEdgeColor.sample($0) } }
   /// Drops the shown picture and waits for the next keyframe, asking for one.
@@ -87,6 +163,9 @@ public final class RemoteVideoRenderer {
     awaitKeyframe(.flush)
   }
   private func recoverIfNeeded() {
+    #if os(iOS)
+      guard !isBackgrounded else { return }
+    #endif
     let renderer = layer.sampleBufferRenderer
     recover(failed: renderer.status == .failed, error: renderer.error, needsFlush: renderer.requiresFlushToResumeDecoding)
   }

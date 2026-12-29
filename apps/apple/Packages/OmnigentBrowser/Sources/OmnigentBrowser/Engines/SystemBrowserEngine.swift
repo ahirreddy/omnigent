@@ -103,6 +103,15 @@ final class SystemBrowserTab: NSObject, BrowserTab {
     SystemPageBridge.shared.register(self)
     observeWebView()
   }
+  isolated deinit {
+    for prompt in state.pendingPrompts {
+      prompt.cancelOrDeny()
+      prompt.base.withdraw(reason: "The tab was closed.")
+      state.remove(prompt.base)
+    }
+    observations.removeAll()
+    (webView.navigationDelegate, webView.uiDelegate) = (nil, nil)
+  }
   private func observeWebView() {
     func watch<Value>(_ keyPath: KeyPath<WKWebView, Value>, options: NSKeyValueObservingOptions = [.new]) -> NSKeyValueObservation {
       webView.observe(keyPath, options: options) { [weak self] _, _ in MainActor.assumeIsolated { self?.syncState() } }
@@ -195,9 +204,17 @@ final class SystemBrowserTab: NSObject, BrowserTab {
       // coverage:on
     #else
       // coverage:off
+      guard webView.window != nil else { throw .printFailed("The page is not in a window.") }
       let controller = UIPrintInteractionController.shared
       controller.printFormatter = webView.viewPrintFormatter()
-      controller.present(animated: true)
+      let presented: Bool
+      if UIDevice.current.userInterfaceIdiom == .pad || webView.traitCollection.horizontalSizeClass == .regular {
+        let anchor = CGRect(x: webView.bounds.midX, y: webView.bounds.minY + 44, width: 1, height: 1)
+        presented = controller.present(from: anchor, in: webView, animated: true)
+      } else {
+        presented = controller.present(animated: true)
+      }
+      guard presented else { throw .printFailed("The print sheet could not be presented.") }
       // coverage:on
     #endif
   }

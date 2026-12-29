@@ -63,6 +63,7 @@ final class ComposerActionButton: ContentButton {
   private var progress: NativeSpinner?
   override init(frame: CGRect) {
     super.init(frame: frame)
+    circle.zPosition = -1
     backingLayer?.insertSublayer(circle, at: 0)
     #if os(macOS)
       configureAccessibility(role: .button, isElement: true)
@@ -123,6 +124,11 @@ final class ComposerActionButton: ContentButton {
         circle.isHidden = true
         return
       }
+      #if !os(macOS)
+        if circle.superlayer === layer, layer.sublayers?.first !== circle {
+          layer.insertSublayer(circle, at: 0)
+        }
+      #endif
       let side = style.diameter
       circle.isHidden = false
       (circle.backgroundColor, circle.cornerRadius) = (style.fill.cgColor, style.radius)

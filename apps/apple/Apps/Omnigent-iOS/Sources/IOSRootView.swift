@@ -45,7 +45,7 @@ import UIKit
     _ application: UIApplication, configurationForConnecting session: UISceneSession,
     options: UIScene.ConnectionOptions
   ) -> UISceneConfiguration {
-    let cfg = UISceneConfiguration(name: "Workspace", sessionRole: session.role)
+    let cfg = UISceneConfiguration(name: nil, sessionRole: session.role)
     cfg.delegateClass = PhoneSceneDelegate.self
     return cfg
   }
@@ -63,13 +63,16 @@ final class PhoneSceneDelegate: UIResponder, UIWindowSceneDelegate {
       options?.userActivities.compactMap(PhoneWindowRequest.init(activity:)).first
       ?? scene.session.stateRestorationActivity.flatMap(PhoneWindowRequest.init(activity:))
     let (ctl, win) = (IOSRootView(request: req), UIWindow(windowScene: scene))
+    if let scheme = PhoneAppDelegate.theme.mode.colorScheme {
+      win.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+    }
     (win.rootViewController, window) = (ctl, win)
     win.makeKeyAndVisible()
     if let url = options?.urlContexts.first?.url
       ?? options?.userActivities.compactMap(\.webpageURL).first
     {
       ctl.receive(url)
-    } else if req == nil, let launch = IOSWorkspace.launchLink {
+    } else if let launch = IOSWorkspace.launchLink {
       ctl.receive(launch)
     }
   }
@@ -162,10 +165,28 @@ final class IOSRootView: OmnigentCommandController {
     #endif
     start = Task { [workspace] in if !Task.isCancelled { await workspace.start() } }
   }
+  private func applyInterfaceStyle(_ mode: AppearancePreference) -> Bool {
+    let style: UIUserInterfaceStyle =
+      mode.colorScheme.map { $0 == .dark ? .dark : .light } ?? .unspecified
+    var changed = false
+    if let window = view.window, window.overrideUserInterfaceStyle != style {
+      window.overrideUserInterfaceStyle = style
+      changed = true
+    }
+    if overrideUserInterfaceStyle != style {
+      overrideUserInterfaceStyle = style
+      changed = true
+    }
+    return changed
+  }
   @objc private func refresh() {
     guard isConnected else { return }
+    _ = applyInterfaceStyle(PhoneAppDelegate.theme.mode)
+    view.window?.updateTraitsIfNeeded()
+    updateTraitsIfNeeded()
     let short = traitCollection.verticalSizeClass == .compact
     host.traitOverrides.horizontalSizeClass = short ? .compact : traitCollection.horizontalSizeClass
+    host.updateTraitsIfNeeded()
     var ctx = NativeViewContext(view: host)
     (ctx.layoutWidth, ctx.hingePosture, ctx.sidebarToggle) = (
       short || traitCollection.horizontalSizeClass == .compact ? .compact : .regular, hinge, toggle
@@ -178,9 +199,12 @@ final class IOSRootView: OmnigentCommandController {
     let (ses, theme, active) = (
       workspace.session, PhoneAppDelegate.theme, workspace.phase == .active
     )
-    let style: UIUserInterfaceStyle =
-      theme.mode.colorScheme.map { $0 == .dark ? .dark : .light } ?? .unspecified
-    if overrideUserInterfaceStyle != style { overrideUserInterfaceStyle = style }
+    if applyInterfaceStyle(theme.mode) {
+      view.window?.updateTraitsIfNeeded()
+      updateTraitsIfNeeded()
+      host.updateTraitsIfNeeded()
+      ctx.resolveAppearance(of: host)
+    }
     (ctx.windowIsActive, ctx.appearsActive, ctx.windowRestoresTabs) = (active, active, true)
     ctx.apply(theme)
     ctx.appearanceSettings(theme)
@@ -244,6 +268,7 @@ final class IOSRootView: OmnigentCommandController {
   func disconnect() {
     isConnected = false
     start?.cancel()
+    start = nil
     changes.cancel()
     workspace.disconnect()
     (host.content, commands) = (nil, nil)
@@ -409,8 +434,14 @@ extension UIColor {
   }
   func disconnect() {
     tabRestoration.stop()
+    IOSBrowser.tabs.detach(window: windowID)
     pairingChanges.cancel()
     pairingTask?.cancel()
+    pairingTask = nil
+    pairedSession?.connection.disconnect()
+    directSession?.connection.disconnect()
+    pairedSession = nil
+    directSession = nil
   }
   func start() async {
     guard session == nil else { return }
@@ -462,7 +493,11 @@ extension UIColor {
     pairingTask = nil
     pairedSession?.connection.disconnect()
     pairedSession = next.map(ServerSession.paired)
-    if let session { tabRestoration.start(session: session, context: tabContext) }
+    if let session {
+      tabRestoration.start(session: session, context: tabContext)
+    } else {
+      tabRestoration.stop()
+    }
     if let next, let pairedSession {
       pairingTask = Task {
         if !Task.isCancelled {

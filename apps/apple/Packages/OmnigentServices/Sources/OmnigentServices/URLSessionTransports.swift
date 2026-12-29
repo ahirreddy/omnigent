@@ -50,6 +50,45 @@ func withDeadline<Value>(_ duration: Duration, onTimeout: @escaping @Sendable ()
 }
 func bigEndianBytes(_ value: UInt32) -> Data { Data([24, 16, 8, 0].map { UInt8(truncatingIfNeeded: value >> $0) }) }
 func readBigEndianUInt(_ bytes: some Sequence<UInt8>) -> Int { bytes.reduce(0) { ($0 << 8) | Int($1) } }
+private final class ReceiveWaiter: Sendable {
+  private enum State {
+    case idle, done
+    case waiting(CheckedContinuation<Data, any Error>)
+    case ready(Result<Data, any Error>)
+  }
+  private let state = Mutex(State.idle)
+  func install(_ continuation: CheckedContinuation<Data, any Error>) -> Bool {
+    let early = state.withLock { current -> Result<Data, any Error>? in
+      if case .ready(let result) = exchange(&current, .waiting(continuation)) {
+        current = .done
+        return result
+      }
+      return nil
+    }
+    if let early {
+      continuation.resume(with: early)
+      return false
+    }
+    return true
+  }
+  @discardableResult
+  func resume(with result: Result<Data, any Error>) -> Bool {
+    let outcome = state.withLock { current -> (won: Bool, continuation: CheckedContinuation<Data, any Error>?) in
+      switch current {
+      case .idle:
+        current = .ready(result)
+        return (true, nil)
+      case .waiting(let continuation):
+        current = .done
+        return (true, continuation)
+      case .ready, .done:
+        return (false, nil)
+      }
+    }
+    outcome.continuation?.resume(with: result)
+    return outcome.won
+  }
+}
 extension NWConnection {
   func sendAsync(_ content: Data) async throws {
     try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
@@ -57,12 +96,18 @@ extension NWConnection {
     }
   }
   func receiveChunk(maximumLength: Int, onEOF errorOnEOF: any Error) async throws -> Data {
-    try await withCheckedThrowingContinuation { done in
-      receive(minimumIncompleteLength: 1, maximumLength: maximumLength) { data, _, _, err in
-        if let err { done.resume(throwing: err) }
-        else if let data, !data.isEmpty { done.resume(returning: data) }
-        else { done.resume(throwing: errorOnEOF) }
+    let waiter = ReceiveWaiter()
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { done in
+        guard waiter.install(done) else { return }
+        receive(minimumIncompleteLength: 1, maximumLength: maximumLength) { data, _, _, err in
+          if let err { waiter.resume(with: .failure(err)) }
+          else if let data, !data.isEmpty { waiter.resume(with: .success(data)) }
+          else { waiter.resume(with: .failure(errorOnEOF)) }
+        }
       }
+    } onCancel: {
+      if waiter.resume(with: .failure(CancellationError())) { self.cancel() }
     }
   }
 }

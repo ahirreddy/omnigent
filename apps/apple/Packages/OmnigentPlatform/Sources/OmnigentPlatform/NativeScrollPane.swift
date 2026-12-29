@@ -152,8 +152,13 @@
       document.contentFrame = CGRect(x: originX, y: insets.top, width: contentWidth, height: prepare != nil ? naturalHeight : max(naturalHeight, size.height - insets.vertical))
     }
     content.place(in: document.contentFrame)
-    if let corrected, abs(origin - corrected) > 0.5 { move(to: corrected) }
-    if prepare != nil && abs(viewport.minY - (corrected ?? origin)) > 1 { requestLayout() }
+    if let corrected {
+      if abs(origin - corrected) > 0.5 { move(to: corrected) }
+      let maxOffset = max(0, document.frame.height - viewportSize.height)
+      let clampedTarget = min(maxOffset, max(0, corrected))
+      let clampedViewport = min(maxOffset, max(0, viewport.minY))
+      if abs(clampedViewport - clampedTarget) > 1 { requestLayout() }
+    }
   }
   private func arrangeHorizontal(_ viewportSize: CGSize) {
     let natural = content.contentSizeThatFits(width: nil)

@@ -178,9 +178,24 @@ private final class LaunchOptions: NativeSlot {
       }
     }
   #else
-    private func stylePlatformNameField() {}
+    private func stylePlatformNameField() {
+      name.field.borderStyle = .none
+      name.field.font = context.font(.callout)
+      if name.field.leftView == nil {
+        name.field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
+        name.field.leftViewMode = .always
+        name.field.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
+        name.field.rightViewMode = .always
+      }
+      refreshPlatformTray()
+    }
     private func installPlatformTray(on tray: NativeStack) {}
-    private func refreshPlatformTray() {}
+    private func refreshPlatformTray() {
+      name.field.setSurface(
+        background: context.tint(.surface), border: context.tint(.border),
+        borderWidth: context.colorSchemeContrast == .increased ? 1 : 0.5,
+        cornerRadius: Theme.Radius.small)
+    }
     private func stylePlatformChips() {}
   #endif
   private func addSandboxChoices() {

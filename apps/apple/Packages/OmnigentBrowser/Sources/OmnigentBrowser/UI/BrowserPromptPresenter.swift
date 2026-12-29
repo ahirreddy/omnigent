@@ -50,7 +50,10 @@ internal import os
     switch prompt {
     case .permission(let permission) where decidePermissionWithoutAsking(permission, tab: tab): return
     case .download(let download) where !downloadSettings.askBeforeDownload: saveWithoutAsking(download, tab: tab)
-    case .certificateError(let certificate): interstitials[ObjectIdentifier(tab)] = certificate
+    case .certificateError(let certificate):
+      let key = ObjectIdentifier(tab)
+      if let existing = interstitials[key], existing.id != certificate.id { existing.cancel() }
+      interstitials[key] = certificate
     default:
       queue.append((tab, prompt))
       presentNext()
@@ -59,7 +62,9 @@ internal import os
   /// Drops a withdrawn prompt and closes its sheet.
   public func tab(_ tab: any BrowserTab, didCancel prompt: BrowserPrompt) {
     queue.removeAll { $0.prompt.id == prompt.id }
-    if case .certificateError = prompt { interstitials[ObjectIdentifier(tab)] = nil }
+    if case .certificateError = prompt, interstitials[ObjectIdentifier(tab)]?.id == prompt.id {
+      interstitials[ObjectIdentifier(tab)] = nil
+    }
     if presentedPrompt?.id == prompt.id { dismissPresentedSheet() }
   }
   /// Hands the popup to `onOpenPopup`, or opens it in a window.
@@ -109,7 +114,8 @@ internal import os
     do { return try credentialStore.credential(for: prompt.space) } catch { tab.state.report(error) }
     return nil
   }
-  func sheetDidEnd() {
+  func sheetDidEnd(for id: UUID) {
+    guard presentedPrompt?.id == id else { return }
     (presentedPrompt, presentedSheet) = (nil, nil)
     presentNext()
   }
@@ -147,7 +153,7 @@ extension Logger { static let presenter = Logger.browser("presenter") }
       case .download(let download): showSavePanel(download, in: window)
       case .authentication(let auth): showAuth(auth, tab: tab, in: window)
       case .color(let color):
-        let observer = ColorPanelObserver(prompt: color) { [weak self] in self?.sheetDidEnd() }
+        let observer = ColorPanelObserver(prompt: color) { [weak self, id = color.id] in self?.sheetDidEnd(for: id) }
         presentedSheet = observer
         observer.show()
       case .certificateError: return false
@@ -159,11 +165,11 @@ extension Logger { static let presenter = Logger.browser("presenter") }
       else if let panel = presentedPanel { panel.cancel(nil) }
       else if presentedSheet is ColorPanelObserver { NSColorPanel.shared.close() }
     }
-    private func finishModal(_ sheet: AnyObject, _ done: @escaping @MainActor (NSApplication.ModalResponse) -> Void) -> @Sendable (NSApplication.ModalResponse) -> Void {
+    private func finishModal(_ sheet: AnyObject, for id: UUID, _ done: @escaping @MainActor (NSApplication.ModalResponse) -> Void) -> @Sendable (NSApplication.ModalResponse) -> Void {
       presentedSheet = sheet
       return { [weak self] response in MainActor.assumeIsolated {
         done(response)
-        self?.sheetDidEnd()
+        self?.sheetDidEnd(for: id)
       } }
     }
     private func makeAlert(_ copy: (title: String, message: String), buttons: [String]) -> NSAlert {
@@ -183,13 +189,13 @@ extension Logger { static let presenter = Logger.browser("presenter") }
       let alert = makeAlert(Self.dialogCopy(prompt), buttons: prompt.kind == .alert ? [accept] : [accept, "Cancel"])
       let field = prompt.kind == .prompt ? makeField(prompt.defaultText, id: "browser.dialog.text") : nil
       if let field { (field.frame, alert.accessoryView, alert.window.initialFirstResponder) = (NSRect(x: 0, y: 0, width: 300, height: 24), field, field) }
-      alert.beginSheetModal(for: window, completionHandler: finishModal(alert) { if $0 == .alertFirstButtonReturn { prompt.accept(text: field?.stringValue) } else { prompt.cancel() } })
+      alert.beginSheetModal(for: window, completionHandler: finishModal(alert, for: prompt.id) { if $0 == .alertFirstButtonReturn { prompt.accept(text: field?.stringValue) } else { prompt.cancel() } })
     }
     private func showPermission(_ prompt: BrowserPermissionPrompt, tab: any BrowserTab, in window: NSWindow) {
       let alert = makeAlert(Self.permissionCopy(prompt, persistent: tab.profile.persistence == .persistent), buttons: ["Allow", "Don't Allow"])
       alert.showsSuppressionButton = true
       if let button = alert.suppressionButton { (button.title, button.state) = ("Remember for this site", .on) }
-      alert.beginSheetModal(for: window, completionHandler: finishModal(alert) { [weak self] response in
+      alert.beginSheetModal(for: window, completionHandler: finishModal(alert, for: prompt.id) { [weak self] response in
         guard !prompt.isFinished else { return }
         if response == .alertFirstButtonReturn || response == .alertSecondButtonReturn {
           self?.recordPermission(prompt, allowed: response == .alertFirstButtonReturn, remember: alert.suppressionButton?.state == .on, tab: tab)
@@ -204,7 +210,7 @@ extension Logger { static let presenter = Logger.browser("presenter") }
       (remember.state, remember.isHidden) = (stored == nil ? .off : .on, tab.profile.persistence != .persistent)
       let stack = NativeStack(.vertical, spacing: 6, views: [username, password, remember])
       (stack.frame, alert.accessoryView, alert.window.initialFirstResponder) = (CGRect(x: 0, y: 0, width: 300, height: 84), stack, username)
-      alert.beginSheetModal(for: window, completionHandler: finishModal(alert) { [weak self] response in
+      alert.beginSheetModal(for: window, completionHandler: finishModal(alert, for: prompt.id) { [weak self] response in
         if response == .alertFirstButtonReturn {
           let credential = BrowserCredential(username: username.stringValue, password: password.stringValue)
           if remember.state == .on, !remember.isHidden { self?.rememberCredential(credential, for: prompt, tab: tab) }
@@ -224,7 +230,7 @@ extension Logger { static let presenter = Logger.browser("presenter") }
       }
       let types = Self.contentTypes(prompt)
       if !types.isEmpty { panel.allowedContentTypes = types }
-      panel.beginSheetModal(for: window, completionHandler: finishModal(panel) { response in
+      panel.beginSheetModal(for: window, completionHandler: finishModal(panel, for: prompt.id) { response in
         let urls = response == .OK ? ((panel as? NSOpenPanel)?.urls ?? panel.url.map { [$0] } ?? []) : []
         if urls.isEmpty { prompt.cancel() } else { prompt.choose(urls) }
       })
@@ -238,7 +244,7 @@ extension Logger { static let presenter = Logger.browser("presenter") }
     private func showSavePanel(_ prompt: BrowserDownloadPrompt, in window: NSWindow) {
       let panel = NSSavePanel()
       (panel.nameFieldStringValue, panel.directoryURL, panel.message) = (BrowserDownloadSettings.safeFileName(prompt.suggestedName), downloadSettings.directory, "Save the download from \(Self.host(prompt.url))")
-      panel.beginSheetModal(for: window, completionHandler: finishModal(panel) { if $0 == .OK, let url = panel.url { prompt.save(to: url) } else { prompt.cancel() } })
+      panel.beginSheetModal(for: window, completionHandler: finishModal(panel, for: prompt.id) { if $0 == .OK, let url = panel.url { prompt.save(to: url) } else { prompt.cancel() } })
     }
     func openInWindow(_ popup: BrowserPopup) { BrowserPopupWindowController.open(popup, presenter: self) }
   }
@@ -303,8 +309,18 @@ extension Logger { static let presenter = Logger.browser("presenter") }
 #else
   extension BrowserPromptPresenter {
     func showSheet(_ prompt: BrowserPrompt, for tab: any BrowserTab) -> Bool {
+      if case .download(let download) = prompt {
+        saveWithoutAsking(download, tab: tab)
+        return false
+      }
       guard let root = tab.platformView.containingController ?? tab.platformView.window?.rootViewController else {
         denyUnshowable(prompt, tab: tab, reason: "the tab is not in a window")
+        return false
+      }
+      var presenter = root
+      while let next = presenter.presentedViewController { presenter = next }
+      guard !presenter.isBeingDismissed, !presenter.isBeingPresented else {
+        denyUnshowable(prompt, tab: tab, reason: "a modal transition is already in progress")
         return false
       }
       let alert: UIAlertController
@@ -312,27 +328,36 @@ extension Logger { static let presenter = Logger.browser("presenter") }
       case .dialog(let dialog): alert = dialogAlert(dialog)
       case .permission(let permission): alert = permissionAlert(permission, tab: tab)
       case .authentication(let auth): alert = authAlert(auth, tab: tab)
-      case .download(let download):
-        download.save(to: downloadSettings.uniqueDestination(for: download.suggestedName))
-        return false
-      case .fileChooser, .color, .certificateError:
+      case .download, .fileChooser, .color, .certificateError:
         denyUnshowable(prompt, tab: tab, reason: "not supported on this platform")
         return false
       }
       presentedSheet = alert
-      (root.presentedViewController ?? root).present(alert, animated: true)
+      presenter.present(alert, animated: true)
       return true
     }
-    func dismissPresentedSheet() { (presentedSheet as? UIAlertController)?.dismiss(animated: true) { [weak self] in MainActor.assumeIsolated { self?.sheetDidEnd() } } }
+    func dismissPresentedSheet() {
+      guard let id = presentedPrompt?.id else { return }
+      guard let alert = presentedSheet as? UIAlertController, let presenter = alert.presentingViewController else {
+        sheetDidEnd(for: id)
+        return
+      }
+      let finish: @Sendable () -> Void = { [weak self] in MainActor.assumeIsolated { self?.sheetDidEnd(for: id) } }
+      if alert.presentedViewController != nil {
+        presenter.dismiss(animated: true, completion: finish)
+      } else {
+        alert.dismiss(animated: true, completion: finish)
+      }
+    }
     func openInWindow(_ popup: BrowserPopup) {
       if let url = popup.targetURL { popup.opener.load(url) }
       popup.tab.close()
     }
     private func makeAlert(_ copy: (title: String, message: String)) -> UIAlertController { UIAlertController(title: copy.title, message: copy.message, preferredStyle: .alert) }
-    private func addAction(to alert: UIAlertController, _ title: String, _ style: UIAlertAction.Style, _ run: @escaping @MainActor () -> Void) {
+    private func addAction(to alert: UIAlertController, for id: UUID, _ title: String, _ style: UIAlertAction.Style, _ run: @escaping @MainActor () -> Void) {
       alert.addAction(UIAlertAction(title: title, style: style) { [weak self] _ in MainActor.assumeIsolated {
         run()
-        self?.sheetDidEnd()
+        self?.sheetDidEnd(for: id)
       } })
     }
     private func addField(to alert: UIAlertController, placeholder: String? = nil, text: String?, secure: Bool = false, id: String) {
@@ -344,22 +369,22 @@ extension Logger { static let presenter = Logger.browser("presenter") }
     private func dialogAlert(_ prompt: BrowserDialogPrompt) -> UIAlertController {
       let alert = makeAlert(Self.dialogCopy(prompt))
       if prompt.kind == .prompt { addField(to: alert, text: prompt.defaultText, id: "browser.dialog.text") }
-      addAction(to: alert, prompt.kind == .beforeUnload ? "Leave" : "OK", .default) { [weak alert] in prompt.accept(text: alert?.textFields?.first?.text) }
-      if prompt.kind != .alert { addAction(to: alert, "Cancel", .cancel) { prompt.cancel() } }
+      addAction(to: alert, for: prompt.id, prompt.kind == .beforeUnload ? "Leave" : "OK", .default) { [weak alert] in prompt.accept(text: alert?.textFields?.first?.text) }
+      if prompt.kind != .alert { addAction(to: alert, for: prompt.id, "Cancel", .cancel) { prompt.cancel() } }
       return alert
     }
     private func permissionAlert(_ prompt: BrowserPermissionPrompt, tab: any BrowserTab) -> UIAlertController {
       let alert = makeAlert(Self.permissionCopy(prompt, persistent: tab.profile.persistence == .persistent))
-      addAction(to: alert, "Allow", .default) { [weak self] in self?.recordPermission(prompt, allowed: true, remember: true, tab: tab) }
-      addAction(to: alert, "Don't Allow", .cancel) { [weak self] in self?.recordPermission(prompt, allowed: false, remember: true, tab: tab) }
+      addAction(to: alert, for: prompt.id, "Allow", .default) { [weak self] in self?.recordPermission(prompt, allowed: true, remember: true, tab: tab) }
+      addAction(to: alert, for: prompt.id, "Don't Allow", .cancel) { [weak self] in self?.recordPermission(prompt, allowed: false, remember: true, tab: tab) }
       return alert
     }
     private func authAlert(_ prompt: BrowserAuthPrompt, tab: any BrowserTab) -> UIAlertController {
       let (alert, stored) = (makeAlert(Self.authCopy(prompt.space)), storedCredential(for: prompt, tab: tab))
       addField(to: alert, placeholder: "User name", text: stored?.username, id: "browser.auth.username")
       addField(to: alert, placeholder: "Password", text: stored?.password, secure: true, id: "browser.auth.password")
-      addAction(to: alert, "Sign In", .default) { [weak alert] in prompt.respond(BrowserCredential(username: alert?.textFields?.first?.text ?? "", password: alert?.textFields?.last?.text ?? "")) }
-      addAction(to: alert, "Cancel", .cancel) { prompt.cancel() }
+      addAction(to: alert, for: prompt.id, "Sign In", .default) { [weak alert] in prompt.respond(BrowserCredential(username: alert?.textFields?.first?.text ?? "", password: alert?.textFields?.last?.text ?? "")) }
+      addAction(to: alert, for: prompt.id, "Cancel", .cancel) { prompt.cancel() }
       return alert
     }
   }

@@ -239,9 +239,49 @@ private final class ShellBody: NativeLayoutView {
     initialStrip = false
     selection.bind(key: 0, { shell.selection.value }, update: { [weak self] destination in
       guard let self else { return }
+      syncNonSessionHeader(for: destination)
       panes.selected(destination)
       showDetail()
     })
+  }
+  private func syncNonSessionHeader(for destination: SidebarDestination?) {
+    switch destination {
+    case .session, .nestedSession:
+      return
+    case .newSession:
+      panes.showConversation(nil)
+      panes.title("New session", subtitle: "")
+    case .inbox:
+      panes.showConversation(nil)
+      panes.title("Inbox", subtitle: "")
+    case .canvas:
+      panes.showConversation(nil)
+      panes.title("Canvas", subtitle: "")
+    case .automations:
+      panes.showConversation(nil)
+      panes.title("Automations", subtitle: "")
+    case .workflows:
+      panes.showConversation(nil)
+      panes.title("Workflows", subtitle: "")
+    case .usage:
+      panes.showConversation(nil)
+      panes.title("Usage", subtitle: "")
+    case .project(let id):
+      panes.showConversation(nil)
+      let name = currentSidebar?.projectsByID[id]?.name ?? currentSidebar?.projects.first(where: { $0.id == id })?.name
+      panes.title(name ?? "Project", subtitle: "")
+    case .grid(let id):
+      panes.showConversation(nil)
+      let name = currentSidebar?.grids.first(where: { $0.id == id })?.title
+      panes.title(name ?? "Grid", subtitle: "")
+    case .extensionPage:
+      panes.showConversation(nil)
+      let name = currentSidebar?.extensionEntries.first(where: { $0.destination == destination })?.label
+      panes.title(name ?? "Extension", subtitle: "")
+    case nil:
+      panes.showConversation(nil)
+      panes.title("Omnigent", subtitle: "")
+    }
   }
   private func publishCommands(in context: NativeViewContext) {
     var commands = activeCommands ?? self.context

@@ -96,13 +96,16 @@ public import os
   public let webTransports: LocalWebAppBridge.Transports?
   @ObservationIgnored var uploadHTTP: (any HttpTransport)?
   let relay = CoreEventRelay()
-  var eventWaiters: [(target: Int, resume: CheckedContinuation<Void, Never>)] = []
-  private var pump: Task<Void, Never>?
-  private var preferenceWatch: Task<Void, Never>?
+  @ObservationIgnored var eventWaiters: [(target: Int, resume: CheckedContinuation<Void, Never>)] = []
+  @ObservationIgnored private var pumpFinished = false
+  @ObservationIgnored private var pump: Task<Void, Never>?
+  @ObservationIgnored private var preferenceWatch: Task<Void, Never>?
   @ObservationIgnored var offeredPagesReload: Task<Void, Never>?
+  @ObservationIgnored var extensionsReload: Task<Void, Never>?
   @ObservationIgnored var offeredPagesIssueID: Int?
   @ObservationIgnored var offeredPagesRetryDelay: (Int) -> Duration = ConnectionStore
     .offeredPagesBackoff
+  @ObservationIgnored private var isForegrounding = false
   private var attempt = 0
   private var nextIssueID = 0
   private var signedInUserID: String?
@@ -122,6 +125,10 @@ public import os
       sessionList.hostReads.reload = { [weak self] in self?.reloadHosts() }
       _ = core.subscribe(listener: relay)
       pump = Task { [weak self, relay] in
+        defer {
+          self?.pumpFinished = true
+          self?.resumeAllEventWaiters()
+        }
         for await _ in relay.wakes {
           guard let self else { return }
           for event in relay.drain() { apply(event) }
@@ -163,24 +170,35 @@ public import os
     pump?.cancel()
     preferenceWatch?.cancel()
     offeredPagesReload?.cancel()
+    extensionsReload?.cancel()
     relay.finish()
+    pumpFinished = true
+    resumeAllEventWaiters()
     core?.shutdown()
   }
+  private func resumeAllEventWaiters() {
+    guard !eventWaiters.isEmpty else { return }
+    let pending = eventWaiters
+    eventWaiters.removeAll()
+    for waiter in pending { waiter.resume.resume() }
+  }
   /// Runs discovery against `serverURL` and publishes the outcome in ``state``.
-  public func discover(serverURL: String) async {
+  public func discover(serverURL: String) async { _ = await runDiscover(serverURL: serverURL) }
+  private func runDiscover(serverURL: String) async -> Int {
     let trimmed = serverURL.trimmed
     attempt += 1
     let current = attempt
     state = .loading(serverURL: trimmed)
     guard let core else {
       state = .failed(serverURL: trimmed, message: issues.last?.error.message ?? "No core")
-      return
+      return current
     }
     let next: State
     do { next = .connected(try await core.discoverServer(serverUrl: trimmed)) } catch {
       next = .failed(serverURL: trimmed, message: Self.describe(error))
     }
     if current == attempt { state = next }
+    return current
   }
   /// Signs in with a username and password (accounts mode).
   public func signIn(username: String, password: String) async -> ConnectedServer? {
@@ -392,6 +410,9 @@ public import os
   public func refreshSessions() { core?.refreshSessions() }
   /// The app returned to the foreground or the Mac woke.
   public func foreground() {
+    guard !isForegrounding else { return }
+    isForegrounding = true
+    defer { isForegrounding = false }
     core?.foreground()
     reloadOfferedPages()
   }
@@ -575,21 +596,24 @@ extension ConnectionStore {
   }
   /// Discovers `serverURL`, then connects.
   public func connect(serverURL: String, expectedUserID: String? = nil) async {
-    await discover(serverURL: serverURL)
-    guard let core, discovery != nil else { return }
+    let current = await runDiscover(serverURL: serverURL)
+    guard current == attempt, let core, discovery != nil else { return }
     let adminOn = Self.adminViewKey(for: serverURL).map { !UserDefaults.standard.bool(forKey: $0) }
     core.setAdminView(enabled: adminOn ?? true)
     do {
       let connected = try await core.connect(serverUrl: serverURL, expectedUserId: expectedUserID)
       await eventsSentSoFarApplied()
+      guard current == attempt else { return }
       phase = connected
       observeReachability()
-    } catch { record(scope: .connection, coreError(error)) }
+    } catch {
+      if current == attempt { record(scope: .connection, coreError(error)) }
+    }
   }
   /// Returns once every event the core has sent by now is applied.
   public func eventsSentSoFarApplied() async {
     let target = relay.eventsSent
-    guard eventsApplied < target else { return }
+    guard !pumpFinished, eventsApplied < target else { return }
     await withCheckedContinuation { eventWaiters.append((target, $0)) }
   }
   private func connectionChanged(_ phase: ConnectionPhase) {
@@ -654,7 +678,7 @@ extension ConnectionStore {
     for open in workspaceStores.keys {
       withMutation(keyPath: \.[fileChangesIn: open]) { fileChangeCounts[open, default: 0] += 1 }
     }
-    foreground()
+    if !isForegrounding { foreground() }
   }
   private static let savedCopyLogger = Logger(subsystem: "ai.omnigent", category: "message-cache")
   /// Whether the sidebar and open sessions show what this device saved.
@@ -706,9 +730,12 @@ extension ConnectionStore {
     let owner = "\(server.baseUrl)\n\(server.userId)"
     pages.offeredBelong(to: owner)
     workflows?.belong(to: owner)
+    extensionsReload?.cancel()
     if let extensions {
       extensions.belong(to: owner)
-      Task { await extensions.reload() }
+      extensionsReload = Task { await extensions.reload() }
+    } else {
+      extensionsReload = nil
     }
     offeredPagesReload?.cancel()
     offeredPagesReload = Task { [weak self] in

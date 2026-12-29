@@ -85,6 +85,11 @@
       list.collectionViewLayout.invalidateLayout()
       if let sel = pres.state.selectedID { zoom(id: sel, opening: true) {} }
     }
+    isolated deinit {
+      zoomAnim?.stopAnimation(true)
+      zoomOrig?.isHidden = false
+      zoomSnap?.removeFromSuperview()
+    }
     override func viewDidDisappear(_ animated: Bool) {
       super.viewDidDisappear(animated)
       cancelZoom()
@@ -161,20 +166,29 @@
       guard !isClosing, let pres else { return }
       isClosing = true
       guard let tabID, tabs[tabID] != nil else {
+        isClosing = false
         pres.dismiss()
         return
       }
       if tabID != pres.state.selectedID { pres.actions.select(tabID) }
-      zoom(id: tabID, opening: false, completion: pres.dismiss)
+      zoom(id: tabID, opening: false) { [weak self] in
+        self?.isClosing = false
+        pres.dismiss()
+      }
     }
-    private func cancelZoom() {
+    private func cancelZoom(finishPendingDismiss: Bool = true) {
+      let wasClosing = isClosing
       zoomAnim?.stopAnimation(true)
       zoomOrig?.isHidden = false
       zoomSnap?.removeFromSuperview()
       (zoomAnim, zoomOrig, zoomSnap) = (nil, nil, nil)
+      if finishPendingDismiss, wasClosing {
+        isClosing = false
+        pres?.dismiss()
+      }
     }
     private func zoom(id: String, opening: Bool, completion: @escaping () -> Void) {
-      cancelZoom()
+      cancelZoom(finishPendingDismiss: false)
       guard let tab = tabs[id], let path = source.indexPath(for: id), view.window != nil else {
         completion()
         return
@@ -212,6 +226,7 @@
       guard !isClosing, let pres else { return }
       isClosing = true
       action(pres)
+      isClosing = false
       pres.dismiss()
     }
     private func openAt(_ path: IndexPath) { if let id = source.itemIdentifier(for: path), tabs[id] != nil { open(id) } }
@@ -404,8 +419,12 @@
       let ctrl = MobileTabOverviewController()
       ctrl.modalPresentationStyle = .overFullScreen
       configureGrid(ctrl, for: overview)
+      guard presentFromFront(ctrl, animated: false), ctrl.presentingViewController != nil else {
+        self.overview = nil
+        overview.dismiss()
+        return
+      }
       grid = ctrl
-      presentFromFront(ctrl, animated: false)
       ctrl.presentationController?.delegate = self
     }
     private func configureGrid(_ ctrl: MobileTabOverviewController, for overview: TabGridOverview) {
@@ -415,9 +434,11 @@
     }
     func presentationControllerDidDismiss(_ ctrl: UIPresentationController) { if ctrl.presentedViewController === grid { overview?.dismiss() } }
     func stopOverview() {
-      overview = nil
-      if let cur = grid, cur.presentingViewController != nil, !cur.isBeingDismissed { cur.dismiss(animated: false) }
-      grid = nil
+      let cur = grid
+      (overview, grid) = (nil, nil)
+      if let cur, let presenter = cur.presentingViewController, !cur.isBeingDismissed {
+        presenter.dismiss(animated: false)
+      }
     }
   }
   /// Window-scoped in-memory snapshot cache for tab overview previews.

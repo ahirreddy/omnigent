@@ -622,6 +622,7 @@ final class WindowTabEffects: NSObject {
   private var previousPages: WindowPages?
   private var closeTarget: TabPageOwner?
   private var closeTask, restoration: Task<Void, Never>?
+  private var restorationBinding: TabRestorationBinding?
   private weak var owner: ServerSession?
   struct Actions {
     let restored: @MainActor (NavTarget?) -> Void
@@ -658,7 +659,8 @@ final class WindowTabEffects: NSObject {
     if owned {
       navigation.cancel()
       restoration?.cancel()
-      (previousPages, restoration) = (nil, nil)
+      if let restorationBinding { WindowTabRestoration.release(restorationBinding) }
+      (previousPages, restoration, restorationBinding) = (nil, nil, nil)
     } else {
       navigation.bind(
         key: ObjectIdentifier(tabs.session),
@@ -678,6 +680,7 @@ final class WindowTabEffects: NSObject {
       if restoration == nil {
         let binding = TabRestorationBinding(
           session: tabs.session, context: tabs.context, restored: actions.restored)
+        restorationBinding = binding
         restoration = Task { await binding.observe() }
       }
     }
@@ -754,9 +757,12 @@ final class WindowTabEffects: NSObject {
     reportCommands?(nil)
     closeTask?.cancel()
     restoration?.cancel()
+    if let restorationBinding { WindowTabRestoration.release(restorationBinding) }
     if !showingOverview.value { owner?.tabs.previews.clear() }
     (published, reportCommands, closeTask, closeTarget) = (nil, nil, nil, nil)
-    (previousViewed, previousPages, restoration, owner) = (nil, nil, nil, nil)
+    (previousViewed, previousPages, restoration, restorationBinding, owner) = (
+      nil, nil, nil, nil, nil
+    )
     (overview.content, picker.content) = (nil, nil)
     (showingOverview.value, choosingSession.value) = (false, false)
   }
@@ -914,25 +920,49 @@ public final class WindowTabRestoration {
   /// Shared by the native window and any hosted controls.
   public let navigation = WindowPageSelection()
   private weak var session: ServerSession?
+  private var binding: TabRestorationBinding?
   private var task: Task<Void, Never>?
   /// Creates a window's restoration owner.
   public init() {}
-  deinit { task?.cancel() }
+  isolated deinit { stop() }
   /// Starts observing a session once, independently of connected content mounting or focus.
   public func start(session: ServerSession, context: TabWindowContext) {
     guard self.session !== session else { return }
-    stop()
+    stop(unbind: true)
     self.session = session
     let navigation = navigation
     let binding = TabRestorationBinding(session: session, context: context) { saved in
       session.restoreTabPage(saved, current: navigation.selection) { navigation.selection = $0 }
     }
+    self.binding = binding
     task = Task { await binding.observe(navigation: navigation) }
   }
   /// Stops before the window releases its persisted page and browser registrations.
   public func stop() {
+    #if os(iOS)
+      stop(unbind: true)
+    #else
+      stop(unbind: false)
+    #endif
+  }
+  private func stop(unbind shouldUnbind: Bool) {
     task?.cancel()
-    (task, session) = (nil, nil)
+    if shouldUnbind, let binding {
+      Self.release(binding)
+    }
+    (task, binding, session) = (nil, nil, nil)
+  }
+  static func release(_ binding: TabRestorationBinding) {
+    let tabs = binding.session.tabs
+    (tabs.onChange, tabs.shareTabs, tabs.loadSaved) = (nil, nil, nil)
+    (tabs.onUnavailable, tabs.onListed, tabs.onRemove) = (nil, nil, nil)
+    (tabs.willClose, tabs.pageInUse) = (nil, nil)
+    if let old = tabs.savedTabAccount {
+      binding.context.persistence?.unregister(
+        window: binding.context.window, server: old.server, keepRecord: true, viewerID: old.viewer)
+      tabs.savedTabAccount = nil
+    }
+    binding.context.browser?.detach(window: binding.context.window)
   }
 }
 struct ShellCloseTarget {

@@ -82,8 +82,25 @@ extension NativeStepperBase {
     fileprivate var boundsPair: (Double, Double) { get { (minValue, maxValue) } set { (minValue, maxValue) = newValue } }
     fileprivate var stepAmount: Double { get { increment } set { increment = newValue } }
   #else
-    fileprivate var boundsPair: (Double, Double) { get { (minimumValue, maximumValue) } set { (minimumValue, maximumValue) = newValue } }
-    fileprivate var stepAmount: Double { get { stepValue } set { stepValue = newValue } }
+    fileprivate var boundsPair: (Double, Double) {
+      get { (minimumValue, maximumValue) }
+      set {
+        guard newValue.0.isFinite, newValue.1.isFinite else { return }
+        let lower = newValue.0
+        let upper = max(newValue.1, lower + max(.ulpOfOne, lower.ulp))
+        if lower >= maximumValue {
+          maximumValue = upper
+          minimumValue = lower
+        } else {
+          minimumValue = lower
+          maximumValue = upper
+        }
+      }
+    }
+    fileprivate var stepAmount: Double {
+      get { stepValue }
+      set { if newValue.isFinite, newValue > 0 { stepValue = newValue } }
+    }
   #endif
 }
 /// Cross-platform system text label.
@@ -488,6 +505,7 @@ public final class NativeChoicePicker: NativeChoicePickerBase {
       (showsMenuAsPrimaryAction, changesSelectionAsPrimaryAction) = (true, true)
       var style = UIButton.Configuration.plain()
       style.indicator = .popup
+      style.titleLineBreakMode = .byTruncatingTail
       configuration = style
     #endif
     identifyOptional(id, label: label)
@@ -531,6 +549,9 @@ public final class NativeChoicePicker: NativeChoicePickerBase {
       let resolved = resolvedSelectedItem()
       let activeID = resolved.map(itemID(for:))
       configuration?.title = resolved?.title
+      setNeedsUpdateConfiguration()
+      updateConfiguration()
+      invalidateIntrinsicContentSize()
       guard !items.isEmpty else {
         menu = nil
         return

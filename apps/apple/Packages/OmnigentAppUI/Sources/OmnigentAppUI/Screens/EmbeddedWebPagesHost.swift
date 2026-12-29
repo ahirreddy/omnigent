@@ -62,13 +62,18 @@ struct EmbeddedWebRoutes {
   @ObservationIgnored private weak var connection: ConnectionStore?
   @ObservationIgnored private var bridge: LocalWebAppBridge?
   @ObservationIgnored private var startTask: Task<Void, Never>?
+  @ObservationIgnored private var recoveryTask: (id: UUID, task: Task<Bool, Never>)?
   @ObservationIgnored private var boundAccount: String?
   @ObservationIgnored private var boundGeneration: UInt64 = 0
   @ObservationIgnored private var serverBaseURL: String?
   @ObservationIgnored private var slots: [WebSPASlot] = []
   @ObservationIgnored private var webDataStore = WKWebsiteDataStore.nonPersistent()
   @ObservationIgnored private var observers: [any NSObjectProtocol] = []
-  private static let maxWarmSlots = 6
+  #if os(iOS)
+    private static let maxWarmSlots = 2
+  #else
+    private static let maxWarmSlots = 6
+  #endif
 
   convenience init(session: ServerSession) {
     self.init(connection: session.connection)
@@ -92,6 +97,28 @@ struct EmbeddedWebRoutes {
           queue: .main
         ) { [weak self] _ in
           MainActor.assumeIsolated { self?.syncAppearanceToAllSlots() }
+        })
+    #else
+      for name in [
+        UIApplication.willEnterForegroundNotification,
+        UIApplication.didBecomeActiveNotification,
+      ] {
+        observers.append(
+          NotificationCenter.default.addObserver(
+            forName: name,
+            object: nil,
+            queue: .main
+          ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.ensureBridgeAlive() }
+          })
+      }
+      observers.append(
+        NotificationCenter.default.addObserver(
+          forName: UIApplication.didReceiveMemoryWarningNotification,
+          object: nil,
+          queue: .main
+        ) { [weak self] _ in
+          MainActor.assumeIsolated { self?.evictIdleSlots() }
         })
     #endif
   }
@@ -168,6 +195,8 @@ struct EmbeddedWebRoutes {
   func reset() {
     startTask?.cancel()
     startTask = nil
+    recoveryTask?.task.cancel()
+    recoveryTask = nil
     for slot in slots { slot.teardown() }
     slots.removeAll()
     webDataStore = .nonPersistent()
@@ -176,6 +205,86 @@ struct EmbeddedWebRoutes {
     boundAccount = nil
     boundGeneration = 0
     availability = .idle
+  }
+
+  /// Checks whether the loopback bridge survived background suspension and recovers active slots if restarted.
+  func ensureBridgeAlive() {
+    _ = beginBridgeRecoveryTask()
+  }
+
+  fileprivate func ensureBridgeAliveAsync() async -> Bool {
+    guard let task = beginBridgeRecoveryTask() else {
+      if case .ready = availability, bridge != nil { return true }
+      return false
+    }
+    return await task.value
+  }
+
+  private func beginBridgeRecoveryTask() -> Task<Bool, Never>? {
+    if let existing = recoveryTask { return existing.task }
+    guard case .ready = availability, let currentBridge = bridge else { return nil }
+    let id = UUID()
+    let task = Task { [weak self, weak currentBridge] () -> Bool in
+      defer {
+        if self?.recoveryTask?.id == id { self?.recoveryTask = nil }
+      }
+      guard let self, let currentBridge else { return false }
+      do {
+        let restarted = try await currentBridge.ensureAlive()
+        guard !Task.isCancelled, self.bridge === currentBridge else { return false }
+        if restarted { self.recoverSlotsAfterBridgeRestart() }
+        return true
+      } catch {
+        guard !Task.isCancelled, self.bridge === currentBridge else { return false }
+        self.markUnavailable()
+        return false
+      }
+    }
+    recoveryTask = (id, task)
+    return task
+  }
+
+  private func recoverSlotsAfterBridgeRestart() {
+    evictIdleSlots()
+    for slot in slots {
+      slot.rebootstrapAfterBridgeRestart()
+    }
+  }
+
+  private func evictIdleSlots() {
+    var mounted: [WebSPASlot] = []
+    for slot in slots {
+      if slot.owner == nil {
+        slot.teardown()
+      } else {
+        mounted.append(slot)
+      }
+    }
+    slots = mounted
+  }
+
+  private func markUnavailable() {
+    startTask?.cancel()
+    startTask = nil
+    recoveryTask?.task.cancel()
+    recoveryTask = nil
+    for slot in slots { slot.teardown() }
+    slots.removeAll()
+    webDataStore = .nonPersistent()
+    bridge?.stop()
+    bridge = nil
+    availability = .unavailable
+  }
+
+  fileprivate func handleIdleSlotTerminated(_ slot: WebSPASlot) {
+    guard slot.owner == nil else { return }
+    slots.removeAll { $0 === slot }
+    slot.teardown()
+  }
+
+  fileprivate func handleSlotTerminationExhausted(_ slot: WebSPASlot) {
+    guard slots.contains(where: { $0 === slot }) else { return }
+    markUnavailable()
   }
 
   /// Releases and tears down any warm slot explicitly pinned to `key` (e.g. when a workspace tab closes).
@@ -263,6 +372,7 @@ struct EmbeddedWebRoutes {
     let created = WebSPASlot(
       owner: owner,
       slotKey: slotKey,
+      host: self,
       bridge: bridge,
       dataStore: webDataStore,
       mountPath: mountPath,
@@ -714,11 +824,14 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
   private static let handlerName = "omnigentHost"
   private static let archivedRetentionDaysKey = "omnigent:archived-retention-days"
+  private static let maxTerminationRetries = 2
+  private static let terminationWindow: Duration = .seconds(30)
 
   var owner: ObjectIdentifier?
   var slotKey: String?
   let nonScrolling: Bool
   let webView: WKWebView
+  private weak var host: EmbeddedWebPagesHost?
   private let bridge: LocalWebAppBridge
   private let mountPath: String
   private let publicBaseURL: String?
@@ -726,6 +839,10 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
   private var routes: EmbeddedWebRoutes
   private var currentPath: String
   private var hasFinishedInitialLoad = false
+  private var loadedOrigin: URL?
+  private var hasRetriedProvisionalFailure = false
+  private var terminationTimestamps: [ContinuousClock.Instant] = []
+  private var recoveryTask: Task<Void, Never>?
   private var pendingChosenIdea: String?
   fileprivate var lastEmbeddedHeight: (height: CGFloat, available: Bool)?
   private(set) var lastAppearance: WebAppearanceSnapshot
@@ -733,6 +850,7 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
   init(
     owner: ObjectIdentifier,
     slotKey: String?,
+    host: EmbeddedWebPagesHost,
     bridge: LocalWebAppBridge,
     dataStore: WKWebsiteDataStore,
     mountPath: String,
@@ -746,6 +864,7 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     self.owner = owner
     self.slotKey = slotKey
     self.nonScrolling = nonScrolling
+    self.host = host
     self.bridge = bridge
     self.mountPath = mountPath
     self.publicBaseURL = publicBaseURL
@@ -826,16 +945,31 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
 
   func detachOwner() {
     owner = nil
+    recoveryTask?.cancel()
+    recoveryTask = nil
     webView.removeFromSuperview()
   }
 
   func teardown() {
     owner = nil
+    recoveryTask?.cancel()
+    recoveryTask = nil
     webView.stopLoading()
     webView.navigationDelegate = nil
     webView.uiDelegate = nil
     webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.handlerName)
     webView.removeFromSuperview()
+  }
+
+  isolated deinit {
+    recoveryTask?.cancel()
+  }
+
+  func rebootstrapAfterBridgeRestart() {
+    recoveryTask?.cancel()
+    recoveryTask = nil
+    hasRetriedProvisionalFailure = false
+    loadBootstrap(nextPath: currentPath)
   }
 
   func update(
@@ -861,6 +995,7 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     }
     guard path != currentPath else { return }
     currentPath = path
+    hasRetriedProvisionalFailure = false
     if hasFinishedInitialLoad {
       navigateInSPA(to: path)
     } else {
@@ -891,7 +1026,11 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
 
   private func loadBootstrap(nextPath: String) {
     hasFinishedInitialLoad = false
-    guard let url = bridge.bootstrapURL(nextPath: nextPath) else { return }
+    loadedOrigin = bridge.originURL
+    guard let url = bridge.bootstrapURL(nextPath: nextPath) else {
+      if owner != nil { host?.ensureBridgeAlive() }
+      return
+    }
     webView.load(URLRequest(url: url))
   }
 
@@ -1053,13 +1192,65 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
     hasFinishedInitialLoad = true
+    hasRetriedProvisionalFailure = false
     let js = "window.__omnigentSyncAppearance && window.__omnigentSyncAppearance(\(lastAppearance.jsonLiteral()));"
     webView.evaluateJavaScript(js, completionHandler: nil)
     if let pendingChosenIdea { setChosenIdea(pendingChosenIdea) }
   }
 
+  func webView(
+    _ webView: WKWebView,
+    didFailProvisionalNavigation navigation: WKNavigation?,
+    withError error: any Error
+  ) {
+    let nsError = error as NSError
+    guard !(nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) else {
+      return
+    }
+    guard owner != nil, !hasRetriedProvisionalFailure else { return }
+    let failedURL = (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? webView.url
+    guard isBridgeOrLoopbackURL(failedURL) else { return }
+    if let failedURL, let currentOrigin = bridge.originURL,
+      failedURL.port != currentOrigin.port, loadedOrigin == currentOrigin
+    {
+      return
+    }
+    hasRetriedProvisionalFailure = true
+    let failedOrigin = loadedOrigin
+    recoveryTask?.cancel()
+    recoveryTask = Task { [weak self] in
+      guard let self else { return }
+      let alive = await self.host?.ensureBridgeAliveAsync() ?? false
+      guard !Task.isCancelled, alive, self.owner != nil else { return }
+      if self.loadedOrigin == failedOrigin {
+        self.loadBootstrap(nextPath: self.currentPath)
+      }
+    }
+  }
+
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-    loadBootstrap(nextPath: currentPath)
+    hasFinishedInitialLoad = false
+    guard owner != nil else {
+      host?.handleIdleSlotTerminated(self)
+      return
+    }
+    let now = ContinuousClock.now
+    terminationTimestamps.removeAll { $0.duration(to: now) > Self.terminationWindow }
+    guard terminationTimestamps.count < Self.maxTerminationRetries else {
+      host?.handleSlotTerminationExhausted(self)
+      return
+    }
+    terminationTimestamps.append(now)
+    let failedOrigin = loadedOrigin
+    recoveryTask?.cancel()
+    recoveryTask = Task { [weak self] in
+      guard let self else { return }
+      let alive = await self.host?.ensureBridgeAliveAsync() ?? false
+      guard !Task.isCancelled, alive, self.owner != nil else { return }
+      if self.loadedOrigin == failedOrigin {
+        self.loadBootstrap(nextPath: self.currentPath)
+      }
+    }
   }
 
   func webView(
@@ -1196,19 +1387,63 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
       }
     }
   #else
+    /// Guarantees WebKit's JavaScript panel completion handler runs exactly once, even if dismissed externally.
+    private final class OnceCompletion<Value> {
+      private var handler: (@MainActor (Value) -> Void)?
+      private let fallback: Value
+
+      init(fallback: Value, _ handler: @escaping @MainActor (Value) -> Void) {
+        self.fallback = fallback
+        self.handler = handler
+      }
+
+      isolated deinit {
+        if let handler {
+          self.handler = nil
+          handler(fallback)
+        }
+      }
+
+      func call(_ value: Value) {
+        guard let handler else { return }
+        self.handler = nil
+        handler(value)
+      }
+    }
+
+    private func readyAlertPresenter() -> UIViewController? {
+      guard webView.window != nil,
+        var current = webView.containingController ?? webView.window?.rootViewController
+      else { return nil }
+      while let presented = current.presentedViewController, presented !== current {
+        if presented.isBeingDismissed { return nil }
+        current = presented
+      }
+      guard current.presentedViewController == nil,
+        !current.isBeingDismissed,
+        !current.isBeingPresented,
+        current.viewIfLoaded?.window != nil
+      else { return nil }
+      return current
+    }
+
     func webView(
       _ webView: WKWebView,
       runJavaScriptAlertPanelWithMessage message: String,
       initiatedByFrame frame: WKFrameInfo,
       completionHandler: @escaping @MainActor () -> Void
     ) {
-      guard let presenter = webView.window?.rootViewController else {
-        completionHandler()
+      let completion = OnceCompletion<Void>(fallback: (), completionHandler)
+      guard let presenter = readyAlertPresenter() else {
+        completion.call(())
         return
       }
       let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-      alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+      alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completion.call(()) })
       presenter.present(alert, animated: true)
+      if alert.presentingViewController == nil {
+        completion.call(())
+      }
     }
 
     func webView(
@@ -1217,14 +1452,43 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
       initiatedByFrame frame: WKFrameInfo,
       completionHandler: @escaping @MainActor (Bool) -> Void
     ) {
-      guard let presenter = webView.window?.rootViewController else {
-        completionHandler(false)
+      let completion = OnceCompletion<Bool>(fallback: false, completionHandler)
+      guard let presenter = readyAlertPresenter() else {
+        completion.call(false)
         return
       }
       let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
-      alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completion.call(false) })
+      alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completion.call(true) })
       presenter.present(alert, animated: true)
+      if alert.presentingViewController == nil {
+        completion.call(false)
+      }
+    }
+
+    func webView(
+      _ webView: WKWebView,
+      runJavaScriptTextInputPanelWithPrompt prompt: String,
+      defaultText: String?,
+      initiatedByFrame frame: WKFrameInfo,
+      completionHandler: @escaping @MainActor (String?) -> Void
+    ) {
+      let completion = OnceCompletion<String?>(fallback: nil, completionHandler)
+      guard let presenter = readyAlertPresenter() else {
+        completion.call(nil)
+        return
+      }
+      let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+      alert.addTextField { $0.text = defaultText }
+      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completion.call(nil) })
+      alert.addAction(
+        UIAlertAction(title: "OK", style: .default) { [weak alert] _ in
+          completion.call(alert?.textFields?.first?.text ?? "")
+        })
+      presenter.present(alert, animated: true)
+      if alert.presentingViewController == nil {
+        completion.call(nil)
+      }
     }
   #endif
 
@@ -1233,6 +1497,19 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     return url.scheme?.lowercased() == origin.scheme?.lowercased()
       && url.host?.lowercased() == origin.host?.lowercased()
       && url.port == origin.port
+  }
+
+  private func isBridgeOrLoopbackURL(_ url: URL?) -> Bool {
+    guard let url else { return false }
+    if isBridgeURL(url) { return true }
+    if let loadedOrigin,
+      url.scheme?.lowercased() == loadedOrigin.scheme?.lowercased(),
+      url.host?.lowercased() == loadedOrigin.host?.lowercased(),
+      url.port == loadedOrigin.port
+    {
+      return true
+    }
+    return url.scheme?.lowercased() == "http" && url.host?.lowercased() == "127.0.0.1"
   }
 
   private static func jsonString(_ value: String) -> String? {

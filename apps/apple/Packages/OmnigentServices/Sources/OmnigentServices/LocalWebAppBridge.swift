@@ -38,7 +38,9 @@ public final class LocalWebAppBridge: Sendable {
     var listener: NWListener?
     var port: UInt16?
     var stopped = false
-    var connections: [ObjectIdentifier: (NWConnection, Task<Void, Never>)] = [:]
+    var startTask: Task<URL, any Error>?
+    var aliveTask: Task<Bool, any Error>?
+    var connections: [ObjectIdentifier: (NWConnection, Task<Void, Never>?)] = [:]
   }
 
   private static let queue = DispatchQueue(label: "ai.omnigent.local-web-bridge", qos: .userInitiated)
@@ -93,61 +95,189 @@ public final class LocalWebAppBridge: Sendable {
 
   /// Starts the loopback listener on `127.0.0.1:0` and returns its origin URL.
   public func start() async throws -> URL {
-    if let existing = originURL { return existing }
+    let existingOrTask = try state.withLock { s -> (URL?, Task<URL, any Error>?) in
+      guard !s.stopped else { throw BridgeError.stopped }
+      if let port = s.port, let url = URL(string: "http://127.0.0.1:\(port)") {
+        return (url, nil)
+      }
+      if let existing = s.startTask { return (nil, existing) }
+      let created = Task { [weak self] () throws -> URL in
+        guard let self else { throw BridgeError.stopped }
+        defer { self.state.withLock { $0.startTask = nil } }
+        return try await self.startListener()
+      }
+      s.startTask = created
+      return (nil, created)
+    }
+    if let existing = existingOrTask.0 { return existing }
+    guard let task = existingOrTask.1 else { throw BridgeError.stopped }
+    return try await task.value
+  }
+
+  /// Verifies the loopback listener is alive and restarts it on a fresh port if iOS reclaimed it.
+  /// Returns `true` if the listener was restarted (port changed), `false` if still healthy.
+  public func ensureAlive() async throws -> Bool {
+    let task = try state.withLock { s -> Task<Bool, any Error> in
+      guard !s.stopped else { throw BridgeError.stopped }
+      if let existing = s.aliveTask { return existing }
+      let created = Task { [weak self] () throws -> Bool in
+        guard let self else { throw BridgeError.stopped }
+        defer { self.state.withLock { $0.aliveTask = nil } }
+        return try await self.performEnsureAlive()
+      }
+      s.aliveTask = created
+      return created
+    }
+    return try await task.value
+  }
+
+  private func performEnsureAlive() async throws -> Bool {
+    let current = state.withLock {
+      s -> (stopped: Bool, listener: NWListener?, port: UInt16?, startTask: Task<URL, any Error>?) in
+      (s.stopped, s.listener, s.port, s.startTask)
+    }
+    guard !current.stopped else { throw BridgeError.stopped }
+    if let starting = current.startTask {
+      _ = try await starting.value
+      return true
+    }
+    if let listener = current.listener, let port = current.port,
+      await Self.probeLoopback(port: port)
+    {
+      let stillHealthy = state.withLock { !$0.stopped && $0.listener === listener && $0.port == port }
+      if stillHealthy { return false }
+    }
+    tearDownListenerAndConnections()
+    _ = try await start()
+    return true
+  }
+
+  private func startListener() async throws -> URL {
     let params = NWParameters.tcp
-    params.acceptLocalOnly = true
-    params.requiredInterfaceType = .loopback
+    params.allowLocalEndpointReuse = true
     params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
     let listener: NWListener
     do { listener = try NWListener(using: params) } catch {
       throw BridgeError.listenerFailed(error.localizedDescription)
     }
 
-    let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
-      let settled = Mutex(false)
-      let finish: @Sendable (Result<UInt16, any Error>) -> Void = { result in
-        guard settled.withLock({ !exchange(&$0, true) }) else { return }
-        continuation.resume(with: result)
-      }
+    let waiter = StartWaiter()
+    let port: UInt16 = try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        guard waiter.install(continuation) else { return }
 
-      let installed = state.withLock { s -> Bool in
-        guard !s.stopped else { return false }
-        s.listener = listener
-        return true
-      }
-      guard installed else {
-        listener.cancel()
-        finish(.failure(BridgeError.stopped))
-        return
-      }
-
-      listener.stateUpdateHandler = { [weak self, weak listener] newState in
-        switch newState {
-        case .ready:
-          if let port = listener?.port?.rawValue {
-            self?.state.withLock { if $0.listener === listener { $0.port = port } }
-            finish(.success(port))
-          } else {
-            finish(.failure(BridgeError.listenerFailed("Listener became ready without a port.")))
-          }
-        case .failed(let error):
-          finish(.failure(BridgeError.listenerFailed(error.localizedDescription)))
-        case .cancelled:
-          finish(.failure(BridgeError.stopped))
-        default:
-          break
+        let installed = state.withLock { s -> Bool in
+          guard !s.stopped else { return false }
+          s.listener = listener
+          return true
         }
+        guard installed else {
+          listener.cancel()
+          waiter.finish(.failure(BridgeError.stopped))
+          return
+        }
+
+        listener.stateUpdateHandler = { [weak self, weak listener] newState in
+          guard let listener else { return }
+          switch newState {
+          case .ready:
+            if let port = listener.port?.rawValue {
+              self?.state.withLock { if $0.listener === listener { $0.port = port } }
+              waiter.finish(.success(port))
+            } else {
+              self?.clearDeadListener(listener)
+              waiter.finish(.failure(BridgeError.listenerFailed("Listener became ready without a port.")))
+            }
+          case .failed(let error):
+            Self.logger.notice("Loopback bridge listener failed: \(error.localizedDescription, privacy: .public)")
+            self?.clearDeadListener(listener)
+            waiter.finish(.failure(BridgeError.listenerFailed(error.localizedDescription)))
+          case .cancelled:
+            self?.clearDeadListener(listener)
+            waiter.finish(.failure(BridgeError.stopped))
+          default:
+            break
+          }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+          self?.accept(connection)
+        }
+        listener.start(queue: Self.queue)
       }
-      listener.newConnectionHandler = { [weak self] connection in
-        self?.accept(connection)
-      }
-      listener.start(queue: Self.queue)
+    } onCancel: {
+      self.clearDeadListener(listener)
+      waiter.finish(.failure(BridgeError.stopped))
     }
 
     guard let url = URL(string: "http://127.0.0.1:\(port)") else {
       throw BridgeError.listenerFailed("Invalid loopback port \(port).")
     }
     return url
+  }
+
+  private func clearDeadListener(_ listener: NWListener) {
+    let cleared = state.withLock { s -> Bool in
+      guard s.listener === listener else { return false }
+      s.listener = nil
+      s.port = nil
+      return true
+    }
+    if cleared {
+      listener.newConnectionHandler = nil
+      listener.stateUpdateHandler = nil
+      listener.cancel()
+    }
+  }
+
+  private func tearDownListenerAndConnections() {
+    let torn = state.withLock { s -> (NWListener?, [(NWConnection, Task<Void, Never>?)]) in
+      s.port = nil
+      let listener = exchange(&s.listener, nil)
+      let active = Array(exchange(&s.connections, [:]).values)
+      return (listener, active)
+    }
+    Self.cancelListener(torn.0, connections: torn.1)
+  }
+
+  private static func cancelListener(
+    _ listener: NWListener?,
+    connections: [(NWConnection, Task<Void, Never>?)]
+  ) {
+    listener?.newConnectionHandler = nil
+    listener?.stateUpdateHandler = nil
+    listener?.cancel()
+    for (connection, task) in connections {
+      connection.stateUpdateHandler = nil
+      task?.cancel()
+      connection.forceCancel()
+    }
+  }
+
+  private static func probeLoopback(port: UInt16) async -> Bool {
+    guard let nwPort = NWEndpoint.Port(rawValue: port) else { return false }
+    let connection = NWConnection(host: .ipv4(.loopback), port: nwPort, using: .tcp)
+    let waiter = ProbeWaiter()
+    let finish: @Sendable (Bool) -> Void = { alive in
+      guard waiter.resolve(alive) else { return }
+      connection.stateUpdateHandler = nil
+      connection.cancel()
+    }
+    return await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        guard waiter.wait(continuation) else { return }
+        connection.stateUpdateHandler = { state in
+          switch state {
+          case .ready: finish(true)
+          case .waiting, .failed, .cancelled: finish(false)
+          default: break
+          }
+        }
+        Self.queue.asyncAfter(deadline: .now() + .milliseconds(1500)) { finish(false) }
+        connection.start(queue: Self.queue)
+      }
+    } onCancel: {
+      finish(false)
+    }
   }
 
   /// Builds the one-time cookie bootstrap URL that sets the loopback auth cookie and redirects to `nextPath`.
@@ -192,40 +322,78 @@ public final class LocalWebAppBridge: Sendable {
 
   /// Stops the listener and cancels every active proxy connection.
   public func stop() {
-    let torn = state.withLock { s -> (NWListener?, [(NWConnection, Task<Void, Never>)]) in
+    let torn = state.withLock {
+      s -> (
+        NWListener?, [(NWConnection, Task<Void, Never>?)], Task<URL, any Error>?,
+        Task<Bool, any Error>?
+      ) in
       s.stopped = true
       s.port = nil
       let listener = exchange(&s.listener, nil)
       let active = Array(exchange(&s.connections, [:]).values)
-      return (listener, active)
+      let startTask = exchange(&s.startTask, nil)
+      let aliveTask = exchange(&s.aliveTask, nil)
+      return (listener, active, startTask, aliveTask)
     }
-    torn.0?.newConnectionHandler = nil
-    torn.0?.stateUpdateHandler = nil
-    torn.0?.cancel()
-    for (connection, task) in torn.1 {
-      task.cancel()
-      connection.forceCancel()
-    }
+    torn.2?.cancel()
+    torn.3?.cancel()
+    Self.cancelListener(torn.0, connections: torn.1)
   }
 
   private func accept(_ connection: NWConnection) {
     let id = ObjectIdentifier(connection)
-    let task = Task { [weak self] in
-      defer {
-        connection.cancel()
-        self?.state.withLock { _ = $0.connections.removeValue(forKey: id) }
-      }
-      await self?.handleConnection(connection)
-    }
     let accepted = state.withLock { s -> Bool in
       guard !s.stopped, s.connections.count < Self.maxConnections else { return false }
-      s.connections[id] = (connection, task)
+      s.connections[id] = (connection, nil)
       return true
     }
     guard accepted else {
-      task.cancel()
       connection.forceCancel()
       return
+    }
+    // Start the connection and wait until it is ready before invoking receive().
+    connection.stateUpdateHandler = { [weak self] newState in
+      guard let self else {
+        connection.stateUpdateHandler = nil
+        connection.forceCancel()
+        return
+      }
+      switch newState {
+      case .ready:
+        connection.stateUpdateHandler = nil
+        let stillAccepted = self.state.withLock { !$0.stopped && $0.connections[id] != nil }
+        guard stillAccepted else {
+          connection.forceCancel()
+          return
+        }
+        let task = Task { [weak self] in
+          defer {
+            connection.cancel()
+            self?.state.withLock { _ = $0.connections.removeValue(forKey: id) }
+          }
+          await self?.handleConnection(connection)
+        }
+        let installed = self.state.withLock { s -> Bool in
+          guard !s.stopped, s.connections[id] != nil else { return false }
+          s.connections[id] = (connection, task)
+          return true
+        }
+        if !installed {
+          task.cancel()
+          connection.forceCancel()
+        }
+      case .failed(let error):
+        Self.logger.notice("Loopback bridge connection failed: \(error.localizedDescription, privacy: .public)")
+        connection.stateUpdateHandler = nil
+        self.state.withLock { _ = $0.connections.removeValue(forKey: id) }
+        connection.cancel()
+      case .cancelled:
+        connection.stateUpdateHandler = nil
+        self.state.withLock { _ = $0.connections.removeValue(forKey: id) }
+        connection.cancel()
+      default:
+        break
+      }
     }
     connection.start(queue: Self.queue)
   }
@@ -258,7 +426,7 @@ public final class LocalWebAppBridge: Sendable {
       }
 
       if request.isWebSocketUpgrade {
-        await handleWebSocket(request, reader: reader, writer: writer)
+        await handleWebSocket(request, connection: connection, reader: reader, writer: writer)
         return
       }
 
@@ -271,7 +439,7 @@ public final class LocalWebAppBridge: Sendable {
       }
 
       if request.wantsEventStream {
-        await handleEventStream(request, reader: reader, writer: writer)
+        await handleEventStream(request, connection: connection, reader: reader, writer: writer)
         return
       }
 
@@ -399,6 +567,7 @@ public final class LocalWebAppBridge: Sendable {
 
   private func handleEventStream(
     _ request: ParsedRequest,
+    connection: NWConnection,
     reader: ConnectionReader,
     writer: ConnectionWriter
   ) async {
@@ -448,12 +617,16 @@ public final class LocalWebAppBridge: Sendable {
           case .finished(let failure):
             if sentHead {
               try? await writer.send(Data("0\r\n\r\n".utf8))
-            } else if let failure {
-              try? await self.sendSimpleResponse(
-                writer, status: 502, body: String(describing: failure), close: true)
+            } else {
+              let message = failure.map { String(describing: $0) } ?? "Upstream event stream ended."
+              try? await self.sendSimpleResponse(writer, status: 502, body: message, close: true)
             }
             return
           }
+        }
+        if !sentHead, !Task.isCancelled {
+          try? await self.sendSimpleResponse(
+            writer, status: 502, body: "Upstream event stream ended.", close: true)
         }
       }
       group.addTask {
@@ -464,11 +637,13 @@ public final class LocalWebAppBridge: Sendable {
       group.cancelAll()
       sink.stop()
       handle.cancel()
+      connection.cancel()
     }
   }
 
   private func handleWebSocket(
     _ request: ParsedRequest,
+    connection: NWConnection,
     reader: ConnectionReader,
     writer: ConnectionWriter
   ) async {
@@ -594,6 +769,7 @@ public final class LocalWebAppBridge: Sendable {
       group.cancelAll()
       sink.stop()
       socket.close(code: 1001, reason: "")
+      connection.cancel()
     }
   }
 
@@ -835,6 +1011,89 @@ public final class LocalWebAppBridge: Sendable {
     case 503: "Service Unavailable"
     default: "Status"
     }
+  }
+}
+
+private final class StartWaiter: Sendable {
+  private enum State {
+    case idle, done
+    case waiting(CheckedContinuation<UInt16, any Error>)
+    case ready(Result<UInt16, any Error>)
+  }
+
+  private let state = Mutex(State.idle)
+
+  func install(_ continuation: CheckedContinuation<UInt16, any Error>) -> Bool {
+    let early = state.withLock { current -> Result<UInt16, any Error>? in
+      if case .ready(let result) = exchange(&current, .waiting(continuation)) {
+        current = .done
+        return result
+      }
+      return nil
+    }
+    if let early {
+      continuation.resume(with: early)
+      return false
+    }
+    return true
+  }
+
+  func finish(_ result: Result<UInt16, any Error>) {
+    let continuation = state.withLock { current -> CheckedContinuation<UInt16, any Error>? in
+      switch current {
+      case .idle:
+        current = .ready(result)
+        return nil
+      case .waiting(let cont):
+        current = .done
+        return cont
+      case .ready, .done:
+        return nil
+      }
+    }
+    continuation?.resume(with: result)
+  }
+}
+
+private final class ProbeWaiter: Sendable {
+  private enum State {
+    case idle, done
+    case waiting(CheckedContinuation<Bool, Never>)
+    case ready(Bool)
+  }
+
+  private let state = Mutex(State.idle)
+
+  func wait(_ continuation: CheckedContinuation<Bool, Never>) -> Bool {
+    let early = state.withLock { current -> Bool? in
+      if case .ready(let value) = exchange(&current, .waiting(continuation)) {
+        current = .done
+        return value
+      }
+      return nil
+    }
+    if let early {
+      continuation.resume(returning: early)
+      return false
+    }
+    return true
+  }
+
+  func resolve(_ value: Bool) -> Bool {
+    let outcome = state.withLock { current -> (won: Bool, continuation: CheckedContinuation<Bool, Never>?) in
+      switch current {
+      case .idle:
+        current = .ready(value)
+        return (true, nil)
+      case .waiting(let continuation):
+        current = .done
+        return (true, continuation)
+      case .ready, .done:
+        return (false, nil)
+      }
+    }
+    outcome.continuation?.resume(returning: value)
+    return outcome.won
   }
 }
 

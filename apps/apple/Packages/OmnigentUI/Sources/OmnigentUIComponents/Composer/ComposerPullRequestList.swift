@@ -109,7 +109,7 @@ final class ComposerPullRequestChipView: NativeSlot {
       self?.updateHover()
     }
     tracking.attachmentDidChange = { [weak self] shown in if !shown { self?.inside = false } }
-    popover.present(tracking, size: view.size, from: self, in: ctx)
+    if !popover.present(tracking, size: view.size, from: self, in: ctx) { body = nil }
   }
 }
 final class ComposerHover: NativeSlot {
