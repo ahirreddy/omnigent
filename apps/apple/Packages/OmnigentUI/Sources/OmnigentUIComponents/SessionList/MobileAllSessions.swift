@@ -44,15 +44,19 @@
       layouts.update(state, setCollapsed: sidebar.actions.setFamilyCollapsed)
       paging = sidebar.pagingControls(groups.sections).commands(palette: sidebar.openCommandPalette)
       empty = SidebarEmptyState.content(state: state, searchText: sidebar.searchText)
-      appendRoutes(SidebarNavigationItem.rows(state, gadgets: sidebar.gadgets, filters: sidebar.actions.setQuickFilter != nil), to: .navigation)
-      if !state.grids.isEmpty {
-        blocks.append(Block(group: .gridsHeading, rows: [.gridsHeading]))
-        if sidebar.expansion(of: "Grids").value { appendRoutes(state.grids.map(SidebarNavigationItem.grid), to: .grids) }
+      let isSearchFocused = sidebar.isSearchFocused
+      if !isSearchFocused {
+        appendRoutes(SidebarNavigationItem.rows(state, gadgets: sidebar.gadgets, filters: sidebar.actions.setQuickFilter != nil), to: .navigation)
+        if !state.grids.isEmpty {
+          blocks.append(Block(group: .gridsHeading, rows: [.gridsHeading]))
+          if sidebar.expansion(of: "Grids").value { appendRoutes(state.grids.map(SidebarNavigationItem.grid), to: .grids) }
+        }
       }
       for sec in groups.sections where headings[sec.title] == nil {
+        if isSearchFocused && sec.isProjects { continue }
         headings[sec.title] = sec
         blocks.append(Block(group: .heading(sec.title), rows: [.heading(sec.title)]))
-        guard sidebar.expansion(of: sec.title).value else { continue }
+        guard isSearchFocused || sidebar.expansion(of: sec.title).value else { continue }
         if sec.isProjects {
           let dir = MobileProjectDirectory(sidebar: sidebar, index: groups.projectIndex)
           projects = dir
@@ -201,8 +205,8 @@
       for view in [check, face] { line.addArrangedSubview(view) }
       (line.spacing, line.alignment, check.isHidden, face.isAccessibilityElement) = (Space.small, .center, true, isStandalone)
       check.setContentHuggingPriority(.required, for: .horizontal)
-      let (side, vert): (CGFloat, CGFloat) = (isStandalone ? 0 : 28, isStandalone ? 0 : 4)
-      pinToContentView(line, leading: side, trailing: side, top: vert, bottom: vert, minHeight: isStandalone ? nil : 40)
+      let (side, vert): (CGFloat, CGFloat) = (isStandalone ? 0 : 20, isStandalone ? 0 : 6)
+      pinToContentView(line, leading: side, trailing: side, top: vert, bottom: vert, minHeight: isStandalone ? nil : 44)
       (isAccessibilityElement, accessibilityTraits) = (!isStandalone, .button)
       accessibilityLabelBlock = { [weak self] in self?.face.accessibilityLabel }
       actionSurface.accessibilityCustomActionsBlock = { [weak self] in self?.customActions() ?? [] }
@@ -473,7 +477,8 @@
       indicator.symbol.identify(row.activityMarker == nil && row.quietIndicator == .muted ? "session-row-muted-\(row.session.id)" : nil)
       guard display != next else { return }
       display = next
-      let (style, capFont): (UIFont.TextStyle, UIFont) = (next.phoneSidebar ? .body : .callout, env.font(.caption1))
+      let useBodyFont = next.phoneSidebar || traitCollection.userInterfaceIdiom == .phone
+      let (style, capFont): (UIFont.TextStyle, UIFont) = (useBodyFont ? .body : .callout, env.font(.caption1))
       (title.font, title.text, title.textColor) = (
         next.labels.unread ? env.font(style, weight: .semibold) : env.font(style), labels.title,
         labels.muted ? .secondaryLabel : (next.phoneSidebar ? PhoneSidebarStyle.ink : .label))

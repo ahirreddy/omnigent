@@ -17,6 +17,7 @@ struct SidebarView {
   #if os(iOS)
     var phoneSection: NativeValue<PhoneSidebarSection>?
     var closePhoneSidebar: (() -> Void)?
+    var isSearchFocused = false
   #endif
   var memory: SidebarMemory
   var openCommandPalette: OpenCommandPaletteAction?
@@ -397,6 +398,23 @@ extension NativeViewContext {
     set { self[IsSidebarPeekOption.self] = newValue }
   }
   private enum IsSidebarPeekOption: NativeContextKey { static let defaultValue = false }
+  #if os(iOS)
+    var isPhoneRecessedSidebar: Bool {
+      get { self[PhoneRecessedSidebarOption.self] }
+      set { self[PhoneRecessedSidebarOption.self] = newValue }
+    }
+    var phoneSidebarSearchChanged: (@MainActor (Bool) -> Void)? {
+      get { self[NilContextKey<PhoneSearchChangedTag, @MainActor (Bool) -> Void>.self] }
+      set { self[NilContextKey<PhoneSearchChangedTag, @MainActor (Bool) -> Void>.self] = newValue }
+    }
+    var phoneSidebarClose: (@MainActor () -> Void)? {
+      get { self[NilContextKey<PhoneSidebarCloseTag, @MainActor () -> Void>.self] }
+      set { self[NilContextKey<PhoneSidebarCloseTag, @MainActor () -> Void>.self] = newValue }
+    }
+    private enum PhoneRecessedSidebarOption: NativeContextKey { static let defaultValue = false }
+    private enum PhoneSearchChangedTag {}
+    private enum PhoneSidebarCloseTag {}
+  #endif
 }
 private struct SidebarInputs: Equatable {
   let (selection, search, bulk, editing, pages, held): (SidebarDestination?, String, SidebarBulkSelection, String?, [String: Int], [String: Int])
@@ -417,6 +435,10 @@ final class SidebarPane: NativeLayoutView {
   private let (backdrop, forms, relay) = (ThemeBackdrop(.sidebar, in: .init()), ProjectFormPresenter(), SearchTextRelay(.constant("")))
   private var (context, current, wasSearching) = (NativeViewContext(), nil as SidebarView?, false)
   private var (lastExpansion, shelf, load): (String?, OpenGadgetsAction.ShelfID?, Task<Void, Never>?) = (nil, nil, nil)
+  #if os(iOS)
+    private let phoneDock = PhoneSidebarBottomDock(frame: .zero)
+    private var isPhoneSearching = false
+  #endif
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubviews([backdrop, stack])
@@ -429,6 +451,20 @@ final class SidebarPane: NativeLayoutView {
       addSubview(bottomDock)
     #else
       for slot in [selection, undo, notice, footer] { stack.append(slot) }
+      phoneDock.isHidden = true
+      phoneDock.onSearchActiveChange = { [weak self] active in self?.setPhoneSearchActive(active, notify: true) }
+      phoneDock.onQueryChange = { [weak self] text in
+        guard let self, self.relay.latest.value != text else { return }
+        self.relay.latest.value = text
+      }
+      phoneDock.onSubmitSearch = { [weak self] query in
+        guard let self, let cur = self.current else { return }
+        let trimmed = query.trimmed
+        if !trimmed.isEmpty, cur.state.list.sessions.isEmpty, let palette = cur.openCommandPalette {
+          palette.searchSessions(trimmed)
+        }
+      }
+      addSubview(phoneDock)
     #endif
   }
   isolated deinit { load?.cancel() }
@@ -540,18 +576,62 @@ final class SidebarPane: NativeLayoutView {
       init(_ sidebar: SidebarView) { section = sidebar.phoneSection?.value }
     }
     private func configurePlatformSearch() { stack.append(search) }
+    func exitPhoneSearch(notify: Bool = true) {
+      guard isPhoneSearching || !relay.latest.value.isEmpty else { return }
+      if !relay.latest.value.isEmpty { relay.latest.value = "" }
+      setPhoneSearchActive(false, notify: notify)
+    }
+    private func setPhoneSearchActive(_ active: Bool, notify: Bool) {
+      let changed = isPhoneSearching != active
+      isPhoneSearching = active
+      phoneDock.setSearching(active)
+      if !active, !relay.latest.value.isEmpty { relay.latest.value = "" }
+      if changed {
+        if let cur = current { refresh(cur, inputs: SidebarInputs(cur)) }
+        requestLayout()
+        if notify { context.phoneSidebarSearchChanged?(active) }
+      }
+    }
     override func arrange(in rect: CGRect) {
       backdrop.place(in: rect)
-      let inset = rect.inset(by: safeAreaInsets)
-      stack.place(in: CGRect(
-        x: min(rect.maxX, inset.origin.x), y: min(rect.maxY, inset.origin.y),
-        width: max(0, inset.width), height: max(0, inset.height)))
+      let safe = safeAreaInsets
+      let usesPhoneDock = context.isPhoneRecessedSidebar && current?.phoneSection == nil
+      phoneDock.isHidden = !usesPhoneDock
+      if usesPhoneDock {
+        let dockBottomPad = max(safe.bottom, 8)
+        let dockTotalH = PhoneSidebarBottomDock.barHeight + dockBottomPad + PhoneSidebarBottomDock.topFade
+        let dockY = max(safe.top, rect.maxY - dockTotalH)
+        phoneDock.place(in: CGRect(x: rect.minX, y: dockY, width: rect.width, height: rect.maxY - dockY))
+        phoneDock.bottomInset = dockBottomPad
+        let hasBottomFooter = !footer.isHidden && footer.content != nil
+        let stackBottom = hasBottomFooter ? max(safe.top, rect.maxY - dockBottomPad - PhoneSidebarBottomDock.barHeight - 8) : rect.maxY
+        stack.place(in: CGRect(
+          x: rect.minX + safe.left, y: rect.minY + safe.top,
+          width: max(0, rect.width - safe.left - safe.right),
+          height: max(0, stackBottom - (rect.minY + safe.top))))
+        let extraBottom = hasBottomFooter ? CGFloat(8) : (dockBottomPad + PhoneSidebarBottomDock.barHeight + 16)
+        if let table = (list.content as? BoundControl<MobileAllSessions>)?.control.tableView {
+          if abs(table.contentInset.bottom - extraBottom) > 0.5 {
+            table.contentInset.bottom = extraBottom
+            table.verticalScrollIndicatorInsets.bottom = extraBottom
+          }
+        }
+      } else {
+        let inset = rect.inset(by: safe)
+        stack.place(in: CGRect(
+          x: min(rect.maxX, inset.origin.x), y: min(rect.maxY, inset.origin.y),
+          width: max(0, inset.width), height: max(0, inset.height)))
+      }
     }
     override func safeAreaInsetsDidChange() {
       super.safeAreaInsetsDidChange()
       setNeedsLayout()
     }
     private func refreshPlatformContent(_ sidebar: SidebarView, inputs: SidebarInputs) {
+      let usesPhoneDock = context.isPhoneRecessedSidebar && sidebar.phoneSection == nil
+      let activeSearch = usesPhoneDock && isPhoneSearching
+      headerArea.isHidden = activeSearch
+      footer.isHidden = activeSearch || footer.content == nil
       if let section = sidebar.phoneSection {
         headerArea.insets = .init(top: 12, bottom: 8, trailing: 20)
         header.reuse(MobilePhoneSidebarHeaderView.init).show(sidebar: sidebar, page: section.wrappedValue, back: {
@@ -561,19 +641,261 @@ final class SidebarPane: NativeLayoutView {
       } else {
         showStandardHeader(sidebar)
       }
-      if sidebar.openCommandPalette == nil, inputs.platform.section != .projects {
+      if usesPhoneDock {
+        search.content = nil
+        phoneDock.configure(sidebar: sidebar, query: inputs.search, searching: isPhoneSearching, in: context)
+      } else if sidebar.openCommandPalette == nil, inputs.platform.section != .projects {
         search.reuse(MobileSidebarSearchBar.init).show(text: inputs.search, relay: relay, env: context)
       } else {
         search.content = nil
       }
+      var listSidebar = sidebar
+      listSidebar.isSearchFocused = activeSearch
       switch inputs.platform.section {
-      case .home: if let section = sidebar.phoneSection { list.mount(MobileSidebarHome(sidebar: sidebar, section: section), in: context) }
-      case .projects: list.mount(MobileProjectDirectory(sidebar: sidebar), in: context)
-      case .allSessions, nil: list.mount(sidebar.mobileSessionList, in: context)
+      case .home: if let section = sidebar.phoneSection { list.mount(MobileSidebarHome(sidebar: listSidebar, section: section), in: context) }
+      case .projects: list.mount(MobileProjectDirectory(sidebar: listSidebar), in: context)
+      case .allSessions, nil: list.mount(listSidebar.mobileSessionList, in: context)
       }
     }
   #endif
 }
+#if os(iOS)
+  private final class PhoneSidebarBottomDock: NativeLayoutView, UITextFieldDelegate {
+    static let barHeight: CGFloat = 44
+    static let topFade: CGFloat = 18
+    var bottomInset: CGFloat = 8 { didSet { if oldValue != bottomInset { requestLayout() } } }
+    var onSearchActiveChange: ((Bool) -> Void)?
+    var onQueryChange: ((String) -> Void)?
+    var onSubmitSearch: ((String) -> Void)?
+    private let mist = CAGradientLayer()
+    private let leftGlass = ThemeBackdrop(.glass(interactive: true), in: .init(), radius: 22)
+    private let centerGlass = ThemeBackdrop(.glass(interactive: true), in: .init(), radius: 22)
+    private let rightGlass = ThemeBackdrop(.glass(interactive: true), in: .init(), radius: 22)
+    private let newSessionCircle = UIView()
+    private let settingsButton = UIButton(type: .system)
+    private let filterButton = UIButton(type: .system)
+    private let searchTrigger = UIButton(type: .system)
+    private let searchIcon = UIImageView()
+    private let searchField = UITextField()
+    private let newSessionButton = UIButton(type: .system)
+    private let closeSearchButton = UIButton(type: .system)
+    private var (sidebar, context, isSearching, rtl): (SidebarView?, NativeViewContext, Bool, Bool) = (nil, .init(), false, false)
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      hitTestBehavior = .passThroughBackground
+      identify("phone-sidebar-dock")
+      mist.startPoint = CGPoint(x: 0.5, y: 0)
+      mist.endPoint = CGPoint(x: 0.5, y: 1)
+      mist.locations = [0, 0.34, 0.72, 1]
+      layer.addSublayer(mist)
+      newSessionCircle.isUserInteractionEnabled = false
+      newSessionCircle.layer.cornerCurve = .continuous
+      newSessionCircle.layer.cornerRadius = Self.barHeight / 2
+      settingsButton.accessibilityIdentifier = "phone-sidebar-settings"
+      settingsButton.addAction(UIAction { [weak self] _ in self?.openSettings() }, for: .primaryActionTriggered)
+      filterButton.accessibilityIdentifier = "phone-sidebar-search-filter"
+      filterButton.showsMenuAsPrimaryAction = true
+      filterButton.menu = UIMenu(children: [
+        UIDeferredMenuElement.uncached { [weak self] done in done(self?.buildFilterMenu() ?? []) },
+      ])
+      searchTrigger.accessibilityIdentifier = "phone-sidebar-search-pill"
+      searchTrigger.contentHorizontalAlignment = .leading
+      searchTrigger.addAction(UIAction { [weak self] _ in self?.enterSearch() }, for: .primaryActionTriggered)
+      searchIcon.contentMode = .center
+      searchIcon.isUserInteractionEnabled = false
+      searchIcon.image = UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
+      searchField.accessibilityIdentifier = "sidebar-session-search"
+      searchField.borderStyle = .none
+      searchField.backgroundColor = .clear
+      searchField.returnKeyType = .search
+      searchField.clearButtonMode = .whileEditing
+      searchField.autocorrectionType = .no
+      searchField.autocapitalizationType = .none
+      searchField.delegate = self
+      searchField.addAction(UIAction { [weak self] _ in
+        guard let self else { return }
+        self.onQueryChange?(self.searchField.text ?? "")
+      }, for: .editingChanged)
+      newSessionButton.accessibilityIdentifier = "phone-sidebar-new-session"
+      newSessionButton.addAction(UIAction { [weak self] _ in self?.startNewSession() }, for: .primaryActionTriggered)
+      closeSearchButton.accessibilityIdentifier = "phone-sidebar-search-close"
+      closeSearchButton.addAction(UIAction { [weak self] _ in self?.exitSearch() }, for: .primaryActionTriggered)
+      addSubviews([
+        leftGlass, centerGlass, rightGlass, newSessionCircle,
+        settingsButton, filterButton, searchTrigger, searchIcon, searchField, newSessionButton, closeSearchButton,
+      ])
+      applyModeVisibility()
+    }
+    func configure(sidebar: SidebarView, query: String, searching: Bool, in context: NativeViewContext) {
+      (self.sidebar, self.context, rtl) = (sidebar, context, context.isRightToLeft)
+      if isSearching != searching { setSearching(searching) }
+      let palette = context.omnigentTheme.palette(for: context.colorScheme)
+      let base = context.isDark ? UIColor(white: 0.05, alpha: 1) : UIColor(white: 0.94, alpha: 1)
+      let resolvedTint = palette.sidebarTint?.resolvedColor(with: traitCollection)
+      let surface = (resolvedTint.map { $0.cgColor.alpha >= 0.99 ? $0 : base }) ?? base
+      withoutLayerAnimations {
+        mist.colors = [
+          surface.withAlphaComponent(0).cgColor,
+          surface.withAlphaComponent(0.85).cgColor,
+          surface.withAlphaComponent(0.98).cgColor,
+          surface.cgColor,
+        ]
+      }
+      leftGlass.configure(.glass(interactive: true), in: context, radius: Self.barHeight / 2)
+      centerGlass.configure(.glass(interactive: true), in: context, radius: Self.barHeight / 2)
+      rightGlass.configure(.glass(interactive: true), in: context, radius: Self.barHeight / 2)
+      newSessionCircle.backgroundColor = .label
+      let loc = context.locale
+      let canOpenSettings = context.openSettingsScreen != nil || context.openAppearanceSettings != nil
+      var settingsCfg = UIButton.Configuration.plain()
+      settingsCfg.image = UIImage(systemName: "gearshape", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
+      settingsCfg.contentInsets = .zero
+      settingsCfg.baseForegroundColor = .label
+      settingsButton.configuration = settingsCfg
+      settingsButton.isEnabled = context.isEnabled && canOpenSettings
+      settingsButton.alpha = settingsButton.isEnabled ? 1 : 0.42
+      settingsButton.accessibilityLabel = loc.loc("Settings")
+      let hasActiveFilter = sidebar.state.quickFilter != nil
+        || sidebar.state.savedFilters != .init()
+        || sidebar.state.display.show == .archived
+      var filterCfg = UIButton.Configuration.plain()
+      filterCfg.image = UIImage(systemName: "line.3.horizontal.decrease", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
+      filterCfg.contentInsets = .zero
+      filterCfg.baseForegroundColor = hasActiveFilter ? context.controlAccent : .label
+      filterButton.configuration = filterCfg
+      filterButton.isEnabled = context.isEnabled
+      filterButton.accessibilityLabel = loc.loc("Filter sessions")
+      var triggerCfg = UIButton.Configuration.plain()
+      triggerCfg.title = loc.loc("Search")
+      triggerCfg.baseForegroundColor = .secondaryLabel
+      triggerCfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 18, bottom: 0, trailing: 14)
+      triggerCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+        var out = incoming
+        out.font = .preferredFont(forTextStyle: .callout)
+        return out
+      }
+      searchTrigger.configuration = triggerCfg
+      searchTrigger.isEnabled = context.isEnabled
+      searchIcon.tintColor = .label
+      searchField.font = .preferredFont(forTextStyle: .callout)
+      searchField.textColor = .label
+      searchField.attributedPlaceholder = NSAttributedString(
+        string: loc.loc("Search"),
+        attributes: [.foregroundColor: UIColor.secondaryLabel, .font: UIFont.preferredFont(forTextStyle: .callout)])
+      searchField.isEnabled = context.isEnabled
+      if !searchField.isFirstResponder, searchField.text != query { searchField.text = query }
+      var composeCfg = UIButton.Configuration.plain()
+      composeCfg.image = UIImage(systemName: "square.and.pencil", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium))
+      composeCfg.contentInsets = .zero
+      composeCfg.baseForegroundColor = .systemBackground
+      newSessionButton.configuration = composeCfg
+      newSessionButton.isEnabled = context.isEnabled && sidebar.actions.sessions.newSession != nil
+      newSessionButton.accessibilityLabel = loc.loc("New session")
+      var closeCfg = UIButton.Configuration.plain()
+      closeCfg.image = UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+      closeCfg.contentInsets = .zero
+      closeCfg.baseForegroundColor = .label
+      closeSearchButton.configuration = closeCfg
+      closeSearchButton.accessibilityLabel = loc.loc("Close search")
+      requestLayout()
+    }
+    func setSearching(_ active: Bool) {
+      isSearching = active
+      applyModeVisibility()
+      if !active, searchField.isFirstResponder { searchField.resignFirstResponder() }
+      requestLayout()
+    }
+    private func applyModeVisibility() {
+      settingsButton.isHidden = isSearching
+      filterButton.isHidden = !isSearching
+      searchTrigger.isHidden = isSearching
+      searchIcon.isHidden = !isSearching
+      searchField.isHidden = !isSearching
+      newSessionCircle.isHidden = isSearching
+      newSessionButton.isHidden = isSearching
+      rightGlass.isHidden = !isSearching
+      closeSearchButton.isHidden = !isSearching
+    }
+    private func enterSearch() {
+      setSearching(true)
+      onSearchActiveChange?(true)
+      searchField.becomeFirstResponder()
+    }
+    private func exitSearch() {
+      searchField.text = ""
+      onQueryChange?("")
+      searchField.resignFirstResponder()
+      setSearching(false)
+      onSearchActiveChange?(false)
+    }
+    private func openSettings() {
+      if let open = context.openSettingsScreen {
+        open()
+      } else if let open = context.openAppearanceSettings {
+        open()
+      }
+    }
+    private func startNewSession() {
+      if let create = sidebar?.actions.sessions.newSession {
+        create()
+      } else {
+        sidebar?.select(.newSession)
+      }
+      context.phoneSidebarClose?()
+    }
+    private func buildFilterMenu() -> [UIMenuElement] {
+      guard let sidebar else { return [] }
+      let loc = context.locale
+      var entries: [TabMenuEntry] = []
+      if let setQuick = sidebar.actions.setQuickFilter {
+        let cur = sidebar.state.quickFilter
+        entries += [
+          .item(loc.loc("All Sessions"), symbol: cur == nil ? "checkmark" : nil) { setQuick(nil) },
+          .item(loc.loc("Running"), symbol: cur == .running ? "checkmark" : SessionFilter.running.systemImage) { setQuick(cur == .running ? nil : .running) },
+          .item(loc.loc("Needs You"), symbol: cur == .needsResponse ? "checkmark" : SessionFilter.needsResponse.systemImage) { setQuick(cur == .needsResponse ? nil : .needsResponse) },
+        ]
+      }
+      if let setDisplay = sidebar.actions.setDisplay {
+        if !entries.isEmpty { entries.append(.divider) }
+        entries += DisplayMenu(state: sidebar.state, actions: sidebar.actions, set: setDisplay).sectionMenu(locale: loc)
+      }
+      return MobileTabMenu.elements(entries, enabled: context.isEnabled)
+    }
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+      let query = textField.text ?? ""
+      textField.resignFirstResponder()
+      onSubmitSearch?(query)
+      return true
+    }
+    override func arrange(in rect: CGRect) {
+      withoutLayerAnimations { mist.frame = rect }
+      let side: CGFloat = 16
+      let gap: CGFloat = 10
+      let orb = Self.barHeight
+      let rowY = rect.maxY - bottomInset - orb
+      let leftX = rtl ? rect.maxX - side - orb : rect.minX + side
+      let rightX = rtl ? rect.minX + side : rect.maxX - side - orb
+      let centerMinX = min(leftX, rightX) + orb + gap
+      let centerW = max(0, abs(rightX - leftX) - orb - 2 * gap)
+      let leftRect = CGRect(x: leftX, y: rowY, width: orb, height: orb)
+      let centerRect = CGRect(x: centerMinX, y: rowY, width: centerW, height: orb)
+      let rightRect = CGRect(x: rightX, y: rowY, width: orb, height: orb)
+      leftGlass.place(in: leftRect)
+      settingsButton.place(in: leftRect)
+      filterButton.place(in: leftRect)
+      centerGlass.place(in: centerRect)
+      searchTrigger.place(in: centerRect)
+      let iconBox = CGRect(x: rtl ? centerRect.maxX - 38 : centerRect.minX + 12, y: centerRect.minY, width: 24, height: orb)
+      searchIcon.place(in: iconBox)
+      let fieldX = rtl ? centerRect.minX + 12 : centerRect.minX + 40
+      searchField.place(in: CGRect(x: fieldX, y: centerRect.minY, width: max(0, centerRect.width - 52), height: orb))
+      rightGlass.place(in: rightRect)
+      newSessionCircle.place(in: rightRect)
+      newSessionButton.place(in: rightRect)
+      closeSearchButton.place(in: rightRect)
+    }
+  }
+#endif
 extension NativeSlot {
   func mount<Model: NativeControlConfiguration>(_ model: Model, in context: NativeViewContext) {
     if let existing = content as? BoundControl<Model> { existing.apply(model, in: context) } else { content = model.makeView(in: context) }

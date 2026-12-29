@@ -883,7 +883,7 @@ nonisolated struct SidebarPeek: Equatable {
     private let closePan = UIPanGestureRecognizer()
     private var (temporarySidebar, columnsSidebar, initialized, pending, covered) = (false, true, false, false, false)
     private var interactiveProgress: CGFloat?
-    private var isAnimatingSlider = false
+    private var (isAnimatingSlider, isSidebarSearching) = (false, false)
     private var (placement, destination, backdropLayout, tabs, items): (Placement?, SidebarDestination?, PhoneSidebarLayout?, TabStripContent?, ConversationToolbarItems?) = (nil, nil, nil, nil, nil)
     init(columns: ShellColumns) {
       self.columns = columns
@@ -977,7 +977,7 @@ nonisolated struct SidebarPeek: Equatable {
         return layout != .columns && !temporarySidebar
       }
       if gestureRecognizer === closePan {
-        guard layout == .folded && temporarySidebar else { return false }
+        guard layout == .folded && temporarySidebar && !isSidebarSearching else { return false }
         let velocity = closePan.velocity(in: self)
         return abs(velocity.x) > abs(velocity.y)
       }
@@ -1036,10 +1036,23 @@ nonisolated struct SidebarPeek: Equatable {
       closeSidebar()
       return true
     }
+    private func setSidebarSearching(_ active: Bool) {
+      guard isSidebarSearching != active else { return }
+      isSidebarSearching = active
+      if active, current.layout == .folded, !temporarySidebar {
+        temporarySidebar = true
+        header.sidebarShown(true)
+      }
+      animateSliderTransition(initialVelocity: 0.3)
+    }
     private func setSidebar(_ shown: Bool) {
       let layout = current.layout
-      guard isSidebarVisible(layout) != shown else { return }
+      guard isSidebarVisible(layout) != shown || (!shown && isSidebarSearching) else { return }
       interactiveProgress = nil
+      if !shown, isSidebarSearching {
+        isSidebarSearching = false
+        (sidebar.content as? SidebarPane)?.exitPhoneSearch(notify: false)
+      }
       layoutIfNeeded()
       if layout == .columns {
         columnsSidebar = shown
@@ -1098,7 +1111,11 @@ nonisolated struct SidebarPeek: Equatable {
     }
     func placeInShell(_ rect: CGRect) {}
     func showSidebar(_ input: SidebarView, in context: NativeViewContext) {
-      sidebar.showSidebar(context.hasDeviceHinge ? input.phoneNavigation(section) { [weak self] in self?.closeSidebar() } : input, in: context)
+      var sidebarCtx = context
+      sidebarCtx.isPhoneRecessedSidebar = current.layout == .folded && !context.hasDeviceHinge
+      sidebarCtx.phoneSidebarSearchChanged = { [weak self] active in self?.setSidebarSearching(active) }
+      sidebarCtx.phoneSidebarClose = { [weak self] in self?.closeSidebar() }
+      sidebar.showSidebar(context.hasDeviceHinge ? input.phoneNavigation(section) { [weak self] in self?.closeSidebar() } : input, in: sidebarCtx)
     }
     func showTabs(_ tabs: TabStripContent?, in context: NativeViewContext) {
       self.tabs = tabs
@@ -1155,7 +1172,7 @@ nonisolated struct SidebarPeek: Equatable {
         }
       }
       let (rtl, layout) = (context.isRightToLeft, next.layout)
-      let span = sidebarSpan(for: layout, in: rect.width)
+      let span = layout == .folded && isSidebarSearching ? rect.width : sidebarSpan(for: layout, in: rect.width)
       if layout == .folded {
         let progress = interactiveProgress ?? (temporarySidebar ? 1 : 0)
         applyFoldedSlider(in: rect, span: span, progress: progress, rtl: rtl)
@@ -1214,11 +1231,12 @@ nonisolated struct SidebarPeek: Equatable {
       pageCard.layer.cornerRadius = cornerRadius
       pageCard.layer.borderWidth = active ? (1 / max(1, traitCollection.displayScale)) : 0
       pageCard.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).withAlphaComponent(0.38 * clamped).cgColor
+      let showShadow = active && !isSidebarSearching
       page.layer.shadowColor = UIColor.black.cgColor
-      page.layer.shadowOpacity = Float((context.isDark ? 0.48 : 0.22) * clamped)
+      page.layer.shadowOpacity = showShadow ? Float((context.isDark ? 0.48 : 0.22) * clamped) : 0
       page.layer.shadowRadius = 22
       page.layer.shadowOffset = CGSize(width: rtl ? 6 : -6, height: 0)
-      page.layer.shadowPath = active ? UIBezierPath(roundedRect: page.bounds, cornerRadius: cornerRadius).cgPath : nil
+      page.layer.shadowPath = showShadow ? UIBezierPath(roundedRect: page.bounds, cornerRadius: cornerRadius).cgPath : nil
 
       updateBackdrop(for: .folded, obscured: shown, interactiveProgress: interactiveProgress)
     }

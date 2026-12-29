@@ -302,7 +302,7 @@
     let actions = MobileSidebarHeadingActions()
     private let dragDrop = MobileStringDragDrop()
     private var (source, account, env) = (nil as SidebarHeadingSource?, nil as String?, NativeViewContext())
-    private let inset = Space.medium
+    private let inset: CGFloat = 20
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
       super.init(style: style, reuseIdentifier: reuseIdentifier)
       (isAccessibilityElement, selectionStyle, backgroundColor) = (false, .none, .clear)
@@ -351,7 +351,8 @@
     }
     private func showDisclosure(_ next: SidebarHeadingSource) {
       line.applyDirection(env)
-      let font = UIFont.systemFont(ofSize: env.font(.caption1).pointSize, weight: env.legibilityWeight == .bold ? .semibold : .medium)
+      let baseSize = traitCollection.userInterfaceIdiom == .phone ? env.font(.footnote).pointSize + 1 : env.font(.caption1).pointSize
+      let font = UIFont.systemFont(ofSize: baseSize, weight: env.legibilityWeight == .bold ? .semibold : .medium)
       let ctrl = next.disclosure
       let img = UIImage(systemName: ctrl.symbol, withConfiguration: UIImage.SymbolConfiguration(font: font))
       disclosure.configuration = .sidebarPlain(title: next.title, image: img, padding: Space.extraSmall, insets: .zero, font: font, lineBreak: .byTruncatingTail)

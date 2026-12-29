@@ -263,14 +263,18 @@ nonisolated struct TypeRamp: Hashable, Sendable {
   var body: CGFloat
   var usesBoldText = false
   var usesCompactLeading = false
-  private static let headingScales: [CGFloat] = [1.65, 1.4, 1.2, 1.05, 1, 1]
+  private static let headingScales: [CGFloat] = platformValue(
+    mac: [1.65, 1.4, 1.2, 1.05, 1, 1],
+    ios: [1.35, 1.2, 1.08, 1.0, 1, 1]
+  )
+  private static let defaultLeading: CGFloat = platformValue(mac: 1.6, ios: 1.4)
   static let (codeScale, paragraphSpacing, listSpacing): (CGFloat, CGFloat, CGFloat) = (0.875, 16, 4)
   static let grid: CGFloat = platformValue(mac: 2, ios: 4)
   static let defaultBody: CGFloat = platformValue(mac: 14, ios: 17)
   private static let codeLeading: CGFloat = platformValue(mac: 1.6, ios: 1.5)
   func heading(_ level: Int) -> CGFloat { body * Self.headingScales[min(max(level, 1), Self.headingScales.count) - 1] }
   var code: CGFloat { body * Self.codeScale }
-  var bodyLineHeight: CGFloat { body * (usesCompactLeading ? 1.4 : 1.6) }
+  var bodyLineHeight: CGFloat { body * (usesCompactLeading ? 1.4 : Self.defaultLeading) }
   func headingLineHeight(_ level: Int) -> CGFloat { heading(level) * 1.35 }
   var codeLineHeight: CGFloat { Self.snapped(code * Self.codeLeading) }
   static func snapped(_ value: CGFloat) -> CGFloat { max(grid, (value / grid).rounded() * grid) }

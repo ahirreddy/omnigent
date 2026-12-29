@@ -246,7 +246,7 @@
         var fill = UIBackgroundConfiguration.clear()
         if selected {
           (fill.cornerRadius, fill.backgroundInsets, fill.backgroundColor) = (
-            Theme.Radius.large, .init(top: 1, leading: 20, bottom: 1, trailing: 20), UIColor.label.withAlphaComponent(env.isDark ? 0.16 : 0.05))
+            12, .init(top: 1, leading: 12, bottom: 1, trailing: 12), UIColor.label.withAlphaComponent(env.isDark ? 0.14 : 0.06))
           if env.colorSchemeContrast == .increased { (fill.strokeColor, fill.strokeWidth) = (env.tint(.border), 1) }
         }
         applyBackground(fill, selected: selected)
@@ -290,10 +290,10 @@
       func nativeLabel(title: String, symbol: String?, id: String, badge: String? = nil, indent: CGFloat = 0, medium: Bool = false) {
         var cfg = UIListContentConfiguration.valueCell()
         let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
-        (cfg.text, cfg.secondaryText, cfg.image, cfg.imageProperties.tintColor, cfg.imageToTextPadding) = (title, badge, symbol.flatMap(NativeImage.sym), PhoneSidebarStyle.ink, 16)
-        cfg.imageProperties.reservedLayoutSize = CGSize(width: symbol == nil ? 0 : 24, height: 0)
+        (cfg.text, cfg.secondaryText, cfg.image, cfg.imageProperties.tintColor, cfg.imageToTextPadding) = (title, badge, symbol.flatMap(NativeImage.sym), PhoneSidebarStyle.ink, 14)
+        cfg.imageProperties.reservedLayoutSize = CGSize(width: symbol == nil ? 0 : 22, height: 0)
         (cfg.textProperties.color, cfg.textProperties.font) = (PhoneSidebarStyle.ink, medium ? .systemFont(ofSize: font.pointSize, weight: .medium) : font)
-        cfg.directionalLayoutMargins = .init(top: 12, leading: 28 + indent, bottom: 12, trailing: 28)
+        cfg.directionalLayoutMargins = .init(top: 10, leading: 20 + indent, bottom: 10, trailing: 20)
         applyContentConfig(cfg)
         accessibilityIdentifier = id
         accessibilityTraits.insert(.button)

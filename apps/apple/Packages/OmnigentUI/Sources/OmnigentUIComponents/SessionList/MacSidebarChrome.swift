@@ -48,10 +48,11 @@ final class SidebarHeaderView: NativeLayoutView {
   }
   func show(state: SidebarViewState, actions: SidebarActions, in env: NativeViewContext) {
     newSession = actions.sessions.newSession
-    openSearch = env.openCommandPalette.map { palette in { palette() } }
     #if os(macOS)
+      openSearch = env.openCommandPalette.map { palette in { palette() } }
       openSettings = env.openSettingsPage.map { action in { action() } }
     #else
+      openSearch = env.isPhoneRecessedSidebar ? nil : env.openCommandPalette.map { palette in { palette() } }
       openSettings = nil
     #endif
     let (cur, ok) = (state.currentServer, state.currentServer?.isConnected != false)
@@ -97,7 +98,7 @@ final class SidebarHeaderView: NativeLayoutView {
       }
       (brand.refusesFirstResponder, brand.action) = (!active, active ? #selector(startSession) : nil)
     #else
-      brand.titleLabel?.font = env.font(.headline)
+      brand.titleLabel?.font = env.isPhoneRecessedSidebar ? env.font(.title2, weight: .bold) : env.font(.headline)
       brand.setTitle(next.brand, for: .normal)
       (brandSize, brand.isUserInteractionEnabled) = (brand.titleLabel?.intrinsicContentSize ?? .zero, active)
     #endif
