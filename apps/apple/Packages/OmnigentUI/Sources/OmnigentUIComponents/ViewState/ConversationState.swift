@@ -59,6 +59,16 @@ nonisolated public struct ConversationViewState: Hashable, Sendable {
   public var effortTitle: String?
   /// Managed sandbox status for the titlebar control.
   public var sandbox: SandboxStatusState?
+  /// Compute / host execution context shown in the top-right environment pill.
+  public var executionContext: ExecutionContext?
+  /// Linked pull request summary badge shown in the top-right toolbar.
+  public var pullRequestLabel: String?
+  /// Highest-priority linked pull request status.
+  public var pullRequestStatus: PullRequestSummary.Status?
+  /// Linked pull requests ordered by urgency for hover preview.
+  public var pullRequestPreview: [PullRequestSummary] = []
+  /// Running background task indicators shown in the top-right toolbar.
+  public var backgroundIndicators = ComposerTaskIndicators()
   /// Agent browser target chip state.
   public var browserTarget: BrowserTargetState?
   /// Creates conversation view state.

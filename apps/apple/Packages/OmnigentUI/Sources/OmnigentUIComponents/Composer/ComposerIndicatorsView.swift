@@ -88,7 +88,7 @@ final class ComposerIndicatorsView: NativeSlot {
         children: items.subagents, label: label, open: open, environment: ctx)
     }
   }
-  private static func backgroundTaskRows(
+  static func backgroundTaskRows(
     _ indicators: ComposerTaskIndicators, in ctx: NativeViewContext
   ) -> NativeView {
     let rows = vCol(Gap.medium, insets: .init(Gap.medium))
@@ -187,13 +187,53 @@ private final class Indicator: NativeSlot {
     goal.statusLabel, style: .caption1, weight: .medium, color: .secondaryText, lines: 1)
   let title = ctx.muted(goal.objective, style: .caption1, lines: 1)
   let line = hRow(Gap.tiny, [contentIcon(goal.symbol, size: 13), status])
-  line.append(title, fixed: min(Theme.Control.serverNameWidth, title.contentSizeThatFits().width))
+  let maxTitle = min(96, title.contentSizeThatFits().width)
+  if maxTitle > 0 { line.append(title, fixed: maxTitle) }
   let btn = PressableContent(line, label: "Goal, \(goal.statusLabel), \(goal.objective)", in: ctx) {
     open?()
   }
   btn.button.composerMeta(id: "composer-goal", help: goal.detail)
   btn.button.isEnabled = open != nil
   return btn
+}
+final class HeaderBackgroundTasksChip: NativeSlot {
+  private let indicator = Indicator("header-background-tasks")
+  private var current: ComposerTaskIndicators?
+  private var ctx = NativeViewContext()
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    content = indicator
+  }
+  func apply(_ next: ComposerTaskIndicators, in values: NativeViewContext) {
+    let old = current
+    let restyle =
+      old == nil || ctx.dynamicTypeSize != values.dynamicTypeSize || ctx.isDark != values.isDark
+      || ctx.isRightToLeft != values.isRightToLeft || ctx.isEnabled != values.isEnabled
+      || ctx.locale != values.locale
+    (ctx, current) = (values, next)
+    guard restyle || old?.backgroundTasks != next.backgroundTasks
+      || old?.agentWorking != next.agentWorking
+      || old?.backgroundTaskList != next.backgroundTaskList
+      || old?.backgroundTaskNote != next.backgroundTaskNote
+    else { return }
+    let count = next.backgroundTasks
+    guard count > 0 else {
+      indicator.clear()
+      isHidden = true
+      return
+    }
+    isHidden = false
+    let label = "\(count) background task\(count == 1 ? "" : "s") still running"
+    let status = next.agentWorking ? "Agent working — \(label)" : label
+    let icon =
+      next.agentWorking
+      ? LiveIndicator.makeView(in: values).named("header-background-tasks-working")
+      : contentIcon("apple.terminal", size: 13)
+    indicator.apply(status, count: count, icon: icon, in: values) { [values] body in
+      body.content = NativeScrollPane(
+        content: ComposerIndicatorsView.backgroundTaskRows(next, in: values), maximumHeight: 380)
+    }
+  }
 }
 @MainActor func designRequestStrip(
   rows: [DesignRequestRow], actions: DesignRequestActions?, in ctx: NativeViewContext

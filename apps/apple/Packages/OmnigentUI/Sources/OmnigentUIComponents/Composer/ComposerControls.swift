@@ -56,26 +56,41 @@ struct ComposerTrayView {
   let tray: ComposerTray
   let context: ExecutionContext?
   let actions: ComposerExtraActions
+  var purpose: ComposerPurpose = .session
   var showsContextDetails = false
   var hasLeadingItems: Bool {
     context != nil || tray.directory != nil || tray.branch != nil || tray.pullRequest != nil
   }
   func update(_ status: ComposerStatus, in ctx: NativeViewContext) {
     status.apply(
-      ComposerViewState(tray: tray, context: context), actions: .init(send: {}, extras: actions),
+      ComposerViewState(tray: tray, purpose: purpose, context: context),
+      actions: .init(send: {}, extras: actions),
       in: ctx, isEditable: ctx.isEnabled, details: showsContextDetails
     ) { row(status, in: ctx) }
   }
   private func row(_ status: ComposerStatus, in ctx: NativeViewContext) -> NativeView {
-    let row = hRow(Gap.medium)
-    if hasLeadingItems {
-      row.append(chip(leadingItems(status, in: ctx), in: ctx), share: 1)
-    } else {
-      row.appendSpace()
+    let row = hRow(Gap.small)
+    var modes: [NativeView] = []
+    if tray.indicators.goal != nil { modes.append(status.goal) }
+    if actions.isPlanOn, purpose == .session {
+      modes.append(Self.planModeBadge(toggle: actions.togglePlan, in: ctx))
     }
-    if !tray.indicators.isEmpty { row.append(chip(status.indicators, in: ctx)) }
+    if !modes.isEmpty {
+      row.append(chip(hRow(Gap.small, modes), in: ctx))
+    }
+    row.appendSpace()
     if tray.contextFraction != nil { row.append(chip(status.usage, in: ctx)) }
     return row.named("composer-tray")
+  }
+  static func planModeBadge(toggle: (@MainActor () -> Void)?, in ctx: NativeViewContext) -> NativeView {
+    let cap = ctx.note("Plan mode", "doc.text", color: .primaryText)
+    cap.explain("The agent plans and asks before making changes")
+    let badge = ContentMenuHost(cap) { _ in
+      toggle.map { [.item("Exit Plan mode", run: $0)] } ?? []
+    }
+    badge.configureAccessibility(
+      id: "composer-plan-mode", label: "Plan mode", role: .group, isElement: true)
+    return badge
   }
   private func chip(_ body: NativeView, in ctx: NativeViewContext) -> NativeView {
     hRow(0, insets: .edges(Gap.small, Gap.extraSmall), [body]).backdropGlass(ctx, radius: 16)

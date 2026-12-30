@@ -597,6 +597,15 @@ extension ConversationContainer {
     if state.sandbox != nil, manageRuntime != nil {
       state.sandbox?.operations.append(SandboxAdapter.runtime)
     }
+    state.executionContext = ComposerAdapter.context(conversation, server: server)
+    let filePanel = showsWorkspaceFiles ? panel : nil
+    let pullRequest = SessionToolsAdapter.pullRequestLabel(filePanel)
+    var prTray = ComposerTray()
+    SessionToolsAdapter.setPullRequests(filePanel, label: pullRequest, on: &prTray)
+    (state.pullRequestLabel, state.pullRequestStatus, state.pullRequestPreview) = (
+      prTray.pullRequest, prTray.pullRequestStatus, prTray.pullRequestPreview
+    )
+    state.backgroundIndicators = SessionToolsAdapter.indicators(conversation, screen: state)
     (state.chatPullRequestReferences, state.browserTarget) = (
       PullRequestAdapter.chatReferences(panel),
       BrowserTargetAdapter.state(panel, isShared: state.isShared)
@@ -636,6 +645,16 @@ extension ConversationContainer {
       } : nil
     extras.chooseBrowserTarget = BrowserTargetAdapter.chooser(panel, report: report)
     extras.terminalSplit = terminalSplitControls(isRegularWidth: isRegularWidth, report: report)
+    let routes = toolRoutes
+    (extras.openPullRequests, extras.openPullRequest) = (
+      routes.showPullRequests, routes.showPullRequest
+    )
+    var liveness = SessionLivenessActions()
+    addHostMoves(to: &liveness, sheets: livenessSheets)
+    extras.switchHost = liveness.switchHost
+    if liveness.sheets != nil {
+      extras.reconnectHost = { [livenessSheets] in livenessSheets.shown = .reconnect }
+    }
     return extras
   }
   var forkActions: ForkActions {

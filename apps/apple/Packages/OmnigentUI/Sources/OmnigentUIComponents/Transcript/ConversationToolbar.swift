@@ -98,8 +98,16 @@ final class ConversationToolbarBarView: NativeSlot {
     let mode: SessionViewMode
     let terminalSplit: TerminalSplitKey?
     let otherViewers: [SectionReading.Viewer]
+    let hasEnvironment: Bool
+    let hasPullRequest: Bool
+    let hasBackgroundTasks: Bool
+    let executionContext: ExecutionContext?
+    let sandbox: SandboxStatusState?
+    let pullRequestLabel: String?
+    let pullRequestStatus: PullRequestSummary.Status?
+    let backgroundTasks: Int
+    let agentWorking: Bool
     #if os(macOS)
-      let sandbox: SandboxStatusState?
       let browserTarget: BrowserTargetState?
     #endif
     let hasAgentInfo: Bool
@@ -117,13 +125,6 @@ final class ConversationToolbarBarView: NativeSlot {
     init(_ items: ConversationToolbarItems, in ctx: TabCtx) {
       let state = items.state
       hasHinge = items.hasHinge
-      #if os(macOS)
-        controlSize = ctx.controlSize
-        sandbox = state.sandbox
-        browserTarget = items.browserTarget?.state
-      #else
-        usesPhoneTabMenu = ctx.usesPhoneTabMenu
-      #endif
       showsInspector = items.showsInspector.value
       offersTerminal = items.offersTerminal
       isRegular = items.isRegular
@@ -133,6 +134,21 @@ final class ConversationToolbarBarView: NativeSlot {
         TerminalSplitKey(panesID: ObjectIdentifier($0.panes), shells: $0.shells, isBusy: $0.isBusy, focused: $0.panes.state?.focused)
       }
       otherViewers = items.isRegular ? ConversationToolbar.otherViewers(state) : []
+      hasEnvironment = state.executionContext != nil || state.sandbox != nil
+      hasPullRequest = state.pullRequestLabel != nil
+      hasBackgroundTasks = state.backgroundIndicators.backgroundTasks > 0
+      executionContext = state.executionContext
+      sandbox = state.sandbox
+      pullRequestLabel = state.pullRequestLabel
+      pullRequestStatus = state.pullRequestStatus
+      backgroundTasks = state.backgroundIndicators.backgroundTasks
+      agentWorking = state.backgroundIndicators.agentWorking
+      #if os(macOS)
+        controlSize = ctx.controlSize
+        browserTarget = items.browserTarget?.state
+      #else
+        usesPhoneTabMenu = ctx.usesPhoneTabMenu
+      #endif
       hasAgentInfo = state.agentInfo.map { !($0.tools.isEmpty && $0.policies.isEmpty) } ?? false
       creatorShortcut = items.creatorShortcut.map {
         CreatorKey(title: $0.title, subtitle: $0.subtitle, symbol: $0.symbol, identifier: $0.identifier)
@@ -153,7 +169,9 @@ final class ConversationToolbarBarView: NativeSlot {
     }
   }
   private let (line, infoPopover) = (hRow(6), PullRequestPopover())
-  private var sandboxView: SandboxControl?
+  private var environmentView: EnvironmentControl?
+  private var pullRequestView: ComposerPullRequestChipView?
+  private var backgroundTasksView: HeaderBackgroundTasksChip?
   private var (current, currentContext, lastSnapshot): (ConversationToolbarItems?, TabCtx?, Snapshot?) = (nil, nil, nil)
   @discardableResult
   func show(_ items: ConversationToolbarItems, in ctx: TabCtx) -> Bool {
@@ -168,9 +186,7 @@ final class ConversationToolbarBarView: NativeSlot {
     #endif
     let snapshot = Snapshot(items, in: ctx)
     if snapshot == lastSnapshot {
-      #if os(macOS)
-        if let sandbox = items.state.sandbox { sandboxView?.apply(sandbox, actions: items.extras.sandbox, in: ctx) }
-      #endif
+      refreshStatusViews(items, in: ctx)
       return false
     }
     lastSnapshot = snapshot
@@ -186,6 +202,23 @@ final class ConversationToolbarBarView: NativeSlot {
       line.setViews(views)
     #endif
     return true
+  }
+  private func refreshStatusViews(_ items: ConversationToolbarItems, in ctx: TabCtx) {
+    let state = items.state
+    if state.executionContext != nil || state.sandbox != nil {
+      environmentView?.apply(
+        context: state.executionContext, sandbox: state.sandbox, sandboxActions: items.extras.sandbox,
+        switchHost: items.extras.switchHost, reconnectHost: items.extras.reconnectHost,
+        compact: !items.isRegular, in: ctx)
+    }
+    if let prLabel = state.pullRequestLabel {
+      pullRequestView?.apply(
+        label: prLabel, status: state.pullRequestStatus, preview: state.pullRequestPreview,
+        open: items.extras.openPullRequests, openOne: items.extras.openPullRequest, in: ctx)
+    }
+    if state.backgroundIndicators.backgroundTasks > 0 {
+      backgroundTasksView?.apply(state.backgroundIndicators, in: ctx)
+    }
   }
   private func tools(_ items: ConversationToolbarItems, in ctx: TabCtx) -> [NativeView] {
     let state = items.state
@@ -217,14 +250,41 @@ final class ConversationToolbarBarView: NativeSlot {
       row.describeContent("Also viewing: \(others.map(\.name).csvJoined)")
       views.append(row.named("header-presence"))
     }
-    #if os(macOS)
-      if let sandbox = state.sandbox {
-        let view = sandboxView ?? SandboxControl(sandbox, actions: items.extras.sandbox, in: ctx)
-        if sandboxView != nil { view.apply(sandbox, actions: items.extras.sandbox, in: ctx) }
-        sandboxView = view
-        views.append(view)
+    if state.executionContext != nil || state.sandbox != nil {
+      let view = environmentView ?? EnvironmentControl(
+        context: state.executionContext, sandbox: state.sandbox, sandboxActions: items.extras.sandbox,
+        switchHost: items.extras.switchHost, reconnectHost: items.extras.reconnectHost,
+        compact: !items.isRegular, in: ctx)
+      if environmentView != nil {
+        view.apply(
+          context: state.executionContext, sandbox: state.sandbox, sandboxActions: items.extras.sandbox,
+          switchHost: items.extras.switchHost, reconnectHost: items.extras.reconnectHost,
+          compact: !items.isRegular, in: ctx)
       }
-      if state.sandbox == nil { sandboxView = nil }
+      environmentView = view
+      views.append(view)
+    } else {
+      environmentView = nil
+    }
+    if let prLabel = state.pullRequestLabel {
+      let chip = pullRequestView ?? ComposerPullRequestChipView(in: ctx, identifier: "header-pull-requests")
+      chip.apply(
+        label: prLabel, status: state.pullRequestStatus, preview: state.pullRequestPreview,
+        open: items.extras.openPullRequests, openOne: items.extras.openPullRequest, in: ctx)
+      pullRequestView = chip
+      views.append(chip)
+    } else {
+      pullRequestView = nil
+    }
+    if state.backgroundIndicators.backgroundTasks > 0 {
+      let chip = backgroundTasksView ?? HeaderBackgroundTasksChip()
+      chip.apply(state.backgroundIndicators, in: ctx)
+      backgroundTasksView = chip
+      views.append(chip)
+    } else {
+      backgroundTasksView = nil
+    }
+    #if os(macOS)
       if let browser = items.browserTarget {
         let btn = contentMenu(browser.state.choice.title, symbol: browser.state.choice.systemImage, iconOnly: false, in: ctx) { [weak self] in
           self?.current?.browserTarget.map { $0.state.menuEntries(choose: $0.choose) } ?? []
@@ -371,7 +431,12 @@ struct SessionHarnessMenus {
 extension TitlebarTrailingItems {
   static func presence(_ state: ConvState, isRegular: Bool) -> Int { isRegular ? min(ConversationToolbar.otherViewers(state).count, 2) : 0 }
   static func platformExtraCount(_ state: ConvState) -> Int {
-    platformValue(mac: (state.sandbox != nil ? 1 : 0) + (state.browserTarget.map { $0.choice == .remote ? 4 : 3 } ?? 0), ios: 0)
+    let envCount = state.executionContext != nil ? 3 : (state.sandbox != nil ? 1 : 0)
+    let prCount = state.pullRequestLabel != nil ? 2 : 0
+    let bgCount = state.backgroundIndicators.backgroundTasks > 0 ? 1 : 0
+    return platformValue(
+      mac: envCount + prCount + bgCount + (state.browserTarget.map { $0.choice == .remote ? 4 : 3 } ?? 0),
+      ios: 0)
   }
   static func count(_ state: ConvState, hasShare: Bool, tabsInTitlebar: Bool, isRegular: Bool) -> Int {
     let hasInfo = state.agentInfo.map { !($0.tools.isEmpty && $0.policies.isEmpty) } == true
@@ -544,23 +609,111 @@ nonisolated public struct BrowserTargetState: Hashable, Sendable {
     }
   }
 #endif
-private final class SandboxControl: NativeLayoutView {
+#if !os(macOS)
+  final class PhoneHeaderStatusCluster: NativeLayoutView {
+    private let row = hRow(Gap.small, insets: .edges(10, 0))
+    private var environmentView: EnvironmentControl?
+    private var pullRequestView: ComposerPullRequestChipView?
+    private var backgroundTasksView: HeaderBackgroundTasksChip?
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      identify("phone-header-status")
+      addSubview(row)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    var hasItems: Bool { !row.subviews.isEmpty }
+    func configure(_ items: ConversationToolbarItems?, in ctx: TabCtx) {
+      guard let items else {
+        (environmentView, pullRequestView, backgroundTasksView) = (nil, nil, nil)
+        row.setViews([])
+        isHidden = true
+        invalidateMeasurement()
+        return
+      }
+      let state = items.state
+      var views: [NativeView] = []
+      if state.executionContext != nil || state.sandbox != nil {
+        let view = environmentView ?? EnvironmentControl(
+          context: state.executionContext, sandbox: state.sandbox, sandboxActions: items.extras.sandbox,
+          switchHost: items.extras.switchHost, reconnectHost: items.extras.reconnectHost,
+          compact: true, in: ctx)
+        if environmentView != nil {
+          view.apply(
+            context: state.executionContext, sandbox: state.sandbox, sandboxActions: items.extras.sandbox,
+            switchHost: items.extras.switchHost, reconnectHost: items.extras.reconnectHost,
+            compact: true, in: ctx)
+        }
+        environmentView = view
+        views.append(view)
+      } else {
+        environmentView = nil
+      }
+      if let prLabel = state.pullRequestLabel {
+        let chip = pullRequestView ?? ComposerPullRequestChipView(in: ctx, identifier: "header-pull-requests")
+        chip.apply(
+          label: prLabel, status: state.pullRequestStatus, preview: state.pullRequestPreview,
+          open: items.extras.openPullRequests, openOne: items.extras.openPullRequest, in: ctx)
+        pullRequestView = chip
+        views.append(chip)
+      } else {
+        pullRequestView = nil
+      }
+      if state.backgroundIndicators.backgroundTasks > 0 {
+        let chip = backgroundTasksView ?? HeaderBackgroundTasksChip()
+        chip.apply(state.backgroundIndicators, in: ctx)
+        backgroundTasksView = chip
+        views.append(chip)
+      } else {
+        backgroundTasksView = nil
+      }
+      let changed = !row.subviews.elementsEqual(views, by: ===)
+      if changed { row.setViews(views) }
+      isHidden = views.isEmpty
+      invalidateMeasurement()
+    }
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      let size = row.contentSizeThatFits(width: limit.width, height: limit.height)
+      return CGSize(width: size.width, height: max(size.height, 36))
+    }
+    override func arrange(in rect: CGRect) {
+      let size = row.contentSizeThatFits(width: rect.width, height: rect.height)
+      let width = min(rect.width, size.width)
+      let height = min(rect.height, size.height)
+      row.place(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height)
+    }
+  }
+#endif
+final class EnvironmentControl: NativeLayoutView {
   private struct AppearanceKey: Equatable {
-    let title, statusLine: String
-    let mark: SandboxStatusState.Mark
-    let isDark, isEnabled: Bool
+    let context: ExecutionContext?
+    let title, statusLine: String?
+    let mark: SandboxStatusState.Mark?
+    let compact, isDark, isEnabled: Bool
     let textSize: InterfaceTextSize
     let theme: OmnigentTheme
   }
   private let (model, popover, observer) = (SandboxPanelModel(), PullRequestPopover(), NativeObservation())
-  private let (mark, panel, button) = (NativeSlot(), NativeSlot(), NativeSlot())
-  private var (state, actions, ctx): (SandboxStatusState, SandboxStatusActions, TabCtx)
+  private let (panel, button) = (NativeSlot(), NativeSlot())
+  private var context: ExecutionContext?
+  private var sandbox: SandboxStatusState?
+  private var sandboxActions: SandboxStatusActions
+  private var switchHost: HostMoveRoute?
+  private var reconnectHost: (@MainActor () -> Void)?
+  private var compact: Bool
+  private var ctx: TabCtx
   private var lastKey: AppearanceKey?
-  init(_ state: SandboxStatusState, actions: SandboxStatusActions, in ctx: TabCtx) {
-    (self.state, self.actions, self.ctx) = (state, actions, ctx)
+  init(
+    context: ExecutionContext?, sandbox: SandboxStatusState?, sandboxActions: SandboxStatusActions,
+    switchHost: HostMoveRoute?, reconnectHost: (@MainActor () -> Void)?,
+    compact: Bool, in ctx: TabCtx
+  ) {
+    (self.context, self.sandbox, self.sandboxActions) = (context, sandbox, sandboxActions)
+    (self.switchHost, self.reconnectHost, self.compact, self.ctx) = (switchHost, reconnectHost, compact, ctx)
     super.init(frame: .zero)
-    addSubviews([mark, button])
-    apply(state, actions: actions, in: ctx)
+    addSubview(button)
+    apply(
+      context: context, sandbox: sandbox, sandboxActions: sandboxActions,
+      switchHost: switchHost, reconnectHost: reconnectHost, compact: compact, in: ctx)
     attachmentDidChange = { [weak self] in if !$0 { self?.popover.close() } }
     observer.bind({ [model] in model.isPresented }) { [weak self] shown in
       guard let self else { return }
@@ -568,43 +721,111 @@ private final class SandboxControl: NativeLayoutView {
     }
   }
   required init?(coder: NSCoder) { nil }
-  func apply(_ state: SandboxStatusState, actions: SandboxStatusActions, in ctx: TabCtx) {
-    if self.state.mark != state.mark { model.sandboxChanged() }
-    (self.state, self.actions, self.ctx) = (state, actions, ctx)
+  func apply(
+    context: ExecutionContext?, sandbox: SandboxStatusState?, sandboxActions: SandboxStatusActions,
+    switchHost: HostMoveRoute?, reconnectHost: (@MainActor () -> Void)?,
+    compact: Bool, in ctx: TabCtx
+  ) {
+    if self.sandbox?.mark != sandbox?.mark { model.sandboxChanged() }
+    (self.context, self.sandbox, self.sandboxActions) = (context, sandbox, sandboxActions)
+    (self.switchHost, self.reconnectHost, self.compact, self.ctx) = (switchHost, reconnectHost, compact, ctx)
     let key = AppearanceKey(
-      title: state.title, statusLine: state.statusLine, mark: state.mark,
-      isDark: ctx.isDark, isEnabled: ctx.isEnabled, textSize: ctx.dynamicTypeSize, theme: ctx.omnigentTheme)
+      context: context, title: sandbox?.title, statusLine: sandbox?.statusLine, mark: sandbox?.mark,
+      compact: compact, isDark: ctx.isDark, isEnabled: ctx.isEnabled, textSize: ctx.dynamicTypeSize, theme: ctx.omnigentTheme)
     if key != lastKey {
       lastKey = key
-      let action = ctx.button(state.title, symbol: "shippingbox", iconOnly: true, help: "Shows the sandbox’s state and what it can do", id: "header-sandbox") { [model] in
-        model.toggle()
-      }
-      action.a11y(value: state.statusLine)
-      #if os(macOS)
-        WorkspaceToolbarIcon.style(action)
-      #endif
-      button.content = ComposerHover(action) { [model] in model.pointerChanged(overControl: $0) }
-      mark.content = sandboxMark(state.mark, in: ctx)
+      button.content = makeTrigger()
+      invalidateMeasurement()
     }
     if popover.isShown { fillPanel() }
   }
-  private func fillPanel() {
-    panel.content = ComposerHover(SandboxStatusPanel(state: state, actions: actions, model: model).makeView(in: ctx)) { [model] in
-      model.pointerChanged(overPanel: $0)
+  private func makeTrigger() -> NativeView {
+    let warn = context?.unavailableReason != nil
+    let isCloud = sandbox != nil || context?.hostKind == .cloud
+    let symbol = warn ? "exclamationmark.triangle.fill" : (context == nil && sandbox != nil ? "shippingbox" : (isCloud ? "cloud" : "desktopcomputer"))
+    let iconColor: NativeColor = warn ? ctx.tint(Theme.warning) : (compact ? .primaryLabel : .secondaryText)
+    let icon = contentIcon(symbol, size: compact ? 15 : 14, color: iconColor)
+    let line = hRow(Gap.extraSmall, insets: .edges(compact ? 2 : 6, 0), [icon])
+    if !compact, let name = context?.host?.trimmedNonEmpty ?? sandbox?.title {
+      let label = contentLabel(name, font: ctx.font(.caption1, weight: .medium), color: warn ? ctx.tint(Theme.warning) : .primaryText, lines: 1)
+      label.lineBreakMode = .byTruncatingMiddle
+      let measured = label.contentSizeThatFits().width
+      line.append(label, fixed: min(112, measured))
     }
+    if let sandbox {
+      line.append(sandboxMark(sandbox.mark, in: ctx))
+    } else if !warn, let online = context?.isHostOnline {
+      let dotTint: NativeColor = online ? ctx.tint(Theme.success) : .secondaryText
+      line.append(contentIcon(online ? "circle.fill" : "circle", size: 6, color: dotTint))
+    }
+    let accessibleLabel = sandbox?.title ?? context.map { "Runs on \($0.summary())" } ?? "Environment"
+    let help = context?.unavailableReason ?? sandbox?.statusLine ?? context.map { "Where this runs: \($0.summary())" }
+    let pressable = PressableContent(line, label: accessibleLabel, in: ctx) { [model] in
+      model.toggle()
+    }
+    pressable.button.configureAccessibility(
+      id: sandbox != nil ? "header-sandbox" : "header-environment",
+      label: accessibleLabel, value: sandbox?.statusLine, help: help)
+    #if os(macOS)
+      if sandbox != nil {
+        return ComposerHover(pressable) { [model] in model.pointerChanged(overControl: $0) }
+      }
+    #endif
+    return pressable
+  }
+  private func hostActions() -> ExecutionHostActions {
+    var out = ExecutionHostActions()
+    if context?.isHostOnline == false, let reconnectHost {
+      out.reconnect = { [weak self] in
+        self?.model.isPresented = false
+        reconnectHost()
+      }
+    }
+    if let route = switchHost {
+      out.switchHost = { [weak self] in
+        guard let self else { return }
+        self.model.isPresented = false
+        let activeCtx = self.ctx
+        Task { @MainActor in HostMoveSheet.present(route.kind, actions: route.actions, in: activeCtx) }
+      }
+    }
+    return out
+  }
+  private var panelWidth: CGFloat { compact ? 320 : 340 }
+  private func fillPanel() {
+    var sections: [NativeView] = []
+    if let context {
+      sections.append(ExecutionContextDetails(context: context, hostActions: hostActions()).makeView(in: ctx))
+    }
+    if let sandbox {
+      if !sections.isEmpty { sections.append(contentDivider()) }
+      sections.append(SandboxStatusPanel(state: sandbox, actions: sandboxActions, model: model).makeView(in: ctx))
+    }
+    let contentView: NativeView = sections.count == 1 ? sections[0] : vCol(0, sections)
+    #if os(macOS)
+      panel.content = sandbox != nil
+        ? ComposerHover(contentView) { [model] in model.pointerChanged(overPanel: $0) }
+        : contentView
+    #else
+      panel.content = contentView
+    #endif
     panel.sizeDidChange = { [weak self] in if let self, popover.isShown { popover.resize(panelSize) } }
   }
-  private var panelSize: CGSize { cgSize(320, min(560, panel.contentSizeThatFits(width: 320).height)) }
+  private var panelSize: CGSize { cgSize(panelWidth, min(560, panel.contentSizeThatFits(width: panelWidth).height)) }
   private func show() {
     fillPanel()
-    let region = NativeScrollPane(content: panel)
+    let region = NativeScrollPane(content: panel, maximumHeight: panelSize.height)
     region.attachmentDidChange = { [weak model] in if !$0 { model?.isPresented = false } }
-    if !popover.present(region, size: panelSize, from: button, in: ctx) { model.isPresented = false }
+    if !popover.present(region, size: panelSize, from: button, compact: compact, in: ctx) { model.isPresented = false }
   }
-  override func preferredSize(in _: ControlSizeLimit) -> CGSize { cgSize(30, 28) }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let measured = button.contentSizeThatFits(width: limit.width, height: limit.height)
+    let minH: CGFloat = platformValue(mac: 28, ios: 36)
+    let minW: CGFloat = platformValue(mac: 30, ios: 28)
+    return cgSize(max(minW, measured.width), max(minH, measured.height))
+  }
   override func arrange(in rect: CGRect) {
     button.place(in: rect)
-    mark.place(x: rect.maxX - 10, y: rect.maxY - 10, width: 10, height: 10)
   }
 }
 private func sandboxMark(_ mark: SandboxStatusState.Mark, in ctx: TabCtx) -> NativeView {

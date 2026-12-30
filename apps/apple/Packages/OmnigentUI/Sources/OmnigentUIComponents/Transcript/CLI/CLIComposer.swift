@@ -34,7 +34,7 @@ struct CLIStatusLine {
   func update(_ ctl: ComposerStatus, in ctx: TabCtx) {
     ctl.apply(state, actions: actions, in: ctx, isEditable: state.availability.reason == nil, warnings: warnings) {
       let (pal, compact, font) = (ctx.cliPalette, ctx.layoutWidth == .compact, ctx.cliFont())
-      let (row, tray, info) = (hRow(0, alignment: .fill), state.tray, state.context)
+      let (row, tray) = (hRow(0, alignment: .fill), state.tray)
       @MainActor func lbl(_ txt: String, _ col: SRGB) -> ContentLabel { contentLabel(txt, font: font, color: col.color, lines: 1) }
       @MainActor func append(_ view: NativeView, share: CGFloat = 0) {
         if !row.subviews.isEmpty { row.append(lbl(" · ", pal.dim)) }
@@ -43,16 +43,7 @@ struct CLIStatusLine {
       if !ctx.showsModelInSessionToolbar, state.configuration != nil { append(ctl.model) }
       if let hosts = state.hosts, !hosts.isLocked {
         append(HostChip(hosts: hosts, actions: ctl.menus.forwarded.extras, showsName: !compact).makeView(in: ctx.setting(\.isEnabled, !state.isReadOnly)))
-      } else if let info, info.host != nil {
-        append(ExecutionContextRow(context: info, bindings: state.isReadOnly ? nil : ctl.menus, labelStyle: .host(showsName: !compact)).makeView(in: ctx))
       }
-      if !compact, let dir = tray?.directory ?? info?.directory {
-        let path = lbl(dir, pal.code)
-        path.lineBreakMode = .byTruncatingHead
-        path.explain(dir)
-        append(path, share: 2)
-      }
-      if let branch = tray?.branch ?? info?.branch { append(lbl(branch, pal.link), share: 1) }
       if !ctx.showsApprovalsInSessionToolbar, state.approvalModes != nil { append(ctl.approvals) }
       if state.isRunning && ctx.composerLayoutStyle == .card { append(lbl("esc to interrupt", pal.dim)) }
       var warnView: NativeView?
@@ -83,14 +74,10 @@ struct CLIStatusLine {
         trigger.attachmentDidChange = { if $0 && showsWarnings { Task { @MainActor in show() } } }
         warnView = trigger
       }
-      var cleanTray = tray ?? ComposerTray()
-      cleanTray.indicators.goal = nil
       let indViews: [NativeView] = [
         actions.extras.isPlanOn && state.purpose == .session
           ? lbl("plan mode", pal.heading).tabWith { $0.explain("The agent plans and asks before making changes") }.named("composer-plan-mode") : nil,
-        cleanTray.indicators.isEmpty ? nil : ctl.indicators,
-        cleanTray.pullRequest != nil ? ctl.requests : nil,
-        cleanTray.contextFraction != nil ? ctl.usage : nil,
+        tray?.contextFraction != nil ? ctl.usage : nil,
       ].compactMap(\.self)
       let counters: NativeView? = indViews.isEmpty ? nil : FlowLayout(spacing: Gap.medium, views: indViews)
       let line = NativeStack.spread(row, [compact ? nil : counters, warnView], spacing: Gap.medium, alignment: .fill)

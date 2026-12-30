@@ -297,13 +297,14 @@ final class NativeComposerView: NativeSlot {
         identifier: "composer-attachment-error"
       ).makeView(in: ctx)
     }
-    let showTray =
-      touch && !input.isCLI && (state.tray != nil || state.context != nil)
-      && (!folded || state.context?.unavailableReason != nil)
+    let hasActiveModes =
+      state.tray?.indicators.goal != nil || (actions.extras.isPlanOn && state.purpose == .session)
+    let hasContextUsage = state.tray?.contextFraction != nil
+    let showTray = touch && !input.isCLI && (hasActiveModes || hasContextUsage) && !folded
     if showTray {
       let model = ComposerTrayView(
         tray: state.tray ?? ComposerTray(), context: state.context, actions: actions.extras,
-        showsContextDetails: input.showsContextDetails)
+        purpose: state.purpose, showsContextDetails: input.showsContextDetails)
       mountStatus(in: tray, kind: .tray) { model.update($0, in: ctx) }
     } else {
       tray.content = nil
@@ -314,16 +315,25 @@ final class NativeComposerView: NativeSlot {
         showsWarnings: editing.warningsShown)
       mountStatus(in: footer, kind: .cli) { cli.update($0, in: ctx) }
     } else if !touch {
-      let target = input.isStartCard ? buttons.startFooter : footer
-      if input.isStartCard { footer.content = nil } else { buttons.startFooter.content = nil }
-      mountStatus(in: target, kind: .footer) { status in
-        status.apply(
-          state, actions: actions, in: ctx, isEditable: editing.isEditable,
-          details: input.showsContextDetails
-        ) {
-          let row = footerRow(status)
-          return ctx.composerFillsWindow ? vCol([contentDivider(), row]) : row
+      let hasFooter =
+        input.isStartCard || state.configuration != nil || state.approvalModes != nil
+        || state.tray?.indicators.goal != nil
+        || (actions.extras.isPlanOn && state.purpose == .session)
+        || state.tray?.contextFraction != nil
+      if hasFooter {
+        let target = input.isStartCard ? buttons.startFooter : footer
+        if input.isStartCard { footer.content = nil } else { buttons.startFooter.content = nil }
+        mountStatus(in: target, kind: .footer) { status in
+          status.apply(
+            state, actions: actions, in: ctx, isEditable: editing.isEditable,
+            details: input.showsContextDetails
+          ) {
+            let row = footerRow(status)
+            return ctx.composerFillsWindow ? vCol([contentDivider(), row]) : row
+          }
         }
+      } else {
+        (footer.content, buttons.startFooter.content) = (nil, nil)
       }
     } else {
       footer.content = nil
@@ -331,11 +341,11 @@ final class NativeComposerView: NativeSlot {
   }
   private func footerRow(_ status: ComposerStatus) -> NativeView {
     let (state, actions) = (input.state, status.menus.forwarded)
-    let trayView = ComposerTrayView(
-      tray: state.tray ?? ComposerTray(), context: state.context, actions: input.actions.extras,
-      showsContextDetails: input.showsContextDetails)
-    let choosableHosts = state.hosts.flatMap { $0.isLocked ? nil : $0 }
     if input.isStartCard {
+      let trayView = ComposerTrayView(
+        tray: state.tray ?? ComposerTray(), context: state.context, actions: input.actions.extras,
+        purpose: state.purpose, showsContextDetails: input.showsContextDetails)
+      let choosableHosts = state.hosts.flatMap { $0.isLocked ? nil : $0 }
       let lead = hRow(Gap.medium)
       if let hosts = choosableHosts, !input.showsContextDetails {
         lead.append(HostChip(hosts: hosts, actions: actions.extras).makeView(in: ctx))
@@ -348,47 +358,23 @@ final class NativeComposerView: NativeSlot {
       return ContentPair(lead, status.model, minimumLeading: minW, spacing: Gap.small, wrapsLeading: true)
         .named("composer-footer")
     }
-    let (indicators, lead) = (state.tray?.indicators ?? .init(), hRow(Gap.medium))
-    if let hosts = choosableHosts {
-      lead.append(
-        HostChip(hosts: hosts, actions: actions.extras, showsName: false).makeView(in: ctx))
-    }
-    if trayView.hasLeadingItems {
-      lead.append(trayView.leadingItems(status, in: ctx), share: 1, hugs: true)
-    }
-    if !indicators.isEmpty { lead.append(status.indicators) }
-    let trail = FlowLayout(spacing: Gap.medium)
+    let controls = FlowLayout(spacing: Gap.medium)
+    if state.configuration != nil { controls.addSubview(status.model) }
+    if state.approvalModes != nil { controls.addSubview(status.approvals) }
+    if state.tray?.indicators.goal != nil { controls.addSubview(status.goal) }
     if actions.extras.isPlanOn, state.purpose == .session {
-      let cap = ctx.note("Plan mode", "doc.text", color: .primaryText)
-      cap.explain("The agent plans and asks before making changes")
-      let badge = ContentMenuHost(cap) { _ in
-        actions.extras.togglePlan.map { [.item("Exit Plan mode", run: $0)] } ?? []
-      }
-      badge.configureAccessibility(
-        id: "composer-plan-mode", label: "Plan mode", role: .group, isElement: true)
-      trail.addSubview(badge)
+      controls.addSubview(ComposerTrayView.planModeBadge(toggle: actions.extras.togglePlan, in: ctx))
     }
-    if state.configuration != nil { trail.addSubview(status.model) }
-    if state.approvalModes != nil { trail.addSubview(status.approvals) }
-    if state.tray?.contextFraction != nil { trail.addSubview(status.usage) }
-    let hasLead =
-      choosableHosts != nil || !indicators.isEmpty
-      || ((state.tray != nil || state.context != nil) && trayView.hasLeadingItems)
+    let hasControls = !controls.subviews.isEmpty
+    let hasUsage = state.tray?.contextFraction != nil
     let bar = NativeStack(insets: .edges(embeddedFooter ? Gap.extraSmall : Gap.small, 0))
-    if hasLead {
-      var minW: CGFloat = 140
-      if !indicators.isEmpty {
-        let fixed = status.indicators.contentSizeThatFits().width
-        let hasOther = trayView.hasLeadingItems || choosableHosts != nil
-        minW = hasOther ? minW + lead.spacing + fixed : max(minW, fixed)
-      }
-      bar.append(
-        ContentPair(
-          lead.named("composer-tray"), trail, minimumLeading: minW, spacing: Gap.small,
-          wrapsLeading: true))
-    } else {
+    if hasControls && hasUsage {
+      bar.append(ContentPair(controls, status.usage, minimumLeading: 120, spacing: Gap.small))
+    } else if hasControls {
+      bar.append(controls)
+    } else if hasUsage {
       bar.alignment = .end
-      bar.append(trail)
+      bar.append(status.usage)
     }
     return bar.named("composer-footer")
   }

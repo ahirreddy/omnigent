@@ -517,6 +517,12 @@ public struct ConversationExtras {
   public var togglePanel: (@MainActor () -> Void)?
   /// Sandbox status panel operations.
   public var sandbox: SandboxStatusActions
+  /// Opens the reconnect flow when the session's host is offline.
+  public var reconnectHost: (@MainActor () -> Void)?
+  /// Opens the pull requests list or tab from the top-right PR pill.
+  public var openPullRequests: (@MainActor () -> Void)?
+  /// Opens a specific pull request URL from the top-right PR hover preview.
+  public var openPullRequest: (@MainActor (String) -> Void)?
   /// Selects the browser target; `nil` hides browser target controls.
   public var chooseBrowserTarget: (@MainActor (BrowserTargetChoice) -> Void)?
   /// Reads task preview state above the transcript; `nil` hides it.

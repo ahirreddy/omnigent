@@ -738,8 +738,9 @@ nonisolated struct SidebarPeek: Equatable {
         cg.strokePath()
       }.withRenderingMode(.alwaysTemplate)
     }()
-    private let (surface, leadingPill, trailingPill, controlsViewport) = (
+    private let (surface, leadingPill, statusPill, trailingPill, controlsViewport) = (
       ThemeBackdrop(.glass(), in: .init(), radius: 21),
+      ThemeBackdrop(.glass(), in: .init(), radius: 22),
       ThemeBackdrop(.glass(), in: .init(), radius: 22),
       ThemeBackdrop(.glass(), in: .init(), radius: 22),
       PassThroughHeaderScrollView()
@@ -747,6 +748,7 @@ nonisolated struct SidebarPeek: Equatable {
     private let toggleButton = ContentAction("Open sidebar", symbol: "sidebar.leading", iconOnly: true, in: .init()) {}
     private let projectButton = ContentAction("Projects", symbol: "folder", iconOnly: true, in: .init()) {}
     private let add = ContentAction("New Tab", symbol: "plus", iconOnly: true, in: .init()) {}
+    private let statusCluster = PhoneHeaderStatusCluster()
     private let titleLabel = NativeLabel(lines: 1)
     private let (strip, controls, conversation, inspector, harness) = (NativeSlot(), NativeSlot(), NativeSlot(), NativeSlot(), NativeSlot())
     private var (hadTabs, vertical, rtl) = (false, false, false)
@@ -765,9 +767,9 @@ nonisolated struct SidebarPeek: Equatable {
         button.tintColor = .label
         button.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 15)
       }
-      addSubviews([surface, leadingPill, trailingPill, controlsViewport])
+      addSubviews([surface, leadingPill, statusPill, trailingPill, controlsViewport])
       (controlsViewport.contentInsetAdjustmentBehavior, controlsViewport.delaysContentTouches, controlsViewport.showsVerticalScrollIndicator) = (.never, false, false)
-      controlsViewport.addSubviews([toggleButton, projectButton, titleLabel, strip, add, controls, conversation, inspector, harness])
+      controlsViewport.addSubviews([toggleButton, projectButton, titleLabel, strip, statusCluster, add, controls, conversation, inspector, harness])
     }
     func sidebarShown(_ shown: Bool) { toggleButton.accessibilityLabel = shown ? "Close sidebar" : "Open sidebar" }
     func title(_ title: String, subtitle: String) {
@@ -778,8 +780,10 @@ nonisolated struct SidebarPeek: Equatable {
       (vertical, rtl) = (context.usesVerticalSessionToolbar, context.isRightToLeft)
       surface.configure(.glass(), in: context, radius: 21)
       leadingPill.configure(.glass(), in: context, radius: 22)
+      statusPill.configure(.glass(), in: context, radius: 22)
       trailingPill.configure(.glass(), in: context, radius: 22)
       let minimalPhoneHeader = !vertical && context.usesPhoneTabMenu
+      statusCluster.configure(minimalPhoneHeader ? session : nil, in: context)
       toggleButton.configuration?.image = minimalPhoneHeader
         ? Self.minimalMenuIcon
         : UIImage(systemName: "sidebar.leading", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15))
@@ -809,7 +813,7 @@ nonisolated struct SidebarPeek: Equatable {
     override func arrange(in rect: CGRect) {
       controlsViewport.place(in: rect)
       if vertical {
-        (surface.isHidden, leadingPill.isHidden, trailingPill.isHidden) = (false, true, true)
+        (surface.isHidden, leadingPill.isHidden, statusPill.isHidden, trailingPill.isHidden) = (false, true, true, true)
         var cursor = rect.minY + 4
         for view in [toggleButton, projectButton, controls, add, inspector, harness, conversation] where !view.isHidden {
           let height = view === harness ? view.contentSizeThatFits(width: rect.width).height : 44
@@ -854,8 +858,23 @@ nonisolated struct SidebarPeek: Equatable {
         if !trailingPill.isHidden {
           trailingPill.place(x: rtl ? row.minX : row.minX + trailing, y: pillY, width: trailingSpan, height: pillHeight)
         }
+        let showStatus = !statusCluster.isHidden && statusCluster.hasItems
+        let statusGap: CGFloat = trailingSpan > 0 ? 8 : 0
+        let maxStatusWidth = max(0, trailing - leading - statusGap - 8)
+        if showStatus, maxStatusWidth >= 36 {
+          let desired = max(44, statusCluster.contentSizeThatFits(height: pillHeight).width)
+          let statusWidth = min(maxStatusWidth, desired)
+          let statusStart = trailing - statusGap - statusWidth
+          place(statusCluster, from: statusStart, width: statusWidth)
+          statusPill.isHidden = false
+          statusPill.place(x: rtl ? row.maxX - statusStart - statusWidth : row.minX + statusStart, y: pillY, width: statusWidth, height: pillHeight)
+          trailing = statusStart
+        } else {
+          statusPill.isHidden = true
+          if !statusCluster.isHidden { statusCluster.place(in: .zero) }
+        }
         if !titleLabel.isHidden {
-          let side = max(leading, trailingSpan) + 8
+          let side = max(leading, trailingStart - trailing) + 8
           let centeredWidth = row.width - 2 * side
           if centeredWidth >= 110 {
             place(titleLabel, from: side, width: centeredWidth)
@@ -864,7 +883,7 @@ nonisolated struct SidebarPeek: Equatable {
           }
         }
       } else {
-        (surface.isHidden, leadingPill.isHidden, trailingPill.isHidden) = (false, true, true)
+        (surface.isHidden, leadingPill.isHidden, statusPill.isHidden, trailingPill.isHidden) = (false, true, true, true)
         surface.place(in: row.insetBy(dx: 0, dy: min(1, row.height / 2)))
         place(strip, from: leading, width: max(0, trailing - leading))
       }

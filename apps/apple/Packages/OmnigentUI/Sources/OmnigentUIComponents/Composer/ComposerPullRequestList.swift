@@ -32,11 +32,11 @@ final class ComposerPullRequestChipView: NativeSlot {
   private let button: PressableContent
   private weak var body: ComposerPullRequestPreview.Body?
   private var (hovering, inside, work): (Bool, Bool, Task<Void, Never>?) = (false, false, nil)
-  init(in ctx: NativeViewContext) {
+  init(in ctx: NativeViewContext, identifier: String = "composer-pull-requests") {
     self.ctx = ctx
     button = PressableContent(face, label: "", in: ctx) {}
     super.init(frame: .zero)
-    button.button.identify("composer-pull-requests")
+    button.button.identify(identifier)
     button.button.invoke = { [weak self] in
       self?.cancel()
       self?.open?()

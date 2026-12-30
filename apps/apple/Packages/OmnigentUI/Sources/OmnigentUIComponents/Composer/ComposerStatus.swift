@@ -146,7 +146,7 @@ final class ComposerStatus: NativeSlot {
     if cli { items.goal = nil }
     let flags = [
       state.configuration != nil, !items.isEmpty, tray?.pullRequest != nil,
-      tray?.contextFraction != nil, cli && tray?.indicators.goal != nil, state.approvalModes != nil,
+      tray?.contextFraction != nil, tray?.indicators.goal != nil, state.approvalModes != nil,
       cli && state.isRunning, ctx.composerFillsWindow, details,
     ]
     let key = Layout(
@@ -166,7 +166,7 @@ final class ComposerStatus: NativeSlot {
       }
     }
     let goalOpen = links.openGoal != nil
-    if cli, restyle || lastGoal != tray?.indicators.goal || canOpenGoal != goalOpen {
+    if restyle || lastGoal != tray?.indicators.goal || canOpenGoal != goalOpen {
       (lastGoal, canOpenGoal) = (tray?.indicators.goal, goalOpen)
       let open: (@MainActor () -> Void)? =
         goalOpen ? { @MainActor [weak menus] in menus?.current.extras.indicators.openGoal?() } : nil
