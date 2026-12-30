@@ -165,14 +165,18 @@ final class NativeComposerView: NativeSlot {
     accessories.refresh(state: state, actions: actions, in: ctx)
     #if os(iOS)
       let inTopPill = ctx.usesPhoneTabMenu
+      connection.content =
+        inTopPill ? nil : composerConnectionNotice(state.connection, reconnect: ext.reconnect, in: ctx)
+      let live = state.connection == nil ? state.liveness : nil
+      let shown = live.flatMap { !input.isCLI || $0.liveness.isUnreachable ? $0 : nil }
+      liveness.update(notice: shown, actions: ext.liveness, showsInlineRow: !inTopPill, in: ctx)
     #else
-      let inTopPill = false
+      connection.content = composerConnectionNotice(
+        state.connection, reconnect: ext.reconnect, in: ctx)
+      let live = state.connection == nil ? state.liveness : nil
+      let shown = live.flatMap { !input.isCLI || $0.liveness.isUnreachable ? $0 : nil }
+      liveness.update(notice: shown, actions: ext.liveness, in: ctx)
     #endif
-    connection.content = inTopPill ? nil : composerConnectionNotice(
-      state.connection, reconnect: ext.reconnect, in: ctx)
-    let live = state.connection == nil ? state.liveness : nil
-    let shown = live.flatMap { !input.isCLI || $0.liveness.isUnreachable ? $0 : nil }
-    liveness.update(notice: shown, actions: ext.liveness, showsInlineRow: !inTopPill, in: ctx)
   }
   private func configureColumns() {
     let (touch, cli, card) = (ctx.composerLayoutStyle == .touch, input.isCLI, input.isStartCard)
@@ -363,23 +367,25 @@ final class NativeComposerView: NativeSlot {
       return ContentPair(lead, status.model, minimumLeading: minW, spacing: Gap.small, wrapsLeading: true)
         .named("composer-footer")
     }
-    let controls = FlowLayout(spacing: Gap.medium)
-    if state.configuration != nil { controls.addSubview(status.model) }
-    if state.approvalModes != nil { controls.addSubview(status.approvals) }
-    if state.tray?.indicators.goal != nil { controls.addSubview(status.goal) }
+    let leading = hRow(6)
+    if state.configuration != nil { leading.append(status.model) }
+    let trailing = hRow(Gap.small)
+    if state.approvalModes != nil { trailing.append(status.approvals) }
+    if state.tray?.indicators.goal != nil { trailing.append(status.goal) }
     if actions.extras.isPlanOn, state.purpose == .session {
-      controls.addSubview(ComposerTrayView.planModeBadge(toggle: actions.extras.togglePlan, in: ctx))
+      trailing.append(ComposerTrayView.planModeBadge(toggle: actions.extras.togglePlan, in: ctx))
     }
-    let hasControls = !controls.subviews.isEmpty
-    let hasUsage = state.tray?.contextFraction != nil
+    if state.tray?.contextFraction != nil { trailing.append(status.usage) }
+    let hasLeading = !leading.subviews.isEmpty
+    let hasTrailing = !trailing.subviews.isEmpty
     let bar = NativeStack(insets: .edges(embeddedFooter ? Gap.extraSmall : Gap.small, 0))
-    if hasControls && hasUsage {
-      bar.append(ContentPair(controls, status.usage, minimumLeading: 120, spacing: Gap.small))
-    } else if hasControls {
-      bar.append(controls)
-    } else if hasUsage {
+    if hasLeading && hasTrailing {
+      bar.append(ContentPair(leading, trailing, minimumLeading: 100, spacing: Gap.small))
+    } else if hasLeading {
+      bar.append(leading)
+    } else if hasTrailing {
       bar.alignment = .end
-      bar.append(status.usage)
+      bar.append(trailing)
     }
     return bar.named("composer-footer")
   }

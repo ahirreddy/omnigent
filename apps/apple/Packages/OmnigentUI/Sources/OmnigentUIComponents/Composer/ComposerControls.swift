@@ -70,6 +70,7 @@ struct ComposerTrayView {
   }
   private func row(_ status: ComposerStatus, in ctx: NativeViewContext) -> NativeView {
     let row = hRow(Gap.small)
+    row.appendSpace()
     var modes: [NativeView] = []
     if tray.indicators.goal != nil { modes.append(status.goal) }
     if actions.isPlanOn, purpose == .session {
@@ -78,7 +79,6 @@ struct ComposerTrayView {
     if !modes.isEmpty {
       row.append(chip(hRow(Gap.small, modes), in: ctx))
     }
-    row.appendSpace()
     if tray.contextFraction != nil { row.append(chip(status.usage, in: ctx)) }
     return row.named("composer-tray")
   }

@@ -146,12 +146,16 @@ struct NativeApprovalMenu {
     let text, symbolColor: PlatformColor
     let symbol: String?
     let font: PlatformFont
-    let touch: Bool
+    let touch, footerPill, isFullAccess, isDark, isClickable: Bool
     init(_ source: NativeApprovalMenu, environment env: NativeViewContext) {
       let mode = source.modes.selected
       let name = mode?.label ?? env.locale.loc("Approvals")
       let (risk, style) = (mode?.risk ?? .ask, source.style)
       touch = style.isTouchChip
+      footerPill = style == .footer
+      isFullAccess = risk == .fullAccess
+      isDark = env.isDark
+      isClickable = env.isEnabled && source.select != nil
       let short = name.split(separator: " ").first.map(String.init) ?? name
       title = style == .touch(compact: true) ? short : name
       label =
@@ -179,9 +183,16 @@ struct NativeApprovalMenu {
     }
     func size(_ intrinsic: CGSize, proposal: ControlSizeLimit) -> CGSize {
       let overflow = touch ? max(0, ceil(title.size(withAttributes: [.font: font]).width) - ComposerBarMetrics.modeWidth) : 0
+      #if os(macOS)
+        let extraW: CGFloat = footerPill ? 16 : 0
+        let minH: CGFloat = footerPill ? 24 : 0
+      #else
+        let extraW: CGFloat = 0
+        let minH: CGFloat = touch ? Theme.Control.target : 0
+      #endif
       return CGSize(
-        width: min(proposal.width ?? .infinity, max(1, intrinsic.width - overflow)),
-        height: touch ? max(Theme.Control.target, intrinsic.height) : intrinsic.height)
+        width: min(proposal.width ?? .infinity, max(1, intrinsic.width - overflow + extraW)),
+        height: max(minH, intrinsic.height + (footerPill ? 4 : 0)))
     }
   }
 }
@@ -210,6 +221,10 @@ final class ApprovalMenuButton: ApprovalMenuButtonBase {
   var locale = Locale.current
   private(set) var face: NativeApprovalMenu.Face?
   private var cachedIntrinsicSize: CGSize?
+  #if os(macOS)
+    private var hovered = false
+    private var hoverArea: NSTrackingArea?
+  #endif
   var measuredIntrinsicSize: CGSize {
     if let cachedIntrinsicSize { return cachedIntrinsicSize }
     let size = intrinsicContentSize
@@ -224,7 +239,10 @@ final class ApprovalMenuButton: ApprovalMenuButtonBase {
     super.init(frame: frame)
     identify("composer-approval-mode")
     #if os(macOS)
-      (title, isBordered, bezelStyle, alignment) = ("", false, .regularSquare, .natural)
+      (title, isBordered, bezelStyle, alignment) = ("", false, .regularSquare, .center)
+      wantsLayer = true
+      layer?.cornerRadius = 7
+      layer?.cornerCurve = .continuous
       cell?.lineBreakMode = .byTruncatingTail
       (target, action) = (self, #selector(openMenu))
       setAccessibilityRole(.popUpButton)
@@ -243,13 +261,16 @@ final class ApprovalMenuButton: ApprovalMenuButtonBase {
       NativeImage.symbol($0, pointSize: next.font.pointSize, tint: next.symbolColor)
     }
     #if os(macOS)
+      alignment = next.footerPill ? .center : .natural
       (font, imagePosition, image) = (next.font, next.symbol == nil ? .noImage : .imageLeading, sym)
       let label = NSMutableAttributedString(
         string: next.title, attributes: [.foregroundColor: next.text, .font: next.font])
-      if next.touch,
+      let showChevron = next.touch || (next.footerPill && next.isClickable)
+      let chevronColor: NSColor = next.isFullAccess ? next.text.withAlphaComponent(0.78) : .secondaryLabelColor
+      if showChevron,
         let arrow = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
           .withSymbolConfiguration(
-            .init(textStyle: .caption2).applying(.init(paletteColors: [.secondaryLabelColor])))
+            .init(pointSize: 9, weight: .medium).applying(.init(paletteColors: [chevronColor])))
       {
         label.append(NSAttributedString(string: " "))
         let att = NSTextAttachment()
@@ -257,6 +278,7 @@ final class ApprovalMenuButton: ApprovalMenuButtonBase {
         label.append(NSAttributedString(attachment: att))
       }
       attributedTitle = label
+      applyPillStyle()
     #else
       var cfg = UIButton.Configuration.plain()
       cfg.contentInsets = .zero
@@ -275,6 +297,56 @@ final class ApprovalMenuButton: ApprovalMenuButtonBase {
     configureAccessibility(label: next.label, value: next.value, help: next.help)
   }
   #if os(macOS)
+    override func viewDidChangeEffectiveAppearance() {
+      super.viewDidChangeEffectiveAppearance()
+      applyPillStyle()
+    }
+    override func updateTrackingAreas() {
+      super.updateTrackingAreas()
+      if let hoverArea { removeTrackingArea(hoverArea) }
+      let area = NSTrackingArea(
+        rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+        owner: self, userInfo: nil)
+      addTrackingArea(area)
+      hoverArea = area
+    }
+    override func resetCursorRects() {
+      super.resetCursorRects()
+      if face?.footerPill == true && face?.isClickable == true {
+        addCursorRect(bounds, cursor: .pointingHand)
+      }
+    }
+    override func mouseEntered(with event: NSEvent) {
+      super.mouseEntered(with: event)
+      hovered = true
+      applyPillStyle()
+    }
+    override func mouseExited(with event: NSEvent) {
+      super.mouseExited(with: event)
+      hovered = false
+      applyPillStyle()
+    }
+    private func applyPillStyle() {
+      guard let face, face.footerPill, face.isClickable else {
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.borderWidth = 0
+        return
+      }
+      effectiveAppearance.performAsCurrentDrawingAppearance {
+        if face.isFullAccess {
+          let fillAlpha: CGFloat = hovered ? (face.isDark ? 0.22 : 0.16) : (face.isDark ? 0.13 : 0.09)
+          let strokeAlpha: CGFloat = hovered ? (face.isDark ? 0.42 : 0.34) : (face.isDark ? 0.28 : 0.22)
+          layer?.backgroundColor = NSColor.systemOrange.withAlphaComponent(fillAlpha).cgColor
+          layer?.borderColor = NSColor.systemOrange.withAlphaComponent(strokeAlpha).cgColor
+        } else {
+          let fillAlpha: CGFloat = hovered ? (face.isDark ? 0.16 : 0.11) : (face.isDark ? 0.08 : 0.055)
+          let strokeAlpha: CGFloat = hovered ? (face.isDark ? 0.26 : 0.18) : (face.isDark ? 0.14 : 0.10)
+          layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(fillAlpha).cgColor
+          layer?.borderColor = NSColor.labelColor.withAlphaComponent(strokeAlpha).cgColor
+        }
+        layer?.borderWidth = 0.5
+      }
+    }
     @objc private func openMenu() { _ = accessibilityPerformShowMenu() }
     override func accessibilityPerformShowMenu() -> Bool {
       guard isEnabled, let source else { return false }

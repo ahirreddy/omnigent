@@ -185,15 +185,16 @@ private final class Indicator: NativeSlot {
 ) -> NativeView {
   let status = ctx.text(
     goal.statusLabel, style: .caption1, weight: .medium, color: .secondaryText, lines: 1)
-  let title = ctx.muted(goal.objective, style: .caption1, lines: 1)
-  let line = hRow(Gap.tiny, [contentIcon(goal.symbol, size: 13), status])
-  let maxTitle = min(96, title.contentSizeThatFits().width)
-  if maxTitle > 0 { line.append(title, fixed: maxTitle) }
+  let pad: ContentInsets = ctx.composerLayoutStyle == .card ? .edges(7, 3) : .zero
+  let line = hRow(Gap.tiny, insets: pad, [contentIcon(goal.symbol, size: 13), status])
   let btn = PressableContent(line, label: "Goal, \(goal.statusLabel), \(goal.objective)", in: ctx) {
     open?()
   }
   btn.button.composerMeta(id: "composer-goal", help: goal.detail)
   btn.button.isEnabled = open != nil
+  if ctx.composerLayoutStyle == .card {
+    return ComposerChipPill(btn, clickable: open != nil, in: ctx)
+  }
   return btn
 }
 final class HeaderBackgroundTasksChip: NativeSlot {

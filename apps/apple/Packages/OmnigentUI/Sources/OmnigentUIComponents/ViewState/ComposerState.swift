@@ -265,7 +265,7 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
     if reportedEffort == .notReported { return "Effort not reported" }
     if let effort = reportedEffort?.reportedValue { return Self.effortLabel(effort) }
     guard !isSmartRoutingOn, let effort = selectedEffort ?? (efforts.isEmpty ? nil : defaultEffort) else { return nil }
-    return usesModelReport ? "\(Self.effortLabel(effort)) (configured)" : Self.effortLabel(effort)
+    return Self.effortLabel(effort)
   }
   var title: String { [agentTitle, modelTitle, effortTitle].joinedNonNil() }
   func canSelect(model: String?) -> Bool { model.map { id in visibleModels.contains { $0.id == id } } ?? true }

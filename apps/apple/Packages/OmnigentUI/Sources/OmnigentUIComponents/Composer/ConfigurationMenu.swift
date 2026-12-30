@@ -14,7 +14,8 @@ struct ConfigurationMenu {
   var showsModel = true
   var showsAgent = false
   func makeView(in ctx: NativeViewContext) -> NativeView {
-    ctx.composerLayoutStyle == .card && showsAgent ? startMenus(in: ctx) : combined(in: ctx)
+    guard ctx.composerLayoutStyle == .card else { return combined(in: ctx) }
+    return showsAgent ? startMenus(in: ctx) : footerMenus(in: ctx)
   }
   func statusLineView(in ctx: NativeViewContext) -> NativeView {
     let values = ctx.setting(\.isEnabled, ctx.isEnabled && !configuration.isApplying)
@@ -61,6 +62,59 @@ struct ConfigurationMenu {
       .composerMeta(id: "composer-configuration", help: help)
     return ComposerMenuFace(line, trigger: trigger)
   }
+  private func footerMenus(in ctx: NativeViewContext) -> NativeView {
+    let values = ctx.setting(\.isEnabled, ctx.isEnabled && !configuration.isApplying)
+    let hasEffortMenu =
+      actions.selectEffort != nil && !configuration.efforts.isEmpty && !configuration.isSmartRoutingOn
+    let showEffortChip = configuration.effortTitle != nil || hasEffortMenu
+    let modelEntries: @MainActor () -> [TabMenuEntry] = {
+      if showEffortChip && hasEffortMenu {
+        let groups = [agentChoices, modelChoices].filter { !$0.isEmpty }
+        return availableChoices(Array(groups.joined(separator: [.divider])))
+      }
+      return menuContent
+    }
+    let canOpenModel = values.isEnabled && !modelEntries().isEmpty
+    var items: [NativeView] = [
+      pillChip(
+        "Model", value: configuration.modelTitle, id: "composer-configuration",
+        help: "Model: \(configuration.modelTitle) (Control-Shift-M)",
+        clickable: canOpenModel, muted: false, in: values, entries: modelEntries)
+    ]
+    if showEffortChip {
+      let effortValue = configuration.effortTitle ?? "Effort"
+      let effCtx = values.setting(\.isEnabled, values.isEnabled && !configuration.isSmartRoutingOn)
+      let canOpenEffort = effCtx.isEnabled && hasEffortMenu
+      items.append(
+        pillChip(
+          "Effort", value: effortValue, id: "composer-effort-menu",
+          help: "Reasoning effort: \(effortValue)",
+          clickable: canOpenEffort, muted: !canOpenEffort, in: effCtx
+        ) { availableChoices(effortChoices) })
+    }
+    if let status = statusIndicator(in: ctx) { items.append(status) }
+    return hRow(6, items)
+  }
+  private func pillChip(
+    _ title: String, value: String, id: String, help: String, icon: NativeView? = nil,
+    clickable: Bool, muted: Bool, in ctx: NativeViewContext,
+    entries: @escaping @MainActor () -> [TabMenuEntry]
+  ) -> NativeView {
+    let face = hRow(5, insets: .edges(8, 3))
+    if let icon { face.append(icon, fixed: 14) }
+    let label = ctx.text(
+      value, style: .callout, color: muted ? .secondaryText : .primaryText, lines: 1)
+    label.lineBreakMode = .byTruncatingMiddle
+    let cap = isCompact ? Theme.Control.compactModelWidth : Theme.Control.modelWidth
+    face.append(label, fixed: min(cap, label.contentSizeThatFits().width))
+    if clickable {
+      face.append(contentIcon("chevron.down", size: 9, color: .secondaryText))
+    }
+    let trigger = contentMenu("\(title), \(value)", symbol: nil, in: ctx, entries: entries)
+      .composerMeta(id: id, help: help)
+    trigger.isEnabled = clickable
+    return ComposerChipPill(ComposerMenuFace(face, trigger: trigger), clickable: clickable, in: ctx)
+  }
   private func startMenus(in ctx: NativeViewContext) -> NativeView {
     let raw = ctx.settingsDefaults.string(forKey: InterfacePreferences.harnessIconKey)
     let style = raw.flatMap(HarnessIconStyle.init(rawValue:)) ?? .default
@@ -96,18 +150,11 @@ struct ConfigurationMenu {
     _ title: String, value: String, id: String, icon: NativeView? = nil, in ctx: NativeViewContext,
     entries: @escaping @MainActor () -> [TabMenuEntry]
   ) -> NativeView {
-    let face = hRow(Gap.extraSmall)
-    if let icon { face.append(icon, fixed: 14) }
-    let label = ctx.text(value, style: .callout, lines: 1)
-    label.lineBreakMode = .byTruncatingMiddle
-    let cap = isCompact ? Theme.Control.compactModelWidth : Theme.Control.modelWidth
-    face.append(label, fixed: min(cap, label.contentSizeThatFits().width))
-    face.append(contentIcon("chevron.down", size: 10))
-    let trigger = contentMenu("\(title), \(value)", symbol: nil, in: ctx) {
-      availableChoices(entries())
-    }.composerMeta(id: id, help: "\(title): \(value)")
-    trigger.isEnabled = ctx.isEnabled && !configuration.isApplying
-    return ComposerMenuFace(face, trigger: trigger)
+    let clickable = ctx.isEnabled && !configuration.isApplying
+    return pillChip(
+      title, value: value, id: id, help: "\(title): \(value)", icon: icon,
+      clickable: clickable, muted: false, in: ctx
+    ) { availableChoices(entries()) }
   }
   func statusIndicator(in ctx: NativeViewContext) -> NativeView? {
     if configuration.isApplying { return inspectorSpinner(compact: true) }
@@ -250,9 +297,62 @@ final class ComposerMenuFace: NativeSlot {
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let size = super.preferredSize(in: limit)
-    let minHeight: CGFloat = platformValue(mac: 22, ios: Theme.Control.target)
+    let minHeight: CGFloat = platformValue(mac: 24, ios: Theme.Control.target)
     return CGSize(width: size.width, height: max(minHeight, size.height))
   }
+}
+/// Subtle interactive pill chrome for clickable macOS composer footer controls.
+final class ComposerChipPill: NativeSlot {
+  private let clickable: Bool
+  private let isDark: Bool
+  private var hovered = false
+  init(_ body: NativeView, clickable: Bool, in ctx: NativeViewContext) {
+    (self.clickable, self.isDark) = (clickable, ctx.isDark)
+    super.init(frame: .zero)
+    content = body
+    #if os(macOS)
+      wantsLayer = true
+      layer?.cornerRadius = 7
+      layer?.cornerCurve = .continuous
+      applyStyle()
+      if clickable {
+        _ = onHover { [weak self] inside in
+          guard let self, self.hovered != inside else { return }
+          self.hovered = inside
+          self.applyStyle()
+        }
+      }
+    #endif
+  }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let size = super.preferredSize(in: limit)
+    let minHeight: CGFloat = platformValue(mac: 24, ios: size.height)
+    return CGSize(width: size.width, height: max(minHeight, size.height))
+  }
+  #if os(macOS)
+    override func viewDidChangeEffectiveAppearance() {
+      super.viewDidChangeEffectiveAppearance()
+      applyStyle()
+    }
+    override func resetCursorRects() {
+      super.resetCursorRects()
+      if clickable { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+    private func applyStyle() {
+      guard clickable else {
+        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.borderWidth = 0
+        return
+      }
+      effectiveAppearance.performAsCurrentDrawingAppearance {
+        let fillAlpha: CGFloat = hovered ? (isDark ? 0.16 : 0.11) : (isDark ? 0.08 : 0.055)
+        let strokeAlpha: CGFloat = hovered ? (isDark ? 0.26 : 0.18) : (isDark ? 0.14 : 0.10)
+        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(fillAlpha).cgColor
+        layer?.borderColor = NSColor.labelColor.withAlphaComponent(strokeAlpha).cgColor
+        layer?.borderWidth = 0.5
+      }
+    }
+  #endif
 }
 nonisolated struct ModelCreator: Hashable, Sendable {
   let id, label: String
