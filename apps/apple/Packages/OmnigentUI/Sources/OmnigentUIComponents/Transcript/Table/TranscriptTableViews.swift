@@ -595,6 +595,10 @@ enum TranscriptTableCellKind: Hashable {
     (self.shownID, kindOf) = (shownID, kind)
   }
   func parkedCell(for id: String) -> Cell? { parked[id] }
+  mutating func takeExact(id: String, kind: TranscriptTableCellKind) -> Cell? {
+    guard let cell = parked[id], kindOf(cell) == kind else { return nil }
+    return removeParked(id)
+  }
   private mutating func removeParked(_ id: String) -> Cell? {
     guard let cell = parked.removeValue(forKey: id) else { return nil }
     order.removeAll { $0 == id }

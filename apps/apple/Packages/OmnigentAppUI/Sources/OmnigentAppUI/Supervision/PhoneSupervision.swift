@@ -585,6 +585,12 @@ enum SupervisionNotificationCategories {
     private var connection: ConnectionStore? {
       session.flatMap { $0.isSignedIn ? $0.connection : nil }
     }
+    /// Whether the pairing reconnect screen should currently replace the workspace.
+    public func showsReconnect(for session: ServerSession?) -> Bool {
+      let conn = session.flatMap { $0.isSignedIn ? $0.connection : nil }
+      return session?.signIn.pairedConnect == nil && workspace.value
+        && PhoneRelayPairingController.shared.needsScan && conn == nil
+    }
     /// Publishes settings and pairing commands.
     public func update(_ context: inout NativeViewContext, session: ServerSession?) -> UIView? {
       self.session = session

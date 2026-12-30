@@ -111,7 +111,38 @@ final class IOSRootView: OmnigentCommandController {
   private var (hinge, isConnected): (HingePosture, Bool) = (.unavailable, false)
   private var (hostConstraints, alertTints): ([NSLayoutConstraint], [UIColor]) = ([], [])
   private weak var mountedServer: UIView?
+  private var lastRootKey: RootRenderKey?
   private var extendsEdges = false { didSet { if oldValue != extendsEdges { pinHost() } } }
+  private struct RootRenderKey: Equatable {
+    let scheme: InterfaceScheme
+    let themeMode: AppearancePreference
+    let omnigentTheme: OmnigentTheme
+    let terminalTheme: TerminalThemePreference
+    let textSize: InterfaceTextSize
+    let highContrast: Bool
+    let flattensGlass: Bool
+    let reduceMotion: Bool
+    let layoutWidth: LayoutWidth
+    let hinge: HingePosture
+    let sessionID: ObjectIdentifier?
+    let active: Bool
+    let pairingID: UUID?
+    let confirmedPairingID: UUID?
+    let pairedSessionID: ObjectIdentifier?
+    let pairedSignedIn: Bool
+    let pairedPhase: SignInPhase?
+    let restoringServer: URL?
+    let knownServers: [URL]
+    let sessionPhase: SignInPhase?
+    let showsSessions: Bool
+    let needsReconnect: Bool
+  }
+  private struct RootSnapshot {
+    let key: RootRenderKey
+    let context: NativeViewContext
+    let session: ServerSession?
+    let pairedSession: ServerSession?
+  }
   private lazy var supervision = PhoneSupervisionScene(
     supervision: PhoneAppDelegate.supervision, selection: workspace.selectionBinding,
     onPair: { [weak workspace] in workspace?.pair($0) })
@@ -192,9 +223,20 @@ final class IOSRootView: OmnigentCommandController {
       short || traitCollection.horizontalSizeClass == .compact ? .compact : .regular, hinge, toggle
     )
     ctx.workspaceCommands = { [weak self] in self?.commands = $0 }
-    changes.observe { [weak self] in self?.render(ctx) }
+    lastRootKey = nil
+    // Track only top-level root state in `read`; deliver child updates outside `withObservationTracking`
+    // so child `@Observable` reads never cascade full-app re-renders from `IOSRootView`.
+    changes.start(
+      { [weak self] () -> RootSnapshot? in
+        guard let self else { return nil }
+        return self.readSnapshot(base: ctx)
+      },
+      deliver: { [weak self] snapshot in
+        guard let self, let snapshot else { return }
+        self.render(snapshot)
+      })
   }
-  private func render(_ input: NativeViewContext) {
+  private func readSnapshot(base input: NativeViewContext) -> RootSnapshot {
     var ctx = input
     let (ses, theme, active) = (
       workspace.session, PhoneAppDelegate.theme, workspace.phase == .active
@@ -208,6 +250,46 @@ final class IOSRootView: OmnigentCommandController {
     (ctx.windowIsActive, ctx.appearsActive, ctx.windowRestoresTabs) = (active, active, true)
     ctx.apply(theme)
     ctx.appearanceSettings(theme)
+    let pairing = workspace.pairing
+    let confirmedID = workspace.confirmedPairing?.id
+    let paired = workspace.pairedSession
+    let pairedSignedIn = paired?.isSignedIn ?? false
+    let pairedPhase = paired?.signIn.state.phase
+    let restoring = workspace.restoringServer
+    let known = workspace.knownServers
+    let sessionPhase = ses?.signIn.state.phase
+    let showsSessions = ses?.showsSessions ?? false
+    let needsReconnect = supervision.showsReconnect(for: ses)
+    let key = RootRenderKey(
+      scheme: ctx.colorScheme,
+      themeMode: theme.mode,
+      omnigentTheme: ctx.omnigentTheme,
+      terminalTheme: theme.terminal,
+      textSize: ctx.dynamicTypeSize,
+      highContrast: ctx.colorSchemeContrast == .increased,
+      flattensGlass: ctx.flattensGlass,
+      reduceMotion: ctx.accessibilityReduceMotion,
+      layoutWidth: ctx.layoutWidth,
+      hinge: ctx.hingePosture,
+      sessionID: ses.map(ObjectIdentifier.init),
+      active: active,
+      pairingID: pairing?.id,
+      confirmedPairingID: confirmedID,
+      pairedSessionID: paired.map(ObjectIdentifier.init),
+      pairedSignedIn: pairedSignedIn,
+      pairedPhase: pairedPhase,
+      restoringServer: restoring,
+      knownServers: known,
+      sessionPhase: sessionPhase,
+      showsSessions: showsSessions,
+      needsReconnect: needsReconnect)
+    return RootSnapshot(key: key, context: ctx, session: ses, pairedSession: paired)
+  }
+  private func render(_ snapshot: RootSnapshot) {
+    guard snapshot.key != lastRootKey else { return }
+    lastRootKey = snapshot.key
+    var ctx = snapshot.context
+    let (ses, active) = (snapshot.session, snapshot.key.active)
     ctx.serverCommands = ses.map(workspace.serverCommands)
     let tints = [InterfaceScheme.light, .dark].map { scheme in
       var app = ctx
@@ -222,28 +304,28 @@ final class IOSRootView: OmnigentCommandController {
     let reconnect = supervision.update(&ctx, session: ses)
     fallback = ctx
     links.update(
-      session: ses, restoringServer: workspace.restoringServer,
-      knownServers: workspace.knownServers, in: ctx)
+      session: ses, restoringServer: snapshot.key.restoringServer,
+      knownServers: snapshot.key.knownServers, in: ctx)
     if let reconnect {
       show(reconnect)
-    } else if let pair = workspace.pairing, workspace.confirmedPairing?.id != pair.id {
+    } else if let pairID = snapshot.key.pairingID, snapshot.key.confirmedPairingID != pairID {
       show(LoadingCaptionView(title: "Opening Mac workspace…"))
-    } else if let paired = workspace.pairedSession, !paired.isSignedIn {
+    } else if let paired = snapshot.pairedSession, !snapshot.key.pairedSignedIn {
       let status =
         host.content as? MacWorkspaceStatus
         ?? MacWorkspaceStatus(
           in: ctx, retry: { [weak workspace] in workspace?.retryPairing() },
           disconnect: { [weak workspace] in workspace?.disconnectPairing() })
-      status.update(paired.signIn.state.phase, in: ctx)
+      status.update(snapshot.key.pairedPhase ?? paired.signIn.state.phase, in: ctx)
       show(status)
     } else if let ses,
-      !(workspace.restoringServer != nil && ses.signIn.state.phase == .disconnected)
+      !(snapshot.key.restoringServer != nil && snapshot.key.sessionPhase == .disconnected)
     {
       let root = ServerRootView(
         session: ses, selection: workspace.selectionBinding, isWindowFocused: active,
         openInNewWindow: workspace.openInNewWindow(ses), tabContext: workspace.tabContext,
         serverSwitching: workspace.serverSwitching(ses))
-      extendsEdges = ses.showsSessions
+      extendsEdges = snapshot.key.showsSessions
       if let mountedServer, mountedServer === host.content {
         root.update(mountedServer, in: ctx)
       } else {

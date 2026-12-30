@@ -435,11 +435,17 @@ final class TranscriptPieceSlot: NativeSlot {
       (backgroundColor, contentView.backgroundColor) = (.clear, .clear)
     }
     required init?(coder: NSCoder) { nil }
+    func setMounted(_ mounted: Bool) {
+      (host as? TranscriptCollectionRowHost)?.environment.setMounted(mounted)
+    }
     func attach(_ host: any TranscriptCollectionRowView) {
-      guard host !== self.host else { return }
+      if host === self.host {
+        setMounted(true)
+        return
+      }
       _ = detach()
       self.host = host
-      (host as? TranscriptCollectionRowHost)?.environment.setMounted(true)
+      setMounted(true)
       (host.rowView.frame, host.rowView.autoresizingMask) = (contentView.bounds, [.flexibleWidth, .flexibleHeight])
       contentView.addSubview(host.rowView)
     }

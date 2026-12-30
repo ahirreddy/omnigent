@@ -7,8 +7,14 @@
   final class TranscriptCollectionController: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
     static let jumpLanding: TimeInterval = 0.6
     private(set) lazy var collectionView: UICollectionView = makeCollectionView()
-    private lazy var cellReg = UICollectionView.CellRegistration<TranscriptCollectionCell, Int> { [weak self] cell, _, idx in
-      self?.configure(cell, at: idx)
+    private var cellRegs: [TrCellKind: UICollectionView.CellRegistration<TranscriptCollectionCell, Int>] = [:]
+    private func cellRegistration(for kind: TrCellKind) -> UICollectionView.CellRegistration<TranscriptCollectionCell, Int> {
+      if let reg = cellRegs[kind] { return reg }
+      let reg = UICollectionView.CellRegistration<TranscriptCollectionCell, Int> { [weak self] cell, _, idx in
+        self?.configure(cell, at: idx)
+      }
+      cellRegs[kind] = reg
+      return reg
     }
     lazy var textStyle = TranscriptCollectionTextStyle(environment: environment, disclosures: disclosures)
     let (layout, environment, disclosures, flashObs, position, scrollFeed) = (
@@ -59,7 +65,6 @@
         cvw.showsHorizontalScrollIndicator, cvw.keyboardDismissMode, cvw.isPrefetchingEnabled,
         cvw.allowsSelection, cvw.selfSizingInvalidation, cvw.dataSource, cvw.delegate
       ) = (self, .clear, .never, false, true, false, .interactive, false, false, .disabled, self, self)
-      _ = cellReg
       NotificationCenter.default.addObserver(
         self, selector: #selector(keyboardWillChangeFrame),
         name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -126,7 +131,10 @@
         }
         if !loaded || rem.count + ins.count > 200 {
           for case let cell as TranscriptCollectionCell in collectionView.visibleCells {
-            if let host = cell.detach() { pool.park(host) }
+            if let host = cell.host {
+              cell.setMounted(false)
+              host.didLeaveScreen()
+            }
           }
           applyOrder()
           loaded = false
@@ -166,29 +174,37 @@
       return itemCount
     }
     func collectionView(_ cvw: UICollectionView, cellForItemAt path: IndexPath) -> UICollectionViewCell {
-      cvw.dequeueConfiguredReusableCell(using: cellReg, for: path, item: path.item)
+      let kind = hasRow(path.item) ? cellKind(at: path.item) : .hosted(.answer)
+      return cvw.dequeueConfiguredReusableCell(using: cellRegistration(for: kind), for: path, item: path.item)
     }
     func configure(_ cell: TranscriptCollectionCell, at idx: Int) {
       guard hasRow(idx) else { return }
       configuring = true
       defer { configuring = false }
-      let id = rowID(idx)
-      if let held = cell.host, held.shownID != id || held.kind != cellKind(at: idx), let host = cell.detach() {
-        pool.park(host)
+      let (id, kind) = (rowID(idx), cellKind(at: idx))
+      var host: any TrRowView
+      if let exact = pool.takeExact(id: id, kind: kind) {
+        if let held = cell.host, held !== exact, let old = cell.detach() { pool.park(old) }
+        host = exact
+      } else if let held = cell.host, held.kind == kind {
+        host = held
+      } else {
+        if let old = cell.detach() { pool.park(old) }
+        host = keptView(at: idx)
       }
-      var host = cell.host ?? keptView(at: idx)
+      if cell.host === host { cell.setMounted(true) }
       present(idx, in: host)
       if host.shownID != id {
-        pool.park(host)
+        if cell.host === host, let old = cell.detach() { pool.park(old) } else { pool.park(host) }
         host = keptView(at: idx)
         present(idx, in: host)
       }
       cell.attach(host)
     }
     func collectionView(_: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt _: IndexPath) {
-      guard let cell = cell as? TranscriptCollectionCell, let host = cell.detach() else { return }
+      guard let cell = cell as? TranscriptCollectionCell, let host = cell.host else { return }
+      cell.setMounted(false)
       host.didLeaveScreen()
-      pool.park(host)
     }
     func collectionView(_: UICollectionView, canFocusItemAt _: IndexPath) -> Bool { false }
     func keptView(at idx: Int) -> any TrRowView {
