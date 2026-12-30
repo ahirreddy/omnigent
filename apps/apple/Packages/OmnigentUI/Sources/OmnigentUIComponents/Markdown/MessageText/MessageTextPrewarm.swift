@@ -48,7 +48,7 @@ nonisolated protocol PrewarmQueueBacked {
 }
 nonisolated extension PrewarmQueueBacked {
   func offer(_ text: String) { queue.offer(text) }
-  func prioritize(_ texts: [String], at positions: [Double]) { queue.prioritize(texts, at: positions, recheck: true) }
+  func prioritize(_ texts: [String], at positions: [Double]) { queue.prioritize(texts, at: positions, recheck: false) }
   func focus(at pos: Double, direction: Int) { queue.focus(at: pos, direction: direction) }
 }
 nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
@@ -118,7 +118,12 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
   }
   private func runNext() {
     guard let work = next() else { return }
-    Task.detached(priority: work.wanted ? .userInitiated : .utility) { [self] in
+    #if os(iOS)
+      let priority: TaskPriority = .utility
+    #else
+      let priority: TaskPriority = work.wanted ? .userInitiated : .utility
+    #endif
+    Task.detached(priority: priority) { [self] in
       prepare(work.text, work.wanted, work.context)
       state.withLock { box in
         box.running.remove(work.text)
@@ -225,7 +230,7 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
   nonisolated final class MessageTextRunPrewarm: PrewarmQueueBacked, Sendable {
     static let answers = MessageTextRunPrewarm(limit: 256, workers: workers)
     static let prompts = MessageTextRunPrewarm(limit: 64, workers: 1)
-    static let workers = Store.defaultWorkers
+    static let workers = 1
     struct Context: Sendable {
       var palette: MTPalette
       var width, scale: CGFloat

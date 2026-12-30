@@ -49,9 +49,24 @@ nonisolated enum RichBlockError: LocalizedError, Equatable {
   private var (mermaidLoad, queue) = (nil as Task<Void, any Error>?, nil as Task<Void, Never>?)
   private var inFlight: [RichReq: Task<RichImg, any Error>] = [:]
   private var cache = BoundedCache<RichReq, RichImg>(limit: 160)
+  #if os(iOS)
+    private var idleTeardown: Task<Void, Never>?
+    private var lifecycleObservers: [any NSObjectProtocol] = []
+  #endif
   init(resources: Bundle = .module) {
     self.resources = resources
     super.init()
+    #if os(iOS)
+      for name in [
+        UIApplication.didEnterBackgroundNotification,
+        UIApplication.didReceiveMemoryWarningNotification,
+      ] {
+        lifecycleObservers.append(
+          NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.releaseIdleWebView() }
+          })
+      }
+    #endif
   }
   func cached(_ req: RichReq) -> RichImg? { cache.cached(req) }
   func render(_ req: RichReq) async throws -> RichImg {
@@ -65,8 +80,26 @@ nonisolated enum RichBlockError: LocalizedError, Equatable {
     (queue, inFlight[req]) = (Task { _ = await task.result }, task)
     defer { inFlight[req] = nil }
     let rendered = try await task.value
+    #if os(iOS)
+      scheduleIdleTeardown()
+    #endif
     return cache.value(for: req) { rendered }
   }
+  #if os(iOS)
+    private func scheduleIdleTeardown() {
+      idleTeardown?.cancel()
+      idleTeardown = Task { [weak self] in
+        guard (try? await Task.sleep(for: .seconds(30))) != nil else { return }
+        self?.releaseIdleWebView()
+      }
+    }
+    private func releaseIdleWebView() {
+      idleTeardown?.cancel()
+      idleTeardown = nil
+      guard inFlight.isEmpty, pageLoad == nil else { return }
+      (page, mermaidLoad) = (nil, nil)
+    }
+  #endif
   private func singleFlight<Value>(
     _ slot: ReferenceWritableKeyPath<RichBlockRenderer, Task<Value, any Error>?>,
     make: @escaping @MainActor () async throws -> Value

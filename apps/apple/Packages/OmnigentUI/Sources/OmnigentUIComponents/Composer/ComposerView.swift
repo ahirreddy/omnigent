@@ -380,7 +380,8 @@ final class NativeComposerView: NativeSlot {
     let hasTrailing = !trailing.subviews.isEmpty
     let bar = NativeStack(insets: .edges(embeddedFooter ? Gap.extraSmall : Gap.small, 0))
     if hasLeading && hasTrailing {
-      bar.append(ContentPair(leading, trailing, minimumLeading: 100, spacing: Gap.small))
+      let minW = leading.contentSizeThatFits().width
+      bar.append(ContentPair(leading, trailing, minimumLeading: minW, spacing: Gap.small, wrapsLeading: true))
     } else if hasLeading {
       bar.append(leading)
     } else if hasTrailing {

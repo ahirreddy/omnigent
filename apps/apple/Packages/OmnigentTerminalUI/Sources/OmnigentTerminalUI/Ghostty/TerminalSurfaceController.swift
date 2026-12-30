@@ -86,6 +86,7 @@ public final class TerminalSurfaceController {
   @ObservationIgnored private var smoothPixelOffset: Float = 0
   @ObservationIgnored private var smoothRevision: UInt64 = 0
   @ObservationIgnored let view: TerminalSurfaceView
+  @ObservationIgnored private var isSurfaceVisible = true
   #if os(macOS)
     @ObservationIgnored var localEvent: (@MainActor (LocalTerminalEvent) -> Void)?
     @ObservationIgnored private var pacer: TerminalOutputPacer?
@@ -93,7 +94,6 @@ public final class TerminalSurfaceController {
     @ObservationIgnored private var contentsObservation: NSKeyValueObservation?
     @ObservationIgnored private(set) var displayID: UInt32?
     @ObservationIgnored private var scrollRenderToken: UInt64 = 0
-    @ObservationIgnored private var isSurfaceVisible = true
   #else
     @ObservationIgnored private var needsConfigRefresh = false
   #endif
@@ -250,13 +250,6 @@ public final class TerminalSurfaceController {
       displayID = id
       unsafe ghostty_surface_set_display_id(surf, id)
     }
-    func setVisible(_ visible: Bool) {
-      guard visible != isSurfaceVisible else { return }
-      isSurfaceVisible = visible
-      guard let surf = unsafe surface else { return }
-      unsafe ghostty_surface_set_occlusion(surf, visible)
-      if visible { unsafe ghostty_surface_refresh(surf) }
-    }
     // Unfocused surfaces pace normal wakes to 30 FPS; bypass that while actively scrolling.
     func requestUnfocusedScrollRender() {
       guard !hasKeyboardFocus, let surf = unsafe surface else { return }
@@ -265,6 +258,13 @@ public final class TerminalSurfaceController {
       unsafe _ = ghostty_surface_request_render_with_token(surf, scrollRenderToken)
     }
   #endif
+  func setVisible(_ visible: Bool) {
+    guard visible != isSurfaceVisible else { return }
+    isSurfaceVisible = visible
+    guard let surf = unsafe surface else { return }
+    unsafe ghostty_surface_set_occlusion(surf, visible)
+    if visible { unsafe ghostty_surface_refresh(surf) }
+  }
   func cellHeightPoints(scale: CGFloat) -> CGFloat {
     guard let surf = unsafe surface else { return 16 }
     let cellPx = CGFloat(unsafe ghostty_surface_size(surf).cell_height_px)

@@ -262,9 +262,24 @@ final class ApprovalMenuButton: ApprovalMenuButtonBase {
     }
     #if os(macOS)
       alignment = next.footerPill ? .center : .natural
-      (font, imagePosition, image) = (next.font, next.symbol == nil ? .noImage : .imageLeading, sym)
-      let label = NSMutableAttributedString(
-        string: next.title, attributes: [.foregroundColor: next.text, .font: next.font])
+      font = next.font
+      let label = NSMutableAttributedString()
+      if next.footerPill, let sym {
+        imagePosition = .noImage
+        image = nil
+        let symAtt = NSTextAttachment()
+        symAtt.image = sym
+        let symH = sym.size.height
+        symAtt.bounds = CGRect(
+          x: 0, y: round((next.font.capHeight - symH) / 2), width: sym.size.width, height: symH)
+        label.append(NSAttributedString(attachment: symAtt))
+        label.append(NSAttributedString(string: " ", attributes: [.font: next.font]))
+      } else {
+        (imagePosition, image) = (next.symbol == nil ? .noImage : .imageLeading, sym)
+      }
+      label.append(
+        NSAttributedString(
+          string: next.title, attributes: [.foregroundColor: next.text, .font: next.font]))
       let showChevron = next.touch || (next.footerPill && next.isClickable)
       let chevronColor: NSColor = next.isFullAccess ? next.text.withAlphaComponent(0.78) : .secondaryLabelColor
       if showChevron,
@@ -272,9 +287,12 @@ final class ApprovalMenuButton: ApprovalMenuButtonBase {
           .withSymbolConfiguration(
             .init(pointSize: 9, weight: .medium).applying(.init(paletteColors: [chevronColor])))
       {
-        label.append(NSAttributedString(string: " "))
+        label.append(NSAttributedString(string: " ", attributes: [.font: next.font]))
         let att = NSTextAttachment()
         att.image = arrow
+        let arrH = arrow.size.height
+        att.bounds = CGRect(
+          x: 0, y: round((next.font.capHeight - arrH) / 2), width: arrow.size.width, height: arrH)
         label.append(NSAttributedString(attachment: att))
       }
       attributedTitle = label

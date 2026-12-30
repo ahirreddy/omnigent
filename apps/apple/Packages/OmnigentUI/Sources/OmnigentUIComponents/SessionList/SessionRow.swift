@@ -170,6 +170,9 @@ final class SidebarActivityView: NativeLayoutView {
   private static let unreadBoxSide: CGFloat = platformValue(mac: Theme.Control.icon, ios: 6)
   let (symbol, ageLabel) = (NativeIcon(), NativeLabel("", lines: 1))
   private var (pill, unreadDot, spinner): (RequestBadgeView?, NativeView?, NativeSpinner?) = (nil, nil, nil)
+  #if os(iOS)
+    private var visibilityObserver: VisibilityObserver?
+  #endif
   private(set) var marker: SidebarMarker?
   private(set) var (content, idealSize) = (SessionActivityContent.none, CGSize.zero)
   override init(frame: CGRect) {
@@ -187,6 +190,9 @@ final class SidebarActivityView: NativeLayoutView {
     (symbol.isHidden, ageLabel.isHidden) = (true, true)
     addSubviews([symbol, ageLabel])
     attachmentDidChange = { [weak self] _ in self?.refreshMotion() }
+    #if os(iOS)
+      visibilityObserver = VisibilityObserver { [weak self] in self?.refreshMotion() }
+    #endif
   }
   var isEmpty: Bool { content.isEmpty }
   func show(_ marker: SidebarMarker, in ctx: NativeViewContext, help: String? = nil, allowMotion: Bool = true) {
@@ -302,9 +308,12 @@ final class SidebarActivityView: NativeLayoutView {
       refreshMotion()
     }
   #else
+    override var isHidden: Bool {
+      didSet { if isHidden != oldValue { refreshMotion() } }
+    }
     private var shouldAnimate: Bool {
       guard case .working(true, _, _) = content else { return false }
-      return isAttachedToWindow && !isHidden
+      return isVisibleInWindow
     }
   #endif
 }

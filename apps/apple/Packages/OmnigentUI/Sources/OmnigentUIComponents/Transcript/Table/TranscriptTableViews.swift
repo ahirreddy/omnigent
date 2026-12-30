@@ -249,6 +249,9 @@ extension TranscriptFlashRow {
   #if os(macOS)
     private var occlusionObserver: (any NSObjectProtocol)?
     private weak var observedWindow: NSWindow?
+  #else
+    private var visibilityObserver: VisibilityObserver?
+    private weak var observedView: UIView?
   #endif
   isolated deinit { stop() }
   func update(
@@ -289,6 +292,24 @@ extension TranscriptFlashRow {
           return
         }
       }
+    #else
+      if let view {
+        if observedView !== view || visibilityObserver == nil {
+          observedView = view
+          visibilityObserver = VisibilityObserver { [weak self, weak view] in
+            guard let self, let view else { return }
+            if view.isVisibleInWindow {
+              self.startTask(immediate: true, tick: tick)
+            } else {
+              cancelTask(&self.task)
+            }
+          }
+        }
+        guard view.isVisibleInWindow else {
+          cancelTask(&task)
+          return
+        }
+      }
     #endif
     startTask(immediate: immediate, tick: tick)
   }
@@ -307,6 +328,8 @@ extension TranscriptFlashRow {
     #if os(macOS)
       if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
       (occlusionObserver, observedWindow) = (nil, nil)
+    #else
+      (visibilityObserver, observedView) = (nil, nil)
     #endif
   }
 }

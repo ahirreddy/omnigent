@@ -245,6 +245,11 @@ nonisolated struct ByteBudgetLRU<Key: Hashable, Value> {
       if let dropped = entries.removeValue(forKey: order.removeFirst()) { totalBytes -= dropped.bytes }
     }
   }
+  mutating func clear() {
+    entries.removeAll(keepingCapacity: false)
+    order.removeAll(keepingCapacity: false)
+    totalBytes = 0
+  }
   mutating func remove(_ key: Key) {
     guard let old = entries.removeValue(forKey: key) else { return }
     totalBytes -= old.bytes

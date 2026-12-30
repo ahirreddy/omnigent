@@ -18,6 +18,7 @@ public final class NativeSpinner: NativeLayoutView {
     private let indicator = NSProgressIndicator()
   #else
     private let indicator: UIActivityIndicatorView
+    private var visibilityObserver: VisibilityObserver?
   #endif
   /// Fixed visual size of the spinner.
   public let spinnerSize: NativeSpinnerSize
@@ -39,6 +40,9 @@ public final class NativeSpinner: NativeLayoutView {
     #endif
     addSubview(indicator)
     attachmentDidChange = { [weak self] _ in self?.syncAnimation() }
+    #if os(iOS)
+      visibilityObserver = VisibilityObserver { [weak self] in self?.syncAnimation() }
+    #endif
     syncAnimation()
   }
   private var preferredDimension: CGFloat {
@@ -70,12 +74,16 @@ public final class NativeSpinner: NativeLayoutView {
         super.viewDidUnhide()
         syncAnimation()
       }
+    #else
+      public override var isHidden: Bool {
+        didSet { if isHidden != oldValue { syncAnimation() } }
+      }
     #endif
     private func syncAnimation() {
       #if os(macOS)
         let shouldAnimate = isSpinning && isAttachedToWindow && !isHiddenOrHasHiddenAncestor
       #else
-        let shouldAnimate = isSpinning && isAttachedToWindow
+        let shouldAnimate = isSpinning && isVisibleInWindow
       #endif
       indicator.isHidden = !isSpinning
       #if os(macOS)
@@ -143,7 +151,14 @@ public final class HostReconnectView: NativeLayoutView {
     addSubview(capsule)
     guard wasAttached else { return }
     capsule.isHidden = true
-    delay = Task { [weak self] in if (try? await Task.sleep(for: gracePeriod)) != nil { self?.capsule.isHidden = false } }
+    delay = Task { [weak self] in
+      if (try? await Task.sleep(for: gracePeriod)) != nil {
+        self?.capsule.isHidden = false
+        #if os(iOS)
+          self?.capsule.notifyVisibilityChanged()
+        #endif
+      }
+    }
   }
   deinit { delay?.cancel() }
   public override func arrange(in rect: CGRect) {

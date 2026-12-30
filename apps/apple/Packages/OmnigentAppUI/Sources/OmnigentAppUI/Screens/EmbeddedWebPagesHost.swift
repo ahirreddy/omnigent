@@ -70,7 +70,7 @@ struct EmbeddedWebRoutes {
   @ObservationIgnored private var webDataStore = WKWebsiteDataStore.nonPersistent()
   @ObservationIgnored private var observers: [any NSObjectProtocol] = []
   #if os(iOS)
-    private static let maxWarmSlots = 2
+    private static let maxWarmSlots = 1
   #else
     private static let maxWarmSlots = 6
   #endif
@@ -112,14 +112,19 @@ struct EmbeddedWebRoutes {
             MainActor.assumeIsolated { self?.ensureBridgeAlive() }
           })
       }
-      observers.append(
-        NotificationCenter.default.addObserver(
-          forName: UIApplication.didReceiveMemoryWarningNotification,
-          object: nil,
-          queue: .main
-        ) { [weak self] _ in
-          MainActor.assumeIsolated { self?.evictIdleSlots() }
-        })
+      for name in [
+        UIApplication.didReceiveMemoryWarningNotification,
+        UIApplication.didEnterBackgroundNotification,
+      ] {
+        observers.append(
+          NotificationCenter.default.addObserver(
+            forName: name,
+            object: nil,
+            queue: .main
+          ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.evictIdleSlots() }
+          })
+      }
     #endif
   }
 

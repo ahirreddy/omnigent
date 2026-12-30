@@ -396,11 +396,17 @@ final class LoopingLayerHost: NativeView {
   private var colors: LoopingColors?
   private var wantsAnimation = false
   private var parts: [CALayer] = []
+  #if os(iOS)
+    private var visibilityObserver: VisibilityObserver?
+  #endif
   private static let animationKey = "loop"
   init() {
     super.init(frame: .zero)
     setInteractionEnabled(false)
     addSublayer(content)
+    #if os(iOS)
+      visibilityObserver = VisibilityObserver { [weak self] in self?.updateAnimation(restart: false) }
+    #endif
   }
   @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
   var isAnimating: Bool { wantsAnimation && isOnScreen }
@@ -446,6 +452,9 @@ final class LoopingLayerHost: NativeView {
       return window.occlusionState.contains(.visible)
     }
   #else
+    override var isHidden: Bool {
+      didSet { if isHidden != oldValue { updateAnimation(restart: false) } }
+    }
     override func layoutSubviews() {
       super.layoutSubviews()
       layoutParts()
@@ -454,7 +463,7 @@ final class LoopingLayerHost: NativeView {
       super.didMoveToWindow()
       updateAnimation(restart: false)
     }
-    private var isOnScreen: Bool { isAttachedToWindow }
+    private var isOnScreen: Bool { isVisibleInWindow }
   #endif
   private func buildParts() {
     for part in parts { part.removeFromSuperlayer() }
@@ -534,6 +543,9 @@ final class LoopingLayerHost: NativeView {
     let anim = CABasicAnimation(keyPath: keyPath)
     (anim.fromValue, anim.toValue, anim.duration, anim.autoreverses, anim.repeatCount) = (from, to, duration, true, .infinity)
     (anim.timingFunction, anim.isRemovedOnCompletion) = (CAMediaTimingFunction(name: .easeInEaseOut), false)
+    #if os(iOS)
+      anim.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 24)
+    #endif
     return anim
   }
 }

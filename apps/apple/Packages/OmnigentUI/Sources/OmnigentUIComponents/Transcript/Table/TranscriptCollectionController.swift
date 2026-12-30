@@ -314,8 +314,8 @@
         return
       }
       var (cur, noted) = (prefetchCur ?? startingCursor(), IndexSet())
-      let ((_, reach, kept), stop) = (prefetchRegions(), nowTime() + 0.004)
-      if cur.above >= 0 || cur.below < rowCnt || !prewarmDef.isEmpty { prewarmAround() }
+      let ((_, reach, kept), stop) = (prefetchRegions(), nowTime() + 0.002)
+      if cur.above >= 0 || cur.below < rowCnt { prewarmAround() }
       func visit(_ idx: Int) -> PrefetchStep {
         let res = visitPrefetch(idx, reach, kept) { rowIdx, _, isNear in
           if awaitsPrewarm(rowIdx, near: isNear) { return .next }
@@ -343,7 +343,7 @@
         if finished { return }
       }
       let settled = offY
-      after(isDone ? 0.03 : 0) { $0.prefetch(gen, from: settled) }
+      after(isDone ? 0.1 : 0.008) { $0.prefetch(gen, from: settled) }
     }
     func scrollViewShouldScrollToTop(_: UIScrollView) -> Bool {
       follow.readEarlier()
@@ -364,14 +364,14 @@
         adjusting {
           var (top, moved) = (offY, false)
           let (hgt, upward, stop, keepsEnd) = (
-            bnd.height, top < laidOutOffset, nowTime() + 0.003, follow.layoutGrew() && isNearBottom
+            bnd.height, top < laidOutOffset, nowTime() + 0.0015, follow.layoutGrew() && isNearBottom
           )
           if top != laidOutOffset, textStyle.isEnabled {
             let reach = hgt * (Self.lookahead + 2)
             focusPrewarms(at: upward ? top : top + hgt, dir: upward ? -1 : 1)
             prewarmRows(from: upward ? top - reach : top + hgt, to: upward ? top : top + hgt + reach, upward: upward, scroll: true)
           }
-          for _ in 0..<3 {
+          for _ in 0..<2 {
             let (anc, noted) = (readingAnchor(atOffset: top), measureWin(top, hgt, upward, stop))
             guard !noted.isEmpty else { break }
             noteInPlace(noted)

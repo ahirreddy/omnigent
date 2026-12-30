@@ -158,12 +158,24 @@ nonisolated struct MessageTextRasterKey: Hashable, Sendable {
   var width, scale: CGFloat
 }
 nonisolated final class MessageTextRasters: Sendable {
-  static let shared = MessageTextRasters(byteLimit: 48 << 20)
+  static let shared: MessageTextRasters = {
+    #if os(iOS)
+      let limit = ProcessInfo.processInfo.physicalMemory >= (6 << 30) ? (96 << 20) : (48 << 20)
+      let store = MessageTextRasters(byteLimit: limit)
+      NotificationCenter.default.addObserver(
+        forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil
+      ) { _ in store.clear() }
+      return store
+    #else
+      return MessageTextRasters(byteLimit: 48 << 20)
+    #endif
+  }()
   private let cache: Mutex<ByteBudgetLRU<MTRasterKey, MTRaster>>
   init(byteLimit: Int) { cache = Mutex(.init(byteLimit: byteLimit, keepLastOnEvict: true)) }
   func raster(for key: MTRasterKey) -> MTRaster? { cache.withLock { $0.touch(key) } }
   func contains(_ key: MTRasterKey) -> Bool { cache.withLock { $0.contains(key) } }
   func store(_ raster: MTRaster, for key: MTRasterKey) { cache.withLock { $0.store(raster, bytes: raster.byteCount, for: key) } }
+  func clear() { cache.withLock { $0.clear() } }
   var byteCount: Int { cache.withLock { $0.totalBytes } }
 }
 nonisolated struct MessageTextRun: @unchecked Sendable {

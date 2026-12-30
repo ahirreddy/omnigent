@@ -464,29 +464,15 @@ nonisolated struct SidebarPeek: Equatable {
     }
     @objc private func dismiss() { close?() }
   }
-  /// Progressive frosted blur + soft canvas veil at the top edge when chat scrolls under floating pills.
+  /// Soft single-pass canvas fade at the top edge when chat scrolls under floating glass pills.
   private final class TopScrollEdgeMist: UIView {
-    private let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-    private let blurMask = CAGradientLayer()
     private let canvasFade = CAGradientLayer()
     override init(frame: CGRect) {
       super.init(frame: frame)
       isUserInteractionEnabled = false
-      blur.isUserInteractionEnabled = false
-      blurMask.startPoint = CGPoint(x: 0.5, y: 0)
-      blurMask.endPoint = CGPoint(x: 0.5, y: 1)
-      blurMask.colors = [
-        UIColor.black.cgColor,
-        UIColor.black.withAlphaComponent(0.88).cgColor,
-        UIColor.black.withAlphaComponent(0.32).cgColor,
-        UIColor.clear.cgColor,
-      ]
-      blurMask.locations = [0, 0.42, 0.72, 1]
-      blur.layer.mask = blurMask
       canvasFade.startPoint = CGPoint(x: 0.5, y: 0)
       canvasFade.endPoint = CGPoint(x: 0.5, y: 1)
-      canvasFade.locations = [0, 0.48, 1]
-      addSubview(blur)
+      canvasFade.locations = [0, 0.38, 0.72, 1]
       layer.addSublayer(canvasFade)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
@@ -495,8 +481,9 @@ nonisolated struct SidebarPeek: Equatable {
         .resolvedColor(with: traitCollection)
       withoutLayerAnimations {
         canvasFade.colors = [
-          color.withAlphaComponent(0.88).cgColor,
-          color.withAlphaComponent(0.46).cgColor,
+          color.withAlphaComponent(0.96).cgColor,
+          color.withAlphaComponent(0.76).cgColor,
+          color.withAlphaComponent(0.28).cgColor,
           color.withAlphaComponent(0).cgColor,
         ]
       }
@@ -504,8 +491,6 @@ nonisolated struct SidebarPeek: Equatable {
     override func layoutSubviews() {
       super.layoutSubviews()
       withoutLayerAnimations {
-        blur.frame = bounds
-        blurMask.frame = bounds
         canvasFade.frame = bounds
       }
     }
@@ -928,6 +913,8 @@ nonisolated struct SidebarPeek: Equatable {
     private var (temporarySidebar, columnsSidebar, initialized, pending, covered) = (false, true, false, false, false)
     private var interactiveProgress: CGFloat?
     private var (isAnimatingSlider, isSidebarSearching) = (false, false)
+    private var (lastShadowBounds, lastShadowRadius): (CGRect, CGFloat) = (.zero, -1)
+    private var lastFoldedPageSize: CGSize = .zero
     private var (placement, destination, backdropLayout, tabs, items): (Placement?, SidebarDestination?, PhoneSidebarLayout?, TabStripContent?, ConversationToolbarItems?) = (nil, nil, nil, nil, nil)
     private var headerAlert: WorkspaceHeaderAlert?
     init(columns: ShellColumns) {
@@ -1225,7 +1212,10 @@ nonisolated struct SidebarPeek: Equatable {
       if layout == .folded {
         let progress = interactiveProgress ?? (temporarySidebar ? 1 : 0)
         applyFoldedSlider(in: rect, span: span, progress: progress, rtl: rtl)
-        layoutPage(next, sidebarVisible: false, rtl: rtl)
+        if interactiveProgress == nil || pageCard.bounds.size != lastFoldedPageSize {
+          lastFoldedPageSize = pageCard.bounds.size
+          layoutPage(next, sidebarVisible: false, rtl: rtl)
+        }
         return
       }
       let (shown, obscured) = (isSidebarVisible(layout), isSidebarVisible(layout) && layout != .columns)
@@ -1237,9 +1227,13 @@ nonisolated struct SidebarPeek: Equatable {
       pageCard.layer.borderWidth = 0
       page.layer.shadowOpacity = 0
       page.layer.shadowPath = nil
+      (lastShadowBounds, lastShadowRadius) = (.zero, -1)
       sidebarVeil.alpha = 0
       recessedBackdrop.isHidden = true
-      leading.isHidden = false
+      if leading.isHidden {
+        leading.isHidden = false
+        leading.notifyVisibilityChanged()
+      }
       divider.isHidden = false
       leading.place(in: CGRect(x: rtl ? rect.width - span - travel : travel, y: 0, width: span, height: rect.height))
       (leading.layer.zPosition, leading.isUserInteractionEnabled, leading.accessibilityElementsHidden) = (layout == .drawer ? 1 : 0, shown, !shown)
@@ -1259,7 +1253,11 @@ nonisolated struct SidebarPeek: Equatable {
       let recessShift = (1 - clamped) * (rtl ? 28 : -28)
       recessedBackdrop.isHidden = !active && !isAnimatingSlider
       recessedBackdrop.place(in: rect)
-      leading.isHidden = !active && !isAnimatingSlider
+      let hideLeading = !active && !isAnimatingSlider
+      if leading.isHidden != hideLeading {
+        leading.isHidden = hideLeading
+        leading.notifyVisibilityChanged()
+      }
       divider.isHidden = true
       leading.layer.zPosition = 0
       page.layer.zPosition = 1
@@ -1285,7 +1283,16 @@ nonisolated struct SidebarPeek: Equatable {
       page.layer.shadowOpacity = showShadow ? Float((context.isDark ? 0.48 : 0.22) * clamped) : 0
       page.layer.shadowRadius = 22
       page.layer.shadowOffset = CGSize(width: rtl ? 6 : -6, height: 0)
-      page.layer.shadowPath = showShadow ? UIBezierPath(roundedRect: page.bounds, cornerRadius: cornerRadius).cgPath : nil
+      if showShadow {
+        let quantizedRadius = round(cornerRadius)
+        if lastShadowBounds != page.bounds || lastShadowRadius != quantizedRadius {
+          (lastShadowBounds, lastShadowRadius) = (page.bounds, quantizedRadius)
+          page.layer.shadowPath = UIBezierPath(roundedRect: page.bounds, cornerRadius: quantizedRadius).cgPath
+        }
+      } else if page.layer.shadowPath != nil {
+        page.layer.shadowPath = nil
+        (lastShadowBounds, lastShadowRadius) = (.zero, -1)
+      }
 
       updateBackdrop(for: .folded, obscured: shown, interactiveProgress: interactiveProgress)
     }

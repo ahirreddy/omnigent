@@ -428,6 +428,7 @@ extension UIColor {
       session?.reconnect()
     }
     if next == .active { hasBeenActive = true }
+    NotificationCenter.default.post(name: .omnigentVisibilityDidChange, object: nil)
     guard next == .background else { return }
     Self.tabPersistence?.flush()
     ComposerDraftArchive.shared?.flush()

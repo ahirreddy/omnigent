@@ -38,6 +38,12 @@ final class ConversationHost: NativeSlot {
     let running, waiting: Bool
     let reconnections: Int
   }
+  #if os(iOS)
+    private struct TerminalBindRead: Equatable {
+      let harness: HarnessTerminal?
+      let mode: SessionViewMode
+    }
+  #endif
   init(_ input: ConversationContainer, in context: ViewContext) {
     self.input = input
     preferences = ComposerPreferencesReader(
@@ -115,9 +121,25 @@ final class ConversationHost: NativeSlot {
           if running { { _ in await composer.watchRunningSubmissionModes() } } else { nil }
         self?.modes.update(work, attached: running, in: context)
       })
-    terminal.bind(
-      key: AnyHashable(chat.terminals.map(ObjectIdentifier.init)),
-      { chat.terminals?.terminals.harness }, update: { _ in chat.attachHarness() })
+    #if os(iOS)
+      terminal.bind(
+        key: AnyHashable(chat.terminals.map(ObjectIdentifier.init)),
+        {
+          TerminalBindRead(
+            harness: chat.terminals?.terminals.harness,
+            mode: chat.tabRoutes?.viewChoice?.mode ?? chat.modeRoute.mode)
+        },
+        update: { read in
+          if let harness = read.harness, harness != .notTerminalFirst {
+            chat.tabRoutes?.applyDefaultView?()
+          }
+          if read.mode == .terminal { chat.attachHarness() }
+        })
+    #else
+      terminal.bind(
+        key: AnyHashable(chat.terminals.map(ObjectIdentifier.init)),
+        { chat.terminals?.terminals.harness }, update: { _ in chat.attachHarness() })
+    #endif
     prLinks.bind(key: AnyHashable(chat.panel.map(ObjectIdentifier.init))) { [panel = chat.panel] () -> Bool in
       guard let panel, panel.referenceInfo == nil else { return false }
       if ComposerAdapter.quickAnswer(store)?.answer.contains("#") == true { return true }

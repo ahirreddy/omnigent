@@ -56,6 +56,9 @@ private final class KeptTabSlot: NativeLayoutView {
     if isHidden != hidden {
       isHidden = hidden
       tabHideA11y(hidden)
+      #if os(iOS)
+        notifyVisibilityChanged()
+      #endif
     }
     var ctx = parent
     (ctx.presentationAnchor, ctx.isActiveTabPane, ctx.isTabContentHidden, ctx.hostsConversationToolbar) = (self, active, hidden, !parent.hostsSessionChrome)

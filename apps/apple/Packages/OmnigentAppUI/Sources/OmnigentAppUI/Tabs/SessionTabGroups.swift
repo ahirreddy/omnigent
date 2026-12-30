@@ -18,7 +18,7 @@ public import OmnigentUIComponents
 /// A window's tabs, scoped per session.
 @Observable public final class SessionTabGroups {
   /// How many recently shown sessions stay open unless a window says otherwise.
-  public static let liveLimit = AppPlatform.isMac ? 6 : 3
+  public static let liveLimit = AppPlatform.isMac ? 6 : 2
   var previews = TabPreviewCapture(enabled: false)
   /// How many recently shown sessions this window keeps open.
   @ObservationIgnored public var liveLimit = SessionTabGroups.liveLimit

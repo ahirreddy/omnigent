@@ -429,8 +429,9 @@
       if let title {
         (accessoryView, accessibilityLabel) = (nil, title)
       } else {
-        let spin = (accessoryView as? UIActivityIndicatorView) ?? UIActivityIndicatorView(style: .medium)
-        spin.startAnimating()
+        let spin = (accessoryView as? NativeSpinner) ?? NativeSpinner(size: .small)
+        spin.frame = CGRect(origin: .zero, size: spin.intrinsicContentSize)
+        spin.isSpinning = true
         (accessoryView, accessibilityLabel) = (spin, sloc("Loading sessions"))
       }
       applyContentConfig(note)

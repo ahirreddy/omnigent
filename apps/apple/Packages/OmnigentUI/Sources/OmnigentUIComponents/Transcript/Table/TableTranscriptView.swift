@@ -67,7 +67,12 @@ final class TableTranscriptView: NativeLayoutView {
       { [pacer] in pacer.hold() }, { [pacer] in pacer.release() },
       { [pill] in if pill.pill != $0 { pill.pill = $0 } }
     )
-    ctrl.visibleRowsChanged = { [rail] rows, vis in if rail.turns.count >= 2 { rail.setActive(in: rows, visible: vis) } }
+    ctrl.visibleRowsChanged = { [weak self, rail] rows, vis in
+      #if os(iOS)
+        if self?.ctx.usesPhoneTabMenu == true { return }
+      #endif
+      if rail.turns.count >= 2 { rail.setActive(in: rows, visible: vis) }
+    }
     setCustomAccessibilityActions([
       ("Jump to the first message", { [weak self] in
         self?.ctrl.jumpToTop()

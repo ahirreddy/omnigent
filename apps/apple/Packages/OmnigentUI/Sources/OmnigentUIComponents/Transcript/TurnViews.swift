@@ -143,6 +143,9 @@ nonisolated enum TurnElapsed {
 }
 final class ElapsedTimeline: NativeSlot {
   private var ticking: Task<Void, Never>?
+  #if os(iOS)
+    private var visibilityObserver: VisibilityObserver?
+  #endif
   private let label: ContentLabel
   private let render: @MainActor (Date) -> String
   init(start: Date?, font: NativeFont, color: NativeColor = .secondaryText, render: @escaping @MainActor (Date) -> String) {
@@ -150,18 +153,33 @@ final class ElapsedTimeline: NativeSlot {
     super.init(frame: .zero)
     content = label
     guard start != nil else { return }
-    attachmentDidChange = { [weak self] attached in
+    let sync: @MainActor () -> Void = { [weak self] in
       guard let self else { return }
-      cancelTask(&ticking)
-      guard attached else { return }
+      #if os(iOS)
+        let active = isVisibleInWindow
+      #else
+        let active = isAttachedToWindow
+      #endif
+      guard active else {
+        cancelTask(&ticking)
+        return
+      }
+      label.setContent(self.render(Date()))
+      contentParent?.requestLayout()
+      guard ticking == nil else { return }
       ticking = Task { [weak self] in
         while !Task.isCancelled {
-          self?.label.setContent(self?.render(Date()) ?? "")
-          self?.contentParent?.requestLayout()
           do { try await Task.sleep(for: .seconds(1)) } catch { return }
+          guard let self else { return }
+          self.label.setContent(self.render(Date()))
+          self.contentParent?.requestLayout()
         }
       }
     }
+    attachmentDidChange = { _ in sync() }
+    #if os(iOS)
+      visibilityObserver = VisibilityObserver(sync)
+    #endif
   }
   required init?(coder: NSCoder) { nil }
   isolated deinit { ticking?.cancel() }

@@ -208,7 +208,13 @@ public final class TaskScheduler: Scheduler, Sendable {
     do { try await Task.sleep(for: .milliseconds(delayMs)) } catch { assert(error is CancellationError, "Task.sleep threw an unexpected error: \(error)") }
   }
   /// Runs `task` in an unstructured background task.
-  public func spawn(task: CoreTask) { Task(priority: .userInitiated) { await task.run() } }
+  public func spawn(task: CoreTask) {
+    #if os(iOS)
+      Task(priority: .utility) { await task.run() }
+    #else
+      Task(priority: .userInitiated) { await task.run() }
+    #endif
+  }
 }
 /// One reading of the device's route to the network.
 public struct NetworkPath: Equatable, Sendable {

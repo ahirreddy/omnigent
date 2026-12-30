@@ -1,9 +1,50 @@
 public import CoreGraphics
+public import Foundation
 import QuartzCore
 #if os(macOS)
   public import AppKit
 #else
   public import UIKit
+  public extension Notification.Name {
+    /// Posted when a container toggles hidden state on iOS so hidden descendants can pause work.
+    nonisolated static let omnigentVisibilityDidChange = Notification.Name("ai.omnigent.visibilityDidChange")
+  }
+  public extension UIView {
+    /// True when attached to a foreground window with no hidden or invisible ancestor.
+    var isVisibleInWindow: Bool {
+      guard window != nil, UIApplication.shared.applicationState != .background else { return false }
+      var cursor: UIView? = self
+      while let current = cursor {
+        if current.isHidden || current.alpha <= 0.001 { return false }
+        cursor = current.superview
+      }
+      return true
+    }
+    /// Notifies hidden/shown descendants to re-evaluate ``isVisibleInWindow``.
+    func notifyVisibilityChanged() {
+      NotificationCenter.default.post(name: .omnigentVisibilityDidChange, object: nil)
+    }
+  }
+  /// Observes iOS app background/foreground and ancestor-visibility transitions.
+  @MainActor public final class VisibilityObserver {
+    private var tokens: [any NSObjectProtocol] = []
+    public init(_ handler: @escaping @MainActor () -> Void) {
+      let names: [Notification.Name] = [
+        .omnigentVisibilityDidChange,
+        UIApplication.didEnterBackgroundNotification,
+        UIApplication.willEnterForegroundNotification,
+        UIApplication.didBecomeActiveNotification,
+      ]
+      tokens = names.map { name in
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+          MainActor.assumeIsolated { handler() }
+        }
+      }
+    }
+    isolated deinit {
+      for token in tokens { NotificationCenter.default.removeObserver(token) }
+    }
+  }
 #endif
 /// Runs `body` inside a `CATransaction` with implicit layer animations disabled.
 @MainActor

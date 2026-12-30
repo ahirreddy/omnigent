@@ -15,6 +15,7 @@
     var blinkTimer: Timer?
     var renderingSuspended = UIApplication.shared.applicationState == .background
     private var lifecycleObservers: [any NSObjectProtocol] = []
+    private var visibilityObserver: VisibilityObserver?
     lazy var editMenu = UIEditMenuInteraction(delegate: self)
     lazy var accessoryBar = TerminalAccessoryBar(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
     var autocorrectionType: UITextAutocorrectionType = .no
@@ -57,22 +58,31 @@
           MainActor.assumeIsolated { self?.resumeRendering() }
         },
       ]
+      visibilityObserver = VisibilityObserver { [weak self] in self?.syncVisibility() }
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
     isolated deinit {
       for obs in lifecycleObservers { NotificationCenter.default.removeObserver(obs) }
+      visibilityObserver = nil
       stopRendering()
+    }
+    override var isHidden: Bool {
+      didSet { if isHidden != oldValue { syncVisibility() } }
     }
     override func layoutSubviews() {
       super.layoutSubviews()
-      guard !renderingSuspended else { return }
+      guard !renderingSuspended, isVisibleInWindow else { return }
       syncSublayerFrames()
       controller?.resize(points: bounds.size, scale: traitCollection.displayScale)
     }
     override func didMoveToWindow() {
       super.didMoveToWindow()
-      if window != nil {
-        guard !renderingSuspended else { return }
+      syncVisibility()
+    }
+    private func syncVisibility() {
+      let visible = !renderingSuspended && isVisibleInWindow
+      controller?.setVisible(visible)
+      if visible {
         syncSublayerFrames()
         controller?.resumeRendering()
         if isFirstResponder { updateBlinkTimer(focused: true) }
@@ -92,18 +102,12 @@
     }
     private func suspendRendering() {
       renderingSuspended = true
-      stopMomentum()
-      displayLink?.isPaused = true
-      updateBlinkTimer(focused: false)
+      syncVisibility()
     }
     private func resumeRendering() {
       guard renderingSuspended else { return }
       renderingSuspended = false
-      guard window != nil else { return }
-      syncSublayerFrames()
-      controller?.resumeRendering()
-      if isFirstResponder { updateBlinkTimer(focused: true) }
-      requestRender()
+      syncVisibility()
     }
     override var canBecomeFirstResponder: Bool { true }
     override var inputAccessoryView: UIView? { accessoryBar }
@@ -195,13 +199,13 @@
     @discardableResult
     func requestRender() -> Bool {
       renderPending = true
-      guard window != nil, !renderingSuspended else { return true }
+      guard isVisibleInWindow, !renderingSuspended else { return true }
       displayLink = displayLink ?? makeDisplayLink(#selector(displayTick(_:)))
       displayLink?.isPaused = false
       return true
     }
     @objc private func displayTick(_ link: CADisplayLink) {
-      guard !renderingSuspended, renderPending else {
+      guard !renderingSuspended, isVisibleInWindow, renderPending else {
         link.isPaused = true
         return
       }
@@ -211,7 +215,7 @@
     private func updateBlinkTimer(focused: Bool) {
       blinkTimer?.invalidate()
       blinkTimer = nil
-      guard focused, window != nil, !renderingSuspended else { return }
+      guard focused, isVisibleInWindow, !renderingSuspended else { return }
       let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { _ = self?.requestRender() } }
       RunLoop.main.add(timer, forMode: .common)
       blinkTimer = timer
