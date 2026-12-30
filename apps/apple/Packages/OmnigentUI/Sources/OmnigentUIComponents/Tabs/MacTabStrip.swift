@@ -390,7 +390,16 @@
   final class MacTabStripControlsView: NSView {
     private let overview = TabOverviewMenu.makeButton()
     private lazy var newTab = Button()
-    private lazy var pane = Button()
+    private lazy var splitMenu = MacDeferredMenuButton(frame: .zero, pullsDown: true).tabWith { btn in
+      (btn.isBordered, btn.imagePosition, btn.contentTintColor, btn.symbolConfiguration) = (false, .imageOnly, .labelColor, .init(pointSize: WorkspaceToolbarIcon.points, weight: .medium))
+      (btn.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
+      btn.addItem(withTitle: "")
+      btn.item(at: 0)?.image = .sym("rectangle.split.2x1")
+      btn.synchronizeTitleAndSelectedItem()
+      btn.menu?.autoenablesItems = false
+      btn.alwaysRefreshes = true
+      btn.identify("tab-split-menu")
+    }
     private lazy var launchers = MacDeferredMenuButton(frame: .zero, pullsDown: true).tabWith { btn in
       (btn.isBordered, btn.imagePosition, btn.contentTintColor, btn.symbolConfiguration) = (false, .imageOnly, .labelColor, .init(pointSize: WorkspaceToolbarIcon.points, weight: .medium))
       (btn.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
@@ -421,11 +430,14 @@
         newTab.show("plus", loc.loc("New tab"), loc.loc("New tab (Command-T)"), "tab-new", model.actions.newTab)
         next.append(newTab)
       }
-      if let spec = model.paneButton(arrange: arrange, loc: loc) {
-        pane.show(spec.symbol, spec.label, spec.help, spec.id, spec.run)
-        next.append(pane)
-      }
       next.append(overview)
+      if model.hasSplitMenu(arrange: arrange) {
+        let enabled = env.isEnabled
+        splitMenu.entries = { model.splitMenuEntries(arrange: arrange, locale: loc, isEnabled: enabled) }
+        splitMenu.toolTip = loc.loc("Split and pane layout")
+        splitMenu.identify("tab-split-menu", label: loc.loc("Split and Layout"))
+        next.append(splitMenu)
+      }
       if let issue = model.state.issue {
         (warning.toolTip, warning.contentTintColor) = (issue, env.tint(Theme.warning))
         warning.setAccessibilityLabel(issue)

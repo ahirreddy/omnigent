@@ -149,6 +149,7 @@ public final class SessionChromeView: NativeSlot {
         let (reg, term) = (context.layoutWidth == .regular, offersTerminal(chr))
         let viewSwitch = term && context.tabsInTitlebar && reg && !tabCarriesViewSwitch
         let split = chr.extras.terminalSplit != nil && term && reg && chr.mode.wrappedValue == .terminal
+          && !platformValue(mac: context.tabsInTitlebar, ios: false)
         return TitlebarTrailingItems.count(chr.state, hasShare: chr.extras.share != nil, tabsInTitlebar: context.tabsInTitlebar, isRegular: reg)
           + (viewSwitch ? TitlebarTrailingItems.viewSwitch : 0) + (split ? TerminalSplitToolbarItems.width : 0) + (items?.creatorShortcut == nil ? 0 : 1)
       }
@@ -279,7 +280,21 @@ public final class SessionChromeView: NativeSlot {
         project: meta.projects.first { $0.id == meta.projectID })
       rowMenu.shareUnavailableReason = chrome.state.shareUnavailableReason
       menu += rowMenu.entries(locale: context.locale, copy: context.copyWithConfirmation, gadgets: context.openGadgets)
+      if chrome.extras.share != nil, meta.isShared {
+        menu.append(.item(
+          "Share", subtitle: chrome.state.shareUnavailableReason, symbol: "person.badge.plus",
+          toolTip: chrome.state.shareUnavailableReason ?? "Share this session",
+          enabled: chrome.state.shareUnavailableReason == nil
+        ) { [weak self] in self?.share() })
+      }
     } else {
+      if chrome.extras.share != nil {
+        menu.append(.item(
+          "Share", subtitle: chrome.state.shareUnavailableReason, symbol: "person.badge.plus",
+          toolTip: chrome.state.shareUnavailableReason ?? "Share this session",
+          enabled: chrome.state.shareUnavailableReason == nil
+        ) { [weak self] in self?.share() })
+      }
       let copy = context.copyWithConfirmation
       menu.append(.item("Copy Session ID", symbol: "number") { copy(state.header.id, confirmation: "Session ID copied") })
     }

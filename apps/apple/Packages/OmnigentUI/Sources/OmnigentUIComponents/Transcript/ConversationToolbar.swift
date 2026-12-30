@@ -6,6 +6,7 @@ import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
+  import QuartzCore
 #else
   import UIKit
 #endif
@@ -245,7 +246,9 @@ final class ConversationToolbarBarView: NativeSlot {
       buttons.explain("Chat or Terminal (Option-Command-\\)")
       views.append(SizedContent(buttons, width: 78, height: 26))
     }
-    if let split = items.terminalSplit { views.append(TerminalSplitToolbarItems(controls: split).makeView(in: ctx)) }
+    if let split = items.terminalSplit, !platformValue(mac: items.tabsInTitlebar, ios: false) {
+      views.append(TerminalSplitToolbarItems(controls: split).makeView(in: ctx))
+    }
     let others = ConversationToolbar.otherViewers(state)
     if items.isRegular, !others.isEmpty {
       let avatars: [NativeView] = others.prefix(3).map { who in
@@ -278,7 +281,8 @@ final class ConversationToolbarBarView: NativeSlot {
     }
     #if os(macOS)
       if let prLabel = state.pullRequestLabel {
-        let chip = pullRequestView ?? ComposerPullRequestChipView(in: ctx, identifier: "header-pull-requests")
+        let chip = pullRequestView ?? ComposerPullRequestChipView(
+          in: ctx, identifier: "header-pull-requests", iconOnlyBadge: true)
         chip.apply(
           label: prLabel, status: state.pullRequestStatus, preview: state.pullRequestPreview,
           open: items.extras.openPullRequests, openOne: items.extras.openPullRequest, in: ctx)
@@ -339,7 +343,7 @@ final class ConversationToolbarBarView: NativeSlot {
       btn.explain("Session actions")
       views.append(btn.named("header-session-menu"))
     }
-    if items.extras.share != nil, items.isRegular {
+    if items.extras.share != nil, items.isRegular, !platformValue(mac: items.tabsInTitlebar, ios: false) {
       let share = ContentAction("Share", symbol: "person.badge.plus", iconOnly: true, in: ctx) { [weak self] in
         self?.current?.showShare()
       }
@@ -443,8 +447,8 @@ struct SessionHarnessMenus {
 extension TitlebarTrailingItems {
   static func presence(_ state: ConvState, isRegular: Bool) -> Int { isRegular ? min(ConversationToolbar.otherViewers(state).count, 2) : 0 }
   static func platformExtraCount(_ state: ConvState) -> Int {
-    let envCount = state.executionContext != nil ? 3 : (state.sandbox != nil ? 1 : 0)
-    let prCount = state.pullRequestLabel != nil ? 2 : 0
+    let envCount = (state.executionContext != nil || state.sandbox != nil) ? 1 : 0
+    let prCount = state.pullRequestLabel != nil ? 1 : 0
     let bgCount = state.backgroundIndicators.backgroundTasks > 0 ? 1 : 0
     return platformValue(
       mac: envCount + prCount + bgCount + (state.browserTarget.map { $0.choice == .remote ? 4 : 3 } ?? 0),
@@ -452,7 +456,8 @@ extension TitlebarTrailingItems {
   }
   static func count(_ state: ConvState, hasShare: Bool, tabsInTitlebar: Bool, isRegular: Bool) -> Int {
     let hasInfo = state.agentInfo.map { !($0.tools.isEmpty && $0.policies.isEmpty) } == true
-    return 2 + (hasInfo ? 1 : 0) + (tabsInTitlebar ? 1 : 0) + (hasShare && isRegular ? 1 : 0) + platformExtraCount(state) + presence(state, isRegular: isRegular)
+    let trailingShare = hasShare && isRegular && !platformValue(mac: tabsInTitlebar, ios: false)
+    return 2 + (hasInfo ? 1 : 0) + (tabsInTitlebar ? 1 : 0) + (trailingShare ? 1 : 0) + platformExtraCount(state) + presence(state, isRegular: isRegular)
   }
   static let viewSwitch = 3
 }
@@ -916,7 +921,7 @@ final class EnvironmentControl: NativeLayoutView {
     let context: ExecutionContext?
     let title, statusLine: String?
     let mark: SandboxStatusState.Mark?
-    let compact, isDark, isEnabled: Bool
+    let compact, isDark, isEnabled, reduceMotion: Bool
     let textSize: InterfaceTextSize
     let theme: OmnigentTheme
   }
@@ -959,7 +964,8 @@ final class EnvironmentControl: NativeLayoutView {
     (self.switchHost, self.reconnectHost, self.compact, self.ctx) = (switchHost, reconnectHost, compact, ctx)
     let key = AppearanceKey(
       context: context, title: sandbox?.title, statusLine: sandbox?.statusLine, mark: sandbox?.mark,
-      compact: compact, isDark: ctx.isDark, isEnabled: ctx.isEnabled, textSize: ctx.dynamicTypeSize, theme: ctx.omnigentTheme)
+      compact: compact, isDark: ctx.isDark, isEnabled: ctx.isEnabled,
+      reduceMotion: ctx.accessibilityReduceMotion, textSize: ctx.dynamicTypeSize, theme: ctx.omnigentTheme)
     if key != lastKey {
       lastKey = key
       button.content = makeTrigger()
@@ -968,38 +974,59 @@ final class EnvironmentControl: NativeLayoutView {
     if popover.isShown { fillPanel() }
   }
   private func makeTrigger() -> NativeView {
-    let warn = context?.unavailableReason != nil
-    let isCloud = sandbox != nil || context?.hostKind == .cloud
-    let symbol = warn ? "exclamationmark.triangle.fill" : (context == nil && sandbox != nil ? "shippingbox" : (isCloud ? "cloud" : "desktopcomputer"))
-    let iconColor: NativeColor = warn ? ctx.tint(Theme.warning) : (compact ? .primaryLabel : .secondaryText)
-    let icon = contentIcon(symbol, size: compact ? 15 : 14, color: iconColor)
-    let line = hRow(Gap.extraSmall, insets: .edges(compact ? 2 : 6, 0), [icon])
-    if !compact, let name = context?.host?.trimmedNonEmpty ?? sandbox?.title {
-      let label = contentLabel(name, font: ctx.font(.caption1, weight: .medium), color: warn ? ctx.tint(Theme.warning) : .primaryText, lines: 1)
-      label.lineBreakMode = .byTruncatingMiddle
-      let measured = label.contentSizeThatFits().width
-      line.append(label, fixed: min(112, measured))
-    }
-    if let sandbox {
-      line.append(sandboxMark(sandbox.mark, in: ctx))
-    } else if !warn, let online = context?.isHostOnline {
-      let dotTint: NativeColor = online ? ctx.tint(Theme.success) : .secondaryText
-      line.append(contentIcon(online ? "circle.fill" : "circle", size: 6, color: dotTint))
-    }
     let accessibleLabel = sandbox?.title ?? context.map { "Runs on \($0.summary())" } ?? "Environment"
-    let help = context?.unavailableReason ?? sandbox?.statusLine ?? context.map { "Where this runs: \($0.summary())" }
-    let pressable = PressableContent(line, label: accessibleLabel, in: ctx) { [model] in
-      model.toggle()
-    }
-    pressable.button.configureAccessibility(
-      id: sandbox != nil ? "header-sandbox" : "header-environment",
-      label: accessibleLabel, value: sandbox?.statusLine, help: help)
     #if os(macOS)
-      if sandbox != nil {
-        return ComposerHover(pressable) { [model] in model.pointerChanged(overControl: $0) }
+      let name = context?.host?.trimmedNonEmpty ?? sandbox?.title
+      let status: MacEnvironmentBadgeView.Status =
+        if sandbox?.mark == .failed || context?.unavailableReason != nil {
+          .error
+        } else if sandbox?.mark == .attention {
+          .attention
+        } else if sandbox?.mark == .progress {
+          .booting
+        } else if sandbox?.mark == .running || (sandbox == nil && context?.isHostOnline == true) {
+          .on
+        } else {
+          .off
+        }
+      let statusSummary = context?.unavailableReason ?? sandbox?.statusLine ?? status.label
+      let help = [name, statusSummary].compactMap { $0?.trimmedNonEmpty }.joined(separator: " · ")
+      let badge = MacEnvironmentBadgeView(status: status, in: ctx)
+      let pressable = PressableContent(badge, label: accessibleLabel, in: ctx) { [model] in
+        model.toggle()
       }
+      pressable.button.configureAccessibility(
+        id: sandbox != nil ? "header-sandbox" : "header-environment",
+        label: accessibleLabel, value: sandbox?.statusLine ?? status.label, help: help)
+      return pressable
+    #else
+      let warn = context?.unavailableReason != nil
+      let isCloud = sandbox != nil || context?.hostKind == .cloud
+      let symbol = warn ? "exclamationmark.triangle.fill" : (context == nil && sandbox != nil ? "shippingbox" : (isCloud ? "cloud" : "desktopcomputer"))
+      let iconColor: NativeColor = warn ? ctx.tint(Theme.warning) : (compact ? .primaryLabel : .secondaryText)
+      let icon = contentIcon(symbol, size: compact ? 15 : 14, color: iconColor)
+      let line = hRow(Gap.extraSmall, insets: .edges(compact ? 2 : 6, 0), [icon])
+      if !compact, let name = context?.host?.trimmedNonEmpty ?? sandbox?.title {
+        let label = contentLabel(name, font: ctx.font(.caption1, weight: .medium), color: warn ? ctx.tint(Theme.warning) : .primaryText, lines: 1)
+        label.lineBreakMode = .byTruncatingMiddle
+        let measured = label.contentSizeThatFits().width
+        line.append(label, fixed: min(112, measured))
+      }
+      if let sandbox {
+        line.append(sandboxMark(sandbox.mark, in: ctx))
+      } else if !warn, let online = context?.isHostOnline {
+        let dotTint: NativeColor = online ? ctx.tint(Theme.success) : .secondaryText
+        line.append(contentIcon(online ? "circle.fill" : "circle", size: 6, color: dotTint))
+      }
+      let help = context?.unavailableReason ?? sandbox?.statusLine ?? context.map { "Where this runs: \($0.summary())" }
+      let pressable = PressableContent(line, label: accessibleLabel, in: ctx) { [model] in
+        model.toggle()
+      }
+      pressable.button.configureAccessibility(
+        id: sandbox != nil ? "header-sandbox" : "header-environment",
+        label: accessibleLabel, value: sandbox?.statusLine, help: help)
+      return pressable
     #endif
-    return pressable
   }
   private func hostActions() -> ExecutionHostActions {
     var out = ExecutionHostActions()
@@ -1048,14 +1075,106 @@ final class EnvironmentControl: NativeLayoutView {
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let measured = button.contentSizeThatFits(width: limit.width, height: limit.height)
-    let minH: CGFloat = platformValue(mac: 28, ios: 36)
-    let minW: CGFloat = platformValue(mac: 30, ios: 28)
+    let minH: CGFloat = platformValue(mac: WorkspaceToolbarIcon.side, ios: 36)
+    let minW: CGFloat = platformValue(mac: WorkspaceToolbarIcon.side, ios: 28)
     return cgSize(max(minW, measured.width), max(minH, measured.height))
   }
   override func arrange(in rect: CGRect) {
     button.place(in: rect)
   }
 }
+#if os(macOS)
+  private final class MacEnvironmentBadgeView: NativeLayoutView {
+    enum Status {
+      case on, booting, off, attention, error
+      var label: String {
+        switch self {
+        case .on: "Running"
+        case .booting: "Booting"
+        case .off: "Off"
+        case .attention: "Needs attention"
+        case .error: "Error"
+        }
+      }
+    }
+    private static let pulseKey = "env-boot-pulse"
+    private let icon = NativeIcon(symbol: "desktopcomputer", pointSize: 13.5, tintColor: .labelColor).tabWith {
+      $0.symbolConfiguration = .init(pointSize: 13.5, weight: .medium)
+    }
+    private let dot = NSView()
+    private let status: Status
+    private let dotColor: NSColor
+    private let reduceMotion: Bool
+    private var occlusionObserver: (any NSObjectProtocol)?
+    init(status: Status, in ctx: TabCtx) {
+      self.status = status
+      reduceMotion = ctx.accessibilityReduceMotion
+      dotColor =
+        switch status {
+        case .on, .booting: ctx.tint(Theme.success)
+        case .off: .systemGray
+        case .attention: ctx.tint(Theme.attention)
+        case .error: ctx.tint(Theme.failure)
+        }
+      super.init(frame: .zero)
+      dot.wantsLayer = true
+      dot.layer?.cornerRadius = 3.5
+      dot.layer?.borderWidth = 1.25
+      addSubviews([icon, dot])
+      applyColors()
+      attachmentDidChange = { [weak self] _ in self?.syncPulse() }
+    }
+    isolated deinit {
+      if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) }
+    }
+    override func viewDidChangeEffectiveAppearance() {
+      super.viewDidChangeEffectiveAppearance()
+      applyColors()
+    }
+    private func applyColors() {
+      effectiveAppearance.performAsCurrentDrawingAppearance {
+        dot.layer?.backgroundColor = dotColor.cgColor
+        dot.layer?.borderColor = NSColor.windowBackgroundColor.cgColor
+      }
+    }
+    private func syncPulse() {
+      if let occlusionObserver {
+        NotificationCenter.default.removeObserver(occlusionObserver)
+        self.occlusionObserver = nil
+      }
+      guard status == .booting, !reduceMotion, let win = unsafe window else {
+        dot.layer?.removeAnimation(forKey: Self.pulseKey)
+        dot.layer?.opacity = 1
+        return
+      }
+      occlusionObserver = NotificationCenter.default.addObserver(
+        forName: NSWindow.didChangeOcclusionStateNotification, object: win, queue: .main
+      ) { [weak self] _ in
+        MainActor.assumeIsolated { self?.updateAnimation() }
+      }
+      updateAnimation()
+    }
+    private func updateAnimation() {
+      let visible = (unsafe window?.occlusionState.contains(.visible)) == true && !isHiddenOrHasHiddenAncestor
+      guard status == .booting, !reduceMotion, visible else {
+        dot.layer?.removeAnimation(forKey: Self.pulseKey)
+        dot.layer?.opacity = 1
+        return
+      }
+      guard dot.layer?.animation(forKey: Self.pulseKey) == nil else { return }
+      let anim = CABasicAnimation(keyPath: "opacity")
+      (anim.fromValue, anim.toValue, anim.duration, anim.autoreverses, anim.repeatCount) = (1.0, 0.18, 0.65, true, .infinity)
+      dot.layer?.add(anim, forKey: Self.pulseKey)
+    }
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      CGSize(width: WorkspaceToolbarIcon.side, height: WorkspaceToolbarIcon.side)
+    }
+    override func arrange(in rect: CGRect) {
+      icon.place(x: rect.midX - 8, y: rect.midY - 8, width: 16, height: 15)
+      dot.frame = CGRect(x: rect.maxX - 8.5, y: rect.maxY - 8.5, width: 7, height: 7)
+    }
+  }
+#endif
 private func sandboxMark(_ mark: SandboxStatusState.Mark, in ctx: TabCtx) -> NativeView {
   let meta: [SandboxStatusState.Mark: (String, ThemeColor?)] = [
     .attention: ("exclamationmark.circle.fill", Theme.attention),

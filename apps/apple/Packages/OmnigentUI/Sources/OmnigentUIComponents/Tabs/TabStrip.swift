@@ -28,11 +28,9 @@ struct TabStrip {
     let rest = ((available - gaps - sel) / CGFloat(count - 1)).rounded(.down)
     return (sel, min(TabMetrics.maxWidth, max(TabMetrics.minWidth, rest)))
   }
-  static func leadingSectionWidth(sections: CGRect, dividerX: CGFloat?, fraction: Double) -> CGFloat {
-    let (room, minW) = (sections.width - Space.extraSmall * 2 - 1, TabMetrics.sectionMinWidth)
-    guard room > minW * 2 else { return max(0, room / 2).rounded(.down) }
-    let raw = dividerX.map { $0 - sections.minX } ?? sections.width * fraction
-    return min(max(raw - Space.extraSmall, minW), room - minW).rounded(.down)
+  static func leadingSectionWidth(sections: CGRect, dividerX _: CGFloat?, fraction _: Double) -> CGFloat {
+    let room = max(0, sections.width - Space.extraSmall * 2 - 1)
+    return (room / 2).rounded(.down)
   }
   static func canSwap(_ tab: TabItemState, with other: TabItemState, forward: Bool) -> Bool {
     guard !forward, other.leadsGroup, !tab.leadsGroup, let grp = tab.groupID else { return true }
@@ -78,7 +76,9 @@ enum TabDragRelease: Equatable {
 }
 struct TabStripControls {
   let (state, actions): (TabsState, TabActions)
-  #if os(iOS)
+  #if os(macOS)
+    var terminalSplit: TerminalSplitControls?
+  #else
     var (showsTabSwitcher, usesMoreMenu) = (false, false)
     var session: ConversationToolbarItems?
   #endif
@@ -91,6 +91,49 @@ struct TabStripControls {
     let title = loc.loc(state.split == nil ? "Show Split View" : "Hide Split View")
     return ("rectangle.split.2x1", title, title, "tab-toggle-split", toggle)
   }
+  #if os(macOS)
+    func hasSplitMenu(arrange: (@MainActor () -> Void)?) -> Bool {
+      actions.toggleSplit != nil || (actions.splitPane != nil && state.selectedID != nil)
+        || arrange != nil || terminalSplit != nil
+    }
+    func splitMenuEntries(arrange: (@MainActor () -> Void)?, locale loc: Locale, isEnabled: Bool) -> [TabMenuEntry] {
+      var entries: [TabMenuEntry] = []
+      if let toggle = actions.toggleSplit {
+        let title = loc.loc(state.split == nil ? "Show Split View" : "Hide Split View")
+        entries.append(.item(title, symbol: "rectangle.split.2x1", id: "tab-toggle-split", run: toggle))
+      }
+      if let splitPane = actions.splitPane, let selectedID = state.selectedID {
+        entries.append(.item(loc.loc("Split Tab Right"), symbol: "rectangle.split.2x1", id: "tab-split-right") { splitPane(selectedID, .columns) })
+        entries.append(.item(loc.loc("Split Tab Down"), symbol: "rectangle.split.1x2", id: "tab-split-down") { splitPane(selectedID, .rows) })
+      }
+      if state.split != nil, let selected = state.selected, let other = selected.pane?.other, let showInPane = actions.showInPane {
+        entries.append(.item(loc.loc("Move Tab to \(other.label) Pane"), symbol: "arrow.left.arrow.right", id: "tab-move-other-pane") { showInPane(selected.id, other) })
+      }
+      if let arrange {
+        entries.append(.item(loc.loc("Arrange Panes\u{2026}"), symbol: "rectangle.3.group", id: "arrange-panes", run: arrange))
+      }
+      if let term = terminalSplit {
+        if !entries.isEmpty { entries.append(.divider) }
+        let canSplit = isEnabled && !term.isBusy && !term.shells.isEmpty
+        func terminalSplitEntry(_ title: String, symbol: String, axis: TerminalSplitAxis, id: String) -> TabMenuEntry {
+          guard canSplit else { return .item(title, symbol: symbol, id: id, enabled: false) {} }
+          if term.shells.count == 1, let shell = term.shells.first {
+            return .item(title, symbol: symbol, id: id) { term.split(axis, shell) }
+          }
+          let choices = term.shells.enumerated().map { index, shell in
+            TabMenuEntry.item(index == 0 ? "\(shell) (default)" : shell) { term.split(axis, shell) }
+          }
+          return .submenu(title, choices, symbol: symbol, identifier: id)
+        }
+        entries.append(terminalSplitEntry(loc.loc("Split Terminal Right"), symbol: "rectangle.split.2x1", axis: .columns, id: "terminal-split-right"))
+        entries.append(terminalSplitEntry(loc.loc("Split Terminal Down"), symbol: "rectangle.split.1x2", axis: .rows, id: "terminal-split-down"))
+        if let focused = term.panes.state?.focused, focused != .agent {
+          entries.append(.item(loc.loc("Close Terminal Pane"), symbol: "xmark.rectangle", id: "terminal-close-pane", enabled: isEnabled) { term.close(focused) })
+        }
+      }
+      return entries
+    }
+  #endif
   var arranger: PaneArrangerButton? {
     guard let apply = actions.arrangePanes, let lay = state.paneLayout, let id = state.selectedID else { return nil }
     return PaneArrangerButton(

@@ -52,7 +52,7 @@ nonisolated struct SidebarPeek: Equatable {
 }
 #if os(macOS)
   enum WorkspaceToolbarIcon {
-    static let (side, gap, points): (CGFloat, CGFloat, CGFloat) = (28, 4, 14)
+    static let (side, gap, points): (CGFloat, CGFloat, CGFloat) = (24, 2, 13)
     static func style(_ button: NSButton) { (button.symbolConfiguration, button.contentTintColor) = (.init(pointSize: points, weight: .medium), .labelColor) }
     static func slot(_ view: NSView) -> NSView {
       guard let button = view as? ContentAction, button.imagePosition == .imageOnly else { return view }
@@ -62,24 +62,32 @@ nonisolated struct SidebarPeek: Equatable {
   }
   final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     typealias ID = NSToolbarItem.Identifier
-    private static let (sidebar, separator, tabs, controls, actions) = (ID("workspace.sidebar"), ID("workspace.separator"), ID("workspace.tabs"), ID("workspace.controls"), ID("workspace.actions"))
+    private static let (sidebar, share, separator, tabs, controls, actions) = (
+      ID("workspace.sidebar"), ID("workspace.share"), ID("workspace.separator"),
+      ID("workspace.tabs"), ID("workspace.controls"), ID("workspace.actions")
+    )
     private let (bar, split, space): (NSToolbar, NSSplitView, TitlebarStripSpace)
     private let (anchor, strip, controls, actions) = (TitlebarStripAnchorView(), ToolbarSlot(frame: .zero), ToolbarSlot(frame: .zero), ToolbarSlot(frame: .zero))
     private let (sizing, overflow) = (NativeObservation(), NativeObservation())
     private weak var host: NSWindow?
-    private var (context, hasTabs, compact, savedTransparency) = (NativeViewContext(), false, false, false)
+    private weak var shareButton: ContentAction?
+    private var (context, hasTabs, compact, savedTransparency, sidebarHidden) = (NativeViewContext(), false, false, false, false)
+    private var (currentTabs, currentConversation): (TabStripContent?, ConversationToolbarItems?) = (nil, nil)
     private var (sessionTitle, savedTitleVisibility): ((name: String, subtitle: String)?, NSWindow.TitleVisibility) = (nil, .visible)
     private(set) var showsStrip = false
     var toggle: (() -> Void)?
     init(split: NSSplitView, space: TitlebarStripSpace) {
-      (bar, self.split, self.space) = (NSToolbar(identifier: "workspace.toolbar"), split, space)
+      (bar, self.split, self.space, sidebarHidden) = (NSToolbar(identifier: "workspace.toolbar"), split, space, space.isSidebarHidden)
       super.init()
       (bar.displayMode, bar.delegate, anchor.space) = (.iconOnly, self, space)
       strip.addSubview(anchor)
       sizing.start({ Measurement(width: space.stripWidth(sidebarHidden: space.isSidebarHidden), hidden: space.isSidebarHidden) }, deliver: { [weak self] measurement in
         guard let self else { return }
+        let visibilityChanged = self.sidebarHidden != measurement.hidden
+        self.sidebarHidden = measurement.hidden
         (strip.fixedWidth, anchor.isSidebarHidden) = (measurement.width, measurement.hidden)
         anchor.sizeItem()
+        if visibilityChanged { self.synchronize() }
       })
       overflow.bind({ space.stripOffer }, update: { [weak self] _ in
         guard let self, showsStrip, host != nil, let index = bar.items.firstIndex(where: { $0.itemIdentifier == Self.tabs }) else { return }
@@ -114,27 +122,51 @@ nonisolated struct SidebarPeek: Equatable {
     }
     func show(_ tabs: TabStripContent?, compact: Bool, in context: NativeViewContext) {
       let (wasCompact, hadTabs) = (self.compact, hasTabs)
-      (self.compact, hasTabs, showsStrip) = (compact, tabs != nil, tabs != nil && !compact)
+      (self.compact, hasTabs, showsStrip, currentTabs) = (compact, tabs != nil, tabs != nil && !compact, tabs)
       self.context = context.setting(\.tabsInTitlebar, showsStrip)
       strip.showStrip(showsStrip ? tabs : nil, in: self.context)
-      if let tabs, compact {
-        controls.content = TabSwitcherButton(state: tabs.state, actions: tabs.actions).makeView(in: self.context)
-      } else if let tabs {
+      updateControls(hadTabs: hadTabs, wasCompact: wasCompact)
+      synchronize()
+    }
+    private func updateControls(hadTabs: Bool, wasCompact: Bool) {
+      if let tabs = currentTabs, compact {
+        controls.content = TabSwitcherButton(state: tabs.state, actions: tabs.actions).makeView(in: context)
+      } else if let tabs = currentTabs {
         #if DEBUG
           RenderTally.count("tab controls")
         #endif
-        let buttons = TabStripControls(state: tabs.state, actions: tabs.actions)
-        if let mounted = controls.content, hadTabs, !wasCompact { buttons.update(mounted, in: self.context) } else { controls.content = buttons.makeView(in: self.context) }
+        var buttons = TabStripControls(state: tabs.state, actions: tabs.actions)
+        buttons.terminalSplit = currentConversation?.terminalSplit
+        if let mounted = controls.content, hadTabs, !wasCompact { buttons.update(mounted, in: context) } else { controls.content = buttons.makeView(in: context) }
       } else { controls.content = context.sessionlessNewTab?(context) }
-      synchronize()
+    }
+    private var showsLeadingShare: Bool {
+      !sidebarHidden && currentConversation?.extras.share != nil && currentConversation?.isRegular == true
+    }
+    private func syncShareButton() {
+      guard let shareButton else { return }
+      let reason = currentConversation?.state.shareUnavailableReason
+      shareButton.isEnabled = context.isEnabled && reason == nil
+      shareButton.explain(reason ?? "Share this session")
     }
     func conversation(_ items: ConversationToolbarItems?) {
-      if actions.showConversation(items, in: context) {
+      let hadLeadingShare = showsLeadingShare
+      let hadTerminalSplit = currentConversation?.terminalSplit != nil
+      currentConversation = items
+      syncShareButton()
+      if showsStrip, (hadTerminalSplit || items?.terminalSplit != nil) {
+        updateControls(hadTabs: hasTabs, wasCompact: compact)
+      }
+      let actionsChanged = actions.showConversation(items, in: context)
+      if actionsChanged || hadLeadingShare != showsLeadingShare || hadTerminalSplit != (items?.terminalSplit != nil) {
         synchronize()
       }
     }
     private var identifiers: [ID] {
-      [Self.sidebar, Self.separator] + (showsStrip ? [Self.tabs] : []) + [.flexibleSpace] + (controls.content != nil ? [Self.controls] : []) + (actions.content != nil ? [Self.actions] : [])
+      [Self.sidebar] + (showsLeadingShare ? [Self.share] : []) + [Self.separator]
+        + (showsStrip ? [Self.tabs] : []) + [.flexibleSpace]
+        + (controls.content != nil ? [Self.controls] : [])
+        + (actions.content != nil ? [Self.actions] : [])
     }
     // Reserve new buttons before AppKit can fold the strip at its previous width.
     private func reserveControls() {
@@ -159,7 +191,7 @@ nonisolated struct SidebarPeek: Equatable {
       for index in bar.items.indices.reversed() where !desired.contains(bar.items[index].itemIdentifier) { bar.removeItem(at: index) }
       for (index, identifier) in desired.enumerated() where index >= bar.items.count || bar.items[index].itemIdentifier != identifier { bar.insertItem(withItemIdentifier: identifier, at: index) }
     }
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [ID] { [Self.sidebar, Self.separator, Self.tabs, .flexibleSpace, Self.controls, Self.actions] }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [ID] { [Self.sidebar, Self.share, Self.separator, Self.tabs, .flexibleSpace, Self.controls, Self.actions] }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [ID] { identifiers }
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: ID, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
       if id == Self.separator { return NSTrackingSeparatorToolbarItem(identifier: id, splitView: split, dividerIndex: 0) }
@@ -169,6 +201,14 @@ nonisolated struct SidebarPeek: Equatable {
         item.label = String(localized: "Toggle Sidebar", locale: context.locale)
         let action = ContentAction(item.label, symbol: "sidebar.leading", iconOnly: true, in: context) { [weak self] in self?.toggle?() }
         (item.view, item.visibilityPriority) = (WorkspaceToolbarIcon.slot(action.named("sidebar-toggle")), .high)
+      case Self.share:
+        item.label = String(localized: "Share", locale: context.locale)
+        let action = ContentAction(item.label, symbol: "person.badge.plus", iconOnly: true, in: context) { [weak self] in
+          self?.currentConversation?.showShare()
+        }
+        shareButton = action
+        syncShareButton()
+        (item.view, item.visibilityPriority) = (WorkspaceToolbarIcon.slot(action.named("header-share")), .high)
       case Self.tabs: (item.label, item.view, item.isNavigational) = (String(localized: "Tabs", locale: context.locale), strip, true)
       case Self.controls: (item.label, item.view, item.visibilityPriority) = (String(localized: "Tab controls", locale: context.locale), controls, .high)
       case Self.actions: (item.label, item.view) = (String(localized: "Conversation", locale: context.locale), actions)

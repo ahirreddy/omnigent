@@ -154,9 +154,9 @@ public struct ShellTabs {
 }
 enum TitlebarMetrics {
   static let collapsedLeading: CGFloat = platformValue(mac: 150, ios: 64)
-  static let trailingReserve: CGFloat = platformValue(mac: 236, ios: 300)
-  static let (minimumStrip, newTabControls): (CGFloat, CGFloat) = (220, 64)
-  static func trailingWidth(items: Int) -> CGFloat { platformValue(mac: 32 + 36 * CGFloat(items), ios: trailingReserve) }
+  static let trailingReserve: CGFloat = platformValue(mac: 184, ios: 300)
+  static let (minimumStrip, newTabControls): (CGFloat, CGFloat) = (220, 52)
+  static func trailingWidth(items: Int) -> CGFloat { platformValue(mac: 24 + 26 * CGFloat(items), ios: trailingReserve) }
   static func stripWidth(detailWidth: CGFloat, isSidebarHidden: Bool, trailingItems: Int?, controlWidth: CGFloat = 0) -> CGFloat {
     let leading = isSidebarHidden ? collapsedLeading : 0
     let trailing = trailingItems.map { trailingWidth(items: $0) } ?? trailingReserve

@@ -23,6 +23,7 @@ enum PullRequestStatusIcon {
   }
 }
 final class ComposerPullRequestChipView: NativeSlot {
+  private let iconOnlyBadge: Bool
   private var (label, status): (String, PullRequestSummary.Status?) = ("", nil)
   private var preview: [PullRequestSummary] = []
   private var open: (@MainActor () -> Void)?
@@ -32,7 +33,8 @@ final class ComposerPullRequestChipView: NativeSlot {
   private let button: PressableContent
   private weak var body: ComposerPullRequestPreview.Body?
   private var (hovering, inside, work): (Bool, Bool, Task<Void, Never>?) = (false, false, nil)
-  init(in ctx: NativeViewContext, identifier: String = "composer-pull-requests") {
+  init(in ctx: NativeViewContext, identifier: String = "composer-pull-requests", iconOnlyBadge: Bool = false) {
+    self.iconOnlyBadge = iconOnlyBadge
     self.ctx = ctx
     button = PressableContent(face, label: "", in: ctx) {}
     super.init(frame: .zero)
@@ -52,15 +54,26 @@ final class ComposerPullRequestChipView: NativeSlot {
     preview nextPreview: [PullRequestSummary], open nextOpen: (@MainActor () -> Void)?,
     openOne nextOpenOne: (@MainActor (String) -> Void)?, in values: NativeViewContext
   ) {
+    let nextCount = Self.badgeCount(previewCount: nextPreview.count, label: nextLabel)
+    let prevCount = Self.badgeCount(previewCount: preview.count, label: label)
     let redraw =
       face.content == nil || nextLabel != label || nextStatus != status
+      || (iconOnlyBadge && nextCount != prevCount)
       || ctx.isDark != values.isDark || ctx.dynamicTypeSize != values.dynamicTypeSize
     (label, status, preview) = (nextLabel, nextStatus, nextPreview)
     (open, openOne, ctx) = (nextOpen, nextOpenOne, values)
     if redraw {
       let resolved = nextStatus ?? .unknown
       let color = values.tint(PullRequestStatusIcon.color(resolved))
-      face.content = values.note(nextLabel, PullRequestStatusIcon.symbol(resolved), color: color)
+      #if os(macOS)
+        if iconOnlyBadge {
+          face.content = MacPullRequestBadgeView(count: nextCount, color: color)
+        } else {
+          face.content = values.note(nextLabel, PullRequestStatusIcon.symbol(resolved), color: color)
+        }
+      #else
+        face.content = values.note(nextLabel, PullRequestStatusIcon.symbol(resolved), color: color)
+      #endif
       button.button.describeContent("Pull requests, \(nextLabel), \(resolved.title)")
     }
     button.button.isEnabled = values.isEnabled && nextOpen != nil
@@ -71,6 +84,12 @@ final class ComposerPullRequestChipView: NativeSlot {
       body.apply(source, in: values)
       popover.resize(body.size)
     }
+  }
+  private static func badgeCount(previewCount: Int, label: String) -> Int {
+    if previewCount > 0 { return previewCount }
+    let digits = label.prefix(while: \.isNumber)
+    if let parsed = Int(digits), parsed > 0 { return parsed }
+    return 1
   }
   private func cancel() {
     work?.cancel()
@@ -307,3 +326,46 @@ final class QuotedDraft: NativeSlot {
     content = column
   }
 }
+#if os(macOS)
+  private final class MacPullRequestBadgeView: NativeLayoutView {
+    private let icon: NativeIcon
+    private let badgeBg = NSView()
+    private let countLabel: NativeLabel
+    private let badgeWidth: CGFloat
+    init(count: Int, color: NSColor) {
+      let text = count > 99 ? "99+" : String(count)
+      icon = NativeIcon(symbol: "arrow.triangle.pull", pointSize: 13.5, tintColor: color)
+      icon.symbolConfiguration = .init(pointSize: 13.5, weight: .medium)
+      countLabel = NativeLabel(
+        text, font: .monospacedDigit(size: 8.5, weight: .bold), lines: 1)
+      countLabel.textColor = color
+      countLabel.align(.center)
+      let textW = ceil(countLabel.contentSizeThatFits().width)
+      badgeWidth = max(10, textW + 4)
+      super.init(frame: .zero)
+      badgeBg.wantsLayer = true
+      badgeBg.layer?.cornerRadius = 3.5
+      addSubviews([icon, badgeBg, countLabel])
+      applyBacking()
+    }
+    override func viewDidChangeEffectiveAppearance() {
+      super.viewDidChangeEffectiveAppearance()
+      applyBacking()
+    }
+    private func applyBacking() {
+      effectiveAppearance.performAsCurrentDrawingAppearance {
+        badgeBg.layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.88).cgColor
+      }
+    }
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      CGSize(width: max(WorkspaceToolbarIcon.side, badgeWidth + 14), height: WorkspaceToolbarIcon.side)
+    }
+    override func arrange(in rect: CGRect) {
+      icon.place(x: rect.minX + 1.5, y: rect.minY + 2, width: 16, height: 16)
+      let badgeH: CGFloat = 11
+      let badgeRect = CGRect(x: rect.maxX - badgeWidth, y: rect.maxY - badgeH - 0.5, width: badgeWidth, height: badgeH)
+      badgeBg.frame = badgeRect
+      countLabel.place(in: badgeRect)
+    }
+  }
+#endif
