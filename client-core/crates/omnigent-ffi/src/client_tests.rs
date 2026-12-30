@@ -297,6 +297,15 @@ fn paired_workspace_phone_and_mac_authorization() {
     let ws = SERVER.replace("http:", "ws:");
     for (kind, base, method, route) in [
         (Http, SERVER, "GET", "/v1/sidebar?folder=work"),
+        (Http, SERVER, "GET", "/v1/skills?session_id=conv_a"),
+        (Http, SERVER, "GET", "/v1/agents/ag_1"),
+        (Http, SERVER, "GET", "/v1/scheduled-tasks"),
+        (Http, SERVER, "GET", "/v1/sandbox-profiles?provider=arclet&search=gpu"),
+        (Http, SERVER, "GET", "/v1/sessions/conv_a/policies"),
+        (Http, SERVER, "GET", "/v1/sessions/conv_a/live-mcp-servers"),
+        (Http, SERVER, "GET", "/v1/sessions/conv_a/journal?kind=status&step=s1"),
+        (Http, SERVER, "GET", "/v1/sessions/conv_a/resources/github?pr_url=https://github.com/org/repo/pull/1"),
+        (Http, SERVER, "GET", "/v1/gadgets/shelf?cursor=abc"),
         (EventStream, SERVER, "GET", "/v1/sessions/conv_a/stream"),
         (WebSocket, &ws, "GET", "/v1/sessions/updates"),
     ] {
@@ -308,6 +317,11 @@ fn paired_workspace_phone_and_mac_authorization() {
     }
     for (kind, base, method, route) in [
         (Http, SERVER, "GET", "/v1/admin"),
+        (Http, SERVER, "GET", "/v1/users/u1"),
+        (Http, SERVER, "POST", "/v1/runners/r1/token"),
+        (Http, SERVER, "GET", "/v1/hosts/h1/tunnel"),
+        (Http, SERVER, "PUT", "/v1/proactive-agent/settings/workspace"),
+        (Http, SERVER, "GET", "/v1/sessions/conv_a/resources/environments/default/filesystem/a.txt?scope=host"),
         (Http, "https://different.example.test", "GET", "/v1/sidebar"),
         (WebSocket, &ws, "GET", "/v1/sessions/conv_a/stream"),
     ] {

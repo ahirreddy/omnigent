@@ -208,6 +208,10 @@ private final class ConversationBody: NativeSlot {
           state: screen.composer, actions: screen.composerActions,
           includeConfiguration: context.usesPhoneTabMenu)
       }
+      chr.composerConnection = screen.composer.connection
+      chr.composerLiveness = screen.composer.liveness
+      chr.reconnectSession = screen.composerActions.extras.reconnect
+      chr.livenessActions = screen.composerActions.extras.liveness
     #endif
     return chr
   }

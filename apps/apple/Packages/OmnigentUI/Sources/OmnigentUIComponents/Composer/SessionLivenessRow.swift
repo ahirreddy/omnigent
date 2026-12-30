@@ -201,19 +201,20 @@ final class LivenessHost: NativeSlot {
   private weak var active: NativeSheet?
   private var (showing, pendingFork): (SessionLivenessSheet?, (@MainActor () -> Void)?) = (nil, nil)
   func update(
-    notice: SessionLivenessNotice?, actions: SessionLivenessActions, in ctx: NativeViewContext
+    notice: SessionLivenessNotice?, actions: SessionLivenessActions, showsInlineRow: Bool = true,
+    in ctx: NativeViewContext
   ) {
     if let notice {
-      update(SessionLivenessRow(notice: notice, actions: actions), in: ctx)
+      update(SessionLivenessRow(notice: notice, actions: actions), showsInlineRow: showsInlineRow, in: ctx)
     } else {
       (model, content) = (nil, nil)
       observation.cancel()
     }
   }
-  func update(_ row: SessionLivenessRow, in ctx: NativeViewContext) {
+  func update(_ row: SessionLivenessRow, showsInlineRow: Bool = true, in ctx: NativeViewContext) {
     (model, values) = (row, ctx)
     values.presentationAnchor = self
-    content = row.line(in: ctx, sheets: sheets)
+    content = showsInlineRow ? row.line(in: ctx, sheets: sheets) : nil
     attachmentDidChange = { [weak self] attached in
       guard let self else { return }
       if attached { watch() } else { observation.cancel() }

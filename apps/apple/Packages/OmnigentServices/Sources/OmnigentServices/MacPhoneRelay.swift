@@ -2,6 +2,7 @@
   import Darwin
   public import Foundation
   import Network
+  import OSLog
   public import Observation
   public import OmnigentCoreFFI
   public import OmnigentPlatform
@@ -453,6 +454,7 @@
     }
   }
   @MainActor struct MacWorkspaceExchange {
+    private static let logger = Logger(subsystem: "ai.omnigent", category: "phone-relay")
     private typealias Channel = PairedWorkspaceChannel
     let client: NWConnection
     let serverURL: URL
@@ -501,6 +503,10 @@
       try check()
       let authorized: HttpRequest
       do { authorized = try await authorize(command.kind, request) } catch CoreError.Session(.forbidden, _, _, false, false) {
+        let parts = URLComponents(string: request.url)
+        let queryKeys = parts?.queryItems?.map(\.name).joined(separator: ",") ?? "none"
+        Self.logger.warning(
+          "Rejected paired \(command.kind.rawValue, privacy: .public) \(request.method, privacy: .public) \(parts?.path ?? "<invalid>", privacy: .public) query=\(queryKeys, privacy: .public)")
         try check()
         if command.kind == .socket { try await write(.rejected(status: 403)) } else {
           try await write(.response(status: 403, headers: []))

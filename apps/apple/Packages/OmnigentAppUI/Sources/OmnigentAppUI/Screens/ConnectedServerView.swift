@@ -791,6 +791,15 @@ private final class ConnectedDetail: NativeSlot {
   private weak var boundSession: ServerSession?
   private let failureWatch = NativeObservation()
   private var lastFailure: String?
+  #if os(iOS)
+    private struct HeaderAlertKey: Equatable {
+      let connection: ConnectionBannerState?
+      let issues: [String]
+      let tabFailure: String?
+    }
+    private let alertWatch = NativeObservation()
+    private var lastAlertKey: HeaderAlertKey?
+  #endif
   init(_ window: ConnectedServerView, in context: ViewContext) {
     super.init(frame: .zero)
     let body: NativeView
@@ -807,21 +816,75 @@ private final class ConnectedDetail: NativeSlot {
   }
   func apply(_ window: ConnectedServerView, in context: ViewContext) {
     let session = window.session
-    if boundSession !== session {
-      boundSession = session
-      issues.content = ConnectionIssuesBanner(connection: session.connection) { session.reconnect() }
-        .makeView(in: context)
+    #if os(iOS)
+      let alertsInTopPill =
+        UIDevice.current.userInterfaceIdiom == .phone && context.publishHeaderAlert != nil
+    #else
+      let alertsInTopPill = false
+    #endif
+    if alertsInTopPill {
+      #if os(iOS)
+        issues.content = nil
+        failure.content = nil
+        lastFailure = nil
+        failureWatch.cancel()
+        boundSession = session
+        let publish = context.publishHeaderAlert
+        alertWatch.bind(
+          key: ObjectIdentifier(session),
+          {
+            let conn = ConnectionIssuesBanner.status(session.connection.health)
+            let problemMessages = session.connection.issues
+              .filter { !$0.error.isConnectivityProblem }
+              .map(\.error.message)
+            return HeaderAlertKey(
+              connection: conn, issues: problemMessages, tabFailure: window.tabFailure)
+          },
+          update: { [weak self] key in
+            guard let self, key != lastAlertKey else { return }
+            lastAlertKey = key
+            var seen: Set<String> = []
+            var problems: [WorkspaceHeaderAlert.Problem] = []
+            for message in key.issues where seen.insert(message).inserted {
+              problems.append(.init(title: message))
+            }
+            if let tabMsg = key.tabFailure, seen.insert(tabMsg).inserted {
+              problems.append(.init(title: tabMsg))
+            }
+            let alert = WorkspaceHeaderAlert(
+              connection: key.connection,
+              problems: problems,
+              retry: { session.reconnect() },
+              dismissProblems: {
+                session.connection.dismissIssues()
+                window.tabFailure = nil
+              })
+            publish?(alert.isEmpty ? nil : alert)
+          })
+      #endif
+    } else {
+      #if os(iOS)
+        alertWatch.cancel()
+        lastAlertKey = nil
+        context.publishHeaderAlert?(nil)
+      #endif
+      if boundSession !== session {
+        boundSession = session
+        issues.content = ConnectionIssuesBanner(connection: session.connection) {
+          session.reconnect()
+        }.makeView(in: context)
+      }
+      failureWatch.bind(
+        key: ObjectIdentifier(session),
+        { window.tabFailure },
+        update: { [weak self] message in
+          guard let self, message != lastFailure else { return }
+          lastFailure = message
+          failure.content = message.map {
+            TabFailureBanner(message: $0) { window.tabFailure = nil }.makeView(in: context)
+          }
+        })
     }
-    failureWatch.bind(
-      key: ObjectIdentifier(session),
-      { window.tabFailure },
-      update: { [weak self] message in
-        guard let self, message != lastFailure else { return }
-        lastFailure = message
-        failure.content = message.map {
-          TabFailureBanner(message: $0) { window.tabFailure = nil }.makeView(in: context)
-        }
-      })
     let render: @MainActor (ViewContext) -> Void = { [weak detail] values in
       var view = window
       view.context = values

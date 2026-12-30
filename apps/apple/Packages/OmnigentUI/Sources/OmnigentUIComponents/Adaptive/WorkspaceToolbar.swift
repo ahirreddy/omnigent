@@ -561,7 +561,9 @@ nonisolated struct SidebarPeek: Equatable {
           done(self?.buildControlsMenu() ?? [])
         },
       ])
-      addSubviews([selectionPill, overview] + Slot.allCases.compactMap { made[$0] } + [controlsButton])
+      addSubviews(
+        [selectionPill, overview] + [.chat, .tasks, .agents].compactMap { made[$0] }
+        + [controlsButton] + [made[.tabs]].compactMap(\.self))
       for slot in Slot.allCases {
         made[slot]?.addAction(UIAction { [weak self] _ in self?.activate(slot) }, for: .primaryActionTriggered)
       }
@@ -576,7 +578,7 @@ nonisolated struct SidebarPeek: Equatable {
       if let menus = session?.harnessMenus {
         let isFullAccess = menus.approval?.modes.selected?.risk == .fullAccess
         var cfg = UIButton.Configuration.plain()
-        cfg.image = UIImage(systemName: "slider.horizontal.3", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium))
+        cfg.image = UIImage(systemName: "speedometer", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium))
         cfg.contentInsets = .zero
         cfg.baseForegroundColor = isFullAccess ? .systemOrange : .secondaryLabel
         controlsButton.configuration = cfg
@@ -621,7 +623,7 @@ nonisolated struct SidebarPeek: Equatable {
         case .chat: selected ? "bubble.left.and.text.bubble.right.fill" : "bubble.left.and.text.bubble.right"
         case .tasks: "checklist"
         case .agents: selected ? "cpu.fill" : "cpu"
-        case .tabs: (1...50).contains(count) ? (selected ? "\(count).square.fill" : "\(count).square") : (selected ? "square.on.square.fill" : "square.on.square")
+        case .tabs: selected ? "square.on.square.fill" : "square.on.square"
         }
         var cfg = UIButton.Configuration.plain()
         cfg.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: selected ? .semibold : .medium))
@@ -669,6 +671,14 @@ nonisolated struct SidebarPeek: Equatable {
         overview.open()
       }
     }
+    private func slotIndex(for slot: Slot) -> Int {
+      switch slot {
+      case .chat: 0
+      case .tasks: 1
+      case .agents: 2
+      case .tabs: hasControls ? 4 : 3
+      }
+    }
     private func itemFrame(at index: Int, count: Int, in rect: CGRect) -> CGRect {
       let slotWidth = rect.width / CGFloat(max(1, count))
       let visualIndex = rtl ? count - 1 - index : index
@@ -677,7 +687,7 @@ nonisolated struct SidebarPeek: Equatable {
     private func positionSelectionPill(animated: Bool) {
       guard bounds.width > 0, bounds.height > 0, let activeSlot else { return }
       let total = Slot.allCases.count + (hasControls ? 1 : 0)
-      let slotRect = itemFrame(at: activeSlot.rawValue, count: total, in: bounds)
+      let slotRect = itemFrame(at: slotIndex(for: activeSlot), count: total, in: bounds)
       let pillW = min(62, max(44, slotRect.width - 10))
       let pillH = min(38, bounds.height - 4)
       let target = CGRect(x: slotRect.midX - pillW / 2, y: slotRect.midY - pillH / 2, width: pillW, height: pillH)
@@ -701,10 +711,10 @@ nonisolated struct SidebarPeek: Equatable {
     override func arrange(in rect: CGRect) {
       let total = Slot.allCases.count + (hasControls ? 1 : 0)
       for slot in Slot.allCases {
-        buttons[slot]?.place(in: itemFrame(at: slot.rawValue, count: total, in: rect))
+        buttons[slot]?.place(in: itemFrame(at: slotIndex(for: slot), count: total, in: rect))
       }
       if hasControls {
-        controlsButton.place(in: itemFrame(at: Slot.allCases.count, count: total, in: rect))
+        controlsButton.place(in: itemFrame(at: 3, count: total, in: rect))
       }
       positionSelectionPill(animated: false)
     }
@@ -776,14 +786,15 @@ nonisolated struct SidebarPeek: Equatable {
       (sessionTitle, sessionSubtitle) = (title, subtitle)
       (titleLabel.value, titleLabel.accessibilityValue) = (title, subtitle)
     }
-    func configure(_ tabs: TabStripContent?, session: ConversationToolbarItems?, showProjects: Bool, in context: NativeViewContext) {
+    func configure(_ tabs: TabStripContent?, session: ConversationToolbarItems?, alert: WorkspaceHeaderAlert? = nil, showProjects: Bool, in context: NativeViewContext) {
       (vertical, rtl) = (context.usesVerticalSessionToolbar, context.isRightToLeft)
       surface.configure(.glass(), in: context, radius: 21)
       leadingPill.configure(.glass(), in: context, radius: 22)
       statusPill.configure(.glass(), in: context, radius: 22)
       trailingPill.configure(.glass(), in: context, radius: 22)
       let minimalPhoneHeader = !vertical && context.usesPhoneTabMenu
-      statusCluster.configure(minimalPhoneHeader ? session : nil, in: context)
+      let phonePillHeader = !vertical && (context.usesPhoneTabMenu || UIDevice.current.userInterfaceIdiom == .phone)
+      statusCluster.configure(phonePillHeader ? session : nil, alert: phonePillHeader ? alert : nil, in: context)
       toggleButton.configuration?.image = minimalPhoneHeader
         ? Self.minimalMenuIcon
         : UIImage(systemName: "sidebar.leading", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15))
@@ -794,12 +805,12 @@ nonisolated struct SidebarPeek: Equatable {
         (titleLabel.value, titleLabel.accessibilityValue) = (sessionTitle, sessionSubtitle)
       }
       strip.showStrip(context.tabsInTitlebar ? tabs : nil, in: context)
-      (strip.isHidden, add.isHidden, add.invoke) = (strip.content == nil, tabs == nil || (!vertical && !context.usesPhoneTabMenu), { tabs?.actions.newTab() })
+      (strip.isHidden, add.isHidden, add.invoke) = (strip.content == nil, tabs == nil || !vertical, { tabs?.actions.newTab() })
       if let tabs {
         let buttons = context.usesPhoneTabMenu ? TabStripControls(menuFor: tabs, session: session) : (!context.tabsInTitlebar ? TabStripControls(switcherFor: tabs) : TabStripControls(state: tabs.state, actions: tabs.actions))
         if let content = controls.content, hadTabs { buttons.update(content, in: context) } else { controls.content = buttons.makeView(in: context) }
       } else {
-        controls.content = context.sessionlessNewTab?(context)
+        controls.content = !vertical && UIDevice.current.userInterfaceIdiom == .phone ? nil : context.sessionlessNewTab?(context)
       }
       (hadTabs, controls.isHidden) = (tabs != nil, controls.content == nil)
       conversation.showConversation(context.usesPhoneTabMenu ? nil : session, in: context)
@@ -918,6 +929,7 @@ nonisolated struct SidebarPeek: Equatable {
     private var interactiveProgress: CGFloat?
     private var (isAnimatingSlider, isSidebarSearching) = (false, false)
     private var (placement, destination, backdropLayout, tabs, items): (Placement?, SidebarDestination?, PhoneSidebarLayout?, TabStripContent?, ConversationToolbarItems?) = (nil, nil, nil, nil, nil)
+    private var headerAlert: WorkspaceHeaderAlert?
     init(columns: ShellColumns) {
       self.columns = columns
       super.init(frame: .zero)
@@ -1174,12 +1186,16 @@ nonisolated struct SidebarPeek: Equatable {
       self.items = items
       configureHeader()
     }
+    func showHeaderAlert(_ alert: WorkspaceHeaderAlert?) {
+      headerAlert = alert
+      configureHeader()
+    }
     private func configureHeader() {
       let position = current
       let detailCtx = detailContext(context)
       topMist.configure(in: detailCtx)
       header.sidebarShown(isSidebarVisible(position.layout))
-      header.configure(tabs, session: items, showProjects: context.hasDeviceHinge && position.layout == .folded && destination == nil, in: detailCtx)
+      header.configure(tabs, session: items, alert: headerAlert, showProjects: context.hasDeviceHinge && position.layout == .folded && destination == nil, in: detailCtx)
       bottomBar.configure(tabs, session: items, in: detailCtx)
       requestLayout()
     }

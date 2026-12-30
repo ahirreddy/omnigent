@@ -116,7 +116,8 @@ import XCTest
   }
   static let browser = Self { app in
     if app.isPhone {
-      app.tap(app.app.buttons["phone-new-tab"], "New Tab")
+      app.tap(app.app.buttons["phone-bottom-tabs"], "Tabs")
+      app.tap(app.app.buttons["tab-overview-new"], "New Tab")
       app.tap(app.elem("newtab-browser"), "newtab-browser")
     } else {
       app.tap(app.app.buttons["tab-new"], "New Tab")

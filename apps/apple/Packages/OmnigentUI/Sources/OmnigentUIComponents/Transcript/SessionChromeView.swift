@@ -30,6 +30,12 @@ public struct SessionChrome {
   let showsInspector: NativeValue<Bool>
   let fork: NativeValue<ForkViewState?>
   var harnessMenus: SessionHarnessMenus?
+  #if os(iOS)
+    var composerConnection: ComposerConnectionNotice?
+    var composerLiveness: SessionLivenessNotice?
+    var reconnectSession: (@MainActor () -> Void)?
+    var livenessActions = SessionLivenessActions()
+  #endif
   /// Creates session chrome configuration.
   public init(
     state: ConversationViewState, extras: ConversationExtras, actions: ConversationActions,
@@ -234,13 +240,20 @@ public final class SessionChromeView: NativeSlot {
   private func offersTerminal(_ chrome: SessionChrome) -> Bool { chrome.state.terminalAvailable && context.offersTerminalView }
   private func toolbarItems(_ chrome: SessionChrome) -> ConversationToolbarItems {
     let creator = chrome.creatorAction
-    return ConversationToolbarItems(
+    var items = ConversationToolbarItems(
       state: chrome.state, extras: chrome.extras, offersTerminal: offersTerminal(chrome),
       tabsInTitlebar: context.tabsInTitlebar, isRegular: context.layoutWidth == .regular,
       hasHinge: context.hasDeviceHinge, usesVerticalSessionToolbar: context.usesVerticalSessionToolbar,
       harnessMenus: chrome.harnessMenus, mode: chrome.mode, showsInspector: panelShown ?? chrome.showsInspector,
       dockedOverview: dockedOverview, showsInfo: .local(false), showShare: { [weak self] in self?.share() },
       creatorAction: creator, titleMenu: { [weak self] in self?.titleMenu(chrome, creator: creator) ?? [] })
+    #if os(iOS)
+      items.composerConnection = chrome.composerConnection
+      items.composerLiveness = chrome.composerLiveness
+      items.reconnectSession = chrome.reconnectSession
+      items.livenessActions = chrome.livenessActions
+    #endif
+    return items
   }
   private func titleMenu(_ chrome: SessionChrome, creator: TabMenuEntry.Item?) -> [TabMenuEntry] {
     let (state, compact) = (chrome.state, context.hasDeviceHinge || context.layoutWidth == .compact)

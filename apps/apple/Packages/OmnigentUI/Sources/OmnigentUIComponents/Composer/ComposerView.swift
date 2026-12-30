@@ -163,11 +163,16 @@ final class NativeComposerView: NativeSlot {
         ? (state.isReadOnly ? fork.map { forkToContinueButton(action: $0, in: ctx) } : nil)
         : reason.map { unavailableComposerNotice(reason: $0, fork: fork, in: ctx) })
     accessories.refresh(state: state, actions: actions, in: ctx)
-    connection.content = composerConnectionNotice(
+    #if os(iOS)
+      let inTopPill = ctx.usesPhoneTabMenu
+    #else
+      let inTopPill = false
+    #endif
+    connection.content = inTopPill ? nil : composerConnectionNotice(
       state.connection, reconnect: ext.reconnect, in: ctx)
     let live = state.connection == nil ? state.liveness : nil
     let shown = live.flatMap { !input.isCLI || $0.liveness.isUnreachable ? $0 : nil }
-    liveness.update(notice: shown, actions: ext.liveness, in: ctx)
+    liveness.update(notice: shown, actions: ext.liveness, showsInlineRow: !inTopPill, in: ctx)
   }
   private func configureColumns() {
     let (touch, cli, card) = (ctx.composerLayoutStyle == .touch, input.isCLI, input.isStartCard)

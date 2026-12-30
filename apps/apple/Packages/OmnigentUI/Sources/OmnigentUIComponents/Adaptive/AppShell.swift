@@ -65,10 +65,30 @@ nonisolated enum SidebarVisibility: Equatable { case automatic, detailOnly, doub
     didChange?()
   }
 }
+/// Window-level connection status and issues displayed inside the phone top status pill.
+public struct WorkspaceHeaderAlert {
+  public struct Problem: Equatable, Sendable {
+    public let title: String
+    public let detail: String?
+    public init(title: String, detail: String? = nil) { (self.title, self.detail) = (title, detail) }
+  }
+  public var connection: ConnectionBannerState?
+  public var problems: [Problem]
+  public var retry: (@MainActor () -> Void)?
+  public var dismissProblems: (@MainActor () -> Void)?
+  public var isEmpty: Bool { connection == nil && problems.isEmpty }
+  public init(
+    connection: ConnectionBannerState? = nil, problems: [Problem] = [],
+    retry: (@MainActor () -> Void)? = nil, dismissProblems: (@MainActor () -> Void)? = nil
+  ) {
+    (self.connection, self.problems, self.retry, self.dismissProblems) = (connection, problems, retry, dismissProblems)
+  }
+}
 extension NativeViewContext {
   private enum HingePostureOption: NativeContextKey { static let defaultValue = HingePosture.unavailable }
   private enum TrailingItemsTag {}
   private enum NewTabButtonTag {}
+  private enum HeaderAlertTag {}
   /// The hinge posture of the display hosting this view.
   public var hingePosture: HingePosture { get { self[HingePostureOption.self] } set { self[HingePostureOption.self] = newValue } }
   /// Reports how many trailing controls the active pane needs beside its tabs.
@@ -79,6 +99,8 @@ extension NativeViewContext {
   public var windowSidebarVisibility: WindowSidebarVisibility? { get { self[NilContextKey<WindowSidebarVisibility, WindowSidebarVisibility>.self] } set { self[NilContextKey<WindowSidebarVisibility, WindowSidebarVisibility>.self] = newValue } }
   /// Opens the session chooser on pages without a tab strip.
   public var sessionlessNewTab: (@MainActor (NativeViewContext) -> NativeView)? { get { self[NilContextKey<NewTabButtonTag, @MainActor (NativeViewContext) -> NativeView>.self] } set { self[NilContextKey<NewTabButtonTag, @MainActor (NativeViewContext) -> NativeView>.self] = newValue } }
+  /// Publishes window-level connection and error status into the mobile top pill.
+  public var publishHeaderAlert: (@MainActor (WorkspaceHeaderAlert?) -> Void)? { get { self[NilContextKey<HeaderAlertTag, @MainActor (WorkspaceHeaderAlert?) -> Void>.self] } set { self[NilContextKey<HeaderAlertTag, @MainActor (WorkspaceHeaderAlert?) -> Void>.self] = newValue } }
   var hasDeviceHinge: Bool { hingePosture != .unavailable }
 }
 enum SidebarLaunchState: String {
@@ -217,6 +239,9 @@ private final class ShellBody: NativeLayoutView {
       space.trailingItems = count
     }
     self.context.sessionTitle = { [weak panes] title, subtitle in panes?.title(title, subtitle: subtitle) }
+    #if !os(macOS)
+      self.context.publishHeaderAlert = { [weak panes] alert in panes?.showHeaderAlert(alert) }
+    #endif
     panes.prepare(in: self.context)
     observe(shell, in: context)
   }

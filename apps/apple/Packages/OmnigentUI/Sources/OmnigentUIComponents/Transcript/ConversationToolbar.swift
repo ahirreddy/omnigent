@@ -49,6 +49,12 @@ struct ConversationToolbarItems {
   var hasHinge = false
   var usesVerticalSessionToolbar = false
   var harnessMenus: SessionHarnessMenus?
+  #if os(iOS)
+    var composerConnection: ComposerConnectionNotice?
+    var composerLiveness: SessionLivenessNotice?
+    var reconnectSession: (@MainActor () -> Void)?
+    var livenessActions = SessionLivenessActions()
+  #endif
   let mode: NativeValue<SessionViewMode>
   let showsInspector: NativeValue<Bool>
   var dockedOverview: NativeValue<Bool>?
@@ -99,15 +105,15 @@ final class ConversationToolbarBarView: NativeSlot {
     let terminalSplit: TerminalSplitKey?
     let otherViewers: [SectionReading.Viewer]
     let hasEnvironment: Bool
-    let hasPullRequest: Bool
     let hasBackgroundTasks: Bool
     let executionContext: ExecutionContext?
     let sandbox: SandboxStatusState?
-    let pullRequestLabel: String?
-    let pullRequestStatus: PullRequestSummary.Status?
     let backgroundTasks: Int
     let agentWorking: Bool
     #if os(macOS)
+      let hasPullRequest: Bool
+      let pullRequestLabel: String?
+      let pullRequestStatus: PullRequestSummary.Status?
       let browserTarget: BrowserTargetState?
     #endif
     let hasAgentInfo: Bool
@@ -135,15 +141,15 @@ final class ConversationToolbarBarView: NativeSlot {
       }
       otherViewers = items.isRegular ? ConversationToolbar.otherViewers(state) : []
       hasEnvironment = state.executionContext != nil || state.sandbox != nil
-      hasPullRequest = state.pullRequestLabel != nil
       hasBackgroundTasks = state.backgroundIndicators.backgroundTasks > 0
       executionContext = state.executionContext
       sandbox = state.sandbox
-      pullRequestLabel = state.pullRequestLabel
-      pullRequestStatus = state.pullRequestStatus
       backgroundTasks = state.backgroundIndicators.backgroundTasks
       agentWorking = state.backgroundIndicators.agentWorking
       #if os(macOS)
+        hasPullRequest = state.pullRequestLabel != nil
+        pullRequestLabel = state.pullRequestLabel
+        pullRequestStatus = state.pullRequestStatus
         controlSize = ctx.controlSize
         browserTarget = items.browserTarget?.state
       #else
@@ -170,7 +176,9 @@ final class ConversationToolbarBarView: NativeSlot {
   }
   private let (line, infoPopover) = (hRow(6), PullRequestPopover())
   private var environmentView: EnvironmentControl?
-  private var pullRequestView: ComposerPullRequestChipView?
+  #if os(macOS)
+    private var pullRequestView: ComposerPullRequestChipView?
+  #endif
   private var backgroundTasksView: HeaderBackgroundTasksChip?
   private var (current, currentContext, lastSnapshot): (ConversationToolbarItems?, TabCtx?, Snapshot?) = (nil, nil, nil)
   @discardableResult
@@ -211,11 +219,13 @@ final class ConversationToolbarBarView: NativeSlot {
         switchHost: items.extras.switchHost, reconnectHost: items.extras.reconnectHost,
         compact: !items.isRegular, in: ctx)
     }
-    if let prLabel = state.pullRequestLabel {
-      pullRequestView?.apply(
-        label: prLabel, status: state.pullRequestStatus, preview: state.pullRequestPreview,
-        open: items.extras.openPullRequests, openOne: items.extras.openPullRequest, in: ctx)
-    }
+    #if os(macOS)
+      if let prLabel = state.pullRequestLabel {
+        pullRequestView?.apply(
+          label: prLabel, status: state.pullRequestStatus, preview: state.pullRequestPreview,
+          open: items.extras.openPullRequests, openOne: items.extras.openPullRequest, in: ctx)
+      }
+    #endif
     if state.backgroundIndicators.backgroundTasks > 0 {
       backgroundTasksView?.apply(state.backgroundIndicators, in: ctx)
     }
@@ -266,16 +276,18 @@ final class ConversationToolbarBarView: NativeSlot {
     } else {
       environmentView = nil
     }
-    if let prLabel = state.pullRequestLabel {
-      let chip = pullRequestView ?? ComposerPullRequestChipView(in: ctx, identifier: "header-pull-requests")
-      chip.apply(
-        label: prLabel, status: state.pullRequestStatus, preview: state.pullRequestPreview,
-        open: items.extras.openPullRequests, openOne: items.extras.openPullRequest, in: ctx)
-      pullRequestView = chip
-      views.append(chip)
-    } else {
-      pullRequestView = nil
-    }
+    #if os(macOS)
+      if let prLabel = state.pullRequestLabel {
+        let chip = pullRequestView ?? ComposerPullRequestChipView(in: ctx, identifier: "header-pull-requests")
+        chip.apply(
+          label: prLabel, status: state.pullRequestStatus, preview: state.pullRequestPreview,
+          open: items.extras.openPullRequests, openOne: items.extras.openPullRequest, in: ctx)
+        pullRequestView = chip
+        views.append(chip)
+      } else {
+        pullRequestView = nil
+      }
+    #endif
     if state.backgroundIndicators.backgroundTasks > 0 {
       let chip = backgroundTasksView ?? HeaderBackgroundTasksChip()
       chip.apply(state.backgroundIndicators, in: ctx)
@@ -610,11 +622,170 @@ nonisolated public struct BrowserTargetState: Hashable, Sendable {
   }
 #endif
 #if !os(macOS)
+  private struct PhoneHeaderAlertSnapshot: Equatable {
+    struct Entry: Equatable {
+      enum Kind: Equatable { case reconnecting, offline, failure, warning, reconnected }
+      let kind: Kind
+      let title: String
+      let detail: String?
+      let canRetry: Bool
+      let canReconnectLiveness: Bool
+    }
+    let badgeKind: Entry.Kind
+    let entries: [Entry]
+    let problems: [WorkspaceHeaderAlert.Problem]
+    let canDismissProblems: Bool
+    let isDark, isEnabled: Bool
+    let textSize: InterfaceTextSize
+    let theme: OmnigentTheme
+    var accessibilityLabel: String {
+      entries.first?.title ?? problems.first?.title ?? "Status"
+    }
+  }
+  private final class PhoneHeaderAlertControl: NativeLayoutView {
+    private let (popover, buttonSlot) = (PullRequestPopover(), NativeSlot())
+    private var snapshot: PhoneHeaderAlertSnapshot?
+    private var retryAction: (@MainActor () -> Void)?
+    private var livenessAction: (@MainActor () -> Void)?
+    private var dismissAction: (@MainActor () -> Void)?
+    private var ctx: TabCtx = .init()
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      addSubview(buttonSlot)
+      attachmentDidChange = { [weak self] in if !$0 { self?.popover.close() } }
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    func apply(
+      _ next: PhoneHeaderAlertSnapshot,
+      retry: (@MainActor () -> Void)?,
+      liveness: (@MainActor () -> Void)?,
+      dismiss: (@MainActor () -> Void)?,
+      in ctx: TabCtx
+    ) {
+      (retryAction, livenessAction, dismissAction, self.ctx) = (retry, liveness, dismiss, ctx)
+      if snapshot != next {
+        snapshot = next
+        buttonSlot.content = makeTrigger(next, in: ctx)
+        invalidateMeasurement()
+      }
+      if popover.isShown { presentPopover(in: ctx, toggle: false) }
+    }
+    private func makeTrigger(_ snap: PhoneHeaderAlertSnapshot, in ctx: TabCtx) -> NativeView {
+      let lead: NativeView
+      switch snap.badgeKind {
+      case .reconnecting:
+        let spinner = NativeSpinner(size: .small)
+        spinner.configureAccessibility(isElement: false)
+        lead = spinner
+      case .offline:
+        lead = contentIcon("wifi.exclamationmark", size: 15, color: ctx.tint(Theme.warning))
+      case .failure:
+        let isConn = snap.entries.contains { $0.kind == .failure }
+        lead = contentIcon(isConn ? "wifi.slash" : "exclamationmark.triangle.fill", size: 15, color: ctx.tint(Theme.failure))
+      case .warning:
+        lead = contentIcon("exclamationmark.triangle.fill", size: 15, color: ctx.tint(Theme.warning))
+      case .reconnected:
+        lead = contentIcon("checkmark.circle.fill", size: 15, color: ctx.tint(Theme.success))
+      }
+      let line = hRow(Gap.tiny, insets: .edges(2, 0), [lead])
+      let pressable = PressableContent(line, label: snap.accessibilityLabel, in: ctx) { [weak self] in
+        guard let self else { return }
+        self.presentPopover(in: self.ctx, toggle: true)
+      }
+      pressable.button.configureAccessibility(id: "phone-header-alert", label: snap.accessibilityLabel)
+      return pressable
+    }
+    private func presentPopover(in ctx: TabCtx, toggle: Bool) {
+      guard let snap = snapshot, contentIsAttached else {
+        popover.close()
+        return
+      }
+      if toggle, popover.isShown {
+        popover.close()
+        return
+      }
+      let body = buildPopoverBody(snap, in: ctx)
+      let width: CGFloat = 310
+      let height = min(420, max(88, body.contentSizeThatFits(width: width).height))
+      popover.present(
+        NativeScrollPane(content: body, maximumHeight: height),
+        size: cgSize(width, height), from: self, compact: true, in: ctx)
+    }
+    private func buildPopoverBody(_ snap: PhoneHeaderAlertSnapshot, in ctx: TabCtx) -> NativeView {
+      let col = vCol(Gap.medium, insets: .init(Gap.large))
+      for (index, entry) in snap.entries.enumerated() {
+        if index > 0 { col.append(contentDivider()) }
+        let iconView: NativeView = switch entry.kind {
+        case .reconnecting: NativeSpinner(size: .small)
+        case .offline: contentIcon("wifi.exclamationmark", size: 15, color: ctx.tint(Theme.warning))
+        case .failure: contentIcon("wifi.slash", size: 15, color: ctx.tint(Theme.failure))
+        case .warning: contentIcon("exclamationmark.triangle.fill", size: 15, color: ctx.tint(Theme.warning))
+        case .reconnected: contentIcon("checkmark.circle.fill", size: 15, color: ctx.tint(Theme.success))
+        }
+        let textCol = vCol(Gap.tiny, [
+          ctx.text(entry.title, style: .callout, weight: .semibold, lines: 3),
+          entry.detail.map { contentLabel($0, font: ctx.font(.caption1), color: .secondaryText, lines: 5, selectable: true) },
+        ].compactMap(\.self))
+        let row = hRow(Gap.small, alignment: .start, [iconView])
+        row.append(textCol, share: 1)
+        col.append(row)
+        var actions: [NativeView] = []
+        if entry.canRetry, let retryAction {
+          actions.append(ctx.button("Retry Now", symbol: "arrow.clockwise", id: "phone-alert-retry") { [weak self] in
+            self?.popover.close()
+            retryAction()
+          })
+        }
+        if entry.canReconnectLiveness, let livenessAction {
+          actions.append(ctx.button("Reconnect\u{2026}", symbol: "wifi.slash", id: "phone-alert-reconnect-host") { [weak self] in
+            self?.popover.close()
+            livenessAction()
+          })
+        }
+        if !actions.isEmpty {
+          let bar = hRow(Gap.small, actions)
+          bar.appendSpace()
+          col.append(bar)
+        }
+      }
+      if !snap.problems.isEmpty {
+        if !snap.entries.isEmpty { col.append(contentDivider()) }
+        for problem in snap.problems {
+          let textCol = vCol(Gap.tiny, [
+            contentLabel(problem.title, font: ctx.font(.callout), color: .primaryText, lines: 4, selectable: true),
+            problem.detail.map { contentLabel($0, font: ctx.font(.caption1), color: .secondaryText, lines: 4, selectable: true) },
+          ].compactMap(\.self))
+          let row = hRow(Gap.small, alignment: .start, [contentIcon("exclamationmark.triangle.fill", size: 15, color: ctx.tint(Theme.failure))])
+          row.append(textCol, share: 1)
+          col.append(row)
+        }
+        var footer: [NativeView] = []
+        let copyText = snap.problems.map { p in p.detail.map { "\(p.title)\n\($0)" } ?? p.title }.joined(separator: "\n\n")
+        footer.append(ctx.button("Copy", symbol: "doc.on.doc", id: "phone-alert-copy") {
+          Pasteboard.copy(copyText)
+        })
+        if snap.canDismissProblems, let dismissAction {
+          footer.append(ctx.button("Dismiss", id: "phone-alert-dismiss") { [weak self] in
+            self?.popover.close()
+            dismissAction()
+          })
+        }
+        let bar = hRow(Gap.small, footer)
+        bar.appendSpace()
+        col.append(bar)
+      }
+      return col.named("phone-header-alert-popover")
+    }
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      buttonSlot.contentSizeThatFits(width: limit.width, height: limit.height)
+    }
+    override func arrange(in rect: CGRect) { buttonSlot.place(in: rect) }
+  }
   final class PhoneHeaderStatusCluster: NativeLayoutView {
     private let row = hRow(Gap.small, insets: .edges(10, 0))
     private var environmentView: EnvironmentControl?
-    private var pullRequestView: ComposerPullRequestChipView?
     private var backgroundTasksView: HeaderBackgroundTasksChip?
+    private var alertView: PhoneHeaderAlertControl?
     override init(frame: CGRect) {
       super.init(frame: frame)
       identify("phone-header-status")
@@ -622,54 +793,111 @@ nonisolated public struct BrowserTargetState: Hashable, Sendable {
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
     var hasItems: Bool { !row.subviews.isEmpty }
-    func configure(_ items: ConversationToolbarItems?, in ctx: TabCtx) {
-      guard let items else {
-        (environmentView, pullRequestView, backgroundTasksView) = (nil, nil, nil)
-        row.setViews([])
-        isHidden = true
-        invalidateMeasurement()
-        return
-      }
-      let state = items.state
+    func configure(_ items: ConversationToolbarItems?, alert: WorkspaceHeaderAlert? = nil, in ctx: TabCtx) {
       var views: [NativeView] = []
-      if state.executionContext != nil || state.sandbox != nil {
-        let view = environmentView ?? EnvironmentControl(
-          context: state.executionContext, sandbox: state.sandbox, sandboxActions: items.extras.sandbox,
-          switchHost: items.extras.switchHost, reconnectHost: items.extras.reconnectHost,
-          compact: true, in: ctx)
-        if environmentView != nil {
-          view.apply(
+      if let items {
+        let state = items.state
+        if state.executionContext != nil || state.sandbox != nil {
+          let view = environmentView ?? EnvironmentControl(
             context: state.executionContext, sandbox: state.sandbox, sandboxActions: items.extras.sandbox,
             switchHost: items.extras.switchHost, reconnectHost: items.extras.reconnectHost,
             compact: true, in: ctx)
+          if environmentView != nil {
+            view.apply(
+              context: state.executionContext, sandbox: state.sandbox, sandboxActions: items.extras.sandbox,
+              switchHost: items.extras.switchHost, reconnectHost: items.extras.reconnectHost,
+              compact: true, in: ctx)
+          }
+          environmentView = view
+          views.append(view)
+        } else {
+          environmentView = nil
         }
-        environmentView = view
-        views.append(view)
+        if state.backgroundIndicators.backgroundTasks > 0 {
+          let chip = backgroundTasksView ?? HeaderBackgroundTasksChip()
+          chip.apply(state.backgroundIndicators, in: ctx)
+          backgroundTasksView = chip
+          views.append(chip)
+        } else {
+          backgroundTasksView = nil
+        }
       } else {
-        environmentView = nil
+        (environmentView, backgroundTasksView) = (nil, nil)
       }
-      if let prLabel = state.pullRequestLabel {
-        let chip = pullRequestView ?? ComposerPullRequestChipView(in: ctx, identifier: "header-pull-requests")
-        chip.apply(
-          label: prLabel, status: state.pullRequestStatus, preview: state.pullRequestPreview,
-          open: items.extras.openPullRequests, openOne: items.extras.openPullRequest, in: ctx)
-        pullRequestView = chip
-        views.append(chip)
+      if let built = Self.buildAlert(items: items, alert: alert, in: ctx) {
+        let control = alertView ?? PhoneHeaderAlertControl()
+        control.apply(
+          built.snapshot, retry: built.retry, liveness: built.liveness, dismiss: built.dismiss, in: ctx)
+        alertView = control
+        views.append(control)
       } else {
-        pullRequestView = nil
-      }
-      if state.backgroundIndicators.backgroundTasks > 0 {
-        let chip = backgroundTasksView ?? HeaderBackgroundTasksChip()
-        chip.apply(state.backgroundIndicators, in: ctx)
-        backgroundTasksView = chip
-        views.append(chip)
-      } else {
-        backgroundTasksView = nil
+        alertView = nil
       }
       let changed = !row.subviews.elementsEqual(views, by: ===)
       if changed { row.setViews(views) }
       isHidden = views.isEmpty
       invalidateMeasurement()
+    }
+    private static func buildAlert(
+      items: ConversationToolbarItems?, alert: WorkspaceHeaderAlert?, in ctx: TabCtx
+    ) -> (
+      snapshot: PhoneHeaderAlertSnapshot,
+      retry: (@MainActor () -> Void)?,
+      liveness: (@MainActor () -> Void)?,
+      dismiss: (@MainActor () -> Void)?
+    )? {
+      var entries: [PhoneHeaderAlertSnapshot.Entry] = []
+      var problems = alert?.problems ?? []
+      let retryAction: (@MainActor () -> Void)? = alert?.retry ?? items?.reconnectSession
+      var livenessAction: (@MainActor () -> Void)?
+      if let conn = alert?.connection {
+        let kind: PhoneHeaderAlertSnapshot.Entry.Kind = switch conn {
+        case .reconnecting: .reconnecting
+        case .unreachable: .offline
+        case .reconnected: .reconnected
+        }
+        entries.append(.init(
+          kind: kind, title: conn.title, detail: conn.detail,
+          canRetry: conn != .reconnected && retryAction != nil, canReconnectLiveness: false))
+      } else if let sessionConn = items?.composerConnection {
+        let kind: PhoneHeaderAlertSnapshot.Entry.Kind = sessionConn.isFailure
+          ? .failure : (sessionConn.isOffline ? .offline : .reconnecting)
+        entries.append(.init(
+          kind: kind, title: sessionConn.message, detail: nil,
+          canRetry: retryAction != nil, canReconnectLiveness: false))
+      }
+      if entries.isEmpty, let live = items?.composerLiveness,
+        live.liveness.isUnreachable || live.failedLaunch != nil
+      {
+        let title = live.failedLaunch?.line ?? live.title
+        let sheets = items?.livenessActions.sheets
+        let reconnectHost = items?.extras.reconnectHost
+        if let sheets {
+          livenessAction = { sheets.shown = .reconnect }
+        } else if let reconnectHost {
+          livenessAction = reconnectHost
+        }
+        entries.append(.init(
+          kind: .failure, title: title, detail: live.message.trimmedNonEmpty,
+          canRetry: false, canReconnectLiveness: livenessAction != nil))
+      }
+      if let err = items?.state.errorMessage?.trimmedNonEmpty,
+        !problems.contains(where: { $0.title == err })
+      {
+        problems.append(.init(title: err))
+      }
+      guard !entries.isEmpty || !problems.isEmpty else { return nil }
+      let badgeKind: PhoneHeaderAlertSnapshot.Entry.Kind =
+        if entries.contains(where: { $0.kind == .reconnecting }) { .reconnecting }
+        else if entries.contains(where: { $0.kind == .failure }) { .failure }
+        else if entries.contains(where: { $0.kind == .offline }) { .offline }
+        else if !problems.isEmpty { .warning }
+        else { entries.first?.kind ?? .warning }
+      let snap = PhoneHeaderAlertSnapshot(
+        badgeKind: badgeKind, entries: entries, problems: problems,
+        canDismissProblems: alert?.dismissProblems != nil && !(alert?.problems.isEmpty ?? true),
+        isDark: ctx.isDark, isEnabled: ctx.isEnabled, textSize: ctx.dynamicTypeSize, theme: ctx.omnigentTheme)
+      return (snap, retryAction, livenessAction, alert?.dismissProblems)
     }
     override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
       let size = row.contentSizeThatFits(width: limit.width, height: limit.height)

@@ -124,13 +124,20 @@ fns! {
     fn paired_slice_key(state: &State, endpoint: &ServerEndpoint, target: &Url) -> Option<String> => {
         if !endpoint.routes_by_host() { return None; }
         let mut parts = target.path().strip_prefix(endpoint.mount())?.strip_prefix("/v1/")?.split('/');
-        let host = match (parts.next(), parts.next()) {
-            (Some("sessions"), Some("updates" | "projects")) => state.routing.modal(),
-            (Some("sessions"), Some(id)) => state.routing.session_host(id),
-            (Some("hosts"), Some(host)) => state.routing.has_session_host(host).then_some(host),
-            _ => state.routing.modal(),
-        }?;
-        let addressing = state.routing.addressed_to(host);
+        let host: Option<String> = match (parts.next(), parts.next()) {
+            (Some("sessions"), Some("updates" | "projects")) => state.routing.modal().map(str::to_owned),
+            (Some("sessions"), Some(id)) => state.routing.session_host(id).map(str::to_owned),
+            (Some("hosts"), Some(host)) => state.routing.has_session_host(host).then(|| host.to_owned()),
+            (Some("skills"), None) => target.query_pairs()
+                .find_map(|(k, v)| match k.as_ref() {
+                    "session_id" => state.routing.session_host(&v).map(str::to_owned),
+                    "host_id" => state.routing.has_session_host(&v).then(|| v.into_owned()),
+                    _ => None,
+                })
+                .or_else(|| state.routing.modal().map(str::to_owned)),
+            _ => state.routing.modal().map(str::to_owned),
+        };
+        let addressing = state.routing.addressed_to(host.as_deref()?);
         addressing.keyed.then_some(addressing.host).flatten()
     };
     fn sharing_connection<'a>(state: &'a State, account_id: &str) -> Result<&'a HostedConnection, SessionError> =>
@@ -145,6 +152,7 @@ fns! {
         let segments: Vec<&str> = path.split('/').collect();
         let mut target = Url::parse(&request.url).map_err(|_| SessionError::Forbidden)?;
         if target.path() != format!("{}/v1/{path}", endpoint.mount())
+            || segments.iter().any(|s| s.is_empty() || matches!(*s, "." | ".."))
             || !route_allowed(kind, &request.method, &segments)
             || request.method == "GET" && request.body.is_some()
             || !target.query_pairs().all(|(n, v)| query_allowed(&segments, &n, &v))
@@ -167,23 +175,22 @@ fns! {
                 _ => false,
             };
         }
-        match name {
-            "scope" => (path == ["agents"] && value == "user") || value == "workspace",
-            super::SLICE_KEY_QUERY => is_identifier(value),
-            "type" => matches!(path, ["sessions", _, "items"]) && value == "message",
-            _ => is_any!(name;
-                "limit", "after", "before", "order", "sort_by", "include_archived", "visibility",
-                "kind", "expand_families", "project", "pinned", "folder", "search_query",
-                "search_scope", "include_items", "include_usage", "include_liveness",
-                "include_live_status", "refresh_state", "status", "agent_name", "agent_id",
-                "download", "read_only", "since", "since_seq", "q", "include", "exclude",
-                "case_sensitive", "regex"
-            ),
+        if name == super::SLICE_KEY_QUERY { return is_identifier(value); }
+        let lower = name.to_ascii_lowercase();
+        if is_any!(lower.as_str(); "o", "authorization", "token", "access_token", "refresh_token", "id_token", "api_key", "password") {
+            return false;
         }
+        if lower == "scope" && matches!(path, ["sessions", _, "resources", "environments", _, "filesystem", ..]) {
+            return value == "workspace";
+        }
+        !name.is_empty()
+            && name.len() <= 64
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            && !value.chars().any(char::is_control)
     };
     fn forwarded_header(header: &HttpHeader) -> bool =>
         !header.value.chars().any(char::is_control) && is_any!(header.name.to_ascii_lowercase().as_str();
-            "content-type", "accept", "range", "if-match", "last-event-id", "connect-protocol-version",
+            "content-type", "accept", "range", "if-match", "if-none-match", "last-event-id", "connect-protocol-version",
             "x-omnigent-timezone", "x-omnigent-background-session-titles",
             "x-omnigent-hold-when-host-offline", "x-omnigent-codex-goal-read"
         );
@@ -192,44 +199,72 @@ fns! {
             && !name.contains(['/', '\\', '%', ':']) && !name.chars().any(char::is_control)
     });
     fn route_allowed(kind: PairedRequestKind, method: &str, path: &[&str]) -> bool => match (kind, method, path) {
-        (PairedRequestKind::WebSocket, "GET", ["sessions", "updates"]) => true,
-        (PairedRequestKind::WebSocket, "GET", ["sessions", id, "resources", "chrome_browser", "attach"])
-        | (PairedRequestKind::EventStream, "GET", ["sessions", id, "stream"]) => is_identifier(id),
+        (PairedRequestKind::WebSocket, "GET", ["sessions", "updates"] | ["dictation", "stream"] | ["factory", "updates"]) => true,
+        (PairedRequestKind::WebSocket, "GET", ["projects", id, "factory", "updates"] | ["sessions", id, "resources", "chrome_browser", "attach"]) => is_identifier(id),
         (PairedRequestKind::WebSocket, "GET", ["sessions", id, "resources", "terminals", terminal, "attach"]) =>
             is_identifier(id) && is_identifier(terminal),
+        (PairedRequestKind::EventStream, "GET", ["imports", "local", "stream"] | ["factory", "updates"]) => true,
+        (PairedRequestKind::EventStream, "GET", ["sessions", id, "stream"] | ["projects", id, "factory", "updates"]) => is_identifier(id),
         (PairedRequestKind::Http, _, _) => http_route_allowed(method, path),
         _ => false,
     };
-    fn http_route_allowed(method: &str, path: &[&str]) -> bool => match (method, path) {
-        ("GET", ["info" | "me" | "sidebar" | "sessions" | "agents" | "hosts" | "harnesses" | "projects" | "sandbox-profiles" | "extensions"]
-            | ["branding", "logo", "main" | "favicon" | "loading"]
-            | ["projects", "order"] | ["sessions", "projects"] | ["inbox", "items"] | ["scheduled-tasks", "inbox"])
-        | ("POST", ["sessions" | "projects"] | ["inbox", "items", "mark-read"])
-        | ("PUT", ["projects", "order"]) | ("GET" | "PUT", ["settings", "session-title-instructions"]) => true,
-        ("PATCH", ["inbox", "items", id] | ["projects", id]) | ("GET", ["hosts", id, "runners" | "worktrees"]) => is_identifier(id),
-        ("GET", ["hosts" | "sandbox-providers", host, "harnesses", harness, "model-options"]) => is_identifier(host) && is_identifier(harness),
-        (_, ["sessions", id, tail @ ..]) if is_identifier(id) => session_route_allowed(method, tail),
-        _ => false,
+    fn http_route_allowed(method: &str, path: &[&str]) -> bool => {
+        if !matches!(method, "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE") { return false; }
+        match (method, path) {
+            (_, ["sessions", id, tail @ ..]) if is_identifier(id) => session_route_allowed(method, tail),
+            ("GET", ["sessions"] | ["sessions", "projects"]) | ("POST", ["sessions"]) => true,
+            ("GET", ["info" | "me" | "sidebar" | "harnesses" | "sharing" | "usage" | "main-session" | "policy-registry" | "skills"]
+                | ["branding", "logo", "main" | "favicon" | "loading"]
+                | ["factory", "shared-projects"]
+                | ["runners"]) => true,
+            ("GET", ["runners", id, "status"]) => is_identifier(id),
+            ("PUT", ["main-session" | "sharing"]) | ("POST", ["imports", "local"]) => true,
+            ("GET", ["hosts"]) => true,
+            (_, ["hosts", id, "tunnel", ..]) if is_identifier(id) => false,
+            ("GET", ["hosts", id, "filesystem", ..]) => is_identifier(id),
+            (_, ["hosts", id, "filesystem", ..]) if is_identifier(id) => false,
+            (_, ["hosts", id, ..]) => is_identifier(id),
+            ("GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+                ["agents" | "projects" | "inbox" | "scheduled-tasks" | "workflows" | "gadgets"
+                | "sandbox-profiles" | "sandbox-providers" | "extensions" | "policies"
+                | "saved-views" | "memory" | "connections" | "mcp-registry" | "preferences", ..]) => true,
+            ("GET" | "PUT" | "PATCH", ["settings", ..]) => true,
+            ("GET" | "POST" | "PUT", ["proactive-agent", "prompt" | "runs" | "settings"] | ["proactive-agent", "settings", "me"]) => true,
+            ("GET" | "POST" | "PUT" | "DELETE", ["spaces", id, "permissions"]) => is_identifier(id),
+            _ => false,
+        }
     };
     fn session_route_allowed(method: &str, tail: &[&str]) -> bool => match (method, tail) {
-        ("GET" | "PATCH", []) | ("GET", ["resources", "environments"]) | ("GET" | "PUT" | "DELETE", ["codex_goal"])
-        | ("PATCH", ["codex_goal", "status"]) | ("PUT", ["read-state"]) | ("GET" | "POST", ["resources", "files" | "terminals"]) => true,
+        ("GET", ["resources", "environments", id, "filesystem" | "diff", segments @ ..]) =>
+            is_identifier(id) && segments.iter().all(|s| workspace_filename(s)),
+        (_, ["resources", "environments", _, "filesystem" | "diff", ..]) => false,
+        ("GET" | "PATCH" | "DELETE", []) | ("GET", ["resources", "environments" | "repository-branches" | "github"])
+        | ("GET", ["resources", "github", "review-threads"]) | ("POST", ["resources", "github", "prs"])
+        | ("GET" | "PUT" | "DELETE", ["codex_goal"]) | ("PATCH", ["codex_goal", "status"])
+        | ("PUT", ["read-state"]) | ("GET" | "POST", ["resources", "files" | "terminals"])
+        | ("GET" | "POST" | "DELETE", ["pull-requests"])
+        | ("GET" | "POST", ["comments" | "policies" | "permissions"])
+        | ("POST", ["comments", "send"] | ["live-mcp-servers", "reconnect" | "enabled"])
+        | ("GET" | "POST", ["agent", "mcp-servers"])
+        | ("GET" | "POST" | "PUT", ["resources", "chrome_browser", ..]) => true,
         ("GET", [segment]) => is_any!(*segment;
             "items", "agent", "native_queue", "native_submission_modes", "child_sessions",
-            "side_chats", "agent_costs", "journal", "pull-requests", "comments"
+            "side_chats", "agent_costs", "journal", "live-mcp-servers", "sign-in-link"
         ),
-        ("POST", [segment]) => is_any!(*segment; "events", "fork", "rewind", "side_chats", "switch-agent"),
+        ("POST", [segment]) => is_any!(*segment; "events", "fork", "rewind", "side_chats", "switch-agent", "child-question-answer"),
         ("POST", ["workspace", super::workspace_connect::SERVICE, rpc]) => is_any!(*rpc;
             "GetCapabilities", "ListDirectory", "StatPath", "SearchFiles", "SearchText", "ReadFile",
             "ResolveWorkingCopyBase", "ListWorkingCopyChanges", "ReadBaseFile", "ReadLinkText",
             "ListRepositoryRefs", "ListBranchCommits", "ResolveRepositoryContext"
         ),
         ("GET", ["items", item, "images", index]) => item.len() <= 256 && is_identifier(item) && index.parse::<usize>().is_ok(),
-        ("POST", ["elicitations", id, "resolve"] | ["native_queue", id])
+        ("POST", ["elicitations", id, "resolve"] | ["native_queue", id] | ["browser", "action_claim" | "action_result", id])
         | ("GET", ["resources", "files", id, "content"] | ["resources", "environments", id] | ["resources", "environments", id, "changes"])
-        | ("GET" | "DELETE", ["resources", "terminals", id]) => is_identifier(id),
-        ("GET", ["resources", "environments", id, "filesystem" | "diff", segments @ ..]) =>
-            is_identifier(id) && segments.iter().all(|s| workspace_filename(s)),
+        | ("GET" | "DELETE", ["resources", "terminals", id])
+        | ("PATCH" | "DELETE", ["comments", id])
+        | ("GET" | "PATCH" | "DELETE", ["policies", id]) => is_identifier(id),
+        ("DELETE", ["permissions", user]) => !user.is_empty(),
+        ("PUT" | "DELETE", ["agent", "mcp-servers", name]) => !name.is_empty(),
         _ => false,
     };
 }
