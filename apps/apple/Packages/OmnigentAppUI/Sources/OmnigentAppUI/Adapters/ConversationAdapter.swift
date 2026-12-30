@@ -268,6 +268,11 @@ final class MessageMediaEnvironment {
 }
 enum PullRequestAdapter {
   private static let freshness: TimeInterval = 5 * 60
+  private static let relativeFormatter: RelativeDateTimeFormatter = {
+    let formatter = RelativeDateTimeFormatter()
+    formatter.unitsStyle = .short
+    return formatter
+  }()
   static func summaries(_ panel: PanelStore, now: Date = .now) -> [PullRequestSummary] {
     guard panel.offersPullRequests, case .loaded(let list) = panel.pullRequests else { return [] }
     return list.pullRequests.map { item in
@@ -305,9 +310,7 @@ enum PullRequestAdapter {
         }
       let checked: String? = (item.stateCheckedAt?.unixDate).flatMap { date in
         guard now.timeIntervalSince(date) >= freshness else { return nil }
-        let relative = RelativeDateTimeFormatter()
-        relative.unitsStyle = .short
-        return "Checked \(relative.localizedString(for: date, relativeTo: now))"
+        return "Checked \(relativeFormatter.localizedString(for: date, relativeTo: now))"
       }
       let detail = [relation, checked].compactMap(\.self).joined(separator: " \u{00B7} ")
       let number = "\(item.numberPrefix)\(item.number)"
@@ -515,13 +518,37 @@ enum SessionToolsAdapter {
     indicators.agentWorking = screen.header.status == .running
     return indicators
   }
+  private struct PullRequestPreviewKey: Equatable {
+    let offersPullRequests: Bool
+    let pullRequests: CreationLoad<SessionPullRequests>
+    let liveConditions: [String: PullRequestCondition]
+    let minuteBucket: Int
+  }
+  private static var pullRequestPreviewCache:
+    [ObjectIdentifier: (key: PullRequestPreviewKey, preview: [PullRequestSummary])] = [:]
   static func setPullRequests(_ panel: PanelStore?, label: String?, on tray: inout ComposerTray) {
-    let preview: [PullRequestSummary] =
-      panel.map {
-        PullRequestAdapter.summaries($0).enumerated().sorted {
+    let preview: [PullRequestSummary]
+    if let panel {
+      let now = Date.now
+      let key = PullRequestPreviewKey(
+        offersPullRequests: panel.offersPullRequests,
+        pullRequests: panel.pullRequests,
+        liveConditions: panel.liveConditions,
+        minuteBucket: Int(now.timeIntervalSince1970 / 60))
+      let panelID = ObjectIdentifier(panel)
+      if let cached = pullRequestPreviewCache[panelID], cached.key == key {
+        preview = cached.preview
+      } else {
+        let computed = PullRequestAdapter.summaries(panel, now: now).enumerated().sorted {
           ($0.element.status.priority, $0.offset) < ($1.element.status.priority, $1.offset)
         }.map(\.element)
-      } ?? []
+        if pullRequestPreviewCache.count >= 16 { pullRequestPreviewCache.removeAll(keepingCapacity: true) }
+        pullRequestPreviewCache[panelID] = (key, computed)
+        preview = computed
+      }
+    } else {
+      preview = []
+    }
     (tray.pullRequest, tray.pullRequestPreview, tray.pullRequestStatus) = (
       label, preview, preview.first?.status
     )

@@ -394,6 +394,8 @@ enum SidebarNestedDraftRows {
   @ObservationIgnored private var inputs: Inputs?
   @ObservationIgnored private var cached: SidebarViewState?
   @ObservationIgnored private var draftRows: SidebarDraftRows?
+  @ObservationIgnored private var runChoicesCache:
+    (catalog: CreationCatalog, managedSandboxes: Bool, choices: [ProjectRunChoice])?
   @ObservationIgnored private weak var followed: ListStore?
   @ObservationIgnored private var isStale = false
   private var rearrangements = 0
@@ -467,6 +469,27 @@ enum SidebarNestedDraftRows {
     if let previous, let cached, draftRows?.moved(ids, from: previous, to: cached) == true {
       rearrangements += 1
     }
+  }
+  func projectRunChoices(
+    catalog: CreationCatalog, managedSandboxes: Bool, sandboxChoicePrefix: String
+  ) -> [ProjectRunChoice] {
+    if let cached = runChoicesCache,
+      cached.managedSandboxes == managedSandboxes,
+      cached.catalog == catalog
+    {
+      return cached.choices
+    }
+    var choices = catalog.hosts.filter { $0.isAvailable && $0.sandboxProvider == nil }.map {
+      ProjectRunChoice(id: $0.hostId, title: $0.name)
+    }
+    if managedSandboxes {
+      choices += sandboxProviderOptions(catalog: catalog).map {
+        ProjectRunChoice(
+          id: sandboxChoicePrefix + ($0.provider ?? ""), title: $0.label, isSandbox: true)
+      }
+    }
+    runChoicesCache = (catalog, managedSandboxes, choices)
+    return choices
   }
   private static func signpostDetail(_ state: SidebarViewState) -> String {
     let foldered = state.projects.reduce(0) { $0 + $1.sessionIds.count }

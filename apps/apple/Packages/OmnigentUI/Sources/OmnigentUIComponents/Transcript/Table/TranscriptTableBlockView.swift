@@ -123,8 +123,33 @@ final class TranscriptPieceSlot: NativeSlot {
       msg.role == .assistant, msg.attachments.isEmpty, msg.activity == nil
     {
       observeAnswer(environment, render: render)
+    } else if Self.isSelfObserving(row) {
+      // Child views own their own `ObservedContent` tracking; render outside
+      // `withObservationTracking` so child reads never tear down the entire row.
+      observation.start({ environment() }) { [weak self] values in
+        guard let self else { return }
+        let ctx = values ?? TabCtx()
+        let col = content as? TranscriptRowColumn ?? TranscriptRowColumn(frame: .zero)
+        (col.context, (col.content, col.bottom)) = (ctx, Self.rowContent(row, in: ctx))
+        content = col
+        let focus = ctx.transcriptFocus
+        answerWatch.bind({ focus?.flashedRowID == row.id }) { [weak col] flashed in
+          col?.setFlash(flashed)
+        }
+      }
     } else {
       observation.observe { render(environment()) }
+    }
+  }
+  private static func isSelfObserving(_ row: TrRow) -> Bool {
+    switch row.content {
+    case .segment(let entry):
+      switch entry.segment {
+      case .item(.activity), .item(.tools), .item(.toolFragment), .worked: return true
+      case .item(.message(let msg)): return msg.role == .user
+      }
+    case .header: return true
+    case .block, .footer: return false
     }
   }
   private static func rowContent(_ row: TrRow, in ctx: TabCtx) -> (NativeView, CGFloat) {

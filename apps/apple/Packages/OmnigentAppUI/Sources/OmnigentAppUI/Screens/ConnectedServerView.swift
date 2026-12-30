@@ -698,16 +698,9 @@ public struct ConnectedServerView {
     guard let pages = connection.pages?.offered, pages.projectRepositoryCreation,
       let catalog = connection.creationStore?.catalog.value
     else { return [] }
-    var choices = catalog.hosts.filter { $0.isAvailable && $0.sandboxProvider == nil }.map {
-      ProjectRunChoice(id: $0.hostId, title: $0.name)
-    }
-    if pages.managedSandboxes {
-      choices += sandboxProviderOptions(catalog: catalog).map {
-        ProjectRunChoice(
-          id: Self.sandboxChoicePrefix + ($0.provider ?? ""), title: $0.label, isSandbox: true)
-      }
-    }
-    return choices
+    return sidebarMemo.projectRunChoices(
+      catalog: catalog, managedSandboxes: pages.managedSandboxes,
+      sandboxChoicePrefix: Self.sandboxChoicePrefix)
   }
   func repositoryProjectActions() -> ProjectCreationActions {
     var actions = ProjectCreationActions()
