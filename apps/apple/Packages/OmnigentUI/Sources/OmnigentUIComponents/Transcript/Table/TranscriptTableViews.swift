@@ -586,6 +586,24 @@ enum TranscriptTableCellKind: Hashable {
     case systemNotice, disclosure(MacActivityDisclosureKind)
   #endif
   var isHosted: Bool { if case .hosted = self { true } else { false } }
+  #if os(iOS)
+    static var allCollectionKinds: [Self] {
+      let rows = TranscriptTableRowKind.allCases
+      return rows.map(Self.hosted) + rows.map(Self.text) + rows.map(Self.cliText)
+        + rows.map(Self.native) + [.toolSummary, .smartRouting, .sentMessage]
+    }
+    var reuseIdentifier: String {
+      switch self {
+      case .hosted(let row): "hosted.\(row.rawValue)"
+      case .text(let row): "text.\(row.rawValue)"
+      case .cliText(let row): "cliText.\(row.rawValue)"
+      case .native(let row): "native.\(row.rawValue)"
+      case .toolSummary: "toolSummary"
+      case .smartRouting: "smartRouting"
+      case .sentMessage: "sentMessage"
+      }
+    }
+  #endif
 }
 @MainActor struct TranscriptTableCellPool<Cell> {
   var (parkedLimit, spareLimit) = (48, 4)

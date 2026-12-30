@@ -7,15 +7,6 @@
   final class TranscriptCollectionController: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
     static let jumpLanding: TimeInterval = 0.6
     private(set) lazy var collectionView: UICollectionView = makeCollectionView()
-    private var cellRegs: [TrCellKind: UICollectionView.CellRegistration<TranscriptCollectionCell, Int>] = [:]
-    private func cellRegistration(for kind: TrCellKind) -> UICollectionView.CellRegistration<TranscriptCollectionCell, Int> {
-      if let reg = cellRegs[kind] { return reg }
-      let reg = UICollectionView.CellRegistration<TranscriptCollectionCell, Int> { [weak self] cell, _, idx in
-        self?.configure(cell, at: idx)
-      }
-      cellRegs[kind] = reg
-      return reg
-    }
     lazy var textStyle = TranscriptCollectionTextStyle(environment: environment, disclosures: disclosures)
     let (layout, environment, disclosures, flashObs, position, scrollFeed) = (
       TranscriptCollectionLayout(), TrEnv(), TranscriptDisclosures(), TranscriptObservation(),
@@ -65,6 +56,9 @@
         cvw.showsHorizontalScrollIndicator, cvw.keyboardDismissMode, cvw.isPrefetchingEnabled,
         cvw.allowsSelection, cvw.selfSizingInvalidation, cvw.dataSource, cvw.delegate
       ) = (self, .clear, .never, false, true, false, .interactive, false, false, .disabled, self, self)
+      for kind in TrCellKind.allCollectionKinds {
+        cvw.register(TranscriptCollectionCell.self, forCellWithReuseIdentifier: kind.reuseIdentifier)
+      }
       NotificationCenter.default.addObserver(
         self, selector: #selector(keyboardWillChangeFrame),
         name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
@@ -175,7 +169,11 @@
     }
     func collectionView(_ cvw: UICollectionView, cellForItemAt path: IndexPath) -> UICollectionViewCell {
       let kind = hasRow(path.item) ? cellKind(at: path.item) : .hosted(.answer)
-      return cvw.dequeueConfiguredReusableCell(using: cellRegistration(for: kind), for: path, item: path.item)
+      let cell = cvw.dequeueReusableCell(withReuseIdentifier: kind.reuseIdentifier, for: path)
+      if let transcriptCell = cell as? TranscriptCollectionCell {
+        configure(transcriptCell, at: path.item)
+      }
+      return cell
     }
     func configure(_ cell: TranscriptCollectionCell, at idx: Int) {
       guard hasRow(idx) else { return }
