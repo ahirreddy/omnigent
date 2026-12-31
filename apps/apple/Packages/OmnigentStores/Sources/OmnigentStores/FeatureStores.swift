@@ -77,13 +77,20 @@ public import OmnigentCoreFFI
   /// Why the last save failed.
   public private(set) var saveError: CoreError?
   let core: ClientCore
+  private var loadGeneration = 0
   private var modelsGeneration = 0
   init(core: ClientCore, project: ProjectSummary) { (self.core, self.project) = (core, project) }
-  /// Loads the stored defaults and the catalog.
+  /// Loads the stored defaults and the catalog in parallel.
   public func load() async {
+    let gen = bump(\.loadGeneration)
     (settings, catalog) = (.loading, .loading)
-    settings = await .fetch { try await core.projectSettings(project: project) }
-    catalog = await .fetch { try await core.creationCatalog() }
+    let core = self.core
+    let project = self.project
+    let settingsTask = Task { await Load.fetch { try await core.projectSettings(project: project) } }
+    let catalogTask = Task { await Load.fetch { try await core.creationCatalog() } }
+    let (loadedSettings, loadedCatalog) = (await settingsTask.value, await catalogTask.value)
+    guard gen == loadGeneration else { return }
+    (settings, catalog) = (loadedSettings, loadedCatalog)
   }
   /// Loads `agentID`'s models on `hostID`; a newer request supersedes an older one.
   public func loadModels(agentID: String?, hostID: String?) async {
@@ -122,34 +129,93 @@ public import OmnigentCoreFFI
   /// Profiles looked up by id, by ``profileKey``.
   public private(set) var profileChecks: [String: CreationLoad<SandboxProfile?>] = [:]
   let core: ClientCore
+  @ObservationIgnored private var profileTasks: [String: Task<Load<SandboxProfilePage>, Never>] = [:]
+  @ObservationIgnored private var profileCheckTasks: [String: Task<Load<SandboxProfile?>, Never>] =
+    [:]
+  @ObservationIgnored private var githubReposTask: Task<Load<GithubRepoList>, Never>?
+  @ObservationIgnored private var branchTasks: [String: Task<Load<[String]>, Never>] = [:]
+  @ObservationIgnored private var forkDefaultsTasks:
+    [String: Task<Load<ForkSandboxDefaults>, Never>] = [:]
+  @ObservationIgnored private var profileGenerations: [String: Int] = [:]
+  @ObservationIgnored private var checkGenerations: [String: Int] = [:]
   init(core: ClientCore) { self.core = core }
-  /// Loads `provider`'s profiles once (again after a failure).
+  /// Loads `provider`'s profiles once (again after a failure), coalescing concurrent callers.
   public func loadProfiles(_ provider: String) async {
-    await load(\.profiles, provider, .once) {
-      try await $0.sandboxProfiles(provider: provider, search: "", profileId: nil)
+    if profiles[provider]?.isLoaded == true { return }
+    if let running = profileTasks[provider] {
+      _ = await running.value
+      return
+    }
+    let gen = (profileGenerations[provider] ?? 0) + 1
+    profileGenerations[provider] = gen
+    profiles[provider] = .loading
+    let core = self.core
+    let task = Task {
+      await Load.fetch {
+        try await core.sandboxProfiles(provider: provider, search: "", profileId: nil)
+      }
+    }
+    profileTasks[provider] = task
+    let result = await task.value
+    if profileTasks[provider] == task { profileTasks[provider] = nil }
+    if profileGenerations[provider] == gen, profiles[provider] != result {
+      profiles[provider] = result
     }
   }
   /// The key of a profile looked up by id.
   public static func profileKey(provider: String, id: String) -> String { "\(provider)\n\(id)" }
   /// Looks `id` up by id, for its current revision.
   public func checkProfile(_ provider: String, id: String, force: Bool = false) async {
-    await load(
-      \.profileChecks, Self.profileKey(provider: provider, id: id), force ? .skipLoading : .once
-    ) {
-      try await $0.sandboxProfiles(provider: provider, search: "", profileId: id).profiles.first {
-        $0.id == id
+    let key = Self.profileKey(provider: provider, id: id)
+    if !force {
+      if profileChecks[key]?.isLoaded == true { return }
+      if let running = profileCheckTasks[key] {
+        _ = await running.value
+        return
       }
     }
+    let gen = (checkGenerations[key] ?? 0) + 1
+    checkGenerations[key] = gen
+    profileChecks[key] = .loading
+    let core = self.core
+    let task = Task {
+      await Load.fetch {
+        try await core.sandboxProfiles(provider: provider, search: "", profileId: id).profiles
+          .first { $0.id == id }
+      }
+    }
+    profileCheckTasks[key] = task
+    let result = await task.value
+    if profileCheckTasks[key] == task { profileCheckTasks[key] = nil }
+    if checkGenerations[key] == gen, profileChecks[key] != result {
+      profileChecks[key] = result
+    }
   }
-  /// Reads `provider`'s profiles again, and each one looked up, after the server refused a launch.
+  /// Reads `provider`'s profiles again, and each one looked up in parallel, after the server refused a launch.
   public func reloadProfiles(_ provider: String) async {
-    await load(\.profiles, provider) {
-      try await $0.sandboxProfiles(provider: provider, search: "", profileId: nil)
+    let gen = (profileGenerations[provider] ?? 0) + 1
+    profileGenerations[provider] = gen
+    profiles[provider] = .loading
+    let core = self.core
+    let listTask = Task {
+      await Load.fetch {
+        try await core.sandboxProfiles(provider: provider, search: "", profileId: nil)
+      }
     }
+    profileTasks[provider] = listTask
     let prefix = Self.profileKey(provider: provider, id: "")
-    for key in profileChecks.keys where key.hasPrefix(prefix) {
-      await checkProfile(provider, id: String(key.dropFirst(prefix.count)), force: true)
+    let checkIDs = profileChecks.keys.compactMap {
+      $0.hasPrefix(prefix) ? String($0.dropFirst(prefix.count)) : nil
     }
+    let checkTasks = checkIDs.map { id in
+      Task { @MainActor in await self.checkProfile(provider, id: id, force: true) }
+    }
+    let result = await listTask.value
+    if profileTasks[provider] == listTask { profileTasks[provider] = nil }
+    if profileGenerations[provider] == gen, profiles[provider] != result {
+      profiles[provider] = result
+    }
+    for task in checkTasks { await task.value }
   }
   /// `provider`'s profiles matching `text`, for the picker's search field.
   public func searchProfiles(_ provider: String, text: String) async -> Result<
@@ -157,15 +223,52 @@ public import OmnigentCoreFFI
   > {
     await tryCore { try await $0.sandboxProfiles(provider: provider, search: text, profileId: nil) }
   }
-  /// Loads the caller's GitHub repositories once (again after a failure).
-  public func loadGithubRepos() async { await fetch(\.githubRepos, .once, Core.githubRepos) }
-  /// Loads the branches of `fullName` (`owner/name`) once.
-  public func loadBranches(_ fullName: String) async {
-    await fetch(\.branches, fullName, .once, Core.githubBranches)
+  /// Loads the caller's GitHub repositories once (again after a failure), coalescing concurrent callers.
+  public func loadGithubRepos() async {
+    if githubRepos.isLoaded { return }
+    if let running = githubReposTask {
+      _ = await running.value
+      return
+    }
+    githubRepos = .loading
+    let core = self.core
+    let task = Task { await Load.fetch { try await core.githubRepos() } }
+    githubReposTask = task
+    let result = await task.value
+    if githubReposTask == task { githubReposTask = nil }
+    if githubRepos != result { githubRepos = result }
   }
-  /// Loads what a fork of `sourceID` onto a new sandbox starts from.
+  /// Loads the branches of `fullName` (`owner/name`) once, coalescing concurrent callers.
+  public func loadBranches(_ fullName: String) async {
+    if branches[fullName]?.isLoaded == true { return }
+    if let running = branchTasks[fullName] {
+      _ = await running.value
+      return
+    }
+    branches[fullName] = .loading
+    let core = self.core
+    let task = Task { await Load.fetch { try await core.githubBranches(fullName: fullName) } }
+    branchTasks[fullName] = task
+    let result = await task.value
+    if branchTasks[fullName] == task { branchTasks[fullName] = nil }
+    if branches[fullName] != result { branches[fullName] = result }
+  }
+  /// Loads what a fork of `sourceID` onto a new sandbox starts from, coalescing concurrent callers.
   public func loadForkDefaults(_ sourceID: String) async {
-    await fetch(\.forkDefaults, sourceID, .skip, Core.forkSandboxDefaults)
+    if forkDefaults[sourceID]?.isLoaded == true { return }
+    if let running = forkDefaultsTasks[sourceID] {
+      _ = await running.value
+      return
+    }
+    forkDefaults[sourceID] = .loading
+    let core = self.core
+    let task = Task {
+      await Load.fetch { try await core.forkSandboxDefaults(sourceId: sourceID) }
+    }
+    forkDefaultsTasks[sourceID] = task
+    let result = await task.value
+    if forkDefaultsTasks[sourceID] == task { forkDefaultsTasks[sourceID] = nil }
+    if forkDefaults[sourceID] != result { forkDefaults[sourceID] = result }
   }
 }
 /// One session's sharing: its grants, and granting, changing and revoking access through the core.
@@ -305,52 +408,118 @@ public import OmnigentCoreFFI
   @ObservationIgnored let mentionHistory = DraftMentionHistory()
   /// Why the `@` menu has no results.
   public internal(set) var mentionProblem: String?
+  private struct EntriesKey: Hashable {
+    let hostID: String
+    let path: String
+  }
   private let core: ClientCore
   @ObservationIgnored private var skillsTarget: Target?
+  @ObservationIgnored private var skillsGeneration = 0
+  @ObservationIgnored private var skillsCache: [Target: SkillCatalog] = [:]
+  @ObservationIgnored private var slashOptionsTask: Task<Bool?, Never>?
+  @ObservationIgnored private var hostEntriesCache: [EntriesKey: [HostEntry]] = [:]
+  @ObservationIgnored private var mentionTarget: Target?
   @ObservationIgnored var mentionQuery: String?
   @ObservationIgnored var mentionTask: Task<Void, Never>?
   @ObservationIgnored private var offersWorkflows = false
   @ObservationIgnored private var readWorkflows = false
   init(core: ClientCore) { self.core = core }
+  private func loadOffersWorkflows() async -> Bool {
+    if readWorkflows { return offersWorkflows }
+    if let running = slashOptionsTask {
+      return await running.value ?? offersWorkflows
+    }
+    let core = self.core
+    let task = Task<Bool?, Never> { (try? await core.slashOptions())?.workflows }
+    slashOptionsTask = task
+    let value = await task.value
+    if slashOptionsTask == task { slashOptionsTask = nil }
+    if let value {
+      offersWorkflows = value
+      readWorkflows = true
+      return value
+    }
+    return offersWorkflows
+  }
   /// Reads the skills for `target`, or says why there are none (`unavailable`, in the web's words).
   public func loadSkills(_ target: Target?, unavailable: String?) async {
     guard let target, unavailable == nil else {
+      skillsGeneration += 1
       skillsTarget = nil
       setIfChanged(self, \.skills, [])
       setIfChanged(self, \.skillsNote, unavailable)
       return
     }
-    guard target != skillsTarget else { return }
+    if target == skillsTarget, readWorkflows { return }
     skillsTarget = target
-    do {
-      let catalog = try await core.hostSkills(
+    skillsGeneration += 1
+    let gen = skillsGeneration
+    if let cached = skillsCache[target], readWorkflows {
+      applySkills(cached, target: target, offersWorkflows: offersWorkflows)
+      return
+    }
+    let core = self.core
+    let cachedCatalog = skillsCache[target]
+    let workflowsTask = Task { @MainActor in await self.loadOffersWorkflows() }
+    let catalogTask = Task<SkillCatalog, any Error> {
+      if let cachedCatalog { return cachedCatalog }
+      return try await core.hostSkills(
         hostId: target.hostID, harness: target.harness ?? "", path: target.folder,
         agentId: target.agentID)
-      if !readWorkflows {
-        readWorkflows = true
-        offersWorkflows = (try? await core.slashOptions())?.workflows ?? false
-      }
-      guard skillsTarget == target else { return }
-      let shown = catalog.skills.filter {
-        offersWorkflows || !OmnigentCoreFFI.isWorkflowSkill(name: $0.name)
-      }
-      skills = OmnigentCoreFFI.skillCommands(harness: target.harness, skills: shown)
-      skillsNote = String.skillsWarning(catalog.warnings)
+    }
+    do {
+      let catalog = try await catalogTask.value
+      let workflows = await workflowsTask.value
+      guard gen == skillsGeneration, skillsTarget == target else { return }
+      if skillsCache.count >= 32 { skillsCache.removeAll(keepingCapacity: true) }
+      skillsCache[target] = catalog
+      applySkills(catalog, target: target, offersWorkflows: workflows)
+    } catch is CancellationError {
+      if gen == skillsGeneration, skillsTarget == target { skillsTarget = nil }
     } catch {
-      if skillsTarget == target {
-        (skillsTarget, skills, skillsNote) = (nil, [], String.skillsUnavailable(error))
+      if gen == skillsGeneration, skillsTarget == target {
+        skillsTarget = nil
+        setIfChanged(self, \.skills, [])
+        setIfChanged(self, \.skillsNote, String.skillsUnavailable(error))
       }
     }
   }
+  private func applySkills(_ catalog: SkillCatalog, target: Target, offersWorkflows: Bool) {
+    let shown = catalog.skills.filter {
+      offersWorkflows || !OmnigentCoreFFI.isWorkflowSkill(name: $0.name)
+    }
+    setIfChanged(
+      self, \.skills, OmnigentCoreFFI.skillCommands(harness: target.harness, skills: shown))
+    setIfChanged(self, \.skillsNote, String.skillsWarning(catalog.warnings))
+  }
   /// Lists the target's folder for the `@` mention being typed at the end of `draft`.
   public func draftChanged(_ draft: String, target: Target?) {
+    if target != mentionTarget {
+      mentionTarget = target
+      mentionTask?.cancel()
+      mentionTask = nil
+      mentionQuery = nil
+      if !mentionCandidates.isEmpty { mentionCandidates = [] }
+      if mentionProblem != nil { mentionProblem = nil }
+    }
     let query = target == nil ? nil : ComposerStore.mentionQuery(in: draft)
     updateMentionSearch(query: query, errorPrefix: "Could not list the folder") { query in
       guard let target else { return [] }
-      let root = target.folder.hasSuffix("/") ? String(target.folder.dropLast()) : target.folder
+      let root =
+        target.folder == "/"
+        ? "/"
+        : (target.folder.hasSuffix("/") ? String(target.folder.dropLast()) : target.folder)
       let folder = query.lastIndex(of: "/").map { String(query[..<$0]) } ?? ""
-      let entries = try await self.core.hostEntries(
-        hostId: target.hostID, path: folder.isEmpty ? root : "\(root)/\(folder)")
+      let dirPath = folder.isEmpty ? root : (root == "/" ? "/\(folder)" : "\(root)/\(folder)")
+      let cacheKey = EntriesKey(hostID: target.hostID, path: dirPath)
+      let entries: [HostEntry]
+      if let cached = self.hostEntriesCache[cacheKey] {
+        entries = cached
+      } else {
+        entries = try await self.core.hostEntries(hostId: target.hostID, path: dirPath)
+        if self.hostEntriesCache.count >= 64 { self.hostEntriesCache.removeAll(keepingCapacity: true) }
+        self.hostEntriesCache[cacheKey] = entries
+      }
       return ComposerStore.mentionRows(
         query: query,
         listing: entries.map {
@@ -558,8 +727,14 @@ extension ConnectionStore {
   public func projectSettings(_ project: ProjectSummary) -> ProjectSettingsStore? {
     core.map { ProjectSettingsStore(core: $0, project: project) }
   }
-  /// The sandbox reads for this server.
-  public func sandboxes() -> SandboxStore? { core.map(SandboxStore.init) }
+  /// The shared sandbox store for this server, reset when switching accounts.
+  public func sandboxes() -> SandboxStore? {
+    if let sharedSandboxStore { return sharedSandboxStore }
+    guard let core else { return nil }
+    let store = SandboxStore(core: core)
+    sharedSandboxStore = store
+    return store
+  }
   /// The new-session composer's skills and mentions; `nil` without a core.
   public func launchCompletions() -> LaunchCompletionsStore? {
     core.map(LaunchCompletionsStore.init)

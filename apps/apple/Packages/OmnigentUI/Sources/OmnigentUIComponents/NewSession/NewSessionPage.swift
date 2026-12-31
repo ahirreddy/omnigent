@@ -54,6 +54,7 @@ private final class StartPage: NativeSlot {
   private let (column, optionColumn): (ContentColumn, ContentColumn)
   private let editor = NativeStack(.vertical, spacing: Theme.Spacing.small)
   private var (layout, home, scrollPane): (Layout?, ContentColumn?, NativeScrollPane?) = (nil, nil, nil)
+  private var pageBackdrop: ThemeBackdrop?
   private var (showsSupplementary, lastFocusRevision) = (false, 0)
   private struct Layout: Equatable {
     let (floating, pinned, startCard, poweredBy, imports): (Bool, Bool, Bool, Bool, Bool)
@@ -92,16 +93,19 @@ private final class StartPage: NativeSlot {
         editor.spacing = startCard ? 0 : Theme.Spacing.small
         editor.setViews(startCard ? [optionColumn, column] : [column, optionColumn])
       }
-      (home, scrollPane, layout) = (nil, nil, next)
+      (home, scrollPane, pageBackdrop, layout) = (nil, nil, nil, next)
       identify(model.isFloating ? "new-session-floating" : "new-session-page")
       if model.isFloating {
         content = editor
       } else {
         buildPage(model, layout: next, in: context)
       }
-    } else if supplementaryChanged, let scrollPane {
-      scrollPane.centersShortContent = !startCard || !showsSupplementary
-      requestLayout()
+    } else {
+      if !model.isFloating { pageBackdrop?.configure(.canvas, in: context) }
+      if supplementaryChanged, let scrollPane {
+        scrollPane.centersShortContent = !startCard || !showsSupplementary
+        requestLayout()
+      }
     }
     if model.focusComposerRevision != lastFocusRevision {
       lastFocusRevision = model.focusComposerRevision
@@ -111,7 +115,8 @@ private final class StartPage: NativeSlot {
   }
   private func buildPage(_ model: NewSessionPage, layout next: Layout, in context: NativeViewContext) {
     let (pinned, startCard, page) = (next.pinned, next.startCard, NativeStack(.vertical))
-    page.backdrop = ThemeBackdrop(.canvas, in: context)
+    let backdrop = ThemeBackdrop(.canvas, in: context)
+    (page.backdrop, pageBackdrop) = (backdrop, backdrop)
     let center = NativeStack(.vertical, spacing: startCard ? 32 : Theme.Spacing.extraLarge, insets: startCard ? .zero : .init(horizontal: 0, vertical: pinned ? Theme.Spacing.large : Theme.Spacing.section), alignment: .center, views: [hero])
     if !pinned { center.append(editor) }
     if let run = model.importSessions {

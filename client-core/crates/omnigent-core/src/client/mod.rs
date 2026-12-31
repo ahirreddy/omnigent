@@ -302,6 +302,9 @@ struct State {
     stream_logs: BTreeMap<String, stream_log::StreamLog>,
     background_titles_off: bool,
     workspace_pull_requests: workspace_pull_requests::PageRoutes,
+    creation_catalog: Option<crate::creation::CreationCatalog>,
+    catalog_read: std::sync::Weak<create::CatalogRead>,
+    host_models: BTreeMap<(String, String), (std::time::Instant, Vec<crate::config::session::ModelChoice>)>,
 }
 #[derive(Debug, Default, Clone, Copy)]
 struct ChangedFilesFetch {
@@ -319,6 +322,9 @@ impl_fns! {
             self.live_sessions.clear(); self.awaiting_first_message.clear(); self.unlisted_creations.clear();
             self.first_message_titles.clear(); self.routing = routing::ReplicaRouting::default();
             self.side_chats.clear(); self.attachment_policy = FilesystemAttachments::default();
+            self.creation_catalog = None;
+            self.catalog_read = std::sync::Weak::new();
+            self.host_models.clear();
         };
         fn end_turn_expectation(&mut self, session_id: &str, expectation: u64) =>
             self.events.push(ClientEvent::TurnExpectationEnded { session_id: session_id.to_owned(), expectation });
@@ -476,6 +482,9 @@ client_methods! {
         connection.rotate_bearer(bearer)?;
         state.bearer_revision = state.bearer_revision.wrapping_add(1);
         state.info_read = std::sync::Weak::new();
+        state.creation_catalog = None;
+        state.catalog_read = std::sync::Weak::new();
+        state.host_models.clear();
         Ok(())
     };
     pub fn is_connected(&self) -> bool => lock(&self.state).is_connected();

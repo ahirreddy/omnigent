@@ -371,18 +371,25 @@ final class SidebarPagingView: NativeLayoutView {
       guard pagingView.show(next, env: env, fontSize: fontSize) else { return }
       invalidateIntrinsicContentSize()
       (needsLayout, needsDisplay) = (true, true)
+      if visibleRect.isEmpty {
+        pagingView.reset()
+      } else {
+        scheduleAutoLoad()
+      }
     }
     override func layout() {
       super.layout()
       pagingView.frame = bounds
+      if visibleRect.isEmpty { pagingView.reset() }
     }
     override func viewWillDraw() {
       super.viewWillDraw()
-      if !visibleRect.isEmpty {
-        pagingView.triggerAutoLoad { [weak self] in
-          guard let self else { return false }
-          return unsafe window != nil && !visibleRect.isEmpty
-        }
+      if !visibleRect.isEmpty { scheduleAutoLoad() }
+    }
+    private func scheduleAutoLoad() {
+      pagingView.triggerAutoLoad { [weak self] in
+        guard let self else { return false }
+        return unsafe window != nil && !visibleRect.isEmpty
       }
     }
     override func viewDidMoveToWindow() {

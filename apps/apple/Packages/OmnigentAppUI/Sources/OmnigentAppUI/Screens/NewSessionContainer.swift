@@ -70,8 +70,10 @@ struct NewSessionContainer: PageAdapter {
     page.load("open", key: ObjectIdentifier(creation)) {
       guard let nestedSourceID else {
         if let handed = creation.composerDrafts.removeValue(forKey: "") { draft = handed }
+        let pending = creation.pendingProject
+        if pending != nil { creation.pendingProject = nil }
         await form.load(creation)
-        if let project { await form.applyProject(project, creation) }
+        if let targetProject = pending ?? project { await form.applyProject(targetProject, creation) }
         return
       }
       nestedDrafts?.arrive(nestedSourceID, creation: creation)
@@ -99,17 +101,6 @@ struct NewSessionContainer: PageAdapter {
       return
     }
     local.refresh(creation, connection: connection, in: page)
-    if local.previousDraft != draft {
-      local.previousDraft = draft
-      local.launch?.draftChanged(draft, target: form.mentionTarget(creation))
-      if let chosen = local.chosenIdea, draft != chosen.prompt {
-        local.chosenIdea = nil
-        local.ideasView?.setChosenIdea(nil)
-      }
-      if let sourceID = form.nested?.sourceID {
-        creation.composerDrafts[sourceID] = draft.isEmpty ? nil : draft
-      }
-    }
     let (context, list) = (page.context, connection.sessionList)
     let showsIdeas =
       webPages != nil && !isFloating && nestedSourceID == nil && project == nil
@@ -123,7 +114,7 @@ struct NewSessionContainer: PageAdapter {
     let ideasShown = showsIdeas && local.ideasAvailable.value
     let focusRevision = local.focusComposerRevision.value
     let importSessions: VoidAction? =
-      if list.isLoaded, list.sessionsByID.isEmpty {
+      if list.isLoaded, !list.hasSessions {
         if let openSettingsAt = context.openSettingsAt {
           {
             openSettingsAt(
@@ -135,17 +126,21 @@ struct NewSessionContainer: PageAdapter {
           nil
         }
       } else { nil }
+    let nestedChoices = form.nestedChoices(creation)
+    let offersConnect = nestedChoices?.offersConnectHost ?? (form.nested == nil)
     page.show(
       NewSessionPage(
         draft: local.draft,
         composer: form.composerState(
           creation, connection: connection, launch: local.launch,
-          submitWithCommandReturn: local.preferences.value.submitWithCommandReturn),
-        actions: actions(creation),
+          submitWithCommandReturn: local.preferences.value.submitWithCommandReturn,
+          nestedChoices: nestedChoices),
+        actions: actions(creation, offersConnect: offersConnect),
         heading: form.heading(branded: connection.pages?.offered?.branding?.heading),
         subtitle: form.nested?.subtitle, importSessions: importSessions,
         options: form.options(creation, projects: list.projects),
-        optionActions: optionActions(creation), isFloating: isFloating,
+        optionActions: optionActions(creation, offersConnect: offersConnect),
+        isFloating: isFloating,
         supplementary: ideasView, supplementaryShown: ideasShown,
         focusComposerRevision: focusRevision))
     local.handleCompletion(
@@ -167,7 +162,7 @@ struct NewSessionContainer: PageAdapter {
     nestedDrafts?.leave(form.nested?.sourceID, creation: local.creation)
     local.detach()
   }
-  func actions(_ creation: CreationStore) -> ComposerActions {
+  func actions(_ creation: CreationStore, offersConnect: Bool) -> ComposerActions {
     let form = form
     return ComposerActions(
       send: {
@@ -182,9 +177,13 @@ struct NewSessionContainer: PageAdapter {
         let current = ComposerConfiguration(
           modelOptions: NewSessionAdapter.models(creation.models.value ?? []),
           selectedModelId: form.selection.model, selectedEffort: form.selection.reasoningEffort)
+        form.selection.smartRouting = false
         form.selection.reasoningEffort = current.effortKept(selecting: model)
         form.selection.model = model
-      }, selectEffort: { form.selection.reasoningEffort = $0 },
+      }, selectEffort: {
+        form.selection.smartRouting = false
+        form.selection.reasoningEffort = $0
+      },
       selectAgent: { form.selectAgent($0, creation) },
       acknowledgeUncertainDelivery: { creation.acknowledgeUncertain() },
       dismissDeliveryError: {
@@ -193,11 +192,10 @@ struct NewSessionContainer: PageAdapter {
           if case .created(let sessionID, .some) = creation.phase { sessionID } else { nil }
         creation.reset()
         if let failedSession { open(failedSession) }
-      }, extras: extraActions(creation))
+      }, extras: extraActions(creation, offersConnect: offersConnect))
   }
-  func extraActions(_ creation: CreationStore) -> ComposerExtraActions {
+  func extraActions(_ creation: CreationStore, offersConnect: Bool) -> ComposerExtraActions {
     let (form, allowsCustom) = (form, !form.isSandbox && form.nested == nil)
-    let offersConnect = form.nestedChoices(creation)?.offersConnectHost ?? (form.nested == nil)
     let connectHost: VoidAction? = offersConnect ? { @MainActor in presentHost(creation) } : nil
     let createAgent: VoidAction? =
       allowsCustom
@@ -242,7 +240,7 @@ struct NewSessionContainer: PageAdapter {
     }
     return extras
   }
-  func optionActions(_ creation: CreationStore) -> NewSessionOptionActions {
+  func optionActions(_ creation: CreationStore, offersConnect: Bool) -> NewSessionOptionActions {
     let (form, list) = (form, connection.sessionList)
     var actions = NewSessionOptionActions(
       selectFolder: { form.selectFolder(creation, $0) },
@@ -270,7 +268,7 @@ struct NewSessionContainer: PageAdapter {
           id: target, title: "Set Up Harness", size: CGSize(width: 640, height: 560),
           onDismiss: asyncAction { await form.reloadCatalog(creation) })
       })
-    if form.nestedChoices(creation)?.offersConnectHost ?? (form.nested == nil) {
+    if offersConnect {
       actions.connectHost = { presentHost(creation) }
     }
     actions.setName = { form.name = $0 }
@@ -284,7 +282,7 @@ struct NewSessionContainer: PageAdapter {
     }
     actions.selectProject = { name in
       guard let project = name.flatMap({ name in list.projects.first { $0.name == name } }) else {
-        form.project = nil
+        (form.project, form.projectError) = (nil, nil)
         return
       }
       Task { await form.applyProject(project, creation) }
@@ -308,6 +306,7 @@ struct NewSessionContainer: PageAdapter {
         { await use(url) }
       } else { nil }
     let close: VoidAction = { [weak local] in local?.hostSheet?.dismiss() }
+    var connectedViaSSH = false
     let sheet = ConnectHostSheet(
       serverURL: serverURLText, useThisMachine: useLocal,
       sshConnected: asyncAction { id in
@@ -316,14 +315,15 @@ struct NewSessionContainer: PageAdapter {
           creation.catalog.value?.hosts.contains(where: { $0.hostId == id && $0.isAvailable })
             == true
         else { return }
-        form.chooseHost(id, creation)
+        connectedViaSSH = true
+        form.chooseHostRow(id, creation)
         close()
       }, close: close)
     local.hostSheet = context.presentSheet(
       "Connect a Host", size: CGSize(width: 600, height: 540), showsDone: false,
       onDismiss: { [weak local, form] in
         local?.hostSheet = nil
-        Task { await form.reloadCatalog(creation) }
+        if !connectedViaSSH { Task { await form.reloadCatalog(creation) } }
       }, content: { sheet.makeView(in: $0) })
   }
 }
@@ -357,6 +357,8 @@ final class NewSessionLifecycle: NSObject {
   var chosenIdea: (title: String, prompt: String)?
   var (harnessSetup, customAgents, launch):
     (HarnessSetupStore?, CustomAgentsStore?, LaunchCompletionsStore?) = (nil, nil, nil)
+  private let draftWatch = Watch()
+  private var currentMentionTarget: LaunchCompletionsStore.Target?
   private lazy var alwaysUseWorktree = StoredPreference(
     GitPreferences.alwaysUseWorktreeKey, default: false, store: form.preferences)
   private var preferenceReader: ComposerPreferencesReader?
@@ -378,11 +380,36 @@ final class NewSessionLifecycle: NSObject {
     connection: ConnectionStore
   ) {
     (self.page, self.creation) = (page, creation)
+    // Clear a finished creation that landed while this view was detached so we never stick in .sending.
+    if case .created(let sessionID, nil) = creation.phase {
+      form.nestedCreated(sessionID, creation)
+      form.fileInLabelProject(sessionID, list: connection.sessionList)
+      creation.reset()
+      form.name = ""
+    }
     (phase, priorCatalog) = (creation.phase, creation.catalog)
-    (customAgents, launch) = (connection.customAgents(), connection.launchCompletions())
-    form.sandboxes = connection.sandboxes()
+    if customAgents == nil { customAgents = connection.customAgents() }
+    if launch == nil { launch = connection.launchCompletions() }
+    if form.sandboxes == nil { form.sandboxes = connection.sandboxes() }
     preferenceReader = ComposerPreferencesReader(
       preferences: preferences, defaults: page.context.settingsDefaults)
+    previousDraft = draft.value
+    draftWatch.bind(
+      key: ObjectIdentifier(creation),
+      { [draft] in draft.value },
+      update: { [weak self, weak creation] text in
+        guard let self, let creation else { return }
+        guard text != self.previousDraft else { return }
+        self.previousDraft = text
+        self.launch?.draftChanged(text, target: self.currentMentionTarget)
+        if let chosen = self.chosenIdea, !chosen.prompt.isEmpty, text != chosen.prompt {
+          self.chosenIdea = nil
+          self.ideasView?.setChosenIdea(nil)
+        }
+        if let sourceID = self.form.nested?.sourceID {
+          creation.composerDrafts[sourceID] = text.isEmpty ? nil : text
+        }
+      })
   }
   func ensureIdeasView(host: EmbeddedWebPagesHost, in context: ViewContext)
     -> EmbeddedNewSessionIdeasView
@@ -399,13 +426,14 @@ final class NewSessionLifecycle: NSObject {
     view.onChooseIdea = { [weak self] title, prompt in
       guard let self else { return }
       chosenIdea = (title, prompt)
-      draft.value = prompt
+      if !prompt.isEmpty { draft.value = prompt }
       focusComposerRevision.value += 1
     }
     ideasView = view
     return view
   }
   func detach() {
+    draftWatch.cancel()
     waitingForSignIn = false
     hostSheet?.dismiss()
     creation?.composingProject = nil
@@ -420,7 +448,16 @@ final class NewSessionLifecycle: NSObject {
   ) {
     if priorCatalog != creation.catalog {
       priorCatalog = creation.catalog
+      if form.limitsMachines {
+        form.allowedMachineIDs = Set(
+          [connection.sessionList.thisMachineHostID()].compactMap(\.self))
+      }
       form.enforceNestedPolicy(creation)
+    }
+    let mentionTarget = form.mentionTarget(creation)
+    if mentionTarget != currentMentionTarget {
+      currentMentionTarget = mentionTarget
+      launch?.draftChanged(draft.value, target: mentionTarget)
     }
     let project = form.nested == nil ? form.project : nil
     if creation.composingProject != project { creation.composingProject = project }
@@ -441,8 +478,18 @@ final class NewSessionLifecycle: NSObject {
     page.load("skills", key: request) { [launch] in
       await launch?.loadSkills(request.target, unavailable: request.unavailable)
     }
+    let hasMcpRegistry = creation.catalog.value?.mcpRegistry == true
+    page.load("mcp", key: hasMcpRegistry) { [form] in
+      if hasMcpRegistry, creation.mcpServices == .idle { await form.loadMcpServices(creation) }
+    }
     guard form.isSandbox, let sandboxes = form.sandboxes else { return }
-    page.load("sandbox", key: form.sandbox.provider ?? "") { [form] in
+    let catalog = creation.catalog.value
+    let sandboxKey = [
+      form.sandbox.provider ?? "",
+      form.sandbox.profileProvider(catalog) ?? "",
+      String(catalog?.githubConnection == true),
+    ]
+    page.load("sandbox", key: sandboxKey) { [form] in
       await form.sandbox.load(creation.catalog.value, sandboxes: sandboxes)
       await form.defaultSandboxProfile(creation.catalog.value)
     }
@@ -455,6 +502,7 @@ final class NewSessionLifecycle: NSObject {
   ) {
     guard phase != creation.phase else { return }
     phase = creation.phase
+    if let token = creation.lastSubmissionToken, token != form.lastSubmittedToken { return }
     if case .failed = phase {
       form.nestedCreateFailed(creation)
       if form.isSandbox { Task { await form.reloadSandboxChoices(creation) } }

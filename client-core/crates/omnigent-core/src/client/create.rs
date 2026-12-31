@@ -22,10 +22,15 @@ use crate::sandbox::{SandboxModelPreview, SandboxModelStatus};
 use omnigent_protocol::Page;
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 const CATALOG_PAGE_LIMIT: u32 = 1000;
 const USER_AGENT_LIMIT: usize = 50;
 const USER_AGENT_PAGES: usize = 5;
+const MAX_FS_PAGES: usize = 50;
+const HOST_MODELS_TTL: Duration = Duration::from_secs(60);
 const FIRST_MESSAGE_TITLE_CHARS: usize = 60;
+pub(super) type CatalogRead = futures::lock::Mutex<Option<Result<CreationCatalog, SessionError>>>;
 client_enums! {
     #[derive(Debug, Clone, PartialEq)] pub enum FirstMessage { Sent(MessageSent), Failed(SessionError) }
 }
@@ -137,11 +142,13 @@ client_methods! {
             Ok((p.data, next))
         }).await;
     pub(crate) async fn user_agent_rows(&self) -> Vec<Value> => {
+        let epoch = lock(&self.state).epoch;
         let (mut rows, mut names, mut after, mut cursors) = (Vec::new(), BTreeSet::new(), None::<String>, BTreeSet::new());
         for _ in 0..USER_AGENT_PAGES {
             let mut query = vec![("scope", "user".to_owned()), ("limit", USER_AGENT_LIMIT.to_string())];
             if let Some(c) = &after { query.push(("after", c.clone())); }
             let page = raw_page(&self.get_json("/v1/agents", &query).await?, "/v1/agents?scope=user")?;
+            if !self.is_current_epoch(epoch) { return Err(SessionError::NotConnected); }
             let next = page.next_cursor(after.as_deref(), &mut cursors)?;
             for row in page.data {
                 let name = row.get("name").and_then(Value::as_str).map(|n| super::fork::agent_root_name(n).to_owned()).unwrap_or_default();
@@ -185,18 +192,76 @@ client_methods! {
         })
     };
     pub async fn creation_catalog(&self) -> CreationCatalog => dispatch!(self, self.catalog().await);
-    pub(crate) async fn catalog(&self) -> CreationCatalog => {
-        let (mut catalog, hosts) = (self.creation_capabilities().await?, dedup_hosts(&self.host_rows().await?)?);
+    async fn fetch_catalog(&self) -> CreationCatalog => {
+        let ((mut catalog, user_rows), host_rows, agent_rows) = futures::future::try_join3(
+            async {
+                let caps = self.creation_capabilities().await?;
+                let user = if caps.agent_install { self.user_agent_rows().await? } else { Vec::new() };
+                Ok((caps, user))
+            },
+            self.host_rows(),
+            self.agent_rows(),
+        ).await?;
+        let hosts = dedup_hosts(&host_rows)?;
         let decode = |rows: Vec<Value>| rows.iter().map(CreationAgent::from_value).collect::<Result<Vec<_>, String>>().map_err(malformed_detail);
         let mut seen = BTreeSet::new();
-        let mut agents: Vec<_> = decode(self.agent_rows().await?)?.into_iter().filter(|a| !a.id.is_empty() && seen.insert(a.id.clone())).collect();
+        let mut agents: Vec<_> = decode(agent_rows)?.into_iter().filter(|a| !a.id.is_empty() && seen.insert(a.id.clone())).collect();
         if catalog.agent_install {
-            let user = decode(self.user_agent_rows().await?)?.into_iter().filter(|a| !a.id.is_empty()).collect();
+            let user = decode(user_rows)?.into_iter().filter(|a| !a.id.is_empty()).collect();
             agents.extend(merge_user_agents(&agents, user));
         }
         catalog.hosts = hosts;
         catalog.agents = catalog.curated(agents);
         Ok(catalog)
+    };
+    pub(crate) async fn catalog(&self) -> CreationCatalog => {
+        let (flight, epoch, revision) = {
+            let mut state = lock(&self.state);
+            if !state.is_connected() { return Err(SessionError::NotConnected); }
+            let flight = if let Some(f) = state.catalog_read.upgrade() { f } else {
+                let f = Arc::new(CatalogRead::default());
+                state.catalog_read = Arc::downgrade(&f);
+                f
+            };
+            (flight, state.epoch, state.bearer_revision)
+        };
+        let mut result = flight.lock().await;
+        {
+            let state = lock(&self.state);
+            if state.epoch != epoch || state.bearer_revision != revision || !state.is_connected() {
+                return Err(SessionError::NotConnected);
+            }
+        }
+        if let Some(previous) = &*result { return previous.clone(); }
+        let fetched = self.fetch_catalog().await;
+        let mut state = lock(&self.state);
+        if Weak::ptr_eq(&state.catalog_read, &Arc::downgrade(&flight)) { state.catalog_read = Weak::new(); }
+        if fetched.is_ok() && (state.epoch != epoch || state.bearer_revision != revision || !state.is_connected()) {
+            return Err(SessionError::NotConnected);
+        }
+        if let Ok(catalog) = &fetched {
+            state.creation_catalog = Some(catalog.clone());
+            state.host_models.clear();
+        }
+        result.replace(fetched.clone());
+        fetched
+    };
+    pub(super) async fn cached_or_fetch_catalog(&self) -> (CreationCatalog, bool) => {
+        if let Some(catalog) = lock(&self.state).creation_catalog.clone() {
+            return Ok((catalog, true));
+        }
+        Ok((self.fetch_catalog().await?, false))
+    };
+    pub(super) fn cached_host_models(&self, host_id: &str, harness: &str) -> Option<Vec<ModelChoice>> => {
+        let state = lock(&self.state);
+        let (fetched_at, models) = state.host_models.get(&(host_id.to_owned(), harness.to_owned()))?;
+        (fetched_at.elapsed() <= HOST_MODELS_TTL).then(|| models.clone())
+    };
+    pub(super) fn record_host_models(&self, epoch: u64, host_id: &str, harness: &str, models: &[ModelChoice]) => {
+        let mut state = lock(&self.state);
+        if state.epoch == epoch && state.is_connected() && state.creation_catalog.is_some() {
+            state.host_models.insert((host_id.to_owned(), harness.to_owned()), (Instant::now(), models.to_vec()));
+        }
     };
     pub dispatched creation_workspaces(&self, host_id: &str) -> Vec<CreationWorkspace> =>
         self.directories(&host_path(host_id, "/filesystem")?).await.map(|(d, _)| d);
@@ -227,9 +292,11 @@ client_methods! {
         Ok((entries.into_iter().filter(|e| e.is_directory).map(|e| CreationWorkspace { path: e.path, name: e.name }).collect(), first))
     };
     async fn filesystem_entries(&self, path: &str) -> (Vec<HostEntry>, Option<String>) => {
+        let epoch = lock(&self.state).epoch;
         let (mut first, mut results, mut seen, mut cursors, mut after, bad) = (None, Vec::new(), BTreeSet::new(), BTreeSet::new(), None::<String>, malformed(path));
-        loop {
+        for _ in 0..MAX_FS_PAGES {
             let value = self.get_json(path, &page_query(after.as_deref(), CATALOG_PAGE_LIMIT)?).await?;
+            if !self.is_current_epoch(epoch) { return Err(SessionError::NotConnected); }
             let obj = Obj::of(&value, "filesystem page").map_err(&bad)?;
             let mut last_path = None;
             for entry in obj.req_arr("data").map_err(&bad)? {
@@ -244,21 +311,34 @@ client_methods! {
             if !obj.opt_bool("has_more").map_err(&bad)?.ok_or_else(|| bad("`has_more` is missing".into()))? { return Ok((results, first)); }
             match last_path { Some(c) if !c.is_empty() && cursors.insert(c.clone()) => after = Some(c), _ => return Err(SessionError::InvalidPagination) }
         }
+        Ok((results, first))
     };
     pub dispatched creation_models(&self, agent_id: &str, host_id: &str) -> Vec<ModelChoice> => {
-        let catalog = self.catalog().await?;
+        validate_ids(&[agent_id, host_id])?;
+        let epoch = lock(&self.state).epoch;
+        let (mut catalog, from_cache) = self.cached_or_fetch_catalog().await?;
+        if from_cache && (catalog.agent(agent_id).is_none() || catalog.unavailable_reason(agent_id, host_id).is_some()) {
+            catalog = self.catalog().await?;
+        }
         if let Some(reason) = catalog.unavailable_reason(agent_id, host_id) { return Err(CreationError::Unavailable(reason).into()); }
         let agent = catalog.agent(agent_id).ok_or_else(|| CreationError::Unavailable("Choose a registered agent.".into()))?;
-        self.models_for(agent, host_id).await
+        let models = self.models_for(agent, host_id).await?;
+        self.record_host_models(epoch, host_id, &agent.harness_id(), &models);
+        Ok(models)
     };
     pub dispatched sandbox_creation_models(&self, agent_id: &str, provider: &str) -> Vec<ModelChoice> => {
         validate_ids(&[agent_id, provider])?;
-        let catalog = self.catalog().await?;
+        let (mut catalog, from_cache) = self.cached_or_fetch_catalog().await?;
+        if from_cache && catalog.agent(agent_id).is_none() {
+            catalog = self.catalog().await?;
+        }
         let agent = catalog.agent(agent_id).ok_or_else(|| CreationError::Unavailable("Choose a registered agent.".into()))?;
-        if !agent.supports_model_preview() { return Ok(Vec::new()); }
+        if !agent.supports_model_preview() || !catalog.model_preview_providers.iter().any(|p| p == provider) {
+            return Ok(Vec::new());
+        }
         let harness = agent.harness_id();
         validate_identifier(&harness)?;
-        self.model_options(&format!("/v1/sandbox-providers/{provider}/harnesses/{harness}/model-options"), &[("agent_id", agent_id.to_owned())], true).await
+        Ok(self.sandbox_model_preview(provider, &harness, agent_id).await?.models)
     };
     pub(crate) async fn models_for(&self, agent: &CreationAgent, host_id: &str) -> Vec<ModelChoice> =>
         if agent.supports_model_preview() { self.host_model_options(host_id, &agent.harness_id(), true).await } else { Ok(Vec::new()) };
@@ -289,31 +369,50 @@ client_methods! {
     async fn create(&self, selection: &CreationSelection, title: &str, first_message: Option<&str>) -> CreationReceipt => {
         validate_ids(&[&selection.host_id, &selection.agent_id])?;
         let name = validate_project_and_title(selection.project_id.as_deref(), title)?;
-        let catalog = self.catalog().await?;
+        let epoch = lock(&self.state).epoch;
+        let (mut catalog, from_cache) = self.cached_or_fetch_catalog().await?;
+        if from_cache && (catalog.agent(&selection.agent_id).is_none() || catalog.unavailable_reason(&selection.agent_id, &selection.host_id).is_some()) {
+            catalog = self.catalog().await?;
+        }
         if let Some(reason) = catalog.unavailable_reason(&selection.agent_id, &selection.host_id) { return Err(CreationError::Unavailable(reason).into()); }
         let agent = catalog.agent(&selection.agent_id).ok_or_else(|| CreationError::Unavailable("Choose a registered agent.".into()))?.clone();
-        let models = if selection.model.is_some() && !selection.smart_routing { self.models_for(&agent, &selection.host_id).await? } else { Vec::new() };
+        let models = if let Some(wanted) = selection.model.as_deref().filter(|_| !selection.smart_routing) {
+            let harness = agent.harness_id();
+            match self.cached_host_models(&selection.host_id, &harness) {
+                Some(cached) if cached.iter().any(|c| c.value() == wanted) => cached,
+                _ => {
+                    let fresh = self.models_for(&agent, &selection.host_id).await?;
+                    self.record_host_models(epoch, &selection.host_id, &harness, &fresh);
+                    fresh
+                }
+            }
+        } else { Vec::new() };
         catalog.validate(selection, &models)?;
         self.submit_creation(&creation_body(selection, name, &agent, first_message)).await
     };
     pub dispatched create_sandbox_session(&self, selection: &CreationSelection, target: &SandboxTarget, title: &str) -> CreationReceipt => {
         validate_identifier(&selection.agent_id)?;
         let name = validate_project_and_title(selection.project_id.as_deref(), title)?;
-        let catalog = self.catalog().await?;
+        let (mut catalog, from_cache) = self.cached_or_fetch_catalog().await?;
+        if from_cache && (catalog.agent(&selection.agent_id).is_none() || catalog.validate_sandbox(selection, target).is_err()) {
+            catalog = self.catalog().await?;
+        }
         catalog.validate_sandbox(selection, target)?;
         let agent = catalog.agent(&selection.agent_id).ok_or_else(|| CreationError::Unavailable("Choose a registered agent.".into()))?.clone();
         let mut target = target.clone();
         if !catalog.mints_sandbox_host_id { target.host_id = None; }
-        let provider = target.provider.clone().or_else(|| catalog.default_sandbox_provider.clone());
         let mut body = sandbox_creation_body(selection, &target, name, &agent);
-        if let Some(provider) = provider.filter(|p| agent.supports_model_preview() && catalog.model_preview_providers.contains(p))
+        if let Some(provider) = Self::sandbox_revision_provider(&catalog, &target, &agent)
             && let (Some(rev), Value::Object(fields)) = (self.sandbox_launch_revision(selection, &agent, &provider).await?, &mut body)
         {
             fields.insert("inference_configuration_revision".into(), Value::String(rev));
         }
         self.submit_creation_refused_as(self.prepare("POST", "/v1/sessions", &[], Some(&body))?, Refusals::Sandbox).await
     };
-    async fn sandbox_launch_revision(&self, selection: &CreationSelection, agent: &CreationAgent, provider: &str) -> Option<String> => {
+    pub(super) fn sandbox_revision_provider(catalog: &CreationCatalog, target: &SandboxTarget, agent: &CreationAgent) -> Option<String> =>
+        target.provider.clone().or_else(|| catalog.default_sandbox_provider.clone())
+            .filter(|p| agent.supports_model_preview() && catalog.model_preview_providers.contains(p));
+    pub(super) async fn sandbox_launch_revision(&self, selection: &CreationSelection, agent: &CreationAgent, provider: &str) -> Option<String> => {
         let preview = match self.sandbox_model_preview(provider, &agent.harness_id(), &selection.agent_id).await {
             Ok(p) => p,
             Err(SessionError::MalformedResponse { .. } | SessionError::HttpStatus { .. }) => return Ok(None),
@@ -335,7 +434,7 @@ client_methods! {
             request.headers.push(HttpHeader::new("X-Omnigent-Native-Browser-Relay", if advanced { "on" } else { "trusted" }));
         }
         if let Some(tz) = self.timezone() { request.headers.push(HttpHeader::new(super::TIMEZONE_HEADER, tz)); }
-        let result = self.transport.send(request).await;
+        let result = self.send_routed(request, prepared.addressing).await;
         let mut state = lock(&self.state);
         let response = result.map_err(|_| CreationError::Uncertain)?;
         if state.epoch != prepared.epoch || !state.is_connected() { return Err(CreationError::Uncertain.into()); }

@@ -126,7 +126,7 @@ enum SessionActivityContent: Equatable {
     let (text, fill, surface, fontSize, bold): (NativeColor, NativeColor, NativeColor, CGFloat, Bool)
   }
   case badge(Badge)
-  case working(animates: Bool, tint: NativeColor, fontSize: CGFloat)
+  case working(animates: Bool, colors: LoopingColors)
   case symbol(String, tint: NativeColor, fontSize: CGFloat)
   case unread(NativeColor)
   case age(String, fontSize: CGFloat, bold: Bool)
@@ -147,14 +147,17 @@ enum SessionActivityContent: Equatable {
     }
   }
   init(marker: SidebarMarker, in ctx: NativeViewContext, allowMotion: Bool = true) {
-    let (cap, work): (CGFloat, NativeColor) = (ctx.font(.caption1).pointSize, platformValue(mac: ctx.tint(Theme.success), ios: .secondaryLabel))
+    let (cap, work): (CGFloat, NativeColor) = (ctx.font(.caption1).pointSize, ctx.tint(Theme.success))
     switch marker {
     case .needsYou(let requests):
       let size: CGFloat = platformValue(mac: NativeFont.preferredFont(forTextStyle: .caption2).pointSize, ios: ctx.font(.caption2).pointSize)
       self = .badge(.init(
         title: ctx.locale.locRes(NeedsYouCapsule.title), count: requests > 1 ? requests.formatted(.number.locale(ctx.locale)) : nil,
         text: ctx.tint(Theme.attention), fill: ctx.tint(.attentionFill), surface: ctx.tint(.surface), fontSize: size, bold: platformValue(mac: false, ios: ctx.legibilityWeight == .bold)))
-    case .working: self = .working(animates: allowMotion && !ctx.accessibilityReduceMotion && ctx.appearsActive && ctx.windowIsActive, tint: work, fontSize: cap)
+    case .working:
+      self = .working(
+        animates: allowMotion && !ctx.accessibilityReduceMotion && ctx.appearsActive && ctx.windowIsActive,
+        colors: LoopingColors(Theme.success, for: SidebarActivityView.workingShape, in: ctx))
     case .background: self = .symbol("terminal", tint: work, fontSize: cap)
     case .failed: self = .symbol(platformValue(mac: "exclamationmark.circle.fill", ios: "exclamationmark.circle"), tint: ctx.tint(Theme.failure), fontSize: cap)
     case .unread: self = .unread(ctx.tint(Theme.unread))
@@ -166,13 +169,14 @@ enum SessionActivityContent: Equatable {
 }
 final class SidebarActivityView: NativeLayoutView {
   private static let unreadDiameter: CGFloat = platformValue(mac: 9, ios: 6)
+  private static let workingDiameter: CGFloat = platformValue(mac: 8, ios: 7)
+  static let workingShape = LoopingShape.dot(diameter: workingDiameter)
+  private static let workingMotion = LoopingMotion.fade(low: 0.2, duration: 0.85)
   private static let ageMinWidth: CGFloat = platformValue(mac: Theme.Control.icon, ios: 0)
   private static let unreadBoxSide: CGFloat = platformValue(mac: Theme.Control.icon, ios: 6)
+  private static let workingBoxSide: CGFloat = platformValue(mac: Theme.Control.icon, ios: workingDiameter)
   let (symbol, ageLabel) = (NativeIcon(), NativeLabel("", lines: 1))
-  private var (pill, unreadDot, spinner): (RequestBadgeView?, NativeView?, NativeSpinner?) = (nil, nil, nil)
-  #if os(iOS)
-    private var visibilityObserver: VisibilityObserver?
-  #endif
+  private var (pill, unreadDot, workingDot): (RequestBadgeView?, NativeView?, LoopingLayerHost?) = (nil, nil, nil)
   private(set) var marker: SidebarMarker?
   private(set) var (content, idealSize) = (SessionActivityContent.none, CGSize.zero)
   override init(frame: CGRect) {
@@ -189,10 +193,6 @@ final class SidebarActivityView: NativeLayoutView {
     #endif
     (symbol.isHidden, ageLabel.isHidden) = (true, true)
     addSubviews([symbol, ageLabel])
-    attachmentDidChange = { [weak self] _ in self?.refreshMotion() }
-    #if os(iOS)
-      visibilityObserver = VisibilityObserver { [weak self] in self?.refreshMotion() }
-    #endif
   }
   var isEmpty: Bool { content.isEmpty }
   func show(_ marker: SidebarMarker, in ctx: NativeViewContext, help: String? = nil, allowMotion: Bool = true) {
@@ -216,22 +216,27 @@ final class SidebarActivityView: NativeLayoutView {
     (symbol.isHidden, ageLabel.isHidden) = (true, true)
     pill?.isHidden = true
     unreadDot?.isHidden = true
+    workingDot?.isHidden = true
     switch next {
     case .badge(let badge):
       let view = ensure(&pill, passive: true) { RequestBadgeView() }
       view.show(badge)
       view.isHidden = false
-    case .working(_, let tint, let size): showSymbol("progress.indicator", tint: tint, size: size)
+    case .working(let animates, let colors):
+      let dot = ensure(&workingDot, passive: true) { LoopingLayerHost() }
+      dot.isHidden = false
+      dot.configure(shape: Self.workingShape, motion: Self.workingMotion, colors: colors, isAnimating: animates)
+      requestLayout()
     case .symbol(let name, let tint, let size): showSymbol(name, tint: tint, size: size)
     case .unread(let tint):
       let dot = ensure(&unreadDot, passive: true) { NativeView() }
       dot.setSurface(background: tint, cornerRadius: Self.unreadDiameter / 2, continuous: false)
       dot.isHidden = false
+      requestLayout()
     case .age(let text, let size, let bold):
       (ageLabel.font, ageLabel.value, ageLabel.isHidden) = (.monospacedDigit(size: size, weight: bold ? .semibold : .regular), text, false)
     case .none: break
     }
-    refreshMotion()
     updateIdealSize()
     invalidateMeasurement()
   }
@@ -246,7 +251,8 @@ final class SidebarActivityView: NativeLayoutView {
       let size = ageLabel.intrinsicContentSize
       idealSize = CGSize(width: max(Self.ageMinWidth, ceil(size.width)), height: ceil(size.height))
     case .unread: idealSize = CGSize(width: Self.unreadBoxSide, height: Self.unreadBoxSide)
-    case .symbol, .working:
+    case .working: idealSize = CGSize(width: Self.workingBoxSide, height: Self.workingBoxSide)
+    case .symbol:
       #if os(macOS)
         idealSize = CGSize(width: Theme.Control.icon, height: Theme.Control.icon)
       #else
@@ -264,58 +270,14 @@ final class SidebarActivityView: NativeLayoutView {
       let side = min(Self.unreadDiameter, rect.width, rect.height)
       unreadDot.place(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side)
     }
+    if let workingDot, !workingDot.isHidden { workingDot.place(in: rect) }
     let frame = platformValue(mac: Self.symbolFrame(in: rect, unread: false), ios: rect)
     if !symbol.isHidden { symbol.place(in: frame) }
-    if let spinner {
-      let side = min(frame.width, frame.height)
-      spinner.place(x: frame.midX - side / 2, y: frame.midY - side / 2, width: side, height: side)
-    }
   }
   static func symbolFrame(in slot: CGRect, unread: Bool) -> CGRect {
     let side = min(unread ? 9 : 14, slot.width, slot.height)
     return CGRect(x: slot.midX - side / 2, y: slot.midY - side / 2, width: side, height: side)
   }
-  @objc private func refreshMotion() {
-    if shouldAnimate {
-      symbol.isHidden = true
-      if spinner == nil { requestLayout() }
-      let indicator = ensure(&spinner, passive: true) { NativeSpinner(size: .mini, spinning: true) }
-      (indicator.isHidden, indicator.isSpinning) = (false, true)
-    } else if let spinner {
-      spinner.isSpinning = false
-      spinner.removeFromSuperview()
-      self.spinner = nil
-      if case .working = content { symbol.isHidden = false }
-    }
-  }
-  #if os(macOS)
-    private var shouldAnimate: Bool {
-      guard case .working(true, _, _) = content else { return false }
-      return unsafe window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor
-    }
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-      super.viewWillMove(toWindow: newWindow)
-      let notice = NSWindow.didChangeOcclusionStateNotification
-      NotificationCenter.default.removeObserver(self, name: notice, object: nil)
-      if let newWindow { NotificationCenter.default.addObserver(self, selector: #selector(refreshMotion), name: notice, object: newWindow) }
-    }
-    override func viewDidHide() {
-      super.viewDidHide()
-      refreshMotion()
-    }
-    override func viewDidUnhide() {
-      super.viewDidUnhide()
-      refreshMotion()
-    }
-  #else
-    override var isHidden: Bool {
-      didSet { if isHidden != oldValue { refreshMotion() } }
-    }
-    private var shouldAnimate: Bool {
-      guard case .working(true, _, _) = content else { return false }
-      return isVisibleInWindow
-    }
-  #endif
 }
 private final class RequestBadgeView: NativeLayoutView {
   private let (fill, title, count) = (NativeView(), NativeLabel("", lines: 1), NativeLabel("", lines: 1))

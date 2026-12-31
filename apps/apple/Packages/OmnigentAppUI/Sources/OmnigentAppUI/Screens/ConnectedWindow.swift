@@ -68,7 +68,12 @@ final class ConnectedWindow: NativeLayoutView {
     if visible {
       account.bind(
         { [session] in session.connection.connectedServer?.accountId },
-        update: { [session] _ in session.designOutbox.restoreSaved() })
+        update: { [session] _ in
+          session.designOutbox.restoreSaved()
+          if let creation = session.connection.creation(), creation.catalog == .idle {
+            Task(priority: .utility) { await NewSessionForm.prewarm(creation) }
+          }
+        })
       optionsWatch.bind(
         { [session] in
           [

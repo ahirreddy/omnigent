@@ -44,38 +44,254 @@ public enum CreationPhase: Equatable, Sendable {
   public internal(set) var nestedDrafts: [NestedSessionDraft] = []
   @ObservationIgnored var conversation: (@MainActor (String) -> ConversationStore?)?
   let core: ClientCore
+  private struct ModelsCacheKey: Hashable {
+    let hostID: String
+    let sandboxProvider: String?
+    let targetID: String
+  }
+  /// Most recent submission token claimed on this store, so only the submitting screen handles completion.
+  @ObservationIgnored public private(set) var lastSubmissionToken: UInt64?
   private var pendingFirstMessage: String?
   private var stagedItems: [UUID: UInt64] = [:]
   private var uploadComposer: ComposerStore?
   private var selectionGeneration = 0
   private var worktreeGeneration = 0
+  @ObservationIgnored private var catalogGeneration: UInt64 = 0
+  @ObservationIgnored private var workspacesCache: [String: [CreationWorkspace]] = [:]
+  @ObservationIgnored private var modelsCache: [ModelsCacheKey: [ModelChoice]] = [:]
+  @ObservationIgnored private var worktreesCache: [String: [HostWorktree]] = [:]
+  @ObservationIgnored private var inFlightWorkspaces:
+    [String: Task<Load<[CreationWorkspace]>, Never>] = [:]
+  @ObservationIgnored private var inFlightModels:
+    [ModelsCacheKey: Task<Load<[ModelChoice]>, Never>] = [:]
+  @ObservationIgnored private var selectionWorkspacesTask: Task<Void, Never>?
+  @ObservationIgnored private var selectionModelsTask: Task<Void, Never>?
+  @ObservationIgnored private var catalogLoadTask: Task<Void, Never>?
+  @ObservationIgnored private var mcpLoadTask: Task<Void, Never>?
+  @ObservationIgnored private var nextSubmissionToken: UInt64 = 0
+  @ObservationIgnored private var activeSubmissionToken: UInt64?
   init(core: ClientCore) { self.core = core }
   var canCreate: Bool {
-    if case .creating = phase { false } else if case .uncertain = phase { false } else { true }
+    guard activeSubmissionToken == nil else { return false }
+    switch phase {
+    case .creating, .uncertain, .created(_, nil): return false
+    case .editing, .failed, .created(_, .some): return true
+    }
   }
-  /// Loads the hosts and agents.
-  public func loadCatalog() async { await fetch(\.catalog, Core.creationCatalog) }
+  /// Synchronously claims a creation submission so rapid repeat clicks cannot spawn duplicate sessions.
+  @discardableResult
+  public func claimSubmission() -> UInt64? {
+    guard canCreate else { return nil }
+    nextSubmissionToken &+= 1
+    let token = nextSubmissionToken
+    activeSubmissionToken = token
+    lastSubmissionToken = token
+    if case .created(_, .some) = phase { return token }
+    phase = .creating
+    return token
+  }
+  private func invalidateSelectionCaches() {
+    catalogGeneration &+= 1
+    workspacesCache.removeAll(keepingCapacity: true)
+    modelsCache.removeAll(keepingCapacity: true)
+    worktreesCache.removeAll(keepingCapacity: true)
+    inFlightWorkspaces.removeAll(keepingCapacity: true)
+    inFlightModels.removeAll(keepingCapacity: true)
+  }
+  private func modelsCacheKey(
+    agentID: String, hostID: String, sandbox: NewSandboxChoice?
+  ) -> ModelsCacheKey {
+    let targetID: String
+    if sandbox == nil,
+      let agent = catalog.value?.agents.first(where: { $0.id == agentID })
+    {
+      targetID = agent.harnessId.isEmpty ? (agent.harness ?? agentID) : agent.harnessId
+    } else {
+      targetID = agentID
+    }
+    return ModelsCacheKey(
+      hostID: sandbox == nil ? hostID : "",
+      sandboxProvider: sandbox?.provider,
+      targetID: targetID)
+  }
+  /// Loads the hosts and agents, coalescing concurrent callers.
+  public func loadCatalog() async {
+    if let running = catalogLoadTask {
+      await running.value
+      return
+    }
+    let task = Task { @MainActor in
+      invalidateSelectionCaches()
+      await fetch(\.catalog, Core.creationCatalog)
+    }
+    catalogLoadTask = task
+    await task.value
+    if catalogLoadTask == task { catalogLoadTask = nil }
+  }
   /// Reloads the catalog with what's on screen left in place until the answer arrives.
-  public func refreshCatalog() async { catalog = await .fetch { try await core.creationCatalog() } }
-  /// The host or agent changed: loads the host's folders and the agent's models on it.
-  public func selectionChanged(_ selection: CreationSelection, sandbox: NewSandboxChoice? = nil)
-    async
-  {
-    let gen = bump(\.selectionGeneration)
-    (workspaces, models) = (.loading, .loading)
-    let folders: Load<[CreationWorkspace]> = await .fetch {
-      sandbox == nil ? try await core.creationWorkspaces(hostId: selection.hostId) : []
+  public func refreshCatalog() async {
+    if let running = catalogLoadTask {
+      await running.value
+      return
     }
-    guard gen == selectionGeneration else { return }
-    workspaces = folders
-    let advertised: Load<[ModelChoice]> = await .fetch {
-      guard let sandbox else {
-        return try await core.creationModels(agentId: selection.agentId, hostId: selection.hostId)
+    let previous = catalog.value
+    let task = Task { @MainActor in
+      let result: Load<CreationCatalog> = await .fetch { try await core.creationCatalog() }
+      guard shouldWriteLoad(result, over: catalog, [.keepErr]) else { return }
+      if case .loaded(let updated) = result, updated != previous {
+        invalidateSelectionCaches()
       }
-      guard let provider = sandbox.provider, !selection.agentId.isEmpty else { return [] }
-      return try await core.sandboxCreationModels(agentId: selection.agentId, provider: provider)
+      catalog = result
     }
-    if gen == selectionGeneration { models = advertised }
+    catalogLoadTask = task
+    await task.value
+    if catalogLoadTask == task { catalogLoadTask = nil }
+  }
+  private func workspacesTask(for hostID: String, force: Bool)
+    -> Task<Load<[CreationWorkspace]>, Never>
+  {
+    if !force, let existing = inFlightWorkspaces[hostID] { return existing }
+    let catGen = catalogGeneration
+    let core = self.core
+    let task = Task<Load<[CreationWorkspace]>, Never> {
+      let folders: Load<[CreationWorkspace]> = await .fetch {
+        try await core.creationWorkspaces(hostId: hostID)
+      }
+      await MainActor.run {
+        if case .loaded(let list) = folders, catGen == self.catalogGeneration {
+          self.workspacesCache[hostID] = list
+        }
+      }
+      return folders
+    }
+    inFlightWorkspaces[hostID] = task
+    Task { @MainActor in
+      _ = await task.value
+      if self.inFlightWorkspaces[hostID] == task { self.inFlightWorkspaces[hostID] = nil }
+    }
+    return task
+  }
+  private func modelsTask(
+    agentID: String, hostID: String, sandbox: NewSandboxChoice?, key: ModelsCacheKey, force: Bool
+  ) -> Task<Load<[ModelChoice]>, Never> {
+    if !force, let existing = inFlightModels[key] { return existing }
+    let catGen = catalogGeneration
+    let core = self.core
+    let task = Task<Load<[ModelChoice]>, Never> {
+      let advertised: Load<[ModelChoice]> = await .fetch {
+        guard let sandbox else {
+          return try await core.creationModels(agentId: agentID, hostId: hostID)
+        }
+        guard let provider = sandbox.provider, !agentID.isEmpty else { return [] }
+        return try await core.sandboxCreationModels(agentId: agentID, provider: provider)
+      }
+      await MainActor.run {
+        if case .loaded(let list) = advertised, catGen == self.catalogGeneration {
+          self.modelsCache[key] = list
+        }
+      }
+      return advertised
+    }
+    inFlightModels[key] = task
+    Task { @MainActor in
+      _ = await task.value
+      if self.inFlightModels[key] == task { self.inFlightModels[key] = nil }
+    }
+    return task
+  }
+  /// The host or agent changed: loads the host's folders and the agent's models in parallel.
+  public func selectionChanged(
+    _ selection: CreationSelection, sandbox: NewSandboxChoice? = nil, force: Bool = false
+  ) async {
+    let gen = bump(\.selectionGeneration)
+    selectionWorkspacesTask?.cancel()
+    selectionModelsTask?.cancel()
+    selectionWorkspacesTask = nil
+    selectionModelsTask = nil
+
+    let needsWorkspaces: Bool
+    if sandbox != nil || selection.hostId.isEmpty {
+      workspaces = .loaded([])
+      needsWorkspaces = false
+    } else if !force, let cached = workspacesCache[selection.hostId] {
+      workspaces = .loaded(cached)
+      needsWorkspaces = false
+    } else {
+      if force {
+        workspacesCache[selection.hostId] = nil
+        inFlightWorkspaces[selection.hostId] = nil
+      }
+      workspaces = .loading
+      needsWorkspaces = true
+    }
+
+    let modelsKey = modelsCacheKey(
+      agentID: selection.agentId, hostID: selection.hostId, sandbox: sandbox)
+    let needsModels: Bool
+    if selection.agentId.isEmpty || (sandbox != nil && sandbox?.provider == nil)
+      || (sandbox == nil && selection.hostId.isEmpty)
+    {
+      models = .loaded([])
+      needsModels = false
+    } else if !force, let cached = modelsCache[modelsKey] {
+      models = .loaded(cached)
+      needsModels = false
+    } else {
+      if force {
+        modelsCache[modelsKey] = nil
+        inFlightModels[modelsKey] = nil
+      }
+      models = .loading
+      needsModels = true
+    }
+
+    guard needsWorkspaces || needsModels else { return }
+    let modelsWaiter: Task<Void, Never>? =
+      needsModels
+      ? Task { @MainActor in
+        let fetch = modelsTask(
+          agentID: selection.agentId, hostID: selection.hostId, sandbox: sandbox, key: modelsKey,
+          force: force)
+        let advertised = await fetch.value
+        guard !Task.isCancelled, gen == self.selectionGeneration else { return }
+        self.models = advertised
+      } : nil
+    let workspacesWaiter: Task<Void, Never>? =
+      needsWorkspaces
+      ? Task { @MainActor in
+        let fetch = workspacesTask(for: selection.hostId, force: force)
+        let folders = await fetch.value
+        guard !Task.isCancelled, gen == self.selectionGeneration else { return }
+        self.workspaces = folders
+      } : nil
+    selectionModelsTask = modelsWaiter
+    selectionWorkspacesTask = workspacesWaiter
+    await modelsWaiter?.value
+    await workspacesWaiter?.value
+  }
+  /// Pre-warms host folders into the cache without disturbing an active selection.
+  public func prewarmWorkspaces(hostID: String) async {
+    guard !hostID.isEmpty, workspacesCache[hostID] == nil else { return }
+    _ = await workspacesTask(for: hostID, force: false).value
+  }
+  /// Pre-warms advertised models for multiple agents in parallel into the cache.
+  public func prewarmModels(
+    agentIDs: [String], hostID: String, sandbox: NewSandboxChoice? = nil
+  ) async {
+    var seenKeys: Set<ModelsCacheKey> = []
+    let targets = agentIDs.compactMap { agentID -> (String, ModelsCacheKey)? in
+      guard !agentID.isEmpty else { return nil }
+      if sandbox != nil, sandbox?.provider == nil { return nil }
+      if sandbox == nil, hostID.isEmpty { return nil }
+      let key = modelsCacheKey(agentID: agentID, hostID: hostID, sandbox: sandbox)
+      guard modelsCache[key] == nil, seenKeys.insert(key).inserted else { return nil }
+      return (agentID, key)
+    }
+    guard !targets.isEmpty else { return }
+    let tasks = targets.map { agentID, key in
+      modelsTask(agentID: agentID, hostID: hostID, sandbox: sandbox, key: key, force: false)
+    }
+    for task in tasks { _ = await task.value }
   }
   /// The folder changed: loads its repository's worktrees on `hostID`.
   public func folderChanged(hostID: String, path: String) async {
@@ -84,15 +300,33 @@ public enum CreationPhase: Equatable, Sendable {
       (worktreeGeneration, worktrees) = (worktreeGeneration + 1, .idle)
       return
     }
+    let cacheKey = "\(hostID)\n\(trimmed)"
+    if let cached = worktreesCache[cacheKey] {
+      worktreeGeneration += 1
+      worktrees = .loaded(cached)
+      return
+    }
+    let catGen = catalogGeneration
     await load(\.worktrees, gen: \.worktreeGeneration) {
       try await $0.hostWorktrees(hostId: hostID, path: trimmed)
+    }
+    if case .loaded(let list) = worktrees, catGen == catalogGeneration {
+      worktreesCache[cacheKey] = list
     }
   }
   /// `project`'s stored new-session defaults (Project settings), to fill in the form.
   public func projectSettings(_ project: ProjectSummary) async -> Result<ProjectSettings, CoreError>
   { await tryCore { try await $0.projectSettings(project: project) } }
   private func runCreation(_ body: () async throws -> Void) async {
-    guard canCreate else { return }
+    let token: UInt64
+    if let existing = activeSubmissionToken {
+      token = existing
+    } else if let claimed = claimSubmission() {
+      token = claimed
+    } else {
+      return
+    }
+    defer { if activeSubmissionToken == token { activeSubmissionToken = nil } }
     phase = .creating
     do { try await body() } catch {
       let err = coreError(error)
@@ -111,15 +345,39 @@ public enum CreationPhase: Equatable, Sendable {
     let pendingRow = store?.showSending(
       text, attachments: attachments.map(PendingMessages.attachment))
     do {
-      for att in attachments where attachments.contains(where: { $0.id == att.id }) {
+      let snapshot = attachments
+      var uploads: [(id: UUID, item: UInt64)] = []
+      uploads.reserveCapacity(snapshot.count)
+      for att in snapshot where attachments.contains(where: { $0.id == att.id }) {
         let item =
           try stagedItems[att.id]
           ?? core.addAttachment(
             sessionId: sessionID, filename: att.filename, mediaType: att.mediaType, data: att.data)
         stagedItems[att.id] = item
-        try await composer.transfer(item, firstMessage: true)
-        stagedItems[att.id] = nil
-        attachments.removeAll { $0.id == att.id }
+        uploads.append((att.id, item))
+      }
+      if !uploads.isEmpty {
+        let tasks = uploads.map { entry in
+          Task<(any Error)?, Never> { @MainActor in
+            do {
+              try await composer.transfer(entry.item, firstMessage: true)
+              self.stagedItems[entry.id] = nil
+              self.attachments.removeAll { $0.id == entry.id }
+              return nil
+            } catch is CancellationError {
+              // Ignore cancellation when the user removed the staged file mid-upload.
+              if !self.attachments.contains(where: { $0.id == entry.id }) { return nil }
+              return CancellationError()
+            } catch {
+              return error
+            }
+          }
+        }
+        var firstError: (any Error)?
+        for task in tasks {
+          if let err = await task.value, firstError == nil { firstError = err }
+        }
+        if let firstError { throw firstError }
       }
       store?.messageAccepted(
         pendingRow, try await core.sendFirstMessage(sessionId: sessionID, text: text))
@@ -158,7 +416,7 @@ public enum CreationPhase: Equatable, Sendable {
   public func createInSandbox(
     _ selection: CreationSelection, target: SandboxTarget, title: String, firstMessage: String = ""
   ) async {
-    await createThenSend(firstMessage: firstMessage) {
+    await createThenSend(firstMessage: firstMessage, withAttachments: false) {
       (
         try await $0.createSandboxSession(selection: selection, target: target, title: title)
           .sessionId, nil
@@ -167,19 +425,29 @@ public enum CreationPhase: Equatable, Sendable {
   }
   func createThenSend(
     firstMessage: String,
+    withAttachments: Bool = false,
     _ create: (ClientCore) async throws -> (sessionID: String, startError: CoreError?)
   ) async {
+    if case .created(_, .some) = phase {
+      pendingFirstMessage = firstMessage
+      await retryFirstMessage()
+      return
+    }
     await runCreation {
       let (sessionID, startError) = try await create(core)
       if let startError { return created(sessionID, pending: firstMessage, error: startError) }
+      if withAttachments, !attachments.isEmpty {
+        pendingFirstMessage = firstMessage
+        await finishFirstMessage(sessionID: sessionID, text: firstMessage)
+        return
+      }
       guard !firstMessage.trimmed.isEmpty else { return created(sessionID) }
       let store = conversation?(sessionID)
       let pendingRow = store?.showSending(firstMessage)
-      created(sessionID, pending: firstMessage)
       do {
         store?.messageAccepted(
           pendingRow, try await core.sendFirstMessage(sessionId: sessionID, text: firstMessage))
-        pendingFirstMessage = nil
+        created(sessionID)
       } catch {
         store?.messageNotSent(pendingRow)
         created(sessionID, pending: firstMessage, error: coreError(error))
@@ -191,6 +459,15 @@ public enum CreationPhase: Equatable, Sendable {
     guard case .created(let sessionID, .some) = phase, let text = pendingFirstMessage else {
       return
     }
+    let token: UInt64
+    if let existing = activeSubmissionToken {
+      token = existing
+    } else if let claimed = claimSubmission() {
+      token = claimed
+    } else {
+      return
+    }
+    defer { if activeSubmissionToken == token { activeSubmissionToken = nil } }
     phase = .creating
     await finishFirstMessage(sessionID: sessionID, text: text)
   }
@@ -198,12 +475,24 @@ public enum CreationPhase: Equatable, Sendable {
   public func acknowledgeUncertain() { if case .uncertain = phase { phase = .editing } }
   /// Returns the form to editing after a failure or a finished creation.
   public func reset() {
-    guard canCreate else { return }
+    guard activeSubmissionToken == nil else { return }
+    if case .creating = phase { return }
+    if case .uncertain = phase { return }
     if case .created = phase { (attachments, stagedItems, uploadComposer) = ([], [:], nil) }
     (pendingFirstMessage, phase) = (nil, .editing)
   }
-  /// Stages a file for the first message.
-  public func stageAttachment(_ attachment: PendingAttachment) { attachments.append(attachment) }
+  /// Maximum staged attachment count and total size for a first message.
+  public static let maxAttachmentCount = 8
+  public static let maxAttachmentsBytes = 50 * 1_024 * 1_024
+  /// Stages a file for the first message; returns `false` if upload limits would be exceeded.
+  @discardableResult
+  public func stageAttachment(_ attachment: PendingAttachment) -> Bool {
+    guard attachments.count < Self.maxAttachmentCount,
+      attachments.reduce(attachment.data.count, { $0 + $1.data.count }) <= Self.maxAttachmentsBytes
+    else { return false }
+    attachments.append(attachment)
+    return true
+  }
   /// Stages a text paste within the limits of the first-message upload draft.
   public func stagePastedText(filename: String, data: Data) -> Bool {
     stagePastedFile(filename: filename, mediaType: "text/plain", data: data, isTextPaste: true)
@@ -214,11 +503,9 @@ public enum CreationPhase: Equatable, Sendable {
     -> UUID?
   {
     let mib = 1_024 * 1_024
-    guard attachments.count < 8, !isTextPaste || data.count <= 10 * mib,
-      attachments.reduce(data.count, { $0 + $1.data.count }) <= 50 * mib
-    else { return nil }
+    guard !isTextPaste || data.count <= 10 * mib else { return nil }
     let att = PendingAttachment(filename: filename, mediaType: mediaType, data: data)
-    stageAttachment(att)
+    guard stageAttachment(att) else { return nil }
     return att.id
   }
   /// Removes a staged file.
@@ -243,6 +530,10 @@ public enum CreationPhase: Equatable, Sendable {
   public func directory(hostID: String, path: String?) async -> Result<
     HostDirectoryListing, CoreError
   > { await tryCore { try await $0.hostDirectory(hostId: hostID, path: path) } }
+  /// Resolves `path` or `hostID`'s home directory without paginating all directory entries.
+  public func probeDirectory(hostID: String, path: String?) async -> Result<String?, CoreError> {
+    await tryCore { try await $0.probeHostDirectory(hostId: hostID, path: path) }
+  }
   /// Creates the session, then sends `firstMessage` to it when it is not blank.
   public func create(_ selection: CreationSelection, title: String, firstMessage: String) async {
     await create(
@@ -257,12 +548,13 @@ public enum CreationPhase: Equatable, Sendable {
         }))
   }
   /// Creates a session running the unsaved custom agent `draft`, starts it on `selection`'s host.
-  public func create(agent draft: AgentDraft, _ selection: CreationSelection, firstMessage: String)
-    async
-  {
-    await createThenSend(firstMessage: firstMessage) {
+  public func create(
+    agent draft: AgentDraft, _ selection: CreationSelection, title: String = "",
+    firstMessage: String
+  ) async {
+    await createThenSend(firstMessage: firstMessage, withAttachments: true) {
       let created = try await $0.createSessionWithAgent(
-        draft: draft, selection: selection, title: "")
+        draft: draft, selection: selection, title: title)
       return (created.receipt.sessionId, created.launch.failureError)
     }
   }
@@ -272,7 +564,16 @@ public enum CreationPhase: Equatable, Sendable {
       mcpServices = .idle
       return
     }
-    await fetch(\.mcpServices, .keep, Core.mcpServices)
+    if let running = mcpLoadTask {
+      await running.value
+      return
+    }
+    let task = Task { @MainActor in
+      await fetch(\.mcpServices, .keep, Core.mcpServices)
+    }
+    mcpLoadTask = task
+    await task.value
+    if mcpLoadTask == task { mcpLoadTask = nil }
   }
   /// Reads the composer's source session fresh, for its title, host, folder and branch.
   public func nestedSource(_ sessionID: String) async -> Result<SessionSummary, CoreError> {
@@ -319,7 +620,12 @@ public enum CreationPhase: Equatable, Sendable {
   /// Why `selection` cannot be created now, or `nil` when it can.
   public func unavailableReason(_ selection: CreationSelection) -> String? {
     withCatalog {
-      creationValidationError(catalog: $0, selection: selection, models: models.value ?? [])
+      if selection.model != nil, !selection.smartRouting, models.isLoading {
+        return "Loading models\u{2026}"
+      }
+      return creationValidationError(
+        catalog: Self.slice($0, agentID: selection.agentId, hostID: selection.hostId),
+        selection: selection, models: models.value ?? [])
     }
   }
   /// Why a nested agent on `selection`'s host cannot be created now.
@@ -327,9 +633,21 @@ public enum CreationPhase: Equatable, Sendable {
     -> String?
   {
     withCatalog {
-      nestedCreationValidationError(
-        catalog: $0, selection: selection, models: models.value ?? [], sourceHostId: sourceHostID)
+      if selection.model != nil, !selection.smartRouting, models.isLoading {
+        return "Loading models\u{2026}"
+      }
+      return nestedCreationValidationError(
+        catalog: Self.slice($0, agentID: selection.agentId, hostID: selection.hostId),
+        selection: selection, models: models.value ?? [], sourceHostId: sourceHostID)
     }
+  }
+  private static func slice(_ catalog: CreationCatalog, agentID: String, hostID: String)
+    -> CreationCatalog
+  {
+    var sliced = catalog
+    sliced.hosts = catalog.hosts.first { $0.hostId == hostID }.map { [$0] } ?? []
+    sliced.agents = catalog.agents.first { $0.id == agentID }.map { [$0] } ?? []
+    return sliced
   }
   private func withCatalog(_ validate: (CreationCatalog) -> String?) -> String? {
     catalog.value.map(validate) ?? "The host and agent list has not loaded."
@@ -439,11 +757,24 @@ private final class ForkReceipt: ForkListener {
   /// What a fork onto a new sandbox can launch with.
   public let sandboxes: SandboxStore
   let core: ClientCore
+  private struct ForkModelsKey: Hashable {
+    let agentID: String
+    let hostID: String?
+    let newSandbox: Bool
+    let provider: String?
+  }
+  private var catalogGeneration = 0
   private var modelsGeneration = 0
-  init(core: ClientCore) { (self.core, sandboxes) = (core, SandboxStore(core: core)) }
-  /// Whether a fork can start now (none in flight, none unacknowledged as uncertain).
+  @ObservationIgnored private var modelsCache: [ForkModelsKey: ForkModelCatalog] = [:]
+  init(core: ClientCore, sandboxes: SandboxStore? = nil) {
+    (self.core, self.sandboxes) = (core, sandboxes ?? SandboxStore(core: core))
+  }
+  /// Whether a fork can start now (none in flight, none finished, none unacknowledged as uncertain).
   public var canFork: Bool {
-    if case .forking = phase { false } else if case .uncertain = phase { false } else { true }
+    switch phase {
+    case .forking, .uncertain, .forked: false
+    case .idle, .failed: true
+    }
   }
   /// Why the request failed or may have landed, for the sheet.
   public var errorMessage: String? {
@@ -454,8 +785,11 @@ private final class ForkReceipt: ForkListener {
   }
   /// Loads the hosts and agents.
   public func loadCatalog(for source: SessionSummary? = nil) async {
+    let gen = bump(\.catalogGeneration)
+    modelsCache.removeAll(keepingCapacity: true)
     catalog = .loading
-    async let session: SessionSummary? = {
+    let core = self.core
+    let sessionTask = Task<SessionSummary?, Never> {
       guard var source, let known = source.configuration,
         known.harness == nil || known.modelReported != true || known.inferenceConfigured == nil,
         let fresh = try? await core.configurationSnapshot(sessionId: source.id),
@@ -463,9 +797,11 @@ private final class ForkReceipt: ForkListener {
       else { return source }
       source.configuration = settings
       return source
-    }()
-    let result: Load<CreationCatalog> = await .fetch { try await core.creationCatalog() }
-    (original, catalog) = (await session, result)
+    }
+    let catalogTask = Task { await Load.fetch { try await core.creationCatalog() } }
+    let (loadedOriginal, loadedCatalog) = (await sessionTask.value, await catalogTask.value)
+    guard gen == catalogGeneration else { return }
+    (original, catalog) = (loadedOriginal, loadedCatalog)
   }
   /// Loads the destination's models. The original agent may be private to its session.
   public func loadModels(
@@ -478,10 +814,22 @@ private final class ForkReceipt: ForkListener {
       (modelsGeneration, models) = (modelsGeneration + 1, .idle)
       return
     }
+    let key = ForkModelsKey(
+      agentID: agentID, hostID: newSandbox ? nil : hostID, newSandbox: newSandbox,
+      provider: provider)
+    if let cached = modelsCache[key] {
+      modelsGeneration += 1
+      models = .loaded(cached)
+      return
+    }
+    let catGen = catalogGeneration
     await load(\.models, gen: \.modelsGeneration) {
       try await $0.forkModels(
         agent: agent, source: original?.configuration, hostId: newSandbox ? nil : hostID,
         provider: provider)
+    }
+    if case .loaded(let loaded) = models, catGen == catalogGeneration {
+      modelsCache[key] = loaded
     }
   }
   /// Verifies a path or resolves the host's home without listing a whole directory.
@@ -663,19 +1011,21 @@ public enum HarnessFixPhase: Equatable, Sendable {
   /// The flow's phase.
   public private(set) var phase: HarnessFixPhase = .idle
   /// A Check Again is in flight.
-  public private(set) var isChecking = false
+  public var isChecking: Bool { checkingRun != nil }
+  private var checkingRun: Int?
   @ObservationIgnored let core: ClientCore
   @ObservationIgnored private let setup: HarnessSetupStore
   @ObservationIgnored private let pollInterval: Duration
   @ObservationIgnored private var poll: Task<Void, Never>?
-  @ObservationIgnored private var activeLogin: (hostID: String, harness: String, id: String)?
+  @ObservationIgnored private var activeLogin:
+    (hostID: String, harness: String, id: String, owned: Bool)?
   @ObservationIgnored private var run = 0
   init(core: ClientCore, setup: HarnessSetupStore, pollInterval: Duration = .seconds(2)) {
     (self.core, self.setup, self.pollInterval) = (core, setup, pollInterval)
   }
   isolated deinit {
     poll?.cancel()
-    if let login = activeLogin {
+    if let login = activeLogin, login.owned {
       let core = core
       Task {
         await Self.cancelLogin(
@@ -704,47 +1054,60 @@ public enum HarnessFixPhase: Equatable, Sendable {
     await runStep("Starting sign-in on \(host)\u{2026}") { id in
       let outcome = try await core.startHarnessLogin(hostId: hostID, harness: kind)
       let loginID: String
+      let owned: Bool
       switch outcome {
       case .started(let login):
-        loginID = login.loginId
+        (loginID, owned) = (login.loginId, true)
         if id == run { phase = .deviceCode(login) }
       case .busy(let busyID):
-        loginID = busyID
+        (loginID, owned) = (busyID, false)
         if id == run { phase = .waitingForOtherSignIn }
       }
       guard id == run else {
-        await cancelLogin(hostID: hostID, harness: kind, loginID: loginID)
+        if owned { await cancelLogin(hostID: hostID, harness: kind, loginID: loginID) }
         return
       }
-      activeLogin = (hostID, kind, loginID)
+      activeLogin = (hostID, kind, loginID, owned)
+      let interval = pollInterval
       poll = Task { [weak self] in
-        while !Task.isCancelled, let self, id == run {
+        var consecutiveErrors = 0
+        while !Task.isCancelled {
           do {
-            try await Task.sleep(for: pollInterval)
-            let status = try await core.harnessLoginStatus(
+            try await Task.sleep(for: interval)
+          } catch { return }
+          guard let self, id == self.run else { return }
+          do {
+            let status = try await self.core.harnessLoginStatus(
               hostId: hostID, harness: kind, loginId: loginID)
-            guard id == run else { return }
+            guard id == self.run else { return }
+            consecutiveErrors = 0
             switch status.state {
             case .pending: continue
             case .succeeded:
-              activeLogin = nil
+              self.activeLogin = nil
               var snapshot = status.snapshot
-              if snapshot.harnesses == nil {
-                snapshot = try await core.refreshHarnesses(hostId: hostID)
+              if snapshot.harnesses == nil,
+                let refreshed = try? await self.core.refreshHarnesses(hostId: hostID)
+              {
+                snapshot = refreshed
               }
-              guard id == run else { return }
-              setup.apply(snapshot, hostID: hostID)
-              let identity = setup.detail(harness: kind, name: name, hostID: hostID)?.account?
+              guard id == self.run else { return }
+              self.setup.apply(snapshot, hostID: hostID)
+              let identity = self.setup.detail(harness: kind, name: name, hostID: hostID)?.account?
                 .identity
-              phase = .done(
+              self.phase = .done(
                 "\(name) is ready on \(host)." + (identity.map { " Signed in as \($0)." } ?? ""))
             case .failed, .cancelled, .expired:
-              (activeLogin, phase) = (nil, .failed(status.error ?? "The sign-in did not complete."))
+              (self.activeLogin, self.phase) = (
+                nil, .failed(status.error ?? "The sign-in did not complete.")
+              )
             }
             return
           } catch is CancellationError { return } catch {
-            activeLogin = nil
-            fail(error, run: id)
+            consecutiveErrors += 1
+            if consecutiveErrors < 3 { continue }
+            self.activeLogin = nil
+            self.fail(error, run: id)
             return
           }
         }
@@ -753,9 +1116,10 @@ public enum HarnessFixPhase: Equatable, Sendable {
   }
   /// Asks the host to check the harness again after a command run there.
   public func checkAgain(detail: HarnessDetail, hostID: String) async {
-    guard !isChecking else { return }
-    isChecking = true
-    defer { isChecking = false }
+    guard checkingRun == nil else { return }
+    let myRun = run
+    checkingRun = myRun
+    defer { if checkingRun == myRun { checkingRun = nil } }
     await runStep { id in
       let snapshot = try await core.refreshHarnesses(hostId: hostID)
       guard id == run else { return }
@@ -772,14 +1136,17 @@ public enum HarnessFixPhase: Equatable, Sendable {
   /// Stops the flow: stops polling and cancels a pending sign-in on the host.
   public func cancel() {
     run += 1
+    checkingRun = nil
     poll?.cancel()
     poll = nil
     if let login = activeLogin {
       activeLogin = nil
-      let core = core
-      Task {
-        await Self.cancelLogin(
-          core: core, hostID: login.hostID, harness: login.harness, loginID: login.id)
+      if login.owned {
+        let core = core
+        Task {
+          await Self.cancelLogin(
+            core: core, hostID: login.hostID, harness: login.harness, loginID: login.id)
+        }
       }
     }
     set(\.phase, .idle)
@@ -810,8 +1177,10 @@ public enum HarnessFixPhase: Equatable, Sendable {
   private static let logger = Logger(subsystem: "ai.omnigent", category: "harness-fix")
 }
 extension ConnectionStore {
-  /// A fork store for one sheet.
-  public func makeForkStore() -> ForkStore? { core.map(ForkStore.init) }
+  /// A fork store for one sheet, sharing the server's sandbox cache.
+  public func makeForkStore() -> ForkStore? {
+    core.map { ForkStore(core: $0, sandboxes: sandboxes()) }
+  }
   /// Harness setup for this server: a new store each time a setup sheet opens.
   public func harnessSetup() -> HarnessSetupStore? {
     guard let core else { return nil }

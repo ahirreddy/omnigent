@@ -41,7 +41,7 @@ use crate::macros::{
 };
 use crate::message_cache::{CacheFailureScope, MessageCache};
 use crate::runtime::{Host, Sessions, abort_opt, post};
-use crate::sessions::ProjectSummary;
+use crate::sessions::{ProjectSummary, SidebarVisibility};
 use crate::stream_driver::HistoryMsg;
 
 pub use omnigent_core::attachments::AttachmentPreview;
@@ -593,6 +593,7 @@ session_methods! {
     post refresh_sessions() => Msg::List(ListMsg::Refresh);
     post load_more_sessions() => Msg::List(ListMsg::LoadMore);
     post set_sidebar_shows_archived(shown: bool) => Msg::List(ListMsg::ShowArchived(shown));
+    post set_sidebar_list_scope(visibility: SidebarVisibility, unfiled_only: bool) => Msg::List(ListMsg::SetScope { visibility, unfiled_only });
     post set_open_project_folders(folder_ids: Vec<String>) => Msg::List(ListMsg::OpenFolders(folder_ids.into_iter().collect()));
     post load_project_folder(project: ProjectSummary, next: bool) => Msg::List(ListMsg::LoadFolder(project, next));
     post open_session(session_id: String) => Msg::Open(session_id);

@@ -1,5 +1,6 @@
 public import Foundation
 public import OmnigentPlatform
+import os
 
 #if os(macOS)
   public import AppKit
@@ -207,10 +208,22 @@ enum SettingsDevice { static let name = platformValue(mac: "Mac", ios: "device")
 nonisolated public enum PickerVisibility {
   /// `UserDefaults` key storing the JSON array of hidden agent names.
   public static let key = "omnigent:hidden-picker-agents"
+  private static let cache = OSAllocatedUnfairLock<(raw: String?, names: Set<String>)>(
+    initialState: (nil, []))
   /// Decodes hidden agent names from raw JSON; returns empty on nil or invalid input.
   public static func hiddenNames(_ raw: String?) -> Set<String> {
-    guard let data = raw?.data(using: .utf8), let names = try? JSONDecoder().decode([String].self, from: data) else { return [] }
-    return Set(names)
+    guard let raw, !raw.isEmpty else { return [] }
+    if let hit = cache.withLock({ $0.raw == raw ? $0.names : nil }) { return hit }
+    let parsed: Set<String>
+    if let data = raw.data(using: .utf8),
+      let names = try? JSONDecoder().decode([String].self, from: data)
+    {
+      parsed = Set(names)
+    } else {
+      parsed = []
+    }
+    cache.withLock { $0 = (raw, parsed) }
+    return parsed
   }
   /// Encodes `names` as sorted JSON, or `nil` when empty.
   public static func stored(_ names: Set<String>) -> String? {

@@ -1,6 +1,7 @@
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
+import os
 
 #if os(macOS)
   import AppKit
@@ -40,6 +41,10 @@ struct ConfigurationMenu {
         line.append(contentLabel(configuration.agentTitle, font: Theme.Typography.label, lines: 1))
         line.append(ctx.formDetail("·"))
       }
+    } else if touch && portrait && showsAgent {
+      line.append(
+        contentLabel(configuration.agentTitle, font: ctx.font(.subheadline), lines: 1))
+      line.append(ctx.formDetail("·"))
     }
     if showsModel || portrait || !touch {
       let font =
@@ -150,10 +155,11 @@ struct ConfigurationMenu {
     _ title: String, value: String, id: String, icon: NativeView? = nil, in ctx: NativeViewContext,
     entries: @escaping @MainActor () -> [TabMenuEntry]
   ) -> NativeView {
-    let clickable = ctx.isEnabled && !configuration.isApplying
+    let menuEntries = entries()
+    let clickable = ctx.isEnabled && !configuration.isApplying && !menuEntries.isEmpty
     return pillChip(
       title, value: value, id: id, help: "\(title): \(value)", icon: icon,
-      clickable: clickable, muted: false, in: ctx
+      clickable: clickable, muted: !clickable, in: ctx
     ) { availableChoices(entries()) }
   }
   func statusIndicator(in ctx: NativeViewContext) -> NativeView? {
@@ -358,11 +364,22 @@ nonisolated struct ModelCreator: Hashable, Sendable {
   let id, label: String
   static let other = Self(id: "other", label: "Other models")
   static let browseMinimum = 10
-  private struct Rule {
+  private struct Rule: Sendable {
     let creator: ModelCreator
     let namespaces: [String]
-    let models: String
+    let regex: NSRegularExpression
   }
+  private static func compiled(_ pattern: String) -> NSRegularExpression {
+    // All patterns below are static literals; invalid regexes fail loudly during development.
+    // swiftlint:disable:next force_try
+    try! NSRegularExpression(pattern: pattern)
+  }
+  private static let whitespaceRegex = compiled(#"\s+"#)
+  private static let vendorPrefixRegex = compiled(#"^(?:databricks-|system\.ai\.)"#)
+  private static let regionPrefixRegex = compiled(#"^(?:us|us-gov|eu|apac|jp|au|ca|in|global)\."#)
+  private static let groupsCache = OSAllocatedUnfairLock<
+    (models: [ModelOption], result: [(creator: ModelCreator, models: [ModelOption])])?
+  >(initialState: nil)
   private static let rules: [Rule] = [
     rule(
       "anthropic", "Anthropic", ["anthropic"],
@@ -397,8 +414,14 @@ nonisolated struct ModelCreator: Hashable, Sendable {
   ]
   private static func rule(_ id: String, _ label: String, _ spaces: [String], _ models: String)
     -> Rule
-  { Rule(creator: Self(id: id, label: label), namespaces: spaces, models: models) }
+  { Rule(creator: Self(id: id, label: label), namespaces: spaces, regex: compiled(models)) }
   private static let pathSegments: Set<String> = ["accounts", "models"]
+  private static func replace(_ regex: NSRegularExpression, in text: String, with template: String)
+    -> String
+  {
+    regex.stringByReplacingMatches(
+      in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+  }
   static func of(id: String, model: String?, displayName: String?) -> Self {
     var refs = [model, id].compactMap(\.self)
     if !refs.contains(where: { $0.split(separator: "/").count > 2 }) {
@@ -408,38 +431,37 @@ nonisolated struct ModelCreator: Hashable, Sendable {
   }
   var rank: Int { Self.rules.firstIndex { $0.creator == self } ?? Self.rules.count }
   private static func rule(for reference: String) -> Rule? {
-    var segments = reference.trimmedSpaces.lowercased()
-      .replacingOccurrences(of: #"\s+"#, with: "-", options: .regularExpression)
-      .split(separator: "/").map { seg in
-        String(seg.hasPrefix("~") || seg.hasPrefix("@") ? seg.dropFirst() : seg)
-      }.filter { !$0.isEmpty && !pathSegments.contains($0) }
+    let normalized = replace(whitespaceRegex, in: reference.trimmedSpaces.lowercased(), with: "-")
+    var segments = normalized.split(separator: "/").map { seg in
+      String(seg.hasPrefix("~") || seg.hasPrefix("@") ? seg.dropFirst() : seg)
+    }.filter { !$0.isEmpty && !pathSegments.contains($0) }
     guard let name = segments.popLast() else { return nil }
-    let local =
-      name
-      .replacingOccurrences(
-        of: #"^(?:databricks-|system\.ai\.)"#, with: "", options: .regularExpression
-      )
-      .replacingOccurrences(
-        of: #"^(?:us|us-gov|eu|apac|jp|au|ca|in|global)\."#, with: "", options: .regularExpression)
+    let local = replace(
+      regionPrefixRegex, in: replace(vendorPrefixRegex, in: name, with: ""), with: "")
     if let dot = local.firstIndex(of: "."), let vendor = namespace(String(local[..<dot])) {
       return vendor
     }
     let owner = segments.last.flatMap(namespace)
     if let owner, segments.count > 1 { return owner }
-    return rules.first { local.range(of: $0.models, options: .regularExpression) != nil } ?? owner
+    let localRange = NSRange(local.startIndex..., in: local)
+    return rules.first { $0.regex.firstMatch(in: local, range: localRange) != nil } ?? owner
   }
   private static func namespace(_ name: String) -> Rule? {
     rules.first { $0.namespaces.contains(name) }
   }
   static func groups(_ models: [ModelOption]) -> [(creator: ModelCreator, models: [ModelOption])] {
     guard models.count >= browseMinimum else { return [(.other, models)] }
+    if let cached = groupsCache.withLock({ $0 }), cached.models == models { return cached.result }
     var (order, grouped) = ([ModelCreator](), [ModelCreator: [ModelOption]]())
     for model in models {
       let creator = of(id: model.id, model: model.model, displayName: model.displayName)
       if grouped[creator] == nil { order.append(creator) }
       grouped[creator, default: []].append(model)
     }
-    guard order.count > 1 else { return [(.other, models)] }
-    return order.sorted { $0.rank < $1.rank }.map { ($0, grouped[$0] ?? []) }
+    let result: [(creator: ModelCreator, models: [ModelOption])] =
+      order.count > 1 ? order.sorted { $0.rank < $1.rank }.map { ($0, grouped[$0] ?? []) }
+      : [(.other, models)]
+    groupsCache.withLock { $0 = (models, result) }
+    return result
   }
 }

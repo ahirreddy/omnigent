@@ -39,12 +39,17 @@ client_enums! {
         Title(String), Pinned { pinned: bool, at_ms: u64 }, PinnedAt(PinStamp),
         Archived { archived: bool, delete_worktree: bool }, Project(Option<String>), Muted(bool),
     }
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)] pub enum ListedSessions { #[default] Active, WithArchived }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)] pub enum ListedSessions { #[default] Active, Mine, Shared, Archived, WithArchived }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ListScope {
     Visible,
     Active,
+    Mine,
+    Shared,
+    Archived,
+    UnfiledAll,
+    UnfiledMine,
     Pinned,
 }
 client_records! {
@@ -502,6 +507,11 @@ fns! {
         q.push((EXPAND_FAMILIES.0, EXPAND_FAMILIES.1.into()));
         let extra: &[(&str, &str)] = match scope {
             ListScope::Active => &[("visibility", "all")],
+            ListScope::Mine => &[("visibility", "mine")],
+            ListScope::Shared => &[("visibility", "shared")],
+            ListScope::Archived => &[("visibility", "archived")],
+            ListScope::UnfiledAll => &[("visibility", "all"), ("project", "")],
+            ListScope::UnfiledMine => &[("visibility", "mine"), ("project", "")],
             ListScope::Pinned => &[("visibility", "all"), ("pinned", "true")],
             ListScope::Visible => &[("include_archived", "true"), ("visibility", "all")],
         };
@@ -533,10 +543,22 @@ fn child_link<'a>(session_id: &'a str, event: &'a ServerStreamEvent) -> Option<(
 }
 client_methods! {
     pub async fn listed_page(&self, after: Option<&str>, limit: u32, listed: ListedSessions) -> SessionPage => {
-        let scope = match listed { ListedSessions::Active => ListScope::Active, ListedSessions::WithArchived => ListScope::Visible };
+        let scope = match listed {
+            ListedSessions::Active => ListScope::Active,
+            ListedSessions::Mine => ListScope::Mine,
+            ListedSessions::Shared => ListScope::Shared,
+            ListedSessions::Archived => ListScope::Archived,
+            ListedSessions::WithArchived => ListScope::Visible,
+        };
         let mut page = dispatch!(self, self.list_page(after, limit, scope).await)?;
-        if after.is_none() { lock(&self.state).keep_unlisted_creations(&mut page.sessions); }
+        if after.is_none() && !matches!(listed, ListedSessions::Shared | ListedSessions::Archived) {
+            lock(&self.state).keep_unlisted_creations(&mut page.sessions);
+        }
         Ok(page)
+    };
+    pub async fn unfiled_page(&self, after: Option<&str>, limit: u32, mine_only: bool) -> SessionPage => {
+        let scope = if mine_only { ListScope::UnfiledMine } else { ListScope::UnfiledAll };
+        dispatch!(self, self.list_page(after, limit, scope).await)
     };
     pub async fn pinned_session_page(&self) -> Option<SessionPage> => {
         let page = dispatch!(self, self.list_page(None, PINNED_PAGE_LIMIT, ListScope::Pinned).await)?;

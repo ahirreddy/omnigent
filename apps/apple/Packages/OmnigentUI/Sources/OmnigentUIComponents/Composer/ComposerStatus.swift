@@ -102,10 +102,12 @@ struct ComposerBarStyle: Equatable {
       TranscriptAppearance, ComposerLayoutStyle, LayoutWidth, InterfaceTextSize
     )
   let (locale, theme, flags): (Locale, OmnigentTheme, [Bool])
+  let harnessIconStyle: String?
   init(_ ctx: NativeViewContext) {
     appearance = ctx.transcriptAppearance
     (layout, width, size) = (ctx.composerLayoutStyle, ctx.layoutWidth, ctx.dynamicTypeSize)
     (locale, theme) = (ctx.locale, ctx.omnigentTheme)
+    harnessIconStyle = ctx.settingsDefaults.string(forKey: InterfacePreferences.harnessIconKey)
     flags = [
       ctx.isDark, ctx.isRightToLeft, ctx.isEnabled, ctx.usesPhonePortraitComposer,
       ctx.flattensGlass, ctx.showsModelInSessionToolbar, ctx.showsApprovalsInSessionToolbar,
@@ -149,9 +151,12 @@ final class ComposerStatus: NativeSlot {
       tray?.contextFraction != nil, tray?.indicators.goal != nil, state.approvalModes != nil,
       cli && state.isRunning, ctx.composerFillsWindow, details,
     ]
+    let layoutContext: ExecutionContext? =
+      (kind == .footer && !details && state.purpose == .start && state.hosts?.isLocked == false)
+      ? nil : state.context
     let key = Layout(
       style: ComposerBarStyle(ctx), options: .init(actions), purpose: state.purpose,
-      hosts: state.hosts, context: state.context, directory: tray?.directory, branch: tray?.branch,
+      hosts: state.hosts, context: layoutContext, directory: tray?.directory, branch: tray?.branch,
       isEditable: isEditable, readOnly: state.isReadOnly, flags: flags, warnings: warnings,
       palette: cli ? ctx.cliPalette : nil)
     let restyle = layout?.style != key.style || layout?.palette != key.palette

@@ -63,6 +63,9 @@ struct LaunchSkillsRequest: Hashable {
   var limitsMachines = false
   var allowedMachineIDs: Set<String> = []
   @ObservationIgnored var hostCheckInterval = Duration.seconds(2)
+  @ObservationIgnored var lastSubmittedToken: UInt64?
+  @ObservationIgnored private var reloadTask: Task<Void, Never>?
+  @ObservationIgnored private var folderTask: Task<Void, Never>?
   enum DefaultsKey {
     static let host = "omnigent:new-session:last-host"
     static let agent = "omnigent:new-session:last-agent"
@@ -82,35 +85,101 @@ struct LaunchSkillsRequest: Hashable {
     if creation.catalog.value == nil { await creation.loadCatalog() }
     guard let catalog = creation.catalog.value else { return }
     applyDefaults(catalog)
-    await reloadChoices(creation, selection)
-    await loadMcpServices(creation)
+    async let choices: Void = reloadChoices(creation, selection)
+    async let mcp: Void = loadMcpServices(creation)
+    _ = await (choices, mcp)
+  }
+  static func prewarm(_ creation: CreationStore) async {
+    if creation.catalog == .idle { await creation.loadCatalog() }
+    guard let catalog = creation.catalog.value else { return }
+    let form = NewSessionForm()
+    form.applyDefaults(catalog)
+    let sandboxChoice: NewSandboxChoice? =
+      form.isSandbox
+      ? NewSandboxChoice(
+        provider: form.sandbox.option(catalog)?.provider ?? catalog.defaultSandboxProvider)
+      : nil
+    let hostID =
+      form.isSandbox
+      ? NewSessionAdapter.sandboxHostID(sandboxChoice?.provider)
+      : form.selection.hostId
+    let agentIDs = Self.prewarmAgentIDs(
+      catalog: catalog, hostID: hostID, primary: form.selection.agentId)
+    let targetHost = form.selection.hostId
+    let workspacesTask: Task<Void, Never>? =
+      !form.isSandbox && !targetHost.isEmpty
+      ? Task { await creation.prewarmWorkspaces(hostID: targetHost) } : nil
+    let modelsTask: Task<Void, Never>? =
+      !agentIDs.isEmpty
+      ? Task {
+        await creation.prewarmModels(
+          agentIDs: agentIDs, hostID: targetHost, sandbox: sandboxChoice)
+      } : nil
+    let mcpTask: Task<Void, Never>? =
+      creation.mcpServices == .idle ? Task { await creation.loadMcpServices() } : nil
+    await workspacesTask?.value
+    await modelsTask?.value
+    await mcpTask?.value
+  }
+  private static func prewarmAgentIDs(
+    catalog: CoreCatalog, hostID: String, primary: String
+  ) -> [String] {
+    let agents = NewSessionAdapter.agents(catalog, hostID: hostID)
+    var ordered: [String] = []
+    if !primary.isEmpty { ordered.append(primary) }
+    for choice in agents.choices where choice.unavailableReason == nil
+      && agents.groups[choice.id] == .harness && !ordered.contains(choice.id)
+    {
+      ordered.append(choice.id)
+    }
+    return Array(ordered.prefix(6))
+  }
+  private func prewarmAlternativeHarnesses(_ creation: CreationStore) {
+    guard let catalog = creation.catalog.value else { return }
+    let sandboxChoice: NewSandboxChoice? =
+      isSandbox
+      ? NewSandboxChoice(
+        provider: sandbox.option(catalog)?.provider ?? catalog.defaultSandboxProvider)
+      : nil
+    let hostID =
+      isSandbox
+      ? NewSessionAdapter.sandboxHostID(sandboxChoice?.provider)
+      : selection.hostId
+    let others = Self.prewarmAgentIDs(catalog: catalog, hostID: hostID, primary: selection.agentId)
+      .filter { $0 != selection.agentId }
+    guard !others.isEmpty else { return }
+    let targetHost = selection.hostId
+    Task(priority: .utility) { @MainActor in
+      await creation.prewarmModels(agentIDs: others, hostID: targetHost, sandbox: sandboxChoice)
+    }
   }
   func applyDefaults(_ catalog: CoreCatalog) {
+    let hosts = catalog.hosts.filter { offersMachine($0.hostId) }
     let rememberedHost = preferences.string(forKey: DefaultsKey.host).flatMap { id in
-      catalog.hosts.contains { $0.hostId == id && $0.isAvailable } ? id : nil
+      hosts.contains { $0.hostId == id && $0.isAvailable } ? id : nil
     }
     if !didDefaultToSandbox {
       didDefaultToSandbox = true
-      let offered = sandboxProviderOptions(catalog: catalog)
+      let offered = NewSessionAdapter.sandboxOptions(catalog)
       let last = preferences.string(forKey: DefaultsKey.sandboxProvider)
       if !hostWasChosen, !isSandbox, !startsPendingAgent, !offered.isEmpty, rememberedHost == nil,
-        last != nil || !catalog.hosts.contains(where: \.isAvailable)
+        last != nil || !hosts.contains(where: \.isAvailable)
       {
         sandbox.provider = (offered.first { ($0.provider ?? "") == last } ?? offered[0]).provider
         isSandbox = true
       }
     }
-    let hosts = catalog.hosts.filter { offersMachine($0.hostId) }
     if !hostWasChosen, !hosts.contains(where: { $0.hostId == selection.hostId && $0.isAvailable }) {
       let fallback = hosts.first(where: \.isAvailable) ?? hosts.first
-      let next =
-        rememberedHost.flatMap { offersMachine($0) ? $0 : nil } ?? fallback?.hostId
-        ?? selection.hostId
+      let next = rememberedHost ?? fallback?.hostId ?? selection.hostId
       if !selection.hostId.isEmpty, next != selection.hostId { forgetFolder() }
       selection.hostId = next
     }
     guard !agentWasChosen, !startsPendingAgent else { return }
-    let ordered = NewSessionAdapter.agents(catalog, hostID: selection.hostId).choices
+    let pickerHostID =
+      isSandbox
+      ? NewSessionAdapter.sandboxHostID(sandbox.option(catalog)?.provider) : selection.hostId
+    let ordered = NewSessionAdapter.agents(catalog, hostID: pickerHostID).choices
     let ready = ordered.filter { $0.unavailableReason == nil }.map(\.id)
     let remembered = preferences.string(forKey: DefaultsKey.agent).flatMap { id in
       catalog.agents.contains { $0.id == id } ? id : nil
@@ -123,15 +192,18 @@ struct LaunchSkillsRequest: Hashable {
     let agent = readyRemembered ?? readyConfigured ?? ready.first ?? remembered ?? fallback ?? ""
     if agent != selection.agentId { resetAgent(agent, in: &selection) }
   }
-  func scheduleReload(_ creation: CreationStore) {
+  func scheduleReload(_ creation: CreationStore, force: Bool = false) {
+    reloadTask?.cancel()
     let selection = selection
-    Task { await reloadChoices(creation, selection) }
+    reloadTask = Task { await reloadChoices(creation, selection, force: force) }
   }
   func chooseHost(_ hostID: String, _ creation: CreationStore) {
     hostWasChosen = true
     if hostID != selection.hostId {
+      (selection.model, selection.reasoningEffort) = (nil, nil)
       forgetFolder()
-      Task { await creation.folderChanged(hostID: hostID, path: "") }
+      folderTask?.cancel()
+      folderTask = Task { await creation.folderChanged(hostID: hostID, path: "") }
     }
     selection.hostId = hostID
     if let catalog = creation.catalog.value { applyDefaults(catalog) }
@@ -139,10 +211,17 @@ struct LaunchSkillsRequest: Hashable {
   }
   func chooseHostRow(_ rowID: String, _ creation: CreationStore) {
     if let provider = NewSessionAdapter.sandboxProvider(hostID: rowID) {
+      hostWasChosen = true
+      selection.planMode = false
+      if !isSandbox || sandbox.provider != provider {
+        (selection.model, selection.reasoningEffort) = (nil, nil)
+      }
       if sandbox.provider != provider { sandbox.profile = nil }
       (sandbox.provider, isSandbox) = (provider, true)
+      if let catalog = creation.catalog.value { applyDefaults(catalog) }
       scheduleReload(creation)
     } else {
+      if isSandbox { (selection.model, selection.reasoningEffort) = (nil, nil) }
       isSandbox = false
       chooseHost(rowID, creation)
     }
@@ -154,7 +233,7 @@ struct LaunchSkillsRequest: Hashable {
   }
   func resetAgent(_ agentID: String, in selection: inout OmnigentCoreFFI.CreationSelection) {
     (selection.agentId, selection.model, selection.reasoningEffort) = (agentID, nil, nil)
-    (selection.approvalMode, selection.planMode) = (nil, false)
+    (selection.approvalMode, selection.planMode, selection.smartRouting) = (nil, false, false)
   }
   func reloadCatalog(_ creation: CreationStore) async {
     await creation.loadCatalog()
@@ -169,7 +248,8 @@ struct LaunchSkillsRequest: Hashable {
     (folder, worktree) = (path, .none)
     applyWorktree()
     let hostID = selection.hostId
-    Task { await creation.folderChanged(hostID: hostID, path: path) }
+    folderTask?.cancel()
+    folderTask = Task { await creation.folderChanged(hostID: hostID, path: path) }
   }
   private func forgetFolder() {
     (folder, worktree, seededFolderHost) = ("", .none, nil)
@@ -181,6 +261,8 @@ struct LaunchSkillsRequest: Hashable {
   }
   func start(_ creation: CreationStore, text: String) {
     if nested != nil { return startNested(creation, text: text) }
+    guard let token = creation.claimSubmission() else { return }
+    lastSubmittedToken = token
     if isSandbox {
       preferences.set(sandbox.provider ?? "", forKey: DefaultsKey.sandboxProvider)
       if let profile = sandbox.profile {
@@ -202,7 +284,7 @@ struct LaunchSkillsRequest: Hashable {
         await creation.createInSandbox(
           selection, target: target, title: title, firstMessage: message)
       } else if let draft = pendingAgent, selection.agentId == Self.pendingAgentID {
-        await creation.create(agent: draft, selection, firstMessage: message)
+        await creation.create(agent: draft, selection, title: title, firstMessage: message)
       } else {
         await creation.create(selection, title: title, firstMessage: message)
       }
@@ -214,16 +296,18 @@ struct LaunchSkillsRequest: Hashable {
       host.status == "online", host.sandboxProvider == nil
     else { return nil }
     let (agentID, hostID) = (selection.agentId, selection.hostId)
-    if creationUnavailableReason(catalog: catalog, agentId: agentID, hostId: hostID) != nil {
+    let sliced = NewSessionAdapter.sliced(catalog, agentID: agentID, hostID: hostID)
+    if creationUnavailableReason(catalog: sliced, agentId: agentID, hostId: hostID) != nil {
       return ("\(agent.name) isn't ready on \(host.name).", agent.name)
     }
-    return creationReadinessWarning(catalog: catalog, agentId: agentID, hostId: hostID).map {
+    return creationReadinessWarning(catalog: sliced, agentId: agentID, hostId: hostID).map {
       ($0, agent.name)
     }
   }
   func needsHost(_ creation: CreationStore) -> Bool {
     guard !isSandbox, let catalog = creation.catalog.value else { return false }
-    return !catalog.managedSandboxes && !catalog.hosts.contains(where: \.isAvailable)
+    return !catalog.managedSandboxes
+      && !catalog.hosts.contains { $0.isAvailable && offersMachine($0.hostId) }
   }
   func waitForHost(_ creation: CreationStore) async {
     guard needsHost(creation) else { return }
@@ -247,12 +331,16 @@ struct LaunchSkillsRequest: Hashable {
     {
       return { [self] in selection.approvalMode = selection.approvalMode == "plan" ? nil : "plan" }
     }
-    guard creationStartsInPlanMode(catalog: catalog, agentId: agent.id) else { return nil }
+    guard creationStartsInPlanMode(
+      catalog: NewSessionAdapter.sliced(catalog, agentID: agent.id, hostID: ""),
+      agentId: agent.id)
+    else { return nil }
     return { [self] in selection.planMode.toggle() }
   }
   var isPlanOn: Bool { selection.approvalMode == "plan" || selection.planMode }
   func attachmentChips(_ creation: CreationStore) -> [OmnigentUIComponents.DraftAttachment] {
-    creation.attachments.map {
+    guard !isSandbox else { return [] }
+    return creation.attachments.map {
       OmnigentUIComponents.DraftAttachment(
         id: $0.id.uuidString, title: $0.filename,
         kind: UTType(mimeType: $0.mediaType ?? "")?.conforms(to: .image) == true ? .image : .file,
@@ -261,11 +349,16 @@ struct LaunchSkillsRequest: Hashable {
     }
   }
   func stage(_ inputs: [ComposerAttachmentInput], in creation: CreationStore) {
+    guard !isSandbox else { return }
     for input in inputs {
       do {
         let file = try input.contents()
-        creation.stageAttachment(
+        let added = creation.stageAttachment(
           PendingAttachment(filename: file.name, mediaType: file.mediaType, data: file.data))
+        if !added {
+          attachmentError =
+            "Attachments are limited to \(CreationStore.maxAttachmentCount) files and 50 MB total."
+        }
       } catch {
         attachmentError = "Could not read \(input.suggestedName): \(error.localizedDescription)"
       }
@@ -273,11 +366,13 @@ struct LaunchSkillsRequest: Hashable {
   }
   func options(_ creation: CreationStore, projects: [ProjectSummary] = []) -> NewSessionOptions {
     let notice = harnessNotice(creation)
+    let catalog = creation.catalog.value
     var options = NewSessionOptions(
       folder: folder.isEmpty ? nil : folder,
       recentFolders: (creation.workspaces.value ?? []).map(\.path), isSandbox: isSandbox,
-      repositories: sandbox.repositoriesState(creation.catalog.value, sandboxes: sandboxes),
-      profiles: sandbox.profilesState(creation.catalog.value, sandboxes: sandboxes),
+      repositories: isSandbox
+        ? sandbox.repositoriesState(catalog, sandboxes: sandboxes) : SandboxRepositoriesState(),
+      profiles: isSandbox ? sandbox.profilesState(catalog, sandboxes: sandboxes) : nil,
       offersWorktrees: !(creation.worktrees.value ?? []).isEmpty,
       worktrees: NewSessionAdapter.worktrees(creation.worktrees.value ?? []), worktree: worktree,
       harnessNotice: notice?.text, setUpName: notice?.name, isPlanMode: isPlanOn,
@@ -288,18 +383,20 @@ struct LaunchSkillsRequest: Hashable {
     options.projects = nested == nil ? projects.map(\.name) : []
     return options
   }
-  func reloadChoices(_ creation: CreationStore, _ selection: OmnigentCoreFFI.CreationSelection)
-    async
-  {
-    guard isSandbox else {
-      await creation.selectionChanged(selection)
-      return
+  func reloadChoices(
+    _ creation: CreationStore, _ selection: OmnigentCoreFFI.CreationSelection, force: Bool = false
+  ) async {
+    if isSandbox {
+      let catalog = creation.catalog.value
+      await creation.selectionChanged(
+        selection,
+        sandbox: NewSandboxChoice(
+          provider: sandbox.option(catalog)?.provider ?? catalog?.defaultSandboxProvider),
+        force: force)
+    } else {
+      await creation.selectionChanged(selection, force: force)
     }
-    let catalog = creation.catalog.value
-    await creation.selectionChanged(
-      selection,
-      sandbox: NewSandboxChoice(
-        provider: sandbox.option(catalog)?.provider ?? catalog?.defaultSandboxProvider))
+    prewarmAlternativeHarnesses(creation)
   }
   func defaultSandboxProfile(_ catalog: CoreCatalog?) async {
     guard isSandbox, sandbox.profile == nil, let sandboxes,
@@ -311,10 +408,20 @@ struct LaunchSkillsRequest: Hashable {
       sandboxes.profiles[provider]?.value?.defaultProfileId
     )
     let candidates = [last, serverDefault].compactMap(\.self)
-    for id in candidates where !offered.contains(where: { $0.id == id }) {
-      await sandboxes.checkProfile(provider, id: id)
+    var uniqueMissing: [String] = []
+    for id in candidates
+    where !offered.contains(where: { $0.id == id }) && !uniqueMissing.contains(id) {
+      uniqueMissing.append(id)
     }
-    guard sandbox.profile == nil else { return }
+    if !uniqueMissing.isEmpty {
+      let checks = uniqueMissing.map { id in
+        Task { @MainActor in await sandboxes.checkProfile(provider, id: id) }
+      }
+      for task in checks { await task.value }
+    }
+    guard !Task.isCancelled, isSandbox, sandbox.profile == nil,
+      sandbox.profileProvider(catalog) == provider
+    else { return }
     var lookedUp: [String: SandboxProfileOption] = [:]
     for id in candidates {
       let key = SandboxStore.profileKey(provider: provider, id: id)
@@ -336,7 +443,7 @@ struct LaunchSkillsRequest: Hashable {
     if let sandboxes, let provider = sandbox.profileProvider(creation.catalog.value) {
       await sandboxes.reloadProfiles(provider)
     }
-    await reloadChoices(creation, selection)
+    await reloadChoices(creation, selection, force: true)
   }
   func rememberAgent() {
     if !selection.agentId.isEmpty, selection.agentId != Self.pendingAgentID {
@@ -353,19 +460,19 @@ struct LaunchSkillsRequest: Hashable {
   func seedFolder(_ creation: CreationStore, list: ListStore) async {
     let hostID = selection.hostId
     guard !isSandbox, folder.isEmpty, !hostID.isEmpty, seededFolderHost != hostID,
+      selectedHost(creation)?.isAvailable == true,
       list.isLoaded || list.lastError != nil
     else { return }
     if seedNestedFolder(creation, hostID: hostID) { return }
-    let sessions = filterSessions(sessions: Array(list.sessionsByID.values), text: "", filter: .all)
-    if let recent = sessions.filter({
-      $0.configuration?.hostId == hostID && $0.workspace.hasPrefix("/")
+    if let recent = list.sessionsByID.values.lazy.filter({
+      !$0.isArchived && $0.configuration?.hostId == hostID && $0.workspace.hasPrefix("/")
     }).max(by: { ($0.updatedAt, $0.id) < ($1.updatedAt, $1.id) })?.workspace {
       seededFolderHost = hostID
       selectFolder(creation, recent)
       return
     }
-    if case .success(let home) = await creation.directory(hostID: hostID, path: nil),
-      let path = home.path, folder.isEmpty, selection.hostId == hostID
+    if case .success(let path?) = await creation.probeDirectory(hostID: hostID, path: nil),
+      !Task.isCancelled, !isSandbox, folder.isEmpty, selection.hostId == hostID
     {
       seededFolderHost = hostID
       selectFolder(creation, path)
@@ -373,7 +480,7 @@ struct LaunchSkillsRequest: Hashable {
   }
   func composerState(
     _ creation: CreationStore, connection: ConnectionStore, launch: LaunchCompletionsStore? = nil,
-    submitWithCommandReturn: Bool = false
+    submitWithCommandReturn: Bool = false, nestedChoices cachedNestedChoices: NestedHostChoices? = nil
   ) -> ComposerViewState {
     let catalog = creation.catalog.value
     let hostID =
@@ -395,9 +502,11 @@ struct LaunchSkillsRequest: Hashable {
       modelOptions: startsPendingAgent ? [] : NewSessionAdapter.models(creation.models.value ?? []),
       selectedModelId: selection.model, selectedEffort: selection.reasoningEffort)
     (config.agentGroups, config.smartRouting) = (agents?.groups ?? [:], smartRouting(catalog))
+    config.errorMessage = startsPendingAgent ? nil : creation.models.error?.message
     if pendingChoice != nil { config.agentGroups[Self.pendingAgentID] = .custom }
+    let resolvedNestedChoices = cachedNestedChoices ?? nestedChoices(creation)
     let hosts =
-      nestedChoices(creation).map { NewSessionAdapter.nestedHosts(catalog, choices: $0) }
+      resolvedNestedChoices.map { NewSessionAdapter.nestedHosts(catalog, choices: $0) }
       ?? NewSessionAdapter.hosts(catalog).filter {
         NewSessionAdapter.sandboxProvider(hostID: $0.id) != nil || offersMachine($0.id)
       }
@@ -411,8 +520,8 @@ struct LaunchSkillsRequest: Hashable {
         .failed(message: error)
       } else {
         switch creation.phase {
-        case .editing, .created(_, nil): .idle
-        case .creating: .sending
+        case .editing: .idle
+        case .creating, .created(_, nil): .sending
         case .failed(let error): .failed(message: error.message)
         case .uncertain(let error):
           .uncertain(
@@ -422,6 +531,7 @@ struct LaunchSkillsRequest: Hashable {
             message: "The session was created, but the first message failed: \(error.message)")
         }
       }
+    let approvalModes = approvalChoices(agent)
     let availability: ComposerAvailability =
       switch creation.catalog {
       case .idle, .loading: .unavailable(reason: "Loading hosts and agents\u{2026}")
@@ -431,32 +541,37 @@ struct LaunchSkillsRequest: Hashable {
           if nested == nil, let problem = mcpProblem(creation) {
             return .unavailable(reason: problem)
           }
-          let problem: String? =
-            if isSandbox {
+          let problem: String?
+          if isSandbox {
+            problem =
               selectedAgent(creation) == nil || startsPendingAgent
-                ? "Choose an agent." : sandbox.problem(catalog, sandboxes: sandboxes)
-            } else if startsPendingAgent {
-              pendingAgentProblem(creation)
-            } else if needsHost(creation) {
-              "Connect a host to run agents on."
-            } else if selection.workspace.isEmpty { "Choose the folder the session works in." } else
-            {
+              ? "Choose an agent." : sandbox.problem(catalog, sandboxes: sandboxes)
+          } else if startsPendingAgent {
+            problem = pendingAgentProblem(creation)
+          } else if needsHost(creation) {
+            problem = "Connect a host to run agents on."
+          } else if selection.workspace.isEmpty {
+            problem = "Choose the folder the session works in."
+          } else {
+            let effective = startingSelection(creation, approvalModes: approvalModes)
+            problem =
               nested.map {
-                creation.nestedUnavailableReason(selection, sourceHostID: $0.sourceHostID)
-              } ?? creation.unavailableReason(selection)
-            }
+                creation.nestedUnavailableReason(effective, sourceHostID: $0.sourceHostID)
+              } ?? creation.unavailableReason(effective)
+          }
           return problem.map { .unavailable(reason: $0) } ?? .available
         }()
       }
     let (host, server) = (selectedHost(creation), connection.connectedServer)
     let contextProblem = catalog.flatMap { cat in
-      nested.map {
+      let sliced = NewSessionAdapter.sliced(cat, agentID: selection.agentId, hostID: selection.hostId)
+      return nested.map {
         nestedUnavailableReason(
-          catalog: cat, agentId: selection.agentId, hostId: selection.hostId,
+          catalog: sliced, agentId: selection.agentId, hostId: selection.hostId,
           sourceHostId: $0.sourceHostID)
       }
         ?? creationUnavailableReason(
-          catalog: cat, agentId: selection.agentId, hostId: selection.hostId)
+          catalog: sliced, agentId: selection.agentId, hostId: selection.hostId)
     }
     let context = ExecutionContext(
       agent: nil, harness: agent?.harness,
@@ -476,7 +591,7 @@ struct LaunchSkillsRequest: Hashable {
     var state = ComposerViewState(
       availability: availability, delivery: delivery, attachments: attachmentChips(creation),
       acceptsAttachments: !isSandbox, configuration: config, placeholder: placeholder,
-      hosts: ComposerHosts(hosts: hosts, selectedID: hostID), approvalModes: approvalChoices(agent),
+      hosts: ComposerHosts(hosts: hosts, selectedID: hostID), approvalModes: approvalModes,
       purpose: .start, context: context)
     state.submitWithCommandReturn = submitWithCommandReturn
     if let launch {
@@ -488,7 +603,9 @@ struct LaunchSkillsRequest: Hashable {
   }
   func smartRouting(_ catalog: CoreCatalog?) -> SmartRoutingState {
     guard !isSandbox, !startsPendingAgent, let catalog,
-      creationOffersSmartRouting(catalog: catalog, agentId: selection.agentId)
+      creationOffersSmartRouting(
+        catalog: NewSessionAdapter.sliced(catalog, agentID: selection.agentId, hostID: ""),
+        agentId: selection.agentId)
     else { return .unavailable }
     return selection.smartRouting ? .enabled : .disabled
   }
@@ -499,31 +616,43 @@ struct LaunchSkillsRequest: Hashable {
     case .success(let settings):
       guard self.project == project else { return }
       let catalog = creation.catalog.value
-      if let id = settings.agentId, catalog?.agents.contains(where: { $0.id == id }) == true {
-        selectAgent(id, creation)
-      }
       if settings.hostId == projectSandboxHostChoice() {
+        hostWasChosen = true
+        selection.planMode = false
         isSandbox = true
+        sandbox.provider = sandbox.option(catalog)?.provider ?? catalog?.defaultSandboxProvider
       } else if let id = settings.hostId,
         catalog?.hosts.contains(where: { $0.hostId == id }) == true
       {
+        hostWasChosen = true
         isSandbox = false
-        chooseHost(id, creation)
+        if id != selection.hostId { forgetFolder() }
+        selection.hostId = id
+      }
+      if let id = settings.agentId, catalog?.agents.contains(where: { $0.id == id }) == true {
+        agentWasChosen = true
+        resetAgent(id, in: &selection)
       }
       if let model = settings.model { selection.model = model }
       if let effort = settings.effort { selection.reasoningEffort = effort }
-      scheduleReload(creation)
-      guard !isSandbox else { return }
-      if let workspace = settings.workspace, workspace.hasPrefix("/") {
-        seededFolderHost = selection.hostId
-        selectFolder(creation, workspace)
-      }
-      if settings.useWorktree == true {
-        worktree = .new(
-          branch: NewSessionAdapter.randomWorktreeBranch(), base: settings.baseBranch ?? "")
+      if !isSandbox {
+        if let workspace = settings.workspace, workspace.hasPrefix("/") {
+          seededFolderHost = selection.hostId
+          (folder, worktree) = (workspace, .none)
+        }
+        if settings.useWorktree == true {
+          worktree = .new(
+            branch: NewSessionAdapter.randomWorktreeBranch(), base: settings.baseBranch ?? "")
+        }
         applyWorktree()
+        let hostID = selection.hostId
+        let path = folder
+        folderTask?.cancel()
+        folderTask = Task { await creation.folderChanged(hostID: hostID, path: path) }
       }
+      scheduleReload(creation)
     case .failure(let error):
+      guard self.project == project else { return }
       projectError = "Could not read \(project.name)'s defaults: \(error.message)"
     }
   }
@@ -552,11 +681,14 @@ extension NewSessionForm {
   static let inheritMode = "inherit"
   static let mcpServicesKey = "omnigent:last-mcp-services"
   static let pendingAgentID = "omnigent.pending-custom-agent"
-  func startingSelection(_ creation: CreationStore) -> OmnigentCoreFFI.CreationSelection {
+  func startingSelection(
+    _ creation: CreationStore, approvalModes: ApprovalModes? = nil
+  ) -> OmnigentCoreFFI.CreationSelection {
     var selection = selection
     selection.smartRouting = smartRouting(creation.catalog.value) == .enabled
-    if selection.approvalMode == nil, let agent = selectedAgent(creation) {
-      selection.approvalMode = approvalChoices(agent)?.selectedID
+    if selection.approvalMode == nil {
+      selection.approvalMode = (approvalModes ?? selectedAgent(creation).flatMap(approvalChoices))?
+        .selectedID
     }
     return selection
   }
@@ -639,6 +771,8 @@ extension NewSessionForm {
   }
   func startNested(_ creation: CreationStore, text: String) {
     guard let nested, nested.source != nil else { return }
+    guard let token = creation.claimSubmission() else { return }
+    lastSubmittedToken = token
     rememberAgent()
     var selection = startingSelection(creation)
     selection.projectId = nil

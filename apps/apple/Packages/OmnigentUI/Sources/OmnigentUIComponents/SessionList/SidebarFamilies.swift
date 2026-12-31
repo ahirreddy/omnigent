@@ -288,7 +288,7 @@ struct SidebarNextPage {
   }
   var accessibilityLabel: String { isLoading ? "Loading more sessions" : title }
   var accessibilityValue: String { sloc("\(loaded) sessions loaded") }
-  func shouldContinue(wasLoading: Bool, lastRead: Int?) -> Bool { wasLoading && !isLoading && quickFilter != nil && !hasMatches && lastRead != loaded }
+  func shouldContinue(wasLoading: Bool, lastRead: Int?) -> Bool { wasLoading && !isLoading && lastRead != loaded }
   @MainActor func takeAutomaticRead() -> Bool { !isLoading && autoLoads.take(in: scope) }
 }
 @MainActor final class SidebarPagingTracker {
@@ -304,7 +304,10 @@ struct SidebarNextPage {
       reset()
       return next != nil
     }
-    if let next, next.shouldContinue(wasLoading: previous?.isLoading == true, lastRead: lastRead) { shouldContinue = true }
+    if let next, next.shouldContinue(wasLoading: previous?.isLoading == true, lastRead: lastRead) {
+      shouldContinue = true
+      return true
+    }
     return false
   }
   func triggerAutoLoad(for page: SidebarNextPage?, isReady: @escaping @MainActor () -> Bool, latest: @escaping @MainActor () -> SidebarNextPage?) {
@@ -314,7 +317,11 @@ struct SidebarNextPage {
     task = Task { @MainActor [weak self] in
       guard let self, !Task.isCancelled else { return }
       task = nil
-      guard isReady(), let cur = latest(), cur.takeAutomaticRead() else { return }
+      guard isReady() else {
+        appeared = false
+        return
+      }
+      guard let cur = latest(), cur.takeAutomaticRead() else { return }
       lastRead = cur.loaded
       cur.load()
     }

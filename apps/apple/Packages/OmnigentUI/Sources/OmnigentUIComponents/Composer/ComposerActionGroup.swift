@@ -191,6 +191,12 @@ struct ComposerActionGroup {
   let editor: ComposerEditorActions
 }
 final class ComposerActionGroupView: NativeLayoutView {
+  private struct LayoutKey: Equatable {
+    let (rtl, stopHidden, sendHidden, dictateHidden, expandHidden, beforeSend):
+      (Bool, Bool, Bool, Bool, Bool, Bool)
+    let (targetSize, editorSpacing, captionPointSize): (CGFloat, CGFloat, CGFloat)
+    let (chordTitle, captionText): (String?, String?)
+  }
   private let (stop, send) = (ComposerActionButton(), ComposerActionButton())
   private let (dictate, expand) = (ComposerEditorButtonView(), ComposerEditorButtonView())
   private let chord = NativeLabel(
@@ -199,6 +205,7 @@ final class ComposerActionGroupView: NativeLayoutView {
   private var (targetSize, editorSpacing): (CGFloat, CGFloat) = (0, Gap.extraSmall)
   private var (beforeSend, rtl): (Bool, Bool) = (false, false)
   private var captionText: String?
+  private var lastLayout: LayoutKey?
   override init(frame: CGRect) {
     super.init(frame: frame)
     hitTestBehavior = .passThroughBackground
@@ -247,12 +254,21 @@ final class ComposerActionGroupView: NativeLayoutView {
       chord.setToolTip(sendChord.help)
     }
     (beforeSend, editorSpacing, captionText) = (ctrls.beforeSend, ctrls.spacing, group.caption)
+    let captionPointSize = env.font(.caption1).pointSize
     if let text = group.caption {
       caption.font = env.font(.caption1)
       caption.value = text
     }
-    invalidateMeasurement()
-    requestLayout()
+    let nextLayout = LayoutKey(
+      rtl: rtl, stopHidden: stop.isHidden, sendHidden: send.isHidden,
+      dictateHidden: dictate.isHidden, expandHidden: expand.isHidden, beforeSend: beforeSend,
+      targetSize: targetSize, editorSpacing: editorSpacing, captionPointSize: captionPointSize,
+      chordTitle: ctrls.sendChord?.title, captionText: captionText)
+    if lastLayout != nextLayout {
+      lastLayout = nextLayout
+      invalidateMeasurement()
+      requestLayout()
+    }
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     layout(width: limit.width, rect: nil)

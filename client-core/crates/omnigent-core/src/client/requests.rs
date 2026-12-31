@@ -387,6 +387,7 @@ impl<T: HttpTransport> ClientCore<T> {
         max_pages: usize,
         mut step: impl FnMut(&Value, Option<&str>) -> Result<(Vec<R>, Option<String>), SessionError>,
     ) -> Result<Vec<R>, SessionError> {
+        let epoch = lock(&self.state).epoch;
         let (mut items, mut after, mut cursors) = (Vec::new(), None::<String>, BTreeSet::new());
         for _ in 0..max_pages {
             let mut query = base_query.to_vec();
@@ -394,6 +395,9 @@ impl<T: HttpTransport> ClientCore<T> {
                 query.push(("after", cursor.clone()));
             }
             let value = self.get_json(path, &query).await?;
+            if !self.is_current_epoch(epoch) {
+                return Err(SessionError::NotConnected);
+            }
             let (page, next) = step(&value, after.as_deref())?;
             items.extend(page);
             match next {

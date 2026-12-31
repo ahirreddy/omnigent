@@ -233,6 +233,33 @@ extension ConnectedServerView {
     configureGridMenu(&actions)
     return actions
   }
+  var sidebarVisibility: SidebarVisibility {
+    let show = sidebarModel.display.show
+    if show == .shared, connection.pages?.offered?.sharing == false { return .all }
+    return switch show {
+    case .all: .all
+    case .mine: .mine
+    case .shared: .shared
+    case .archived: .archived
+    }
+  }
+  var sidebarUsesUnfiledPaging: Bool {
+    let display = sidebarGroupingEnabled
+      ? sidebarModel.display : SessionDisplayOptions(show: sidebarModel.display.show)
+    let list = connection.sessionList
+    return display.groupBy == .default
+      && (display.show == .all || display.show == .mine)
+      && list.filter == .all
+      && list.searchText.isEmpty
+      && savedFilters == SidebarSessionFilters()
+  }
+  func syncSidebarScope() {
+    let list = connection.sessionList
+    if sidebarModel.display.show == .archived, list.filter != .archived {
+      list.filter = .archived
+    }
+    list.setSidebarScope(visibility: sidebarVisibility, unfiledOnly: sidebarUsesUnfiledPaging)
+  }
   func setDisplay(_ options: SessionDisplayOptions) {
     let list = connection.sessionList
     if options.show == .archived {
@@ -242,6 +269,7 @@ extension ConnectedServerView {
     }
     sidebarModel.display = options
     SidebarDisplayDefaults.save(options)
+    syncSidebarScope()
   }
   func setQuickFilter(_ filter: OmnigentUIComponents.SessionFilter?) {
     if sidebarModel.display.show == .archived { setDisplay(sidebarModel.display.with(show: .all)) }
@@ -444,9 +472,14 @@ extension ConnectedServerView {
 extension NestPickerSheet: PageContent {}
 extension ShareSheet: PageContent {}
 final class ConnectedSidebarEffects {
-  private let (drafts, groups, forms, alerts, presentation) = (
-    Watch(), Watch(), Watch(), Watch(), PageAdapterSheet()
+  private let (drafts, groups, forms, alerts, scope, presentation) = (
+    Watch(), Watch(), Watch(), Watch(), Watch(), PageAdapterSheet()
   )
+  private struct SidebarScopeKey: Equatable {
+    var visibility: SidebarVisibility
+    var unfiledOnly: Bool
+    var showArchived: Bool
+  }
   private var (polling, groupAccount, savedAccount): (InboxFeedsPolling?, String?, String?) = (
     nil, nil, nil
   )
@@ -459,6 +492,19 @@ final class ConnectedSidebarEffects {
       (model, connection) = (source, window.connection)
       let conn = window.connection
       polling = InboxFeedsPolling(connection: conn)
+      scope.bind(
+        {
+          SidebarScopeKey(
+            visibility: window.sidebarVisibility, unfiledOnly: window.sidebarUsesUnfiledPaging,
+            showArchived: source.display.show == .archived)
+        },
+        update: { key in
+          if key.showArchived, conn.sessionList.filter != .archived {
+            conn.sessionList.filter = .archived
+          }
+          conn.sessionList.setSidebarScope(
+            visibility: key.visibility, unfiledOnly: key.unfiledOnly)
+        })
       drafts.bind(
         {
           let list = conn.sessionList
@@ -525,7 +571,7 @@ final class ConnectedSidebarEffects {
     alerts.observe(key: ObjectIdentifier(source)) { window.presentSidebarAlerts(in: context) }
   }
   func stop() {
-    cancelAll(groups, drafts, forms, alerts)
+    cancelAll(groups, drafts, forms, alerts, scope)
     polling = nil
     presentation.dismiss()
     (groupAccount, savedAccount, model, connection) = (nil, nil, nil, nil)

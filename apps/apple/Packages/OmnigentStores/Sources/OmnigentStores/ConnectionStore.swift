@@ -82,6 +82,7 @@ public import os
   @ObservationIgnored var panelFeatureRevision: UInt64 = 0
   /// The new-session form, once created.
   public internal(set) var creationStore: CreationStore?
+  @ObservationIgnored var sharedSandboxStore: SandboxStore?
   /// Server capabilities, sidebar Inbox badge feeds, and deep-link requests.
   public let pages: PagesStore?
   /// Saved workflows; `nil` when the core did not start.
@@ -435,7 +436,7 @@ public import os
       (composer.draftChanged, composer.draftStored, composer.sendFinished) = (nil, nil, nil)
     }
     (pendingComposers, workspaceStores, terminalStores) = ([:], [:], [:])
-    (creationStore, signedInUserID) = (nil, nil)
+    (creationStore, sharedSandboxStore, signedInUserID) = (nil, nil, nil)
   }
   func accountConnected(_ userID: String) {
     if let signedInUserID, signedInUserID != userID { forgetAccount() }

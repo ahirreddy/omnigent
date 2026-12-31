@@ -101,6 +101,8 @@ ffi_enums! {
         Remove { ids: Vec<String> },
     }
     pub enum SandboxMoveOutcome { Started, Unconfirmed { error: CoreError } }
+    [Clone, Copy, Default, PartialEq, Eq, Hash]
+    pub enum SidebarVisibility { #[default] All, Mine, Shared, Archived }
 }
 
 #[derive(Debug, Default, uniffi::Object)]

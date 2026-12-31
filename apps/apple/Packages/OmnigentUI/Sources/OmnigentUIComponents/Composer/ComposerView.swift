@@ -66,9 +66,41 @@ enum ComposerPillMetrics {
   static let (padding, row, button): (CGFloat, CGFloat, CGFloat) = (8, 32, 28)
 }
 final class NativeComposerView: NativeSlot {
+  private struct AppliedKey: Equatable {
+    let state: ComposerViewState
+    let style: ComposerBarStyle
+    let options: ComposerMenuBindings.Options
+    let cliPalette: CLIPalette?
+    let commandReturnOwner: CommandReturnOwner?
+    let flags: [Bool]
+    init(_ configuration: ComposerView, in ctx: NativeViewContext) {
+      let ext = configuration.actions.extras
+      state = configuration.state
+      style = ComposerBarStyle(ctx)
+      options = ComposerMenuBindings.Options(configuration.actions)
+      cliPalette = configuration.isCLI ? ctx.cliPalette : nil
+      commandReturnOwner = ctx.commandReturnOwner
+      #if os(iOS)
+        let inTopPill = ctx.usesPhoneTabMenu
+      #else
+        let inTopPill = false
+      #endif
+      flags = [
+        configuration.showsContextDetails, configuration.isCLI, configuration.isStartCard,
+        ctx.composerFillsWindow, ctx.hasDeviceHinge, inTopPill,
+        ctx.usesCompactHeightComposer, ctx.accessibilityReduceTransparency,
+        ctx.accessibilityReduceMotion, ext.forkToContinue != nil, ext.reconnect != nil,
+        ext.startHarnessQueue != nil, ext.restoreUnsent != nil,
+        configuration.actions.interrupt != nil,
+      ]
+    }
+  }
   private let (editing, changes) = (ComposerEditing(), NativeObservation())
   private var (requests, hideMode): (ComposerPickerRequests, Task<Void, Never>?) = (.init(), nil)
   private var last: ComposerEditing.Edit?
+  private var lastApplied: AppliedKey?
+  private var lastPillEditorHeight: CGFloat = -1
+  private var lastPillControlsSize: CGSize = .zero
   private var (hasPublished, lastClaim, hadText, targeted) = (false, false, false, false)
   private let (drop, stack, messages, below) = (ChatDropTarget(), NativeStack(), vCol(), vCol())
   private let messageColumn, belowColumn, cardColumn: ContentColumn
@@ -128,6 +160,7 @@ final class NativeComposerView: NativeSlot {
     editing.context.presentationAnchor = self
     let (state, actions) = (input.state, input.actions)
     if ctx.composerLayoutStyle == .touch, state.isReadOnly {
+      lastApplied = nil
       changes.cancel()
       updateFocus()
       content = readOnlyComposerBar(
@@ -143,6 +176,14 @@ final class NativeComposerView: NativeSlot {
     }
     drop.configure(
       isEnabled: editing.canAttach, in: ctx, add: actions.addAttachments, failure: onFail)
+    let appliedKey = AppliedKey(configuration, in: ctx)
+    if lastApplied == appliedKey, last != nil {
+      (footer.content as? ComposerStatus)?.menus.update(actions)
+      (buttons.startFooter.content as? ComposerStatus)?.menus.update(actions)
+      (tray.content as? ComposerStatus)?.menus.update(actions)
+      return
+    }
+    lastApplied = appliedKey
     configureColumns()
     updateMessages(state, actions: actions)
     last = nil
@@ -255,7 +296,16 @@ final class NativeComposerView: NativeSlot {
     pill.editor.mount(editing.editor(edit, rules: rules), in: editorEnv)
     buttons.apply(
       rules, to: pill, editing: editing, folded: folded, active: edit.hovered || edit.focused)
-    pill.invalidateMeasurement()
+    let editorMeasureWidth = max(1, pill.editor.bounds.width > 0 ? pill.editor.bounds.width : pill.bounds.width)
+    let editorHeight = pill.editor.contentSizeThatFits(width: editorMeasureWidth).height
+    let leadSize = pill.leading.contentSizeThatFits()
+    let trailSize = pill.trailing.contentSizeThatFits()
+    let controlsSize = CGSize(
+      width: leadSize.width + trailSize.width, height: max(leadSize.height, trailSize.height))
+    if first || editorHeight != lastPillEditorHeight || controlsSize != lastPillControlsSize {
+      (lastPillEditorHeight, lastPillControlsSize) = (editorHeight, controlsSize)
+      pill.invalidateMeasurement()
+    }
     if first || prev?.mode != edit.mode || prev?.focused != edit.focused
       || prev?.shell != edit.shell || oldFold != folded
     {
@@ -363,11 +413,13 @@ final class NativeComposerView: NativeSlot {
       }
       if state.approvalModes != nil { lead.append(status.approvals) }
       lead.identify("composer-tray")
-      let minW = lead.contentSizeThatFits().width
-      return ContentPair(lead, status.model, minimumLeading: minW, spacing: Gap.small, wrapsLeading: true)
+      return ContentPair(lead, status.model, minimumLeading: 0, spacing: Gap.small, wrapsLeading: true)
         .named("composer-footer")
     }
     let leading = hRow(6)
+    if state.purpose == .start, let hosts = state.hosts, !hosts.isLocked {
+      leading.append(HostChip(hosts: hosts, actions: actions.extras).makeView(in: ctx))
+    }
     if state.configuration != nil { leading.append(status.model) }
     let trailing = hRow(Gap.small)
     if state.approvalModes != nil { trailing.append(status.approvals) }
@@ -380,8 +432,7 @@ final class NativeComposerView: NativeSlot {
     let hasTrailing = !trailing.subviews.isEmpty
     let bar = NativeStack(insets: .edges(embeddedFooter ? Gap.extraSmall : Gap.small, 0))
     if hasLeading && hasTrailing {
-      let minW = leading.contentSizeThatFits().width
-      bar.append(ContentPair(leading, trailing, minimumLeading: minW, spacing: Gap.small, wrapsLeading: true))
+      bar.append(ContentPair(leading, trailing, minimumLeading: 0, spacing: Gap.small, wrapsLeading: true))
     } else if hasLeading {
       bar.append(leading)
     } else if hasTrailing {

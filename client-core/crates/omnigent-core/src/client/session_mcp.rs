@@ -60,7 +60,7 @@ fns! {
     };
 }
 client_methods! {
-    pub async fn session_mcp_panel(&self, session: McpPanelSession<'_>) -> McpPanel => {
+    pub dispatched session_mcp_panel(&self, session: McpPanelSession<'_>) -> McpPanel => {
         validate_identifier(session.session_id)?;
         let harness = canonical_harness(session.harness);
         let claude_sdk = harness == "claude-sdk";
@@ -73,20 +73,23 @@ client_methods! {
         let host_family = family.filter(|_| !claude_sdk || host_id.is_some());
         let current = || self.is_current_epoch(epoch).then_some(()).ok_or(SessionError::NotConnected);
         current()?;
-        let (agent, host, live) = futures::future::join3(
-            async { match session.agent_id { Some(id) => Some(read(self.agent_mcp(id).await)), None => None } },
+        let ((agent, registry), host, live) = futures::future::join3(
+            async {
+                let Some(id) = session.agent_id else { return (None, None); };
+                let agent = read(self.agent_mcp(id).await);
+                let has_registry = matches!(&agent, SourceRead::Loaded(a) if a.servers.iter().any(|s| s.transport == "registry"));
+                let registry = if has_registry {
+                    match self.session_registry(epoch).await {
+                        Err(SessionError::HttpStatus { status: 404 }) | Ok(None) => None,
+                        Ok(Some(services)) => Some(SourceRead::Loaded(services)),
+                        Err(_) => Some(SourceRead::Failed),
+                    }
+                } else { None };
+                (Some(agent), registry)
+            },
             async { match (host_family, host_id.as_deref()) { (Some(_), Some(id)) => Some(read(self.host_mcp_servers(id).await)), _ => None } },
             async { if claude_sdk { Some(read(self.live_mcp_servers(session.session_id).await)) } else { None } },
         ).await;
-        current()?;
-        let has_registry = matches!(&agent, Some(SourceRead::Loaded(a)) if a.servers.iter().any(|s| s.transport == "registry"));
-        let registry = if has_registry {
-            match self.session_registry(epoch).await {
-                Err(SessionError::HttpStatus { status: 404 }) | Ok(None) => None,
-                Ok(Some(services)) => Some(SourceRead::Loaded(services)),
-                Err(_) => Some(SourceRead::Failed),
-            }
-        } else { None };
         current()?;
         let mut panel = mcp_panel(&McpPanelSources {
             host_family: host_family.map(str::to_owned), has_host: host_id.is_some(),

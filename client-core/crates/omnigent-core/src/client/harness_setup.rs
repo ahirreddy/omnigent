@@ -28,14 +28,20 @@ fns! {
 }
 client_methods! {
     pub dispatched harness_setup_catalog(&self) -> HarnessSetupCatalog => {
-        let info = self.server_info(super::requests::InfoReadMode::Refresh).await?;
+        let (info, harnesses, hosts) = futures::future::try_join3(
+            self.server_info(super::requests::InfoReadMode::Refresh),
+            async {
+                match self.get_json("/v1/harnesses", &[]).await {
+                    Ok(v) => harness_definitions(&v).map_err(malformed("/v1/harnesses")),
+                    Err(SessionError::HttpStatus { status: 404 }) => Ok(Vec::new()),
+                    Err(e) => Err(e),
+                }
+            },
+            self.decoded_hosts(SetupHost::from_value),
+        ).await?;
         let mut catalog = HarnessSetupCatalog::from_info(&info).map_err(malformed_detail)?;
-        catalog.harnesses = match self.get_json("/v1/harnesses", &[]).await {
-            Ok(v) => harness_definitions(&v).map_err(malformed("/v1/harnesses"))?,
-            Err(SessionError::HttpStatus { status: 404 }) => Vec::new(),
-            Err(e) => return Err(e),
-        };
-        catalog.hosts = ordered_hosts(self.decoded_hosts(SetupHost::from_value).await?);
+        catalog.harnesses = harnesses;
+        catalog.hosts = ordered_hosts(hosts);
         Ok(catalog)
     };
     pub write_ack install_harness(&self, host_id: &str, harness: &str) -> Vec<HarnessAvailabilityEntry> =>

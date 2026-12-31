@@ -671,7 +671,12 @@ final class EmbeddedNewSessionIdeasView: NativeLayoutView {
 
   func update(in context: ViewContext) {
     self.context = context
-    if attached { refresh() }
+    guard attached else { return }
+    if let slot = activeSlot, case .ready = host.availability {
+      slot.syncAppearance(EmbeddedWebPagesHost.currentAppearance(in: context))
+      return
+    }
+    refresh()
   }
 
   func setChosenIdea(_ title: String?) {
@@ -849,6 +854,7 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
   private var terminationTimestamps: [ContinuousClock.Instant] = []
   private var recoveryTask: Task<Void, Never>?
   private var pendingChosenIdea: String?
+  private var appliedChosenIdea: String??
   fileprivate var lastEmbeddedHeight: (height: CGFloat, available: Bool)?
   private(set) var lastAppearance: WebAppearanceSnapshot
 
@@ -926,6 +932,8 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
   func setChosenIdea(_ title: String?) {
     pendingChosenIdea = title
     guard hasFinishedInitialLoad else { return }
+    if case .some(let applied) = appliedChosenIdea, applied == title { return }
+    appliedChosenIdea = .some(title)
     let literal = title.flatMap(Self.jsonString) ?? "null"
     webView.evaluateJavaScript(
       "window.__omnigentSetChosenIdea && window.__omnigentSetChosenIdea(\(literal));",
@@ -974,6 +982,7 @@ private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     recoveryTask?.cancel()
     recoveryTask = nil
     hasRetriedProvisionalFailure = false
+    appliedChosenIdea = nil
     loadBootstrap(nextPath: currentPath)
   }
 

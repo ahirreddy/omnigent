@@ -280,8 +280,10 @@ final class PageAdapterContent<Model: PageAdapter>: NativeSlot {
     refresh()
   }
   private func refresh() {
-    if !isVisible && observing { stop() }
-    guard !context.isTabContentHidden else { return }
+    guard isVisible else {
+      if observing { stop() }
+      return
+    }
     changes.observe(key: owner) { [weak self] in
       guard let self else { return }
       observing = isVisible

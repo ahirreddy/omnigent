@@ -406,9 +406,11 @@ final class ContentPair: NativeLayoutView {
   override func arrange(in rect: CGRect) { _ = position(width: rect.width, bounds: rect) }
   private func position(width proposed: CGFloat?, bounds: CGRect?) -> CGSize {
     let actionSize = trailing.contentSizeThatFits(width: proposed)
-    let width = proposed ?? max(minimumLeading, leading.contentSizeThatFits().width) + spacing + actionSize.width
+    let leadFit = leading.contentSizeThatFits().width
+    let effectiveMin = minimumLeading > 0 ? minimumLeading : leadFit
+    let width = proposed ?? max(effectiveMin, leadFit) + spacing + actionSize.width
     let actionWidth = min(width, actionSize.width)
-    let wraps = width < minimumLeading + spacing + actionWidth
+    let wraps = width < effectiveMin + spacing + actionWidth
     let titleWidth = wraps ? width : width - spacing - actionWidth
     let title = leading.contentSizeThatFits(width: titleWidth)
     let height = wraps ? title.height + spacing + actionSize.height : max(title.height, actionSize.height)

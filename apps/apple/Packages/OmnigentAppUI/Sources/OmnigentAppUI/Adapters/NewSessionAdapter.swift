@@ -17,6 +17,29 @@ struct WorktreeDefaults {
 }
 enum NewSessionAdapter {
   static let newSandboxHostID = "omnigent.new-sandbox:"
+  private struct AgentsCacheKey: Equatable {
+    let catalog: CoreCatalog
+    let hostID: String
+  }
+  private static var agentsCache:
+    (
+      key: AgentsCacheKey, choices: [OmnigentUIComponents.HarnessChoice],
+      groups: [String: AgentPickerGroup]
+    )?
+  private static var hostsCache: (catalog: CoreCatalog, hosts: [ComposerHost])?
+  private static var sandboxOptionsCache: (catalog: CoreCatalog, options: [SandboxProviderOption])?
+  static func sandboxOptions(_ catalog: CoreCatalog) -> [SandboxProviderOption] {
+    if let cached = sandboxOptionsCache, cached.catalog == catalog { return cached.options }
+    let options = sandboxProviderOptions(catalog: catalog)
+    sandboxOptionsCache = (catalog, options)
+    return options
+  }
+  static func sliced(_ catalog: CoreCatalog, agentID: String, hostID: String) -> CoreCatalog {
+    var copy = catalog
+    copy.hosts = catalog.hosts.first { $0.hostId == hostID }.map { [$0] } ?? []
+    copy.agents = catalog.agents.first { $0.id == agentID }.map { [$0] } ?? []
+    return copy
+  }
   static func sandboxHostID(_ provider: String?) -> String { newSandboxHostID + (provider ?? "") }
   static func sandboxProvider(hostID: String) -> String?? {
     hostID.strippingPrefix(newSandboxHostID).map { $0.isEmpty ? String?.none : .some($0) }
@@ -24,28 +47,54 @@ enum NewSessionAdapter {
   static func agents(
     _ catalog: CoreCatalog, hostID: String, hidingUnconfigured selectedID: String? = nil
   ) -> (choices: [OmnigentUIComponents.HarnessChoice], groups: [String: AgentPickerGroup]) {
-    let rank: (AgentPickerGroup) -> Int = {
-      $0 == .harness ? 0 : $0 == .otherHarness ? 1 : $0 == .agent ? 2 : 3
+    let cacheKey = AgentsCacheKey(catalog: catalog, hostID: hostID)
+    let baseChoices: [OmnigentUIComponents.HarnessChoice]
+    let groups: [String: AgentPickerGroup]
+    if let cached = agentsCache, cached.key == cacheKey {
+      (baseChoices, groups) = (cached.choices, cached.groups)
+    } else {
+      let rank: (AgentPickerGroup) -> Int = {
+        $0 == .harness ? 0 : $0 == .otherHarness ? 1 : $0 == .agent ? 2 : 3
+      }
+      let sorted = catalog.agents.filter(\.supportsCreation).enumerated().map {
+        (index: $0, agent: $1, group: group($1))
+      }.sorted {
+        (rank($0.group), $0.agent.pickerRank, $0.index) < (
+          rank($1.group), $1.agent.pickerRank, $1.index
+        )
+      }
+      let isNewSandbox = hostID.hasPrefix(newSandboxHostID)
+      let hostSlice = catalog.hosts.first { $0.hostId == hostID }.map { [$0] } ?? []
+      var hostCatalog = catalog
+      hostCatalog.hosts = hostSlice
+      var reasonByHarness: [String: String?] = [:]
+      baseChoices = sorted.map { entry in
+        let reason: String?
+        if isNewSandbox {
+          reason = nil
+        } else {
+          let key = "\(entry.agent.harness ?? "")|\(entry.agent.harnessId)|\(entry.agent.supportsCreation)"
+          if let cachedReason = reasonByHarness[key] {
+            reason = cachedReason
+          } else {
+            hostCatalog.agents = [entry.agent]
+            let computed = creationUnavailableReason(
+              catalog: hostCatalog, agentId: entry.agent.id, hostId: hostID)
+            reasonByHarness[key] = computed
+            reason = computed
+          }
+        }
+        return OmnigentUIComponents.HarnessChoice(
+          id: entry.agent.id,
+          name: HarnessAppearance.agentName(entry.agent.name, harness: entry.agent.harness),
+          harness: entry.agent.harness, builtin: entry.agent.builtin,
+          unavailableReason: reason)
+      }
+      groups = sorted.keyed(by: \.agent.id, value: \.group)
+      agentsCache = (cacheKey, baseChoices, groups)
     }
-    let sorted = catalog.agents.filter(\.supportsCreation).enumerated().map {
-      (index: $0, agent: $1, group: group($1))
-    }.sorted {
-      (rank($0.group), $0.agent.pickerRank, $0.index) < (
-        rank($1.group), $1.agent.pickerRank, $1.index
-      )
-    }
-    let choices = sorted.map { entry in
-      OmnigentUIComponents.HarnessChoice(
-        id: entry.agent.id,
-        name: HarnessAppearance.agentName(entry.agent.name, harness: entry.agent.harness),
-        harness: entry.agent.harness, builtin: entry.agent.builtin,
-        unavailableReason: hostID.hasPrefix(newSandboxHostID)
-          ? nil
-          : creationUnavailableReason(catalog: catalog, agentId: entry.agent.id, hostId: hostID))
-    }
-    let groups = sorted.keyed(by: \.agent.id, value: \.group)
-    guard let selectedID else { return (choices, groups) }
-    let shown = choices.filter {
+    guard let selectedID else { return (baseChoices, groups) }
+    let shown = baseChoices.filter {
       ![.harness, .otherHarness].contains(groups[$0.id]) || $0.unavailableReason == nil
         || $0.id == selectedID
     }
@@ -65,10 +114,14 @@ enum NewSessionAdapter {
       kind: host.sandboxProvider == nil ? .machine : .cloud, isOnline: isOnline)
   }
   static func hosts(_ catalog: CoreCatalog?) -> [ComposerHost] {
-    let sandboxes = (catalog.map { sandboxProviderOptions(catalog: $0) } ?? []).map {
+    guard let catalog else { return [] }
+    if let cached = hostsCache, cached.catalog == catalog { return cached.hosts }
+    let sandboxes = sandboxOptions(catalog).map {
       ComposerHost(id: sandboxHostID($0.provider), name: $0.label, kind: .cloud, isOnline: true)
     }
-    return sandboxes + (catalog?.hosts ?? []).map { machine($0, isOnline: $0.isAvailable) }
+    let result = sandboxes + catalog.hosts.map { machine($0, isOnline: $0.isAvailable) }
+    hostsCache = (catalog, result)
+    return result
   }
   static func nestedHosts(_ catalog: CoreCatalog?, choices: NestedHostChoices) -> [ComposerHost] {
     let sandboxes =
@@ -259,7 +312,7 @@ struct SandboxChoices: Equatable {
   var profile: SandboxProfile?
   func option(_ catalog: CoreCatalog?) -> SandboxProviderOption? {
     guard let catalog else { return nil }
-    let options = sandboxProviderOptions(catalog: catalog)
+    let options = NewSessionAdapter.sandboxOptions(catalog)
     return options.first { $0.provider == provider } ?? options.first
   }
   func profileProvider(_ catalog: CoreCatalog?) -> String? {
@@ -354,8 +407,15 @@ struct SandboxChoices: Equatable {
       } ?? false)
   }
   func load(_ catalog: CoreCatalog?, sandboxes: SandboxStore) async {
-    if catalog?.githubConnection == true { await sandboxes.loadGithubRepos() }
-    if let provider = profileProvider(catalog) { await sandboxes.loadProfiles(provider) }
+    let reposTask: Task<Void, Never>? =
+      catalog?.githubConnection == true
+      ? Task { @MainActor in await sandboxes.loadGithubRepos() } : nil
+    let profilesTask: Task<Void, Never>? =
+      profileProvider(catalog).map { provider in
+        Task { @MainActor in await sandboxes.loadProfiles(provider) }
+      }
+    await reposTask?.value
+    await profilesTask?.value
   }
   func checkChosenProfile(_ catalog: CoreCatalog?, sandboxes: SandboxStore) async {
     guard let provider = profileProvider(catalog), let profile,

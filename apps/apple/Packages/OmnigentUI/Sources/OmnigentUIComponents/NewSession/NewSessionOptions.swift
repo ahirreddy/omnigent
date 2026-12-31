@@ -87,7 +87,25 @@ struct NewSessionOptionsBar {
   func update(_ view: NativeView, in context: NativeViewContext) { (view as? LaunchOptions)?.refresh(self, in: context) }
 }
 private final class LaunchOptions: NativeSlot {
+  private struct ChipsContextKey: Equatable {
+    let (isEnabled, isDark, increasedContrast, integrated): (Bool, Bool, Bool, Bool)
+    let theme: OmnigentTheme
+    let textSize: InterfaceTextSize
+    let actionFlags: [Bool]
+    init(_ actions: NewSessionOptionActions, integrated: Bool, in ctx: NativeViewContext) {
+      (isEnabled, isDark, increasedContrast, self.integrated) = (
+        ctx.isEnabled, ctx.isDark, ctx.colorSchemeContrast == .increased, integrated
+      )
+      (theme, textSize) = (ctx.omnigentTheme, ctx.dynamicTypeSize)
+      actionFlags = [
+        actions.browse != nil, actions.selectWorktree != nil, actions.selectProject != nil,
+        actions.mcpServices != nil, actions.repositories != nil, actions.profiles != nil,
+        actions.connectHost != nil, actions.setUpHarness != nil,
+      ]
+    }
+  }
   private var (options, actions, context): (NewSessionOptions, NewSessionOptionActions, NativeViewContext)
+  private var lastChipsKey: ChipsContextKey?
   private let (notices, chips) = (NativeSlot(), FlowLayout(spacing: Theme.Spacing.small))
   private let name: ContentField
   private var (integrated, showsName) = (false, false)
@@ -128,16 +146,21 @@ private final class LaunchOptions: NativeSlot {
       (integrated, showsName) = (next.integrated, actions.setName != nil)
       layoutChoices()
     }
-    name.update(value: options.name) { [weak self] in self?.actions.setName?($0) }
+    if initial || previous.name != options.name {
+      name.update(value: options.name) { [weak self] in self?.actions.setName?($0) }
+    }
     name.setEditable(context.isEnabled)
     refreshPlatformTray()
+    if repositories == nil && profiles == nil { pickerContext = nil }
     if let pickerContext {
       if let repositories, let changes = actions.repositories { SandboxRepositoriesEditor(state: options.repositories, actions: changes).update(repositories, in: pickerContext) }
       if let profiles, let state = options.profiles, let changes = actions.profiles { SandboxProfileList(state: state, actions: changes, close: pickerContext.dismiss).update(profiles, in: pickerContext) }
     }
     var prior = previous
     prior.name = options.name
-    if initial || prior != options || chips.subviews.isEmpty || previous.name == options.name {
+    let chipsKey = ChipsContextKey(actions, integrated: integrated, in: context)
+    if initial || prior != options || lastChipsKey != chipsKey || chips.subviews.isEmpty {
+      lastChipsKey = chipsKey
       updateChips()
       updateNotices()
       invalidateMeasurement()
@@ -267,7 +290,11 @@ private final class LaunchOptions: NativeSlot {
     return menu.named("new-session-worktree")
   }
   private func openBranch() {
-    if case .new(let current, let initial) = options.worktree { (branch.value, base.value) = (current, initial) } else if base.value.isEmpty { base.value = options.defaultBaseBranch.trimmedSpaces }
+    if case .new(let current, let initial) = options.worktree {
+      (branch.value, base.value) = (current, initial)
+    } else {
+      (branch.value, base.value) = ("", options.defaultBaseBranch.trimmedSpaces)
+    }
     context.presentSheet("New Worktree", size: CGSize(width: 380, height: 320), showsDone: false) { sheet in
       NewWorktreeBranchForm(branch: branch, base: base, isValidBranch: actions.isValidBranch, use: { [weak self] choice in
         self?.actions.selectWorktree?(choice)

@@ -15,6 +15,7 @@ use crate::host::SocketEnd;
 use crate::project_driver::ProjectFolderPaging;
 use crate::sessions::{
     ProjectSortMode, ProjectSummary, SessionChange, SessionListChange, SessionSummary,
+    SidebarVisibility,
 };
 use crate::test_support::{
     Harness, LOCAL_SERVER, asserts, call, chk, connected, envelope_response, eqs, events_of,
@@ -276,4 +277,125 @@ fn optimistic_edits_rollback_delete_leave_and_offline_refusal() {
         call! { h, c => c.edit_session(FIRST.into(), SessionChange::Title { title: "X".into() }).await }.unwrap_err()
             => CoreError::Session { kind: SessionErrorKind::Offline, .. };
     }
+}
+
+#[test]
+fn sidebar_scope_visibility_and_unfiled_paging() {
+    let mut h = Harness::new(UrlPolicy::Development);
+    h.local_server();
+    h.http
+        .ok("/v1/sessions", &list_json(&[row_json("proj_1", false)], true));
+    h.http.route_query(
+        "/v1/sessions",
+        "project",
+        "",
+        json(200, &list_json(&[row_json("unfiled_1", false)], false)),
+    );
+    h.core
+        .set_sidebar_list_scope(SidebarVisibility::All, true);
+    h.connect_to(LOCAL_SERVER).unwrap();
+    // Main page had has_more=true, but the unfiled probe found all unfiled sessions with has_more=false.
+    let ev = h.events.take();
+    assert!(!paging(&ev).contains(&(true, false)));
+
+    // Turning unfiled_only off (e.g. grouping by status) exposes the main list's has_more immediately.
+    h.core
+        .set_sidebar_list_scope(SidebarVisibility::All, false);
+    h.pump();
+    assert_eq!(paging(&h.events.take()), [(true, false)]);
+
+    // Switching visibility sends the exact server-side visibility parameter.
+    let has_query = |harness: &Harness, key: &str, val: &str| {
+        lock(&harness.http.requests).iter().rev().take(3).any(|req| {
+            url::Url::parse(&req.url)
+                .unwrap()
+                .query_pairs()
+                .any(|(k, v)| k == key && v == val)
+        })
+    };
+    h.http.route_query(
+        "/v1/sessions",
+        "visibility",
+        "mine",
+        json(200, &list_json(&[row_json("mine_1", false)], false)),
+    );
+    h.core
+        .set_sidebar_list_scope(SidebarVisibility::Mine, true);
+    h.pump();
+    assert!(has_query(&h, "visibility", "mine"));
+    assert_eq!(paging(&h.events.take()), vec![(false, false)]);
+
+    h.http.route_query(
+        "/v1/sessions",
+        "visibility",
+        "shared",
+        json(200, &list_json(&[row_json("shared_1", false)], false)),
+    );
+    h.core
+        .set_sidebar_list_scope(SidebarVisibility::Shared, false);
+    h.pump();
+    assert!(has_query(&h, "visibility", "shared"));
+
+    h.http.route_query(
+        "/v1/sessions",
+        "visibility",
+        "archived",
+        json(200, &list_json(&[row_json("arch_1", false)], false)),
+    );
+    h.core
+        .set_sidebar_list_scope(SidebarVisibility::Archived, false);
+    h.pump();
+    assert!(has_query(&h, "visibility", "archived"));
+
+    // Unfiled paging with more unfiled rows paginates via project="" and clears has_more at the end.
+    let mut u = Harness::new(UrlPolicy::Development);
+    u.local_server();
+    u.http
+        .ok("/v1/sessions", &list_json(&[row_json("proj_1", false)], true));
+    u.http.route_query(
+        "/v1/sessions",
+        "project",
+        "",
+        json(200, &list_json(&[row_json("unfiled_1", false)], true)),
+    );
+    u.core
+        .set_sidebar_list_scope(SidebarVisibility::All, true);
+    u.connect_to(LOCAL_SERVER).unwrap();
+    assert_eq!(paging(&u.events.take()).last().copied(), Some((true, false)));
+
+    u.http.route_query(
+        "/v1/sessions",
+        "project",
+        "",
+        json(200, &list_json(&[row_json("unfiled_2", false)], false)),
+    );
+    u.core.load_more_sessions();
+    u.pump();
+    eqs! {
+        (u.last_query("after").as_deref(), u.last_query("project").as_deref(), paging(&u.events.take()))
+            => (Some("unfiled_1"), Some(""), vec![(true, true), (false, false)]);
+    }
+
+    // Empty page followed by final page auto-skips empty side-chat-only pages so Load more resolves cleanly.
+    let mut e = Harness::new(UrlPolicy::Development);
+    e.local_server();
+    e.http
+        .ok("/v1/sessions", &list_json(&[row_json("s1", false)], true));
+    e.connect_to(LOCAL_SERVER).unwrap();
+    e.events.take();
+    e.http.route_query(
+        "/v1/sessions",
+        "after",
+        "s1",
+        json(200, r#"{"data":[],"last_id":"side_chat_1","has_more":true}"#),
+    );
+    e.http.route_query(
+        "/v1/sessions",
+        "after",
+        "side_chat_1",
+        json(200, r#"{"data":[],"has_more":false}"#),
+    );
+    e.core.load_more_sessions();
+    e.pump();
+    eqs! { (e.last_query("after").as_deref(), paging(&e.events.take())) => (Some("side_chat_1"), vec![(true, true), (false, false)]); }
 }

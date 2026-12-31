@@ -5,6 +5,8 @@ public import OmnigentCoreFFI
 @Observable public final class SessionListStore {
   /// Every known session, by id, with any expected status applied.
   public private(set) var sessionsByID: [String: SessionSummary] = [:]
+  /// Whether at least one session exists, for views that only need emptiness without tracking every row update.
+  public private(set) var hasSessions = false
   /// Window restoration needs only membership and archive changes, independent of row activity.
   public private(set) var archivedByID: [String: Bool] = [:]
   /// Each known session's attention (Needs you > Failed > Working > Unread > Idle), by id.
@@ -37,7 +39,7 @@ public import OmnigentCoreFFI
   public var filter: SessionFilter = .all {
     didSet {
       guard filter != oldValue else { return }
-      if (filter == .archived) != (oldValue == .archived) {
+      if sidebarScope == nil, (filter == .archived) != (oldValue == .archived) {
         core?.setSidebarShowsArchived(shown: filter == .archived)
       }
       queryChanged()
@@ -55,7 +57,23 @@ public import OmnigentCoreFFI
   public internal(set) var editRetry: EditRetry?
   /// Sessions whose archive, delete or leave the server has not answered.
   public internal(set) var departing: Set<String> = []
-  @ObservationIgnored var core: ClientCore? { didSet { paging.core = core } }
+  @ObservationIgnored private var sidebarScope: (visibility: SidebarVisibility, unfiledOnly: Bool)?
+  @ObservationIgnored var core: ClientCore? {
+    didSet {
+      paging.core = core
+      if let scope = sidebarScope {
+        core?.setSidebarListScope(visibility: scope.visibility, unfiledOnly: scope.unfiledOnly)
+      } else if filter == .archived {
+        core?.setSidebarShowsArchived(shown: true)
+      }
+    }
+  }
+  /// Syncs the sidebar's visibility and grouping scope with the core so pagination only counts sessions in view.
+  public func setSidebarScope(visibility: SidebarVisibility, unfiledOnly: Bool) {
+    if sidebarScope?.visibility == visibility && sidebarScope?.unfiledOnly == unfiledOnly { return }
+    sidebarScope = (visibility, unfiledOnly)
+    core?.setSidebarListScope(visibility: visibility, unfiledOnly: unfiledOnly)
+  }
   @ObservationIgnored var eventsBeforeAnswer: () async -> Void = {}
   /// Pages loaded beyond the first ("Load more", project folders).
   public let paging = SessionListPaging()
@@ -193,6 +211,7 @@ public import OmnigentCoreFFI
       }
       if !changed.membership.isEmpty {
         changed.updateMembership(&archivedByID, from: _sessionsByID)
+        setIfChanged(self, \.hasSessions, !_sessionsByID.isEmpty)
       }
       setAttention(change.attention)
     }
@@ -257,6 +276,7 @@ public import OmnigentCoreFFI
   func clear() {
     (openGoals, serverSessions, expectations) = ([:], [:], [:])
     (isLoaded, lastError, editError, viewerID) = (false, nil, nil, nil)
+    setIfChanged(self, \.hasSessions, false)
     (unreadIDs, draftSessionIDs) = ([], [])
     paging.clear()
     (projects, projectsError, projectSortMode) = ([], nil, nil)

@@ -39,7 +39,13 @@ client_methods! {
     };
     pub dispatched fork_sandbox_defaults(&self, source_id: &str) -> ForkSandboxDefaults => {
         let path = session_path(source_id, "/resources/repository-branches")?;
-        let (decoded, _) = self.fetch_snapshot(source_id).await?;
+        let (decoded, epoch) = self.fetch_snapshot(source_id).await?;
+        {
+            let mut state = super::lock(&self.state);
+            if state.epoch == epoch && state.is_connected() {
+                decoded.projection.record_routing(&mut state.routing);
+            }
+        }
         let snapshot = &decoded.snapshot;
         let original: Vec<_> = match &snapshot.labels {
             Field::Present(labels) => labels.get(SANDBOX_REPO_LABEL)
@@ -50,12 +56,23 @@ client_methods! {
         let mut defaults = ForkSandboxDefaults {
             repos: original.clone(), notes: Vec::new(), profile, branch_check_error: None,
         };
-        if !original.is_empty() && (original.len() == 1 || self.creation_capabilities().await?.fork_workspaces) {
-            match self.get_json(&path, &[]).await.and_then(|v| repository_branches(&v).map_err(malformed(&path))) {
-                Ok(live) => {
-                    let forked = fork_sandbox_repos(&original, &live);
-                    (defaults.repos, defaults.notes) = (forked.repos, forked.notes);
-                }
+        if !original.is_empty() {
+            let allow_branch_check = if original.len() == 1 {
+                Ok(true)
+            } else if let Some(cached) = super::lock(&self.state).creation_catalog.as_ref().map(|c| c.fork_workspaces) {
+                Ok(cached)
+            } else {
+                self.creation_capabilities().await.map(|c| c.fork_workspaces)
+            };
+            match allow_branch_check {
+                Ok(true) => match self.get_json(&path, &[]).await.and_then(|v| repository_branches(&v).map_err(malformed(&path))) {
+                    Ok(live) => {
+                        let forked = fork_sandbox_repos(&original, &live);
+                        (defaults.repos, defaults.notes) = (forked.repos, forked.notes);
+                    }
+                    Err(error) => defaults.branch_check_error = Some(error.to_string()),
+                },
+                Ok(false) => {}
                 Err(error) => defaults.branch_check_error = Some(error.to_string()),
             }
         }
